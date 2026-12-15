@@ -11,7 +11,7 @@ select-seat-models.
 
 ### Requirement: Palette commands switch an agent's model through a listing picker
 
-The command palette MUST offer `Switch chat model` and `Switch sandbox model` under the `Provider` category. Each command MUST be enabled only when the runtime of the local server is booted. Each command MUST open a picker that lists the models of the shared connection, which the local server reads (`GET /api/v1/models`). In cliproxy mode the source is the `/models` route of the proxy. In direct mode the source is `{baseURL}/models` for both protocols. That `baseURL` MUST be the configured one that the chat path uses, never a variant. The picker MUST mark the choice of the role (`GET /api/v1/agents`). When the agent list says that Auto is available, the picker MUST offer the row `Auto` first, also when the listing fails. For an Auto role, the marked row is `Auto`. The left and right keys MUST change the effort of the cursor row, also of `Auto`. While the listing runs, the TUI MUST show a notice, and when the listing fails, it MUST show the reason, also above a picker that still has the row `Auto`.
+The command palette MUST offer `Switch chat model`, `Switch sandbox model`, and `Switch observer model` under the `Provider` category. Each command MUST be enabled only when the runtime of the local server is booted. Each command MUST open a picker that lists the models of the shared connection, which the local server reads (`GET /api/v1/models`). In cliproxy mode the source is the `/models` route of the proxy. In direct mode the source is `{baseURL}/models` for both protocols. That `baseURL` MUST be the configured one that the chat path uses, never a variant. The picker MUST mark the choice of the role (`GET /api/v1/agents`). When the agent list says that Auto is available, the picker MUST offer the row `Auto` first, also when the listing fails. For an Auto role, the marked row is `Auto`. The left and right keys MUST change the effort of the cursor row, also of `Auto`. While the listing runs, the TUI MUST show a notice, and when the listing fails, it MUST show the reason, also above a picker that still has the row `Auto`.
 
 The server MUST stop one listing after 10 s, the headers and the body together, because the route lifts the idle timeout of the connection. A listing that failed MUST give `models: null` with `reason`, one clause for a person. When the listing fails, the picker MUST degrade to free-text model entry, pre-filled with the current model of the role. It MUST show the reason under the field. The picker MUST also offer a manual-entry row when the listing succeeds. That row MUST stay offered for each filter text. Back from the manual field MUST return to the listing.
 
@@ -98,7 +98,7 @@ The picker MUST commit through `PUT /api/v1/agents/:role`. The body is `{ model,
 ### Requirement: The TUI surfaces the connection and the active and pending agent models
 
 The TUI SHALL render the shared connection identity, and the active model for
-conversation and sandbox, from the local server: the connection from
+conversation, sandbox, and observer, from the local server: the connection from
 the boot state (`GET /api/v1/server`, at the ready edge), and the role models
 with each pending selection from the agent list (`GET /api/v1/agents`). The
 server has no notification stream, thus the TUI SHALL read the agent list again
@@ -109,7 +109,7 @@ until a read shows that it applied.
 #### Scenario: Status shows the connection and all role models
 
 - **WHEN** the runtime is ready with two distinct resolved model ids
-- **THEN** the TUI shows provider, mode, and the active conversation and sandbox models without requiring the user to inspect config
+- **THEN** the TUI shows provider, mode, and the active conversation, sandbox, and observer models without requiring the user to inspect config
 
 #### Scenario: Pending switch is visible, not silent
 
@@ -203,14 +203,14 @@ The listing of `GET /api/v1/models` MUST read at most 8 MiB of one page. A longe
 
 ### Requirement: Each agent has a saved model choice on the shared connection
 
-The `models` config block MUST carry an `agents` map with the roles `conversation` (the chat agent and its sub-agents) and `sandbox` (the step agents, the data profile, the run synthesis, and the step metadata). Each entry is the saved choice of the role. An entry MUST NOT name its own provider or endpoint. A key of a role that does not exist MUST NOT stop the load of the file.
+The `models` config block MUST carry an `agents` map with the roles `conversation` (the chat agent and its sub-agents), `sandbox` (the step agents, the data profile, the run synthesis, and the step metadata), and `observer` (the observation log of a chat thread). Each entry is the saved choice of the role. An entry MUST NOT name its own provider or endpoint. A key of a role that does not exist MUST NOT stop the load of the file.
 
 A saved choice has one of these values:
 
 - a model id of the one configured connection (`model-connection`)
-- `null`, which is Auto: the role runs the model that the proxy elects (`default-model-election`), under the check of the provider family. Auto is valid only for a cliproxy connection. Under a direct connection, `null` counts as no choice.
+- `null`, which is Auto: the role runs the model that the proxy elects (`default-model-election`), under the check of the provider family. For `observer`, Auto is its default (see "The observer defaults to the small model of the provider"). Auto is valid only for a cliproxy connection. Under a direct connection, `null` counts as no choice.
 
-A role with no entry takes `harness.model`, the older setting for all roles, as its choice. With no `harness.model`, the role has no choice. A choice of the role, also Auto, MUST win over `harness.model`. The setup gate, the boot, and the agent view MUST read the choice with the same rule.
+A role with no entry takes `harness.model`, the older setting for all roles, as its choice. The `observer` role takes its default in place of `harness.model`. With no `harness.model`, the role has no choice. A choice of the role, also Auto, MUST win over `harness.model`. The setup gate, the boot, and the agent view MUST read the choice with the same rule.
 
 A boot that runs without the gate MUST elect the model of a role with no choice under a cliproxy connection. Under a direct connection, it MUST fail with `model_required`, which names each such role. The composition MUST make one chat-provider instance for each distinct model and effort, and one stable swappable handle for each role. Each consumer of the model identity of a role MUST get the resolved value.
 
@@ -229,7 +229,12 @@ A boot that runs without the gate MUST elect the model of a role with no choice 
 #### Scenario: One `harness.model` serves each role
 
 - **WHEN** `models.agents` is absent and `harness.model` names one id
-- **THEN** each role resolves to that id, and no role is without a choice
+- **THEN** `conversation` and `sandbox` resolve to that id, and `observer` runs the small model of the provider
+
+#### Scenario: Direct mode takes the small model of the provider
+
+- **WHEN** a direct anthropic connection has `harness.model`, and `models.agents` names no `observer`
+- **THEN** `observer` runs `claude-haiku-5-5`
 
 #### Scenario: Direct mode requires each role
 
@@ -279,3 +284,87 @@ state SHALL defer.
 
 - **WHEN** a harness consumer captured the sandbox provider handle at registration and sandbox is switched while idle
 - **THEN** its next call reaches the new inner provider through that same captured handle
+
+### Requirement: The observer defaults to the small model of the provider
+
+The table of the known providers MUST give a conventional small model next to the conventional default model, where the convention is clear: `claude-haiku-5-5` for `anthropic`, `gpt-5-mini` for `openai`, and `gemini-2.5-flash` for `google`. An `observer` role with no choice, or with Auto, MUST run the small model of the configured provider.
+
+#### Scenario: An observer with no choice runs Haiku
+
+- **GIVEN** a cliproxy/anthropic connection, and `models.agents` with no `observer`
+- **WHEN** the runtime boots
+- **THEN** `observer` runs `claude-haiku-5-5`
+
+#### Scenario: Auto replaces a model that the user chose
+
+- **GIVEN** a ready runtime whose observer runs a model that the user chose
+- **WHEN** a client saves Auto for `observer`
+- **THEN** the observer runs the small model of the provider
+
+### Requirement: A provider with no small model gives the observer the chat model
+
+When the provider has no small model, the `observer` with no choice, or with Auto, MUST take the choice of `conversation`. Thus the observer runs the chat model, and the boot does not fail for the observer. A live switch of the chat model MUST move such an observer to the same model.
+
+#### Scenario: A provider with no small model falls back to the chat model
+
+- **GIVEN** a connection of the provider `qwen`, and no observer choice
+- **WHEN** the runtime boots
+- **THEN** `observer` runs the model of `conversation`, and the boot does not fail
+
+#### Scenario: A live switch of the chat model moves the observer
+
+- **GIVEN** a ready runtime of the provider `qwen`, and no observer choice
+- **WHEN** a client switches `conversation` to `qwen3-max`
+- **THEN** `observer` runs `qwen3-max`
+
+### Requirement: The runtime gives the observer model to the harness
+
+The boot MUST resolve the `observer` role with its own effort, make one stable swappable provider handle for it, and give that provider and its model id to the harness as the observer of the chat runtime. No catalog role runs on `observer`. The default effort of `observer` MUST be `low`.
+
+#### Scenario: The chat and the observer run on two models
+
+- **GIVEN** `models.agents` set to `{ conversation: "claude-opus-5-5", observer: "claude-haiku-5-5" }`
+- **WHEN** a chat turn runs a pass of the observation log
+- **THEN** the observer request goes to `claude-haiku-5-5`, and the requests of the chat go to `claude-opus-5-5`
+
+### Requirement: A pin of setup does not reach the observer
+
+A model that setup pins for each role MUST reach only `conversation` and `sandbox`. The `observer` keeps its own choice or its default: the small model of the provider, else the choice of `conversation`.
+
+#### Scenario: A pin keeps the observer on the small model
+
+- **GIVEN** a direct anthropic setup with the answered model `claude-sonnet-5`
+- **WHEN** setup writes the connection
+- **THEN** `models.agents` holds `claude-sonnet-5` for `conversation` and `sandbox`, and no `observer` key, thus `observer` runs `claude-haiku-5-5`
+
+### Requirement: Setup answers the observer model
+
+`inflexa setup` MUST take the observer model as the answer `--observer-model`, or `connection.observerModel` in a `--config` file. Setup MUST check the answered observer model as it checks the answered `--model`, and a model that the endpoint does not serve MUST fail the run. A direct connection MUST write the observer model in the same write as the connection. Setup MUST show which model the observer uses.
+
+#### Scenario: Setup shows the observer model
+
+- **GIVEN** a batch direct run to `deepseek` with `--model deepseek-chat`, and no observer model
+- **WHEN** setup ends
+- **THEN** the output says that the observer uses `deepseek-chat`
+
+#### Scenario: A direct observer model that the endpoint does not serve writes nothing
+
+- **GIVEN** a batch direct run whose observer model the endpoint does not serve
+- **WHEN** setup checks the answers
+- **THEN** the run fails, and the config does not change
+
+#### Scenario: The observer model lands with the connection
+
+- **GIVEN** a batch direct run with `--observer-model small-1`
+- **WHEN** setup writes the connection
+- **THEN** `models.agents.observer` is `small-1`
+
+### Requirement: The agent view says which agent takes Auto
+
+Each agent view MUST give `auto`: true when the agent can take Auto, which is a cliproxy connection. The model picker MUST offer Auto only to an agent whose `auto` is true. The Auto row of `observer` MUST say that it runs the small model of the provider, else the chat model.
+
+#### Scenario: The observer of a provider with no small model shows Auto
+
+- **GIVEN** a cliproxy connection of the provider `qwen`
+- **WHEN** a client reads the agents
+- **THEN** each agent gives `auto: true`, and `observer` shows the saved choice Auto

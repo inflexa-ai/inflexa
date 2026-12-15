@@ -316,7 +316,7 @@ The module of the tracker MUST import only types from outside `src/contracts/`. 
 
 #### Scenario: A frame with no invocation id changes nothing
 
-- **GIVEN** a frame of a sub-agent whose source has no `invocationId`, for example a frame of the compaction exchange
+- **GIVEN** a frame of a sub-agent whose source has no `invocationId`
 - **WHEN** the tracker reads it
 - **THEN** the tracker gives `null`, and no part holds an entry for it
 

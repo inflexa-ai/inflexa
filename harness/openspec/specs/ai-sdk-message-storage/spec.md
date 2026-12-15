@@ -190,9 +190,9 @@ A provider reads only its own namespace. Thus the two keys ride in the stored ro
 
 ### Requirement: A compaction marks its messages
 
-The harness MUST mark each message of a compaction exchange with the id of the compaction, in the harness `providerOptions` namespace. It MUST mark a compaction marker with these values in the same namespace:
+The harness MUST mark a compaction marker with these values in the harness `providerOptions` namespace:
 
-- the kind `summary`
+- the kind `observation`
 - the id of the compaction
 - the trigger, `turn-start` or `mid-turn`
 - `tokensBefore`, the input tokens of the last request before the compaction
@@ -200,9 +200,11 @@ The harness MUST mark each message of a compaction exchange with the id of the c
 
 A marker carries no figure of the new view, because no request reported one yet. A marker from before this change has no trigger, and it carries an estimate of the new view. The helper MUST still read such a marker, and it MUST ignore that estimate.
 
-The harness writes no drop marker. Harness 0.40.0 and later versions wrote drop markers into stored threads. Thus the helper MUST still read a drop marker with the count of the turns that the view keeps.
+The harness writes no drop marker, no summary marker, and no exchange message. Older harness versions wrote them into stored threads. Thus the helper MUST still read a drop marker with the count of the turns that the view keeps, a summary marker with its figures, and the id of the compaction on each message of an exchange.
 
-A marker and the request of an exchange MUST carry the synthetic marker. Thus no turn-boundary reader reads one of them as a user start. They MUST NOT carry the record marker, because the display shows a marker through its own divider and shows no exchange message.
+The text of an observation marker is a header line and then the full log. A pure helper MUST give the log of a marker: the text after the header of an observation marker, and the whole text of a summary marker.
+
+A marker MUST carry the synthetic marker, and so does the stored request of an older exchange. Thus no turn-boundary reader reads one of them as a user start. They MUST NOT carry the record marker, because the display shows a marker through its own divider and shows no exchange message.
 
 A mark on an assistant message MUST merge into the harness namespace, and it MUST keep each other namespace. Thus a signed thinking signature in the `anthropic` namespace survives the mark.
 
@@ -210,15 +212,21 @@ A pure helper set MUST make each mark and read it back. A message without the ke
 
 #### Scenario: A marker round-trips
 
-- **GIVEN** a summary marker that the store appended
-- **WHEN** the row is read back and the helper reads it
-- **THEN** it gives the kind `summary`, the id, the trigger, `tokensBefore`, and the duration
+- **GIVEN** an observation marker that the store appended
+- **WHEN** the row is read back and the helpers read it
+- **THEN** it gives the kind `observation`, the id, the trigger, `tokensBefore`, the duration, and the log
 
 #### Scenario: An older marker reads with no trigger
 
 - **GIVEN** a stored summary marker with no trigger and with an estimate of the new view
 - **WHEN** the helper reads the row
 - **THEN** it gives a summary marker with no trigger and no estimate of the new view
+
+#### Scenario: A stored summary marker gives its text as the log
+
+- **GIVEN** a stored summary marker
+- **WHEN** the helper reads its log
+- **THEN** it gives the whole text of the marker
 
 #### Scenario: A stored drop marker still reads
 
@@ -234,9 +242,9 @@ A pure helper set MUST make each mark and read it back. A message without the ke
 
 #### Scenario: A mark keeps the signature
 
-- **GIVEN** an assistant message of an exchange with a reasoning part that carries an `anthropic` signature
-- **WHEN** the harness marks the message
-- **THEN** the marked message carries the exchange mark and the same signature
+- **GIVEN** an assistant message with a reasoning part that carries an `anthropic` signature
+- **WHEN** the harness marks the input tokens of its request on the message
+- **THEN** the marked message carries the figure and the same signature
 
 #### Scenario: A plain message is no marker
 
@@ -245,7 +253,7 @@ A pure helper set MUST make each mark and read it back. A message without the ke
 
 #### Scenario: The marks never reach the wire
 
-- **GIVEN** a request whose messages hold a summary marker
+- **GIVEN** a request whose messages hold an observation marker
 - **WHEN** the Anthropic provider renders the request
 - **THEN** the body holds the text of the marker, and no key of the harness namespace
 
