@@ -12,10 +12,10 @@ bounded document — never by decoding a file in full.
 Decoding SHALL be split by what it needs. Prefix-sufficient readouts — magic-byte
 identification, delimiter sniffing, compressed-prefix peeks, text header lines — SHALL run
 in the harness process over the workspace read seam, as ordinary linted TypeScript.
-The DOCX and XLSX readouts, which read a document under a byte cap and a zip entry under a
-cap, SHALL run in a decode worker of the host (see the host-memory-bounds spec). The
-containers whose parser allocates memory that no worker limit bounds — Parquet, the HDF5
-family (HDF5, h5ad, loom), and PDF — SHALL decode in the sandbox. That decoder SHALL ship as a linted, test-covered Python package
+The Parquet readout, which reads the table metadata on the path of `read_table` under its
+16 MiB cap, and the DOCX and XLSX readouts, which read a document under a byte cap and a zip
+entry under a cap, SHALL run in a decode worker of the host (see the host-memory-bounds
+spec). The HDF5 family (HDF5, h5ad, loom) and PDF SHALL decode in the sandbox. That decoder SHALL ship as a linted, test-covered Python package
 asset — not as an inline source string assembled at runtime, which is unlintable,
 untestable, and invisible to review. A wrapped container SHALL read as a prefix. With a lease
 that holds no sandbox, a sandbox readout SHALL carry a reason that names the missing sandbox.
@@ -49,9 +49,16 @@ issue one command per input file to discover structure.
 - **THEN** the readout SHALL run in the harness over the workspace read seam
 - **AND** SHALL NOT require a sandbox round trip
 
+#### Scenario: A Parquet schema reads in the host
+
+- **WHEN** the scan reads the schema of a Parquet file of at most 16 MiB
+- **THEN** the readout SHALL run in a decode worker of the host on the path of `read_table`, with no row decoded
+- **AND** SHALL carry the column names and the row count
+- **AND** SHALL NOT require a sandbox round trip
+
 #### Scenario: A binary container decodes in the sandbox via the packaged decoder
 
-- **WHEN** the scan reads the schema of a Parquet file
+- **WHEN** the scan reads the structure of an h5ad file
 - **THEN** the readout SHALL run in the sandbox through the shipped Python decoder package
 - **AND** that decoder SHALL exist as reviewable source files, not a string literal
 
@@ -87,7 +94,7 @@ issue one command per input file to discover structure.
 
 ### Requirement: A host container readout reads a bounded part of the file
 
-A container readout in the host MUST read only a bounded part of its file. A DOCX or XLSX readout MUST read the file only up to a byte cap. A zip entry MUST decompress to at most a cap. The readouts of one scan MUST hold at most one decode slot. A readout past a bound MUST give a reason and MUST NOT fail the scan.
+A container readout in the host MUST read only a bounded part of its file. A Parquet readout MUST read the file only up to the table cap of `read_table`, and a DOCX or XLSX readout only up to a byte cap. A zip entry MUST decompress to at most a cap. The readouts of one scan MUST hold at most one decode slot. A readout past a bound MUST give a reason and MUST NOT fail the scan. The reason of a file past its byte cap MUST tell the agent to acquire a sandbox to read the file.
 
 #### Scenario: A zip bomb in a document
 

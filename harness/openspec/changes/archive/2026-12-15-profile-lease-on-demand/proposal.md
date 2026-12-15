@@ -6,11 +6,13 @@ Each data profile leases a sandbox of 2 CPUs and 4 GB before its header readouts
 
 ## What Changes
 
-- The body acquires the lease of the profile only when a readout target is a Parquet file, an HDF5-family container (HDF5, h5ad, loom), or a PDF. A profile of text, table, VCF, BAM header, DOCX, and XLSX inputs runs with no lease.
+- The body acquires the lease of the profile only when a readout target is an HDF5-family container (HDF5, h5ad, loom) or a PDF. A profile of text, table, VCF, BAM header, Parquet, DOCX, and XLSX inputs runs with no lease.
 - The profiler starts with no sandbox when the body acquired none. It works with the host tools (the read tools and `run_script`), and it acquires a sandbox with `acquire_sandbox` only for what the host cannot read or for a shell command. Its seed says whether a sandbox is held, and its prompt stops the push to `head` and Python.
-- The DOCX header readout moves from the Python decoder in the sandbox to a decode worker in the host, and an XLSX readout is new there. Both read a bounded zip. The Python decoder keeps Parquet, the HDF5 family, and PDF, and its DOCX reader is deleted. The parsers of those three allocate memory that the heap limit of a worker does not bound, thus they stay in the sandbox.
+- The Parquet and DOCX header readouts move from the Python decoder in the sandbox to a decode worker in the host, and an XLSX readout is new there. Parquet reads on the path of `read_table`, under its 16 MiB cap. DOCX and XLSX read a bounded zip. The Python decoder keeps the HDF5 family and PDF, and its Parquet and DOCX readers are deleted.
 - Each decode worker gets a wall-clock deadline. A task past it ends its worker, and its caller gets the failure `timed_out`.
 - The zip reads of the host refuse an index with more entries than its bytes hold, an entry that understates its size, and a second copy of an entry name.
+- A Parquet decode in the host refuses metadata that declares more list elements than its bytes, before the reader parses it. This covers `read_table`, the report resolver, and the profile readout.
+- A recovery of a profile after a stop during or after its readouts skips the Parquet readout in the host. A step records the result of the readouts, thus a recovery after them keeps the seed of the agent.
 - **BREAKING** (internal contract): the requirement "The profiler sandbox has a fixed size" changes. The size stays fixed, but the body acquires it only on demand, and the agent can run with no lease.
 
 ## Capabilities
@@ -22,7 +24,7 @@ None.
 ### Modified Capabilities
 
 - `data-profile-init`: the lease of the profile is acquired on demand, not before each readout and agent run.
-- `input-scan-manifest`: DOCX and XLSX decode in a bounded host worker. Parquet, the HDF5 family, and PDF decode in the sandbox.
+- `input-scan-manifest`: Parquet, DOCX, and XLSX decode in a bounded host worker. The HDF5 family and PDF decode in the sandbox.
 - `host-memory-bounds`: a decode worker has a wall-clock deadline.
 - `data-profile-observation`: the body emits `sandbox-init` only when it acquires a sandbox.
 
