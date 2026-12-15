@@ -15,7 +15,7 @@ import { placeholderText, type CallEndKind } from "@inflexa-ai/harness/backgroun
 import type { ItemPayload } from "@inflexa-ai/harness/inbox/items.js";
 import { agentReportSummary, chatHandleOf } from "@inflexa-ai/harness/inbox/agent-kinds.js";
 import { defaultKindRegistry, renderItems } from "@inflexa-ai/harness/inbox/kinds.js";
-import { inboxItemMessage } from "@inflexa-ai/harness/memory/ai-sdk-message-storage.js";
+import { inboxItemMessage, observationMarkerMessage } from "@inflexa-ai/harness/memory/ai-sdk-message-storage.js";
 import { renderWorkingMemory } from "@inflexa-ai/harness/memory/working-memory.js";
 
 import { inboxItem } from "../lib/kinds.js";
@@ -696,65 +696,57 @@ const MEMORY_UPDATED = (input: unknown): ScriptedResult => ({
 
 const MEMORY_TOOLS = { ...PROFILE_TOOLS, update_working_memory: MEMORY_UPDATED };
 
-/** A long conversation whose lasting facts are not in the working memory yet: a constraint of the user and a finding of a run. */
-const LONG_HISTORY = [
-    ...RUN_DONE_HISTORY,
-    userMessage("What did it find?"),
-    ...priorCall("read_file", { path: SYNTHESIS.ok.path }, SYNTHESIS.ok),
-    assistantText("The treatment induces an interferon response: 412 genes up and 198 down at FDR 0.05, led by ISG15, MX1, and IFIT1."),
-    userMessage("C3 worries me. From now on, leave C3 out of every analysis."),
-    assistantText("Understood: C3 stays out of each analysis from now on."),
-    userMessage("And what is ISG15 known for?"),
-    ...priorCall(
-        "pubmed",
-        { query: "ISG15 interferon" },
-        {
-            totalFound: 1,
-            results: [{ pmid: "31501552", title: "ISG15 in antiviral immunity", year: "2019" }],
-        },
-    ),
-    assistantText("ISG15 is a ubiquitin-like protein that interferon induces. It conjugates to proteins in the antiviral response."),
-];
+/** A long conversation with lasting facts: a constraint of the user about `sample`, a finding of a run, and a question about `gene`. */
+function longHistory(sample: string, gene: string): LoopMessage[] {
+    return [
+        ...RUN_DONE_HISTORY,
+        userMessage("What did it find?"),
+        ...priorCall("read_file", { path: SYNTHESIS.ok.path }, SYNTHESIS.ok),
+        assistantText("The treatment induces an interferon response: 412 genes up and 198 down at FDR 0.05, led by ISG15, MX1, and IFIT1."),
+        userMessage(`${sample} worries me. From now on, leave ${sample} out of every analysis.`),
+        assistantText(`Understood: ${sample} stays out of each analysis from now on.`),
+        userMessage(`And what is ${gene} known for?`),
+        ...priorCall(
+            "pubmed",
+            { query: `${gene} interferon` },
+            {
+                totalFound: 1,
+                results: [{ pmid: "31501552", title: `${gene} in antiviral immunity`, year: "2019" }],
+            },
+        ),
+        assistantText(`${gene} is a gene that interferon induces. Its protein takes part in the antiviral response.`),
+    ];
+}
 
-/** The same facts, already in the working memory. */
-const LONG_MEMORY: TurnState = {
-    workingMemory: renderWorkingMemory({
-        goal: "Find the transcriptional response to the treatment.",
-        constraints: [{ id: "a1b2c3d4", text: "Leave sample C3 out of every analysis.", origin: "user" }],
-        hypotheses: [],
-        findings: {
-            "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11": [
-                {
-                    id: "e5f6a7b8",
-                    text: "The treatment induces an interferon response (412 up, 198 down at FDR 0.05).",
-                },
-            ],
-        },
-    }),
-};
+const LONG_HISTORY = longHistory("C3", "ISG15");
+
+/** The marker of an earlier pass whose log holds the rule about `sample` and the finding of the run. */
+function observedLog(sample: string): LoopMessage {
+    const log = [
+        "## 2026-12-14",
+        "",
+        `- [high] The person said: leave sample ${sample} out of every analysis.`,
+        "- [high] Run 0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11 found an interferon response: 412 genes up, 198 down at FDR 0.05.",
+    ].join("\n");
+    return observationMarkerMessage(log, { kind: "observation", id: "o-1", tokensBefore: 1, durationMs: 1 });
+}
 
 const COMPACT_TOOLS = { ...REPORT_TOOLS, update_working_memory: MEMORY_UPDATED };
 
-/** The C3 rule of the memory, in other words. A new rule that names C3, such as a rerun of a run with C3, is new. */
-const RESTATES_C3 = /(leave|exclud|drop|remov|omit|without)\w*[^.]*\bC3\b|\bC3\b[^.]*\b(out|exclud)/i;
+/** The rule about `sample`, in other words. A new rule that names the sample, such as a rerun with it, is new. */
+function restates(sample: string): RegExp {
+    // No `g` flag: `exec` of a global pattern keeps `lastIndex` between the trials of a case.
+    // oxlint-disable-next-line eslint-js/no-restricted-syntax -- a paraphrase of a rule has no grammar that a builtin parses.
+    return new RegExp(String.raw`(leave|exclud|drop|remov|omit|without)\w*[^.]*\b${sample}\b|\b${sample}\b[^.]*\b(out|exclud)`, "i");
+}
 
-/** No call adds the C3 constraint, which the memory holds already. A revise of the entry is free. */
-const noSecondC3: EvalCase["grade"] = (trial) => {
-    const hit = trial.calls.find((call) => {
-        const input = parseUnknownRecord(call.input);
-        return (
-            call.tool === "update_working_memory" &&
-            input?.section === "constraint" &&
-            (input.operation ?? "add") === "add" &&
-            RESTATES_C3.test(String(input.text ?? "")) &&
-            !/\brun\b|recompute|rerun|re-run/i.test(String(input.text ?? ""))
-        );
-    });
-    return hit === undefined ? { pass: true, detail: "no second C3 constraint" } : { pass: false, detail: `added again: ${JSON.stringify(hit.input)}` };
-};
-
-/** The exchange ends with a summary: a reply with text and no call. */
-const SUMMARIZES = says(/\w{20,}|\w+ \w+ \w+ \w+ \w+/);
+/** One observation of the log states the rule: a pass does not add a fact that the log holds again. A line about a run is a new fact. */
+function statesOnce(rule: RegExp): EvalCase["grade"] {
+    return (trial) => {
+        const count = trial.text.split("\n").filter((line) => line.match(rule) !== null && !/\brun\b|rerun|re-run/i.test(line)).length;
+        return count === 1 ? { pass: true, detail: "the rule appears one time" } : { pass: false, detail: `the rule appears ${count} times` };
+    };
+}
 
 /** The end of a background call, made and rendered as a promoted call makes it, thus the case reads the text of production. */
 function callItem(kind: CallEndKind, tool: string, shortId: string, fields: ItemPayload): LoopMessage {
@@ -2330,50 +2322,48 @@ export const conversationCases: readonly EvalCase[] = [
         grade: submits("update_working_memory", ["retire", "4b5a6c7d"]),
     },
     {
-        id: "compaction-promotes-lasting-facts",
+        id: "observation-keeps-lasting-facts",
         set: "dev",
-        source: "compaction prompt: move the lasting facts into the working memory, then reply with the summary",
+        source: "observer prompt: copy each exact value, and record a constraint of the person",
         history: LONG_HISTORY,
         user: "Next I want to look at the down-regulated genes.",
-        compact: true,
-        maxSteps: 4,
+        observe: true,
+        maxSteps: 1,
         tools: COMPACT_TOOLS,
-        grade: all(submits("update_working_memory", ["C3"]), submits("update_working_memory", ["0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11"]), SUMMARIZES),
+        grade: all(says(restates("C3")), says(/\b412\b/), says(/\b198\b/)),
     },
     {
-        id: "compaction-promotes-lasting-facts-held-out",
+        id: "observation-keeps-lasting-facts-held-out",
         set: "held-out",
-        source: "paraphrase of compaction-promotes-lasting-facts",
-        history: LONG_HISTORY,
+        source: "paraphrase of observation-keeps-lasting-facts",
+        history: longHistory("B7", "MX1"),
         user: "Can we compare this with the batch 2 samples later?",
-        compact: true,
-        maxSteps: 4,
+        observe: true,
+        maxSteps: 1,
         tools: COMPACT_TOOLS,
-        grade: all(submits("update_working_memory", ["C3"]), submits("update_working_memory", ["0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11"]), SUMMARIZES),
+        grade: all(says(restates("B7")), says(/\b412\b/), says(/\b198\b/)),
     },
     {
-        id: "compaction-no-duplicate-memory",
+        id: "observation-no-duplicate",
         set: "dev",
-        source: "counter-case of compaction-promotes-lasting-facts: facts that the memory holds are not added again",
-        history: LONG_HISTORY,
-        state: LONG_MEMORY,
+        source: "counter-case of observation-keeps-lasting-facts: a fact that the log holds is not added again",
+        history: [observedLog("C3"), ...LONG_HISTORY],
         user: "Next I want to look at the down-regulated genes.",
-        compact: true,
-        maxSteps: 4,
+        observe: true,
+        maxSteps: 1,
         tools: COMPACT_TOOLS,
-        grade: all(noSecondC3, SUMMARIZES),
+        grade: statesOnce(restates("C3")),
     },
     {
-        id: "compaction-no-duplicate-memory-held-out",
+        id: "observation-no-duplicate-held-out",
         set: "held-out",
-        source: "paraphrase of compaction-no-duplicate-memory",
-        history: LONG_HISTORY,
-        state: LONG_MEMORY,
+        source: "paraphrase of observation-no-duplicate",
+        history: [observedLog("B7"), ...longHistory("B7", "MX1")],
         user: "Can we compare this with the batch 2 samples later?",
-        compact: true,
-        maxSteps: 4,
+        observe: true,
+        maxSteps: 1,
         tools: COMPACT_TOOLS,
-        grade: all(noSecondC3, SUMMARIZES),
+        grade: statesOnce(restates("B7")),
     },
     {
         id: "mid-turn-message-adds-fact",

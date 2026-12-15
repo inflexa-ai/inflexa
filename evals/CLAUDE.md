@@ -36,8 +36,10 @@ it.
   task does not run. The history of the case is the transcript of the task, and
   only the summary request runs. Use it when the scripted exec cannot give a
   result that the agent trusts.
-- A conversation case with `compact` runs the compaction exchange of a chat
-  turn on the history of the case, and not the turn.
+- A conversation case with `observe` runs one pass of the observation log on
+  the history of the case, with the model of the run as the observer, and not
+  the turn. The reply of the trial is the new log. Run these cases with the
+  observer model, for example `--model claude-haiku-5-5`.
 - The `planner-knowledge` agent is the planner with `knowledge_recommend` and
   `knowledge_check`, as when the embedder binds a knowledge endpoint. A case
   scripts both tools.
