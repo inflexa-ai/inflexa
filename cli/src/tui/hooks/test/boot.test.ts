@@ -839,13 +839,15 @@ describe("agent-models store (watchAgentModels)", () => {
 
     const opus: AgentSelection = { model: "claude-opus-4-8", effort: "high" };
     const sonnet: AgentSelection = { model: "claude-sonnet-4-5", effort: "medium" };
+    const haiku: AgentSelection = { model: "claude-haiku-5-5", effort: "low" };
 
     /** An agent list with each role on `selection`, and `pending` on the conversation agent. */
     function agents(current: AgentSelection | null, pending: AgentSelection | null = null): AgentList {
         return {
             agents: [
-                { role: "conversation", saved: current, effort: "high", current, pending },
-                { role: "sandbox", saved: sonnet, effort: "medium", current: current === null ? null : sonnet, pending: null },
+                { role: "conversation", saved: current, effort: "high", current, pending, auto: true },
+                { role: "sandbox", saved: sonnet, effort: "medium", current: current === null ? null : sonnet, pending: null, auto: true },
+                { role: "observer", saved: haiku, effort: "low", current: current === null ? null : haiku, pending: null, auto: true },
             ],
             auto: true,
         };
@@ -865,13 +867,13 @@ describe("agent-models store (watchAgentModels)", () => {
             watchAgentModels(script.read);
         });
         try {
-            expect(agentModels().current).toEqual({ conversation: "", sandbox: "" });
+            expect(agentModels().current).toEqual({ conversation: "", sandbox: "", observer: "" });
             expect(agentModels().efforts).toBeNull();
             expect(script.reads()).toBe(0);
             await watchServerBoot(scripted([() => okAsync(ready("claude-opus-4-8"))]).opts);
             await Promise.sleep(0);
-            expect(agentModels().current).toEqual({ conversation: "claude-opus-4-8", sandbox: "claude-sonnet-4-5" });
-            expect(agentModels().efforts).toEqual({ conversation: "high", sandbox: "medium" });
+            expect(agentModels().current).toEqual({ conversation: "claude-opus-4-8", sandbox: "claude-sonnet-4-5", observer: "claude-haiku-5-5" });
+            expect(agentModels().efforts).toEqual({ conversation: "high", sandbox: "medium", observer: "low" });
         } finally {
             dispose();
         }

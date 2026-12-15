@@ -71,6 +71,7 @@ async function chatTurn(analysisId: string, threadId: string, script: readonly S
                 pool: emptyPool,
                 agents: { forThread: () => ok(fixedTurnAgent(conversation)) },
                 provider: model.provider,
+                observer: { provider: scriptedModel([]).provider, model: "small-test" },
                 usageRecorder: createUsageRecorder(),
             }),
             session: buildChatSession(analysisId, threadId),

@@ -866,7 +866,7 @@ export function App(props: AppProps): JSX.Element {
                         listingFailure={listing.models === null ? listing.reason : undefined}
                         current=""
                         currentEffort={next.effort}
-                        auto={agents.value.auto}
+                        auto={next.auto}
                         save={(choice) => saveAgentSelection(next.role, choice)}
                         onSaved={() => {
                             dialogClose();

@@ -75,9 +75,9 @@ export type ModelCandidate = { id: string; created?: number };
  * Families without a confident convention carry none.
  */
 const MODEL_FAMILIES = [
-    { family: "claude", provider: "anthropic", conventionalDefault: "claude-sonnet-5" },
-    { family: "gpt", provider: "openai", conventionalDefault: "gpt-5" },
-    { family: "gemini", provider: "google", conventionalDefault: "gemini-2.5-pro" },
+    { family: "claude", provider: "anthropic", conventionalDefault: "claude-sonnet-5", conventionalSmall: "claude-haiku-5-5" },
+    { family: "gpt", provider: "openai", conventionalDefault: "gpt-5", conventionalSmall: "gpt-5-mini" },
+    { family: "gemini", provider: "google", conventionalDefault: "gemini-2.5-pro", conventionalSmall: "gemini-2.5-flash" },
     { family: "qwen", provider: "qwen" },
 ] as const;
 
@@ -89,6 +89,15 @@ const MODEL_FAMILIES = [
 export function conventionalDefaultModel(provider: string): string | null {
     const entry = MODEL_FAMILIES.find((f) => f.provider === provider);
     return entry !== undefined && "conventionalDefault" in entry ? entry.conventionalDefault : null;
+}
+
+/**
+ * The provider slug's conventional small model id, the default of the `observer` role, or `null` when the slug has no
+ * entry or no clear convention. The same rot risk as {@link conventionalDefaultModel} applies.
+ */
+export function conventionalSmallModel(provider: string): string | null {
+    const entry = MODEL_FAMILIES.find((f) => f.provider === provider);
+    return entry !== undefined && "conventionalSmall" in entry ? entry.conventionalSmall : null;
 }
 
 /**

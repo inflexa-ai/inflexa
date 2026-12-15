@@ -684,6 +684,7 @@ describe("resolveAgentEfforts — defaults and overrides", () => {
         expect(resolveAgentEfforts()).toEqual({
             conversation: "high",
             sandbox: "medium",
+            observer: "low",
         });
         expect(resolveAgentEfforts()).toEqual({ ...DEFAULT_AGENT_EFFORTS });
     });
@@ -693,6 +694,7 @@ describe("resolveAgentEfforts — defaults and overrides", () => {
         expect(resolveAgentEfforts()).toEqual({
             conversation: "high",
             sandbox: "xhigh",
+            observer: "low",
         });
     });
 
@@ -716,7 +718,7 @@ describe("a config file with a role that does not exist", () => {
             maxRetries: 4,
             agents: { conversation: "claude-opus-5-5", sandbox: "claude-sonnet-5-5" },
         });
-        expect(resolveAgentEfforts()).toEqual({ conversation: "high", sandbox: "low" });
+        expect(resolveAgentEfforts()).toEqual({ conversation: "high", sandbox: "low", observer: "low" });
     });
 });
 
@@ -729,8 +731,22 @@ describe("savedModelChoice — the one rule of the gate, the boot, and the agent
         ["Auto under a direct connection is no choice", "direct", { conversation: null, sandbox: "own" }, null, undefined, ["conversation"]],
         ["Auto under a direct connection falls to `harness.model`", "direct", { conversation: null }, "old", "old", []],
     ] as const)("%s", (_name, mode, agents, harnessModel, conversation, withNone) => {
-        expect(savedModelChoice({ mode, agents }, harnessModel, "conversation")).toBe(conversation);
-        expect(agentsWithNoChoice({ mode, agents }, harnessModel)).toEqual([...withNone]);
+        expect(savedModelChoice({ mode, agents, provider: "anthropic" }, harnessModel, "conversation")).toBe(conversation);
+        expect(agentsWithNoChoice({ mode, agents, provider: "anthropic" }, harnessModel)).toEqual([...withNone]);
+    });
+
+    test.each([
+        ["scenario: an observer with no choice runs Haiku", "cliproxy", "anthropic", {}, "claude-haiku-5-5"],
+        ["Auto of the observer is the small model of the provider", "cliproxy", "anthropic", { observer: null }, "claude-haiku-5-5"],
+        ["scenario: direct mode takes the small model of the provider", "direct", "anthropic", {}, "claude-haiku-5-5"],
+        ["a model of the observer wins over the small model", "cliproxy", "anthropic", { observer: "claude-haiku-4-5" }, "claude-haiku-4-5"],
+        ["the small model of openai", "direct", "openai", {}, "gpt-5-mini"],
+        ["scenario: a provider with no small model falls back to the chat model", "direct", "qwen", { conversation: "q-1" }, "q-1"],
+        ["the fallback takes `harness.model` through the chat agent", "direct", "qwen", {}, "claude-old"],
+        ["the fallback takes Auto of the chat agent", "cliproxy", "qwen", { conversation: null }, null],
+    ] as const)("%s", (_name, mode, provider, agents, observer) => {
+        expect(savedModelChoice({ mode, agents, provider }, "claude-old", "observer")).toBe(observer);
+        expect(agentsWithNoChoice({ mode, agents, provider }, "claude-old").includes("observer")).toBe(false);
     });
 
     test("Auto is `null` in config.json, and it keeps the choice of the other agent", () => {
@@ -753,6 +769,7 @@ describe("writeAgentSelection — persists the model and the effort in one write
         expect(resolveAgentEfforts()).toEqual({
             conversation: "high",
             sandbox: "low",
+            observer: "low",
         });
     });
 

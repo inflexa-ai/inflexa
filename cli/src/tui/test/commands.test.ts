@@ -51,7 +51,7 @@ import { requestBodyText } from "../../test_support/request_body.ts";
 // test hooks and the reset below keeps one test's seed from bleeding into the next (the same pairing
 // sidebar.render.test.tsx uses for the rail's MODELS section).
 afterEach(() => {
-    __setAgentModelsForTest({ current: { conversation: "", sandbox: "" }, efforts: null, pending: new Map() });
+    __setAgentModelsForTest({ current: { conversation: "", sandbox: "", observer: "" }, efforts: null, pending: new Map() });
     __setBootStateForTest({ phase: "idle" });
 });
 
@@ -70,8 +70,8 @@ describe("modelStatusLines", () => {
     test("ready: spells out the cliproxy connection and each agent's live model and effort", () => {
         __setBootStateForTest({ phase: "ready", model: "claude-opus-4-8", connection: { provider: "anthropic", mode: "cliproxy" } });
         __setAgentModelsForTest({
-            current: { conversation: "claude-opus-4-8", sandbox: "claude-sonnet-4-5" },
-            efforts: { conversation: "high", sandbox: "medium" },
+            current: { conversation: "claude-opus-4-8", sandbox: "claude-sonnet-4-5", observer: "claude-haiku-5-5" },
+            efforts: { conversation: "high", sandbox: "medium", observer: "low" },
             pending: new Map(),
         });
         const lines = modelStatusLines();
@@ -84,7 +84,7 @@ describe("modelStatusLines", () => {
     test("ready: a direct connection glosses the user-configured endpoint", () => {
         __setBootStateForTest({ phase: "ready", model: "deepseek-chat", connection: { provider: "deepseek", mode: "direct" } });
         __setAgentModelsForTest({
-            current: { conversation: "deepseek-chat", sandbox: "deepseek-reasoner" },
+            current: { conversation: "deepseek-chat", sandbox: "deepseek-reasoner", observer: "claude-haiku-5-5" },
             efforts: null,
             pending: new Map(),
         });
@@ -94,7 +94,7 @@ describe("modelStatusLines", () => {
     test("a scheduled switch renders as current → pending on the agent's line", () => {
         __setBootStateForTest({ phase: "ready", model: "claude-opus-4-8", connection: { provider: "anthropic", mode: "cliproxy" } });
         __setAgentModelsForTest({
-            current: { conversation: "claude-opus-4-8", sandbox: "claude-sonnet-4-5" },
+            current: { conversation: "claude-opus-4-8", sandbox: "claude-sonnet-4-5", observer: "claude-haiku-5-5" },
             efforts: null,
             pending: new Map([["sandbox", { model: "claude-haiku-4-5", effort: "low" }]]),
         });

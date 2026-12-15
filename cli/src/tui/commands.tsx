@@ -379,7 +379,18 @@ export function ThemePicker(): JSX.Element {
 
 /** Display label for an agent in notices and picker titles. */
 function agentLabel(agent: AgentName): string {
-    return agent === "conversation" ? "Chat" : "Sandbox";
+    switch (agent) {
+        case "conversation":
+            return "Chat";
+        case "sandbox":
+            return "Sandbox";
+        case "observer":
+            return "Observer";
+        default: {
+            const exhaustive: never = agent;
+            throw new Error(`unhandled agent: ${String(exhaustive)}`);
+        }
+    }
 }
 
 /**
@@ -452,7 +463,9 @@ export function modelPickerItems(
     current: string | null,
     effortHint: (model: ListedModel) => string | undefined = () => undefined,
     auto: boolean = false,
+    agent?: AgentName,
 ): SelectItem<string>[] {
+    const autoHint = agent === "observer" ? "the small model of the provider, else the chat model" : "the proxy selects the model";
     const row = (m: ListedModel, title: string, mark: string | undefined): SelectItem<string> => ({
         value: m.id,
         title,
@@ -464,7 +477,7 @@ export function modelPickerItems(
         },
     });
     return [
-        ...(auto ? [row(AUTO_ROW, "Auto", current === null ? "current" : "the proxy selects the model")] : []),
+        ...(auto ? [row(AUTO_ROW, "Auto", current === null ? "current" : autoHint)] : []),
         ...models.map((m) => row(m, m.id, m.id === current ? "current" : undefined)),
         { value: MANUAL_MODEL_SENTINEL, title: `Enter a model id manually${GLYPHS.ellipsis}`, pinned: true },
     ];
@@ -532,7 +545,7 @@ export function ModelPickerDialog(props: {
     // A thunk so the fixed-per-mount `props.agent` read lands inside JSX (a tracked scope), satisfying
     // solid/reactivity without destructuring or a disable.
     const title = (): string => {
-        const role = props.agent === "conversation" ? "chat" : "sandbox";
+        const role = agentLabel(props.agent).toLowerCase();
         return props.current === "" ? `Select the ${role} model` : `Switch ${role} model`;
     };
 
@@ -672,6 +685,7 @@ export function ModelPickerDialog(props: {
                                 return shown === null ? undefined : `${GLYPHS.arrowLeft} ${shown} ${GLYPHS.arrowRight}`;
                             },
                             props.auto,
+                            props.agent,
                         )}
                         onCursorChange={setCursorId}
                         footerHint={`${chordLabel(KEYS.left)}${chordLabel(KEYS.right)} effort`}
@@ -740,7 +754,7 @@ async function openModelPicker(ctx: Workspace, agent: AgentName): Promise<void> 
             listingFailure={listing.models === null ? listing.reason : undefined}
             current={view.saved?.model === null ? null : current.model}
             currentEffort={current.effort}
-            auto={agents.value.auto}
+            auto={view.auto}
             save={(selection) => saveAgentSelection(agent, selection)}
             onSaved={() => ctx.closeDialog()}
             onCancel={() => ctx.closeDialog()}
@@ -1575,6 +1589,7 @@ export function modelStatusLines(): string[] {
         `connection: ${boot.connection.provider} ${GLYPHS.middot} ${boot.connection.mode} (${gloss})`,
         agentLine("chat model", "conversation"),
         agentLine("sandbox model", "sandbox"),
+        agentLine("observer model", "observer"),
     ];
 }
 
@@ -3312,6 +3327,13 @@ export const commands: Command[] = [
         description: "Choose the model runs, data profiling, and the sandbox agents use",
         category: "Provider",
         run: (ctx) => openModelPicker(ctx, "sandbox"),
+    },
+    {
+        id: "model.switch-observer",
+        title: "Switch observer model",
+        description: "Choose the model that writes the observation log of a long chat",
+        category: "Provider",
+        run: (ctx) => openModelPicker(ctx, "observer"),
     },
     ...customizeCommands,
     {

@@ -1514,12 +1514,16 @@ export function buildProgram(): Command {
             )
             .option("--base-url <url>", "Direct connections only: the endpoint inflexa sends model requests to, `/v1`-terminated")
             .option(
+                "--observer-model <id>",
+                "The model that writes the observation log of a long chat (default: the small model of the provider, else the chat model)",
+            )
+            .option(
                 "--protocol <wire>",
                 "Direct connections only: the endpoint's wire protocol — anthropic|openai|openai-compatible (inferred from the provider when omitted)",
             )
             .option(
                 "--model <id>",
-                "Model id to pin for all model roles; required for a direct connection in a non-interactive run. " +
+                "Model id to pin for the chat and sandbox roles; required for a direct connection in a non-interactive run. " +
                     "Under cliproxy it is checked against the account only once the proxy is up, so a rejected id fails setup after the stack is provisioned",
             )
             .option(
@@ -1591,6 +1595,7 @@ export function buildProgram(): Command {
                         baseUrl: options.baseUrl,
                         protocol: options.protocol,
                         model: options.model,
+                        observerModel: options.observerModel,
                         authEnv: options.authEnv,
                         authCommand: options.authCommand,
                         authScheme: options.authScheme,

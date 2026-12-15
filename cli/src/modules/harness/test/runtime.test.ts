@@ -46,7 +46,7 @@ import {
     __resetHarnessRuntimeForTest,
     type BootSeams,
 } from "../runtime.ts";
-import { agentProviderInner } from "../agent_switch.ts";
+import { agentProviderInner, currentAgentModels } from "../agent_switch.ts";
 import { modelKeyValue } from "../../customization/credentials.ts";
 import { resolveModelConnection, type AgentEffort, type AgentName, type ResolvedHarnessConfig, type ResolvedModelConnection } from "../config.ts";
 import { present } from "../../../lib/present.ts";
@@ -61,9 +61,16 @@ const backfillLogRecordSchema = z.looseObject({
     op: z.string().optional(),
 });
 
-/** A direct connection to a stubbed OpenAI-compatible endpoint — used by the direct-mode boot tests. */
+/** A direct connection to a provider with no conventional small model, thus each case names its observer model. */
 function directConnection(overrides: Partial<Extract<ResolvedModelConnection, { mode: "direct" }>> = {}): ResolvedModelConnection {
-    return { mode: "direct", provider: "deepseek", baseURL: "https://api.deepseek.com/v1", protocol: "openai-compatible", agents: {}, ...overrides };
+    return {
+        mode: "direct",
+        provider: "deepseek",
+        baseURL: "https://api.deepseek.com/v1",
+        protocol: "openai-compatible",
+        ...overrides,
+        agents: { observer: "deepseek-chat", ...overrides.agents },
+    };
 }
 
 /**
@@ -77,7 +84,7 @@ function saveConnection(connection: Record<string, unknown>): void {
 }
 
 /** One effort for each role, for a case about which roles share a model: the inner key then turns on the model only. */
-const UNIFORM_EFFORTS: Readonly<Record<AgentName, AgentEffort>> = { conversation: "medium", sandbox: "medium" };
+const UNIFORM_EFFORTS: Readonly<Record<AgentName, AgentEffort>> = { conversation: "medium", sandbox: "medium", observer: "medium" };
 
 /** A cliproxy connection with the given provider and optional agent overrides — for the boot resolution tests. */
 function cliproxyConnection(provider: string, agents: ResolvedModelConnection["agents"] = {}): ResolvedModelConnection {
@@ -213,6 +220,7 @@ function recordingSeams(calls: string[]): BootSeams {
                 pool: conversation.pool,
                 agents,
                 provider: conversation.provider,
+                observer: conversation.observer,
                 usageRecorder: deps.core.usageRecorder ?? createNoopUsageRecorder(),
                 askGateway,
             });
@@ -690,6 +698,62 @@ describe("bootHarnessRuntime", () => {
         expect(agentProviderInner(runtime.sandbox.provider)).not.toBe(agentProviderInner(runtime.conversation.provider));
         // An agent override is trusted like harness.model — the proxy /models is never consulted.
         expect(calls).not.toContain("resolveModel");
+    });
+
+    test("scenario: an observer with no choice runs Haiku, and no Auto election or `harness.model` reaches it", async () => {
+        const calls: string[] = [];
+        const runtime = (
+            await bootHarnessRuntime({
+                seams: recordingSeams(calls),
+                config: testConfig({ model: "claude-test-model" }),
+                connection: cliproxyConnection("anthropic", { conversation: null }),
+            })
+        )._unsafeUnwrap();
+
+        expect(runtime.conversation.model).toBe("claude-from-proxy");
+        expect(lastCore?.conversation.observer.model).toBe("claude-haiku-5-5");
+        expect(currentAgentModels().observer).toBe("claude-haiku-5-5");
+    });
+
+    test("scenario: the chat and the observer run on two models — the harness gets the observer provider of its own model", async () => {
+        const runtime = (
+            await bootHarnessRuntime({
+                seams: recordingSeams([]),
+                config: testConfig({ model: null }),
+                connection: cliproxyConnection("anthropic", { conversation: "claude-opus-5-5", sandbox: "claude-opus-5-5", observer: "claude-haiku-4-5" }),
+            })
+        )._unsafeUnwrap();
+
+        expect(lastCore?.conversation.observer.model).toBe("claude-haiku-4-5");
+        expect(lastCore?.conversation.observer.provider).not.toBe(runtime.conversation.provider);
+        expect(runtime.conversation.model).toBe("claude-opus-5-5");
+    });
+
+    test("scenario: a provider with no small model falls back to the chat model — a direct observer runs the chat model", async () => {
+        await awaitOk(
+            bootHarnessRuntime({
+                seams: recordingSeams([]),
+                config: testConfig({ model: null }),
+                connection: directConnection({ agents: { conversation: "deepseek-chat", sandbox: "deepseek-chat", observer: undefined } }),
+            }),
+        );
+
+        expect(lastCore?.conversation.observer.model).toBe("deepseek-chat");
+    });
+
+    test("scenario: a provider with no small model falls back to the chat model — a proxy observer runs the elected chat model", async () => {
+        const calls: string[] = [];
+        const runtime = (
+            await bootHarnessRuntime({
+                seams: { ...recordingSeams(calls), resolveModel: recorded(calls, "resolveModel", () => ok("qwen3-max")) },
+                config: testConfig({ model: null }),
+                connection: cliproxyConnection("qwen", {}),
+            })
+        )._unsafeUnwrap();
+
+        expect(runtime.conversation.model).toBe("qwen3-max");
+        expect(lastCore?.conversation.observer.model).toBe("qwen3-max");
+        expect(calls.filter((call) => call === "resolveModel")).toHaveLength(1);
     });
 
     test("scenario: an Auto role runs the elected model — it wins over `harness.model`, which the role with no choice takes", async () => {

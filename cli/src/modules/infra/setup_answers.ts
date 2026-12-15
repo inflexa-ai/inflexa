@@ -149,6 +149,8 @@ export const setupAnswersSchema = z.strictObject({
             baseURL: urlAnswer().optional(),
             protocol: z.enum(["anthropic", "openai", "openai-compatible"]).optional(),
             model: trimmedAnswer("must not be empty").optional(),
+            /** The model of the observer role. Without it, the observer runs the small model of the provider, else the chat model. */
+            observerModel: trimmedAnswer("must not be empty").optional(),
             auth: setupAuthAnswerSchema.optional(),
         })
         .optional(),
@@ -336,6 +338,7 @@ const ANSWER_QUESTIONS = {
     "connection.baseURL": { flag: "--base-url", at: "leaf", block: "connection", leaf: "baseURL" },
     "connection.protocol": { flag: "--protocol", at: "leaf", block: "connection", leaf: "protocol" },
     "connection.model": { flag: "--model", at: "leaf", block: "connection", leaf: "model" },
+    "connection.observerModel": { flag: "--observer-model", at: "leaf", block: "connection", leaf: "observerModel" },
     "connection.auth": { flag: "--auth-env / --auth-command", at: "leaf", block: "connection", leaf: "auth" },
     "connection.auth.kind": { flag: "--auth-env / --auth-command", at: "within" },
     "connection.auth.var": { flag: "--auth-env", at: "within" },
@@ -755,8 +758,10 @@ export type SetupAnswerFlags = {
     readonly baseUrl?: string;
     /** `--protocol anthropic|openai|openai-compatible`: the direct endpoint's wire kind (inferred from the provider when absent). */
     readonly protocol?: string;
-    /** `--model <id>`: pins BOTH user-facing agents, as the wizard's explicit pick does. */
+    /** `--model <id>`: pins the chat and the sandbox agents, as the wizard's explicit pick does. */
     readonly model?: string;
+    /** `--observer-model <id>`: the model of the observer, which writes the observation log of a chat. */
+    readonly observerModel?: string;
     /** `--auth-env <VAR>`: declares an env-variable credential source. */
     readonly authEnv?: string;
     /** `--auth-command <cmd>`: declares a command credential source. */
@@ -871,6 +876,7 @@ export function answersFromFlags(flags: SetupAnswerFlags): Result<SetupAnswers, 
             baseURL: flags.baseUrl,
             protocol: flags.protocol,
             model: flags.model,
+            observerModel: flags.observerModel,
             auth,
         }),
         postgres: pruned({

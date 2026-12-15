@@ -63,9 +63,12 @@ import {
     resolveHarnessConfig,
     resolveModelConnection,
     sameModelConnection,
+    observerFollowsChat,
     savedModelChoice,
     writeAgentSelection,
+    type ResolvedModelConnection,
 } from "../../modules/harness/config.ts";
+import { conventionalSmallModel } from "../../modules/proxy/models.ts";
 import { describeBootError, electAutoModel, type HarnessBootError } from "../../modules/harness/runtime.ts";
 import {
     contextWarning,
@@ -254,6 +257,8 @@ export function machineRoutes(
             const message = "A direct connection has no Auto. Select a model of the endpoint.";
             return apiError(c, "validation_error", message, { formErrors: [], fieldErrors: { model: [message] } });
         }
+        // Auto of the observer is the small model of the provider, else the model that the chat runs now.
+        const observerAuto = conventionalSmallModel(connection.provider) ?? currentAgentModels().conversation;
         // A runtime keeps the connection of its boot. After a change of the connection, the choice waits for the next boot.
         const applies = (): boolean => {
             const live = liveModelConnection();
@@ -262,11 +267,14 @@ export function machineRoutes(
         // Only a live runtime needs the id of the elected model. Before that, the boot elects it.
         let model = choice.model;
         if (model === null && applies()) {
-            const elected = await opts.electModel();
-            if (elected.isErr()) return apiError(c, "unavailable", `The proxy gives no model for Auto. ${describeBootError(elected.error)}`);
+            const elected =
+                role === "observer"
+                    ? ok(observerAuto)
+                    : (await opts.electModel()).mapErr((error) => `The proxy gives no model for Auto. ${describeBootError(error)}`);
+            if (elected.isErr()) return apiError(c, "unavailable", elected.error);
             model = elected.value;
         }
-        // The minimum window comes from the compaction budget of the conversation agent, thus only the chat model is probed.
+        // The minimum window comes from the hard cap of the conversation agent, thus only the chat model is probed.
         const [access, window] = await Promise.all([
             choice.model === null ? Promise.resolve<ModelAccess>("inconclusive") : opts.validateModel(choice.model),
             role === "conversation" && choice.model !== null ? opts.probeContextWindow(choice.model) : Promise.resolve<ContextWindow>({ type: "not_probed" }),
@@ -291,6 +299,10 @@ export function machineRoutes(
         return writeAgentSelection(role, choice).match(
             () => {
                 const status = model === null || !live ? "scheduled" : requestAgentModelChange(role, { model, effort: choice.effort }).status;
+                // The config after the write, thus a save of the observer during the checks above stays its own.
+                if (role === "conversation" && model !== null && live && observerFollowsChat(resolveModelConnection())) {
+                    requestAgentModelChange("observer", { model, effort: resolveAgentEfforts().observer });
+                }
                 startBootAfterLastChoice();
                 const response: PutAgentResponse = {
                     agent: agentView(role),
@@ -509,6 +521,18 @@ async function ensureStoreFolder(c: Context<ServerEnv>, dir: string): Promise<Re
     return made.isErr() ? err(internalError(c, made.error, "make the folder")) : ok(dir);
 }
 
+/**
+ * The saved choice of the observer: its own model, else its default (the small model of the provider, else the chat
+ * model). A proxy connection shows the default as Auto. A direct connection has no Auto, thus it shows the model.
+ */
+function observerSaved(connection: ResolvedModelConnection, harnessModel: string | null): AgentView["saved"] {
+    const own = connection.agents.observer;
+    if (typeof own === "string") return { model: own };
+    if (connection.mode === "cliproxy") return { model: null };
+    const choice = savedModelChoice(connection, harnessModel, "observer");
+    return typeof choice === "string" ? { model: choice } : null;
+}
+
 function isAgentName(role: string): role is AgentName {
     return isMember(AGENT_NAMES, role);
 }
@@ -516,13 +540,20 @@ function isAgentName(role: string): role is AgentName {
 /** One agent: its choice in the config, and its selection as the live switch has it. Before the runtime installs the switch, it has no current selection. */
 function agentView(role: AgentName): AgentView {
     const efforts = currentAgentEfforts();
-    const choice = savedModelChoice(resolveModelConnection(), resolveHarnessConfig().model, role);
+    const connection = resolveModelConnection();
+    const harnessModel = resolveHarnessConfig().model;
+    const saved = (): AgentView["saved"] => {
+        if (role === "observer") return observerSaved(connection, harnessModel);
+        const choice = savedModelChoice(connection, harnessModel, role);
+        return choice === undefined ? null : { model: choice };
+    };
     return {
         role,
-        saved: choice === undefined ? null : { model: choice },
+        saved: saved(),
         effort: resolveAgentEfforts()[role],
         current: efforts === null ? null : { model: currentAgentModels()[role], effort: efforts[role] },
         pending: pendingAgentSelections().get(role) ?? null,
+        auto: connection.mode === "cliproxy",
     };
 }
 

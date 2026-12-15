@@ -71,6 +71,7 @@ import { acceptPastedCallbacks, deliverCallback, pasteCallbackHint } from "../..
 import { isWsl, noDisplayReason, sshForwardCommand, type DisplayFacts } from "../../lib/open_external.ts";
 import {
     AGENT_NAMES,
+    PINNED_AGENT_NAMES,
     detectedMachine,
     engineBudgetCeiling,
     ENGINE_MEMORY_RESERVE_GB,
@@ -1027,8 +1028,10 @@ export async function setup(options: SetupOptions): Promise<void> {
             // connection-without-model on a failed run, booting into exactly the `model_required` state the
             // batch model requirement exists to prevent. The pin lands in the same write as the connection below.
             const modelAnswer = answerOf(answered.model);
-            if (modelAnswer.answered) {
-                const validated = await validateAnsweredDirectModel(direct, modelAnswer.value, credentialProbe, validate);
+            const observerAnswer = answerOf(answered.observerModel);
+            for (const answer of [modelAnswer, observerAnswer]) {
+                if (!answer.answered) continue;
+                const validated = await validateAnsweredDirectModel(direct, answer.value, credentialProbe, validate);
                 if (validated.isErr()) {
                     log.error(validated.error.message);
                     process.exitCode = 1;
@@ -1037,8 +1040,16 @@ export async function setup(options: SetupOptions): Promise<void> {
             }
 
             const replacesStoredKey = configuredStoredKey();
-            // The validated model answer lands in the same write as its connection, thus a failed write strands neither.
-            const writeErr = writeDirectConnection(direct, modelAnswer.answered ? { model: modelAnswer.value, keepPins: false } : undefined).match(
+            // The validated model answers land in the same write as their connection, thus a failed write strands none.
+            const pin: DirectModelPin | undefined =
+                modelAnswer.answered || observerAnswer.answered
+                    ? {
+                          model: modelAnswer.answered ? modelAnswer.value : undefined,
+                          keepPins: !modelAnswer.answered,
+                          observer: observerAnswer.answered ? observerAnswer.value : undefined,
+                      }
+                    : undefined;
+            const writeErr = writeDirectConnection(direct, pin).match(
                 () => null,
                 (e) => e,
             );
@@ -1077,7 +1088,7 @@ export async function setup(options: SetupOptions): Promise<void> {
             // An unanswered id on a run that may prompt takes the wizard's collect-and-re-prompt loop, which keeps its
             // own ordering: a prompt can re-ask, so nothing there is stranded by a rejection.
             if (modelAnswer.answered) {
-                log.success(`Model "${modelAnswer.value}" set for all model roles.`);
+                log.success(`Model "${modelAnswer.value}" set for the chat and sandbox agents.`);
             } else if (canPrompt) {
                 await collectDirectModelAtSetup(direct, credentialProbe);
             }
@@ -1144,6 +1155,20 @@ export async function setup(options: SetupOptions): Promise<void> {
             log.error(cliproxyModel.error.message);
             process.exitCode = 1;
             return;
+        }
+        // A pin never reaches the observer, thus its answer is a write of its own. A direct connection wrote it with the connection.
+        const observerModel = answers.connection?.observerModel;
+        if (mode === "cliproxy" && observerModel !== undefined) {
+            const pinned = await pinCliproxyObserver(observerModel, validate);
+            if (pinned.isErr()) {
+                log.error(pinned.error.message);
+                process.exitCode = 1;
+                return;
+            }
+        }
+        const observerRuns = savedModelChoice(resolveModelConnection(), resolveHarnessConfig().model, "observer");
+        if (observerRuns !== undefined) {
+            log.info(`The observer writes the observation log of a long chat with ${observerRuns ?? "the model that the proxy elects for the chat"}.`);
         }
 
         currentStep = "resources";
@@ -1457,7 +1482,7 @@ async function runDefaultModelSetup(
         (value) => value,
         () => null,
     );
-    // An ANSWERED model is a PIN, not a selection: it persists to all model roles with no prompt, in either
+    // An ANSWERED model is a PIN, not a selection: it persists to the chat and sandbox roles with no prompt, in either
     // resolution mode (an answer skips its question even on a TTY).
     if (answeredModel !== undefined) return pinCliproxyModel(answeredModel, apiKey, validate);
     // Batch with no model answer accepts Auto, and no listing is even fetched: the boot elects the model.
@@ -1516,13 +1541,13 @@ export function saveAutoChoices(): Result<void, ConfigError> {
     return saved;
 }
 
-/** Persist a model id to every model role — the one write shape every explicit pick shares. */
+/** Persist a model id to each pinned role — the one write shape every explicit pick shares. The observer keeps its own model. */
 function writeBothAgents(modelId: string): Result<void, ConfigError> {
-    return writeAgentModel("conversation", modelId).andThen(() => writeAgentModel("sandbox", modelId));
+    return PINNED_AGENT_NAMES.reduce<Result<void, ConfigError>>((written, agent) => written.andThen(() => writeAgentModel(agent, modelId)), ok(undefined));
 }
 
 /**
- * Persist an ANSWERED cliproxy model to all model roles, accessibility-checked the way the interactive
+ * Persist an ANSWERED cliproxy model to the chat and sandbox roles, accessibility-checked the way the interactive
  * election checks its list — via the unbilled `count_tokens` route, bounded like every probe round-trip.
  *
  * The check is OPPORTUNISTIC, and deliberately asymmetric to the direct-endpoint validation:
@@ -1546,18 +1571,31 @@ function writeBothAgents(modelId: string): Result<void, ConfigError> {
  */
 async function pinCliproxyModel(model: string, apiKey: string | null, validate: boolean): Promise<Result<void, ProxyError>> {
     if (validate && apiKey !== null && (await checkModelAccess(apiKey, model, AbortSignal.timeout(PROBE_TIMEOUT_MS))) === "not_found") {
-        return err(
-            new ProxyError(
-                `The authenticated account does not serve the model "${model}".\n` +
-                    "  Answer `--model` / `connection.model` with an id the account serves, or drop it to keep the adaptive default.",
-            ),
-        );
+        return err(notServed(model, "`--model` / `connection.model`", "the adaptive default"));
     }
     return writeBothAgents(model)
         .map(() => {
-            log.success(`Model "${model}" set for all model roles.`);
+            log.success(`Model "${model}" set for the chat and sandbox agents.`);
         })
         .mapErr((e) => new ProxyError(`Could not save the model selection: ${e.type}.`));
+}
+
+/** The answer of a cliproxy observer: a pin after the same check as {@link pinCliproxyModel}. */
+async function pinCliproxyObserver(model: string, validate: boolean): Promise<Result<void, ProxyError>> {
+    const apiKey = (await readApiKey()).match(
+        (value) => value,
+        () => null,
+    );
+    if (validate && apiKey !== null && (await checkModelAccess(apiKey, model, AbortSignal.timeout(PROBE_TIMEOUT_MS))) === "not_found") {
+        return err(notServed(model, "`--observer-model` / `connection.observerModel`", "the default of the observer"));
+    }
+    return writeAgentModel("observer", model).mapErr((e) => new ProxyError(`Could not save the observer model: ${e.type}.`));
+}
+
+function notServed(model: string, answer: string, fallback: string): ProxyError {
+    return new ProxyError(
+        `The authenticated account does not serve the model "${model}".\n  Answer ${answer} with an id the account serves, or drop it to keep ${fallback}.`,
+    );
 }
 
 /**
@@ -2183,7 +2221,7 @@ type DirectConnectionInput = {
  * endpoint keeps it, and only an agent with no pin gets `model`: the server write takes one model, and a new key must not
  * replace the model that a person chose for one agent.
  */
-export type DirectModelPin = { readonly model: string | undefined; readonly keepPins: boolean };
+export type DirectModelPin = { readonly model: string | undefined; readonly keepPins: boolean; readonly observer?: string | undefined };
 
 /**
  * Persist a direct-mode model connection. Spread-preserving: keeps every other config key and every
@@ -2222,9 +2260,13 @@ export function writeDirectConnection(input: DirectConnectionInput, pin?: Direct
               };
     if (pin === undefined) return writeModels(config, models, { ...models, connection });
     const { model } = pin;
-    const pins = pin.keepPins && kept !== null ? recordOrEmpty(models.agents) : {};
-    const pinned = model === undefined ? [] : AGENT_NAMES.filter((agent) => typeof pins[agent] !== "string");
-    const agents = { ...pins, ...Object.fromEntries(pinned.map((agent) => [agent, model])) };
+    const savedAgents = recordOrEmpty(models.agents);
+    const pins = pin.keepPins && kept !== null ? savedAgents : {};
+    const pinned = model === undefined ? [] : PINNED_AGENT_NAMES.filter((agent) => typeof pins[agent] !== "string");
+    const agents: Record<string, unknown> = { ...pins, ...Object.fromEntries(pinned.map((agent) => [agent, model])) };
+    // A pin names a chat model, thus the observer keeps its own choice of the same endpoint.
+    const observer = pin.observer ?? (kept !== null ? savedAgents["observer"] : undefined);
+    if (observer !== undefined) agents["observer"] = observer;
     return writeModels(config, models, { ...models, connection, agents });
 }
 
@@ -2808,7 +2850,7 @@ export async function collectDirectModel(deps: DirectModelDeps): Promise<string>
             }
         }
         deps.writeBoth(model).match(
-            () => deps.success(`Model "${model}" set for all model roles.`),
+            () => deps.success(`Model "${model}" set for the chat and sandbox agents.`),
             (e) => deps.warn(`Could not save the model selection: ${e.type}. Set it later with the model-switch commands.`),
         );
         return model;
@@ -4203,7 +4245,8 @@ export async function warnStalePins(deps: StalePinDeps): Promise<void> {
     // naming both, while an agent override that redirects one of them splits into its own distinct pin.
     const byId = new Map<string, AgentName[]>();
     for (const agent of AGENT_NAMES) {
-        const pin = savedModelChoice(deps.connection, deps.modelPin, agent) ?? undefined;
+        // The small model that the observer runs with no choice is a default, and no pin of the user.
+        const pin = (agent === "observer" ? deps.connection.agents.observer : savedModelChoice(deps.connection, deps.modelPin, agent)) ?? undefined;
         if (pin === undefined) continue;
         byId.set(pin, [...(byId.get(pin) ?? []), agent]);
     }

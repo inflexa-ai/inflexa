@@ -444,7 +444,7 @@ export type AgentModelsState = {
     readonly pending: ReadonlyMap<AgentName, AgentSelection>;
 };
 
-const EMPTY_AGENT_MODELS: AgentModelsState = { current: { conversation: "", sandbox: "" }, efforts: null, pending: new Map() };
+const EMPTY_AGENT_MODELS: AgentModelsState = { current: { conversation: "", sandbox: "", observer: "" }, efforts: null, pending: new Map() };
 
 const [agentModelsState, setAgentModels] = createSignal<AgentModelsState>(EMPTY_AGENT_MODELS);
 
@@ -453,8 +453,8 @@ export const agentModels = agentModelsState;
 
 /** The agent models of `list` as the store holds them. An agent with no current selection reads as an empty model. */
 function agentModelsOf(list: AgentList): AgentModelsState {
-    const current: Record<AgentName, string> = { conversation: "", sandbox: "" };
-    const efforts: Record<AgentName, AgentEffort> = { conversation: "high", sandbox: "medium" };
+    const current: Record<AgentName, string> = { conversation: "", sandbox: "", observer: "" };
+    const efforts: Record<AgentName, AgentEffort> = { conversation: "high", sandbox: "medium", observer: "low" };
     const pending = new Map<AgentName, AgentSelection>();
     let installed = true;
     for (const agent of list.agents) {

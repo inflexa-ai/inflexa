@@ -28,7 +28,7 @@ import { SETUP_RUN_CONFLICT, type SetupService } from "../../setup.ts";
 import { runtimes } from "../../../lib/container.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 import type { ChatProvider } from "@inflexa-ai/harness";
-import { clearAgentSwitch, createSwappableProvider, installAgentSwitch } from "../../../modules/harness/agent_switch.ts";
+import { clearAgentSwitch, createSwappableProvider, currentAgentModels, installAgentSwitch } from "../../../modules/harness/agent_switch.ts";
 import type { ListedModel } from "../../../modules/harness/model_listing.ts";
 import { createServerBoot, type BootedRuntime, type ServerBoot } from "../../boot.ts";
 import { DEFAULT_MACHINE_ROUTE_OPTS, machineRoutes, type MachineRouteOpts } from "../machine.ts";
@@ -150,10 +150,23 @@ describe("the agents", () => {
     test("scenario: an agent with no choice — no runtime and an empty config give each role with no saved choice, its default effort, and Auto", async () => {
         expect(await jsonBody(routesWith().request("/agents"))).toEqual({
             agents: [
-                { role: "conversation", saved: null, effort: "high", current: null, pending: null },
-                { role: "sandbox", saved: null, effort: "medium", current: null, pending: null },
+                { role: "conversation", saved: null, effort: "high", current: null, pending: null, auto: true },
+                { role: "sandbox", saved: null, effort: "medium", current: null, pending: null, auto: true },
+                { role: "observer", saved: { model: null }, effort: "low", current: null, pending: null, auto: true },
             ],
             auto: true,
+        });
+    });
+
+    test("scenario: a proxy provider with no small model — the observer shows Auto, which runs the chat model", async () => {
+        writeFileSync(env.configPath, JSON.stringify({ telemetry: false, models: { connection: { mode: "cliproxy", provider: "qwen" } } }));
+
+        expect(await jsonBody(routesWith().request("/agents"))).toMatchObject({
+            agents: [
+                { role: "conversation", saved: null, auto: true },
+                { role: "sandbox", saved: null, auto: true },
+                { role: "observer", saved: { model: null }, auto: true },
+            ],
         });
     });
 
@@ -171,7 +184,7 @@ describe("the agents", () => {
 
         expect(auto.status).toBe(200);
         expect(await jsonBody(auto)).toEqual({
-            agent: { role: "sandbox", saved: { model: null }, effort: "medium", current: null, pending: null },
+            agent: { role: "sandbox", saved: { model: null }, effort: "medium", current: null, pending: null, auto: true },
             status: "scheduled",
             contextWarning: null,
         });
@@ -179,6 +192,7 @@ describe("the agents", () => {
             agents: [
                 { role: "conversation", saved: { model: "claude-opus-5-5" }, current: null },
                 { role: "sandbox", saved: { model: null }, current: null },
+                { role: "observer", saved: { model: null }, current: null },
             ],
         });
         expect(persistedConfig()["models"]).toMatchObject({ agents: { conversation: "claude-opus-5-5", sandbox: null } });
@@ -190,6 +204,7 @@ describe("the agents", () => {
             agents: [
                 { role: "conversation", saved: { model: "claude-old" } },
                 { role: "sandbox", saved: { model: null } },
+                { role: "observer", saved: { model: null } },
             ],
         });
     });
@@ -204,7 +219,8 @@ describe("the agents", () => {
             auto: false,
             agents: [
                 { role: "conversation", saved: { model: "m" } },
-                { role: "sandbox", saved: null },
+                { role: "sandbox", saved: null, auto: false },
+                { role: "observer", saved: { model: "claude-haiku-5-5" }, auto: false },
             ],
         });
         const response = await routes.request("/agents/sandbox", json("PUT", { model: null, effort: "medium" }));
@@ -237,14 +253,18 @@ describe("the agents", () => {
         }
 
         /** Make the runtime live, as the end of a boot does. */
-        function installRuntime(): void {
+        function installRuntime(provider = "anthropic"): void {
             const selection = { model: "claude-sonnet-5-5", effort: "medium" } as const;
             installAgentSwitch({
-                swappable: { conversation: createSwappableProvider(unboundProvider()), sandbox: createSwappableProvider(unboundProvider()) },
+                swappable: {
+                    conversation: createSwappableProvider(unboundProvider()),
+                    sandbox: createSwappableProvider(unboundProvider()),
+                    observer: createSwappableProvider(unboundProvider()),
+                },
                 rebuildProvider: unboundProvider,
                 swapSandboxEmitters: () => undefined,
-                connection: { mode: "cliproxy", provider: "anthropic", agents: {} },
-                initialSelections: { conversation: selection, sandbox: selection },
+                connection: { mode: "cliproxy", provider, agents: {} },
+                initialSelections: { conversation: selection, sandbox: selection, observer: selection },
             });
         }
 
@@ -268,6 +288,7 @@ describe("the agents", () => {
                     effort: "high",
                     current: { model: "claude-opus-5-5", effort: "high" },
                     pending: null,
+                    auto: true,
                 },
                 status: "applied",
                 contextWarning: null,
@@ -350,9 +371,94 @@ describe("the agents", () => {
             expect(await jsonBody(response)).toMatchObject({ error: "unavailable", message: stringContaining("The proxy gives no model for Auto.") });
             expect(readFileSync(env.configPath, "utf8")).toBe(before);
             expect(await jsonBody(routes.request("/agents"))).toMatchObject({
-                agents: [{ role: "conversation", saved: null, current: { model: "claude-sonnet-5-5", effort: "medium" } }, { role: "sandbox" }],
+                agents: [
+                    { role: "conversation", saved: null, current: { model: "claude-sonnet-5-5", effort: "medium" } },
+                    { role: "sandbox" },
+                    { role: "observer" },
+                ],
             });
         });
+
+        test("scenario: Auto of the observer on a ready runtime runs the small model of the provider, and the proxy elects nothing", async () => {
+            // A model that the user chose before Auto must not stay the model of the observer.
+            writeFileSync(env.configPath, JSON.stringify({ telemetry: false, models: { agents: { observer: "claude-haiku-4-5" } } }));
+            const routes = routesWith(
+                {
+                    electModel: () => {
+                        throw new Error("electModel must not be called");
+                    },
+                },
+                heldBoot<unknown>(READY).boot,
+            );
+
+            const response = await routes.request("/agents/observer", json("PUT", { model: null, effort: "low" }));
+
+            expect(response.status).toBe(200);
+            expect(await jsonBody(response)).toMatchObject({
+                agent: { role: "observer", saved: { model: null }, current: { model: "claude-haiku-5-5", effort: "low" } },
+                status: "applied",
+            });
+            expect(persistedConfig()["models"]).toEqual({ agents: { observer: null }, efforts: { observer: "low" } });
+        });
+
+        /** A ready runtime of a qwen proxy connection, whose provider has no small model. */
+        function qwenRuntime(): void {
+            writeFileSync(env.configPath, JSON.stringify({ telemetry: false, models: { connection: { mode: "cliproxy", provider: "qwen" } } }));
+            clearAgentSwitch();
+            installRuntime("qwen");
+        }
+
+        test("scenario: Auto of the observer on a ready runtime of a provider with no small model runs the chat model that runs now", async () => {
+            qwenRuntime();
+            const routes = routesWith(
+                {
+                    electModel: () => {
+                        throw new Error("electModel must not be called");
+                    },
+                },
+                heldBoot<unknown>(READY).boot,
+            );
+
+            const response = await routes.request("/agents/observer", json("PUT", { model: null, effort: "low" }));
+
+            expect(await jsonBody(response)).toMatchObject({
+                agent: { role: "observer", saved: { model: null }, current: { model: "claude-sonnet-5-5", effort: "low" } },
+                status: "applied",
+            });
+        });
+
+        test("scenario: a live switch of the chat model moves an observer that follows it, and not an observer with its own model", async () => {
+            qwenRuntime();
+            const routes = routesWith({}, heldBoot<unknown>(READY).boot);
+
+            const switched = await routes.request("/agents/conversation", json("PUT", { model: "qwen3-max", effort: "high" }));
+
+            expect(switched.status).toBe(200);
+            expect(currentAgentModels()).toMatchObject({ conversation: "qwen3-max", observer: "qwen3-max" });
+
+            await routes.request("/agents/observer", json("PUT", { model: "qwen3-flash", effort: "low" }));
+            await routes.request("/agents/conversation", json("PUT", { model: "qwen3-plus", effort: "high" }));
+
+            expect(currentAgentModels()).toMatchObject({ conversation: "qwen3-plus", observer: "qwen3-flash" });
+        });
+
+        test("scenario: a live switch of the chat model to Auto moves an observer that follows it to the elected model", async () => {
+            qwenRuntime();
+            const routes = routesWith({ electModel: () => Promise.resolve(ok("qwen3-max")) }, heldBoot<unknown>(READY).boot);
+
+            await routes.request("/agents/conversation", json("PUT", { model: null, effort: "high" }));
+
+            expect(currentAgentModels()).toMatchObject({ conversation: "qwen3-max", observer: "qwen3-max" });
+        });
+    });
+
+    test("scenario: Auto of the observer is saved for a provider with no small model", async () => {
+        writeFileSync(env.configPath, JSON.stringify({ telemetry: false, models: { connection: { mode: "cliproxy", provider: "qwen" } } }));
+
+        const response = await routesWith().request("/agents/observer", json("PUT", { model: null, effort: "low" }));
+
+        expect(response.status).toBe(200);
+        expect(persistedConfig()["models"]).toMatchObject({ agents: { observer: null } });
     });
 
     /** The config of a direct connection to `baseURL`. */
