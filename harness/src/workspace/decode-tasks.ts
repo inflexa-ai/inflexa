@@ -1,6 +1,6 @@
 /**
  * The decodes of untrusted file content that run in a decode worker (`lib/host-workers.ts`): a table, the files of a
- * compressed file, the text of a PDF, and the start of a gzip file. The main thread reads the bytes through the workspace seam, which confines
+ * compressed file, the text of a PDF, the start of a gzip file, and the header readout of a container. The main thread reads the bytes through the workspace seam, which confines
  * the path, and transfers them. The worker opens a named entry of a compressed file, decodes it, and posts the answer.
  *
  * An expected outcome (a missing entry, a table over the budget, a damaged file) is a variant of the answer. Only a
@@ -9,6 +9,8 @@
 
 import { Gunzip } from "fflate";
 
+import { readContainer, type HostContainerFormat } from "../input-scan/container-readout.js";
+import type { PrefixReadout } from "../input-scan/readout.js";
 import { readPdfText, type PdfText } from "../lib/pdf-text.js";
 import { decodeTable, type TableDecode, type TableDecodeOptions, type TabularFormat } from "../report-model/production-resolver.js";
 import { listArchive, readArchiveEntry, type ArchiveEntry, type ArchiveKind, type EntryRefusal } from "../tools/script/archive.js";
@@ -39,7 +41,15 @@ export type PdfTextTask = {
 /** The starts of gzip files, each one cut from the start of its file. The worker decompresses each to at most `cap` bytes. */
 export type GzipStartsTask = { readonly kind: "gzip-starts"; readonly starts: readonly ArrayBuffer[]; readonly cap: number };
 
-export type HostTask = TableTask | ArchiveListTask | PdfTextTask | GzipStartsTask;
+/** The header readout of a container from the whole bytes of the document. */
+export type ContainerReadoutTask = {
+    readonly kind: "container-readout";
+    readonly bytes: ArrayBuffer;
+    readonly path: string;
+    readonly format: HostContainerFormat;
+};
+
+export type HostTask = TableTask | ArchiveListTask | PdfTextTask | GzipStartsTask | ContainerReadoutTask;
 
 /** A named entry that did not open. */
 export type EntryAnswer = { readonly kind: "entry"; readonly refusal: EntryRefusal };
@@ -51,6 +61,8 @@ export type PdfTextAnswer = { readonly kind: "text"; readonly text: PdfText } | 
 /** The decompressed start of each gzip start, in the order of the task. A start that gives no byte is `undefined`. */
 export type GzipStartsAnswer = { readonly kind: "starts"; readonly starts: readonly (Uint8Array | undefined)[] };
 
+export type ContainerReadoutAnswer = { readonly kind: "readout"; readonly readout: PrefixReadout };
+
 export type HostTaskAnswer<T extends HostTask> = T extends TableTask
     ? TableAnswer
     : T extends ArchiveListTask
@@ -59,7 +71,9 @@ export type HostTaskAnswer<T extends HostTask> = T extends TableTask
         ? PdfTextAnswer
         : T extends GzipStartsTask
           ? GzipStartsAnswer
-          : never;
+          : T extends ContainerReadoutTask
+            ? ContainerReadoutAnswer
+            : never;
 
 /** The bytes that a read names: the file itself, or its named entry. */
 function namedBytes(bytes: ArrayBuffer, path: string, archive: ArchiveEntryRef | undefined): Buffer | EntryAnswer {
@@ -115,6 +129,8 @@ export async function runDecodeTask(task: HostTask): Promise<HostTaskAnswer<Host
         }
         case "gzip-starts":
             return { kind: "starts", starts: task.starts.map((start) => gzipStart(new Uint8Array(start), task.cap)) };
+        case "container-readout":
+            return { kind: "readout", readout: readContainer(task.format, task.path, task.bytes) };
         default: {
             const unhandled: never = task;
             throw new Error(`unhandled decode task: ${JSON.stringify(unhandled)}`);

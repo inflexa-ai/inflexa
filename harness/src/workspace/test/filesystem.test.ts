@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -38,6 +39,12 @@ describe("createWorkspaceFilesystem", () => {
         if (r.kind === "ok") {
             expect(r.content.toString("utf8")).toContain("BRCA1");
         }
+    });
+
+    it("refuses a FIFO in a read of bytes, and does not wait for a writer", async () => {
+        execFileSync("mkfifo", [join(sessions, ANALYSIS, "data", "inputs", "pipe.parquet")]);
+
+        expect((await fs.readBytes({ session, path: "data/inputs/pipe.parquet", length: 8 }))._unsafeUnwrap()).toEqual({ kind: "not_found" });
     });
 
     // `ResolveWorkspaceRoot` throws for an unresolvable resource (the DBOS-body contract), but this
