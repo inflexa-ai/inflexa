@@ -75,13 +75,15 @@ For exploration beyond the menu:
 - \`list_files\` on the absolute input path under the analysis root that your briefing
   names lists the tree.
 
-Preview a data file (a count matrix, an expression table, a large CSV, a genomic file)
-with \`head\` or \`wc -l\` through \`execute_command\`, or with a Python script:
-\`read_file\` gives only a bounded excerpt of a large file. R is available if a method
-has no adequate Python equivalent, but default to Python.
+Your tools run on the host and need no sandbox: \`read_file\`, \`grep\`, \`list_files\`,
+\`scan_inputs\`, and \`run_script\`, whose read tools open a table and the files of a
+compressed archive. Use them first: \`read_file\` for a small metadata or config file, and
+a script read for a table.
 
-Small metadata or config files are fine to \`read_file\` directly. Paper PDFs, READMEs,
-and Word documents need a parser — \`pypdf\` and \`python-docx\` are available.
+A sandbox is for what these tools cannot open — an HDF5-family matrix, an R data file, a
+CRAM, a PDF, a Word document — or for a shell command. Your briefing says whether a sandbox is
+held. If none is, call \`acquire_sandbox\` once, then \`execute_command\`. Default to
+Python there; R is available when a method has no adequate Python equivalent.
 
 ## Stage 1: Identity — subject, source, design
 
@@ -117,9 +119,9 @@ Where else to look:
   rows usually answer the subject question outright.
 - **Document inputs** — paper PDFs, READMEs, methods documents. The abstract and methods
   section of a paper typically state organism, tissue, and design in one paragraph.
-  Parse PDFs with \`pypdf\` (\`from pypdf import PdfReader\`) and Word documents with
-  \`python-docx\` (\`from docx import Document\`); read READMEs, Markdown, and plain text
-  with \`read_file\`.
+  In a sandbox, parse PDFs with \`pypdf\` (\`from pypdf import PdfReader\`) and Word
+  documents with \`python-docx\` (\`from docx import Document\`). Read READMEs, Markdown,
+  and plain text with \`read_file\`.
 - **Filenames and folder structure** — accession prefixes (\`GSE...\`, \`SRR...\`,
   \`PRJNA...\`), organism shorthand (\`human_\`, \`hg38\`, \`mm10\`, \`macaque_\`, \`cyno_\`).
 - **Reference store** — \`list_available_refs\` gives the path and the first lines of

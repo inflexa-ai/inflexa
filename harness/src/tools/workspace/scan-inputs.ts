@@ -7,9 +7,9 @@
  * with the observed shapes, or wants a directory the injected manifest summarised, can
  * get the evidence to group differently.
  *
- * Dependency-bearing factory. The walk, the shape observation, and every
- * prefix-sufficient header readout run in-process over the workspace read seam; only a
- * footer-indexed container reaches into the sandbox (see `input-scan/enrich.ts`).
+ * Dependency-bearing factory. The walk, the shape observation, and each header readout
+ * but the HDF5 family and PDF run in-process over the workspace read seam; those reach
+ * into the sandbox (see `input-scan/enrich.ts`).
  */
 
 import { ok, type Result } from "neverthrow";
@@ -33,7 +33,7 @@ import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 export type ScanInputsDeps = {
     readonly workspaceFs: WorkspaceFilesystem;
     readonly analysisId: string;
-    /** Omit to skip the container readouts; the prefix readouts run regardless. */
+    /** Omit to skip the sandbox readouts; each other readout runs regardless. */
     readonly lease?: BoundLease;
 };
 
@@ -61,6 +61,7 @@ export function createScanInputsTool(deps: ScanInputsDeps): Tool<z.infer<typeof 
             "the distinct values each varying position takes, how those positions co-occur, value overlap " +
             "between shapes, and the files that share structure with nothing else. " +
             "It also reads the header of one member file for each shape (magic bytes, a preamble, a header row, or a container index). " +
+            "Each header reads on the host, except an HDF5-family container or a PDF, which needs a sandbox: with none held, its readout says so. " +
             "Deterministic — no model — and the manifest it returns is bounded, so it costs the same context on three files as on three thousand. " +
             "The walk stops at a ceiling of files; a manifest marked INCOMPLETE describes part of the subtree, so scan a narrower path. " +
             "Your briefing already carries a scan of the whole input tree; call this to look at a subtree more closely, " +
@@ -88,6 +89,7 @@ export function createScanInputsTool(deps: ScanInputsDeps): Tool<z.infer<typeof 
                 lease: deps.lease,
                 mountRoot: `/${deps.analysisId}`,
                 emit: ctx.emit,
+                signal: ctx.signal,
             });
 
             const manifest = { ...scan.manifest, shapes };
