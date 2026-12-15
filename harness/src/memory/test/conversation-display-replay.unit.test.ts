@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
-import { envelopeMessage, summaryMarkerMessage, syntheticRecordMessage } from "../ai-sdk-message-storage.js";
+import { envelopeMessage, syntheticRecordMessage } from "../ai-sdk-message-storage.js";
+import { summaryMarkerMessage } from "./legacy-markers.js";
 import { storedMessagesToChat } from "../conversation-display-replay.js";
 import { createConversationDisplayRecorder } from "../conversation-display-recorder.js";
 import { envelopeDisplayMessages, parseStoredDisplayEnvelope, type ConversationUIMessage } from "../conversation-display-storage.js";

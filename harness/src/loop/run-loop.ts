@@ -39,19 +39,19 @@ import type { UsageRecorder } from "../billing/usage-recorder.js";
 import type { CompactionPart, ModelRefusal } from "../contracts/chat-parts.js";
 import type { TokenUsageRollup } from "../contracts/usage.js";
 import { createNoopLogger } from "../lib/console-logger.js";
-import type { Logger } from "../lib/logger.js";
+import type { LogFields, Logger } from "../lib/logger.js";
 import { toThrowable } from "../lib/result.js";
 import { errorNameOf } from "../lib/thrown.js";
 import {
     contextRecordOf,
-    markCompactionExchange,
     markInterruptedMessage,
-    summaryMarkerMessage,
+    observationMarkerMessage,
     syntheticUserMessage,
     withRequestInputTokens,
     type CompactionTrigger,
 } from "../memory/ai-sdk-message-storage.js";
-import { conversationView, lastRequestInputTokens } from "../memory/conversation-view.js";
+import { conversationView, lastRequestInputTokens, unobservedOf } from "../memory/conversation-view.js";
+import { countTokens } from "../memory/count-tokens.js";
 import { answerUnansweredToolCalls } from "../memory/tool-call-integrity.js";
 import { aliasedToolName } from "./tool-name-repair.js";
 import { fallbackModelOf, isFallbackPart, recommendedModelOf } from "../providers/ai-sdk.js";
@@ -62,7 +62,10 @@ import type { AskRequest } from "../tools/approval/contract.js";
 import { accountingMiddleware, rollupMiddleware } from "./accounting.js";
 import { createCallPolicy, type CallPolicy, type CallPolicyState, type ToolMask } from "./call-policy.js";
 import { createRunScriptTool } from "../tools/script/run-script.js";
-import { COMPACTION_MAX_REQUESTS, type CompactionPolicy } from "./compaction.js";
+import { LOG_MAX_TOKENS, OBSERVE_MIN_TOKENS, REFLECT_AT_TOKENS, type CompactionPolicy } from "./compaction.js";
+import { observerRequest, reflectorRequest } from "../prompts/observation.js";
+import { appendObservations, boundLog, observationChunks, observationTokens, passAgent } from "./observation.js";
+import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { addChatUsage, hasReportedUsage, recordAgentRun, recordModelRefusal, type AgentRunUsage } from "./metrics.js";
 import {
     adaptTools,
@@ -183,15 +186,15 @@ export type LoopOptions = {
      */
     readonly onRound?: (round: AgentRound) => Promise<void>;
     /**
-     * The compaction policy. Each request then sends the view of the transcript, and the loop compacts
-     * before a task request whose view passes the budget. A durable loop calls `recordsAfter` in the body of its
-     * workflow, outside a step: a replay reads the database again, and the model step that read the records
-     * replays from its checkpoint.
+     * The compaction policy. Each request then sends the view of the transcript, and the loop runs a pass of the
+     * observation log at a cold turn start and before a task request that passes the hard cap. A durable loop calls
+     * `recordsAfter` in the body of its workflow, outside a step: a replay reads the database again, and the model
+     * step that read the records replays from its checkpoint.
      */
     readonly compaction?: CompactionPolicy;
     /**
      * The messages that open the turn of a chat thread: the user message and its context records. The loop appends
-     * them after the turn-start compaction, thus the conversation holds each message in the order that it was sent.
+     * them after the turn-start pass, thus the conversation holds each message in the order that it was sent.
      * Absent: `initial` holds the whole conversation.
      */
     readonly turnInput?: readonly LoopMessage[];
@@ -491,11 +494,17 @@ type RequestSeries = {
     readonly maxRequests: number;
     /** A harness request that the series appends, as a synthetic user message, before its first request. */
     readonly requestText?: string;
-    /** The loop compacts before a request of the series whose view passes the budget of the policy. */
+    /** The loop runs a pass before a request of the series whose view passes the hard cap of the policy. */
     readonly checksBudget?: boolean;
     /** A refusal of a request, a `provider` error with the status `400` or `413`, ends the series with no new message. */
     readonly endsOnRequestRefusal?: boolean;
 };
+
+/** The reply of one request of a pass, and the end of a pass: the text, an abort, or no text with the reason. */
+type PassReply =
+    | { readonly kind: "text"; readonly text: string }
+    | { readonly kind: "aborted" }
+    | { readonly kind: "none"; readonly reason: string; readonly refusal?: RequestRefusal; readonly error?: LogFields };
 
 /** A series whose request failed, with the reply that the failed request streamed before the failure. */
 type SeriesFailure = { readonly kind: "failed"; readonly failure: unknown; readonly partial: LoopMessage[] };
@@ -533,11 +542,11 @@ type SeriesTarget = {
     readonly rollups: readonly AgentRunUsage[];
     /** The view of the conversation that a request sends. */
     readonly viewOf: (messages: readonly LoopMessage[]) => LoopMessage[];
-    /** Runs before each request: the round sink and the compaction. */
+    /** Runs before each request: the round sink and the pass of the observation log. */
     readonly beforeRequest?: () => Promise<void>;
     /** Receives each text delta of the reply. */
     readonly onText?: (text: string) => void | Promise<void>;
-    /** The durable stream that the text of the reply goes to. A compaction exchange streams no text. */
+    /** The durable stream that the text of the reply goes to. */
     readonly textStream?: string;
     /** Each step of the run so far, which a stop condition reads. */
     readonly steps: LoopStep[];
@@ -546,7 +555,7 @@ type SeriesTarget = {
 };
 
 type Conversation = {
-    /** Compact before the input of the turn joins when the last request passed the turn-start budget. The result of the run when an abort ends the compaction. */
+    /** Run a pass before the input of the turn joins, at a cold start or past the hard cap. The result of the run when an abort ends the pass. */
     startTurn(input: readonly LoopMessage[]): Promise<LoopResult | undefined>;
     /** Run one series to the end of the run. */
     run(series: RequestSeries): Promise<FollowUpResult>;
@@ -614,9 +623,9 @@ function openConversation(
     const steps: LoopStep[] = [];
     const calls = createCallPolicy(opts.policy ?? {});
 
-    let compactionStopped = false;
-    // The first request after a summary shows if the summary brought the conversation under the budget.
-    let summarizedLast = false;
+    let passesStopped = false;
+    // The first request after a marker shows if the pass brought the conversation under the hard cap.
+    let observedLast = false;
 
     let runProvider = provider;
     const route: ModelRoute = {
@@ -735,9 +744,77 @@ function openConversation(
         capWhen: opts.capWhen,
     });
 
-    /** The result of the run when an abort ends the exchange, or `undefined` when the run continues. */
-    const compact = async (active: CompactionPolicy, tokensBefore: number, trigger: CompactionTrigger): Promise<"aborted" | undefined> => {
-        // The body of a workflow records the id, thus a replay of the exchange gives the same id.
+    /** One request of a pass on the observer model: its text, or why it gave none. */
+    const passRequest = async (active: CompactionPolicy, definition: AgentDefinition, text: string): Promise<PassReply> => {
+        let result: FollowUpResult;
+        try {
+            result = await continueLoop(
+                definition,
+                [],
+                { text, mask: "none", maxRequests: 1, accountingAgentId: definition.id, endOnRequestRefusal: true },
+                session,
+                {
+                    provider: active.observer.provider,
+                    signal: opts.signal,
+                    emit: () => undefined,
+                    logger: opts.logger,
+                    usageRecorder: opts.usageRecorder,
+                    turnUsage,
+                    pause: opts.pause,
+                    modelMiddleware: active.middleware,
+                    promptCache: "off",
+                    invocationId: opts.invocationId,
+                },
+            );
+        } catch (err) {
+            if (opts.signal.aborted && !isWorkflowCancellation(err)) return { kind: "aborted" };
+            // Only a failure of the provider that does not pause ends the pass and not the turn, for example a model
+            // that the endpoint does not serve. Each other error, a failure of DBOS included, leaves the run.
+            if (findProviderError(err) === undefined) throw err;
+            return { kind: "none", reason: "the request failed", error: log.errorFields(err) };
+        }
+        if (result.finish.reason === "aborted" || opts.signal.aborted) return { kind: "aborted" };
+        const reply = result.finish.reason === "stop" ? finalText(result.messages).trim() : "";
+        // The request writes each `<` as its escape, and the log keeps the `<` that the model meant.
+        if (reply.length > 0) return { kind: "text", text: reply.replaceAll("\\u003c", "<").replaceAll("\\u003C", "<") };
+        return { kind: "none", reason: result.finish.reason, refusal: result.refusal };
+    };
+
+    const bounded = (current: string): string => {
+        const kept = boundLog(current);
+        if (kept !== current) log.warn("the log passed its bound, thus the pass dropped its oldest lines", { logMaxTokens: LOG_MAX_TOKENS });
+        return kept;
+    };
+
+    /** The new log of a pass over `body`: the observations of each chunk, then a reflection over its budget. */
+    const runPass = async (active: CompactionPolicy, front: string | undefined, body: readonly LoopMessage[]): Promise<PassReply> => {
+        let current = front === undefined ? undefined : bounded(front);
+        let observed = false;
+        for (const chunk of observationChunks(body)) {
+            const reply = await passRequest(active, passAgent(agent.id, "observer", active.observer.model), observerRequest(current, chunk));
+            if (reply.kind !== "text") return reply;
+            // The bound holds before each request, thus the log and the next chunk fit the window of the observer.
+            current = bounded(appendObservations(current, active.date, reply.text));
+            observed = true;
+        }
+        if (current === undefined || !observed) return { kind: "none", reason: "nothing to observe" };
+        if (countTokens(current) > REFLECT_AT_TOKENS) {
+            const reply = await passRequest(active, passAgent(agent.id, "reflector", active.observer.model), reflectorRequest(current));
+            if (reply.kind === "aborted") return reply;
+            // A reflection that is not shorter is no condensed log.
+            if (reply.kind === "text" && countTokens(reply.text) < countTokens(current)) current = reply.text;
+            else {
+                const fields: LogFields = reply.kind === "text" ? { reason: "not shorter" } : { reason: reply.reason, ...reply.error };
+                if (reply.kind === "none" && reply.refusal !== undefined) fields["status"] = reply.refusal.status;
+                log.warn("the reflection gave no shorter log, thus the pass keeps the log that it got", fields);
+            }
+        }
+        return { kind: "text", text: current };
+    };
+
+    /** The result of the run when an abort ends the pass, or `undefined` when the run continues. */
+    const observe = async (active: CompactionPolicy, tokensBefore: number, trigger: CompactionTrigger): Promise<"aborted" | undefined> => {
+        // The body of a workflow records the id, thus a replay of the pass gives the same id.
         const id = DBOS.isInWorkflow() ? await DBOS.randomUUID() : randomUUID();
         const startedAt = performance.now();
         const source = sourceOf(session, opts.invocationId);
@@ -746,52 +823,39 @@ function openConversation(
         await emitPart({ id, status: "running", tokensBefore });
         let settled = false;
         try {
-            const exchangeAgentId = `${agent.id}-compaction`;
-            const view = viewOf(messages);
-            const exchange: LoopMessage[] = [...view];
-            const exchangeEnd = await series(
-                {
-                    messages: exchange,
-                    session: forSubAgent(session, exchangeAgentId),
-                    metricAgentId: exchangeAgentId,
-                    rollups: [turnUsage],
-                    viewOf: (from) => [...from],
-                    steps: [],
-                },
-                { mask: active.mask, maxRequests: COMPACTION_MAX_REQUESTS, requestText: active.request, endsOnRequestRefusal: true },
-            );
-            const exchangeMessages = exchange.slice(view.length);
-            answerUnansweredToolCalls(exchangeMessages);
-            messages.push(...exchangeMessages.map((message) => markCompactionExchange(message, id)));
-            await giveRound();
-            if (exchangeEnd.kind === "aborted") {
-                settled = true;
-                await emitPart({ id, status: "failed", tokensBefore, durationMs: Math.round(performance.now() - startedAt) });
-                return "aborted";
-            }
-
-            const summary = exchangeEnd.kind === "reply" && exchangeEnd.finishReason === "stop" ? finalText(exchangeMessages).trim() : "";
-            if (summary.length === 0) {
+            const { log: front, body } = unobservedOf(messages, viewOptions);
+            const passed = await runPass(active, front, body);
+            if (passed.kind !== "text") {
                 settled = true;
                 const durationMs = Math.round(performance.now() - startedAt);
                 await emitPart({ id, status: "failed", tokensBefore, durationMs });
-                const refusal = exchangeEnd.kind === "refused" ? { status: exchangeEnd.refusal.status, providerError: exchangeEnd.refusal.message } : {};
-                log.error("compaction gave no summary, thus the run compacts no more", { compactionId: id, trigger, tokensBefore, durationMs, ...refusal });
-                compactionStopped = true;
+                if (passed.kind === "aborted") return "aborted";
+                const refusal = passed.refusal === undefined ? {} : { status: passed.refusal.status, providerError: passed.refusal.message };
+                log.error("a pass of the observation log gave no log, thus the run compacts no more", {
+                    compactionId: id,
+                    trigger,
+                    tokensBefore,
+                    durationMs,
+                    reason: passed.reason,
+                    ...refusal,
+                    ...passed.error,
+                });
+                passesStopped = true;
                 return undefined;
             }
-            const markerOf = (durationMs: number): LoopMessage => summaryMarkerMessage(summary, { kind: "summary", id, tokensBefore, durationMs, trigger });
+            const markerOf = (durationMs: number): LoopMessage =>
+                observationMarkerMessage(passed.text, { kind: "observation", id, tokensBefore, durationMs, trigger });
             // The figures of a marker do not change the view, thus a draft marker gives the view of the real one.
             const records = await active.recordsAfter(conversationView([...messages, markerOf(0)], viewOptions).messages);
             const durationMs = Math.round(performance.now() - startedAt);
             messages.push(markerOf(durationMs), ...records);
             settled = true;
             // The `done` part goes out before the marker round: a chat turn gives the rounds after a marker a new
-            // assistant message, and the `running` and `done` parts of one compaction must stream into the same message.
+            // assistant message, and the `running` and `done` parts of one pass must stream into the same message.
             await emitPart({ id, status: "done", tokensBefore, durationMs });
             await giveRound();
             log.info("conversation compacted", { compactionId: id, trigger, tokensBefore, durationMs });
-            summarizedLast = true;
+            observedLast = true;
             return undefined;
         } finally {
             if (!settled) await emitPart({ id, status: "failed", tokensBefore, durationMs: Math.round(performance.now() - startedAt) });
@@ -812,41 +876,43 @@ function openConversation(
         return true;
     };
 
-    const compactOverBudget = async (): Promise<void> => {
-        if (policy === undefined || compactionStopped) return;
+    const compactOverCap = async (): Promise<void> => {
+        if (policy === undefined || passesStopped) return;
         const tokens = lastRequestInputTokens(messages);
         if (tokens === undefined) return;
-        const afterSummary = summarizedLast;
-        summarizedLast = false;
-        if (tokens <= policy.budget) return;
-        if (afterSummary) {
-            log.warn("the first request after the summary still exceeds the budget, thus the run compacts no more", { tokens, budget: policy.budget });
-            compactionStopped = true;
+        const afterMarker = observedLast;
+        observedLast = false;
+        if (tokens <= policy.hardCap) return;
+        if (afterMarker) {
+            log.warn("the first request after the marker still exceeds the hard cap, thus the run compacts no more", { tokens, hardCap: policy.hardCap });
+            passesStopped = true;
             return;
         }
-        // An abort during the exchange aborts the request that follows it, thus the run ends as aborted.
-        await compact(policy, tokens, "mid-turn");
+        // An abort during the pass aborts the request that follows it, thus the run ends as aborted.
+        await observe(policy, tokens, "mid-turn");
     };
 
     return {
         async startTurn(input) {
-            const budget = policy?.turnStartBudget;
             const tokens = lastRequestInputTokens(messages);
-            if (policy === undefined || budget === undefined || tokens === undefined || tokens <= budget) {
+            const overCap = tokens !== undefined && policy !== undefined && tokens > policy.hardCap;
+            const unobserved = policy?.cold === true ? observationTokens(unobservedOf(messages, viewOptions).body) : 0;
+            if (policy === undefined || (!overCap && unobserved < OBSERVE_MIN_TOKENS)) {
                 messages.push(...input);
                 return undefined;
             }
-            const ended = await compact(policy, tokens, "turn-start");
+            // With no reported figure, the estimate of the unobserved messages stands in for the input of the last request.
+            const ended = await observe(policy, tokens ?? unobserved, "turn-start");
             if (ended === "aborted") return end({ kind: "aborted" });
-            // The records after a summary give the current context, thus a record of the input would only repeat one.
-            messages.push(...(summarizedLast ? input.filter((message) => contextRecordOf(message) === undefined) : input));
+            // The records after a marker give the current context, thus a record of the input would only repeat one.
+            messages.push(...(observedLast ? input.filter((message) => contextRecordOf(message) === undefined) : input));
             return undefined;
         },
 
         async run(spec) {
             const beforeRequest = async (): Promise<void> => {
                 await giveRound();
-                if (spec.checksBudget === true) await compactOverBudget();
+                if (spec.checksBudget === true) await compactOverCap();
                 await takeInbox();
             };
             let current = spec;

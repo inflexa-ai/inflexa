@@ -74,6 +74,7 @@ import { DEFAULT_ASK_WAIT_SECONDS, sendAskAnswer, workflowApproval } from "../to
 import { stepUuid } from "../tools/workspace/edit-file.js";
 import {
     openThread,
+    readLastActivityAt,
     readTurnContext,
     runOpenTurn,
     userTextOf,
@@ -831,7 +832,13 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
                 throughSeq: endSeq,
             });
             const thread = unwrapOrThrow(await createThreadStore(deps.pool).getThread(input.threadId));
-            return { endSeq, userMessage: assembled.userMessage, contextRecords: assembled.contextRecords, model: thread?.model ?? null };
+            return {
+                endSeq,
+                userMessage: assembled.userMessage,
+                contextRecords: assembled.contextRecords,
+                model: thread?.model ?? null,
+                lastActivityAt: await readLastActivityAt(deps.pool, input.threadId),
+            };
         },
         { name: "chat-turn.prepare" },
     );
@@ -944,6 +951,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
             credentialGuard(() => turnCredentials.of({ threadId: input.threadId, turnId: input.turnId })),
             ...(inbox === undefined ? [] : [inbox.preempt]),
         ],
+        passMiddleware: [credentialGuard(() => turnCredentials.of({ threadId: input.threadId, turnId: input.turnId }))],
         inboxFor: inbox === undefined ? undefined : (run) => inbox.forRun(run),
         background: inbox === undefined ? undefined : { calls: deps.background, turn: { turnId: input.turnId, threadId: input.threadId, rootSource } },
         release: inbox === undefined ? undefined : (client, mode) => releaseThreadWith(client, input.threadId, input.turnId, mode),
@@ -981,6 +989,8 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
             threadType: input.threadType,
             // A turn that started before the prepare step recorded the model replays a stored result with no `model` key.
             model: opening.model ?? null,
+            // A turn whose prepare step recorded no time has no cold start. The hard cap still applies when its patch gives a policy.
+            lastActivityAt: opening.lastActivityAt ?? null,
             history: view,
             userMessage: opening.userMessage,
             contextRecords: opening.contextRecords,

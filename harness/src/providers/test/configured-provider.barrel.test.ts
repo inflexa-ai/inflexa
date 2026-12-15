@@ -16,12 +16,11 @@ import {
     CONTEXT_KIND_KEY,
     contextRecordMessage,
     HARNESS_PROVIDER_NAMESPACE,
-    markCompactionExchange,
     REQUEST_INPUT_TOKENS_KEY,
-    summaryMarkerMessage,
     syntheticUserMessage,
     withRequestInputTokens,
 } from "../../memory/ai-sdk-message-storage.js";
+import { markCompactionExchange, summaryMarkerMessage } from "../../memory/test/legacy-markers.js";
 import { makeSession } from "../__fixtures__/session.js";
 import { DEFAULT_PROMPT_CACHE, withSystemPromptBreakpoint } from "../prompt-cache.js";
 import { presentAt } from "../../lib/present.js";

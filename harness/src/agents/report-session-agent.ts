@@ -78,8 +78,8 @@ export const REPORT_SESSION_AGENT_ID = "report-session" as const;
  */
 const REPORT_SESSION_MAX_ITERATIONS = 200;
 
-/** A session is one long turn that holds page captures, thus it compacts only during the turn, at a higher budget. */
-const REPORT_SESSION_COMPACTION: CompactionRules = { budget: 250_000 };
+/** A session is one long turn that holds page captures, thus its hard cap is higher. */
+const REPORT_SESSION_COMPACTION: CompactionRules = { hardCap: 250_000 };
 
 /**
  * One tool call for each reply. Each authoring tool edits the one draft of the thread, and the calls of

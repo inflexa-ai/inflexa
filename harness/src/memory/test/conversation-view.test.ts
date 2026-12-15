@@ -3,14 +3,13 @@ import type { ModelMessage } from "ai";
 
 import {
     contextRecordMessage,
-    dropMarkerMessage,
-    markCompactionExchange,
-    summaryMarkerMessage,
+    observationMarkerMessage,
     syntheticRecordMessage,
     syntheticUserMessage,
     withRequestInputTokens,
 } from "../ai-sdk-message-storage.js";
-import { conversationView, lastRequestInputTokens, withoutReasoning } from "../conversation-view.js";
+import { markCompactionExchange, summaryMarkerMessage, dropMarkerMessage } from "./legacy-markers.js";
+import { conversationView, lastRequestInputTokens, unobservedOf, withoutReasoning } from "../conversation-view.js";
 
 function user(text: string): ModelMessage {
     return { role: "user", content: text };
@@ -55,6 +54,10 @@ function exchange(id: string): ModelMessage[] {
     return [syntheticUserMessage("Reply with the summary."), toolCall(`${id}-memory`), toolResult(`${id}-memory`), assistant(`summary ${id}`)].map((message) =>
         markCompactionExchange(message, id),
     );
+}
+
+function observation(id: string, log: string): ModelMessage {
+    return observationMarkerMessage(log, { kind: "observation", id, tokensBefore: 100, durationMs: 5 });
 }
 
 const record = (text: string): ModelMessage => contextRecordMessage("agent-roster", `[Agent Roster]\n${text}`);
@@ -210,5 +213,32 @@ describe("withoutReasoning", () => {
         expect(withoutReasoning(message)).toBe(message);
         expect(withoutReasoning(toolResult("t1"))).toEqual(toolResult("t1"));
         expect(withoutReasoning(assistant("a1"))).toEqual(assistant("a1"));
+    });
+});
+
+describe("the observation marker", () => {
+    it("becomes the front after an older summary marker, and the view holds nothing before it", () => {
+        const marker = observation("o-1", "- [high] LOG");
+        const messages = [user("u1"), summary("c-1", "old"), user("u2"), assistant("a2"), marker, user("u3"), assistant("a3")];
+
+        expect(conversationView(messages, {}).messages).toEqual([marker, user("u3"), assistant("a3")]);
+    });
+
+    it("keeps the seed of a report thread in front of the marker", () => {
+        const marker = observation("o-1", "- [high] LOG");
+        const messages = [user("seed"), assistant("brief"), user("u2"), marker, user("u3")];
+
+        expect(conversationView(messages, { keepFirstTurn: true }).messages).toEqual([user("seed"), assistant("brief"), marker, user("u3")]);
+    });
+
+    it("gives a pass the log of the front and the body, and never the head", () => {
+        const messages = [user("seed"), assistant("brief"), user("u2"), observation("o-1", "- [high] LOG"), user("u3"), assistant("a3")];
+
+        expect(unobservedOf(messages, { keepFirstTurn: true })).toEqual({ log: "- [high] LOG", body: [user("u3"), assistant("a3")] });
+        expect(unobservedOf([user("u1"), assistant("a1")], {})).toEqual({ log: undefined, body: [user("u1"), assistant("a1")] });
+    });
+
+    it("gives a pass the text of an older summary as its log", () => {
+        expect(unobservedOf([summary("c-1", "old"), user("u2")], {}).log).toBe("[Conversation Summary]\nold");
     });
 });

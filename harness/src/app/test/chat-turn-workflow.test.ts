@@ -26,7 +26,9 @@ import { withTransaction, type Connectable } from "../../lib/db-result.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { insertRun } from "../../state/index.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
+import type { CompactionRules } from "../../loop/compaction.js";
 import { CONTINUE_REQUEST, finalText, runLoop } from "../../loop/run-loop.js";
+import { compactionMarkerOf, withRequestInputTokens } from "../../memory/ai-sdk-message-storage.js";
 import { registerSubAgent } from "../../loop/sub-agent.js";
 import { TOOL_RESULT_CAP } from "../../loop/tool-output.js";
 import { turnCredentials } from "../../loop/turn-credentials.js";
@@ -85,6 +87,8 @@ const SECRET = "pass-secret-123";
 
 let rig: DbosTestRig;
 let provider: ChatProvider = scriptedModel([]).provider;
+/** The observer model of the turns. A test that runs a pass sets a script. */
+let observer: ChatProvider = scriptedModel([]).provider;
 let toolRuns = 0;
 let parkNextWrite = false;
 let parkedWrite = false;
@@ -509,8 +513,14 @@ function turnPool(): Querier & Connectable {
     };
 }
 
+/** The compaction rules of the agent of a test that compacts. Absent: the agent never compacts. */
+let compactionRules: CompactionRules | undefined;
+
 const agents: ThreadAgentResolver = {
-    forThread: (threadType) => (threadType === "conversation" ? ok(fixedTurnAgent(agent)) : err({ type: "unregistered_thread_type", threadType })),
+    forThread: (threadType) =>
+        threadType === "conversation"
+            ? ok(fixedTurnAgent(compactionRules === undefined ? agent : { ...agent, compaction: compactionRules }))
+            : err({ type: "unregistered_thread_type", threadType }),
 };
 
 const turns = registerChatTurns({
@@ -520,6 +530,9 @@ const turns = registerChatTurns({
     agents,
     get provider() {
         return provider;
+    },
+    get observer() {
+        return { provider: observer, model: "small-test" };
     },
     usageRecorder: recordingUsage,
     signals: () => (signalListener ??= createSignalListener(rig.pool)),
@@ -682,6 +695,132 @@ describe("a chat turn as a workflow", () => {
         expect(JSON.stringify(stored)).toContain('"toolName":"crash_after"');
         expect(textOf(await readAll(turnId))).toBe("Done after the crash.");
     });
+
+    it("replays a pass of the observation log after a crash, and the observer model gets no second request", async () => {
+        toolRuns = 0;
+        parkedWrite = false;
+        credentialAfterRestart = makeLocalAuth();
+        compactionRules = { hardCap: 1_000 };
+        const observerModel = scriptedModel([reply([text("- [high] The user said hello.")])]);
+        observer = observerModel.provider;
+        const scripted = scriptedModel([
+            reply([toolCall("c1", "echo", { text: "a" })], "tool-calls", { inputTokens: 5_000 }),
+            callTools(toolCall("c2", "crash_after", {})),
+            reply([text("Done after the crash.")]),
+        ]);
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        let turnId = "";
+        try {
+            turnId = await startTurn(threadId);
+            const ended = DBOS.retrieveWorkflow(turnId)
+                .getResult()
+                .catch(() => undefined);
+            const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
+            await handle.getResult();
+        } finally {
+            compactionRules = undefined;
+            observer = scriptedModel([]).provider;
+        }
+
+        expect(observerModel.calls).toHaveLength(1);
+        expect(scripted.calls).toHaveLength(3);
+        expect(await turnRecords(threadId)).toEqual([{ status: "done", reason: null }]);
+        const rows = (await createThreadHistory(rig.pool).loadAll(threadId))._unsafeUnwrap().flat();
+        const { startedAtMs } = z
+            .object({ startedAtMs: z.number() })
+            .loose()
+            .parse((await DBOS.getWorkflowStatus(turnId))?.input?.[0]);
+        expect(rows.flatMap((row) => (compactionMarkerOf(row.message)?.kind === "observation" ? [row.message.content] : []))).toEqual([
+            `[Observation Log]\n## ${new Date(startedAtMs).toISOString().slice(0, 10)}\n\n- [high] The user said hello.`,
+        ]);
+    }, 30_000);
+
+    it("replays a turn-start pass after a crash, and the observer model gets no second request", async () => {
+        toolRuns = 0;
+        parkedWrite = false;
+        credentialAfterRestart = makeLocalAuth();
+        compactionRules = { hardCap: 1_000 };
+        const observerModel = scriptedModel([reply([text("- [high] The user asked an earlier question.")])]);
+        observer = observerModel.provider;
+        const scripted = scriptedModel([callTools(toolCall("c1", "crash_after", {})), reply([text("Done after the crash.")])]);
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        unwrapOrThrow(await createThreadStore(rig.pool).createThread({ userId: "user-1", threadId, analysisId: ANALYSIS, title: "A chat" }));
+        const earlier = withRequestInputTokens({ role: "assistant", content: [{ type: "text", text: "an earlier answer" }] }, 5_000);
+        unwrapOrThrow(
+            await createThreadHistory(rig.pool).appendTurn(threadId, {
+                modelMessages: [{ role: "user", content: "an earlier question" }, earlier],
+                displayMessages: [],
+            }),
+        );
+
+        try {
+            const turnId = await startTurn(threadId);
+            const ended = DBOS.retrieveWorkflow(turnId)
+                .getResult()
+                .catch(() => undefined);
+            const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
+            await handle.getResult();
+        } finally {
+            compactionRules = undefined;
+            observer = scriptedModel([]).provider;
+        }
+
+        expect(observerModel.calls).toHaveLength(1);
+        expect(await turnRecords(threadId)).toEqual([{ status: "done", reason: null }]);
+        const rows = (await createThreadHistory(rig.pool).loadAll(threadId))._unsafeUnwrap().flat();
+        expect(rows.filter((row) => compactionMarkerOf(row.message)?.kind === "observation")).toHaveLength(1);
+        expect(rows.findIndex((row) => compactionMarkerOf(row.message) !== undefined)).toBeLessThan(rows.findIndex((row) => row.turn !== undefined));
+    }, 30_000);
+
+    it("scenario: a failed observer request pauses the turn — the retry gives the log, and the turn continues", async () => {
+        compactionRules = { hardCap: 1_000 };
+        const observerModel = scriptedModel([{ fail: unavailable() }, reply([text("- [high] The user said hello.")])], { maxRetries: 0 });
+        observer = observerModel.provider;
+        provider = scriptedModel([reply([toolCall("c1", "echo", { text: "a" })], "tool-calls", { inputTokens: 5_000 }), reply([text("Done.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        try {
+            const turnId = await startTurn(threadId);
+            const beforePause = await readUntil(turnId, (frame) => frame.type === "data-pause");
+            expect(beforePause.at(-1)).toMatchObject({ type: "data-pause", state: "retrying", cause: { kind: "outage" } });
+            expect(await work.resume(sessionWithSecret(), turnId)).toEqual({ kind: "resumed", workflows: 1 });
+            await DBOS.retrieveWorkflow(turnId).getResult();
+        } finally {
+            compactionRules = undefined;
+            observer = scriptedModel([]).provider;
+        }
+
+        expect(observerModel.calls).toHaveLength(2);
+        expect(await turnRecords(threadId)).toEqual([{ status: "done", reason: null }]);
+        const rows = (await createThreadHistory(rig.pool).loadAll(threadId))._unsafeUnwrap().flat();
+        expect(rows.filter((row) => compactionMarkerOf(row.message)?.kind === "observation")).toHaveLength(1);
+    }, 30_000);
+
+    it("runs no pass in a turn that started before the observation log, past the hard cap", async () => {
+        compactionRules = { hardCap: 1_000 };
+        const observerModel = scriptedModel([]);
+        observer = observerModel.provider;
+        provider = scriptedModel([reply([toolCall("c1", "echo", { text: "a" })], "tool-calls", { inputTokens: 5_000 }), reply([text("Done.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        // A patch that gives false with no record makes the body run the operations of a turn from before the upgrade.
+        const realPatch = DBOS.patch.bind(DBOS);
+        const patch = spyOn(DBOS, "patch").mockImplementation((name) => (name === "observation-log" ? Promise.resolve(false) : realPatch(name)));
+
+        try {
+            const turnId = await startTurn(threadId);
+            await DBOS.retrieveWorkflow(turnId).getResult();
+        } finally {
+            patch.mockRestore();
+            compactionRules = undefined;
+            observer = scriptedModel([]).provider;
+        }
+
+        expect(observerModel.calls).toHaveLength(0);
+        expect(await turnRecords(threadId)).toEqual([{ status: "done", reason: null }]);
+    }, 30_000);
 
     it("gives the user message of an open the message id of the host, in the first frame and in the stored display", async () => {
         provider = scriptedModel([reply([text("Hello.")])]).provider;
