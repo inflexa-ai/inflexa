@@ -67,8 +67,8 @@ The body SHALL emit, in this order:
 
 | Where | Phase | Activity phrase |
 |-|-|-|
-| before creating its sandbox | `sandbox-init` | `Starting sandbox` |
 | before the deterministic input scan | `executing` | `Scanning input files` |
+| before creating its sandbox, only when a header readout needs one | `sandbox-init` | `Starting sandbox` |
 | before starting the agent loop | `executing` | `Running data-profiler` |
 | per tool call | `executing` | the phrase derived from the tool's name and input |
 | the vector-store indexing pass | `indexing` | `Indexing input descriptions for search` |
@@ -81,13 +81,15 @@ follow the imperative-gerund vocabulary the sandbox-step producer established, s
 two producers read as one voice.
 
 Emitting `sandbox-init` before sandbox creation is likewise normative rather than
-incidental: container provisioning is the longest single operation in a profile and
-precedes the agent loop entirely, so a body that emitted only from the loop would
-leave the longest wait unreported. The `Running data-profiler` emission covers the
+incidental: container provisioning is the longest single operation in a profile that
+needs a sandbox, and it precedes the agent loop entirely, so a body that emitted only
+from the loop would leave the longest wait unreported. A profile whose readouts need no
+sandbox SHALL NOT emit `sandbox-init`, because it creates no sandbox. A sandbox that the
+agent acquires shows as the activity of its `acquire_sandbox` call. The `Running data-profiler` emission covers the
 remaining gap between a ready sandbox and the agent's first tool call.
 
 `Scanning input files` is emitted for the same reason. The deterministic scan (see the
-input-scan-manifest spec) runs between a ready sandbox and the agent's first turn, walks
+input-scan-manifest spec) runs before any sandbox and before the agent's first turn, walks
 every staged input, and on a large tree is the second-longest operation in a profile. Left
 unreported it would read as `Running data-profiler` for minutes before the agent had begun,
 which is the misreport `sandbox-init` exists to prevent.
@@ -125,6 +127,13 @@ activity line.
 
 - **WHEN** the body completes a profile successfully
 - **THEN** it SHALL emit `Profile complete` after the terminal ledger write and no `failed` activity
+
+#### Scenario: A profile with no sandbox reports no sandbox start
+
+- **GIVEN** a staged tree whose readouts need no sandbox
+- **WHEN** the body profiles the tree
+- **THEN** it SHALL emit `Scanning input files` and then `Running data-profiler`
+- **AND** SHALL NOT emit `Starting sandbox`
 
 ### Requirement: The emitted frame is a constant, not an identifier
 

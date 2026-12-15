@@ -48,16 +48,19 @@ The harness SHALL provide an input scan that walks a staged input tree and retur
 structured manifest without invoking a language model. Per file the manifest SHALL carry
 the path relative to the analysis root, the byte size, the extension chain, and a format
 identified from magic bytes rather than extension alone. For formats the scan recognises
-it SHALL additionally carry a header readout obtained by reading a bounded prefix — never
-by decoding a file in full.
+it SHALL additionally carry a header readout obtained by reading a bounded prefix or a
+bounded document — never by decoding a file in full.
 
 Decoding SHALL be split by what it needs. Prefix-sufficient readouts — magic-byte
 identification, delimiter sniffing, compressed-prefix peeks, text header lines — SHALL run
 in the harness process over the workspace read seam, as ordinary linted TypeScript.
-Only decoders that must parse a binary container structure (the Parquet and HDF5 families)
-SHALL run in the sandbox, and those SHALL ship as a linted, test-covered Python package
+The Parquet readout, which reads the table metadata on the path of `read_table` under its
+16 MiB cap, and the DOCX and XLSX readouts, which read a document under a byte cap and a zip
+entry under a cap, SHALL run in a decode worker of the host (see the host-memory-bounds
+spec). The HDF5 family (HDF5, h5ad, loom) and PDF SHALL decode in the sandbox. That decoder SHALL ship as a linted, test-covered Python package
 asset — not as an inline source string assembled at runtime, which is unlintable,
-untestable, and invisible to review.
+untestable, and invisible to review. A wrapped container SHALL read as a prefix. With a lease
+that holds no sandbox, a sandbox readout SHALL carry a reason that names the missing sandbox.
 
 Header readout SHALL be performed per set, not per file: a bounded number of members per
 set, plus the leftover and singleton files individually, up to a bound of their own. A
@@ -88,11 +91,25 @@ issue one command per input file to discover structure.
 - **THEN** the readout SHALL run in the harness over the workspace read seam
 - **AND** SHALL NOT require a sandbox round trip
 
+#### Scenario: A Parquet schema reads in the host
+
+- **WHEN** the scan reads the schema of a Parquet file of at most 16 MiB
+- **THEN** the readout SHALL run in a decode worker of the host on the path of `read_table`, with no row decoded
+- **AND** SHALL carry the column names and the row count
+- **AND** SHALL NOT require a sandbox round trip
+
 #### Scenario: A binary container decodes in the sandbox via the packaged decoder
 
-- **WHEN** the scan reads the schema of a Parquet file
+- **WHEN** the scan reads the structure of an h5ad file
 - **THEN** the readout SHALL run in the sandbox through the shipped Python decoder package
 - **AND** that decoder SHALL exist as reviewable source files, not a string literal
+
+#### Scenario: An HDF5 readout with no sandbox names the missing sandbox
+
+- **GIVEN** a lease that holds no sandbox
+- **WHEN** the scan reads the structure of an HDF5 file
+- **THEN** the readout SHALL carry a reason that tells the agent to acquire a sandbox
+- **AND** the host SHALL NOT parse the HDF5 bytes
 
 #### Scenario: Header decode does not scale with file count
 
@@ -434,3 +451,25 @@ per-member completeness so a member missing an expected companion is visible.
 - **WHEN** the scan runs
 - **THEN** the manifest SHALL report that member as incomplete rather than averaging the difference away
 
+### Requirement: A host container readout reads a bounded part of the file
+
+A container readout in the host MUST read only a bounded part of its file. A Parquet readout MUST read the file only up to the table cap of `read_table`, and a DOCX or XLSX readout only up to a byte cap. A zip entry MUST decompress to at most a cap. The readouts of one scan MUST hold at most one decode slot. A readout past a bound MUST give a reason and MUST NOT fail the scan. The reason of a file past its byte cap MUST tell the agent to acquire a sandbox to read the file.
+
+#### Scenario: A zip bomb in a document
+
+- **GIVEN** a DOCX file whose entry declares more bytes than the entry cap, or declares fewer bytes than its compressed data holds, or whose index names the entry twice
+- **WHEN** the scan reads its header
+- **THEN** the readout opens no entry past the cap, and the entry gives a reason
+- **AND** the host process continues
+
+#### Scenario: A zip index with too many entries
+
+- **GIVEN** a zip whose index declares more entries than its bytes can hold
+- **WHEN** the host lists the zip
+- **THEN** the list gives a refusal and no entries
+
+#### Scenario: The readouts of one scan hold one decode slot
+
+- **GIVEN** a scan with many DOCX targets
+- **WHEN** the scan reads their headers
+- **THEN** at most one decode slot is in use for them at a time
