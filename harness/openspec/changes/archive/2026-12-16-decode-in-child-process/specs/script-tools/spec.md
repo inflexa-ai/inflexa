@@ -41,3 +41,22 @@
 
 - **WHEN** a script reads a CSV of 1,000 rows with `offset: 100` and `limit: 50`
 - **THEN** the rows are the rows 101 to 150 of the table, `rowCount` is 50, and `totalRows` is 1,000
+
+### Requirement: The metrics of the scripts show when a script outgrows the VM
+
+`run_script` MUST count each script by its failure: none, a script error, an exhausted heap, a timeout, an abort, or a fault of the VM. `read_table` MUST count each refused read and each cut read by its reason, and it MUST record the bytes of each read, in buckets from 1 KiB to 64 MiB. A read cut at the cell budget MUST count with the reason `over_budget`, a decode that ran out of memory MUST count with the reason `out_of_memory`, and an answer past its size limit MUST count with the reason `answer_too_large`. A replay MUST count nothing, because it runs no body.
+
+#### Scenario: A table over the cap counts
+
+- **WHEN** a script reads a table of more than 16 MiB
+- **THEN** the counter of refused reads grows by one with the reason `too_large`
+
+#### Scenario: A read of some megabytes lands in a bucket
+
+- **WHEN** a script reads a table of 3 MiB
+- **THEN** the histogram counts it in the bucket up to 4 MiB, and not in the overflow bucket
+
+#### Scenario: A read over the cell budget counts
+
+- **WHEN** a script reads a table whose cells pass the budget
+- **THEN** the read gives the rows that fit, and the counter grows by one with the reason `over_budget`
