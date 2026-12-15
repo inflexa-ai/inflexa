@@ -37,7 +37,7 @@ which belongs to no analysis and to no project. `projectId` SHALL be required on
 
 ### Requirement: A stored session always carries its project
 
-The stored-session schemas of the input of a workflow body and of the run session of a paused row SHALL require `projectId` on an analysis scope. The harness SHALL NOT read `scope.projectId`: it gives the session to the port, and the embedder resolves the project.
+The stored-session schemas of the input of a workflow body and of the run session of a paused row SHALL require `projectId` on an analysis scope. The harness SHALL read `scope.projectId` only to key and to search the rows of the file index of the project: for the view, it gives the session to the port, and the embedder resolves the project.
 
 #### Scenario: A stored session without a project is refused
 
