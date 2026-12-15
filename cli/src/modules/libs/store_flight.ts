@@ -283,9 +283,9 @@ type CommitRefusal = { readonly storeDir: string; readonly reason: string };
  * store directory is durable, thus no later batch can move a held edge and
  * invalidate a farm that composed under it.
  *
- * The `by_name` order stays the emitter's: ascending by the `order` string of
- * each node, then by the directory name. The host compares strings and orders
- * nothing itself.
+ * The `by_name` order stays the emitter's: newest first, descending by the
+ * `order` string of each node, then by the directory name. The host compares
+ * strings and orders nothing itself.
  */
 export async function commitStagedNodes(
     storeRoot: string,
@@ -399,14 +399,17 @@ export async function commitStagedNodes(
                 const shelf = raw.by_name[node.track];
                 const list = shelf[node.name] ?? [];
                 if (!list.includes(storeDir)) list.push(storeDir);
+                // Newest first, by code point as Python compares strings: the
+                // emitter sorts the tuple (order, directory) in reverse.
                 list.sort((one, two) => {
                     const orderOf = (dir: string): string => {
                         const entry = raw.nodes[dir];
                         const order = entry === undefined ? undefined : entry["order"];
                         return typeof order === "string" ? order : "";
                     };
-                    const byOrder = orderOf(one).localeCompare(orderOf(two));
-                    return byOrder !== 0 ? byOrder : one.localeCompare(two);
+                    const [keyOne, keyTwo] = [orderOf(one), orderOf(two)];
+                    if (keyOne !== keyTwo) return keyOne < keyTwo ? 1 : -1;
+                    return one < two ? 1 : one > two ? -1 : 0;
                 });
                 shelf[node.name] = list;
             }
