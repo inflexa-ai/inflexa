@@ -42,13 +42,25 @@ When the applied version is from 1 to 13, the runner MUST copy the database unde
 
 ### Requirement: A failed copy refuses the migration
 
-When the copy before migration 14 fails, also with `SQLITE_FULL`, the runner MUST remove the partial file, MUST give `migration_failed` with a message that names the free space that the copy needs (the size of `agent.db` plus `agent.db-wal`), and MUST apply no migration. A full disk MUST refuse the migration, never only warn.
+When the copy before migration 14 fails, also with `SQLITE_FULL`, the runner MUST remove the partial file, MUST give `migration_failed` with a message that names the free space that the copy needs (the size of `agent.db` plus `agent.db-wal`), and MUST apply no migration. A full disk MUST refuse the migration, never only warn. A failed sync of the folder after the rename of the copy MUST give `migration_failed` with a message that names the written copy and the folder, and MUST apply no migration. On Windows the runner MUST NOT sync the folder, because a folder handle there refuses the sync.
 
 #### Scenario: A failed copy refuses the migration
 
 - **GIVEN** a database at version 13, and a copy that fails with `SQLITE_FULL`
 - **WHEN** the runner starts
 - **THEN** it gives `migration_failed` with a message that names the size of `agent.db`, no `.partial` file exists, and the database stays at version 13
+
+#### Scenario: A failed sync of the folder refuses the migration
+
+- **GIVEN** a database at version 13, and a folder that does not open for its sync after the rename of the copy
+- **WHEN** the runner starts
+- **THEN** it gives `migration_failed` with a message that names the written copy and the folder, `agent.db.pre-14` stays at version 13, and the database stays at version 13
+
+#### Scenario: Windows does not sync the folder
+
+- **GIVEN** a database at version 13 on Windows
+- **WHEN** the runner copies the database
+- **THEN** it does not sync the folder, and it applies migration 14
 
 ### Requirement: A migration can run a code step in its transaction
 

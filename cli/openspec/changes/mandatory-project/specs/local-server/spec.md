@@ -303,6 +303,21 @@ The answer MUST be 200 `{ "opened": boolean }`. `opened` is true when the server
 - **WHEN** a page sends `POST /api/v1/open-directory` with `{ "target": "package_store" }`
 - **THEN** the server answers 409 `conflict`, and it opens nothing
 
+### Requirement: The route that gives the project of a folder
+
+`GET /api/v1/projects/of-folder?path=<absolute path>` MUST give the project of the nearest folder at or above the path that holds a marker, the walk of the resolve of the other commands. It MUST answer 400 `validation_error` for a path that is not absolute, 404 `not_found` when no folder at or above the path holds a marker, and 404 `not_found` when that folder has no project. It MUST write nothing: it heals no anchor and makes no project. The commands of the sources use it when they get no `--project`.
+
+#### Scenario: A command in a subfolder of a project folder
+
+- **GIVEN** the folder `/data/trial` with its marker and its project `trial`, and the subfolder `/data/trial/raw` with no marker
+- **WHEN** a client sends `GET /api/v1/projects/of-folder?path=/data/trial/raw`
+- **THEN** the server answers with the project `trial`
+
+#### Scenario: A folder with no marker
+
+- **WHEN** a client sends `GET /api/v1/projects/of-folder?path=/data/new` for a folder with no marker at or above it
+- **THEN** the server answers 404 `not_found`, and makes no project
+
 ## MODIFIED Requirements
 
 ### Requirement: One local server holds the runtime and the local stores
@@ -327,7 +342,7 @@ The server MUST read the source paths and the anchor markers off the event loop,
 
 ### Requirement: An add tells when staging will copy the inputs
 
-`POST /api/v1/analyses/clone-probe` takes `{ folder, paths }` for a new analysis, and `POST /api/v1/projects/:projectId/sources/clone-probe` takes `{ paths }` for a project. The routes named `link-probe` MUST be absent. Each MUST apply the source rules first, and MUST answer 400 `validation_error` for a refused path. Each MUST answer `{ copyWarning }`: a warning when the sources dir cannot clone or the path is on another device than the sources dir (`project-sources`, "Staging clones or copies from the descriptor, and never links"), or `null`. A probe MUST read only the `stat` of each path, and MUST open no file of it. A probe changes no source and no row.
+`POST /api/v1/analyses/clone-probe` takes `{ folder, paths }` for a new analysis, and `POST /api/v1/projects/:projectId/sources/clone-probe` takes `{ paths }` for a project. The routes named `link-probe` MUST be absent. Each MUST apply the source rules first, and MUST answer 400 `validation_error` for a refused path. A request of a probe, of an attach, and of a creation MUST name at most 1000 paths, and the probe of a project MUST answer 404 for a project that does not exist. Each MUST answer `{ copyWarning }`: a warning when the sources dir cannot clone or the path is on another device than the sources dir (`project-sources`, "Staging clones or copies from the descriptor, and never links"), or `null`. A probe MUST read only the `stat` of each path, and MUST open no file of it. A probe changes no source and no row.
 
 `POST /api/v1/analyses` with paths and `POST /api/v1/projects/:projectId/sources` MUST attach the sources, and MUST give `copyWarning` in the response when the probe of the attached paths warns. The TUI MUST probe before it creates an analysis with paths or attaches a source, and it MUST ask "Continue?" with the warning before the attach. The approval request of the `manage_sources` tool MUST show the warning, thus the one approval of the person covers the copy.
 
@@ -350,7 +365,7 @@ The routes MUST be under `/api/v1`, in these groups:
 - the machine: the account, the agents and their models, the models of the connection, the settings, and the embedding models
 - the setup of the model connection (`/api/v1/setup/connection`): the write of a direct connection, the models of a direct connection that is not saved, the provider sign-in, and the delivery of a pasted callback
 - the desktop of the machine (`/api/v1/sandbox` and `/api/v1/open-directory`): the sandbox readiness of the machine, and the folder open
-- the projects, the anchors (repair, relocate, prune), and the analyses (resolve, list, make)
+- the projects (with the project of a folder), the anchors (repair, relocate, prune), and the analyses (resolve, list, make)
 - the sources of a project (`/api/v1/projects/:projectId/sources`): the list, the attach, the detach, the refresh of one source, and the clone probe
 - the attention read (`/api/v1/attention`): the work that waits for the person, over each analysis
 - the paused work (`/api/v1/paused-work`): the paused work of each analysis
