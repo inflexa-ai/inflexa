@@ -19,7 +19,9 @@ import { storedMessagesToChat } from "../../memory/conversation-display-replay.j
 import { createThreadHistory } from "../../memory/thread-history.js";
 import { createThreadStore } from "../../memory/thread-store.js";
 import type { ProvenanceSeam, SessionProvenanceEvent } from "../../provenance/seam.js";
+import { upsertFileIndexRows } from "../../state/file-index.js";
 import { insertRun, updateRunStatus, upsertAnalysis, upsertPlan } from "../../state/index.js";
+import { fileIndexScopeMove } from "../../tasks/file-index-move.js";
 import { approvePlan, type ApprovePlanDeps } from "../approve-plan.js";
 
 const ANALYSIS_ID = "analysis-approve-1";
@@ -77,7 +79,7 @@ function doubles(over: { launchFails?: boolean } = {}) {
             authorizations.push(input);
             return okAsync({
                 identity: { user: "u-1" },
-                scope: { kind: "analysis", analysisId: ANALYSIS_ID },
+                scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1" },
                 provenance: { agentId: "approvePlan", callPath: ["approvePlan"] },
                 runFrame: { runId: "run-approve" },
                 auth: makeLocalAuth(),
@@ -103,6 +105,11 @@ function depsOf(d: ReturnType<typeof doubles>, over: Partial<ApprovePlanDeps> = 
         provenance: d.provenance,
         runModels: TEST_RUN_MODELS,
         services: testCatalogServices(createInMemoryCatalog()),
+        moveFileIndexToScope: fileIndexScopeMove({
+            pool,
+            runAuthorizer: d.runAuthorizer,
+            workflow: () => Promise.reject(new Error("no analysis of an approval test has an old index table")),
+        }),
         ...over,
     };
 }
@@ -110,6 +117,7 @@ function depsOf(d: ReturnType<typeof doubles>, over: Partial<ApprovePlanDeps> = 
 const auth = makeLocalAuth();
 const input = ({ newestRunId = null, ...over }: Partial<Parameters<typeof approvePlan>[1]> = {}): Parameters<typeof approvePlan>[1] => ({
     analysisId: ANALYSIS_ID,
+    projectId: "p1",
     threadId: THREAD_ID,
     planId: PLAN_ID,
     newestRunId,
@@ -143,6 +151,16 @@ describe("approvePlan", () => {
         expect(approval.message?.parts.map((part) => part.type)).toEqual(["data-plan-approval", "data-run-card"]);
     });
 
+    it("moves the analysis in the file index to the project of the scope of the approval", async () => {
+        const owner = { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p-earlier" } as const;
+        (await upsertFileIndexRows(pool, owner, [{ type: "output", entry: "runs/r1/de/output/de.csv", embedding: [1, 0, 0] }]))._unsafeUnwrap();
+
+        (await approvePlan(depsOf(doubles()), input()))._unsafeUnwrap();
+
+        const { rows } = await pool.query<{ project_id: string }>("SELECT project_id FROM cortex_file_index_projects WHERE analysis_id = $1", [ANALYSIS_ID]);
+        expect(rows).toEqual([{ project_id: "p1" }]);
+    });
+
     it("runs the approval under the session of the host with the provenance plan-approval", async () => {
         const d = doubles();
 
@@ -150,7 +168,7 @@ describe("approvePlan", () => {
 
         expect(d.authorizations).toHaveLength(1);
         expect(presentFirst(d.authorizations).auth).toBe(auth);
-        expect(presentFirst(d.authorizations).scope).toEqual({ kind: "analysis", analysisId: ANALYSIS_ID, threadId: THREAD_ID });
+        expect(presentFirst(d.authorizations).scope).toEqual({ kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1", threadId: THREAD_ID });
         expect(presentFirst(d.authorizations).provenance).toEqual({ agentId: "plan-approval", callPath: ["plan-approval"] });
     });
 

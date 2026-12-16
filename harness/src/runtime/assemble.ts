@@ -36,6 +36,7 @@ import { createReportSessionRuntime, type ReportSessionRuntime } from "../app/re
 import { createNoopUsageRecorder } from "../billing/noop-usage-recorder.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
 import type { ReferenceDownloadOptions, ResolveRefStores } from "../config/environment-stores.js";
+import type { ResolveProjectView } from "../workspace/project-view.js";
 import type { ResourcePolicy } from "../config/resource-limits.js";
 import { registerSubAgent, type SubAgentPauses, type SubAgentRegistrar } from "../loop/sub-agent.js";
 import { workPause } from "../workflows/pause.js";
@@ -50,14 +51,27 @@ import { createNoopLogger } from "../lib/console-logger.js";
 import { dbosClientFor } from "../execution/dbos-workflow-purger.js";
 import { registerSandboxStep, type SandboxStepDeps, type SandboxStepInput, type SandboxStepResult } from "../workflows/sandbox-step.js";
 import { registerDataProfileWorkflow, stopDataProfile, type DataProfileDeps, type DataProfileWorkflowInput } from "../tasks/data-profile.js";
+import { moveFileIndexToProject, registerFileIndexMove, type FileIndexProjectMove, type FileIndexProjectMoveRefusal } from "../tasks/file-index-move.js";
+import {
+    reconcileSourceProfiles,
+    registerSourceProfileWorkflow,
+    removeSourceProfiles,
+    triggerSourceProfile,
+    type SourceProfileRemovalRefusal,
+    type SourceProfileTrigger,
+    type SourceProfileTriggerParams,
+    type SourceProfileTriggerRefusal,
+    type SourceProfileWorkflowInput,
+} from "../tasks/source-profile.js";
+import type { DbError } from "../lib/db-result.js";
 import { createCitationResolver, type CitationResolverConfig } from "../citations/resolve.js";
 import type { CitationResolver } from "../citations/types.js";
-import type { AuthContext, Identity } from "../auth/types.js";
+import type { AgentSession } from "../auth/types.js";
 import { createThreadStore } from "../memory/thread-store.js";
 import { createWorkingMemory } from "../memory/working-memory.js";
-import { createArtifactReadStore, createProductionResolver } from "../report-model/production-resolver.js";
+import { createArtifactReadStore, createProductionResolver, type OpenArtifact } from "../report-model/production-resolver.js";
 import { configureHostWorkers } from "../lib/host-workers.js";
-import type { ReferenceResolver } from "../report-model/reference-resolver.js";
+import type { ReferenceResolver, ReportResolverScope } from "../report-model/reference-resolver.js";
 import { createReportVersionStore } from "../state/report-versions.js";
 import { createToolOutputStore } from "../state/tool-outputs.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
@@ -115,6 +129,7 @@ export type RegisteredWorkflows = {
     readonly executeAnalysis: (input: ExecuteAnalysisInput) => Promise<ExecuteAnalysisResult>;
     readonly sandboxStep: SandboxStepCallable;
     readonly dataProfile: (input: DataProfileWorkflowInput) => Promise<void>;
+    readonly sourceProfile: (input: SourceProfileWorkflowInput) => Promise<void>;
 };
 
 /**
@@ -148,6 +163,7 @@ export type ConversationAssemblyDeps = Omit<
     | "referenceDownloads"
     | "inbox"
     | "instances"
+    | "resolveProjectView"
     | "runModels"
     | "runAgent"
 > & {
@@ -158,20 +174,10 @@ export type ConversationAssemblyDeps = Omit<
 };
 
 /**
- * What binds one reference resolver: the analysis whose pinned artifacts it reads, and the identity and the
- * auth of the tool call that reads them. A resolver serves one analysis, thus the report tools build one for
- * each call.
- */
-export type ReportResolverScope = {
-    readonly analysisId: string;
-    readonly identity: Identity;
-    readonly auth: AuthContext;
-};
-
-/**
  * The factory that gives the reference resolver of one report tool call. The harness wires the production
  * realization, and an embedder can bind its own at its composition root.
  */
+export type { ReportResolverScope } from "../report-model/reference-resolver.js";
 export type MakeReportReferenceResolver = (scope: ReportResolverScope) => Promise<ReferenceResolver>;
 
 export type McpRuntimeOptions = {
@@ -182,6 +188,11 @@ export type McpRuntimeOptions = {
 };
 
 export type CoreRuntimeDeps = {
+    /**
+     * The read view of a session: the sources of its project and the other analyses that its person can read. The
+     * harness ships no realization: each embedder gives the view of its own project model and access control.
+     */
+    readonly resolveProjectView: ResolveProjectView;
     /**
      * The agent catalogs of the host: one catalog for each owner, with the agents, the skills, the templates, the
      * connector settings, the MCP servers, and the credentials of that owner. The harness reads a catalog when it uses
@@ -434,8 +445,38 @@ export type CoreRuntime = {
         readonly openAsksOf: (analysisId: string) => Promise<RunAsk[]>;
         /** The open asks of the run agents of some runs, over the analyses, in one read. */
         readonly openAsksOfRuns: (runIds: readonly string[]) => Promise<RunAsk[]>;
-        readonly answerAsk: (input: { readonly runId: string; readonly askId: string; readonly reply: RunAskReply }) => Promise<RunAskAnswerOutcome>;
+        /** The answer of the launcher of the run, in the session of that person. Another person gets `refused`. */
+        readonly answerAsk: (input: {
+            readonly session: AgentSession;
+            readonly runId: string;
+            readonly askId: string;
+            readonly reply: RunAskReply;
+        }) => Promise<RunAskAnswerOutcome>;
     };
+    /**
+     * Trigger the profile of a source after a change of its staged files that a person made (contract H2). `auth` is
+     * the auth of the background work of the embedder for the source. A profile that runs gets one more attempt, and
+     * a source with no staged file completes empty with no workflow.
+     */
+    readonly triggerSourceProfile: (params: SourceProfileTriggerParams) => ResultAsync<SourceProfileTrigger, SourceProfileTriggerRefusal>;
+    /**
+     * Remove the profiles of the sources that the embedder deletes (contract H2): each running profile is cancelled, and
+     * the rows of the sources in the file index and their profile rows go. At most `SOURCE_PROFILE_REMOVAL_MAX_IDS` ids
+     * in one call: more gives `invalid` and removes nothing.
+     */
+    readonly removeSourceProfiles: (params: { readonly sourceIds: readonly string[] }) => ResultAsync<void, SourceProfileRemovalRefusal>;
+    /**
+     * Fail each running source profile whose workflow ended, or never started. The embedder runs it at its start, after
+     * the recovery of DBOS. Gives the ids of the sources that it failed.
+     */
+    readonly reconcileSourceProfiles: () => ResultAsync<string[], DbError>;
+    /**
+     * Move an analysis in the file index to a project at once, for an embedder that moves the analysis to another
+     * project outside a turn. One statement changes the record of the project of the analysis, and no row of the index.
+     * Gives `true` when the project of the analysis changed, and `false` when the analysis has that project already. An
+     * unsafe id, or the reserved id of an analysis, gives `invalid` and moves nothing.
+     */
+    readonly moveFileIndexToProject: (move: FileIndexProjectMove) => ResultAsync<boolean, FileIndexProjectMoveRefusal>;
     /**
      * Approve a stored plan by its id and start its run with no model call. It runs over the deps that
      * reach the `execute_analysis` tool of the conversation agent, thus the approval and the tool launch
@@ -479,7 +520,10 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     }
 
     const toolOutputStore = createToolOutputStore(conversation.pool);
-    const syncSessionFile = withSessionLedger(conversation.pool, conversation.logger ?? createNoopLogger(), deps.syncSessionFile);
+    const syncSessionFile = withSessionLedger(
+        { pool: conversation.pool, embedding: conversation.embedding, logger: conversation.logger ?? createNoopLogger() },
+        deps.syncSessionFile,
+    );
     // One view of the catalog for each agent of the runtime: the same connectors, credentials, and MCP servers.
     const mcp = createMcpConnections({ logger: conversation.logger, maxConnections: deps.mcp.maxConnections });
     const services: CatalogServices = {
@@ -519,6 +563,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         client: deps.sandbox.client,
         resourcePolicy: deps.resourcePolicy,
         resolveWorkspaceRoot: conversation.resolveWorkspaceRoot,
+        resolveProjectView: deps.resolveProjectView,
         runAuthorizer: conversation.runAuthorizer,
         idlePeriodMs: deps.sandbox.idlePeriodMs,
         pauseRetryDelaysMs,
@@ -612,6 +657,23 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         pauseRetryDelaysMs,
         profileItems: { pool: conversation.pool, kinds: inboxKinds, wake },
     });
+    const sourceProfile = registerSourceProfileWorkflow({
+        ...wf.dataProfile,
+        resolveRefStores: deps.resolveRefStores ?? wf.dataProfile.resolveRefStores,
+        leases,
+        services,
+        usageRecorder,
+        toolOutputStore,
+        pauseRetryDelaysMs,
+        resolveProjectView: deps.resolveProjectView,
+        runLauncher: conversation.runLauncher,
+    });
+    const fileIndexMove = registerFileIndexMove({
+        pool: conversation.pool,
+        embedding: conversation.embedding,
+        runAuthorizer: conversation.runAuthorizer,
+        logger: conversation.logger,
+    });
 
     // The session runtime binds the per-session state to the thread behind the
     // tool boundary, thus one instance serves every report thread. It comes before
@@ -647,6 +709,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         referenceDownloads,
         inbox: { kinds: inboxKinds, watches: threadWatches },
         instances,
+        resolveProjectView: deps.resolveProjectView,
         runAgent: runAgentDeps,
     });
 
@@ -665,13 +728,25 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     // The reference resolver of the report path, and its production wiring. A resolver reads
     // the pinned artifacts of one analysis, thus the factory binds one analysis and one caller
     // for each tool call. The cap gates the host read, and the resolver defaults it to 16 MiB.
-    const makeProductionReportResolver = async (scope: ReportResolverScope): Promise<ReferenceResolver> => {
-        return createProductionResolver({
-            workspaceRoot: await conversation.resolveWorkspaceRoot(scope.analysisId),
-            analysisId: scope.analysisId,
-            readCache: reportArtifactReads.forAnalysis(scope.analysisId),
-            cap: deps.reportHostReadCapBytes,
-        });
+    const makeProductionReportResolver = (scope: ReportResolverScope): Promise<ReferenceResolver> => {
+        const openArtifact: OpenArtifact = async (path, use) => {
+            const opened = await conversation.workspaceFs.readAccess.open(scope.session, path, { kind: "file" }, ({ handle, stats, target }) =>
+                use({ handle, stats, key: target.canonical }),
+            );
+            if (opened.isErr()) return { kind: "absent" };
+            return opened.value.kind === "ok"
+                ? { kind: "ok", value: opened.value.value }
+                : opened.value.kind === "out_of_scope"
+                  ? { kind: "refused" }
+                  : { kind: "absent" };
+        };
+        return Promise.resolve(
+            createProductionResolver({
+                openArtifact,
+                readCache: reportArtifactReads.forAnalysis(scope.analysisId),
+                cap: deps.reportHostReadCapBytes,
+            }),
+        );
     };
     const makeReportResolver = deps.makeReportReferenceResolver ?? makeProductionReportResolver;
 
@@ -723,6 +798,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         pool: conversation.pool,
         logger: conversation.logger,
         provenance: deps.provenance,
+        resolveProjectView: deps.resolveProjectView,
         agents: agentResolver,
         provider: conversation.provider,
         observer: conversation.observer,
@@ -732,6 +808,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         onTurnStarted: deps.onTurnStarted,
         pauseRetryDelaysMs,
         runAgentTurns,
+        moveFileIndexToScope: fileIndexMove.moveToScope,
     });
 
     threadWaker.wake = wakeThread;
@@ -783,7 +860,27 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
             executeAnalysis,
             sandboxStep,
             dataProfile,
+            sourceProfile,
         },
+        triggerSourceProfile: (params) =>
+            triggerSourceProfile(
+                {
+                    pool: conversation.pool,
+                    logger: conversation.logger,
+                    runAuthorizer: conversation.runAuthorizer,
+                    runLauncher: conversation.runLauncher,
+                    resolveProjectView: deps.resolveProjectView,
+                    workflow: sourceProfile,
+                },
+                params,
+            ),
+        removeSourceProfiles: (params) =>
+            removeSourceProfiles(
+                { pool: conversation.pool, logger: conversation.logger, releaseLeasesOf: (workflowIds) => leases.releaseOwnedBy(workflowIds) },
+                params,
+            ),
+        reconcileSourceProfiles: () => reconcileSourceProfiles(conversation.pool),
+        moveFileIndexToProject: (move) => moveFileIndexToProject(conversation.pool, move),
         citationResolver,
         runs: {
             decisionsOf: async (runId) => unwrapOrThrow(await decisionsOf(conversation.pool, runId)),
@@ -803,6 +900,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
                     logger: conversation.logger,
                     provenance: deps.provenance,
                     runModels,
+                    moveFileIndexToScope: fileIndexMove.moveToScope,
                 },
                 input,
             ),

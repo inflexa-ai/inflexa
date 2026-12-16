@@ -18,13 +18,14 @@ import { observeShapes } from "../shapes.js";
 import type { ScannedFile } from "../types.js";
 import type { AgentSession } from "../../auth/types.js";
 import { presentAt, presentFind } from "../../lib/present.js";
+import { ownTarget, refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
 
 const PARQUET = readFileSync(new URL("../../report-model/__fixtures__/sample.parquet", import.meta.url));
 const DOCX = Buffer.from(zipSync({ "docProps/app.xml": new TextEncoder().encode("<Properties><Pages>3</Pages></Properties>") }));
 
 const SESSION: AgentSession = {
     identity: { user: "tester" },
-    scope: { kind: "analysis", analysisId: "analysis-1" },
+    scope: { kind: "analysis", analysisId: "analysis-1", projectId: "p1" },
     provenance: { agentId: "enrich", callPath: ["enrich"] },
     auth: {},
 };
@@ -50,12 +51,13 @@ function motivatingTree(): ScannedFile[] {
 function readSeam(contents: Record<string, Buffer>): { fs: WorkspaceFilesystem; reads: { path: string; length: number }[] } {
     const reads: { path: string; length: number }[] = [];
     const fs: WorkspaceFilesystem = {
+        readAccess: refusingReadAccess,
         readFile: () => okAsync<ReadFileResult>({ kind: "not_found" }),
         readBytes({ path, length }: { path: string; length: number }) {
             reads.push({ path, length });
             const bytes = contents[path];
             const window = bytes?.subarray(0, length);
-            return okAsync<ReadBytesResult>(window ? { kind: "ok", bytes: window } : { kind: "not_found" });
+            return okAsync<ReadBytesResult>(window ? { kind: "ok", bytes: window, target: ownTarget(path) } : { kind: "not_found" });
         },
         stat: ({ path }: { path: string }) => {
             const bytes = contents[path];

@@ -66,7 +66,7 @@ function callContext(callId: string): ToolContext {
     return {
         ...ctx,
         invocationId: callId,
-        session: { ...ctx.session, scope: { kind: "analysis", analysisId: ANALYSIS_ID, threadId: "thread-1" }, auth: makeLocalAuth() },
+        session: { ...ctx.session, scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1", threadId: "thread-1" }, auth: makeLocalAuth() },
     };
 }
 

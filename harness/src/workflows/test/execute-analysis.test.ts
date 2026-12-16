@@ -81,6 +81,7 @@ import { captureMetrics } from "../../__tests__/setup/metrics.js";
 import { presentAt, presentFind, presentGet } from "../../lib/present.js";
 import { singleCatalog } from "../../catalog/owner.js";
 import { testRunSetup, createInMemoryCatalog } from "../../catalog/memory.js";
+import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 
 // ── Fake DBOS surface ────────────────────────────────────────────────
 
@@ -562,6 +563,7 @@ function makeDeps(opts: {
             return Promise.reject(new Error("sandboxStepCallable should not be invoked directly"));
         },
         resolveWorkspaceRoot: (id: string) => Promise.resolve(join("/tmp/cortex-execute-analysis-test", id)),
+        resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
         workingMemory: createWorkingMemory({
             query: () => Promise.resolve({ rows: [], rowCount: 0 }),
             connect: () => {
@@ -636,7 +638,7 @@ function input(steps: Array<{ id: string; depends_on?: readonly string[] }>, syn
         synthesisEnabled,
         runSession: {
             identity: { user: "u-1" },
-            scope: { kind: "analysis", analysisId: "a1" },
+            scope: { kind: "analysis", analysisId: "a1", projectId: "p1" },
             provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
             runFrame: { runId: "run-test" },
             auth: makeLocalAuth(),
@@ -1134,7 +1136,8 @@ describe("executeAnalysis body", () => {
 
         const { recorded, cleared } = pauseWrites(pool);
         expect(recorded).toHaveLength(1);
-        const [workflowId, workId, workKind, waiter, analysisId, threadId, userId, state, cause, attempt, retryAt, topic] = presentAt(recorded, 0).values ?? [];
+        const [workflowId, workId, workKind, waiter, analysisId, , threadId, userId, state, cause, attempt, retryAt, topic] =
+            presentAt(recorded, 0).values ?? [];
         expect([workflowId, workId, workKind, waiter, analysisId, threadId, userId, state, attempt, retryAt]).toEqual([
             "run-test",
             "run-test",

@@ -152,6 +152,7 @@ export function createReadToolOutputTool(store: ToolOutputStore): Tool {
         describeCall: ({ ref, pattern }) => (pattern === undefined ? ref : `${pattern} in ${ref}`),
         execute: async ({ ref, offset = 0, limit, pattern }, ctx): Promise<Result<ReadToolOutputResult, ToolError>> => {
             // The analysis of the session scopes the read, thus a reference cannot reach a text of a different analysis.
+            if (ctx.session.scope.kind !== "analysis") return ok({ status: "not_found", ref });
             const kept = unwrapOrThrow(await store.get(ctx.session.scope.analysisId, ref));
             if (kept === null) return ok({ status: "not_found", ref });
             const text = kept.content;

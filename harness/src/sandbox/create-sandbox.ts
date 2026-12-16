@@ -20,7 +20,7 @@ import type { Logger } from "../lib/logger.js";
 import { recordSandboxExec } from "../lib/metrics.js";
 import { ATTR_INFLEXA_EXEC_ID, ATTR_INFLEXA_SANDBOX_ID, recordSpanFailure, stableSpan } from "../lib/otel-spans.js";
 import { clampResources, type ResourceLimits } from "../config/resource-limits.js";
-import { tailWritePrefix, type ResolveWorkspaceRoot } from "../workspace/paths.js";
+import { tailWritePrefix } from "../workspace/paths.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import { capExecStreams, EXEC_STREAM_BYTE_CAP } from "../tools/workspace/result-bounds.js";
 import type { SandboxClient } from "./client.js";
@@ -59,13 +59,6 @@ export type CreateSandboxClientConfig = {
     resourceLimits: ResourceLimits;
     /** K8s namespace; only used by the k8s backend. */
     namespace?: string;
-    /**
-     * Workspace-root resolution seam (see workspace/paths.ts). Docker binds
-     * each analysis's resolved root; on K8s the resolved roots live under the
-     * session PVC. Always required: the writable step dir is pre-created under
-     * the resolved root regardless of backend.
-     */
-    resolveWorkspaceRoot: ResolveWorkspaceRoot;
     /** Docker: host dir bind-mounted read-only at `/mnt/libs`. */
     libStorePath?: string;
     /**
@@ -179,26 +172,20 @@ export type CreateSandboxClientConfig = {
  * would not touch them either way. Scoped to the write tree — the
  * read-only mount sources are never re-moded. Exported for tests.
  */
-export async function precreateStepTree(
-    deps: { resolveWorkspaceRoot: ResolveWorkspaceRoot; stepTreeAccess?: "world-writable" },
-    coords: MountPlanCoords,
-): Promise<void> {
+export async function precreateStepTree(deps: { ownRoot: string; stepTreeAccess?: "world-writable" }, coords: MountPlanCoords): Promise<void> {
     const write = sandboxWriteTail(coords);
     if (write === undefined) return;
     // `tailWritePrefix` (not a raw `join`) so every segment runs through the same
     // id validation the mount builders apply — a crafted tail cannot escape the
     // resolved root.
-    const writeDir = tailWritePrefix({ workspaceRoot: await deps.resolveWorkspaceRoot(coords.analysisId), tail: write.tail });
+    const writeDir = tailWritePrefix({ workspaceRoot: deps.ownRoot, tail: write.tail });
     await mkdir(writeDir, { recursive: true });
     if (deps.stepTreeAccess === "world-writable") await chmod(writeDir, 0o777);
 }
 
 /** Pre-create the directory of the exec records of the lease, which each machine of the lease mounts read-write. */
-export async function precreateRecordDir(
-    deps: { resolveWorkspaceRoot: ResolveWorkspaceRoot; stepTreeAccess?: "world-writable" },
-    coords: MountPlanCoords,
-): Promise<void> {
-    const recordDir = tailWritePrefix({ workspaceRoot: await deps.resolveWorkspaceRoot(coords.analysisId), tail: coords.recordTail });
+export async function precreateRecordDir(deps: { ownRoot: string; stepTreeAccess?: "world-writable" }, coords: MountPlanCoords): Promise<void> {
+    const recordDir = tailWritePrefix({ workspaceRoot: deps.ownRoot, tail: coords.recordTail });
     await mkdir(recordDir, { recursive: true });
     if (deps.stepTreeAccess === "world-writable") await chmod(recordDir, 0o777);
 }
@@ -255,7 +242,6 @@ export function createSandboxClient(config: CreateSandboxClientConfig): SandboxC
                   namespace: config.namespace ?? config.env.namespace,
                   sessionPvc: config.sessionPvc,
                   sessionPvcRoot: config.sessionPvcRoot,
-                  resolveWorkspaceRoot: config.resolveWorkspaceRoot,
                   libStorePvc: config.libStorePvc,
                   libStorePvcRoot: config.libStorePvcRoot,
                   farmSource: config.farmSource,
@@ -270,7 +256,6 @@ export function createSandboxClient(config: CreateSandboxClientConfig): SandboxC
               })
             : createDockerSandboxOps({
                   image: config.image,
-                  resolveWorkspaceRoot: config.resolveWorkspaceRoot,
                   libStorePath: config.libStorePath,
                   farmSource: config.farmSource,
                   toolchainSource,
@@ -320,7 +305,7 @@ export function createSandboxClient(config: CreateSandboxClientConfig): SandboxC
                 sandboxId: identity.sandboxId,
                 cause,
             });
-        const treeDeps = { resolveWorkspaceRoot: config.resolveWorkspaceRoot, stepTreeAccess };
+        const treeDeps = { ownRoot: spec.readMounts.ownRoot, stepTreeAccess };
         const coords = mountCoordsOf(session, spec);
         const precreated = await ResultAsync.fromPromise(
             Promise.all([precreateStepTree(treeDeps, coords), precreateRecordDir(treeDeps, coords)]),

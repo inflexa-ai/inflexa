@@ -307,7 +307,7 @@ function makeProvider(usage: ChatUsage | undefined): ChatProvider {
 function makeRunSession(): SpawnSession {
     return {
         identity: { user: "u-1" },
-        scope: { kind: "analysis", analysisId: ANALYSIS_ID },
+        scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1" },
         provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
         runFrame: { runId: USAGE_RUN_ID, stepId: USAGE_STEP_ID },
         auth: makeLocalAuth(),
@@ -1207,7 +1207,7 @@ function pauseStatements(statements: ReadonlyArray<{ text: string; values: reado
 function expectOnePauseResumed(statements: ReadonlyArray<{ text: string; values: readonly unknown[] }>, reason: string): void {
     const { recorded, cleared } = pauseStatements(statements);
     expect(recorded).toHaveLength(1);
-    const [workflowId, workId, workKind, waiter, analysisId, , userId, state, cause, attempt, , topic] = presentAt(recorded, 0).values;
+    const [workflowId, workId, workKind, waiter, analysisId, , , userId, state, cause, attempt, , topic] = presentAt(recorded, 0).values;
     expect([workflowId, workId, workKind, analysisId, userId, state, attempt]).toEqual([CHILD_ID, USAGE_RUN_ID, "run", ANALYSIS_ID, "u-1", "paused", 0]);
     expect(waiter).toBe(JSON.stringify({ kind: "step", stepId: USAGE_STEP_ID }));
     expect(cause).toBe(JSON.stringify({ kind: "host", reason }));

@@ -271,7 +271,7 @@ describe("openai arm store directive", () => {
         const outcome = await drive(provider, {
             instructions: withSystemPromptBreakpoint("You are a test model.", DEFAULT_PROMPT_CACHE),
             messages: [...withPromptCacheBreakpoint(MESSAGES, DEFAULT_PROMPT_CACHE)],
-            session: makeSession({ scope: { kind: "analysis", analysisId: "a1", threadId: "t1" } }),
+            session: makeSession({ scope: { kind: "analysis", analysisId: "a1", projectId: "p1", threadId: "t1" } }),
         });
 
         expect(outcome.failure).toBeUndefined();
@@ -287,7 +287,7 @@ describe("openai arm store directive", () => {
         const cap = capturingFetch(() => responsesSse(["Hello, world"]));
         const provider = createConfiguredAiSdkProvider({ config: openaiArm(cap.fetch) });
 
-        const outcome = await drive(provider, { session: makeSession({ scope: { kind: "analysis", analysisId: "a1", threadId: "t1" } }) });
+        const outcome = await drive(provider, { session: makeSession({ scope: { kind: "analysis", analysisId: "a1", projectId: "p1", threadId: "t1" } }) });
 
         expect(outcome.failure).toBeUndefined();
         expect(cap.bodies[0]?.store).toBe(false);

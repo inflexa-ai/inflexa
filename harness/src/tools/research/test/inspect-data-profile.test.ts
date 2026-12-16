@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
 import { withSchema } from "../../../__tests__/setup/postgres.js";
@@ -6,8 +6,13 @@ import { unclassifiedResidueGroup, resolvedProfilePartition, subjectDimension, s
 import { parseUnknownRecord } from "../../../lib/unknown-containers.js";
 import { completeDataProfile, failDataProfile, tryRerunDataProfile, tryStartDataProfile, type DataProfileResult } from "../../../state/index.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
-import { createInspectDataProfileTool, type InspectDataProfileOutput } from "../inspect-data-profile.js";
+import { createInspectDataProfileTool, MAX_LISTED_SOURCES, MAX_OVERVIEW_SOURCES, type InspectDataProfileOutput } from "../inspect-data-profile.js";
 import { presentAt } from "../../../lib/present.js";
+import { completeProfileOfSource, sourceProfileResult, startSourceProfile, viewOfSources } from "../../../app/__fixtures__/session-profiles.js";
+import type { Scope } from "../../../auth/types.js";
+import { makeSession } from "../../../providers/__fixtures__/session.js";
+import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../../workspace/project-view.js";
+import { createReadAccess } from "../../../workspace/read-access.js";
 
 // `makeToolContext` builds a session scoped to this analysis.
 const ANALYSIS = "analysis-001";
@@ -15,6 +20,8 @@ const ANALYSIS = "analysis-001";
 let pool: Pool;
 let drop: () => Promise<void>;
 let tool: ReturnType<typeof createInspectDataProfileTool>;
+/** The view that the port gives each session. A test of the source profiles sets it, and resets it after. */
+let view: ProjectView = EMPTY_PROJECT_VIEW;
 
 /** Insert the analysis-state row the profile ledger hangs off. */
 async function seedAnalysis(seed: string[] = ["file-aaa", "file-bbb"], status: string | null = "pending"): Promise<void> {
@@ -93,7 +100,10 @@ function filesResult(count: number): DataProfileResult {
 
 beforeAll(async () => {
     ({ pool, drop } = await withSchema("inspect_data_profile"));
-    tool = createInspectDataProfileTool(pool);
+    tool = createInspectDataProfileTool(
+        pool,
+        createReadAccess({ resolveWorkspaceRoot: () => Promise.reject(new Error("no tree is read")), resolveProjectView: () => Promise.resolve(view) }),
+    );
 });
 
 afterAll(async () => {
@@ -109,7 +119,7 @@ describe("the tool contract", () => {
     it("declares a bounded, paged input surface", () => {
         const schema = parseUnknownRecord(tool.jsonSchema.properties) ?? {};
         expect(tool.id).toBe("inspect_data_profile");
-        expect(Object.keys(schema).sort()).toEqual(["page", "pageSize", "scope"]);
+        expect(Object.keys(schema).sort()).toEqual(["page", "pageSize", "scope", "sourceId"]);
         // The description must say where the profile lives, because nothing else will.
         expect(tool.description).toContain("authoritative record");
         expect(tool.description).toContain("No data-profile file");
@@ -663,5 +673,239 @@ describe("a completed profile with no groups at all", () => {
 
         const out = await run({ scope: "groups" });
         expect(out).toMatchObject({ scope: "groups", available: true, legacy: true, kinds: [], axes: [] });
+    });
+});
+
+describe("the profiles of the sources of the view", () => {
+    const ANALYSIS_OF_Q: Scope = { kind: "analysis", analysisId: "analysis-002", projectId: "Q" };
+    const ANALYSIS_SUMMARY = "Bulk RNA-seq of rectal biopsies, 24 samples.";
+
+    beforeEach(async () => {
+        await resetLedger();
+        await pool.query("DELETE FROM cortex_source_profiles");
+        view = EMPTY_PROJECT_VIEW;
+    });
+
+    afterEach(() => {
+        view = EMPTY_PROJECT_VIEW;
+    });
+
+    /** Call the tool in a session of `scope`. */
+    async function runAs(scope: Scope, input: { scope?: "overview" | "groups" | "files"; sourceId?: string } = {}): Promise<InspectDataProfileOutput> {
+        const { ctx } = makeToolContext();
+        return (await tool.execute(input, { ...ctx, session: makeSession({ scope }) }))._unsafeUnwrap();
+    }
+
+    const OWN: Scope = { kind: "analysis", analysisId: ANALYSIS, projectId: "P" };
+
+    it("gives two analyses, also of a second project that attaches the source, the one profile of the source", async () => {
+        await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
+        view = viewOfSources([{ sourceId: "src1", name: "Counts" }]);
+
+        const ofP = await runAs(OWN);
+        const ofQ = await runAs(ANALYSIS_OF_Q);
+
+        expect(ofP).toMatchObject({
+            state: "sources",
+            scope: "overview",
+            sources: [{ source: { sourceId: "src1", name: "Counts" }, state: "ready", summary: "The reads of src1.", datasetFileCount: 3 }],
+        });
+        expect(ofQ).toEqual(ofP);
+    });
+
+    it("gives the source rows and not the analysis row when a source of the view holds a profile", async () => {
+        await seedAnalysis();
+        await completeWith(makeResult());
+        await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
+        view = viewOfSources([{ sourceId: "src1", name: "Counts" }]);
+
+        const out = await runAs(OWN);
+
+        expect(out).toMatchObject({ state: "sources", sources: [{ source: { sourceId: "src1" } }] });
+        expect(JSON.stringify(out)).not.toContain(ANALYSIS_SUMMARY);
+    });
+
+    it("gives one overview entry for each source, in the order of the view, with its source id and its cleaned name", async () => {
+        await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
+        await completeProfileOfSource(pool, "src2", sourceProfileResult("src2", 5));
+        view = viewOfSources([
+            { sourceId: "src2", name: "Clinical\u2028 tables\u0007" },
+            { sourceId: "src1", name: "Counts" },
+        ]);
+
+        const out = await runAs(OWN, { scope: "overview" });
+
+        if (out.state !== "sources") throw new Error("the overview of the sources is a list");
+        expect(out.sources.map((entry) => entry.source)).toEqual([
+            { sourceId: "src2", name: "Clinical tables" },
+            { sourceId: "src1", name: "Counts" },
+        ]);
+    });
+
+    it("gives the groups of one source, with its patterns under the path of the source", async () => {
+        await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
+        await completeProfileOfSource(pool, "src2", sourceProfileResult("src2", 5));
+        view = viewOfSources([
+            { sourceId: "src1", name: "Counts" },
+            { sourceId: "src2", name: "Clinical" },
+        ]);
+
+        const out = await runAs(OWN, { scope: "groups", sourceId: "src2" });
+
+        expect(out).toMatchObject({
+            state: "ready",
+            scope: "groups",
+            source: { sourceId: "src2", name: "Clinical" },
+            groups: [{ id: "src2-reads", displayPattern: "/project/src2/raw/<id>.fastq" }],
+        });
+        expect(JSON.stringify(out)).not.toContain("src1");
+    });
+
+    it("pages the annotated members of one source under the path of the source", async () => {
+        await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
+        view = viewOfSources([{ sourceId: "src1", name: "Counts" }]);
+
+        const out = await runAs(OWN, { scope: "files", sourceId: "src1" });
+
+        expect(out).toMatchObject({
+            scope: "files",
+            source: { sourceId: "src1" },
+            total: 1,
+            datasetFileCount: 3,
+            files: [{ path: "/project/src1/raw/s1.fastq" }],
+        });
+    });
+
+    it("gives nothing of a source of another project, also when the agent names it", async () => {
+        await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
+        await completeProfileOfSource(pool, "src2", sourceProfileResult("src2", 5));
+        view = viewOfSources([{ sourceId: "src1", name: "Counts" }]);
+
+        const overview = await runAs(OWN);
+        expect(JSON.stringify(overview)).not.toContain("src2");
+
+        for (const scope of ["overview", "groups", "files"] as const) {
+            const named = await runAs(OWN, { scope, sourceId: "src2" });
+            expect(Object.keys(named).sort()).toEqual(["message", "state"]);
+            expect(named.state).toBe("absent");
+            expect(JSON.stringify(named)).toContain("No profile of this source is readable here");
+            expect(JSON.stringify(named)).not.toContain("src2");
+        }
+    });
+
+    it("gives no content of a source profile to a session whose view holds no project part", async () => {
+        await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
+        view = { siblings: [], readable: { kind: "all" } };
+
+        const unprofiled = await runAs(OWN);
+        expect(unprofiled.state).toBe("absent");
+        expect(JSON.stringify(unprofiled)).toContain("No data profile exists for this analysis");
+        expect(JSON.stringify(unprofiled)).not.toContain("src1");
+
+        const named = await runAs(OWN, { scope: "groups", sourceId: "src1" });
+        expect(named.state).toBe("absent");
+        expect(JSON.stringify(named)).not.toContain("src1");
+
+        await seedAnalysis();
+        await completeWith(makeResult());
+        const analysis = await runAs(OWN);
+        expect(analysis).toMatchObject({ state: "ready", scope: "overview", summary: ANALYSIS_SUMMARY });
+        expect(analysis).not.toHaveProperty("source");
+    });
+
+    it("gives the analysis profile while the first profile of a source of the view runs", async () => {
+        await seedAnalysis();
+        await completeWith(makeResult());
+        await startSourceProfile(pool, "src1");
+        view = viewOfSources([{ sourceId: "src1", name: "Counts" }]);
+
+        const out = await runAs(OWN);
+
+        expect(out).toMatchObject({ state: "ready", scope: "overview", summary: ANALYSIS_SUMMARY });
+        expect(out).not.toHaveProperty("source");
+    });
+
+    it("gives the profiler of a source the row of its own source only, and no analysis profile", async () => {
+        await startSourceProfile(pool, "src1");
+        await completeProfileOfSource(pool, "src2", sourceProfileResult("src2", 5));
+        view = viewOfSources([
+            { sourceId: "src1", name: "src1" },
+            { sourceId: "src2", name: "src2" },
+        ]);
+
+        const out = await runAs({ kind: "source", sourceId: "src1" });
+
+        if (out.state !== "sources") throw new Error("the overview of the sources is a list");
+        expect(out.scope).toBe("overview");
+        expect(out.sources).toHaveLength(1);
+        expect(out.sources[0]).toMatchObject({ source: { sourceId: "src1", name: "src1" }, state: "pending", status: "running" });
+        expect(JSON.stringify(out)).not.toContain("src2");
+        expect((await runAs({ kind: "source", sourceId: "src1" }, { scope: "groups", sourceId: "src2" })).state).toBe("absent");
+    });
+
+    it("serves the groups of the one profiled source, and asks for a source id when two sources hold a profile", async () => {
+        await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
+        await startSourceProfile(pool, "src2");
+        view = viewOfSources([
+            { sourceId: "src1", name: "Counts" },
+            { sourceId: "src2", name: "Clinical" },
+        ]);
+
+        expect(await runAs(OWN, { scope: "groups" })).toMatchObject({ scope: "groups", source: { sourceId: "src1" }, groups: [{ id: "src1-reads" }] });
+
+        // The claim finds the row of src2 running, thus only the terminal write of its attempt settles it.
+        await completeProfileOfSource(pool, "src2", sourceProfileResult("src2", 5));
+        const ask = await runAs(OWN, { scope: "files" });
+        if (ask.state !== "sources") throw new Error("two profiled sources give a list");
+        expect(ask.message).toContain("sourceId");
+        expect(ask).toMatchObject({
+            state: "sources",
+            scope: "files",
+            sources: [
+                { source: { sourceId: "src1" }, datasetFileCount: 3 },
+                { source: { sourceId: "src2" }, datasetFileCount: 5 },
+            ],
+        });
+        expect(JSON.stringify(ask)).not.toContain("raw/s1.fastq");
+    });
+
+    it("gives the overview of the first sources, and the file count of each other source", async () => {
+        const ids = Array.from({ length: MAX_OVERVIEW_SOURCES + 2 }, (_, index) => `s${index}`);
+        for (const [index, id] of ids.entries()) await completeProfileOfSource(pool, id, sourceProfileResult(id, index + 1));
+        view = viewOfSources(ids.map((sourceId) => ({ sourceId, name: sourceId })));
+
+        const out = await runAs(OWN);
+
+        if (out.state !== "sources") throw new Error("the overview of the sources is a list");
+        expect(out.sources.filter((entry) => "summary" in entry).map((entry) => entry.source.sourceId)).toEqual(ids.slice(0, MAX_OVERVIEW_SOURCES));
+        const listed = out.sources.slice(MAX_OVERVIEW_SOURCES);
+        expect(listed.map((entry) => ({ ...entry, message: undefined }))).toEqual(
+            ids.slice(MAX_OVERVIEW_SOURCES).map((sourceId, index) => ({
+                source: { sourceId, name: sourceId },
+                state: "ready",
+                datasetFileCount: MAX_OVERVIEW_SOURCES + index + 1,
+                message: undefined,
+            })),
+        );
+        for (const entry of listed) expect(JSON.stringify(entry)).toContain("with this sourceId");
+    });
+
+    it("names at most 64 sources in one answer, and counts the others", async () => {
+        const ids = Array.from({ length: MAX_LISTED_SOURCES + 3 }, (_, index) => `s${index}`);
+        for (const [index, id] of ids.entries()) await completeProfileOfSource(pool, id, sourceProfileResult(id, index + 1));
+        view = viewOfSources(ids.map((sourceId) => ({ sourceId, name: sourceId })));
+
+        const out = await runAs(OWN);
+
+        if (out.state !== "sources") throw new Error("the overview of the sources is a list");
+        expect(out.sources).toHaveLength(MAX_LISTED_SOURCES);
+        expect(out.message).toContain("3 more sources hold a profile");
+    });
+
+    it("gives no group of a source emptied of its files", async () => {
+        await completeProfileOfSource(pool, "src1", null);
+        view = viewOfSources([{ sourceId: "src1", name: "Counts" }]);
+
+        expect(await runAs(OWN, { scope: "groups", sourceId: "src1" })).toMatchObject({ state: "absent", source: { sourceId: "src1" } });
     });
 });

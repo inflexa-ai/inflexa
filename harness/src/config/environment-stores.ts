@@ -9,7 +9,7 @@
  * this interface keeps one description of a field that has one meaning.
  */
 
-import type { AgentSession } from "../auth/types.js";
+import type { AgentSession, ResourceCoordinates } from "../auth/types.js";
 import type { Track } from "../sandbox/package-identity.js";
 
 /** One reference store mount exposed read-only to sandboxes at `/mnt/refs` (when `mountName` is `""`) or `/mnt/refs/<mountName>`. */
@@ -70,10 +70,10 @@ export type EnvironmentStorePaths = {
      * sandbox's own path, which makes the container path correct as-is; a host
      * that reads the farm somewhere else must inject the path, or the
      * inventory reads as unknown. A host that keeps one farm for each analysis
-     * gives a function, and each read resolves the path with the analysis id
-     * of its session.
+     * gives a function, and each read resolves the path with the resource of
+     * its session: the analysis, or the source of a profile.
      */
-    readonly farmLockFile?: string | ((analysisId: string) => string);
+    readonly farmLockFile?: string | ((resource: ResourceCoordinates) => string);
     /**
      * Host path of the image inventory record, `image-packages.json` at the
      * root of the package store — the image-owned tools, the Node packages,

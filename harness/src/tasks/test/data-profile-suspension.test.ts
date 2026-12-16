@@ -11,17 +11,20 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DBOS, Error as DBOSErrors } from "@dbos-inc/dbos-sdk";
-import { okAsync } from "neverthrow";
+import { errAsync, okAsync } from "neverthrow";
+import type { QueryConfig, QueryResultRow } from "pg";
 import { z } from "zod";
 
 import { makeFakeSandboxClient } from "../../agents/sandbox/__fixtures__/deps.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import { createInMemoryCatalog, testCatalogServices } from "../../catalog/memory.js";
 import type { RunSession } from "../../auth/types.js";
+import type { Connectable } from "../../lib/db-result.js";
 import type { Querier } from "../../state/db.js";
 import type { LlmUsageRecord } from "../../billing/usage-recorder.js";
 import { silentLogger } from "../../__tests__/setup/logger.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
+import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { unusedChatProvider } from "../../providers/__fixtures__/chat-provider.js";
 import { runAuthorizerOf, workspaceOf } from "./__fixtures__/profile-deps.js";
 import { fakeLeases, leaseOverClient } from "../../sandbox/__fixtures__/leases.js";
@@ -49,23 +52,31 @@ afterEach(async () => {
     await rm(root, { recursive: true, force: true });
 });
 
-function statementPool(): { pool: Querier; statements: Array<{ text: string; values: readonly unknown[] }> } {
+function statementPool(): { pool: Querier & Connectable; statements: Array<{ text: string; values: readonly unknown[] }> } {
     const statements: Array<{ text: string; values: readonly unknown[] }> = [];
-    const pool: Querier = {
-        query: (textOrConfig, values) => {
+    const recording: Querier = {
+        // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- R is caller-bound, the same as the `query` of `Querier`.
+        query: <R extends QueryResultRow>(textOrConfig: string | QueryConfig, values?: unknown[]) => {
             const text = typeof textOrConfig === "string" ? textOrConfig : textOrConfig.text;
             const configValues = typeof textOrConfig === "string" ? undefined : textOrConfig.values;
             statements.push({ text, values: configValues ?? values ?? [] });
+            // The replace of the profile rows reads only the fields `generation` and `records` of the one row of its start statement.
+            if (text.includes("nextval('cortex_file_index_generation')"))
+                return Promise.resolve({
+                    rows: z.array(z.custom<R>((row) => parseUnknownRecord(row) !== undefined)).parse([{ generation: "1", records: 1 }]),
+                    rowCount: 1,
+                });
             return Promise.resolve({ rows: [], rowCount: 0 });
         },
     };
+    const pool = { ...recording, connect: () => Promise.resolve({ ...recording, release: () => undefined }) };
     return { pool, statements };
 }
 
 function runSession(analysisId = ANALYSIS_ID): RunSession {
     return {
         identity: { user: "u-1" },
-        scope: { kind: "analysis", analysisId },
+        scope: { kind: "analysis", analysisId, projectId: "p1" },
         provenance: { agentId: "data-profiler", callPath: ["data-profiler"] },
         runFrame: { runId: "data-profile", stepId: "profile" },
         auth: makeLocalAuth(),
@@ -74,7 +85,7 @@ function runSession(analysisId = ANALYSIS_ID): RunSession {
 
 const MACHINE: SandboxRef = { sandboxId: "sb-test", host: "127.0.0.1", port: 8765, backend: "docker" };
 
-function deps(pool: Querier, lease: BoundLease, revoked: string[]): DataProfileDeps {
+function deps(pool: Querier & Connectable, lease: BoundLease, revoked: string[]): DataProfileDeps {
     return {
         logger: silentLogger,
         provider: unusedChatProvider(),
@@ -170,7 +181,8 @@ describe("the data profile — the keys of its usage records", () => {
             );
         }
 
-        const keysOf = (analysisId: string): string[] => records.filter((record) => record.scope.analysisId === analysisId).map((record) => record.recordKey);
+        const keysOf = (analysisId: string): string[] =>
+            records.filter((record) => record.scope.kind === "analysis" && record.scope.analysisId === analysisId).map((record) => record.recordKey);
         expect(keysOf(ANALYSIS_ID).length).toBeGreaterThan(0);
         expect(keysOf(OTHER_ANALYSIS_ID).length).toBeGreaterThan(0);
         expect(keysOf(OTHER_ANALYSIS_ID).filter((key) => keysOf(ANALYSIS_ID).includes(key))).toEqual([]);
@@ -221,16 +233,45 @@ describe("the data profile — the submission that it records", () => {
 
     async function profile(
         script: readonly ScriptStep[],
+        embedding?: DataProfileDeps["embedding"],
     ): Promise<{ statements: Array<{ text: string; values: readonly unknown[] }>; revoked: string[]; calls: number }> {
         const { pool, statements } = statementPool();
         const revoked: string[] = [];
         const { provider, calls } = scriptedModel(script);
+        const base = deps(pool, leaseOverClient(makeFakeSandboxClient(), MACHINE), revoked);
         await runDataProfileBody(
             { analysisId: ANALYSIS_ID, runSession: runSession(), inputSummary },
-            { ...deps(pool, leaseOverClient(makeFakeSandboxClient(), MACHINE), revoked), provider },
+            { ...base, provider, embedding: embedding ?? base.embedding },
         );
         return { statements, revoked, calls: calls.length };
     }
+
+    it("writes the rows of the recorded profile into the file index under the analysis and its project", async () => {
+        const run = await profile([submit("s1", claimsTheFile("the accepted profile")), reply([text("done")])]);
+
+        // The start of the replace records the project of the analysis, and the one page writes the rows under the analysis.
+        const starts = run.statements.filter((q) => q.text.includes("nextval('cortex_file_index_generation')"));
+        expect(starts.map((q) => q.values)).toEqual([[ANALYSIS_ID, "p1"]]);
+        const writes = run.statements.filter((q) => q.text.includes("INSERT INTO cortex_file_index ("));
+        expect(writes).toHaveLength(1);
+        const [analysisId, rows] = presentAt(writes, 0).values;
+        expect(analysisId).toBe(ANALYSIS_ID);
+        if (typeof rows !== "string") throw new Error("the write holds no rows");
+        expect(parseJsonAs(rows, z.array(z.object({ type: z.string(), entry: z.string() })))).toMatchObject([{ type: "input-group", entry: "group/counts" }]);
+    });
+
+    it("completes the profile when its rows cannot be embedded, and writes and deletes no row", async () => {
+        const refused = { type: "provider" as const, retryable: false, message: "the embedding backend is down" };
+        const run = await profile([submit("s1", claimsTheFile("the accepted profile")), reply([text("done")])], {
+            dimensions: 3,
+            embed: () => errAsync(refused),
+        });
+
+        expect(completedProfile(run.statements)).toMatchObject({ summary: "the accepted profile" });
+        expect(run.revoked).toEqual(["data-profile-completed"]);
+        expect(run.statements.some((q) => q.text.includes("INSERT INTO cortex_file_index ("))).toBe(false);
+        expect(run.statements.some((q) => q.text.includes("DELETE FROM cortex_file_index"))).toBe(false);
+    });
 
     it("records the last accepted submission, not a later one that asks for a repair", async () => {
         const run = await profile([submit("s1", claimsTheFile("the accepted profile")), submit("s2", claimsNothing("a later draft")), reply([text("done")])]);

@@ -4,8 +4,8 @@
  *
  * Each harness value is a valid K8s label value by construction. A run id is a
  * UUID or a short literal of the harness, a step id obeys the step-id rule of
- * the plan validator, and the harness makes the sandbox id. The analysis id
- * comes from the host, thus on K8s the host must give one that is a valid
+ * the plan validator, and the harness makes the sandbox id. The analysis id or
+ * the source id comes from the host, thus on K8s the host must give one that is a valid
  * label value.
  *
  * The host labels merge first and the harness labels last, thus a harness key
@@ -22,6 +22,7 @@ export const MANAGED_BY_LABEL = "app.kubernetes.io/managed-by";
 export const MANAGED_BY_VALUE = "cortex";
 export const SANDBOX_ID_LABEL = "cortex/sandbox-id";
 export const ANALYSIS_ID_LABEL = "cortex/analysis-id";
+export const SOURCE_ID_LABEL = "cortex/source-id";
 export const RUN_ID_LABEL = "cortex/run-id";
 export const STEP_ID_LABEL = "cortex/step-id";
 
@@ -42,14 +43,16 @@ export function isLabelValue(value: string): boolean {
 }
 
 export function harnessLabels(session: SpawnSession, sandboxId: string): Record<string, string> {
-    return {
+    const labels: Record<string, string> = {
         [MANAGED_BY_LABEL]: MANAGED_BY_VALUE,
         role: "sandbox",
         [SANDBOX_ID_LABEL]: sandboxId,
-        [ANALYSIS_ID_LABEL]: session.scope.analysisId,
         [RUN_ID_LABEL]: session.runFrame.runId,
         [STEP_ID_LABEL]: session.runFrame.stepId,
     };
+    if (session.scope.kind === "analysis") labels[ANALYSIS_ID_LABEL] = session.scope.analysisId;
+    else labels[SOURCE_ID_LABEL] = session.scope.sourceId;
+    return labels;
 }
 
 export function mergeLabels(hostLabels: SandboxLabels, harness: Readonly<Record<string, string>>): Record<string, string> {

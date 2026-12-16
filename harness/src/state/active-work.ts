@@ -11,7 +11,7 @@ import type { WorkKind } from "../contracts/chat-parts.js";
 import { PauseWaiterSchema, PauseCauseSchema } from "../contracts/schemas/chat-parts.js";
 import { tryQuery, type DbError } from "../lib/db-result.js";
 import type { Querier } from "./db.js";
-import type { PauseRecord } from "./paused-work.js";
+import type { AnalysisPauseRecord } from "./paused-work.js";
 
 /** The source row that names a work. A work that no claim, run, or profile row names has `pause` as its source. */
 export type WorkSource = "turn" | "run" | "profile" | "pause";
@@ -28,7 +28,7 @@ export type WorkCandidate = {
     /** The ISO 8601 start of a run. Null for a work that is not a run. */
     readonly startedAt: string | null;
     /** The rows of the pauses of the work, the oldest first. The run session is not read. */
-    readonly pauses: readonly Omit<PauseRecord, "runSession">[];
+    readonly pauses: readonly Omit<AnalysisPauseRecord, "runSession">[];
 };
 
 export type WorkByAnalysesInput = {
@@ -138,7 +138,7 @@ export function queryWorkByAnalyses(pool: Querier, input: WorkByAnalysesInput): 
         );
 
         // The rows come grouped by work, in the order of the work. A map by work id gathers the pause rows of each.
-        const works = new Map<string, { candidate: Omit<WorkCandidate, "pauses">; pauses: Omit<PauseRecord, "runSession">[] }>();
+        const works = new Map<string, { candidate: Omit<WorkCandidate, "pauses">; pauses: Omit<AnalysisPauseRecord, "runSession">[] }>();
         for (const row of rows) {
             const parsed = WorkRowSchema.parse(row);
             let entry = works.get(parsed.work_id);

@@ -100,3 +100,13 @@ export function releaseThreadOfTurn(pool: Querier, threadId: string, turnId: str
         ]),
     ).map(() => undefined);
 }
+
+/**
+ * Record the project of the scope of a turn that a person opens. A turn that no person opens, for example a wake
+ * turn, reads it to build its scope. A thread that holds the project already does not change.
+ */
+export function recordThreadProject(pool: Querier, threadId: string, projectId: string): ResultAsync<void, DbError> {
+    return tryMutation("activeTurns.recordProject", () =>
+        pool.query("UPDATE cortex_analysis_threads SET project_id = $2 WHERE thread_id = $1 AND project_id IS DISTINCT FROM $2", [threadId, projectId]),
+    ).map(() => undefined);
+}

@@ -11,6 +11,7 @@ import type { ToolOutputStore } from "../../loop/tool-output.js";
 import { createConversationAgent, CONVERSATION_AGENT_ID, type ConversationAgentDeps, type HostToolTurn } from "../conversation-agent.js";
 import { defaultKindRegistry } from "../../inbox/kinds.js";
 import { conversationPrompt } from "../../prompts/conversation.js";
+import { runAgentPrompt } from "../../prompts/run-agent.js";
 import { createRegistry } from "../../tools/registry.js";
 import { defineTool, type Tool } from "../../tools/define-tool.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
@@ -25,6 +26,7 @@ import type { EnsureSessionStateResult } from "../../app/report-session-runtime.
 import type { WebSearchEngine } from "../../tools/research/web-search.js";
 import { presentFind } from "../../lib/present.js";
 import type { AgentCatalog, AgentEntry, CatalogOwner } from "../../catalog/types.js";
+import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 
 // Composition never calls the engine — a bare stub shapes the deps bag.
 const unusedWebSearchEngine: WebSearchEngine = {
@@ -73,6 +75,7 @@ function makeAgentDeps(
         provider: unusedChatProvider(),
         registerSubAgent: inProcessSubAgent,
         pool: new Pool(),
+        resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
         embedding: unusedEmbedding,
         workspaceFs: makeFakeWorkspaceFs(),
         model: "anthropic/claude-opus-4-7",
@@ -216,6 +219,15 @@ describe("createConversationAgent", () => {
     // dispatch.
     test("the prompt names the one report path", () => {
         expect(conversationPrompt).toContain("start_report_session");
+    });
+
+    test("the prompts ask whether to build on another analysis or to start fresh, and name no file of a project", () => {
+        const prompt = collapseWhitespace(conversationPrompt);
+        expect(prompt).toContain("Some work builds on the result of another analysis, and some work must start fresh.");
+        expect(prompt).toContain("When the request does not settle which, ask the user before you plan or start a run.");
+        expect(prompt).not.toContain("/project/");
+        const runAgent = collapseWhitespace(runAgentPrompt);
+        expect(runAgent).toContain("When a step asks which, and the plan and the brief do not settle it, the question needs a person: ask the user.");
     });
 
     test("the prompt and the tool description point to the analogy block, and ask for a summary in the reply", async () => {

@@ -300,7 +300,7 @@ describe("createReportSessionRuntime", () => {
 
         const tools = createReportAuthoringTools(runtime.gateway);
         const { ctx } = makeToolContext();
-        const scope: Scope = { kind: "analysis", analysisId, threadId };
+        const scope: Scope = { kind: "analysis", analysisId, projectId: "p1", threadId };
         const call = { ...ctx, session: { ...ctx.session, scope } };
 
         expect((await tools.add_block.execute({ block: { kind: "section", id: "s1", title: "Findings", blocks: [] } }, call))._unsafeUnwrap().applied).toBe(
@@ -332,7 +332,7 @@ describe("createReportSessionRuntime", () => {
         let key = "wf-authoring:3";
         const tools = createReportAuthoringTools(runtime.gateway, { stepKey: () => key });
         const { ctx } = makeToolContext();
-        const call = { ...ctx, session: { ...ctx.session, scope: { kind: "analysis", analysisId, threadId } satisfies Scope } };
+        const call = { ...ctx, session: { ...ctx.session, scope: { kind: "analysis", analysisId, projectId: "p1", threadId } satisfies Scope } };
         const storedResults = async (): Promise<number> => {
             const { rows } = await pool.query<{ n: number }>({
                 text: "SELECT COUNT(*)::int AS n FROM cortex_authoring_results WHERE thread_id = $1",

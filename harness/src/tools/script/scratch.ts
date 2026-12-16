@@ -14,7 +14,7 @@ import type { Dirent, Stats } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { AgentSession } from "../../auth/types.js";
+import { analysisScopeOf, type AgentSession } from "../../auth/types.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { computeSha256, computeSha256File } from "../../lib/fs-helpers.js";
 import { tryFs } from "../../lib/fs-result.js";
@@ -139,7 +139,7 @@ export function createScriptScratch(deps: ScriptScratchDeps): ScriptScratch {
         content: string | Uint8Array,
         invocationId: string,
     ): Promise<ScratchFile | { refused: string }> {
-        const { analysisId } = session.scope;
+        const { analysisId } = analysisScopeOf(session.scope);
         const workspaceRoot = await deps.resolveWorkspaceRoot(analysisId);
         const landed = await confinedWrite({
             workspaceRoot,
@@ -159,7 +159,7 @@ export function createScriptScratch(deps: ScriptScratchDeps): ScriptScratch {
 
     return {
         async saveScript({ session, invocationId, code }) {
-            const { threadId } = session.scope;
+            const { threadId } = analysisScopeOf(session.scope);
             if (threadId === undefined) return undefined;
             const saved = await land(session, threadId, `${deps.sessionDir(threadId)}/scripts`, scriptFileName(invocationId), code, invocationId);
             if ("refused" in saved) throw new Error(saved.refused);
@@ -167,7 +167,7 @@ export function createScriptScratch(deps: ScriptScratchDeps): ScriptScratch {
         },
 
         async writeDerived({ session, invocationId, name, content }) {
-            const { analysisId, threadId } = session.scope;
+            const { analysisId, threadId } = analysisScopeOf(session.scope);
             if (threadId === undefined) return { status: "refused", reason: "this session has no thread, thus a script has no directory to write in" };
             if (!isDerivedName(name)) {
                 return {

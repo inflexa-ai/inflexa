@@ -263,3 +263,83 @@ describe("the machine of a lease", () => {
         expect((await touchLease(pool, "lw-1"))._unsafeUnwrap()).toBeUndefined();
     });
 });
+
+describe("the leases of a source", () => {
+    const SOURCE_ROOT = "/srv/inflexa/sources/src-1/profile";
+
+    async function requestOfSource(leaseWorkflowId: string, rootPath: string): Promise<void> {
+        (
+            await requestLease(pool, {
+                sourceId: "src-1",
+                rootPath,
+                leaseWorkflowId,
+                leaseKey: leaseWorkflowId,
+                generation: 1,
+                ownerWorkflowId: "profile-src",
+                workKind: "profile",
+                workId: "profile-src",
+                requested: { cpu: 1, memoryGb: 2 },
+            })
+        )._unsafeUnwrap();
+    }
+
+    it("writes and reads a lease of a source with its root, and the sweep of the reconciler reads it with the leases of analyses", async () => {
+        await requestOfSource("lw-src", SOURCE_ROOT);
+        await request("lw-analysis", "k-analysis", { cpu: 1, memoryGb: 2 });
+
+        expect((await readLease(pool, "lw-src"))._unsafeUnwrap()).toMatchObject({ sourceId: "src-1", rootPath: SOURCE_ROOT, workKind: "profile" });
+        expect((await readLease(pool, "lw-src"))._unsafeUnwrap()?.analysisId).toBeUndefined();
+        const open = (await openLeases(pool))._unsafeUnwrap();
+        expect(open.map((lease) => [lease.leaseWorkflowId, lease.analysisId ?? lease.sourceId]).sort()).toEqual([
+            ["lw-analysis", "a1"],
+            ["lw-src", "src-1"],
+        ]);
+    });
+
+    it("takes a root with any name above profile", async () => {
+        await requestOfSource("lw-1", "/profile");
+        await requestOfSource("lw-2", "/data/tenant 7/src-1/profile");
+
+        expect((await openLeases(pool))._unsafeUnwrap()).toHaveLength(2);
+    });
+
+    it.each([["/srv/src-1/files"], ["/srv/src-1/profile/"], ["/srv/src-1/profiles"]])("refuses the root %p", async (rootPath) => {
+        const requested = await requestLease(pool, {
+            sourceId: "src-1",
+            rootPath,
+            leaseWorkflowId: "lw-bad",
+            leaseKey: "k-bad",
+            generation: 1,
+            ownerWorkflowId: "o",
+            workKind: "profile",
+            workId: "w",
+            requested: { cpu: 1, memoryGb: 2 },
+        });
+        expect(requested._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", constraint: "cortex_sandbox_leases_root_path_check" });
+    });
+
+    it("refuses a row with no owner, a row with two owners, a source row with no root, an analysis row with a root, and a reserved source id", async () => {
+        const insert = (owner: string): Promise<unknown> =>
+            pool.query(
+                `INSERT INTO cortex_sandbox_leases (lease_workflow_id, lease_key, generation, analysis_id, source_id, root_path, owner_workflow_id, work_kind, work_id, requested, state)
+                 VALUES ('lw-x', 'k-x', 1, ${owner}, 'o', 'profile', 'w', '{"cpu":1,"memoryGb":2}', 'requested')`,
+            );
+        await expect(insert("NULL, NULL, NULL")).rejects.toMatchObject({ constraint: "cortex_sandbox_leases_owner_check" });
+        await expect(insert(`'a1', 'src-1', '${SOURCE_ROOT}'`)).rejects.toMatchObject({ constraint: "cortex_sandbox_leases_owner_check" });
+        await expect(insert("NULL, 'src-1', NULL")).rejects.toMatchObject({ constraint: "cortex_sandbox_leases_root_path_check" });
+        await expect(insert(`'a1', NULL, '${SOURCE_ROOT}'`)).rejects.toMatchObject({ constraint: "cortex_sandbox_leases_root_path_check" });
+        await expect(insert(`NULL, 'project', '${SOURCE_ROOT}'`)).rejects.toMatchObject({ constraint: "cortex_sandbox_leases_source_id_check" });
+    });
+
+    it("keeps each row of an earlier release valid: the row of an analysis satisfies each check", async () => {
+        await pool.query(
+            `INSERT INTO cortex_sandbox_leases (lease_workflow_id, lease_key, generation, analysis_id, owner_workflow_id, work_kind, work_id, requested, state)
+             VALUES ('lw-old', 'k-old', 1, 'a1', 'o', 'run', 'w', '{"cpu":1,"memoryGb":2}', 'granted')`,
+        );
+
+        for (const constraint of ["owner", "source_id", "root_path"]) {
+            await pool.query(`ALTER TABLE cortex_sandbox_leases VALIDATE CONSTRAINT cortex_sandbox_leases_${constraint}_check`);
+        }
+        expect((await readLease(pool, "lw-old"))._unsafeUnwrap()).toMatchObject({ analysisId: "a1", state: "granted" });
+    });
+});

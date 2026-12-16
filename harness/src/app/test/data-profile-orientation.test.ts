@@ -3,7 +3,15 @@ import { describe, expect, it } from "bun:test";
 import { unclassifiedResidueGroup, resolvedProfilePartition, subjectDimension, subjectSlotObservation } from "../../contracts/__fixtures__/data-profile.js";
 import { presentFind } from "../../lib/present.js";
 import type { DataProfileResult } from "../../state/data-profile.js";
-import { buildDataProfileOrientation, DATA_PROFILE_ORIENTATION_MAX_CHARS } from "../data-profile-orientation.js";
+import { sourceProfileResult } from "../__fixtures__/session-profiles.js";
+import {
+    buildDataProfileOrientation,
+    buildSessionOrientation,
+    buildSourceProfilesOrientation,
+    DATA_PROFILE_ORIENTATION_MAX_CHARS,
+    MAX_PROJECTED_SOURCES,
+    type OrientedSource,
+} from "../data-profile-orientation.js";
 
 /** The analysis every rendered path is rooted with. */
 const ANALYSIS_ID = "an-1";
@@ -455,5 +463,85 @@ describe("the frame of a rendered path", () => {
         const text = buildDataProfileOrientation(rooted, ANALYSIS_ID);
         expect(text).toContain(`/${ANALYSIS_ID}/data/inputs/f1/counts.csv`);
         expect(text).not.toContain(`/${ANALYSIS_ID}/${ANALYSIS_ID}`);
+    });
+});
+
+/** A completed source with its result, as the reader gives a source within its bound. */
+function profiledSource(sourceId: string, fileCount: number, overrides: Partial<OrientedSource> = {}): OrientedSource {
+    return {
+        sourceId,
+        name: `Source named ${sourceId}`,
+        status: "completed",
+        error: null,
+        hasResult: true,
+        result: sourceProfileResult(sourceId, fileCount),
+        fileCount,
+        ...overrides,
+    };
+}
+
+describe("the profiles of the sources of a view", () => {
+    it("projects each source apart, under its path and its quoted name, in the order of the view, with its paths under the source", () => {
+        const text = buildSourceProfilesOrientation([profiledSource("src2", 5), profiledSource("src1", 3)]) ?? "";
+
+        expect(text.indexOf('Source /project/src2 "Source named src2"')).toBe(0);
+        expect(text.indexOf('Source /project/src1 "Source named src1"')).toBeGreaterThan(text.indexOf("subtype-of-src2"));
+        expect(text).toContain("subtype-of-src1");
+        expect(text).toContain("- /project/src1/raw/s1.fastq — The first sample of src1.");
+        expect(text).not.toContain("Other profiled sources");
+    });
+
+    it("marks a source whose re-profile runs as provisional", () => {
+        const text = buildSourceProfilesOrientation([profiledSource("src1", 3, { status: "running" })]) ?? "";
+
+        expect(text).toContain('Source /project/src1 "Source named src1" — PROVISIONAL: a re-profile is in progress');
+    });
+
+    it("gives nothing when no source holds a profile", () => {
+        expect(
+            buildSourceProfilesOrientation([profiledSource("src1", 0, { status: "running", hasResult: false, result: null, fileCount: null })]),
+        ).toBeUndefined();
+        expect(buildSourceProfilesOrientation([])).toBeUndefined();
+    });
+
+    it("stays within the one bound for many sources, and names each source past it by its id and its file count", () => {
+        const sources = Array.from({ length: 10 }, (_, index) =>
+            index < MAX_PROJECTED_SOURCES ? profiledSource(`s${index}`, 10 + index) : profiledSource(`s${index}`, 10 + index, { result: null }),
+        );
+
+        const text = buildSourceProfilesOrientation(sources) ?? "";
+
+        expect(text.length).toBeLessThanOrEqual(DATA_PROFILE_ORIENTATION_MAX_CHARS);
+        for (let index = 0; index < 10; index++) {
+            if (index < MAX_PROJECTED_SOURCES) expect(text).toContain(`Source /project/s${index} `);
+            else expect(text).toContain(`- s${index}: ${10 + index} files`);
+        }
+        expect(text).not.toContain("Source /project/s4");
+    });
+
+    it("projects the first sources that hold a result, also when the read gave more results than the bound holds", () => {
+        const text = buildSourceProfilesOrientation(Array.from({ length: 6 }, (_, index) => profiledSource(`s${index}`, 1))) ?? "";
+
+        expect(text).toContain(`Source /project/s${MAX_PROJECTED_SOURCES - 1} `);
+        expect(text).toContain(`- s${MAX_PROJECTED_SOURCES}: 1 file`);
+    });
+
+    it("keeps a view of hundreds of sources within the bound, and counts the names that the bound does not hold", () => {
+        const sources = Array.from({ length: 400 }, (_, index) =>
+            profiledSource(`source-${index}`, index, index < MAX_PROJECTED_SOURCES ? {} : { result: null }),
+        );
+
+        const text = buildSourceProfilesOrientation(sources) ?? "";
+
+        expect(text.length).toBeLessThanOrEqual(DATA_PROFILE_ORIENTATION_MAX_CHARS);
+        const head = text.split("\n").find((line) => line.startsWith("Other profiled sources, by id and file count ("));
+        expect(head).toEndWith(" of 396):");
+    });
+
+    it("projects the analysis profile of a session the same as the projection of the analysis", () => {
+        const status = { status: "completed", error: null, startedAt: null, completedAt: null, result: RICH, workflowId: null, seedInputCount: 1 } as const;
+
+        expect(buildSessionOrientation({ kind: "analysis", analysisId: ANALYSIS_ID, status })).toBe(buildDataProfileOrientation(RICH, ANALYSIS_ID));
+        expect(buildSessionOrientation({ kind: "analysis", analysisId: ANALYSIS_ID, status: null })).toBeUndefined();
     });
 });

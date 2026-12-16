@@ -1,15 +1,19 @@
 /**
- * The two levels of the customization. Each catalog belongs to one of them:
+ * The levels of the customization. Each catalog belongs to one of them:
  *
  * - `user`: the person. The chat agent and the analogy agent read the catalog of the person of the session, because
  *   a chat belongs to the person who owns its thread.
  * - `analysis`: the analysis. The planner, the executors, the profiler, the run agent, and the reporter read the
  *   catalog of the analysis of the session, because their output belongs to the analysis. Work inside a run also
  *   names the run.
+ * - `source`: the source. The profiler of a source reads the catalog of its source, because its profile belongs to
+ *   no analysis and to no person.
  *
  * The role of an agent selects the level, and the session gives the ids. Thus no caller names an owner by hand.
  */
 
+import { analysisScopeOf } from "../auth/types.js";
+import type { CredentialOwnerLevel } from "../contracts/chat-parts.js";
 import type { AgentCatalog, AgentCatalogs, AgentRole, AnalysisOwner, CatalogOwner, CatalogSession, UserOwner } from "./types.js";
 
 /** The roles that read the catalog of the person. Each other role reads the catalog of the analysis. */
@@ -20,16 +24,19 @@ export function isUserRole(role: AgentRole): boolean {
 }
 
 function userOwnerOf(session: CatalogSession): UserOwner {
-    return { kind: "user", userId: session.identity.user, analysisId: session.scope.analysisId };
+    const { analysisId } = analysisScopeOf(session.scope);
+    return { kind: "user", userId: session.identity.user, analysisId };
 }
 
 function analysisOwnerOf(session: CatalogSession): AnalysisOwner {
+    const { analysisId } = analysisScopeOf(session.scope);
     const runId = session.runFrame?.runId;
-    return runId === undefined ? { kind: "analysis", analysisId: session.scope.analysisId } : { kind: "analysis", analysisId: session.scope.analysisId, runId };
+    return runId === undefined ? { kind: "analysis", analysisId } : { kind: "analysis", analysisId, runId };
 }
 
-/** The owner of the catalog of `role` for the work of `session`. */
+/** The owner of the catalog of `role` for the work of `session`. The profile of a source reads the catalog of its source. */
 export function ownerOf(role: AgentRole, session: CatalogSession): CatalogOwner {
+    if (session.scope.kind === "source") return { kind: "source", sourceId: session.scope.sourceId };
     return isUserRole(role) ? userOwnerOf(session) : analysisOwnerOf(session);
 }
 
@@ -38,14 +45,28 @@ export function ownersOf(session: CatalogSession): { readonly user: UserOwner; r
     return { user: userOwnerOf(session), analysis: analysisOwnerOf(session) };
 }
 
-/** The key of the credentials of an owner: the person, or the analysis. A connection of one key never serves another. */
+/** The key of the credentials of an owner: the person, the analysis, or the source. A connection of one key never serves another. */
 export function credentialOwnerKey(owner: CatalogOwner): string {
-    return owner.kind === "user" ? `user:${owner.userId}` : `analysis:${owner.analysisId}`;
+    switch (owner.kind) {
+        case "user":
+            return `user:${owner.userId}`;
+        case "analysis":
+            return `analysis:${owner.analysisId}`;
+        case "source":
+            return `source:${owner.sourceId}`;
+        default: {
+            const exhaustive: never = owner;
+            throw new Error(`unknown catalog owner: ${String(exhaustive)}`);
+        }
+    }
 }
 
-/** The level of the owner of a credential, as a pause names it. */
-export function credentialOwnerLevel(owner: CatalogOwner): CatalogOwner["kind"] {
-    return owner.kind;
+/**
+ * The level of the owner of a credential, as a pause names it. The profile of a source runs as background work of the
+ * organization, thus its credential is a credential of the organization.
+ */
+export function credentialOwnerLevel(owner: CatalogOwner): CredentialOwnerLevel {
+    return owner.kind === "source" ? "org" : owner.kind;
 }
 
 /** A host with one catalog for each owner, for example the CLI or a test. */

@@ -13,10 +13,12 @@ import type { Querier } from "../../state/db.js";
 import { z } from "zod";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
-import { forSubAgent } from "../../auth/types.js";
+import { forSubAgent, type Scope } from "../../auth/types.js";
 import type { ChatFrame } from "../../contracts/chat-events.js";
 import { toChatFrame } from "../../contracts/chat-frame.js";
 import { createNoopUsageRecorder } from "../../billing/noop-usage-recorder.js";
+import { makeLocalAuth } from "../../auth/local-auth-context.js";
+import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../workspace/project-view.js";
 import type { LlmUsageRecord, UsageRecorder } from "../../billing/usage-recorder.js";
 import type { CompactionRules, ObserverModel } from "../../loop/compaction.js";
 import { runLoop } from "../../loop/run-loop.js";
@@ -56,7 +58,10 @@ function toolResultParts(message: ModelMessage): ToolResultPart[] {
 
 const ANALYSIS_A = "analysis-a";
 /** The person of each turn of a test: the owner of each thread that a test makes. */
-const PERSON = { identity: { user: "user-001" } };
+const PERSON = { identity: { user: "user-001" }, scope: { kind: "analysis", analysisId: ANALYSIS_A, projectId: "project-1" }, auth: makeLocalAuth() } as const;
+
+/** The view of a person who reads no project file and no other analysis. */
+const NO_VIEW = (): Promise<ProjectView> => Promise.resolve(EMPTY_PROJECT_VIEW);
 
 /** The turn params of the conversation suites: one analysis-scoped thread, no emit, and an unlatched signal. */
 function turnParams(threadId: string, overrides: Partial<InProcessTurnParams> = {}): InProcessTurnParams {
@@ -64,7 +69,7 @@ function turnParams(threadId: string, overrides: Partial<InProcessTurnParams> = 
         analysisId: ANALYSIS_A,
         threadId,
         userInput: "compare the two groups",
-        session: makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_A, threadId } }),
+        session: makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_A, projectId: "p1", threadId } }),
         emit: () => {},
         signal: new AbortController().signal,
         ...overrides,
@@ -108,7 +113,7 @@ describe("prepareChatTurn", () => {
         const store = createThreadStore(pool);
         (await store.createThread({ userId: "user-001", threadId: "t1", analysisId: ANALYSIS_B, title: "Owned by B" }))._unsafeUnwrap();
 
-        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t1", userInput: "hello" }, PERSON);
+        const result = await prepareChatTurn({ pool, resolveProjectView: NO_VIEW }, { analysisId: ANALYSIS_A, threadId: "t1", userInput: "hello" }, PERSON);
 
         expect(result.kind).toBe("not_found");
         // Ownership untouched — the foreign thread still belongs to B.
@@ -133,7 +138,7 @@ describe("prepareChatTurn", () => {
         )._unsafeUnwrap();
 
         const result = await prepareChatTurn(
-            { pool },
+            { pool, resolveProjectView: NO_VIEW },
             {
                 analysisId: ANALYSIS_A,
                 threadId: "t-new",
@@ -160,7 +165,7 @@ describe("prepareChatTurn", () => {
         const records = result.contextRecords.map((m) => contentText(m.content)).join("\n");
         expect(records).not.toContain("[Run Activity]");
         expect(records).toContain("[Working Memory]");
-        expect(result.contextRecords.map((record) => contextRecordOf(record)?.kind)).toEqual(["working-memory"]);
+        expect(result.contextRecords.map((record) => contextRecordOf(record)?.kind)).toEqual(["project-map", "working-memory"]);
     });
 
     it("leaves an existing non-empty title unchanged", async () => {
@@ -168,7 +173,7 @@ describe("prepareChatTurn", () => {
         (await store.createThread({ userId: "user-001", threadId: "t-titled", analysisId: ANALYSIS_A, title: "My Existing Title" }))._unsafeUnwrap();
 
         const result = await prepareChatTurn(
-            { pool },
+            { pool, resolveProjectView: NO_VIEW },
             {
                 analysisId: ANALYSIS_A,
                 threadId: "t-titled",
@@ -188,7 +193,11 @@ describe("prepareChatTurn", () => {
         (await store.createThread({ userId: "user-001", threadId: "t-cleared", analysisId: ANALYSIS_A, title: "Old title" }))._unsafeUnwrap();
         (await store.updateTitle("t-cleared", ""))._unsafeUnwrap();
 
-        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-cleared", userInput: "compare the two batches" }, PERSON);
+        const result = await prepareChatTurn(
+            { pool, resolveProjectView: NO_VIEW },
+            { analysisId: ANALYSIS_A, threadId: "t-cleared", userInput: "compare the two batches" },
+            PERSON,
+        );
 
         expect(result.kind).toBe("ok");
         const cleared = (await store.getThread("t-cleared"))._unsafeUnwrap();
@@ -214,7 +223,11 @@ describe("prepareChatTurn", () => {
         );
         await pool.query("UPDATE cortex_step_executions SET status = 'completed' WHERE run_id = $1 AND step_id = 'S1'", [runId]);
 
-        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "current-thread", userInput: "status?" }, PERSON);
+        const result = await prepareChatTurn(
+            { pool, resolveProjectView: NO_VIEW },
+            { analysisId: ANALYSIS_A, threadId: "current-thread", userInput: "status?" },
+            PERSON,
+        );
         if (result.kind !== "ok") throw new Error("unreachable");
 
         const joined = result.contextRecords.map((message) => contentText(message.content)).join("\n");
@@ -222,14 +235,14 @@ describe("prepareChatTurn", () => {
         // A run that ended and that the thread does not follow is not in the roster.
         expect(joined).not.toContain("run-4b0a2d3f");
         expect(joined).not.toContain("[Run Activity]");
-        expect(result.contextRecords.map((record) => contextRecordOf(record)?.kind)).toEqual(["agent-roster", "working-memory"]);
+        expect(result.contextRecords.map((record) => contextRecordOf(record)?.kind)).toEqual(["project-map", "agent-roster", "working-memory"]);
     });
 
     it("carries the stored conversation type on an existing thread", async () => {
         const store = createThreadStore(pool);
         (await store.createThread({ userId: "user-001", threadId: "t-conv", analysisId: ANALYSIS_A, title: "A conversation" }))._unsafeUnwrap();
 
-        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-conv", userInput: "hello" }, PERSON);
+        const result = await prepareChatTurn({ pool, resolveProjectView: NO_VIEW }, { analysisId: ANALYSIS_A, threadId: "t-conv", userInput: "hello" }, PERSON);
 
         expect(result.kind).toBe("ok");
         if (result.kind !== "ok") throw new Error("unreachable");
@@ -237,7 +250,11 @@ describe("prepareChatTurn", () => {
     });
 
     it("carries the conversation type on a first-turn thread it creates", async () => {
-        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-first", userInput: "hello" }, PERSON);
+        const result = await prepareChatTurn(
+            { pool, resolveProjectView: NO_VIEW },
+            { analysisId: ANALYSIS_A, threadId: "t-first", userInput: "hello" },
+            PERSON,
+        );
 
         expect(result.kind).toBe("ok");
         if (result.kind !== "ok") throw new Error("unreachable");
@@ -255,7 +272,11 @@ describe("prepareChatTurn", () => {
             await createThreadStore(pool).createThread({ userId: "user-001", threadId: "t-report", analysisId: ANALYSIS_A, title: "A report", type: "report" })
         )._unsafeUnwrap();
 
-        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-report", userInput: "hello" }, PERSON);
+        const result = await prepareChatTurn(
+            { pool, resolveProjectView: NO_VIEW },
+            { analysisId: ANALYSIS_A, threadId: "t-report", userInput: "hello" },
+            PERSON,
+        );
 
         expect(result.kind).toBe("ok");
         if (result.kind !== "ok") throw new Error("unreachable");
@@ -274,7 +295,11 @@ describe("prepareChatTurn", () => {
             })
         )._unsafeUnwrap();
 
-        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-report-tail", userInput: "draft the summary" }, PERSON);
+        const result = await prepareChatTurn(
+            { pool, resolveProjectView: NO_VIEW },
+            { analysisId: ANALYSIS_A, threadId: "t-report-tail", userInput: "draft the summary" },
+            PERSON,
+        );
 
         expect(result.kind).toBe("ok");
         if (result.kind !== "ok") throw new Error("unreachable");
@@ -290,7 +315,7 @@ describe("prepareChatTurn", () => {
         const events: SessionProvenanceEvent[] = [];
 
         const result = await prepareChatTurn(
-            { pool, provenance: { emitSessionEvent: (event) => events.push(event) } },
+            { pool, resolveProjectView: NO_VIEW, provenance: { emitSessionEvent: (event) => events.push(event) } },
             { analysisId: ANALYSIS_A, threadId: "t-observed", userInput: "hello" },
             PERSON,
         );
@@ -306,7 +331,7 @@ describe("prepareChatTurn", () => {
         )._unsafeUnwrap();
 
         const result = await prepareChatTurn(
-            { pool, provenance: { emitSessionEvent: (event) => events.push(event) } },
+            { pool, resolveProjectView: NO_VIEW, provenance: { emitSessionEvent: (event) => events.push(event) } },
             { analysisId: ANALYSIS_A, threadId: "t-already", userInput: "hello again" },
             PERSON,
         );
@@ -322,7 +347,7 @@ describe("prepareChatTurn", () => {
         (await store.archiveThread("t-archived"))._unsafeUnwrap();
 
         const result = await prepareChatTurn(
-            { pool, provenance: { emitSessionEvent: (event) => events.push(event) } },
+            { pool, resolveProjectView: NO_VIEW, provenance: { emitSessionEvent: (event) => events.push(event) } },
             { analysisId: ANALYSIS_A, threadId: "t-archived", userInput: "hello again" },
             PERSON,
         );
@@ -345,7 +370,7 @@ describe("prepareChatTurn", () => {
         (await store.archiveThread("t-archived-b"))._unsafeUnwrap();
 
         const result = await prepareChatTurn(
-            { pool, provenance: { emitSessionEvent: (event) => events.push(event) } },
+            { pool, resolveProjectView: NO_VIEW, provenance: { emitSessionEvent: (event) => events.push(event) } },
             { analysisId: ANALYSIS_A, threadId: "t-archived-b", userInput: "hello" },
             PERSON,
         );
@@ -370,7 +395,11 @@ describe("prepareChatTurn", () => {
             connect: () => pool.connect(),
         };
 
-        const rejection = await prepareChatTurn({ pool: insertFailing }, { analysisId: ANALYSIS_A, threadId: "t-no-insert", userInput: "hello" }, PERSON).then(
+        const rejection = await prepareChatTurn(
+            { pool: insertFailing, resolveProjectView: NO_VIEW },
+            { analysisId: ANALYSIS_A, threadId: "t-no-insert", userInput: "hello" },
+            PERSON,
+        ).then(
             () => null,
             (cause: unknown) => cause,
         );
@@ -387,7 +416,7 @@ describe("prepareChatTurn", () => {
         )._unsafeUnwrap();
 
         const result = await prepareChatTurn(
-            { pool, provenance: { emitSessionEvent: (event) => events.push(event) } },
+            { pool, resolveProjectView: NO_VIEW, provenance: { emitSessionEvent: (event) => events.push(event) } },
             { analysisId: ANALYSIS_A, threadId: "t-foreign", userInput: "hello" },
             PERSON,
         );
@@ -402,7 +431,11 @@ describe("prepareChatTurn", () => {
             await createThreadStore(pool).createThread({ userId: "user-001", threadId: "t-conv-tail", analysisId: ANALYSIS_A, title: "A conversation" })
         )._unsafeUnwrap();
 
-        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-conv-tail", userInput: "draft the summary" }, PERSON);
+        const result = await prepareChatTurn(
+            { pool, resolveProjectView: NO_VIEW },
+            { analysisId: ANALYSIS_A, threadId: "t-conv-tail", userInput: "draft the summary" },
+            PERSON,
+        );
 
         expect(result.kind).toBe("ok");
         if (result.kind !== "ok") throw new Error("unreachable");
@@ -455,16 +488,28 @@ function sentMessages(call: LanguageModelV4CallOptions): ModelMessage[] {
 
 describe("the person of the thread that a turn opens", () => {
     it("gives a thread that the open makes the person of the session", async () => {
-        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-person", userInput: "hello" }, { identity: { user: "u1" } });
+        const result = await prepareChatTurn(
+            { pool, resolveProjectView: NO_VIEW },
+            { analysisId: ANALYSIS_A, threadId: "t-person", userInput: "hello" },
+            { ...PERSON, identity: { user: "u1" } },
+        );
 
         expect(result.kind).toBe("ok");
         expect((await createThreadStore(pool).getThread("t-person"))._unsafeUnwrap()?.userId).toBe("u1");
     });
 
     it("refuses a turn of a second person, and keeps the person of the thread", async () => {
-        await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-two", userInput: "hello" }, { identity: { user: "u1" } });
+        await prepareChatTurn(
+            { pool, resolveProjectView: NO_VIEW },
+            { analysisId: ANALYSIS_A, threadId: "t-two", userInput: "hello" },
+            { ...PERSON, identity: { user: "u1" } },
+        );
 
-        const second = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-two", userInput: "and then" }, { identity: { user: "u2" } });
+        const second = await prepareChatTurn(
+            { pool, resolveProjectView: NO_VIEW },
+            { analysisId: ANALYSIS_A, threadId: "t-two", userInput: "and then" },
+            { ...PERSON, identity: { user: "u2" } },
+        );
 
         expect(second.kind).toBe("not_thread_owner");
         expect((await createThreadStore(pool).getThread("t-two"))._unsafeUnwrap()?.userId).toBe("u1");
@@ -482,9 +527,9 @@ describe("the person of the thread that a turn opens", () => {
         const model = scriptedModel([reply([text("done")], "stop")]);
 
         await runInProcessTurn(
-            { pool, agents: resolver, provider: model.provider, observer: NO_OBSERVER, usageRecorder: createNoopUsageRecorder() },
+            { pool, resolveProjectView: NO_VIEW, agents: resolver, provider: model.provider, observer: NO_OBSERVER, usageRecorder: createNoopUsageRecorder() },
             turnParams("t-in-process", {
-                session: makeSession({ user: "u-session", scope: { kind: "analysis", analysisId: ANALYSIS_A, threadId: "t-in-process" } }),
+                session: makeSession({ user: "u-session", scope: { kind: "analysis", analysisId: ANALYSIS_A, projectId: "p1", threadId: "t-in-process" } }),
             }),
         );
 
@@ -516,7 +561,15 @@ describe("the run of a chat turn", () => {
 
     /** The runtime values of a turn over `model`: the values that `CoreRuntime.chatTurns` gives a host. */
     function depsFor(agents: ThreadAgentResolver, model: ScriptedModel, overrides: Partial<RunChatTurnDeps> = {}): RunChatTurnDeps {
-        return { pool, agents, provider: model.provider, observer: NO_OBSERVER, usageRecorder: createNoopUsageRecorder(), ...overrides };
+        return {
+            pool,
+            resolveProjectView: NO_VIEW,
+            agents,
+            provider: model.provider,
+            observer: NO_OBSERVER,
+            usageRecorder: createNoopUsageRecorder(),
+            ...overrides,
+        };
     }
 
     function params(overrides: Partial<InProcessTurnParams> = {}): InProcessTurnParams {
@@ -568,8 +621,8 @@ describe("the run of a chat turn", () => {
         expect(result).toMatchObject({ kind: "ran", outcome: { status: "done" }, opened: true, turnUsage: { inputTokens: 220, outputTokens: 30 } });
         expect("storeError" in result).toBe(false);
         const rows = await storedRows();
-        expect(rows.map((row) => row.message.role)).toEqual(["user", "user", "assistant", "tool", "assistant"]);
-        expect(rows.slice(1, 2).map((row) => contextRecordOf(row.message)?.kind)).toEqual(["working-memory"]);
+        expect(rows.map((row) => row.message.role)).toEqual(["user", "user", "user", "assistant", "tool", "assistant"]);
+        expect(rows.slice(1, 3).map((row) => contextRecordOf(row.message)?.kind)).toEqual(["project-map", "working-memory"]);
         const storedTurn = presentFirst(rows).turn;
         expect(storedTurn).toMatchObject({ status: "done", usage: { inputTokens: 220, outputTokens: 30 } });
         expect(storedTurn?.durationMs).toBeGreaterThanOrEqual(1_000);
@@ -598,6 +651,36 @@ describe("the run of a chat turn", () => {
         expect(first.at(-1)).toBe("finish");
         expect(await read()).toEqual(first);
         expect(await chatTurns.outcome(started.turnId)).toMatchObject({ status: "done", opened: true, fallbackText: "the groups differ" });
+    });
+
+    it("refuses the open of a scope that is not an analysis scope of the request, or that holds a refused id, before any write", async () => {
+        const chatTurns = inProcessChatTurns(depsFor(resolverFor(agentWith([echoTool()])), scriptedModel([])));
+        const { session } = params();
+        const open = (scope: Scope) =>
+            chatTurns.open({ ...session, scope }, { analysisId: ANALYSIS_A, messageId: randomUUID(), threadId: THREAD, userInput: "hi" });
+
+        expect(await open({ kind: "analysis", analysisId: "project", projectId: "p1" })).toEqual({
+            kind: "scope_refused",
+            reason: "the scope of the session names another analysis than the open",
+        });
+        expect(await open({ kind: "source", sourceId: "src1" })).toEqual({ kind: "scope_refused", reason: "a chat turn runs only in an analysis scope" });
+        expect(await open({ kind: "analysis", analysisId: ANALYSIS_A, projectId: "../p2" })).toEqual({
+            kind: "scope_refused",
+            reason: "the projectId of the scope is not a safe id",
+        });
+        expect(await storedRows()).toEqual([]);
+        expect(await turnRecords()).toEqual([]);
+    });
+
+    it("refuses an analysis named project, because /project is the root of the project files", async () => {
+        const chatTurns = inProcessChatTurns(depsFor(resolverFor(agentWith([echoTool()])), scriptedModel([])));
+        const { session } = params();
+        const opened = await chatTurns.open(
+            { ...session, scope: { kind: "analysis", analysisId: "project", projectId: "p1" } },
+            { analysisId: "project", messageId: randomUUID(), threadId: THREAD, userInput: "hi" },
+        );
+        expect(opened).toEqual({ kind: "scope_refused", reason: "the id project is reserved for the project files" });
+        expect(await storedRows()).toEqual([]);
     });
 
     /** The frames of one turn of the test kit over `model`, from its open to its end. */
@@ -926,7 +1009,7 @@ describe("the run of a chat turn", () => {
 
         expect(result).toMatchObject({ kind: "ran", outcome: { status: "failed", reason: "The model endpoint refused the credential." } });
         const rows = await storedRows();
-        expect(rows.map((row) => row.message.role)).toEqual(["user", "user", "assistant", "tool", "assistant", "tool", "user"]);
+        expect(rows.map((row) => row.message.role)).toEqual(["user", "user", "user", "assistant", "tool", "assistant", "tool", "user"]);
         expect(presentLast(rows).message.content).toBe(
             "[Turn Failed]\nThe turn stopped before it finished. Reason: The model endpoint refused the credential.\nThe rounds above this note ran, and their results are stored.",
         );
@@ -991,7 +1074,7 @@ describe("the run of a chat turn", () => {
         const result = await runInProcessTurn(depsFor(resolverFor(agentWith([echoTool()])), model), params({ signal: controller.signal }));
 
         expect(result).toMatchObject({ kind: "ran", outcome: { status: "aborted" }, opened: true });
-        expect((await storedRows()).map((row) => row.message.role)).toEqual(["user", "user", "user"]);
+        expect((await storedRows()).map((row) => row.message.role)).toEqual(["user", "user", "user", "user"]);
         expect(await turnRecords()).toEqual([{ status: "aborted", reason: null }]);
     });
 
@@ -1006,8 +1089,8 @@ describe("the run of a chat turn", () => {
 
         expect(result).toMatchObject({ kind: "ran", outcome: { status: "aborted" }, opened: true, fallbackText: "The two groups" });
         const rows = await storedRows();
-        expect(rows.map((row) => row.message.role)).toEqual(["user", "user", "assistant", "user"]);
-        const partial = presentAt(rows, 2).message;
+        expect(rows.map((row) => row.message.role)).toEqual(["user", "user", "user", "assistant", "user"]);
+        const partial = presentAt(rows, 3).message;
         expect(contentText(partial.content)).toBe("The two groups");
         expect(isInterruptedMessage(partial)).toBe(true);
         expect(presentLast(rows).message.content).toBe("[The user interrupted the request above. Do not continue it unless the user asks you to.]");
@@ -1049,8 +1132,8 @@ describe("the run of a chat turn", () => {
 
         expect(result).toMatchObject({ kind: "ran", outcome: { status: "failed", reason: "The turn stopped on an internal error." } });
         const rows = await storedRows();
-        expect(rows.map((row) => row.message.role)).toEqual(["user", "user", "assistant", "tool", "user"]);
-        const answer = toolResultParts(presentAt(rows, 3).message);
+        expect(rows.map((row) => row.message.role)).toEqual(["user", "user", "user", "assistant", "tool", "user"]);
+        const answer = toolResultParts(presentAt(rows, 4).message);
         expect(answer.map((part) => [part.toolCallId, part.output])).toEqual([["tu-1", { type: "error-text", value: NOT_RUN_TOOL_RESULT }]]);
     });
 
@@ -1092,8 +1175,8 @@ describe("the run of a chat turn", () => {
         await runInProcessTurn(depsFor(agents, scriptedModel([reply([text("second answer")])])), params({ userInput: "and now?" }));
 
         const rows = await storedRows();
-        expect(rows.map((row) => row.message.role)).toEqual(["user", "user", "assistant", "user", "assistant"]);
-        expect(contextRecordOf(presentAt(rows, 3).message)).toBeUndefined();
+        expect(rows.map((row) => row.message.role)).toEqual(["user", "user", "user", "assistant", "user", "assistant"]);
+        expect(contextRecordOf(presentAt(rows, 4).message)).toBeUndefined();
     });
 
     it("opens a report thread with the report agent, and runs it under the provenance of that agent", async () => {
@@ -1103,7 +1186,9 @@ describe("the run of a chat turn", () => {
         const { usageRecorder, records } = recordingUsage();
         const report: AgentDefinition = { ...agentWith([echoTool()]), id: "report-session-agent" };
         const agents: ThreadAgentResolver = { forThread: (type) => ok(fixedTurnAgent(type === "report" ? report : agentWith([echoTool()]))) };
-        const { provenance: _hostProvenance, ...session } = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_A, threadId: THREAD } });
+        const { provenance: _hostProvenance, ...session } = makeSession({
+            scope: { kind: "analysis", analysisId: ANALYSIS_A, projectId: "p1", threadId: THREAD },
+        });
         const model = scriptedModel([reply([text("drafted")], "stop", { inputTokens: 5, outputTokens: 1 })]);
         const { analysisId, threadId, userInput, ...run } = params({ session });
 
@@ -1119,7 +1204,7 @@ describe("the run of a chat turn", () => {
     it("refuses a thread of a different analysis at the open, before any row of the turn", async () => {
         (await createThreadStore(pool).createThread({ userId: "user-001", threadId: THREAD, analysisId: ANALYSIS_B, title: "Owned by B" }))._unsafeUnwrap();
 
-        const { provenance: _provenance, ...session } = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_A, threadId: THREAD } });
+        const { provenance: _provenance, ...session } = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_A, projectId: "p1", threadId: THREAD } });
         const opened = await openInProcessTurn(
             depsFor(resolverFor(agentWith([echoTool()])), scriptedModel([])),
             {
@@ -1138,7 +1223,10 @@ describe("the run of a chat turn", () => {
     it("refuses a turn of a person who is not the owner of the thread, before any write", async () => {
         (await createThreadStore(pool).createThread({ threadId: THREAD, analysisId: ANALYSIS_A, title: "Of u-owner", userId: "u-owner" }))._unsafeUnwrap();
 
-        const { provenance: _provenance, ...session } = makeSession({ user: "u-other", scope: { kind: "analysis", analysisId: ANALYSIS_A, threadId: THREAD } });
+        const { provenance: _provenance, ...session } = makeSession({
+            user: "u-other",
+            scope: { kind: "analysis", analysisId: ANALYSIS_A, projectId: "p1", threadId: THREAD },
+        });
         const opened = await openInProcessTurn(
             depsFor(resolverFor(agentWith([echoTool()])), scriptedModel([])),
             { analysisId: ANALYSIS_A, threadId: THREAD, userInput: "hi" },
@@ -1328,7 +1416,7 @@ describe("the run of a chat turn", () => {
         expect(result).toMatchObject({ kind: "ran", outcome: { status: "done" }, opened: true });
         expect("storeError" in result).toBe(false);
         const rows = await storedRows();
-        expect(rows.map((row) => row.seq)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+        expect(rows.map((row) => row.seq)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
         expect(rows.filter((row) => row.message.role === "tool").map((row) => presentFirst(toolResultParts(row.message)).toolCallId)).toEqual(["tu-1", "tu-2"]);
     });
 
@@ -1419,6 +1507,7 @@ describe("the compaction of a chat turn", () => {
     function depsFor(chat: ScriptedModel, observer: ScriptedModel, resolver: ThreadAgentResolver = agents()): RunChatTurnDeps {
         return {
             pool,
+            resolveProjectView: NO_VIEW,
             agents: resolver,
             provider: chat.provider,
             observer: { provider: observer.provider, model: "small-test" },
@@ -1492,10 +1581,12 @@ describe("the compaction of a chat turn", () => {
         expect(result).toMatchObject({ kind: "ran", outcome: { status: "done" }, opened: true });
         expect((await storedRows()).map((row) => kindOf(row.message))).toEqual([
             "user",
+            "project-map",
             "working-memory",
             "assistant",
             "tool",
             "observation-marker",
+            "project-map",
             "working-memory",
             "assistant",
         ]);
@@ -1535,7 +1626,7 @@ describe("the compaction of a chat turn", () => {
         await runInProcessTurn(depsFor(next, observing()), params({ userInput: "and now?" }));
 
         const sent = sentMessages(presentFirst(next.calls));
-        expect(sent.map(kindOf)).toEqual(["observation-marker", "working-memory", "assistant", "user"]);
+        expect(sent.map(kindOf)).toEqual(["observation-marker", "project-map", "working-memory", "assistant", "user"]);
         expect(contentText(presentFirst(sent).content)).toEndWith(LOG);
         expect(contentText(presentLast(sent).content)).toBe("and now?");
     });
@@ -1562,8 +1653,8 @@ describe("the compaction of a chat turn", () => {
         await runInProcessTurn(depsFor(chat, observing(LOG)), params());
 
         const after = sentMessages(presentLast(chat.calls));
-        expect(after.map(kindOf)).toEqual(["observation-marker", "working-memory"]);
-        expect(contentText(presentAt(after, 1).content)).toContain("Use an FDR of 0.01.");
+        expect(after.map(kindOf)).toEqual(["observation-marker", "project-map", "working-memory"]);
+        expect(contentText(presentAt(after, 2).content)).toContain("Use an FDR of 0.01.");
     });
 
     it("keeps the seed and the observation marker first on a report turn, and adds no working-memory record", async () => {
@@ -1577,7 +1668,7 @@ describe("the compaction of a chat turn", () => {
 
         expect(contentText(presentLast(presentFirst(observer.calls).prompt).content)).not.toContain("Draft the methods section.");
         const after = sentMessages(presentLast(chat.calls));
-        expect(after.map(kindOf)).toEqual(["user", "observation-marker"]);
+        expect(after.map(kindOf)).toEqual(["user", "observation-marker", "project-map"]);
         expect(contentText(presentFirst(after).content)).toBe("[Report Brief]\nDraft the methods section.");
     });
 
@@ -1615,9 +1706,9 @@ describe("the compaction of a chat turn", () => {
 
         expect(observer.calls).toHaveLength(1);
         expect(contentText(presentLast(presentFirst(observer.calls).prompt).content)).toContain('"text":"an earlier question');
-        expect(storedAtRequest).toEqual([["user", "assistant", "observation-marker", "working-memory", "user"]]);
+        expect(storedAtRequest).toEqual([["user", "assistant", "observation-marker", "project-map", "working-memory", "user"]]);
         const task = presentFirst(chat.calls);
-        expect(sentMessages(task).map(kindOf)).toEqual(["observation-marker", "working-memory", "user"]);
+        expect(sentMessages(task).map(kindOf)).toEqual(["observation-marker", "project-map", "working-memory", "user"]);
         expect(contentText(presentLast(task.prompt).content)).toBe("compare the two groups");
         const marker = (await storedRows()).map((row) => compactionMarkerOf(row.message)).find((found) => found !== undefined);
         expect(marker).toMatchObject({ kind: "observation", tokensBefore: 500, trigger: "turn-start" });
@@ -1682,11 +1773,19 @@ describe("the compaction of a chat turn", () => {
 
         expect(result).toMatchObject({ kind: "ran", outcome: { status: "done" }, opened: true });
         const rows = await storedRows();
-        expect(rows.map((row) => kindOf(row.message))).toEqual(["user", "assistant", "observation-marker", "working-memory", "user", "assistant"]);
-        expect(rows.flatMap((row) => (row.turn === undefined ? [] : [row.seq]))).toEqual([presentAt(rows, 4).seq]);
-        expect(presentAt(rows, 4).turn).toMatchObject({ status: "done" });
-        expect(presentAt(rows, 4).message.content).toBe("compare the two groups");
-        expect(rows.flatMap((row) => (row.author === undefined ? [] : [[row.seq, row.author]]))).toEqual([[presentAt(rows, 4).seq, "dr.chen@lab.example"]]);
+        expect(rows.map((row) => kindOf(row.message))).toEqual([
+            "user",
+            "assistant",
+            "observation-marker",
+            "project-map",
+            "working-memory",
+            "user",
+            "assistant",
+        ]);
+        expect(rows.flatMap((row) => (row.turn === undefined ? [] : [row.seq]))).toEqual([presentAt(rows, 5).seq]);
+        expect(presentAt(rows, 5).turn).toMatchObject({ status: "done" });
+        expect(presentAt(rows, 5).message.content).toBe("compare the two groups");
+        expect(rows.flatMap((row) => (row.author === undefined ? [] : [[row.seq, row.author]]))).toEqual([[presentAt(rows, 5).seq, "dr.chen@lab.example"]]);
         const replay = storedMessagesToChat(rows);
         expect(replay.map((message) => message.role)).toEqual(["system", "user", "assistant"]);
     });
@@ -1697,7 +1796,7 @@ describe("the compaction of a chat turn", () => {
 
         (await createThreadHistory(pool).retractLastTurn(THREAD))._unsafeUnwrap();
 
-        expect((await storedRows()).map((row) => kindOf(row.message))).toEqual(["user", "assistant", "observation-marker", "working-memory"]);
+        expect((await storedRows()).map((row) => kindOf(row.message))).toEqual(["user", "assistant", "observation-marker", "project-map", "working-memory"]);
         const view = (await createThreadHistory(pool).loadRecent(THREAD))._unsafeUnwrap();
         expect(kindOf(presentFirst(view))).toBe("observation-marker");
     });
@@ -1829,7 +1928,7 @@ describe("the compaction of a chat turn", () => {
         if (result.kind !== "ran") throw new Error("unreachable");
         expect(result.fallbackText ?? "").toBe("");
         const rows = await storedRows();
-        expect(rows.map((row) => kindOf(row.message))).toEqual(["user", "working-memory", "assistant", "tool", "user"]);
+        expect(rows.map((row) => kindOf(row.message))).toEqual(["user", "project-map", "working-memory", "assistant", "tool", "user"]);
         expect(presentFirst(rows).turn?.status).toBe("aborted");
     });
 

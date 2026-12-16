@@ -29,12 +29,21 @@ export type Identity = {
 /**
  * What the request operates on. It owns its resource coordinates
  * (`scopeResource`) and the workload id (`scopeWorkloadId`) used for
- * attribution.
+ * attribution. The work of an analysis names its project; the profile of a
+ * source belongs to no analysis and to no project.
  */
-export type Scope = {
+export type Scope = AnalysisScope | SourceScope;
+
+export type AnalysisScope = {
     readonly kind: "analysis";
     readonly analysisId: string;
+    readonly projectId: string;
     readonly threadId?: string;
+};
+
+export type SourceScope = {
+    readonly kind: "source";
+    readonly sourceId: string;
 };
 
 declare const CRED_BRAND: unique symbol;
@@ -70,18 +79,27 @@ export type RunFrame = {
 
 /** Canonical resource coordinates a `Scope` resolves to. */
 export type ResourceCoordinates = {
-    readonly resourceType: "analysis";
+    readonly resourceType: "analysis" | "source";
     readonly resourceId: string;
 };
 
-/** Derive the `{ resourceType, resourceId }` a scope resolves through: `{ "analysis", analysisId }`. */
+/** Derive the `{ resourceType, resourceId }` a scope resolves through: the analysis, or the source of a profile. */
 export function scopeResource(scope: Scope): ResourceCoordinates {
-    return { resourceType: "analysis", resourceId: scope.analysisId };
+    return scope.kind === "analysis" ? { resourceType: "analysis", resourceId: scope.analysisId } : { resourceType: "source", resourceId: scope.sourceId };
 }
 
 /** The value stamped into the workload tag — the workload id for this scope. */
 export function scopeWorkloadId(scope: Scope): string {
-    return scope.analysisId;
+    return scopeResource(scope).resourceId;
+}
+
+/**
+ * The analysis scope of work that only an analysis holds: a chat turn, a run, a plan, a report. A source scope
+ * reaches no such path, thus a source scope here is a defect of the caller, and it throws.
+ */
+export function analysisScopeOf(scope: Scope): AnalysisScope {
+    if (scope.kind !== "analysis") throw new Error(`this path runs only in an analysis scope, and the scope is the source ${scope.sourceId}`);
+    return scope;
 }
 
 // ── Opaque inward auth capability ───────────────────────────────────

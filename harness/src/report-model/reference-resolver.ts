@@ -12,6 +12,7 @@ import { z } from "zod";
 import type { Reference, RowBound, UnresolvedReference } from "../contracts/report-reference.js";
 import type { ArtifactType } from "../schemas/artifact-manifest.js";
 import { asFiniteNumber } from "./assert-rules.js";
+import type { AgentSession, AuthContext, Identity } from "../auth/types.js";
 
 /**
  * One pinned artifact: its content hash, and its rows as plain cells.
@@ -154,6 +155,19 @@ export type ResolvedValue =
 export type ReferenceResolver = {
     resolve(reference: Reference, snapshot: ReportSnapshot): Promise<Result<ResolvedValue, UnresolvedReference>>;
     prepare?(references: readonly Reference[], snapshot: ReportSnapshot): Promise<void>;
+};
+
+/**
+ * What binds one reference resolver: the analysis whose pinned artifacts it reads, and the identity and the auth of
+ * the tool call that reads them. `session` is the session of the call: each read of the production resolver goes
+ * through the access component of that session. A resolver serves one analysis, thus the report tools build one for
+ * each call.
+ */
+export type ReportResolverScope = {
+    readonly analysisId: string;
+    readonly identity: Identity;
+    readonly auth: AuthContext;
+    readonly session: AgentSession;
 };
 
 /**

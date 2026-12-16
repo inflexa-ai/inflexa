@@ -5,18 +5,19 @@
  */
 
 import type { Querier } from "../../state/db.js";
+import type { Logger } from "../../lib/logger.js";
 import type { EmbeddingProvider } from "../../providers/types.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { Tool } from "../define-tool.js";
 import { createInspectDataProfileTool } from "../research/inspect-data-profile.js";
-import type { WorkspaceSearchQuerier } from "./workspace-search.js";
 import { createFileStatTool, createGrepTool, createListFilesTool, createReadFileTool, createWorkspaceSearchTool } from "./index.js";
 
 export type ReadSurfaceDeps = {
     readonly workspaceFs: WorkspaceFilesystem;
-    readonly pool: Querier & WorkspaceSearchQuerier;
+    readonly pool: Querier;
     /** Absent: the agent gets no `workspace_search`. */
     readonly embedding?: EmbeddingProvider;
+    readonly logger?: Logger;
 };
 
 export function createReadSurfaceTools(deps: ReadSurfaceDeps): Tool[] {
@@ -25,7 +26,7 @@ export function createReadSurfaceTools(deps: ReadSurfaceDeps): Tool[] {
         createListFilesTool(deps.workspaceFs),
         createFileStatTool(deps.workspaceFs),
         createGrepTool(deps.workspaceFs),
-        ...(deps.embedding ? [createWorkspaceSearchTool(deps.pool, deps.embedding)] : []),
-        createInspectDataProfileTool(deps.pool),
+        ...(deps.embedding ? [createWorkspaceSearchTool(deps.pool, deps.embedding, deps.workspaceFs.readAccess, { logger: deps.logger })] : []),
+        createInspectDataProfileTool(deps.pool, deps.workspaceFs.readAccess),
     ];
 }

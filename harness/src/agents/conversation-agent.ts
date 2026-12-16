@@ -71,7 +71,7 @@ import {
     createShowPlanTool,
     createWorkspaceSearchTool,
     createWriteFileTool,
-    showFileTool,
+    createShowFileTool,
 } from "../tools/workspace/index.js";
 import { showUserTool } from "../tools/display/index.js";
 import { createUpdateWorkingMemoryTool } from "../tools/memory/index.js";
@@ -98,6 +98,9 @@ import { createWaitTool } from "../tools/wait.js";
 import { createWatchTool } from "../tools/watch.js";
 import type { AgentInstances } from "./instances.js";
 import { createRunAgentRole, type RunAgentDeps } from "./run-agent-turn.js";
+import { messageRefusalToRun } from "./run-entry.js";
+import { createNoopLogger } from "../lib/console-logger.js";
+import type { ResolveProjectView } from "../workspace/project-view.js";
 
 /** Canonical agent id — the single source of truth. */
 export const CONVERSATION_AGENT_ID = "conversation-agent" as const;
@@ -232,6 +235,8 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
     readonly waitCapSeconds?: number;
     /** The agent instances: the planner and the analogy agent of each thread. The assembly gives them. Absent: each call runs a fresh sub-agent. */
     readonly instances?: AgentInstances;
+    /** The read view of a session (`CoreRuntimeDeps.resolveProjectView`). The assembly gives it. */
+    readonly resolveProjectView: ResolveProjectView;
     /** The run agents of the runs, which `send_to_agent` reaches after their run. The assembly gives them. Absent: no message reaches a run agent after its run. */
     readonly runAgent?: RunAgentDeps;
 };
@@ -298,7 +303,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             usageRecorder,
             toolOutputStore,
             services,
-            workspace: { workspaceFs, pool, embedding, resolveWorkspaceRoot: deps.resolveWorkspaceRoot },
+            workspace: { workspaceFs, pool, embedding, resolveWorkspaceRoot: deps.resolveWorkspaceRoot, logger: deps.logger },
             scriptRuntime: deps.scriptRuntime,
             knowledge: deps.knowledge,
             instances: deps.instances,
@@ -356,7 +361,15 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
         // The agents of this conversation: a new one with `start_agent`, and a message to one with `send_to_agent`.
         const agentTools = createAgentTools({
             roles: [plannerRole, ...(analogyOn ? [analogyRole] : []), ...(runAgentRole === undefined ? [] : [runAgentRole])],
-            instances: deps.instances === undefined ? undefined : { instances: deps.instances, pool },
+            instances:
+                deps.instances === undefined
+                    ? undefined
+                    : {
+                          instances: deps.instances,
+                          pool,
+                          admitToRun: (session, runId) =>
+                              messageRefusalToRun({ resolveProjectView: deps.resolveProjectView, logger: deps.logger ?? createNoopLogger() }, session, runId),
+                      },
             order: agentCallOrder,
         });
 
@@ -405,7 +418,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             createInspectRunTool(pool),
             ...(waitTool === undefined ? [] : [waitTool, createWatchTool(pool)]),
             // The dataset's own record. No file backs it — the DB row is the only copy.
-            createInspectDataProfileTool(pool),
+            createInspectDataProfileTool(pool, workspaceFs.readAccess),
             ...agentTools,
             // The run agent asks the person. The chat helps on request with a suggestion that the person sends.
             ...(deps.instances === undefined ? [] : [createSuggestAnswerTool({ pool })]),
@@ -425,9 +438,9 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             showUserTool,
             createShowPlanTool(pool),
             createReadPlanTool(pool),
-            showFileTool,
+            createShowFileTool(workspaceFs),
             // Workspace semantic search + raw read/grep over the read seam.
-            createWorkspaceSearchTool(pool, embedding),
+            createWorkspaceSearchTool(pool, embedding, workspaceFs.readAccess, { logger: deps.logger }),
             createReadFileTool(workspaceFs),
             createListFilesTool(workspaceFs),
             createFileStatTool(workspaceFs),

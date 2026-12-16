@@ -14,7 +14,7 @@ import { APICallError, type LanguageModelV4, type LanguageModelV4StreamPart } fr
 import { retryWithExponentialBackoff, type RetryFunction } from "@ai-sdk/provider-utils";
 import { trace } from "@opentelemetry/api";
 
-import { scopeWorkloadId, type AgentSession } from "../auth/types.js";
+import { scopeResource, scopeWorkloadId, type AgentSession } from "../auth/types.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { GateRefusal } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
@@ -311,10 +311,11 @@ function workloadOf(session: AgentSession): string {
  */
 export function sessionKeyOf(session: Pick<AgentSession, "scope" | "runFrame">): string {
     const { scope, runFrame } = session;
+    const resourceId = scopeResource(scope).resourceId;
     if (runFrame !== undefined) {
-        return runFrame.stepId === undefined ? `${scope.analysisId}:${runFrame.runId}` : `${scope.analysisId}:${runFrame.runId}:${runFrame.stepId}`;
+        return runFrame.stepId === undefined ? `${resourceId}:${runFrame.runId}` : `${resourceId}:${runFrame.runId}:${runFrame.stepId}`;
     }
-    return scope.threadId === undefined ? scope.analysisId : `${scope.analysisId}:${scope.threadId}`;
+    return scope.kind === "analysis" && scope.threadId !== undefined ? `${resourceId}:${scope.threadId}` : resourceId;
 }
 
 /**

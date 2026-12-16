@@ -37,6 +37,7 @@ import { createThreadStore, type ThreadInputError, type ThreadType } from "../me
 import { defineTool, type Tool, type ToolError } from "./define-tool.js";
 import { durableStepKey, stepUuid } from "./workspace/edit-file.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
+import { analysisScopeOf } from "../auth/types.js";
 
 /**
  * The character bound of each brief field. The whole brief lands in one durable
@@ -230,7 +231,7 @@ export function createStartReportSessionTool(deps: StartReportSessionToolDeps): 
                 openQuestions: input.openQuestions,
             };
 
-            const { scope } = ctx.session;
+            const scope = analysisScopeOf(ctx.session.scope);
             if (scope.threadId === undefined || scope.threadId.length === 0) {
                 return ok({ outcome: "refused", detail: NO_THREAD_SCOPE_DETAIL });
             }

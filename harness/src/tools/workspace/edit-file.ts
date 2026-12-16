@@ -34,6 +34,7 @@ import { unwrapOrThrow, type DomainError } from "../../lib/result.js";
 import { stepExecId } from "../../sandbox/exec.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { LandedWrite, WorkspaceMutator, WriteFileResult, WriteRecord } from "./mutator.js";
+import { scopeResource } from "../../auth/types.js";
 
 /** The `ok` outcome of an `edit_file` call. */
 export type EditFileOk = {
@@ -321,7 +322,7 @@ export function createEditFileTool(deps: EditFileDeps): Tool<z.infer<typeof Edit
             });
             const intentOf = (stepKey: string, landed: LandedWrite, result: EditFileOk, callRecord: readonly WriteRecord[]): EditIntent => ({
                 key: stepKey,
-                analysisId: ctx.session.scope.analysisId,
+                analysisId: scopeResource(ctx.session.scope).resourceId,
                 path: landed.path,
                 hashBefore: currentHash,
                 hashAfter: landed.record.hash,

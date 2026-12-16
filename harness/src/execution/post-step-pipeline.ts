@@ -1,8 +1,8 @@
 /**
  * The harness's post-step pipeline — the per-step bookkeeping that runs after a sandbox
  * agent loop finishes: describe the output files, write an interpretive
- * summary, reconcile + register the artifact manifest, and index the
- * descriptions into the per-analysis vector store. The description and the
+ * summary, reconcile + register the artifact manifest, and index the files
+ * and the summary into the file index of the project. The description and the
  * summary are continuations of the conversation of the step agent.
  *
  * These leaf bodies are host-neutral: the only place an embedder differs is the
@@ -22,7 +22,6 @@ import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
 import { STEP_SUMMARY_FILE, STEP_WORK_DIR, stepSummaryPaths, type ResolveWorkspaceRoot } from "../workspace/paths.js";
 import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 import type { StepSummary } from "../schemas/step-summary.js";
-import { unwrapOrThrow } from "../lib/result.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { describeDbError } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
@@ -34,8 +33,15 @@ import { registerStepArtifacts, type ArtifactRegistrationFailure } from "./artif
 import { reconcileManifestWithDisk } from "./reconcile-manifest.js";
 import { generateFileMetadata as coreGenerateFileMetadata, type ArtifactForMetadata, type FileMetadataEntry } from "./artifact-metadata.js";
 import { generateStepSummary as coreGenerateStepSummary } from "./step-summary.js";
-import { createVectorStore } from "../state/vector-store.js";
-import { ensureSearchIndex, searchIndexName } from "../workspace/search-config.js";
+import {
+    analysisIndexOwner,
+    fileFormatOf,
+    fileIndexTier,
+    readTableColumns,
+    writeFileIndexRows,
+    FILE_INDEX_WRITE_BATCH,
+    type FileIndexFacts,
+} from "../workspace/file-index-writes.js";
 import type { PostStepArtifacts, PostStepContext, StepFileEntry, StepOutputs } from "../workflows/sandbox-step.js";
 
 /**
@@ -52,7 +58,7 @@ export type PostStepPipelineDeps = {
     readonly toolOutputStore?: ToolOutputStore;
     /** The provider of the task, which the metadata and summary follow-up requests extend. */
     readonly provider: ChatProvider;
-    /** Write-side embedder for the vector index. */
+    /** Write-side embedder for the file index. */
     readonly embedding: EmbeddingProvider;
     readonly artifactRegistry: ArtifactRegistry;
     /** Workspace-root resolution seam (see workspace/paths.ts). */
@@ -76,20 +82,23 @@ export type StepFileMetadata = {
     readonly messages: readonly LoopMessage[];
 };
 
-/** Describes each manifest file; a file the model cannot describe gets a deterministic fallback, never a dropped entry. */
+/**
+ * Describes each manifest file that is not raw; a file the model cannot describe gets a deterministic fallback, never a
+ * dropped entry. A raw file gets no request: the file index holds its deterministic facts only.
+ */
 export async function generateStepFileMetadata(
     deps: PostStepPipelineDeps,
     postCtx: PostStepContext,
     manifest: readonly ArtifactManifestEntry[],
 ): Promise<StepFileMetadata> {
     const { input, session, transcript, agent, fileMetadata } = postCtx;
-    if (manifest.length === 0) return { entries: [], messages: [] };
+    const described = manifest.filter((a) => fileIndexTier(a.path) !== "raw");
+    if (described.length === 0) return { entries: [], messages: [] };
 
     const dbPathPrefix = `runs/${input.runId}/${input.stepId}/`;
-    const artifactsForMeta: ArtifactForMetadata[] = manifest.map((a) => ({
+    const artifactsForMeta: ArtifactForMetadata[] = described.map((a) => ({
         dbPath: `${dbPathPrefix}${a.path}`,
         displayPath: workingPath(a.path),
-        sizeBytes: a.size,
     }));
     const result = await coreGenerateFileMetadata({
         logger: deps.logger,
@@ -195,6 +204,7 @@ export async function reconcileAndRegisterStepArtifacts(
         agentId: input.agentId,
         manifest: [...manifest],
         collector: lineageCollector,
+        beyond: { pool: deps.pool, view: postCtx.startView, resolveWorkspaceRoot: deps.resolveWorkspaceRoot, startedAtFsMs: postCtx.startedAtFsMs },
         logger: deps.logger,
     });
 
@@ -249,129 +259,80 @@ export async function reconcileAndRegisterStepArtifacts(
     return ok(reconciled.manifest);
 }
 
-/**
- * Items embedded and upserted per round trip. The embeddings API refuses a
- * request over 300,000 tokens, and one input can hold 8,191, so 32 full
- * inputs still fit in one request.
- */
-const VECTOR_INDEX_BATCH_SIZE = 32;
+function metadataText(metadata: Readonly<Record<string, unknown>> | undefined, key: string): string | undefined {
+    const value = metadata?.[key];
+    return typeof value === "string" && value.trim() !== "" ? value : undefined;
+}
 
 /**
- * Vector-index the threaded file descriptions + the step summary into the
- * per-analysis pgvector store. Best-effort (see the artifact-manifest spec):
- * indexing degrades without failing the step.
- *
- * Degradation is per-item. Index setup (ensuring the index exists and building
- * the store) is all-or-nothing — a setup failure logs and skips the stage,
- * because without an index there is nowhere to index into. Past setup, the
- * file descriptions and the summary are embedded and upserted in batches. A
- * failed batch is tried again item by item, each under its own failure
- * boundary, so one rejected input (e.g. an over-length document the embedding
- * backend rejects) costs only its own entry and every other item is still
- * attempted. A partial index is invisible at the search surface — it
- * returns fewer hits, never an error — so each per-item failure logs the item
- * id and input text length, and when any item fails a final record carries the
- * indexed/failed counts as the only signal that degradation occurred.
+ * The rows of the files of a step and of its summary. The facts of a file come from its metadata entry when the step
+ * agent described it, and from its name otherwise. The column names of a table come from a bounded read of its header.
  */
-export async function vectorIndexStepOutputs(deps: PostStepPipelineDeps, postCtx: PostStepContext, artifacts: PostStepArtifacts): Promise<void> {
-    const { input } = postCtx;
+async function stepFileRows(postCtx: PostStepContext, artifacts: PostStepArtifacts, logger: Logger): Promise<FileIndexFacts[]> {
+    const { input, stepDir } = postCtx;
     const { metadataEntries, summary, reconciledManifest } = artifacts;
-    const logger = (deps.logger ?? createNoopLogger()).named("post-step").named("vector-index").with({ runId: input.runId, stepId: input.stepId });
-
-    let vectorStore: ReturnType<typeof createVectorStore>;
-    let indexName: string;
-    try {
-        // Setup is all-or-nothing: without an index there is nothing to index into.
-        await ensureSearchIndex(deps.pool, input.analysisId, deps.embedding.dimensions);
-        vectorStore = createVectorStore(deps.pool);
-        indexName = searchIndexName(input.analysisId);
-    } catch (err) {
-        logger.warn("indexing failed", logger.errorFields(err));
-        return;
-    }
-
-    type IndexItem = { id: string; text: string; metadata: Record<string, unknown> };
-
-    const indexBatch = async (items: readonly IndexItem[]): Promise<void> => {
-        const vectors = unwrapOrThrow(
-            await deps.embedding.embed(
-                items.map((item) => item.text),
-                postCtx.session,
-            ),
-        );
-        if (vectors.length !== items.length) throw new Error(`vectorIndexStepOutputs: embedding returned ${vectors.length} vectors for ${items.length} items`);
-        unwrapOrThrow(
-            await vectorStore.upsert({
-                indexName,
-                vectors,
-                metadata: items.map((item) => item.metadata),
-                ids: items.map((item) => item.id),
-            }),
-        );
-    };
-
-    /** Index one item, absorbing its failure so the rest of the step still lands. */
-    const indexOne = async (item: IndexItem): Promise<boolean> => {
-        try {
-            await indexBatch([item]);
-            return true;
-        } catch (err) {
-            // Text length rides as a field because over-length input is the known
-            // failure driver, and the description/summary itself stays out of logs.
-            logger.warn("indexing failed", { id: item.id, textLength: item.text.length, ...logger.errorFields(err) });
-            return false;
-        }
-    };
-
     const dbPathPrefix = `runs/${input.runId}/${input.stepId}/`;
-    const survivingPaths = new Set(reconciledManifest.map((a) => a.path));
-    const items: IndexItem[] = metadataEntries
-        .filter((e) => survivingPaths.has(e.dbPath.slice(dbPathPrefix.length)))
-        .map((entry) => ({
-            id: `/${input.analysisId}/${entry.dbPath}`,
-            text: entry.description,
-            metadata: { text: entry.description, type: "output", ...entry.metadata, path: entry.dbPath },
-        }));
+    const entryByPath = new Map(metadataEntries.map((entry) => [entry.dbPath, entry]));
+    const step: Pick<FileIndexFacts, "ownerKind" | "runId" | "stepId" | "stepTitle"> = {
+        ownerKind: "run",
+        runId: input.runId,
+        stepId: input.stepId,
+        stepTitle: input.title,
+    };
 
-    if (summary && summary.markdown.trim().length > 0) {
-        const [relPath] = stepSummaryPaths(input.runId, input.stepId);
-        items.push({
-            id: `/${input.analysisId}/${relPath}`,
-            text: summary.markdown,
-            metadata: {
-                text: summary.markdown,
-                type: "summary",
-                stepId: input.stepId,
-                runId: input.runId,
-                agentId: input.agentId,
-                path: relPath,
+    const fileRow = async (file: ArtifactManifestEntry): Promise<FileIndexFacts> => {
+        const entry = `${dbPathPrefix}${file.path}`;
+        const described = entryByPath.get(entry);
+        const columns = await readTableColumns(stepDir, file.path).match(
+            (names) => names,
+            (error) => {
+                logger.warn("the header of a table was not read", { path: file.path, error: error.type });
+                return undefined;
             },
+        );
+        return {
+            type: "output",
+            entry,
+            ...step,
+            tier: fileIndexTier(file.path),
+            description: described?.description,
+            dataType: metadataText(described?.metadata, "dataType") ?? file.type,
+            format: metadataText(described?.metadata, "format") ?? fileFormatOf(file.path),
+            sizeBytes: file.size,
+            columns,
+        };
+    };
+
+    // The summary of the host rides as its own row, thus the file rows hold the files of the agent.
+    const files = reconciledManifest.filter((file) => file.path !== STEP_SUMMARY_FILE);
+    const rows: FileIndexFacts[] = [];
+    for (let start = 0; start < files.length; start += FILE_INDEX_WRITE_BATCH) {
+        rows.push(...(await Promise.all(files.slice(start, start + FILE_INDEX_WRITE_BATCH).map(fileRow))));
+    }
+    if (summary && summary.markdown.trim().length > 0) {
+        const [entry] = stepSummaryPaths(input.runId, input.stepId);
+        rows.push({
+            type: "summary",
+            entry,
+            ...step,
+            description: summary.markdown,
+            format: fileFormatOf(entry),
+            sizeBytes: Buffer.byteLength(summary.markdown),
         });
     }
+    return rows;
+}
 
-    let indexed = 0;
-    let failed = 0;
-    for (let start = 0; start < items.length; start += VECTOR_INDEX_BATCH_SIZE) {
-        const batch = items.slice(start, start + VECTOR_INDEX_BATCH_SIZE);
-        if (batch.length > 1) {
-            try {
-                await indexBatch(batch);
-                indexed += batch.length;
-                continue;
-            } catch {
-                // One rejected input fails its whole batch, so the items of the
-                // batch are tried again one by one to find it.
-            }
-        }
-        for (const item of batch) {
-            if (await indexOne(item)) indexed++;
-            else failed++;
-        }
-    }
-
-    // A partial index is invisible at the search surface — it returns fewer hits,
-    // never an error — so the count of what did not land is the only signal.
-    if (failed > 0) logger.warn("indexed with failures", { indexed, failed });
+/**
+ * Index the files of a step and its summary into the file index of the project, under the analysis and the project of
+ * the session. Best-effort (see the artifact-manifest spec): indexing degrades without failing the step. A row that
+ * the embedding or the store refuses costs only itself, and the log carries the counts.
+ */
+export async function vectorIndexStepOutputs(deps: PostStepPipelineDeps, postCtx: PostStepContext, artifacts: PostStepArtifacts): Promise<void> {
+    const { input, session } = postCtx;
+    const logger = (deps.logger ?? createNoopLogger()).named("post-step").named("vector-index").with({ runId: input.runId, stepId: input.stepId });
+    const rows = await stepFileRows(postCtx, artifacts, logger);
+    await writeFileIndexRows({ pool: deps.pool, embedding: deps.embedding, logger }, analysisIndexOwner(session.scope), session, rows);
 }
 
 /**

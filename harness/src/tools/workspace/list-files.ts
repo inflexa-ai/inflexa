@@ -13,9 +13,10 @@ import { z } from "zod";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import type { ListEntry, WorkspaceFilesystem } from "../../workspace/filesystem.js";
+import type { FromAnalysis } from "../../workspace/read-access.js";
 
 type ListFilesOutput =
-    | { status: "ok"; path: string; entries: readonly ListEntry[] }
+    | { status: "ok"; path: string; entries: readonly ListEntry[]; fromAnalysis?: FromAnalysis }
     | { status: "not_found"; path: string }
     | { status: "out_of_scope"; path: string };
 
@@ -24,7 +25,8 @@ const ListFilesInputSchema = z.object({
         .string()
         .min(1)
         .describe(
-            "Directory path. Relative paths resolve against your working directory; " + "an absolute '/<analysisId>/...' path against the analysis root.",
+            "Directory path. Relative paths resolve against your working directory; an absolute '/<analysisId>/...' path against the root of that analysis; " +
+                "'/project' lists the sources of the project files.",
         ),
 });
 
@@ -33,11 +35,11 @@ export function createListFilesTool(fs: WorkspaceFilesystem, workingDir?: string
         id: "list_files",
         concurrent: true,
         description:
-            "List the entries (files and directories, with file sizes) in a directory of the analysis's " +
-            "own workspace tree. It reads the tree directly and runs no sandbox command. It does not recurse. Its scope is that tree and nothing " +
-            "else: it never reaches a directory outside the analysis, including the host process's current " +
-            "working directory. Missing and out-of-scope paths return a data variant, not an error." +
-            " A relative path resolves against your working directory; a file that you did not make in this step has an absolute '/<analysisId>/...' path.",
+            "List the entries (files and directories, with file sizes) in a directory of the analysis's own workspace tree, " +
+            "of the project files at '/project', or of another analysis that the project map names. It reads the directory directly and runs no sandbox " +
+            "command. It does not recurse. Its scope is those roots and nothing else: it never reaches another directory, including the host process's " +
+            "current working directory. Missing and out-of-scope paths return a data variant, not an error. A listing of another analysis carries " +
+            "`fromAnalysis`. A relative path resolves against your working directory; a file that you did not make in this step has an absolute '/<analysisId>/...' path.",
         inputSchema: ListFilesInputSchema,
         view: {
             input: (input) => input,
@@ -50,7 +52,7 @@ export function createListFilesTool(fs: WorkspaceFilesystem, workingDir?: string
             const result = unwrapOrThrow(await fs.list({ session: ctx.session, path, workingDir }));
             switch (result.kind) {
                 case "ok":
-                    return ok({ status: "ok" as const, path, entries: result.entries });
+                    return ok({ status: "ok" as const, path, entries: result.entries, fromAnalysis: result.target?.fromAnalysis });
                 case "not_found":
                     return ok({ status: "not_found" as const, path });
                 case "out_of_scope":

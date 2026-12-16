@@ -118,6 +118,11 @@ export type Thread = {
     readonly model: string | null;
     /** The user id of the person who owns the thread. Only this person writes into it. */
     readonly userId: string;
+    /**
+     * The project of the scope of the last turn that a person opened, or of the parent of an instance thread. A turn
+     * that no person opens builds its scope from it. `null`: no person opened a turn of the thread since the record.
+     */
+    readonly projectId: string | null;
 };
 
 export type CreateThreadInput = {
@@ -368,6 +373,7 @@ type ThreadRow = {
     readonly deleted_at: Date | null;
     readonly model: string | null;
     readonly user_id: string;
+    readonly project_id: string | null;
 };
 
 /**
@@ -377,7 +383,7 @@ type ThreadRow = {
  * a `Thread`, not as a failure.
  */
 const THREAD_COLUMNS =
-    "thread_id, analysis_id, title, thread_type, parent_thread_id, parent_seq::text AS parent_seq, created_at, updated_at, deleted_at, model, user_id";
+    "thread_id, analysis_id, title, thread_type, parent_thread_id, parent_seq::text AS parent_seq, created_at, updated_at, deleted_at, model, user_id, project_id";
 
 /**
  * The named thread plus every descendant reachable through `parent_thread_id`,
@@ -430,6 +436,7 @@ function toThread(row: ThreadRow): Thread {
         deletedAt: row.deleted_at,
         model: row.model,
         userId: row.user_id,
+        projectId: row.project_id,
     };
 }
 

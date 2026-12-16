@@ -14,8 +14,18 @@ import { fileURLToPath } from "node:url";
 import type { ArtifactTableReference, ArtifactValueReference, Reference } from "../../contracts/report-reference.js";
 import { computeSha256File } from "../../lib/fs-helpers.js";
 import { createFixtureResolver } from "../fixture-resolver.js";
-import { coerceCell, createArtifactReadStore, createProductionResolver, decodeTable } from "../production-resolver.js";
+import { coerceCell, createArtifactReadStore, createProductionResolver, decodeTable, type OpenArtifact } from "../production-resolver.js";
 import type { ArtifactSnapshot, ReportSnapshot, ResolvedValue } from "../reference-resolver.js";
+import { openBelow } from "../../workspace/confined-open.js";
+
+/** The reads of a resolver below `base`, by the confinement rule of the host, as the assembly gives them through the read access. */
+function openOver(base: string): OpenArtifact {
+    return async (path, use) => {
+        const opened = await openBelow(base, path, "file", ({ handle, stats }) => use({ handle, stats, key: path }));
+        if (opened.isErr()) return { kind: "absent" };
+        return opened.value.kind === "ok" ? opened.value : opened.value.kind === "out_of_scope" ? { kind: "refused" } : { kind: "absent" };
+    };
+}
 
 type Row = Record<string, string | number>;
 
@@ -88,7 +98,7 @@ describe("production resolver, the identity layer", () => {
         const staleHash = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
         const reference = valueRef("drift.csv", staleHash, "score", "gene", "BRCA1");
         const snapshot = snapshotOf([{ path: "drift.csv", hash: staleHash }]);
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
 
         const result = await resolver.resolve(reference, snapshot);
 
@@ -99,7 +109,7 @@ describe("production resolver, the identity layer", () => {
 
     test("a missing artifact fails artifact-missing", async () => {
         const reference = valueRef("gone.csv", "sha256:abc", "score", "gene", "BRCA1");
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
 
         const result = await resolver.resolve(reference, snapshotOf([]));
 
@@ -110,7 +120,7 @@ describe("production resolver, the identity layer", () => {
 describe("production resolver, the host fast path", () => {
     test("a CSV cell resolves in process", async () => {
         const hash = await writeArtifact("de.csv", "gene,score\nBRCA1,0.9\nTP53,0.8\n");
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const reference = valueRef("de.csv", hash, "score", "gene", "BRCA1");
 
         const result = await resolver.resolve(reference, snapshotOf([{ path: "de.csv", hash }]));
@@ -120,7 +130,7 @@ describe("production resolver, the host fast path", () => {
 
     test("a TSV cell resolves in process", async () => {
         const hash = await writeArtifact("de.tsv", "gene\tscore\nBRCA1\t0.9\nTP53\t0.8\n");
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const reference = valueRef("de.tsv", hash, "score", "gene", "TP53");
 
         const result = await resolver.resolve(reference, snapshotOf([{ path: "de.tsv", hash }]));
@@ -136,7 +146,7 @@ describe("production resolver, the host fast path", () => {
                 { gene: "TP53", score: 0.8 },
             ]),
         );
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const reference = valueRef("de.json", hash, "score", "gene", "BRCA1");
 
         const result = await resolver.resolve(reference, snapshotOf([{ path: "de.json", hash }]));
@@ -147,7 +157,7 @@ describe("production resolver, the host fast path", () => {
     test("a parquet cell resolves in process through the pure-JavaScript reader", async () => {
         const bytes = await readFile(PARQUET_FIXTURE);
         const hash = await writeArtifact("de.parquet", bytes);
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const reference = valueRef("de.parquet", hash, "score", "gene", "EGFR");
 
         const result = await resolver.resolve(reference, snapshotOf([{ path: "de.parquet", hash }]));
@@ -157,7 +167,7 @@ describe("production resolver, the host fast path", () => {
 
     test("a quoted CSV field that holds the delimiter resolves", async () => {
         const hash = await writeArtifact("quoted.csv", 'gene,note\nBRCA1,"one, two"\n');
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const reference = valueRef("quoted.csv", hash, "note", "gene", "BRCA1");
 
         const result = await resolver.resolve(reference, snapshotOf([{ path: "quoted.csv", hash }]));
@@ -170,7 +180,7 @@ describe("production resolver, the cap", () => {
     test("a 4 MiB cap sends a larger file to the fall-through, and it fails extraction-unavailable", async () => {
         const bytes = Buffer.alloc(5 * 1024 * 1024, 0x61);
         const hash = await writeArtifact("big.csv", bytes);
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS, cap: 4 * 1024 * 1024 });
+        const resolver = createProductionResolver({ openArtifact: openOver(root), cap: 4 * 1024 * 1024 });
         const reference = valueRef("big.csv", hash, "score", "gene", "BRCA1");
 
         const failure = (await resolver.resolve(reference, snapshotOf([{ path: "big.csv", hash }])))._unsafeUnwrapErr();
@@ -184,7 +194,7 @@ describe("production resolver, the cap", () => {
         // CSV that is over 4 MiB and under the 16 MiB default. The default cap reads it in process.
         const note = "x".repeat(5 * 1024 * 1024);
         const hash = await writeArtifact("big-default.csv", `gene,score,note\nBRCA1,0.42,"${note}"\n`);
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const reference = valueRef("big-default.csv", hash, "score", "gene", "BRCA1");
 
         const result = await resolver.resolve(reference, snapshotOf([{ path: "big-default.csv", hash }]));
@@ -196,7 +206,7 @@ describe("production resolver, the cap", () => {
 describe("production resolver, the fall-through", () => {
     test("an odd CSV dialect fails extraction-unavailable", async () => {
         const hash = await writeArtifact("odd2.csv", "gene;pvalue;score\nBRCA1;0.01;0.9\nTP53;0.02;0,8\n");
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const reference = valueRef("odd2.csv", hash, "score", "gene", "TP53");
 
         const result = await resolver.resolve(reference, snapshotOf([{ path: "odd2.csv", hash }]));
@@ -209,7 +219,7 @@ describe("production resolver, the fall-through", () => {
     test("an unknown format fails extraction-unavailable", async () => {
         // An extension that names no tabular format decides no reader, thus the file refuses as unavailable.
         const hash = await writeArtifact("blob.dat", "some bytes that are not a table");
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const reference = valueRef("blob.dat", hash, "score", "gene", "BRCA1");
 
         const result = await resolver.resolve(reference, snapshotOf([{ path: "blob.dat", hash }]));
@@ -223,7 +233,7 @@ describe("production resolver, the fall-through", () => {
 describe("production resolver, the cell budget", () => {
     test("a table over the cell budget fails extraction-unavailable, and names the cells", async () => {
         const hash = await writeArtifact("wide.csv", `gene,a,b,c,d\n${"G,1,2,3,4\n".repeat(200_001)}`);
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
 
         const failure = (await resolver.resolve(valueRef("wide.csv", hash, "a", "gene", "G"), snapshotOf([{ path: "wide.csv", hash }])))._unsafeUnwrapErr();
 
@@ -380,7 +390,7 @@ describe("production resolver, a fall-through beside under-cap successes", () =>
         references.push(valueRef("over-cap.csv", overCapHash, "score", "gene", "BRCA1"));
         entries.push({ path: "over-cap.csv", hash: overCapHash });
 
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS, cap: 4 * 1024 * 1024 });
+        const resolver = createProductionResolver({ openArtifact: openOver(root), cap: 4 * 1024 * 1024 });
         const snapshot = snapshotOf(entries);
         await resolver.prepare?.(references, snapshot);
 
@@ -400,10 +410,7 @@ describe("production resolver, the assert agreement with the fixture", () => {
         const hash = await writeArtifact("assert.csv", "gene,score\nBRCA1,0.104\n");
         const reference = valueRef("assert.csv", hash, "score", "gene", "BRCA1", { value: 0.1, tolerance: 0.01 });
 
-        const production = await createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS }).resolve(
-            reference,
-            snapshotOf([{ path: "assert.csv", hash }]),
-        );
+        const production = await createProductionResolver({ openArtifact: openOver(root) }).resolve(reference, snapshotOf([{ path: "assert.csv", hash }]));
         const fixture = await createFixtureResolver().resolve(reference, snapshotOf([{ path: "assert.csv", hash, rows }]));
 
         expect(production._unsafeUnwrap()).toEqual(fixture._unsafeUnwrap());
@@ -415,10 +422,7 @@ describe("production resolver, the assert agreement with the fixture", () => {
         const hash = await writeArtifact("assert2.csv", "gene,score\nBRCA1,0.104\n");
         const reference = valueRef("assert2.csv", hash, "score", "gene", "BRCA1", { value: 0.1, tolerance: 0.001 });
 
-        const production = await createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS }).resolve(
-            reference,
-            snapshotOf([{ path: "assert2.csv", hash }]),
-        );
+        const production = await createProductionResolver({ openArtifact: openOver(root) }).resolve(reference, snapshotOf([{ path: "assert2.csv", hash }]));
         const fixture = await createFixtureResolver().resolve(reference, snapshotOf([{ path: "assert2.csv", hash, rows }]));
 
         expect(production._unsafeUnwrapErr()).toEqual(fixture._unsafeUnwrapErr());
@@ -429,7 +433,7 @@ describe("production resolver, the assert agreement with the fixture", () => {
 describe("production resolver, the table and chart values", () => {
     test("a whole-table reference gives rows, and the resolved table matches the file", async () => {
         const hash = await writeArtifact("table.csv", "gene,score\nBRCA1,0.9\nTP53,0.8\n");
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const reference = tableRef("table.csv", hash);
 
         const result = await resolver.resolve(reference, snapshotOf([{ path: "table.csv", hash }]));
@@ -445,7 +449,7 @@ describe("production resolver, the table and chart values", () => {
 
     test("a projected-table reference keeps the named columns, and refuses an absent column", async () => {
         const hash = await writeArtifact("chart.csv", "gene,score,rank\nBRCA1,0.9,1\nTP53,0.8,2\n");
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const snapshot = snapshotOf([{ path: "chart.csv", hash }]);
 
         const kept = await resolver.resolve(tableRef("chart.csv", hash, ["gene", "score"]), snapshot);
@@ -475,7 +479,7 @@ describe("production resolver, the row bound", () => {
 
     test("a bounded reference gives the top rows by the named column", async () => {
         const hash = await writeArtifact("bound.csv", rankedCsv(14201));
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const reference: ArtifactTableReference = { ...tableRef("bound.csv", hash), rowBound: { column: "score", count: 20 } };
 
         const result = await resolver.resolve(reference, snapshotOf([{ path: "bound.csv", hash }]));
@@ -492,7 +496,7 @@ describe("production resolver, the row bound", () => {
 
     test("carries no total for a reference that no bound cut", async () => {
         const hash = await writeArtifact("whole.csv", rankedCsv(5));
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
 
         const result = await resolver.resolve(tableRef("whole.csv", hash), snapshotOf([{ path: "whole.csv", hash }]));
 
@@ -502,7 +506,7 @@ describe("production resolver, the row bound", () => {
 
     test("an ascending bound reads the numeric magnitude of a text cell", async () => {
         const hash = await writeArtifact("padj.csv", "gene,padj\nA,0.5\nB,1e-9\nC,0.02\n");
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const reference: ArtifactTableReference = { ...tableRef("padj.csv", hash), rowBound: { column: "padj", count: 2, order: "asc" } };
 
         const result = await resolver.resolve(reference, snapshotOf([{ path: "padj.csv", hash }]));
@@ -513,7 +517,7 @@ describe("production resolver, the row bound", () => {
 
     test("a tie keeps the order of the file, thus two runs give one result", async () => {
         const hash = await writeArtifact("ties.csv", "gene,score\nA,1\nB,1\nC,1\nD,0\n");
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const reference: ArtifactTableReference = { ...tableRef("ties.csv", hash), rowBound: { column: "score", count: 3 } };
         const snapshot = snapshotOf([{ path: "ties.csv", hash }]);
 
@@ -526,7 +530,7 @@ describe("production resolver, the row bound", () => {
 
     test("a text column ranks in code-unit order, and never in the collation of the host", async () => {
         const hash = await writeArtifact("case.csv", "label,n\na,1\nB,2\nA,3\n");
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const reference: ArtifactTableReference = { ...tableRef("case.csv", hash), rowBound: { column: "label", count: 3, order: "asc" } };
 
         const result = await resolver.resolve(reference, snapshotOf([{ path: "case.csv", hash }]));
@@ -540,7 +544,7 @@ describe("production resolver, the row bound", () => {
 
     test("a sentinel of a numeric column ranks last under a descending bound", async () => {
         const hash = await writeArtifact("sentinel.csv", "gene,score\nA,0.1\nB,NA\nC,0.9\nD,NA\n");
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const reference: ArtifactTableReference = { ...tableRef("sentinel.csv", hash), rowBound: { column: "score", count: 2 } };
 
         const result = await resolver.resolve(reference, snapshotOf([{ path: "sentinel.csv", hash }]));
@@ -552,7 +556,7 @@ describe("production resolver, the row bound", () => {
 
     test("a sentinel stays last under an ascending bound too", async () => {
         const hash = await writeArtifact("sentinel-asc.csv", "gene,score\nA,NA\nB,0.9\nC,0.1\n");
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const reference: ArtifactTableReference = { ...tableRef("sentinel-asc.csv", hash), rowBound: { column: "score", count: 3, order: "asc" } };
 
         const result = await resolver.resolve(reference, snapshotOf([{ path: "sentinel-asc.csv", hash }]));
@@ -563,7 +567,7 @@ describe("production resolver, the row bound", () => {
 
     test("a column where nothing parses ranks by its text", async () => {
         const hash = await writeArtifact("labels.csv", "gene,label\nA,beta\nB,alpha\nC,gamma\n");
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const reference: ArtifactTableReference = { ...tableRef("labels.csv", hash), rowBound: { column: "label", count: 2, order: "asc" } };
 
         const result = await resolver.resolve(reference, snapshotOf([{ path: "labels.csv", hash }]));
@@ -573,7 +577,7 @@ describe("production resolver, the row bound", () => {
 
     test("a bound over an inherited member of a plain object refuses, and it throws nothing", async () => {
         const hash = await writeArtifact("proto.csv", "gene,score\nA,1\n");
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const reference: ArtifactTableReference = { ...tableRef("proto.csv", hash), rowBound: { column: "constructor", count: 5 } };
 
         // A row parses into a plain object. A membership test with `in` would find the inherited function,
@@ -586,7 +590,7 @@ describe("production resolver, the row bound", () => {
 
     test("a bound over a column that the table does not hold refuses", async () => {
         const hash = await writeArtifact("nobound.csv", "gene,score\nA,1\n");
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const reference: ArtifactTableReference = { ...tableRef("nobound.csv", hash), rowBound: { column: "padj", count: 5 } };
 
         const result = await resolver.resolve(reference, snapshotOf([{ path: "nobound.csv", hash }]));
@@ -597,7 +601,7 @@ describe("production resolver, the row bound", () => {
 
     test("the bound ranks before the projection, thus a subset that omits the bound column still bounds", async () => {
         const hash = await writeArtifact("subset.csv", "gene,score\nA,0.1\nB,0.9\n");
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const reference: ArtifactTableReference = { ...tableRef("subset.csv", hash, ["gene"]), rowBound: { column: "score", count: 1 } };
 
         const result = await resolver.resolve(reference, snapshotOf([{ path: "subset.csv", hash }]));
@@ -615,7 +619,7 @@ describe("production resolver, the row bound", () => {
         const snapshot = snapshotOf([{ path: "agree.csv", hash, rows }]);
         const reference: ArtifactTableReference = { ...tableRef("agree.csv", hash), rowBound: { column: "score", count: 2 } };
 
-        const production = await createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS }).resolve(reference, snapshot);
+        const production = await createProductionResolver({ openArtifact: openOver(root) }).resolve(reference, snapshot);
         const fixture = await createFixtureResolver().resolve(reference, snapshot);
 
         // One rule of the bound serves both realizations, thus a fixture test states the production answer.
@@ -626,7 +630,7 @@ describe("production resolver, the row bound", () => {
 describe("production resolver, the prepare cache", () => {
     test("after a prepare, resolve answers from the cache even when the file is gone", async () => {
         const hash = await writeArtifact("cached.csv", "gene,score\nBRCA1,0.9\n");
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const reference = valueRef("cached.csv", hash, "score", "gene", "BRCA1");
         const snapshot = snapshotOf([{ path: "cached.csv", hash }]);
 
@@ -640,7 +644,7 @@ describe("production resolver, the prepare cache", () => {
 
     test("a resolve with no prior prepare reads the file fresh, thus a gone file fails", async () => {
         const hash = await writeArtifact("fresh.csv", "gene,score\nBRCA1,0.9\n");
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const reference = valueRef("fresh.csv", hash, "score", "gene", "BRCA1");
         const snapshot = snapshotOf([{ path: "fresh.csv", hash }]);
 
@@ -659,7 +663,7 @@ describe("production resolver, the prepare pass over fall-throughs", () => {
         const odd = "gene;pvalue;score\nBRCA1;0.01;0.9\nTP53;0.02;0,8\n";
         const hashA = await writeArtifact("fall-a.csv", odd);
         const hashB = await writeArtifact("fall-b.csv", `${odd}EGFR;0.03;0,7\n`);
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const refA = valueRef("fall-a.csv", hashA, "score", "gene", "BRCA1");
         const refB = valueRef("fall-b.csv", hashB, "score", "gene", "BRCA1");
         const snapshot = snapshotOf([
@@ -679,7 +683,7 @@ describe("production resolver, the resolve path with no prepare", () => {
         // A resolve with no prior prepare writes what it read into the per-pass cache. Thus the second
         // reference at the same path answers from the cache, also after the file is gone.
         const hash = await writeArtifact("no-prepare.csv", "gene,score\nBRCA1,0.11\nTP53,0.22\n");
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const snapshot = snapshotOf([{ path: "no-prepare.csv", hash }]);
 
         const first = await resolver.resolve(valueRef("no-prepare.csv", hash, "score", "gene", "BRCA1"), snapshot);
@@ -697,12 +701,12 @@ describe("production resolver, the shared read cache", () => {
         // for the old bytes only and the new bytes cost one read of their own.
         const before = await writeArtifact("shared-change.csv", "gene,score\nBRCA1,0.33\n");
         const readCache = createArtifactReadStore().forAnalysis(ANALYSIS);
-        const first = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS, readCache });
+        const first = createProductionResolver({ openArtifact: openOver(root), readCache });
         await first.prepare?.([valueRef("shared-change.csv", before, "score", "gene", "BRCA1")], snapshotOf([{ path: "shared-change.csv", hash: before }]));
 
         const after = await writeArtifact("shared-change.csv", "gene,score,rank\nBRCA1,0.44,1\nTP53,0.8,2\n");
         const reference = valueRef("shared-change.csv", after, "score", "gene", "BRCA1");
-        const second = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS, readCache });
+        const second = createProductionResolver({ openArtifact: openOver(root), readCache });
         const result = await second.resolve(reference, snapshotOf([{ path: "shared-change.csv", hash: after }]));
 
         expect(result._unsafeUnwrap()).toEqual({ type: "scalar", value: "0.44" });
@@ -725,10 +729,7 @@ describe("production resolver, the numeric row filter", () => {
             locator: { column: "score", rowFilter: { column: "cluster", op: "eq", value: 3 } },
         };
 
-        const production = await createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS }).resolve(
-            reference,
-            snapshotOf([{ path: "cluster.csv", hash }]),
-        );
+        const production = await createProductionResolver({ openArtifact: openOver(root) }).resolve(reference, snapshotOf([{ path: "cluster.csv", hash }]));
         const fixture = await createFixtureResolver().resolve(reference, snapshotOf([{ path: "cluster.csv", hash, rows }]));
 
         expect(production._unsafeUnwrap()).toEqual({ type: "scalar", value: "0.90" });
@@ -740,10 +741,7 @@ describe("production resolver, the numeric row filter", () => {
         const hash = await writeArtifact("label.csv", "label,score\nc3,0.90\nc10,0.80\n");
         const reference = valueRef("label.csv", hash, "score", "label", "c10");
 
-        const result = await createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS }).resolve(
-            reference,
-            snapshotOf([{ path: "label.csv", hash }]),
-        );
+        const result = await createProductionResolver({ openArtifact: openOver(root) }).resolve(reference, snapshotOf([{ path: "label.csv", hash }]));
 
         expect(result._unsafeUnwrap()).toEqual({ type: "scalar", value: "0.80" });
     });
@@ -763,7 +761,7 @@ describe("production resolver, a non-finite cell", () => {
         // `JSON.parse` reads an over-large literal as Infinity. The coercion drops it, thus the row omits the
         // column and the scalar reference finds no value.
         const hash = await writeArtifact("inf.json", '[{"gene":"BRCA1","score":1e999}]');
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const reference = valueRef("inf.json", hash, "score", "gene", "BRCA1");
 
         const result = await resolver.resolve(reference, snapshotOf([{ path: "inf.json", hash }]));
@@ -777,7 +775,7 @@ describe("production resolver, a blank line in a delimited file", () => {
         // The blank line drops, thus the file parses in process and needs no arm. A resolver with no arm
         // proves the in-process read, because a fall-through would fail extraction-unavailable.
         const hash = await writeArtifact("blank-mid.csv", "gene,score\nBRCA1,0.9\n\nTP53,0.8\n");
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
         const snapshot = snapshotOf([{ path: "blank-mid.csv", hash }]);
 
         const first = await resolver.resolve(valueRef("blank-mid.csv", hash, "score", "gene", "BRCA1"), snapshot);
@@ -789,7 +787,7 @@ describe("production resolver, a blank line in a delimited file", () => {
 
     test("a doubled trailing newline parses clean in process", async () => {
         const hash = await writeArtifact("double-newline.csv", "gene,score\nBRCA1,0.9\nTP53,0.8\n\n");
-        const resolver = createProductionResolver({ workspaceRoot: root, analysisId: ANALYSIS });
+        const resolver = createProductionResolver({ openArtifact: openOver(root) });
 
         const result = await resolver.resolve(
             valueRef("double-newline.csv", hash, "score", "gene", "TP53"),

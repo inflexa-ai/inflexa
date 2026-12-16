@@ -70,15 +70,24 @@ export type InsertStepExecutionInput = {
     promptHash?: string | null;
 };
 
+/**
+ * The ISO 8601 shape of each time text of the table, the shape of `Date.toISOString()`, from the database clock. The
+ * cut to milliseconds makes a time earlier, never later.
+ */
+const DB_CLOCK_ISO = `to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+
+/**
+ * Mark a step `running`. The start comes from the database clock, the clock of the staged time of a source file, thus
+ * the reconcile of the step compares the two in SQL.
+ */
 export function insertStepExecution(pool: Querier, input: InsertStepExecutionInput): ResultAsync<void, DbError> {
-    const now = new Date().toISOString();
     return tryMutation("stepExecutions.insertStepExecution", async () => {
         await pool.query({
             text: `INSERT INTO cortex_step_executions
           (run_id, step_id, analysis_id, wave, agent_id, status, started_at,
            attempts, last_error_class, finish_reason, hit_max_steps,
            child_workflow_id, agent_name, prompt_hash)
-          VALUES ($1, $2, $3, $4, $5, 'running', $6, 1, NULL, NULL, 0, $7, $8, $9)
+          VALUES ($1, $2, $3, $4, $5, 'running', ${DB_CLOCK_ISO}, 1, NULL, NULL, 0, $6, $7, $8)
           ON CONFLICT (run_id, step_id) DO UPDATE SET
             wave = EXCLUDED.wave,
             agent_id = EXCLUDED.agent_id,
@@ -100,7 +109,6 @@ export function insertStepExecution(pool: Querier, input: InsertStepExecutionInp
                 input.analysisId,
                 input.wave,
                 input.agentId,
-                now,
                 input.childWorkflowId ?? null,
                 input.agentName ?? null,
                 input.promptHash ?? null,

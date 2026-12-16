@@ -13,7 +13,8 @@ import { z } from "zod";
 
 import type { ThreadWatches } from "../app/thread-stream.js";
 import type { RoleSetup } from "../catalog/equip.js";
-import { buildDataProfileOrientation } from "../app/data-profile-orientation.js";
+import { buildSessionOrientation } from "../app/data-profile-orientation.js";
+import type { SessionProfiles } from "../app/session-profiles.js";
 import type { KindRegistry } from "../inbox/kinds.js";
 import type { RunAgentProgressPayload } from "../inbox/run-agent-kinds.js";
 import { putItem, putItemWith } from "../inbox/items.js";
@@ -34,7 +35,6 @@ import type { Querier } from "../state/db.js";
 import { stepInstanceOf, stepThreadIdOf, type AgentInstance } from "../state/agent-instances.js";
 import { recordRunDecisionCounted, type Latitude, type RunDecisionInput } from "../state/run-decisions.js";
 import type { AnalysisStep, RunnerBrief } from "../schemas/workflow-state.js";
-import type { DataProfileResult } from "../contracts/data-profile.js";
 import { composeSystemPrompt } from "./system-prompt.js";
 import { renderTurnCap } from "../prompts/briefing.js";
 import { createSkillTools } from "../tools/sandbox/skills.js";
@@ -87,7 +87,7 @@ export type RunAgentRun = {
 };
 
 /** The first message of the run agent: the plan, the brief, the latitude, and the orientation of the data profile. */
-export function composeRunAgentSeed(run: RunAgentRun, profile: DataProfileResult | null): string {
+export function composeRunAgentSeed(run: RunAgentRun, profiles: SessionProfiles): string {
     const steps = run.steps.map((step) => {
         const deps = step.depends_on.length === 0 ? "" : ` (after ${step.depends_on.join(", ")})`;
         const criteria = step.acceptance_criteria.map((criterion) => `  - ${criterion}`);
@@ -113,7 +113,7 @@ export function composeRunAgentSeed(run: RunAgentRun, profile: DataProfileResult
         ...steps,
         "",
         "## The data",
-        profile === null ? "The data profile is not ready." : buildDataProfileOrientation(profile, run.analysisId),
+        buildSessionOrientation(profiles) ?? "The data profile is not ready.",
     ].join("\n");
 }
 

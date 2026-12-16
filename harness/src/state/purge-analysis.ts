@@ -44,6 +44,7 @@ import { tryMutation, tryQuery, withTransaction, type DbError, type TransactionQ
 import type { Logger } from "../lib/logger.js";
 import { waitForMessageIdBackfill } from "../memory/message-ids.js";
 import { searchIndexName } from "../workspace/search-config.js";
+import { deleteFileIndexOfAnalysis } from "./file-index.js";
 import { isSqlIdentifier } from "./vector-store.js";
 
 /**
@@ -54,9 +55,10 @@ import { isSqlIdentifier } from "./vector-store.js";
  *    id and interpolated into `DROP TABLE`, because an identifier cannot be a bind
  *    parameter. Confining the id to `[a-z0-9_-]` is what makes that derived name an
  *    identifier at all.
- *  - An unambiguous `dataprofile:` and `sandboxlease:` namespace. Profile workflows
- *    and lease workflows are found by the id prefixes `dataprofile:{analysisId}:` and
- *    `sandboxlease:{analysisId}:`, matched with `starts_with` and no
+ *  - An unambiguous `dataprofile:`, `sandboxlease:`, and `file-index-move:` namespace.
+ *    Profile, lease, and index-move workflows are found by the id prefixes
+ *    `dataprofile:{analysisId}:`, `sandboxlease:{analysisId}:`, and
+ *    `file-index-move:{analysisId}:`, matched with `starts_with` and no
  *    delimiter check. An id holding a `:` makes analysis `a`'s prefix equally a
  *    prefix of every workflow id of an analysis named `a:x` — and each id that
  *    prefix returns is cancelled, then deleted with its descendants, taking another
@@ -201,17 +203,20 @@ export function createAnalysisPurge({ pool, workflows, logger: injected }: Analy
             return rows.map((row) => row.run_id);
         }).andThen((runIds) =>
             workflows.findByIdPrefix(`dataprofile:${analysisId}:`).andThen((profileIds) =>
-                workflows.findByIdPrefix(`sandboxlease:${analysisId}:`).map((leaseIds) => {
-                    logger.debug("collected workflow identity", {
-                        analysisId,
-                        runs: runIds.length,
-                        dataProfiles: profileIds.length,
-                        sandboxLeases: leaseIds.length,
-                    });
-                    // The id sources cannot overlap, but collapsing duplicates keeps a
-                    // repeated id out of the reclaimed count regardless.
-                    return [...new Set([...runIds, ...profileIds, ...leaseIds])];
-                }),
+                workflows.findByIdPrefix(`sandboxlease:${analysisId}:`).andThen((leaseIds) =>
+                    workflows.findByIdPrefix(`file-index-move:${analysisId}:`).map((moveIds) => {
+                        logger.debug("collected workflow identity", {
+                            analysisId,
+                            runs: runIds.length,
+                            dataProfiles: profileIds.length,
+                            sandboxLeases: leaseIds.length,
+                            fileIndexMoves: moveIds.length,
+                        });
+                        // The id sources cannot overlap, but collapsing duplicates keeps a
+                        // repeated id out of the reclaimed count regardless.
+                        return [...new Set([...runIds, ...profileIds, ...leaseIds, ...moveIds])];
+                    }),
+                ),
             ),
         );
 
@@ -276,7 +281,8 @@ export function createAnalysisPurge({ pool, workflows, logger: injected }: Analy
                         (stage, { op, sql }) => stage.andThen(() => deleteRows(client, op, sql, analysisId).map(() => undefined)),
                         okAsync(undefined),
                     ).map(() => counts),
-                ),
+                )
+                .andThen((counts) => deleteFileIndexOfAnalysis(client, analysisId).map(() => counts)),
         );
 
     /**

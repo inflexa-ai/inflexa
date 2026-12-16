@@ -24,7 +24,7 @@ describe("mutate surface invariants", () => {
             invocationId: "tool-call-test",
             session: {
                 identity: { user: "surface-test" },
-                scope: { kind: "analysis", analysisId: "surface-test" },
+                scope: { kind: "analysis", analysisId: "surface-test", projectId: "p1" },
                 provenance: { agentId: "surface-test", callPath: [] },
                 auth: {},
             },

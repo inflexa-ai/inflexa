@@ -178,9 +178,12 @@ export type PlanApprovalPart = {
 // ── File reference (artifact-store-backed, resolved at render time) ──────────
 
 export type FileReferenceEntry = {
+    /** The path in the analysis that made the file: the own analysis, or the analysis of `fromAnalysis`. */
     path: string;
     runId?: string;
     caption?: string;
+    /** Present for a file of another analysis of the project. A host renders it apart, and resolves `path` in that analysis. */
+    fromAnalysis?: { analysisId: string; name: string };
 };
 
 export type FileReferencePart = {

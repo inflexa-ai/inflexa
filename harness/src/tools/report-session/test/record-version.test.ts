@@ -34,6 +34,8 @@ import type { ReportSessionStateGateway, SessionStateLoad, SessionStatePersist, 
 import type { ProvenanceSeam, SessionProvenanceEvent } from "../../../provenance/seam.js";
 import { createPreviewReportTool } from "../preview-report.js";
 import { createRecordVersionTool, type RecordVersionResult } from "../record-version.js";
+import { createReadAccess } from "../../../workspace/read-access.js";
+import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 
 const ANALYSIS_ID = "analysis-001";
 
@@ -229,7 +231,7 @@ function mutableSession(
 /** A tool context whose scope names a report thread. */
 function ctxForThread(threadId: string): ToolContext {
     const { ctx } = makeToolContext();
-    const scope: Scope = { kind: "analysis", analysisId: ANALYSIS_ID, threadId };
+    const scope: Scope = { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1", threadId };
     return { ...ctx, session: { ...ctx.session, scope } };
 }
 
@@ -711,7 +713,12 @@ describe("createRecordVersionTool", () => {
 
         const root = await makeRoot("record-shared-");
 
-        const previewTool = createPreviewReportTool({ gateway, makeResolver, resolveWorkspaceRoot: () => Promise.resolve(root) });
+        const previewTool = createPreviewReportTool({
+            gateway,
+            makeResolver,
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: createReadAccess({ resolveWorkspaceRoot: () => Promise.resolve(root), resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) }),
+        });
         const preview = (await previewTool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
         expect(preview.outcome).toBe("rendered");
 

@@ -31,6 +31,8 @@ export type AssembleMessagesArgs = {
     readonly userInput: string;
     /** `cortex_analysis_state.context`, already read by the route. `null` when absent. */
     readonly analysisContext: string | null;
+    /** The project map of the session. Absent: the turn keeps the last map that it stored. */
+    readonly projectMapContext?: string;
     /** The roster of the agent instances and the run agents of the thread. Absent: the roster is empty. */
     readonly rosterContext?: string;
     /** The conversation message store — supplies the view of the thread. */
@@ -93,15 +95,16 @@ export async function loadHistoryView(
     return history;
 }
 
-/** The context records of one turn, in the order analysis context, agent roster, working memory. */
+/** The context records of one turn, in the order analysis context, project map, agent roster, working memory. */
 export async function contextRecordsFor(
-    args: Pick<AssembleMessagesArgs, "threadType" | "analysisId" | "analysisContext" | "rosterContext" | "workingMemory">,
+    args: Pick<AssembleMessagesArgs, "threadType" | "analysisId" | "analysisContext" | "projectMapContext" | "rosterContext" | "workingMemory">,
     history: readonly ModelMessage[],
 ): Promise<ModelMessage[]> {
     const texts: [ContextKind, string][] = [];
     if (args.analysisContext && args.analysisContext.trim().length > 0) {
         texts.push(["analysis-context", `[Analysis Context]\n${args.analysisContext}`]);
     }
+    if (args.projectMapContext !== undefined) texts.push(["project-map", args.projectMapContext]);
     if (args.rosterContext !== undefined) texts.push(["agent-roster", args.rosterContext]);
     // A `report` thread reads the frozen copy in its seed, because a live render sees state past its anchor.
     if (args.threadType !== "report") {

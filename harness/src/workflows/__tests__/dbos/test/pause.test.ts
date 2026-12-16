@@ -73,6 +73,8 @@ type Case = {
     readonly stop: AbortController;
     /** The run credential of the work, when the case pauses a run with one. */
     readonly run?: { readonly session: RunSession; readonly authorizer: RunAuthorizer };
+    /** The launcher of the run, who alone resumes it. `null`: a run with no recorded person, which nobody resumes. */
+    readonly userId: string | null;
 };
 
 const cases = new Map<string, Case>();
@@ -88,7 +90,7 @@ const pausingLoop = DBOS.registerWorkflow(
             workKind: "run",
             waiter: WAITER,
             analysisId: ANALYSIS_ID,
-            userId: current.run?.session.identity.user ?? null,
+            userId: current.userId,
             emit: (part) => {
                 current.parts.push(part);
                 return Promise.resolve();
@@ -163,11 +165,16 @@ afterAll(async () => {
     await rig.drop();
 });
 
-const session = { identity: { user: "u-1" }, scope: { kind: "analysis" as const, analysisId: ANALYSIS_ID }, auth: makeLocalAuth() };
+const session = { identity: { user: "u-1" }, scope: { kind: "analysis" as const, analysisId: ANALYSIS_ID, projectId: "p1" }, auth: makeLocalAuth() };
 
 function start(
     script: readonly ScriptStep[],
-    options: { readonly retryDelaysMs?: readonly number[]; readonly live?: boolean; readonly authorizer?: RunAuthorizer } = {},
+    options: {
+        readonly retryDelaysMs?: readonly number[];
+        readonly live?: boolean;
+        readonly authorizer?: RunAuthorizer;
+        readonly userId?: string | null;
+    } = {},
 ): { workId: string; current: Case } {
     const workId = rig.nextWorkflowId("pause-");
     const run = options.authorizer === undefined ? undefined : { session: runSessionOf(workId), authorizer: options.authorizer };
@@ -178,6 +185,7 @@ function start(
         live: options.live === true,
         stop: new AbortController(),
         run,
+        userId: options.userId === undefined ? (run?.session.identity.user ?? session.identity.user) : options.userId,
     };
     cases.set(workId, current);
     return { workId, current };
@@ -186,7 +194,7 @@ function start(
 async function waitForPause(workId: string, state: "retrying" | "paused", timeoutMs = 15_000): Promise<PauseRecord> {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
-        const rows = (await queryPausesOfWork(pool, ANALYSIS_ID, workId))._unsafeUnwrap();
+        const rows = (await queryPausesOfWork(pool, { analysisId: ANALYSIS_ID }, workId))._unsafeUnwrap();
         const row = rows.find((candidate) => candidate.state === state);
         if (row !== undefined) return row;
         if (Date.now() > deadline) throw new Error(`timed out: the ${state} pause of ${workId}`);
@@ -195,15 +203,18 @@ async function waitForPause(workId: string, state: "retrying" | "paused", timeou
 }
 
 describe("the pause of a loop inside a workflow", () => {
-    it("writes a null user on the row of a workflow that has no person", async () => {
-        const { workId } = start([failure(402), reply([text("done")])]);
-        const handle = await DBOS.startWorkflow(pausingLoop, { workflowID: workId })(workId);
+    it("writes a null user on the row of a run that has no person, and nobody resumes it", async () => {
+        const { workId } = start([failure(402), reply([text("done")])], { userId: null });
+        await DBOS.startWorkflow(pausingLoop, { workflowID: workId })(workId);
 
         const row = await waitForPause(workId, "paused");
         expect(row.userId).toBeNull();
 
-        await createWork({ pool, ...WORK_DEPS }).resume(session, workId);
-        await handle.getResult();
+        expect(await createWork({ pool, ...WORK_DEPS }).resume(session, workId)).toEqual({
+            kind: "refused",
+            reason: "only the person who launched the run resumes it",
+        });
+        await DBOS.cancelWorkflow(workId);
     });
 
     it("writes the user of the run session on the row of a paused sub-agent of a run", async () => {
@@ -257,7 +268,7 @@ describe("the pause of a loop inside a workflow", () => {
         const calls = current.script.calls;
         expect(calls).toHaveLength(3);
         expect(calls[2]?.prompt).toEqual(calls[1]?.prompt);
-        expect((await queryPausesOfWork(pool, ANALYSIS_ID, workId))._unsafeUnwrap()).toEqual([]);
+        expect((await queryPausesOfWork(pool, { analysisId: ANALYSIS_ID }, workId))._unsafeUnwrap()).toEqual([]);
         const ended = current.parts.at(-1);
         expect(ended).toMatchObject({
             type: "data-pause",
@@ -340,7 +351,7 @@ describe("the pause of a loop inside a workflow", () => {
             end: "abort",
         });
         expect(typeof current.parts.at(-1)?.endedAt).toBe("string");
-        expect((await queryPausesOfWork(pool, ANALYSIS_ID, workId))._unsafeUnwrap()).toEqual([]);
+        expect((await queryPausesOfWork(pool, { analysisId: ANALYSIS_ID }, workId))._unsafeUnwrap()).toEqual([]);
     });
 
     it("moves a wait in retrying to paused on a hold, and the timer no longer retries", async () => {
@@ -437,7 +448,7 @@ describe("the paused work of an analysis", () => {
         const { rows } = await pool.query("SELECT 1 FROM cortex_paused_work WHERE workflow_id = 'wf-ended'");
         expect(rows).toHaveLength(0);
 
-        const elsewhere = { ...session, scope: { kind: "analysis" as const, analysisId: "a-other" } };
+        const elsewhere = { ...session, scope: { kind: "analysis" as const, analysisId: "a-other", projectId: "p1" } };
         expect(await surface.resume(elsewhere, workId)).toEqual({ kind: "not_found" });
         expect(await surface.resume(session, workId)).toEqual({ kind: "resumed", workflows: 1 });
         await handle.getResult();
@@ -455,7 +466,7 @@ describe("the paused work of an analysis", () => {
         expect(second.topic).not.toBe(first.topic);
         // A second message of the first resume would end the second pause within a poll of its `recv`.
         await sleep(500);
-        expect((await queryPausesOfWork(pool, ANALYSIS_ID, workId))._unsafeUnwrap()).toMatchObject([{ topic: second.topic }]);
+        expect((await queryPausesOfWork(pool, { analysisId: ANALYSIS_ID }, workId))._unsafeUnwrap()).toMatchObject([{ topic: second.topic }]);
         expect(current.script.calls).toHaveLength(2);
 
         await surface.resume(session, workId);
@@ -466,7 +477,7 @@ describe("the paused work of an analysis", () => {
 function runSessionOf(runId: string): RunSession {
     return {
         identity: { user: "u-1" },
-        scope: { kind: "analysis", analysisId: ANALYSIS_ID },
+        scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1" },
         provenance: { agentId: "pause-agent", callPath: ["pause-agent"] },
         runFrame: { runId },
         auth: makeLocalAuth(),
@@ -548,7 +559,7 @@ describe("the run credential of paused work", () => {
         expect(await surface.resume(session, workId)).toEqual({ kind: "refused", reason: "only the subject can renew" });
         // A sent resume would end the wait within a poll of its `recv`.
         await sleep(500);
-        expect((await queryPausesOfWork(pool, ANALYSIS_ID, workId))._unsafeUnwrap()).toHaveLength(1);
+        expect((await queryPausesOfWork(pool, { analysisId: ANALYSIS_ID }, workId))._unsafeUnwrap()).toHaveLength(1);
         expect(current.script.calls).toHaveLength(1);
 
         authorizer.refusal = undefined;

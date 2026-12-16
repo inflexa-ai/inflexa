@@ -33,6 +33,7 @@ import { runExecuteAnalysisBody, type ExecuteAnalysisDeps, type ExecuteAnalysisR
 import type { SandboxStepInput, SandboxStepResult } from "../../../sandbox-step.js";
 import { singleCatalog } from "../../../../catalog/owner.js";
 import { testRunSetup, createInMemoryCatalog } from "../../../../catalog/memory.js";
+import { EMPTY_PROJECT_VIEW } from "../../../../workspace/project-view.js";
 
 if (DBOS.isInitialized()) {
     await DBOS.shutdown();
@@ -91,6 +92,7 @@ function parentDeps(current: RunCase): ExecuteAnalysisDeps {
         embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
         sandboxStepCallable: sandboxStep,
         resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
+        resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
         workingMemory: createWorkingMemory(rig.pool),
         synthesisModel: "test-model",
         runCharge: { open: () => okAsync(undefined), close: () => okAsync(undefined) },
@@ -152,7 +154,7 @@ const parent = DBOS.registerWorkflow(
                 synthesisEnabled: current.synthesisEnabled,
                 runSession: {
                     identity: { user: "u-1" },
-                    scope: { kind: "analysis", analysisId: input.analysisId, threadId: "chat-1" },
+                    scope: { kind: "analysis", analysisId: input.analysisId, projectId: "p1", threadId: "chat-1" },
                     provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
                     runFrame: { runId },
                     auth: makeLocalAuth(),

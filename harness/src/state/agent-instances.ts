@@ -136,7 +136,14 @@ function instanceOf(row: unknown): AgentInstance {
  */
 export function startInstance(
     pool: Querier & Connectable,
-    request: { readonly analysisId: string; readonly parentThreadId: string; readonly kind: StartableKind; readonly startId: string },
+    request: {
+        readonly analysisId: string;
+        /** The project of the scope of the parent. A turn of the instance that no person opens builds its scope from it. */
+        readonly projectId: string;
+        readonly parentThreadId: string;
+        readonly kind: StartableKind;
+        readonly startId: string;
+    },
 ): ResultAsync<AgentInstance, DbError> {
     const threadId = instanceThreadIdOf(request.parentThreadId, request.kind, request.startId);
     return withTransaction(pool, "agentInstances.start", (client) =>
@@ -157,10 +164,10 @@ export function startInstance(
                 );
                 const key = String(rows[0]?.next ?? 1);
                 await client.query(
-                    `INSERT INTO cortex_analysis_threads (thread_id, analysis_id, title, thread_type, parent_thread_id, parent_seq, instance_key, user_id)
-                     SELECT $1, $2, $3, $4, parent.thread_id, (SELECT COALESCE(max(seq), 0) FROM messages WHERE thread_id = parent.thread_id), $5, parent.user_id
+                    `INSERT INTO cortex_analysis_threads (thread_id, analysis_id, title, thread_type, parent_thread_id, parent_seq, instance_key, user_id, project_id)
+                     SELECT $1, $2, $3, $4, parent.thread_id, (SELECT COALESCE(max(seq), 0) FROM messages WHERE thread_id = parent.thread_id), $5, parent.user_id, $7
                        FROM cortex_analysis_threads parent WHERE parent.thread_id = $6`,
-                    [threadId, request.analysisId, handleOf(request.kind, key), request.kind, key, request.parentThreadId],
+                    [threadId, request.analysisId, handleOf(request.kind, key), request.kind, key, request.parentThreadId, request.projectId],
                 );
             }).andThen(() => foundOrThrow(client, threadId, `The ${request.kind} of the thread ${request.parentThreadId} did not start.`));
         }),

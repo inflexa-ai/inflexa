@@ -21,7 +21,7 @@ export type SessionOverrides = {
 export function makeSession(overrides: SessionOverrides = {}): RequestSession {
     return {
         identity: { user: overrides.user ?? "user-001" },
-        scope: overrides.scope ?? { kind: "analysis", analysisId: "analysis-001" },
+        scope: overrides.scope ?? { kind: "analysis", analysisId: "analysis-001", projectId: "p1" },
         provenance: {
             agentId: overrides.agentId ?? "conversation-agent",
             callPath: overrides.callPath ?? ["conversation-agent"],

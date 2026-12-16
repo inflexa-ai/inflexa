@@ -268,6 +268,22 @@ function splitDelimited(line: string, delimiter: string): string[] {
     return cells;
 }
 
+/**
+ * The cells of the first line of a delimited text file, trimmed, with no empty cell, from at most
+ * {@link READOUT_PREFIX_BYTES} of its first bytes. `more` says that the file has bytes after `bytes`. A first line that
+ * the read cuts loses its last cell, because that cell can be a part of a name. A binary file gives no cell.
+ */
+export function firstLineCells(bytes: Uint8Array, delimiter: string, more: boolean): string[] {
+    const prefix = bytes.subarray(0, READOUT_PREFIX_BYTES);
+    if (prefix.subarray(0, BINARY_SNIFF_BYTES).includes(0)) return [];
+    const text = new TextDecoder().decode(prefix);
+    const end = text.indexOf("\n");
+    const line = end < 0 ? text : text.slice(0, end);
+    const cells = splitDelimited(line.endsWith("\r") ? line.slice(0, -1) : line, delimiter);
+    if (end < 0 && (more || bytes.length > prefix.length)) cells.pop();
+    return cells.map((cell) => cell.trim()).filter((cell) => cell !== "");
+}
+
 function jsonFields(text: string, lines: readonly string[]): PrefixReadout {
     const whole = parseJson(text.slice(0, READOUT_TEXT_BYTES));
     if (isUnknownArray(whole)) {

@@ -275,6 +275,47 @@ describe("step-executions: running settle", () => {
     });
 });
 
+describe("step-executions: the start of a step from the database clock", () => {
+    let pool: Pool;
+    let drop: () => Promise<void>;
+
+    beforeAll(async () => {
+        const ctx = await withSchema("step_exec_db_clock");
+        pool = ctx.pool;
+        drop = ctx.drop;
+    });
+
+    afterAll(async () => {
+        await drop();
+    });
+
+    it("writes the start in the ISO shape of the other time texts of the rows", async () => {
+        const before = new Date().toISOString();
+        (await insertStepExecution(pool, { runId: "run-clock", stepId: "s1", analysisId: "a1", wave: 0, agentId: "analyst" }))._unsafeUnwrap();
+        (await updateStepExecution(pool, "run-clock", "s1", { status: "completed", durationMs: 1 }))._unsafeUnwrap();
+
+        const row = await readStep(pool, "run-clock", "s1");
+        const startedAt = row?.startedAt ?? "";
+        // The shape of `Date.toISOString()`, the shape of `completed_at`, which the host clock writes.
+        expect(new Date(startedAt).toISOString()).toBe(startedAt);
+        const completedAt = row?.completedAt ?? "";
+        expect(new Date(completedAt).toISOString()).toBe(completedAt);
+        expect(startedAt.length).toBe(completedAt.length);
+        // The host and the database of a test share one machine, thus the two clocks agree to the second.
+        expect(Math.abs(Date.parse(startedAt) - Date.parse(before))).toBeLessThan(5_000);
+    });
+
+    it("writes a new start for a replayed mark-running of the step", async () => {
+        (await insertStepExecution(pool, { runId: "run-again", stepId: "s1", analysisId: "a1", wave: 0, agentId: "analyst" }))._unsafeUnwrap();
+        const first = (await readStep(pool, "run-again", "s1"))?.startedAt ?? "";
+        // The start has the resolution of a millisecond, thus the replay waits for the next one.
+        await Bun.sleep(5);
+        (await insertStepExecution(pool, { runId: "run-again", stepId: "s1", analysisId: "a1", wave: 0, agentId: "analyst" }))._unsafeUnwrap();
+
+        expect(((await readStep(pool, "run-again", "s1"))?.startedAt ?? "") > first).toBe(true);
+    });
+});
+
 describe("report tool", () => {
     const { ctx } = makeToolContext();
 

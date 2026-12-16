@@ -17,7 +17,8 @@ import { pinnedVersionIdsOf, snapshotOfRun, type RunModels, type RunSetupSnapsho
 import { templateNotSharedMessage } from "../catalog/templates.js";
 import type { ResolvedAgent, ResolvedCatalog } from "../catalog/resolve.js";
 import type { CatalogSession } from "../catalog/types.js";
-import type { AgentSession } from "../auth/types.js";
+import { scopeRefusal } from "../auth/scope.js";
+import { analysisScopeOf, type AgentSession, type AnalysisScope } from "../auth/types.js";
 import type { EnvironmentStorePaths } from "../config/environment-stores.js";
 import { DEFAULT_SANDBOX_MAX_STEPS } from "../config/resource-limits.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
@@ -252,7 +253,9 @@ export type LaunchPlanRunRefusal =
     | { type: "suspended"; reason: string }
     | { type: "template_not_shared"; name: string; owner: string }
     | { type: "store_failed"; cause: unknown }
-    | { type: "launch_failed"; cause: unknown };
+    | { type: "launch_failed"; cause: unknown }
+    /** The scope of the session is not an analysis scope, or it holds an id that the harness refuses. */
+    | { type: "scope_refused"; reason: string };
 
 /**
  * Link the packages of the plan into the farm of the analysis, before the
@@ -502,7 +505,7 @@ function adHocPackageResolver(deps: ExecuteAnalysisToolDeps, analysisId: string)
         readPoolInventory: deps.readPoolInventory,
     };
     return async (names) => {
-        const read = await readInventorySections(inventory, analysisId);
+        const read = await readInventorySections(inventory, { resourceType: "analysis", resourceId: analysisId });
         // An inventory that cannot answer must not drop a name: the validation
         // keeps every parsed entry, and the link pass judges at launch.
         if (read.kind === "unavailable") return null;
@@ -555,11 +558,20 @@ type LaunchTailArgs = {
  * the call can come after the reservation and before the start, and the launcher starts one workflow for
  * each run id. A rerun after the start mints a second mandate that no run uses.
  */
+/** The analysis scope of a launch, or the refusal of a scope that is not an analysis scope or that holds a refused id. */
+function launchScopeOf(session: AgentSession): Result<AnalysisScope, LaunchPlanRunRefusal> {
+    if (session.scope.kind !== "analysis") return err({ type: "scope_refused", reason: "a run runs only in an analysis scope" });
+    const refused = scopeRefusal(session.scope);
+    return refused === undefined ? ok(session.scope) : err({ type: "scope_refused", reason: refused });
+}
+
 async function launchReservedRun(deps: LaunchPlanRunDeps, args: LaunchTailArgs): Promise<Result<PlanLaunch, LaunchPlanRunRefusal>> {
     const logger = (deps.logger ?? createNoopLogger()).named("execute-analysis-tool");
     const { session, planId, plan } = args;
-    const analysisId = session.scope.analysisId;
-    const threadId = session.scope.threadId ?? null;
+    const scope = launchScopeOf(session);
+    if (scope.isErr()) return err(scope.error);
+    const { analysisId } = scope.value;
+    const threadId = scope.value.threadId ?? null;
 
     // The link pass comes before the run reserves anything, thus a pool
     // miss leaves no run row and no revoked authorization behind.
@@ -652,7 +664,7 @@ function subscribeLaunchingThread(client: TransactionQuerier, runId: string, thr
  * thread. A failed write costs the items of the run, never the launch.
  */
 async function subscribeLauncher(deps: LaunchPlanRunDeps, session: AgentSession, runId: string): Promise<void> {
-    const threadId = session.scope.threadId;
+    const { threadId } = analysisScopeOf(session.scope);
     if (threadId === undefined) return;
     const subscribed = await subscribeThread(deps.pool, { runId, threadId, mode: "wake" });
     if (subscribed.isErr()) {
@@ -774,7 +786,9 @@ async function reserveAdHocRun(
 
 async function launchStoredPlan(deps: LaunchPlanRunDeps, input: LaunchPlanRunInput): Promise<Result<PlanLaunch, LaunchPlanRunRefusal>> {
     const { session, planId, newestRunId } = input;
-    const analysisId = session.scope.analysisId;
+    const scope = launchScopeOf(session);
+    if (scope.isErr()) return err(scope.error);
+    const { analysisId } = scope.value;
     const runId = input.runId ?? randomUUID();
 
     const raw = await loadPlan(deps.pool, planId, { analysisId });
@@ -857,6 +871,8 @@ function throwLaunchRefusal(refusal: Exclude<LaunchPlanRunRefusal, { type: "not_
         case "launch_failed":
             // The cause is the value that the launcher threw, and the tool rethrows it unchanged.
             throw refusal.cause;
+        case "scope_refused":
+            throw new Error(`The run was refused: ${refusal.reason}.`);
         default: {
             const unreachable: never = refusal;
             return unreachable;
@@ -893,7 +909,7 @@ export function createExecuteAnalysisTool(
         // running is a different event from an ad hoc request.
         describeCall: (input) => (input.mode === "plan" ? `plan ${input.planId ?? ""}` : `ad hoc: ${input.title ?? ""}`),
         execute: async (input, ctx) => {
-            const analysisId = ctx.session.scope.analysisId;
+            const { analysisId } = analysisScopeOf(ctx.session.scope);
             let planId: string;
             if (input.mode === "plan") {
                 if (input.planId === undefined) throw new Error("plan mode requires planId");

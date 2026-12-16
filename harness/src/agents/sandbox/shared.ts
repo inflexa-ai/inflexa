@@ -198,7 +198,7 @@ function buildWorkspaceTools(deps: SandboxAgentDeps, readOnly: boolean, readLine
         createListFilesTool(workspaceFs, hostWorkingDir),
         createFileStatTool(workspaceFs, hostWorkingDir),
         createGrepTool(workspaceFs, hostWorkingDir, readLineage),
-        ...(embedding ? [createWorkspaceSearchTool(pool, embedding)] : []),
+        ...(embedding ? [createWorkspaceSearchTool(pool, embedding, workspaceFs.readAccess, { logger: deps.logger })] : []),
     ];
 }
 
@@ -248,15 +248,8 @@ export function createSandboxAgent(deps: SandboxAgentDeps, spec: SandboxAgentSpe
     const systemPrompt = composeSystemPrompt(agentBody);
 
     const skillTools = Object.values(createSkillTools({ store: equipment.skillStore, skills: equipment.skills }));
-    // The working directory is the one of the read tools, thus a relative path resolves to the same file.
     const readLineage = deps.lineageCollector
-        ? createWorkspaceReadLineage({
-              collector: deps.lineageCollector,
-              workspaceRoot: deps.step.workspaceRoot,
-              analysisId: deps.step.analysisId,
-              workingDir: deps.step.allowedWritePrefix,
-              logger: deps.logger,
-          })
+        ? createWorkspaceReadLineage({ collector: deps.lineageCollector, analysisId: deps.step.analysisId, logger: deps.logger })
         : undefined;
     const workspaceTools = buildWorkspaceTools(deps, opts.readOnly ?? false, readLineage);
     // The profiler describes the input data, and it never needs a reference, thus only a step agent downloads.
@@ -269,7 +262,7 @@ export function createSandboxAgent(deps: SandboxAgentDeps, spec: SandboxAgentSpe
         // profiler's scratch tree is deleted on completion). An agent that cannot pull
         // it has no fallback but to re-derive organism, dimensions, and format from the
         // raw bytes — so every sandbox agent gets it.
-        createInspectDataProfileTool(deps.pool),
+        createInspectDataProfileTool(deps.pool, deps.workspaceFs.readAccess),
         // Always-on when the seam is bound — an attachment would break an embedder
         // that binds no seam (the harness-sandbox-agents spec).
         ...(deps.extendAnalysisFarm ? [createLinkPackagesTool({ extendAnalysisFarm: deps.extendAnalysisFarm, analysisId: deps.step.analysisId })] : []),

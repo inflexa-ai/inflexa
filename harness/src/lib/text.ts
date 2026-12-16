@@ -74,3 +74,23 @@ export function isAllHex(text: string): boolean {
 /** The dash-separated calendar form `YYYY-MM-DD`; the digit runs stay unchecked against the calendar. */
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- a zod `.regex` is the only form that reaches the JSON Schema `pattern` of a model-facing tool input.
 export const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Free text of a person or of another agent as the harness gives it to an agent or stores it: no control character,
+ * no line or paragraph separator, no bidi format character, no byte order mark, no lone surrogate, and at most
+ * `maxChars` characters. Free text must not carry a hidden instruction into the context of an agent, and a Postgres
+ * text value cannot hold NUL or a lone surrogate.
+ */
+export function cleanFreeText(text: string, maxChars: number): string {
+    const kept = Array.from(text).filter((char) => {
+        const code = char.codePointAt(0) ?? 0;
+        if (code < 0x20 || (code >= 0x7f && code < 0xa0)) return false;
+        if (code === 0x2028 || code === 0x2029) return false;
+        if (code === 0x061c || code === 0x200e || code === 0x200f) return false;
+        if (code >= 0x202a && code <= 0x202e) return false;
+        if (code >= 0x2066 && code <= 0x2069) return false;
+        if (code >= 0xd800 && code <= 0xdfff) return false;
+        return code !== 0xfeff;
+    });
+    return kept.slice(0, maxChars).join("");
+}

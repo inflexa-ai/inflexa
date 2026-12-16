@@ -50,6 +50,13 @@ import { watchTheStepsOfARun } from "./20261202130000_watch_the_steps_of_a_run.j
 import { watchTheStartOfAStep } from "./20261202140000_watch_the_start_of_a_step.js";
 import { giveEachThreadAnOwner } from "./20261209120000_give_each_thread_an_owner.js";
 import { giveEachArtifactAnOwnerAndRecordTheTimeOfAVersion } from "./20261210120000_give_each_artifact_an_owner_and_record_the_time_of_a_version.js";
+import { endTheWorkflowsOfTheEarlierRelease } from "./20261216120000_end_the_workflows_of_the_earlier_release.js";
+import { recordTheProfilesOfTheSources } from "./20261216120100_record_the_profiles_of_the_sources.js";
+import { recordTheStagedFilesOfTheSources } from "./20261216120200_record_the_staged_files_of_the_sources.js";
+import { giveTheLeasesAndThePausesASource } from "./20261216120300_give_the_leases_and_the_pauses_a_source.js";
+import { recordTheProjectOfAThread } from "./20261216120400_record_the_project_of_a_thread.js";
+import { indexTheFilesOfTheProjects } from "./20261216120500_index_the_files_of_the_projects.js";
+import { keepTheEndOfAnAttemptOfASourceProfile } from "./20261216120600_keep_the_end_of_an_attempt_of_a_source_profile.js";
 
 /** What a host gives the migrations of the state tables. */
 export type CortexStateOpts = {
@@ -108,5 +115,12 @@ export function cortexMigrations(logger: Logger, opts: CortexStateOpts = {}): Re
         "20261202140000_watch_the_start_of_a_step": watchTheStartOfAStep,
         "20261209120000_give_each_thread_an_owner": giveEachThreadAnOwner(opts.ownerOfOwnerlessThreads),
         "20261210120000_give_each_artifact_an_owner_and_record_the_time_of_a_version": giveEachArtifactAnOwnerAndRecordTheTimeOfAVersion,
+        "20261216120000_end_the_workflows_of_the_earlier_release": endTheWorkflowsOfTheEarlierRelease,
+        "20261216120100_record_the_profiles_of_the_sources": recordTheProfilesOfTheSources,
+        "20261216120200_record_the_staged_files_of_the_sources": recordTheStagedFilesOfTheSources,
+        "20261216120300_give_the_leases_and_the_pauses_a_source": giveTheLeasesAndThePausesASource,
+        "20261216120400_record_the_project_of_a_thread": recordTheProjectOfAThread,
+        "20261216120500_index_the_files_of_the_projects": indexTheFilesOfTheProjects,
+        "20261216120600_keep_the_end_of_an_attempt_of_a_source_profile": keepTheEndOfAnAttemptOfASourceProfile,
     };
 }

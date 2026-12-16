@@ -8,7 +8,7 @@
  * a persisted data profile, and a working-memory row read through the real store.
  */
 
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,6 +30,16 @@ import { buildCustomTemplateVersion } from "../../catalog/template-files.js";
 import type { AgentCatalogs, CatalogOwner } from "../../catalog/types.js";
 import type { ExecuteAnalysisDeps, ExecuteAnalysisInput } from "../execute-analysis.js";
 import { singleCatalog } from "../../catalog/owner.js";
+import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../workspace/project-view.js";
+import { withSchema } from "../../__tests__/setup/postgres.js";
+import {
+    completeProfileOfAnalysis,
+    completeProfileOfSource,
+    sourceProfileResult,
+    startSourceProfile,
+    viewOfSources,
+} from "../../app/__fixtures__/session-profiles.js";
+import { DATA_PROFILE_ORIENTATION_MAX_CHARS, MAX_PROJECTED_SOURCES } from "../../app/data-profile-orientation.js";
 
 const ANALYSIS_ID = "an-1";
 const RUN_ID = "run-1";
@@ -114,6 +124,7 @@ function deps(workspaceRoot: string, state: FakeState = {}, knowledge?: Knowledg
             return Promise.reject(new Error("sandboxStepCallable should not be invoked in the seed tests"));
         },
         resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
+        resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
         synthesisModel: "test-synthesis-model",
         runCharge: createNoopRunCharge(),
         runAuthorizer: {
@@ -215,7 +226,7 @@ function input(steps: readonly AnalysisStep[]): ExecuteAnalysisInput {
         agentByStepId: Object.fromEntries(steps.map((s) => [s.id, s.agent ?? "unknown"])),
         runSession: {
             identity: { user: "u-1" },
-            scope: { kind: "analysis", analysisId: ANALYSIS_ID },
+            scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1" },
             provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
             runFrame: { runId: RUN_ID },
             auth: makeLocalAuth(),
@@ -331,6 +342,37 @@ describe("composeStepSeed", () => {
         expect(prompt).toContain("QUESTION_T1S2");
         expect(prompt).not.toContain("Upstream results");
         expect(prompt).not.toContain("T1S1");
+    });
+
+    it("names each other analysis of the project map by its root and its quoted name", async () => {
+        const root = await makeWorkspace();
+        const view = { siblings: [{ analysisId: "B", name: "Cohort B" }], readable: { kind: "all" } } as const;
+
+        const { prompt } = await composeStepSeed({
+            input: input([planStep("T1S1")]),
+            stepId: "T1S1",
+            runId: RUN_ID,
+            deps: { ...deps(root), resolveProjectView: () => Promise.resolve(view) },
+        });
+
+        expect(prompt).toContain("[Project Map]");
+        expect(prompt).toContain('- /B "Cohort B"');
+        expect(prompt).not.toContain("More analyses of the project are readable");
+    });
+
+    it("names 50 other analyses, and states that more are readable, for a project with more analyses", async () => {
+        const root = await makeWorkspace();
+        const siblings = Array.from({ length: 50 }, (_, index) => ({ analysisId: `b${index}`, name: `Analysis ${index}` }));
+
+        const { prompt } = await composeStepSeed({
+            input: input([planStep("T1S1")]),
+            stepId: "T1S1",
+            runId: RUN_ID,
+            deps: { ...deps(root), resolveProjectView: () => Promise.resolve({ siblings, readable: { kind: "all" } }) },
+        });
+
+        expect(prompt.split("\n").filter((line) => line.startsWith("- /b"))).toHaveLength(50);
+        expect(prompt).toContain("More analyses of the project are readable");
     });
 
     it("omits a dependency that produced no summary rather than blocking the dispatch", async () => {
@@ -1000,7 +1042,9 @@ describe("composeStepSeed with the custom templates of the analysis", () => {
             for: (owner) => {
                 owners.push(owner);
                 return createInMemoryCatalog({
-                    templates: createInMemoryTemplateCatalog([myDe(owner.analysisId === ANALYSIS_ID ? "Notes of analysis one." : "Notes of analysis two.")]),
+                    templates: createInMemoryTemplateCatalog([
+                        myDe(owner.kind === "analysis" && owner.analysisId === ANALYSIS_ID ? "Notes of analysis one." : "Notes of analysis two."),
+                    ]),
                 });
             },
         };
@@ -1011,5 +1055,71 @@ describe("composeStepSeed with the custom templates of the analysis", () => {
         expect(seed.prompt).toContain("Notes of analysis one.");
         expect(seed.prompt).not.toContain("Notes of analysis two.");
         expect(owners).toEqual([{ kind: "analysis", analysisId: ANALYSIS_ID, runId: RUN_ID }]);
+    });
+});
+
+describe("the seed of a step of a project with profiled sources", () => {
+    let db: Pool;
+    let dropDb: () => Promise<void>;
+
+    beforeAll(async () => {
+        ({ pool: db, drop: dropDb } = await withSchema("step-seed-sources"));
+    });
+
+    afterAll(async () => {
+        await dropDb();
+    });
+
+    /** The deps of the seed over the database of the suite, with a port that gives `view`. */
+    function dbDeps(root: string, view: ProjectView): ExecuteAnalysisDeps {
+        return { ...deps(root), pool: db, workingMemory: createWorkingMemory(db), resolveProjectView: () => Promise.resolve(view) };
+    }
+
+    /** The `## Data orientation` section of a seed, up to the next section. */
+    function orientationOf(prompt: string): string {
+        const start = prompt.indexOf("## Data orientation");
+        if (start === -1) throw new Error("the seed has no data orientation");
+        const next = prompt.indexOf("\n## ", start + 1);
+        return next === -1 ? prompt.slice(start) : prompt.slice(start, next);
+    }
+
+    it("keeps the projections within the one bound, and names each other source by its id and its file count", async () => {
+        const ids = Array.from({ length: MAX_PROJECTED_SOURCES + 3 }, (_, index) => `seed-s${index}`);
+        for (const [index, id] of ids.entries()) await completeProfileOfSource(db, id, sourceProfileResult(id, 100 + index));
+        const view = viewOfSources(ids.map((sourceId) => ({ sourceId, name: `Name of ${sourceId}` })));
+
+        const { prompt } = await composeStepSeed({
+            input: input([planStep("T1S1")]),
+            stepId: "T1S1",
+            runId: RUN_ID,
+            deps: dbDeps(await makeWorkspace(), view),
+        });
+
+        const orientation = orientationOf(prompt);
+        expect(orientation.length).toBeLessThanOrEqual(DATA_PROFILE_ORIENTATION_MAX_CHARS + 200);
+        for (const [index, id] of ids.entries()) {
+            if (index < MAX_PROJECTED_SOURCES) expect(orientation).toContain(`Source /project/${id} "Name of ${id}"`);
+            else {
+                expect(orientation).toContain(`- ${id}: ${100 + index} files`);
+                expect(orientation).not.toContain(`Source /project/${id}`);
+            }
+        }
+        expect(orientation.indexOf("Source /project/seed-s0")).toBeLessThan(orientation.indexOf("Source /project/seed-s1"));
+    });
+
+    it("projects the analysis profile while the first profile of each source of the view runs", async () => {
+        await completeProfileOfAnalysis(db, ANALYSIS_ID, PROFILE);
+        await startSourceProfile(db, "seed-running");
+
+        const { prompt } = await composeStepSeed({
+            input: input([planStep("T1S1")]),
+            stepId: "T1S1",
+            runId: RUN_ID,
+            deps: dbDeps(await makeWorkspace(), viewOfSources([{ sourceId: "seed-running", name: "Running" }])),
+        });
+
+        const orientation = orientationOf(prompt);
+        expect(orientation).toContain("Homo sapiens");
+        expect(orientation).not.toContain("/project/seed-running");
     });
 });

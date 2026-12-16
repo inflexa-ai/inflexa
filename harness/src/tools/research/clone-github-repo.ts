@@ -16,7 +16,7 @@ import { createGunzip } from "node:zlib";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
-import { scopeResource } from "../../auth/types.js";
+import { analysisScopeOf } from "../../auth/types.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { computeSha256 } from "../../lib/fs-helpers.js";
 import type { Logger } from "../../lib/logger.js";
@@ -209,7 +209,7 @@ export function createCloneGithubRepoTool(deps: CloneGithubRepoDeps): Tool<Input
             const selection = await select(input, ctx.signal);
             if (selection.isErr()) return err(selection.error);
             const { owner, repo, commit, directory, files } = selection.value;
-            const analysisId = scopeResource(ctx.session.scope).resourceId;
+            const { analysisId, threadId } = analysisScopeOf(ctx.session.scope);
             const root = await deps.resolveWorkspaceRoot(analysisId);
             const cloneDir = `imports/github/${owner}/${repo}@${commit}`;
             const finalDir = join(root, cloneDir);
@@ -233,7 +233,7 @@ export function createCloneGithubRepoTool(deps: CloneGithubRepoDeps): Tool<Input
             )({
                 type: "clone-repository",
                 analysisId,
-                threadId: ctx.session.scope.threadId,
+                threadId,
                 invocationId: ctx.invocationId,
                 host: GITHUB_HOST,
                 repository: `${owner}/${repo}`,

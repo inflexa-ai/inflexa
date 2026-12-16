@@ -8,16 +8,18 @@
  *
  * The `id` is derived deterministically from the file group, so an identical
  * re-emission carries the same id (downstream reconciliation handles dedup).
- * The card payload is built by the shared `buildFileReferenceCardData`, so the
- * live emit and the reconstruct-on-read path produce byte-identical cards.
+ * A file of another analysis keeps the path in that analysis, with the marker
+ * `fromAnalysis`, thus a host resolves it there.
  */
 
 import { ok, type Result } from "neverthrow";
 import { presentFirst } from "../../lib/present.js";
 import { z } from "zod";
 
-import { buildFileReferenceCardData, deriveRunId, fileGroupHash, MAX_FILES } from "../../memory/card-builders.js";
-import { defineTool, type ToolError } from "../define-tool.js";
+import { unwrapOrThrow } from "../../lib/result.js";
+import { deriveRunId, fileGroupHash, fileReferenceCard, MAX_FILES, type FileReferenceEntryData } from "../../memory/card-builders.js";
+import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
+import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 import { validatePath } from "../lib/path-validation.js";
 
 type ShowFileOutput = { shown: false; reason: "invalid_path" } | { shown: true; id: string };
@@ -27,7 +29,11 @@ const ShowFileInputSchema = z.object({
     files: z
         .array(
             z.object({
-                path: z.string().describe("Analysis-rooted file path — no leading slash, no `..` (e.g., 'runs/run-abc/step-1/figures/volcano.png')"),
+                path: z
+                    .string()
+                    .describe(
+                        "Analysis-rooted file path, no `..` (e.g., 'runs/run-abc/step-1/figures/volcano.png'), or the '/<analysisId>/...' path of a file of another analysis",
+                    ),
                 caption: z.string().optional().describe("One-sentence context rendered beside this file"),
             }),
         )
@@ -38,40 +44,56 @@ const ShowFileInputSchema = z.object({
         ),
 });
 
-export const showFileTool = defineTool({
-    id: "show_file",
-    description:
-        "Display existing analysis artifacts in chat by path — images, CSVs, PDFs, notebooks, logs, and a `.pdb` or `.cif` structure that a step wrote. " +
-        "The card references the file directly and its content is fetched when the user views it: you never read, " +
-        "inline, or paste the bytes. Pick this tool by what you are referencing, not by how the output looks: " +
-        "Not for content you composed (a chart, a table, a snippet — use `show_user`), and not for a stored plan (`show_plan`). " +
-        "Paths are analysis-rooted (no leading slash, no `..`); discover them with `workspace_search` or `list_files`. " +
-        "The tool checks the shape of each path only, not that the file exists, so a wrong path fails only when the user views the card; " +
-        "`shown: false` with `invalid_path` means a path has a leading slash or a `..` segment. " +
-        "Up to 10 files per call, rendered as one gallery: pass all the figures that one prose section discusses in one call. " +
-        "Markdown image syntax that points at a workspace file does not render, so this tool is the only way to show one.",
-    inputSchema: ShowFileInputSchema,
-    view: "none",
-    // `.min(1)` on `files` makes index 0 total after the parse.
-    describeCall: ({ files }) => (files.length === 1 ? presentFirst(files, "the shown file").path : `${files.length} files`),
-    execute: async (input, ctx): Promise<Result<ShowFileOutput, ToolError>> => {
-        const card = buildFileReferenceCardData(input);
-        // A malformed/traversal path yields no card — an expected outcome the model can self-correct
-        // (a data variant, not a thrown error). Zod already guarantees 1..MAX_FILES entries, so
-        // `invalid_path` is the only reason the builder returns null here.
-        if (card === null) {
-            return ok({ shown: false as const, reason: "invalid_path" as const });
-        }
-
-        await ctx.emit({
-            type: "data-file-reference",
-            source: ctx.session.provenance,
-            data: card,
-        });
-
-        return ok({ shown: true as const, id: card.id });
-    },
-});
+/** `workspaceFs` decides each path of another analysis through the access component of the session. */
+export function createShowFileTool(workspaceFs: WorkspaceFilesystem): Tool<z.infer<typeof ShowFileInputSchema>, ShowFileOutput> {
+    return defineTool({
+        id: "show_file",
+        description:
+            "Display existing analysis artifacts in chat by path — images, CSVs, PDFs, notebooks, logs, and a `.pdb` or `.cif` structure that a step wrote. " +
+            "The card references the file directly and its content is fetched when the user views it: you never read, " +
+            "inline, or paste the bytes. Pick this tool by what you are referencing, not by how the output looks: " +
+            "Not for content you composed (a chart, a table, a snippet — use `show_user`), and not for a stored plan (`show_plan`). " +
+            "A path of this analysis is analysis-rooted (no leading slash, no `..`); a file of another analysis keeps its '/<analysisId>/...' path, and the card marks it as the output of that analysis. " +
+            "Discover paths with `workspace_search` or `list_files`. " +
+            "The tool checks each path, not that the file exists, so a wrong path fails only when the user views the card; " +
+            "`shown: false` with `invalid_path` means a path has a `..` segment, or names a place outside this analysis and the other analyses that you can read. " +
+            "Up to 10 files per call, rendered as one gallery: pass all the figures that one prose section discusses in one call. " +
+            "Markdown image syntax that points at a workspace file does not render, so this tool is the only way to show one.",
+        inputSchema: ShowFileInputSchema,
+        view: "none",
+        // `.min(1)` on `files` makes index 0 total after the parse.
+        describeCall: ({ files }) => (files.length === 1 ? presentFirst(files, "the shown file").path : `${files.length} files`),
+        execute: async (input, ctx): Promise<Result<ShowFileOutput, ToolError>> => {
+            const absolute = input.files.filter((file) => file.path.startsWith("/"));
+            const decisions =
+                absolute.length === 0
+                    ? []
+                    : unwrapOrThrow(
+                          await workspaceFs.readAccess.allows(
+                              ctx.session,
+                              absolute.map((file) => file.path),
+                          ),
+                      );
+            const decided = new Map(absolute.map((file, index) => [file.path, decisions[index]]));
+            const entries: Omit<FileReferenceEntryData, "runId">[] = [];
+            for (const file of input.files) {
+                const decision = decided.get(file.path);
+                if (decision === undefined) {
+                    // A malformed/traversal path yields no card — an expected outcome the model can self-correct.
+                    if (validatePath(file.path) !== null) return ok({ shown: false as const, reason: "invalid_path" as const });
+                    entries.push({ path: file.path, caption: file.caption });
+                    continue;
+                }
+                // A file of a source has no analysis that a host resolves it in, and a refused path shows nothing.
+                if (decision.kind !== "ok" || decision.root.kind === "source") return ok({ shown: false as const, reason: "invalid_path" as const });
+                entries.push({ path: decision.relative, caption: file.caption, fromAnalysis: decision.fromAnalysis });
+            }
+            const card = fileReferenceCard(input.title, entries);
+            await ctx.emit({ type: "data-file-reference", source: ctx.session.provenance, data: card });
+            return ok({ shown: true as const, id: card.id });
+        },
+    });
+}
 
 /** Exposed for tests. */
 export const __testing = { validatePath, deriveRunId, groupHash: fileGroupHash, MAX_FILES };

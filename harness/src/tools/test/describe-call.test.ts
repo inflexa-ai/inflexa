@@ -30,7 +30,7 @@ import { createExecuteCommandTool } from "../workspace/execute-command.js";
 import { createGrepTool } from "../workspace/grep.js";
 import { createListFilesTool } from "../workspace/list-files.js";
 import { createReadFileTool } from "../workspace/read-file.js";
-import { showFileTool } from "../workspace/show-file.js";
+import { createShowFileTool } from "../workspace/show-file.js";
 import { createShowPlanTool } from "../workspace/show-plan.js";
 import { createReadPlanTool } from "../workspace/read-plan.js";
 import { createWorkspaceSearchTool } from "../workspace/workspace-search.js";
@@ -38,6 +38,7 @@ import { createWriteFileTool } from "../workspace/write-file.js";
 import { Pool } from "pg";
 
 import { makeFakeChatProvider, makeFakeSandboxClient, makeFakeWorkspaceFs } from "../../agents/sandbox/__fixtures__/deps.js";
+import { refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
 import type { CatalogServices } from "../../catalog/equip.js";
 import { createInMemoryCatalog, testCatalogServices, TEST_RUN_MODELS } from "../../catalog/memory.js";
 import { createLocalRunAuthorizer } from "../../auth/local-run-authorizer.js";
@@ -48,6 +49,8 @@ import type { EmbeddingProvider } from "../../providers/types.js";
 import type { SandboxRef } from "../../sandbox/types.js";
 import type { WorkspaceMutator } from "../workspace/mutator.js";
 import type { Tool } from "../define-tool.js";
+
+const showFileTool = createShowFileTool(makeFakeWorkspaceFs());
 
 /** A dep member describeCall never reaches. */
 function refuse(dep: string): never {
@@ -136,7 +139,7 @@ describe("describeCall — conversation roster", () => {
     });
 
     it("workspace_search names the query, and the type filter when set", () => {
-        const tool = createWorkspaceSearchTool(notDrivenQuerier, notDrivenEmbedding);
+        const tool = createWorkspaceSearchTool(notDrivenQuerier, notDrivenEmbedding, refusingReadAccess);
 
         expect(describeCall(tool, { query: "differential expression results", limit: 8 })).toBe("differential expression results");
         expect(describeCall(tool, { query: "qc metrics", type: "summary", limit: 8 })).toBe("qc metrics (summary)");
@@ -230,7 +233,7 @@ describe("describeCall — conversation roster", () => {
     });
 
     it("inspect_data_profile names the scope, and the page of the file records", () => {
-        const tool = createInspectDataProfileTool(notDrivenQuerier);
+        const tool = createInspectDataProfileTool(notDrivenQuerier, refusingReadAccess);
 
         // Both fields are defaulted inside `execute`, so the call that names none
         // is the common one. A hook without the defaults describes it as nothing.
