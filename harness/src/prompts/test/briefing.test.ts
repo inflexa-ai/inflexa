@@ -9,7 +9,6 @@ import type { SessionProfiles } from "../../app/session-profiles.js";
 import type { DataProfileResult } from "../../state/data-profile.js";
 import { AnalysisStepSchema } from "../../schemas/workflow-state.js";
 import type { AnalysisStep, ClaimView } from "../../schemas/workflow-state.js";
-import { WORKING_MEMORY_LIMITS } from "../../memory/working-memory.js";
 import { contractAnswer } from "../../tools/knowledge/__fixtures__/fake-client.js";
 import {
     ANALYSIS_MEMORY_HEADING,
@@ -19,6 +18,7 @@ import {
     MAX_UPSTREAM_ARTIFACTS,
     MAX_UPSTREAM_DEPS,
     REQUEST_CHARS,
+    STEP_MEMORY_LIMITS,
     STEP_NON_TASK_FIELDS,
     STEP_TASK_FIELDS,
     TEMPLATE_NOTES_MAX_CHARS,
@@ -82,8 +82,8 @@ function handoff(overrides: Partial<UpstreamHandoff> = {}): UpstreamHandoff {
 const MEMORY: StepMemory = {
     goal: "SENTINEL_GOAL",
     constraints: [
-        { id: "c1", text: "SENTINEL_USER_RULE", origin: "user" },
-        { id: "c2", text: "SENTINEL_AGENT_RULE", origin: "agent" },
+        { text: "SENTINEL_USER_RULE", origin: "user" },
+        { text: "SENTINEL_AGENT_RULE", origin: "agent" },
     ],
 };
 
@@ -459,7 +459,7 @@ describe("renderMemory", () => {
 
     it("renders nothing for a memory with no goal and no constraints", () => {
         expect(renderMemory(emptyStepMemory())).toBe("");
-        expect(renderMemory({ goal: "   ", constraints: [{ id: "c1", text: " ", origin: "user" }] })).toBe("");
+        expect(renderMemory({ goal: "   ", constraints: [{ text: " ", origin: "user" }] })).toBe("");
     });
 
     it("renders a goal alone, and constraints alone", () => {
@@ -473,19 +473,19 @@ describe("renderMemory", () => {
     });
 
     it("bounds an over-cap row to the newest constraints and clamps each text", () => {
-        const count = WORKING_MEMORY_LIMITS.constraints + 3;
-        const constraints = Array.from({ length: count }, (_, i) => ({ id: `c${i}`, text: `RULE_${i}_`, origin: "user" as const }));
-        const rendered = renderMemory({ goal: "G".repeat(WORKING_MEMORY_LIMITS.goalChars * 2), constraints });
+        const count = STEP_MEMORY_LIMITS.constraints + 3;
+        const constraints = Array.from({ length: count }, (_, i) => ({ text: `RULE_${i}_`, origin: "user" as const }));
+        const rendered = renderMemory({ goal: "G".repeat(STEP_MEMORY_LIMITS.goalChars * 2), constraints });
 
         expect(rendered).not.toContain("RULE_0_");
         expect(rendered).not.toContain("RULE_2_");
         expect(rendered).toContain("RULE_3_");
         expect(rendered).toContain(`RULE_${count - 1}_`);
         expect(rendered).toContain("(+3 older constraints not shown)");
-        expect(rendered).not.toContain("G".repeat(WORKING_MEMORY_LIMITS.goalChars + 1));
+        expect(rendered).not.toContain("G".repeat(STEP_MEMORY_LIMITS.goalChars + 1));
 
-        const long = renderMemory({ goal: "", constraints: [{ id: "c1", text: "L".repeat(WORKING_MEMORY_LIMITS.entryChars * 2), origin: "agent" }] });
-        expect(long).not.toContain("L".repeat(WORKING_MEMORY_LIMITS.entryChars + 1));
+        const long = renderMemory({ goal: "", constraints: [{ text: "L".repeat(STEP_MEMORY_LIMITS.entryChars * 2), origin: "agent" }] });
+        expect(long).not.toContain("L".repeat(STEP_MEMORY_LIMITS.entryChars + 1));
         expect(long).toContain("…");
     });
 });
