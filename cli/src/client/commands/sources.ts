@@ -1,13 +1,13 @@
 import { realpath } from "node:fs/promises";
 
 import { MAX_PER_PAGE } from "../../api/common.ts";
-import { describeSourceRule, describeUnreachable, type SourceStateView, type SourceView } from "../../api/sources.ts";
+import { describePassReason, describeSourceRule, describeUnreachable, PASS_REASONS, type SourceStateView, type SourceView } from "../../api/sources.ts";
 import { confirm, fail } from "../../lib/cli.ts";
 import { expandAndResolve } from "../../lib/paths.ts";
 import { displayPath } from "../../lib/project_name.ts";
 import { DEFAULT_CLIENT_OPTS, describeClientError, type ClientError, type ClientOpts } from "../api.ts";
 import { fetchProject } from "../projects.ts";
-import { attachSources, detachSource, fetchProjectOfFolder, fetchSources, probeSources } from "../sources.ts";
+import { attachSources, detachSource, fetchProjectOfFolder, fetchSources, probeSources, refreshSource } from "../sources.ts";
 
 // The commands of the sources of a project, as clients of the routes under `/api/v1/projects/:projectId/sources`.
 // Without `--project`, a command uses the project of the nearest folder at or above its working folder that has a
@@ -92,19 +92,46 @@ export async function sourceAdd(paths: string[], flags: { project?: string }, op
 }
 
 /**
- * `inflexa source rm <path> [--project <p>]` — detach a source from the project. The argument matches the stored
- * path of a source or the real path of the argument, thus a source on a disk that is not connected can go.
+ * The source of the project that `path` names: its stored path, or the real path of the argument. Thus a source on a
+ * disk that is not connected can be named.
  */
-export async function sourceRm(path: string, flags: { project?: string }, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
-    const project = await commandProject(flags.project, opts);
+async function matchSource(projectId: string, projectName: string, path: string, opts: ClientOpts): Promise<SourceView> {
     const absolute = expandAndResolve(process.cwd(), path);
     const real = await realpath(absolute).then(
         (resolved) => resolved,
         () => null,
     );
-    const { sources } = await allSources(project.id, opts);
+    const { sources } = await allSources(projectId, opts);
     const match = sources.find((source) => source.path === absolute || source.path === real);
-    if (match === undefined) fail(`Project "${displayPath(project.name)}" has no source at ${displayPath(absolute)}.`);
+    if (match === undefined) fail(`Project "${displayPath(projectName)}" has no source at ${displayPath(absolute)}.`);
+    return match;
+}
+
+/** `inflexa source rm <path> [--project <p>]` — detach a source from the project. */
+export async function sourceRm(path: string, flags: { project?: string }, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
+    const project = await commandProject(flags.project, opts);
+    const match = await matchSource(project.id, project.name, path, opts);
     (await detachSource(project.id, match.id, opts)).match(() => undefined, failClient);
     console.log(`  Detached ${displayPath(match.path)} from project "${displayPath(project.name)}".`);
+}
+
+/**
+ * `inflexa source refresh <path> [--project <p>]` — stage the changes of a source now, and print what the pass did.
+ * A refresh also starts again a profile of the source that failed.
+ */
+export async function sourceRefresh(path: string, flags: { project?: string }, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
+    const project = await commandProject(flags.project, opts);
+    const match = await matchSource(project.id, project.name, path, opts);
+    const source = (await refreshSource(project.id, match.id, opts)).match((v) => v, failClient);
+    console.log(`  ${displayPath(source.path)}: ${describeState(source.state)}`);
+    const report = source.lastPass;
+    if (report === null) return;
+    const { files, staged, unchanged, removed, kept } = report.counts;
+    console.log(`  ${files} files: ${staged} staged, ${unchanged} unchanged, ${removed} removed, ${kept} kept.`);
+    for (const reason of PASS_REASONS) {
+        const count = report.counts[reason] ?? 0;
+        if (count === 0) continue;
+        console.log(`  ${count} left out. ${describePassReason(reason)}`);
+        for (const skipped of report.paths[reason] ?? []) console.log(`    ${displayPath(skipped)}`);
+    }
 }

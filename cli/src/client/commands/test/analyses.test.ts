@@ -195,6 +195,30 @@ describe("inflexa source (e2e)", () => {
     });
 });
 
+describe("inflexa source refresh (e2e)", () => {
+    test("names a path that is not a source of the project, and runs no pass", async () => {
+        const dir = tmp();
+        await seed(dir, "rna");
+
+        const refused = await runCliAsync(["source", "refresh", "counts"], { cwd: dir, env: server.childEnv });
+
+        expect(refused.exitCode).toBe(1);
+        expect(refused.stderr).toContain(`Project "${basename(dir)}" has no source at ${join(dir, "counts")}.`);
+    });
+
+    test("a refresh before the runtime is ready exits with the state of the server, because a pass needs its Postgres", async () => {
+        const dir = tmp();
+        mkdirSync(join(dir, "counts"));
+        await seed(dir, "rna");
+        expect((await runCliAsync(["source", "add", "counts"], { cwd: dir, env: server.childEnv, stdin: "y\n" })).exitCode).toBe(0);
+
+        const refused = await runCliAsync(["source", "refresh", "counts"], { cwd: dir, env: server.childEnv });
+
+        expect(refused.exitCode).toBe(1);
+        expect(refused.stderr).toContain("The Inflexa server is still booting its runtime (phase `starting`).");
+    });
+});
+
 /** The fields of `inflexa source ls --json` that a test reads. */
 const sourceListJson = z.looseObject({ sources: z.array(z.looseObject({ path: z.string() })) });
 
