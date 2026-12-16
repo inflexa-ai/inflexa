@@ -29,6 +29,12 @@ An unresolvable or non-writable workspace root MUST stop the command before the 
 - **THEN** the plan is persisted, and no file is staged
 - **AND** an `executeAnalysis` workflow is launched, whose run row exists in the harness ledger
 
+#### Scenario: A project with no staged source refuses the launch
+
+- **GIVEN** an analysis whose project has a source that no pass staged
+- **WHEN** the command runs with a plan file
+- **THEN** it exits non-zero before the boot with a message that names `inflexa source add` and the refresh, and it stages nothing
+
 #### Scenario: Failed prerequisite is reported before side effects
 
 - **WHEN** a prerequisite fails pre-flight, for example an absent sandbox image or an unreachable embeddings endpoint

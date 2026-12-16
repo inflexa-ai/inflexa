@@ -98,7 +98,7 @@ An openable card part MUST store the semantic reference of the harness contract.
 The local server resolves the reference when the user opens the card. The client sends the reference to `POST {A}/artifacts/resolve`. The server resolves it with an `action` (`project-view`, "A file reference of an agent resolves through ReadAccess"). The client MUST open only a path with the action `open`, and MUST reveal a path with the action `reveal`. The server MUST give `open` only to a regular file whose extension, compared with no regard to case, is in the document list `png`, `jpg`, `jpeg`, `gif`, `webp`, `pdf`, `txt`, and `md` (a decision of the user). The default viewers of these run no formula, and run no script, except a PDF reader such as Acrobat Reader, which runs the script of a PDF in its own sandbox. Each other file, `svg`, `html`, `csv`, and `xlsx` among them, and each folder MUST get `reveal`. A materialized presentation obeys the same list.
 
 - A `data-file-reference` path resolves against the workspace root of the analysis.
-- An `echart` or `svg` presentation resolves to its file in the `presentations/` folder of the workspace. When the request asks to materialize, the server writes that file first.
+- An `echart` or `svg` presentation resolves to its file in the `presentations/` folder of the workspace. When the request asks to materialize, the server writes that file first. A request that asks to materialize MUST name at most 64 entries, because each one can write a file.
 
 A `data-file-reference` path that leaves the workspace MUST resolve nowhere and render degraded. A stored part that reloads from a persisted tool call skips the validation of the live tool.
 

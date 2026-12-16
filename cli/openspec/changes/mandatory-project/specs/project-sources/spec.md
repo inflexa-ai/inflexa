@@ -166,13 +166,19 @@ The root of a source MUST be `{sources dir}/{sourceId}`, with `files/`, `profile
 
 ### Requirement: Staging clones or copies from the descriptor, and never links
 
-A pass MUST stage a file by a copy-on-write clone of the open descriptor into the open descriptor of `.staging/` (`fclonefileat` on macOS, `FICLONE` on Linux). When the clone fails, or the symbol does not load, it MUST copy the bytes from the same descriptor. It MUST NOT clone a path. It MUST never stage a file by a hardlink or a symbolic link. It MUST write the bytes into `.staging/` of the root, then rename them to `files/{path}`. At its start, after the source rules pass, a pass MUST make `files/` when it is absent and MUST empty `.staging/`. The add routes and the probe routes MUST give `copyWarning`, and the approval request of `manage_sources` MUST show it, when the sources dir cannot clone or the source is on another device than the sources dir. They MUST decide it after the source rules pass, from the `stat` of the source and a probe clone inside the sources dir that the server makes once at its start.
+A pass MUST stage a file by a copy-on-write clone of the open descriptor into the open descriptor of `.staging/` (`fclonefileat` on macOS, `FICLONE` on Linux). When the clone fails, or the symbol does not load, it MUST copy the bytes from the same descriptor. The server MUST probe the clone once for each process, by a clone of a probe file inside the sources dir; when the probe does not clone, each stage MUST copy with no clone call. It MUST NOT clone a path. It MUST never stage a file by a hardlink or a symbolic link. It MUST write the bytes into `.staging/` of the root, then rename them to `files/{path}`. At its start, after the source rules pass, a pass MUST make `files/` when it is absent and MUST empty `.staging/`. The add routes and the probe routes MUST give `copyWarning`, and the approval request of `manage_sources` MUST show it, when the sources dir cannot clone or the source is on another device than the sources dir. They MUST decide it after the source rules pass, from the `stat` of the source and a probe clone inside the sources dir that the server makes once at its start.
 
 #### Scenario: An edit in place does not change the staged bytes
 
 - **GIVEN** a staged file `counts.csv` with its hash
 - **WHEN** the person writes into the source file in place
 - **THEN** the bytes under `files/counts.csv` and the hash of the record stay the same until the next pass
+
+#### Scenario: A file system that cannot clone is probed once
+
+- **GIVEN** a sources dir on a file system that cannot clone
+- **WHEN** passes stage three files
+- **THEN** the server tried one clone, the probe, and each file is a copy with its hash
 
 #### Scenario: A swapped parent folder does not change the clone
 
@@ -229,7 +235,7 @@ A pass MUST read the records of its source in keyset pages of at most 1000 paths
 
 - **GIVEN** a source of 5000 files with records of equal tags
 - **WHEN** a pass runs
-- **THEN** the pass reads 5 pages of records and writes no record
+- **THEN** the pass reads the 5 pages that hold its records, and one more page that holds none, and writes no record
 
 ### Requirement: A pass mirrors the source and keeps an unreachable source
 
@@ -259,13 +265,19 @@ A pass MUST remove each staged file and its record when the walk of a reachable 
 
 ### Requirement: One queue for each source, and passes only on an act of the person
 
-The server MUST run each pass and each cleanup of one source in one queue for that source. A pass MUST start only at the attach of the source, at a refresh that a person asks for, and at the open of an analysis chat (for each source of its project). A start of the server MUST stage nothing. A pass MUST wait for the Postgres pool of the runtime, and MUST NOT wait for a transfer of the package store. No turn and no run launch MUST wait for a pass.
+The server MUST run each pass and each cleanup of one source in one queue for that source. A pass MUST start only at the attach of the source, at a refresh that a person asks for, and at the open of an analysis chat (for each source of its project). The pass of a chat open MUST take a pass of the same source that waits in its queue and has not started, because that pass reads the source as it is when it starts. Thus repeated chat opens queue at most one pass of a source behind the pass that runs. A start of the server MUST stage nothing. A pass MUST wait for the Postgres pool of the runtime, and MUST NOT wait for a transfer of the package store. No turn and no run launch MUST wait for a pass.
 
 #### Scenario: Two refreshes queue
 
 - **GIVEN** a pass of source `s1` that runs
 - **WHEN** a client asks for a refresh of `s1`
 - **THEN** a second pass runs after the first
+
+#### Scenario: Repeated chat opens queue one pass of a source
+
+- **GIVEN** a pass of source `s1` that runs
+- **WHEN** three chat opens of an analysis of its project come before the pass ends
+- **THEN** one more pass of `s1` runs after the first, and a later refresh queues its own pass
 
 #### Scenario: A turn does not wait
 
@@ -315,7 +327,7 @@ A pass MUST mark the profile of its source pending, for its channel, in a commit
 
 ### Requirement: A source with no project is deleted
 
-A detach MUST take the lock of the project (`project-view`), and MUST refuse with 409 `busy` and `details.reasons` while an analysis of the project has live work, because a sandbox of that work mounts the root of the source. When a detach leaves a source with no project, the server MUST delete its row in the transaction of the detach, with the guard that no link remains in the delete statement. After the commit, in the queue of the source and after each queued pass, it MUST cancel the pending trigger of the source, call `removeSourceProfile` for it, delete its records from `cortex_source_files`, remove its package farm, and remove its root last. A queued pass of a source whose row is gone MUST write nothing.
+A detach MUST take the lock of the project (`project-view`), and MUST refuse with 409 `busy` and `details.reasons` while an analysis of the project has live work, because a sandbox of that work mounts the root of the source. When a detach leaves a source with no project, the server MUST delete its row in the transaction of the detach, with the guard that no link remains in the delete statement. After the commit, in the queue of the source and after each queued pass, it MUST cancel the pending trigger of the source, call `removeSourceProfiles` for it, delete its records from `cortex_source_files`, remove its package farm, and remove its root last. A queued pass of a source whose row is gone MUST write nothing.
 
 #### Scenario: The last detach deletes the source
 
@@ -423,12 +435,18 @@ The harness mounts at most 64 sources in a sandbox, the first in the order of th
 
 ### Requirement: The agent attaches a source only after the approval of the person
 
-The conversation agent MUST have `manage_sources` in place of `manage_inputs`. It MUST list and attach the sources of the project of the analysis, and MUST detach none. It MUST ask the person before each attach, also of a path in the folder of the analysis, MUST show the real path and the copy warning of the path in the request, and MUST offer no standing grant. It MUST have no `allowCopy` parameter, because the approval of the person covers the copy. The agent policy MUST be `auto` for `source ls` with `--project` and `--json` in `safeFlags`, `blocked` for `source add` and `source rm`, `approval` for `source refresh`, `blocked` for `analysis set-project`, and `blocked` for `relocate`, because a relocate rewrites the path of a source and thus what each analysis of its project reads.
+The conversation agent MUST have `manage_sources` in place of `manage_inputs`. It MUST list and attach the sources of the project of the analysis, and MUST detach none. It MUST ask the person before each attach, also of a path in the folder of the analysis, MUST show the real path and the copy warning of the path in the request, and MUST offer no standing grant. It MUST read the limit of 64 sources before the request. The attach MUST take only the real paths of the request that the person approved for that call and its project: a call whose check refused at the request, and whose path the disk then gives, attaches nothing. An attach MUST queue the pass of each attached source, the same as the attach route. A runtime that no server holds has no queue: its attach queues nothing, and the next chat open through the server queues the pass. It MUST have no `allowCopy` parameter, because the approval of the person covers the copy. The agent policy MUST be `auto` for `source ls` with `--project` and `--json` in `safeFlags`, `blocked` for `source add` and `source rm`, `approval` for `source refresh`, `blocked` for `analysis set-project`, and `blocked` for `relocate`, because a relocate rewrites the path of a source and thus what each analysis of its project reads.
 
 #### Scenario: An attach in the folder of the analysis waits for the person
 
 - **WHEN** the agent calls `manage_sources` to attach the folder of the analysis
 - **THEN** the person sees the approval request, and the project has no new source until the person approves
+
+#### Scenario: A path that appears after the check attaches nothing
+
+- **GIVEN** the agent calls `manage_sources` to attach `later`, which does not exist, thus the tool asks nothing
+- **WHEN** the folder `later` appears before the attach runs
+- **THEN** the tool attaches nothing, and the project has no new source
 
 #### Scenario: No standing grant
 
