@@ -57,6 +57,7 @@ import { giveTheLeasesAndThePausesASource } from "./20261216120300_give_the_leas
 import { recordTheProjectOfAThread } from "./20261216120400_record_the_project_of_a_thread.js";
 import { indexTheFilesOfTheProjects } from "./20261216120500_index_the_files_of_the_projects.js";
 import { keepTheEndOfAnAttemptOfASourceProfile } from "./20261216120600_keep_the_end_of_an_attempt_of_a_source_profile.js";
+import { addTheMemoryModuleTables } from "./20261217120000_add_the_memory_module_tables.js";
 
 /** What a host gives the migrations of the state tables. */
 export type CortexStateOpts = {
@@ -122,5 +123,6 @@ export function cortexMigrations(logger: Logger, opts: CortexStateOpts = {}): Re
         "20261216120400_record_the_project_of_a_thread": recordTheProjectOfAThread,
         "20261216120500_index_the_files_of_the_projects": indexTheFilesOfTheProjects,
         "20261216120600_keep_the_end_of_an_attempt_of_a_source_profile": keepTheEndOfAnAttemptOfASourceProfile,
+        "20261217120000_add_the_memory_module_tables": addTheMemoryModuleTables,
     };
 }

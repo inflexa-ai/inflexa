@@ -63,6 +63,10 @@ const ANALYSIS_KEYED_TABLES = [
     "cortex_report_session_state",
     "cortex_analysis_threads",
     "cortex_working_memory",
+    "cortex_memory_embeddings",
+    "cortex_memory_links",
+    "cortex_memory_entries",
+    "cortex_memory_writes",
     "cortex_asks",
     "cortex_ask_grants",
     "cortex_tool_outputs",
@@ -85,6 +89,10 @@ const NOTHING_LEFT: Record<string, number> = {
     cortex_report_session_state: 0,
     cortex_analysis_threads: 0,
     cortex_working_memory: 0,
+    cortex_memory_embeddings: 0,
+    cortex_memory_links: 0,
+    cortex_memory_entries: 0,
+    cortex_memory_writes: 0,
     cortex_asks: 0,
     cortex_ask_grants: 0,
     cortex_tool_outputs: 0,
@@ -108,6 +116,10 @@ const FULLY_SEEDED: Record<string, number> = {
     cortex_report_session_state: 2,
     cortex_analysis_threads: 2,
     cortex_working_memory: 1,
+    cortex_memory_embeddings: 1,
+    cortex_memory_links: 1,
+    cortex_memory_entries: 1,
+    cortex_memory_writes: 1,
     cortex_asks: 1,
     cortex_ask_grants: 1,
     cortex_tool_outputs: 2,
@@ -170,6 +182,22 @@ describe("createAnalysisPurge", () => {
         await rig.pool.query({
             text: `INSERT INTO cortex_working_memory (analysis_id, data) VALUES ($1, '{"goal":"g"}'::jsonb)`,
             values: [analysisId],
+        });
+        await rig.pool.query({
+            text: `WITH entry AS (
+                       INSERT INTO cortex_memory_entries (id, analysis_id, type, text, confidence, origin, author_kind, author_id)
+                       VALUES ($2, $1, 'finding', 'A finding', 'high', 'synthesis', 'agent', 'agent-1')
+                       RETURNING id, analysis_id
+                   ), link AS (
+                       INSERT INTO cortex_memory_links (analysis_id, source_id, relation, target)
+                       SELECT analysis_id, id, 'from_run', $3 FROM entry
+                   ), embedding AS (
+                       INSERT INTO cortex_memory_embeddings (entry_id, analysis_id, embedding)
+                       SELECT id, analysis_id, '[1,0,0]'::vector FROM entry
+                   )
+                   INSERT INTO cortex_memory_writes (call_key, analysis_id, entry_ids)
+                   SELECT $2, analysis_id, ARRAY[id] FROM entry`,
+            values: [analysisId, `memory-${analysisId}`, `run-${analysisId}`],
         });
         await rig.pool.query({
             text: `INSERT INTO cortex_plans (plan_id, analysis_id, plan, created_at)
@@ -357,6 +385,17 @@ describe("createAnalysisPurge", () => {
 
     it("leaves no analysis-keyed row, no vector table, and no workflow footprint", async () => {
         const doomed = await seedAnalysis(`purge-full-${run}`);
+        const preferenceId = `preference-${run}`;
+        await rig.pool.query({
+            text: `WITH preference AS (
+                       INSERT INTO cortex_user_memory (id, org_id, user_id, text, source, author_kind, author_id, author_chat_id)
+                       VALUES ($1, 'org-1', 'u-1', 'Show units', 'stated', 'person', 'u-1', $2)
+                       RETURNING id, org_id, user_id
+                   )
+                   INSERT INTO cortex_memory_writes (call_key, org_id, user_id, entry_ids)
+                   SELECT id, org_id, user_id, ARRAY[id] FROM preference`,
+            values: [preferenceId, doomed.threadIds[0]],
+        });
 
         expect(await countsByAnalysis(doomed.analysisId)).toEqual(FULLY_SEEDED);
         expect(await countMessages(doomed.threadIds)).toBe(SEEDED_MESSAGES);
@@ -368,6 +407,13 @@ describe("createAnalysisPurge", () => {
         expect(outcome).toEqual({ threads: 2, messages: SEEDED_MESSAGES, workflows: 5, vectorIndexDropped: true });
 
         expect(await countsByAnalysis(doomed.analysisId)).toEqual(NOTHING_LEFT);
+        const { rows: preferences } = await rig.pool.query({
+            text: `SELECT p.id, p.text, w.entry_ids FROM cortex_user_memory p
+                   JOIN cortex_memory_writes w ON w.call_key = p.id AND w.org_id = p.org_id AND w.user_id = p.user_id
+                   WHERE p.id = $1`,
+            values: [preferenceId],
+        });
+        expect(preferences).toEqual([{ id: preferenceId, text: "Show units", entry_ids: [preferenceId] }]);
         expect(await countMessages(doomed.threadIds)).toBe(0);
         expect(await vectorTableExists(doomed.analysisId)).toBe(false);
         // The status rows go, and every dependent row that cascades off them goes with

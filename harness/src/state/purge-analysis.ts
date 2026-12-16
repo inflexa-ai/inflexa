@@ -125,6 +125,10 @@ const ANALYSIS_KEYED_DELETES: readonly { readonly op: string; readonly sql: stri
     { op: "purgeAnalysis.plans", sql: "DELETE FROM cortex_plans WHERE analysis_id = $1" },
     { op: "purgeAnalysis.reportVersions", sql: "DELETE FROM cortex_report_versions WHERE analysis_id = $1" },
     { op: "purgeAnalysis.reportSessionState", sql: "DELETE FROM cortex_report_session_state WHERE analysis_id = $1" },
+    { op: "purgeAnalysis.memoryEmbeddings", sql: "DELETE FROM cortex_memory_embeddings WHERE analysis_id = $1" },
+    { op: "purgeAnalysis.memoryLinks", sql: "DELETE FROM cortex_memory_links WHERE analysis_id = $1" },
+    { op: "purgeAnalysis.memoryEntries", sql: "DELETE FROM cortex_memory_entries WHERE analysis_id = $1" },
+    { op: "purgeAnalysis.memoryWrites", sql: "DELETE FROM cortex_memory_writes WHERE analysis_id = $1" },
     { op: "purgeAnalysis.analysisState", sql: "DELETE FROM cortex_analysis_state WHERE analysis_id = $1" },
 ];
 
