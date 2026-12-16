@@ -47,7 +47,10 @@ describe("edit_file tool", () => {
 
     function buildTool(opts: { readonly intents?: EditIntentStore; readonly stepKey?: () => string | undefined } = {}) {
         const workspaceRoot = join(sessionsBasePath, ANALYSIS);
-        const fs = createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: (id) => Promise.resolve(join(sessionsBasePath, id)) });
+        const fs = createWorkspaceFilesystem({
+            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+            resolveWorkspaceRoot: (id) => Promise.resolve(join(sessionsBasePath, id)),
+        });
         const workingDir = stepWritePrefix({
             workspaceRoot,
             runId: RUN,

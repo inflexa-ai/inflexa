@@ -83,7 +83,10 @@ describe("the settle notice of the data profile", () => {
             provider: unusedChatProvider(),
             pool,
             leases: fakeLeases(lease),
-            workspaceFs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: (id) => Promise.resolve(join(root, id)) }),
+            workspaceFs: createWorkspaceFilesystem({
+                resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                resolveWorkspaceRoot: (id) => Promise.resolve(join(root, id)),
+            }),
             resolveWorkspaceRoot: (id) => Promise.resolve(join(root, id)),
             model: "test-model",
             runAuthorizer: {

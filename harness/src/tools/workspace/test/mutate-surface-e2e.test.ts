@@ -79,7 +79,10 @@ describe("mutate surface — end-to-end", () => {
             runId: RUN,
             stepId: STEP,
         });
-        const fs = createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: (id) => Promise.resolve(join(sessionsBasePath, id)) });
+        const fs = createWorkspaceFilesystem({
+            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+            resolveWorkspaceRoot: (id) => Promise.resolve(join(sessionsBasePath, id)),
+        });
         return { sandbox, workspaceRoot, workingDir, fs };
     }
 

@@ -55,7 +55,10 @@ export type StatResult =
     | { readonly kind: "out_of_scope" };
 
 /** A bounded prefix of a file's raw bytes. `bytes` may be shorter than requested. */
-export type ReadBytesResult = { readonly kind: "ok"; readonly bytes: Buffer; readonly target: ReadTarget } | { readonly kind: "not_found" } | { readonly kind: "out_of_scope" };
+export type ReadBytesResult =
+    | { readonly kind: "ok"; readonly bytes: Buffer; readonly target: ReadTarget }
+    | { readonly kind: "not_found" }
+    | { readonly kind: "out_of_scope" };
 
 // ── Seam interface ────────────────────────────────────────────────────────
 
@@ -150,7 +153,12 @@ export function createWorkspaceFilesystem(deps: WorkspaceFilesystemDeps): Worksp
                     return tryFetch("workspace.presignedFetch", () => fallback.fetch({ session, relativePath: target.relative }), target.relative).map(
                         (content): ReadFileResult => {
                             if (content === null) return { kind: "not_found" };
-                            const window = headLines !== undefined ? sliceHeadLines(content, headLines, maxBytes) : tailLines !== undefined ? sliceTailLines(content, tailLines, maxBytes) : capBuffer(content, maxBytes);
+                            const window =
+                                headLines !== undefined
+                                    ? sliceHeadLines(content, headLines, maxBytes)
+                                    : tailLines !== undefined
+                                      ? sliceTailLines(content, tailLines, maxBytes)
+                                      : capBuffer(content, maxBytes);
                             return { ...window, target };
                         },
                     );

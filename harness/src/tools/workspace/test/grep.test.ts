@@ -137,7 +137,10 @@ describe("createGrepTool", () => {
             await writeFile(join(stepDir, "clean.txt"), "no match here\n");
             await symlink(secret, join(stepDir, "leak.txt"));
 
-            const realFs = createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: (id) => Promise.resolve(join(sessions, id)) });
+            const realFs = createWorkspaceFilesystem({
+                resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                resolveWorkspaceRoot: (id) => Promise.resolve(join(sessions, id)),
+            });
             const tool = createGrepTool(realFs);
             const { ctx } = makeToolContext();
 

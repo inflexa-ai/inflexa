@@ -61,7 +61,11 @@ beforeEach(() => {
         sessionDir: conversationSessionDir,
         provenance: { emitSessionEvent: (event) => events.push(event) },
     });
-    const list = createScriptFileTools({ workspaceFs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot }), resolveWorkspaceRoot, scratch });
+    const list = createScriptFileTools({
+        workspaceFs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot }),
+        resolveWorkspaceRoot,
+        scratch,
+    });
     tools = new Map(list.map((t) => [t.id, t]));
 });
 
@@ -106,7 +110,11 @@ describe("read_pdf", () => {
         const resolveWorkspaceRoot = (): Promise<string> => Promise.resolve(root);
         const lineage = createWorkspaceReadLineage({ collector, analysisId: ANALYSIS });
         const script = createRunScriptTool([
-            createReadPdfTool({ workspaceFs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot }), resolveWorkspaceRoot, lineage }),
+            createReadPdfTool({
+                workspaceFs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot }),
+                resolveWorkspaceRoot,
+                lineage,
+            }),
         ]);
 
         const code = 'return (await tools.read_pdf({ path: "data/inputs/f1/paper.pdf" })).totalPages;';
@@ -279,7 +287,12 @@ describe("a reference file", () => {
 
     function refTool(refStores: RefStoreDeps, id: string): Tool {
         const resolveWorkspaceRoot = (): Promise<string> => Promise.resolve(root);
-        const list = createScriptFileTools({ workspaceFs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot }), resolveWorkspaceRoot, scratch, refStores });
+        const list = createScriptFileTools({
+            workspaceFs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot }),
+            resolveWorkspaceRoot,
+            scratch,
+            refStores,
+        });
         const found = list.find((t) => t.id === id);
         if (found === undefined) throw new Error(`no tool ${id}`);
         return found;

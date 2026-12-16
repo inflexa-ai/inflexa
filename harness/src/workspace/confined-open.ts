@@ -166,7 +166,11 @@ async function entriesOf(directory: string, dirents: readonly Dirent[]): Promise
 }
 
 /** List the directory `relative` below `root` by the confinement rule. */
-export function listBelow(root: string, relative: string, rule: ConfinementRule = CONFINEMENT_RULE): ResultAsync<ConfinedOutcome<readonly ListedEntry[]>, FsError> {
+export function listBelow(
+    root: string,
+    relative: string,
+    rule: ConfinementRule = CONFINEMENT_RULE,
+): ResultAsync<ConfinedOutcome<readonly ListedEntry[]>, FsError> {
     return new ResultAsync(
         (async (): Promise<Result<ConfinedOutcome<readonly ListedEntry[]>, FsError>> => {
             const first = await openConfined(root, relative, rule);

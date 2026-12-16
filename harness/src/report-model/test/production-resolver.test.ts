@@ -320,10 +320,7 @@ describe("production resolver, the assert agreement with the fixture", () => {
         const hash = await writeArtifact("assert.csv", "gene,score\nBRCA1,0.104\n");
         const reference = valueRef("assert.csv", hash, "score", "gene", "BRCA1", { value: 0.1, tolerance: 0.01 });
 
-        const production = await createProductionResolver({ openArtifact: openOver(root) }).resolve(
-            reference,
-            snapshotOf([{ path: "assert.csv", hash }]),
-        );
+        const production = await createProductionResolver({ openArtifact: openOver(root) }).resolve(reference, snapshotOf([{ path: "assert.csv", hash }]));
         const fixture = await createFixtureResolver().resolve(reference, snapshotOf([{ path: "assert.csv", hash, rows }]));
 
         expect(production._unsafeUnwrap()).toEqual(fixture._unsafeUnwrap());
@@ -335,10 +332,7 @@ describe("production resolver, the assert agreement with the fixture", () => {
         const hash = await writeArtifact("assert2.csv", "gene,score\nBRCA1,0.104\n");
         const reference = valueRef("assert2.csv", hash, "score", "gene", "BRCA1", { value: 0.1, tolerance: 0.001 });
 
-        const production = await createProductionResolver({ openArtifact: openOver(root) }).resolve(
-            reference,
-            snapshotOf([{ path: "assert2.csv", hash }]),
-        );
+        const production = await createProductionResolver({ openArtifact: openOver(root) }).resolve(reference, snapshotOf([{ path: "assert2.csv", hash }]));
         const fixture = await createFixtureResolver().resolve(reference, snapshotOf([{ path: "assert2.csv", hash, rows }]));
 
         expect(production._unsafeUnwrapErr()).toEqual(fixture._unsafeUnwrapErr());
@@ -645,10 +639,7 @@ describe("production resolver, the numeric row filter", () => {
             locator: { column: "score", rowFilter: { column: "cluster", op: "eq", value: 3 } },
         };
 
-        const production = await createProductionResolver({ openArtifact: openOver(root) }).resolve(
-            reference,
-            snapshotOf([{ path: "cluster.csv", hash }]),
-        );
+        const production = await createProductionResolver({ openArtifact: openOver(root) }).resolve(reference, snapshotOf([{ path: "cluster.csv", hash }]));
         const fixture = await createFixtureResolver().resolve(reference, snapshotOf([{ path: "cluster.csv", hash, rows }]));
 
         expect(production._unsafeUnwrap()).toEqual({ type: "scalar", value: "0.90" });
@@ -660,10 +651,7 @@ describe("production resolver, the numeric row filter", () => {
         const hash = await writeArtifact("label.csv", "label,score\nc3,0.90\nc10,0.80\n");
         const reference = valueRef("label.csv", hash, "score", "label", "c10");
 
-        const result = await createProductionResolver({ openArtifact: openOver(root) }).resolve(
-            reference,
-            snapshotOf([{ path: "label.csv", hash }]),
-        );
+        const result = await createProductionResolver({ openArtifact: openOver(root) }).resolve(reference, snapshotOf([{ path: "label.csv", hash }]));
 
         expect(result._unsafeUnwrap()).toEqual({ type: "scalar", value: "0.80" });
     });

@@ -34,7 +34,18 @@ const DIRECT_READERS: Readonly<Record<string, string>> = {
     "tools/workspace/mutator.ts": "the landing of a confined write: it opens its staging file for a write",
 };
 
-const READ_FUNCTIONS = new Set(["readFile", "readFileSync", "open", "openSync", "createReadStream", "readdir", "readdirSync", "opendir", "opendirSync", "readSync"]);
+const READ_FUNCTIONS = new Set([
+    "readFile",
+    "readFileSync",
+    "open",
+    "openSync",
+    "createReadStream",
+    "readdir",
+    "readdirSync",
+    "opendir",
+    "opendirSync",
+    "readSync",
+]);
 
 function sourceFiles(dir: string): string[] {
     return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {

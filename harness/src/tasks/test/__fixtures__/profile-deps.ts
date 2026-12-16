@@ -29,7 +29,10 @@ export function runAuthorizerOf(revoked: string[]): DataProfileDeps["runAuthoriz
 /** The workspace filesystem and root resolver over one temp root. */
 export function workspaceOf(root: string): Pick<DataProfileDeps, "workspaceFs" | "resolveWorkspaceRoot"> {
     return {
-        workspaceFs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: (id) => Promise.resolve(join(root, id)) }),
+        workspaceFs: createWorkspaceFilesystem({
+            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+            resolveWorkspaceRoot: (id) => Promise.resolve(join(root, id)),
+        }),
         resolveWorkspaceRoot: (id) => Promise.resolve(join(root, id)),
     };
 }

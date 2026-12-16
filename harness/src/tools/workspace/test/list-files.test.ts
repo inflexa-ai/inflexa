@@ -29,7 +29,13 @@ describe("list_files", () => {
             resolveWorkspaceRoot: (id) => Promise.resolve(join(base, "analyses", id)),
             resolveProjectView: () =>
                 Promise.resolve({
-                    project: { sources: ["src1", "src2", "src3"].map((sourceId) => ({ sourceId, name: sourceId, root: { hostPath: join(base, "sources", sourceId) } })) },
+                    project: {
+                        sources: ["src1", "src2", "src3"].map((sourceId) => ({
+                            sourceId,
+                            name: sourceId,
+                            root: { hostPath: join(base, "sources", sourceId) },
+                        })),
+                    },
                     siblings: [],
                     readable: { kind: "all" },
                 }),

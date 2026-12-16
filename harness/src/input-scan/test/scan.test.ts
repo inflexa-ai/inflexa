@@ -25,7 +25,8 @@ function fakeFs(paths: readonly string[], bytesFor: (path: string) => Buffer = (
     return {
         readAccess: refusingReadAccess,
         readFile: () => okAsync<ReadFileResult>({ kind: "not_found" }),
-        readBytes: ({ path }) => okAsync<ReadBytesResult>(set.has(path) ? { kind: "ok", bytes: bytesFor(path), target: ownTarget(path) } : { kind: "not_found" }),
+        readBytes: ({ path }) =>
+            okAsync<ReadBytesResult>(set.has(path) ? { kind: "ok", bytes: bytesFor(path), target: ownTarget(path) } : { kind: "not_found" }),
         stat: () => okAsync<StatResult>({ kind: "not_found" }),
         list: ({ path }) => {
             const prefix = path === "" ? "" : `${path}/`;

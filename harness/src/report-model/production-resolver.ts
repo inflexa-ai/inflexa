@@ -551,7 +551,9 @@ async function hostReadCells(open: OpenArtifact, cap: number, path: string, iden
     // The decode slot is held from before the read, thus a read that waits for a slot holds no bytes.
     const held = await withDecodeSlot(undefined, async (run) => {
         // The bytes come from the handle of the decided file. A file that moved since its identity gives no cells.
-        const opened = await open(path, async ({ handle, stats }) => (signatureOf(stats) === identity.signature ? handle.readFile() : undefined)).catch(() => undefined);
+        const opened = await open(path, async ({ handle, stats }) => (signatureOf(stats) === identity.signature ? handle.readFile() : undefined)).catch(
+            () => undefined,
+        );
         const bytes = opened?.kind === "ok" ? opened.value : undefined;
         if (bytes === undefined) return undefined;
         const buffer = transferable(bytes);

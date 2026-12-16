@@ -175,7 +175,8 @@ function makePreviewTool(
     const tool = createPreviewReportTool({
         gateway,
         makeResolver: () => Promise.resolve(createFixtureResolver()),
-        resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+        resolveWorkspaceRoot: () => Promise.resolve(root),
+        readAccess: readAccessOver(root),
     });
     return { gateway, tool };
 }
@@ -223,7 +224,8 @@ describe("the gap return", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
         });
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
@@ -247,7 +249,8 @@ describe("the gap return", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
         });
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
@@ -288,7 +291,8 @@ describe("the pass path", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
         });
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
@@ -341,7 +345,8 @@ describe("the pass path", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             resolvePageAsset: () => packed,
         });
 
@@ -389,7 +394,8 @@ describe("the pass path", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
         });
         const { ctx, emitted } = ctxWithEmitted("t1");
 
@@ -566,7 +572,8 @@ describe("the staged asset", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
         });
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
@@ -674,7 +681,8 @@ describe("the staged table data", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
         });
         const assetsDir = join(root, "report-sessions", "t1", "assets");
 
@@ -725,7 +733,8 @@ describe("the figure containment", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
         });
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
@@ -766,7 +775,8 @@ describe("the unresolvable root", () => {
             makeResolver: () => {
                 return Promise.reject(new Error("the workspace root did not resolve"));
             },
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
         });
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
@@ -792,7 +802,8 @@ describe("the unresolved reference", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
         });
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
@@ -860,7 +871,8 @@ describe("the slots of a chart", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
         });
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
@@ -881,7 +893,8 @@ describe("the slots of a chart", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
         });
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
@@ -1076,7 +1089,8 @@ describe("the session refusal", () => {
         const tool = createPreviewReportTool({
             gateway: makeFakeGateway(),
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
         });
         // The default fixture scope is an analysis scope with no thread id.
         const { ctx } = makeToolContext();
@@ -1094,7 +1108,8 @@ describe("the session refusal", () => {
         const tool = createPreviewReportTool({
             gateway: makeFakeGateway(),
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
         });
 
         const result = (await tool.execute({}, ctxForThread("absent")))._unsafeUnwrap();
@@ -1113,7 +1128,8 @@ describe("the session refusal", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
         });
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
@@ -1155,7 +1171,8 @@ describe("the result detail", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
         });
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
@@ -1171,7 +1188,8 @@ describe("the result detail", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
         });
 
         expect(detailOf(tool, { outcome: "stamp-failed", pagePath: join(root, "page.html"), detail: "the store is down" })).toBe("stamp-failed");
@@ -1193,7 +1211,8 @@ describe("the hosted view", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             makeSessionPages: (s) => {
                 scope = s;
                 return grantingPublisher;
@@ -1226,7 +1245,8 @@ describe("the hosted view", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             makeSessionPages: () => ({ mintSessionPageAccess: () => errAsync({ status: 403, error: { message: "no grant" } }) }),
         });
 
@@ -1246,7 +1266,8 @@ describe("the hosted view", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             makeSessionPages: () => new UnavailableSessionPagePublisher(),
         });
 
@@ -1268,7 +1289,8 @@ describe("the hosted view", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             makeSessionPages: () => ({ mintSessionPageAccess: () => new ResultAsync(Promise.reject(new Error("the grant surface is down"))) }),
         });
 
@@ -1288,7 +1310,8 @@ describe("the hosted view", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             makeSessionPages: () => {
                 throw new Error("the publisher did not build");
             },
@@ -1325,7 +1348,8 @@ describe("the report observation", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             provenance: { emitSessionEvent: (event) => events.push(event) },
         });
 
@@ -1354,7 +1378,8 @@ describe("the report observation", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             provenance: { emitSessionEvent: (event) => events.push(event) },
         });
 
@@ -1372,7 +1397,8 @@ describe("the report observation", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             provenance: {
                 emitSessionEvent: () => {
                     throw new Error("the recorder is down");
@@ -1426,7 +1452,8 @@ describe("the provenance export", () => {
         return createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             provenance: readExport ? { readExport } : undefined,
         });
     }
@@ -1497,7 +1524,8 @@ describe("the provenance export", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             provenance: { emitSessionEvent: (event) => events.push(event) },
         });
 
@@ -1538,7 +1566,8 @@ describe("the provenance export", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             provenance: {
                 readExport: () => {
                     throw new Error("the document store is down");
@@ -1580,7 +1609,8 @@ describe("the thread title", () => {
         const tool = createPreviewReportTool({
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root),
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             threads,
         });
         return (await tool.execute({}, ctxWithEmitted("t1").ctx))._unsafeUnwrap();

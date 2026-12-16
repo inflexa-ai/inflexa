@@ -386,7 +386,11 @@ describe("run_script with a scratch directory", () => {
             sessionDir: conversationSessionDir,
             provenance: { emitSessionEvent: (event) => events.push(event) },
         });
-        const fileTools = createScriptFileTools({ workspaceFs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot }), resolveWorkspaceRoot, scratch });
+        const fileTools = createScriptFileTools({
+            workspaceFs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot }),
+            resolveWorkspaceRoot,
+            scratch,
+        });
         const { ctx, emitted } = makeToolContext();
         const session = makeSession({ scope: { kind: "analysis", analysisId: "analysis-001", projectId: "p1", threadId: THREAD } });
         return { tool: createRunScriptTool([...fileTools, pubmed], {}, { scratch }), ctx: { ...ctx, invocationId: "toolu_1", session }, emitted };

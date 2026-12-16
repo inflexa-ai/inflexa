@@ -358,7 +358,10 @@ async function renderToWorkspace(args: {
     // A source outside the view refuses before any write, thus no page lands for it. The copies below read each byte
     // through an open of the access component.
     const sources = [...reportFiles.values()];
-    const decided = await args.readAccess.allows(args.session, sources.map((file) => file.path));
+    const decided = await args.readAccess.allows(
+        args.session,
+        sources.map((file) => file.path),
+    );
     if (decided.isErr()) return err({ kind: "fs", error: decided.error });
     const refused = sources[decided.value.findIndex((decision) => decision.kind !== "ok")];
     if (refused !== undefined) return err({ kind: "figure-out-of-scope", blockId: refused.blockId, path: refused.path });

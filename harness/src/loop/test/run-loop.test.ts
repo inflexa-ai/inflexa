@@ -891,7 +891,10 @@ describe("runLoop — the order of tool calls", () => {
             writeFileSync(join(workingDir, "output", "notes.md"), "alpha beta");
             const editFile = createEditFileTool({
                 mutator: createWorkspaceMutator({ workspaceRoot, analysisId: "analysis-001", workingDir }),
-                workspaceFilesystem: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: (id) => Promise.resolve(join(root, id)) }),
+                workspaceFilesystem: createWorkspaceFilesystem({
+                    resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                    resolveWorkspaceRoot: (id) => Promise.resolve(join(root, id)),
+                }),
                 workingDir,
                 intents: { put: () => okAsync(undefined), get: () => okAsync(null) },
             });

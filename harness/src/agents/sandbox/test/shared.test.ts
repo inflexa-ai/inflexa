@@ -533,7 +533,10 @@ describe("createSandboxAgent — the lineage of the workspace reads", () => {
         const def = createSandboxAgent(
             {
                 ...base,
-                workspaceFs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: () => Promise.resolve(root) }),
+                workspaceFs: createWorkspaceFilesystem({
+                    resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                    resolveWorkspaceRoot: () => Promise.resolve(root),
+                }),
                 lineageCollector: collector,
                 step: { ...base.step, workspaceRoot: root },
             },
@@ -617,7 +620,10 @@ describe("createSandboxAgent — the lineage of the workspace reads", () => {
         const def = createSandboxAgent(
             {
                 ...base,
-                workspaceFs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: () => Promise.resolve(root) }),
+                workspaceFs: createWorkspaceFilesystem({
+                    resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                    resolveWorkspaceRoot: () => Promise.resolve(root),
+                }),
                 step: { ...base.step, workspaceRoot: root },
             },
             spec,

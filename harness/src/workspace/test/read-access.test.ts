@@ -58,9 +58,14 @@ function accessFor(logger: Logger, resolveProjectView?: ResolveProjectView): Rea
             resolveProjectView ??
             ((session, ask) => {
                 const view = views[session.identity.user] ?? EMPTY_PROJECT_VIEW;
-                const project = view.project === undefined ? undefined : { sources: view.project.sources.map((source) => ({ ...source, root: { hostPath: roots.src1 ?? "" } })) };
+                const project =
+                    view.project === undefined
+                        ? undefined
+                        : { sources: view.project.sources.map((source) => ({ ...source, root: { hostPath: roots.src1 ?? "" } })) };
                 // The embedder names each asked analysis of the project that the person can read: C, never D of another project.
-                const asked = (ask?.analysisIds ?? []).filter((id) => id === "C" && view.readable.kind !== "only").map((id) => ({ analysisId: id, name: "Cohort C" }));
+                const asked = (ask?.analysisIds ?? [])
+                    .filter((id) => id === "C" && view.readable.kind !== "only")
+                    .map((id) => ({ analysisId: id, name: "Cohort C" }));
                 return Promise.resolve({ ...view, project, siblings: [...view.siblings, ...asked] });
             }),
         logger,
@@ -97,11 +102,19 @@ describe("ReadAccess: each root, each operation", () => {
     it("reads the own tree, a source, and a listed sibling, and marks only the sibling", async () => {
         const access = accessFor(recordingLogger().logger);
         const own = await readText(access, "/A/runs/r1/de/work/output/de.csv");
-        expect(own).toMatchObject({ kind: "ok", value: "gene,padj\nA,0.01\n", target: { canonical: "/A/runs/r1/de/work/output/de.csv", root: { kind: "own" } } });
+        expect(own).toMatchObject({
+            kind: "ok",
+            value: "gene,padj\nA,0.01\n",
+            target: { canonical: "/A/runs/r1/de/work/output/de.csv", root: { kind: "own" } },
+        });
         expect(own.kind === "ok" ? own.target.fromAnalysis : "absent").toBeUndefined();
 
         const source = await readText(access, "/project/src1/raw/a.fastq");
-        expect(source).toMatchObject({ kind: "ok", value: "@read\nACGT\n", target: { canonical: "/project/src1/raw/a.fastq", root: { kind: "source", sourceId: "src1" } } });
+        expect(source).toMatchObject({
+            kind: "ok",
+            value: "@read\nACGT\n",
+            target: { canonical: "/project/src1/raw/a.fastq", root: { kind: "source", sourceId: "src1" } },
+        });
         expect(source.kind === "ok" ? source.target.fromAnalysis : "absent").toBeUndefined();
 
         const sibling = await readText(access, "/B/runs/r1/de/work/output/de.csv");
@@ -112,7 +125,10 @@ describe("ReadAccess: each root, each operation", () => {
 
     it("asks the port for a readable analysis that the list does not name", async () => {
         const access = accessFor(recordingLogger().logger);
-        expect(await readText(access, "/C/runs/r1/de/work/output/de.csv")).toMatchObject({ kind: "ok", target: { fromAnalysis: { analysisId: "C", name: "Cohort C" } } });
+        expect(await readText(access, "/C/runs/r1/de/work/output/de.csv")).toMatchObject({
+            kind: "ok",
+            target: { fromAnalysis: { analysisId: "C", name: "Cohort C" } },
+        });
     });
 
     it("refuses an analysis of another project, before any read", async () => {
@@ -184,14 +200,19 @@ describe("ReadAccess: each root, each operation", () => {
             const view = views[session.identity.user] ?? EMPTY_PROJECT_VIEW;
             return Promise.resolve({ ...view, siblings: [...view.siblings, ...asked] });
         };
-        const decisions = (await accessFor(recordingLogger().logger, counting).allows(sessionOf(), ["/A/x.csv", "/B/y.csv", "/C/z.csv", "/D/w.csv"]))._unsafeUnwrap();
+        const decisions = (
+            await accessFor(recordingLogger().logger, counting).allows(sessionOf(), ["/A/x.csv", "/B/y.csv", "/C/z.csv", "/D/w.csv"])
+        )._unsafeUnwrap();
         expect(decisions.map((decision) => decision.kind)).toEqual(["ok", "ok", "ok", "out_of_scope"]);
         expect(calls).toBe(1);
     });
 
     it("gives a failure of the port as an error of the read, with no fallback", async () => {
-        const failed = await accessFor(recordingLogger().logger, () => Promise.reject(new Error("down"))).open(sessionOf(), "/project/src1/raw/a.fastq", { kind: "file" }, () =>
-            Promise.resolve("read"),
+        const failed = await accessFor(recordingLogger().logger, () => Promise.reject(new Error("down"))).open(
+            sessionOf(),
+            "/project/src1/raw/a.fastq",
+            { kind: "file" },
+            () => Promise.resolve("read"),
         );
         expect(failed._unsafeUnwrapErr()).toMatchObject({ type: "read_failed", op: "readAccess.view" });
     });
@@ -202,7 +223,15 @@ describe("ReadAccess: each root, each operation", () => {
         expect(records).toEqual([
             {
                 msg: "a read is refused",
-                fields: { user: "u-member", analysisId: "A", projectId: "P", agentId: "conversation-agent", root: "/B", path: "/B/.sandbox/exec-records/x.json", reason: "private" },
+                fields: {
+                    user: "u-member",
+                    analysisId: "A",
+                    projectId: "P",
+                    agentId: "conversation-agent",
+                    root: "/B",
+                    path: "/B/.sandbox/exec-records/x.json",
+                    reason: "private",
+                },
             },
         ]);
         expect(JSON.stringify(records)).not.toContain("secret-token");
@@ -219,7 +248,15 @@ describe("resolveSessionRoot", () => {
             },
             resolveProjectView: ((session) =>
                 Promise.resolve({
-                    project: { sources: [{ sourceId: session.scope.kind === "source" ? session.scope.sourceId : "", name: "x", root: { hostPath: `/sources/${session.scope.kind === "source" ? session.scope.sourceId : ""}` } }] },
+                    project: {
+                        sources: [
+                            {
+                                sourceId: session.scope.kind === "source" ? session.scope.sourceId : "",
+                                name: "x",
+                                root: { hostPath: `/sources/${session.scope.kind === "source" ? session.scope.sourceId : ""}` },
+                            },
+                        ],
+                    },
                     siblings: [],
                     readable: { kind: "only", analysisIds: [] },
                 })) satisfies ResolveProjectView,

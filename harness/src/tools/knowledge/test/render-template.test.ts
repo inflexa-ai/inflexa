@@ -65,7 +65,10 @@ describe("render_template", () => {
     async function workspace() {
         const root = await mkdtemp(join(tmpdir(), "render-template-"));
         roots.push(root);
-        return { root, fs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: () => Promise.resolve(root) }) };
+        return {
+            root,
+            fs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: () => Promise.resolve(root) }),
+        };
     }
 
     it("renders a template directory of the workspace", async () => {

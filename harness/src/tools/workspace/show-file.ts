@@ -65,7 +65,15 @@ export function createShowFileTool(workspaceFs: WorkspaceFilesystem): Tool<z.inf
         describeCall: ({ files }) => (files.length === 1 ? presentFirst(files, "the shown file").path : `${files.length} files`),
         execute: async (input, ctx): Promise<Result<ShowFileOutput, ToolError>> => {
             const absolute = input.files.filter((file) => file.path.startsWith("/"));
-            const decisions = absolute.length === 0 ? [] : unwrapOrThrow(await workspaceFs.readAccess.allows(ctx.session, absolute.map((file) => file.path)));
+            const decisions =
+                absolute.length === 0
+                    ? []
+                    : unwrapOrThrow(
+                          await workspaceFs.readAccess.allows(
+                              ctx.session,
+                              absolute.map((file) => file.path),
+                          ),
+                      );
             const decided = new Map(absolute.map((file, index) => [file.path, decisions[index]]));
             const entries: Omit<FileReferenceEntryData, "runId">[] = [];
             for (const file of input.files) {
