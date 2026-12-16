@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { errAsync, okAsync, ResultAsync } from "neverthrow";
 
-import type { DataProfileView, RunDetail, RunSummary } from "../../../api/runs.ts";
+import type { RunDetail, RunSummary } from "../../../api/runs.ts";
 import type { ClientError } from "../../../client/api.ts";
 import { __resetNoticesForTest, __pendingNoticeCountForTest, currentNotice, notify } from "../notice.ts";
 import { __resetSidebarLiveForTest, refreshSidebarData, type RefreshOpts } from "../sidebar_live.ts";
@@ -22,7 +22,6 @@ const runDetail = (run: RunSummary): RunDetail => runDetailFixture(run);
 function optsFor(runs: RunSummary[]): RefreshOpts {
     return {
         ready: () => true,
-        loadProfile: () => okAsync<DataProfileView>({ status: null }),
         loadRuns: () => okAsync(runs),
         loadActiveRuns: () => okAsync(runs),
         loadRun: (_analysisId, runId) => okAsync(runDetail(runs.find((run) => run.runId === runId) ?? runRow({ runId }))),

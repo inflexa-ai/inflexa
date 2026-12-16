@@ -9,7 +9,7 @@ import { MessageBlock, resolveRunCardState } from "../message_block.tsx";
 import { __resetSidebarLiveForTest, refreshSidebarData, type RefreshOpts } from "../../hooks/sidebar_live.ts";
 import { loadMessages, messages, promptHistory, resetHotState } from "../../hooks/conversation.ts";
 import type { ChatMessage } from "@inflexa-ai/harness/contracts/index.js";
-import type { DataProfileView, RunDetail, RunSummary } from "../../../api/runs.ts";
+import type { RunDetail, RunSummary } from "../../../api/runs.ts";
 import type { ClientError } from "../../../client/api.ts";
 import type { Part } from "../../../types/session.ts";
 import { hasDigitRatio } from "../../../test_support/text_shapes.ts";
@@ -67,7 +67,6 @@ function runDetail(runId: string): RunDetail {
 function optsFor(runs: RunSummary[], opts: { runsFail?: boolean } = {}): RefreshOpts {
     return {
         ready: () => true,
-        loadProfile: () => okAsync<DataProfileView>({ status: null }),
         loadRuns: () => (opts.runsFail ? errAsync(READ_FAILED) : okAsync(runs)),
         loadActiveRuns: () => (opts.runsFail ? errAsync(READ_FAILED) : okAsync(runs)),
         loadRun: (_analysisId, runId) => okAsync(runDetail(runId)),

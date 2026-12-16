@@ -137,11 +137,6 @@ export function pauseWordOf(work: PausedWork): "paused" | "retrying" {
     return work.waiting.some((wait) => wait.state === "paused") ? "paused" : "retrying";
 }
 
-/** The paused item of the data profile of the open analysis. An analysis has one profile. */
-export function pausedProfileOf(analysisId: string | null | undefined): PausedWork | undefined {
-    return pausedItemsOf(analysisId).find((work) => work.kind === "profile");
-}
-
 /** The read of {@link refreshPausedWork}. Tests replace it. */
 export type PausedWorkReadOpts = {
     /** Real: `GET {A}/paused-work`. */

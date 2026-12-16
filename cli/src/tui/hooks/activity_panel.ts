@@ -31,10 +31,6 @@ import { present } from "../../lib/present.ts";
  *
  * Tagged by kind rather than the bare id: a run id and an analysis id come from separate spaces that
  * nothing forces apart, and a key that cannot collide across kinds by construction costs one prefix.
- *
- * A profile keys on its ANALYSIS, not on the workflow id it reports activity through. The workflow id
- * is `null` until the body records it and changes again on a re-profile, so keying on it would move a
- * focused profile out from under the reader mid-flight; the analysis is the thing the reader focused.
  */
 function subjectKey(subject: PanelSubject): string {
     switch (subject.kind) {
@@ -42,8 +38,6 @@ function subjectKey(subject: PanelSubject): string {
             return `run:${subject.run.runId}`;
         case "call":
             return `call:${subject.call.id}`;
-        case "profile":
-            return `profile:${subject.profile.analysisId}`;
         default: {
             const exhaustive: never = subject;
             throw new Error(`unhandled panel subject: ${JSON.stringify(exhaustive)}`);
@@ -56,8 +50,7 @@ const [focusedKey, setFocusedKey] = createSignal<string | null>(null);
 const [dismissed, setDismissed] = createSignal(false);
 /**
  * The focused subject's live activity, keyed by step id — one entry per step the subscription has
- * heard from, each holding that step's latest report. A profile reports under a single synthetic step
- * id, so its map holds exactly one entry; a run's holds one per step it has heard from.
+ * heard from, each holding that step's latest report.
  *
  * Insertion order is REPORT RECENCY (a re-report is deleted before it is re-set), which is what
  * {@link focusedSubjectActivity} reads to pick between steps running concurrently. A fresh `Map` per
@@ -78,8 +71,7 @@ const [stepActivity, setStepActivity] = createSignal<ReadonlyMap<string, StepAct
  * The stale preference is deliberately left alone rather than rewritten: {@link focusNextSubject}
  * reads THIS accessor, so navigation always steps from the subject the user can actually see.
  *
- * Falling to index 0 respects the set's own ordering — runs newest-first, then the profile — so an
- * auto-advance never lands on a background parity profile while a run the user launched is still live.
+ * Falling to index 0 respects the set's own ordering: runs newest-first, then the background calls.
  */
 export const focusedSubject = createMemo((): PanelSubject | null => {
     const subjects = activeSubjects();
@@ -95,19 +87,13 @@ export const focusedSubject = createMemo((): PanelSubject | null => {
  * The stream the focused subject's activity arrives on, or `null` when there is nothing to subscribe
  * to — and the ONLY thing about the focused subject the subscription is allowed to depend on.
  *
- * A run's stream is its run id; a profile's is the workflow id its ledger row records. Both are what
- * {@link ActivitySubscription.runId} takes, which is the whole payoff of resolving the id in the
- * store: the subscription needs one code path, not one per kind.
- *
- * A profile whose row records no workflow id yet resolves to `null`, so no subscription opens and the
- * subject renders with no activity line. That is a normal state — the body writes its id as its first
- * durable step — and is deliberately not logged as a failure.
+ * A run's stream is its run id, which {@link ActivitySubscription.runId} takes.
  *
  * {@link focusedSubject} mints a fresh object on every sidebar refresh (see the assembly in
  * `refreshSidebarData`), so an effect tracking it would tear down and re-open the stream on every poll
  * tick, replaying the subject's whole history each time for work that has not changed. Narrowing to a
  * string lets Solid's referential equality stop the propagation: this re-fires only when focus
- * genuinely moves or a re-profile records a new workflow id, which is exactly the subscription's
+ * genuinely moves, which is exactly the subscription's
  * lifetime.
  */
 const focusedStreamId = createMemo((): string | null => {
@@ -116,8 +102,6 @@ const focusedStreamId = createMemo((): string | null => {
     switch (subject.kind) {
         case "run":
             return subject.run.runId;
-        case "profile":
-            return subject.profile.workflowId;
         // A background call reports no step activity: its tool block in the transcript shows what it does.
         case "call":
             return null;
@@ -135,8 +119,7 @@ const focusedStreamId = createMemo((): string | null => {
  * panel renders is a display shape (`RunStepView`) that carries no step id, so an activity cannot be
  * joined back to a frontier row. A step's own terminal report is the honest substitute — the
  * workflow emits `complete` / `failed` as the last thing it says about itself, so a step whose
- * latest report is one of those is no longer describing work in flight. A profile's single synthetic
- * step reports its terminal the same way, so the same rule settles it.
+ * latest report is one of those is no longer describing work in flight.
  *
  * Declared as an exhaustive `Record<StepPhase, boolean>` rather than a set literal (the
  * `RUN_STATUS_TERMINAL` idiom) so a phase added to the harness contract is a compile error here
@@ -184,17 +167,11 @@ export const focusedSubjectPosition = createMemo((): number => {
  * the one that answers "what is happening right now".
  */
 export const focusedSubjectActivity = createMemo((): string | null => {
-    // No stream means no subscription, so nothing can be attributed to this subject — which is also
-    // what renders a profile with no recorded workflow id as a subject with no activity line.
+    // No stream means no subscription, so nothing can be attributed to this subject.
     if (focusedStreamId() === null) return null;
     let live: StepActivityPart | null = null;
-    // Deliberately NOT filtered by the part's own `runId`. A profile's parts carry a constant literal
-    // as that field — the same string for every analysis — and the harness contract states normatively
-    // that consumers must not key on it, so comparing it against the focused subject's identity would
-    // discard every profile activity. The comparison would be redundant besides: the subscription is
-    // scoped to one workflow and its children, so every delivered part belongs to the focused subject
-    // by construction. `activity_panel.test.ts` pins that invariant — a part carrying a foreign identifier
-    // must still show — so re-adding the check fails a test instead of silently breaking profiles.
+    // Deliberately NOT filtered by the part's own `runId`: the subscription is scoped to one workflow and its
+    // children, so every delivered part belongs to the focused subject by construction.
     //
     // Later entries are more recently reported, so the last survivor of the scan wins.
     for (const part of stepActivity().values()) {
@@ -241,14 +218,9 @@ export function restoreActivityPanel(): void {
 
 /** Call-time parameters of one {@link ActivityPanelOpts.subscribeActivity}. */
 export type ActivitySubscription = {
-    /** The analysis whose run or profile this is: the stream route lives under it. */
+    /** The analysis whose run this is: the stream route lives under it. */
     readonly analysisId: string;
-    /**
-     * The stream to observe. Named for a run because that is the route's own path segment, where the
-     * two coincide: an analysis run's stream id IS its run id. A profile deliberately passes its
-     * recorded workflow id here — the stream is keyed by the workflow that writes it, and a profile's
-     * workflow is not a run.
-     */
+    /** The stream to observe: the run id, the route's own path segment. */
     readonly runId: string;
     /**
      * Receives each step activity the subject reports. The harness reader folds its reconciling parts
@@ -427,8 +399,8 @@ function joinNames(names: readonly string[]): string {
  * Abort the run that the panel shows, behind a confirmation, and report what the cancel really did.
  * Resolves when the flow ends: a decline, a skipped call, or the handled outcome.
  *
- * Returns at once when no analysis is open, when no subject shows, when the subject is a data profile
- * (the run canceler cancels analysis runs only), or when the cancel request of that run is still open.
+ * Returns at once when no analysis is open, when no subject shows, when the subject is not a run, or when the
+ * cancel request of that run is still open.
  *
  * The run id and the name are read ONE time, before the confirmation. The focus can move while the
  * dialog is open (the run ends and the panel advances), and the abort must go to the run the user

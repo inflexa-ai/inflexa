@@ -10,7 +10,6 @@ import { RunBlock } from "../components/run_block.tsx";
 import { ScrollPane } from "../components/scroll_pane.tsx";
 import {
     activeRunProgress,
-    profileSnapshot,
     runsSnapshot,
     absTime,
     absTimeShort,
@@ -22,7 +21,7 @@ import {
     RUN_STATUS_TERMINAL,
 } from "../hooks/sidebar_live.ts";
 import type { ActiveRunProgress } from "../hooks/sidebar_live.ts";
-import { pausedProfileOf, pausedRunOf, pauseWordOf } from "../hooks/pauses.ts";
+import { pausedRunOf, pauseWordOf } from "../hooks/pauses.ts";
 import type { PausedWork } from "../../api/paused_work.ts";
 import { agentModels, bootState } from "../hooks/boot.ts";
 import { chatStatus } from "../hooks/status.ts";
@@ -55,15 +54,13 @@ import { formatIecBytes } from "../../lib/bytes.ts";
 export type SidebarProps = {
     /** Live message count (the chat's message-store length). */
     messageCount: Accessor<number>;
-    /** Open the data-profile details view (wired to the DATA PROFILE section's click + leader key). */
-    onOpenProfile?: () => void;
     /** Open the runs details view (wired to the RUNS section's click + leader key). */
     onOpenRuns?: () => void;
     /**
      * Open the usage breakdown dialog (wired to the USAGE section's click).
      *
-     * Click only, deliberately: the section click is the affordance DATA PROFILE and RUNS already
-     * teach, so a user who has learned it reaches for it here without being told. No chord is
+     * Click only, deliberately: the section click is the affordance RUNS already
+     * teaches, so a user who has learned it reaches for it here without being told. No chord is
      * reserved for it — an unused keybinding is a claim on the keymap that has to be paid for
      * whether or not anyone presses it, and one can be added later against the live map.
      */
@@ -79,7 +76,7 @@ export type SidebarProps = {
 };
 
 /**
- * The DATA PROFILE / RUNS line descriptor: an optional status-colored glyph (`null` for the muted
+ * The rail line descriptor: an optional status-colored glyph (`null` for the muted
  * placeholder states) beside muted meta text, mirroring the RUNS row + `RunBlock` step shape (colored
  * glyph, muted label). Keeping it a value the render maps over keeps the state ladder in one
  * exhaustive place rather than scattered across JSX branches.
@@ -129,12 +126,6 @@ function RailLiveLine(props: { line: LiveLine }): JSX.Element {
             </Show>
         </>
     );
-}
-
-/** First non-empty line of an error, clamped to the rail's one-line budget; a sane label when empty. */
-function firstLine(error: string | null): string {
-    const line = (error ?? "").split("\n", 1)[0]?.trim() ?? "";
-    return line.length > 0 ? line : "failed";
 }
 
 /** How many meter cells the transfer bar carries, in the notation of the RUNS progress embed. */
@@ -302,63 +293,6 @@ function packageLinesOf(pending: readonly PendingAddLine[], flights: readonly St
 }
 
 /**
- * Map a {@link ProfileSnapshot} to its display line: muted placeholders, warn "profiling…", success count+age, error
- * one-liner. A running profile that waits in a pause reads `paused` or `retrying…` instead, because its row still
- * reads `running` and "profiling…" would claim work that does not go on. The details view gives the cause.
- */
-function profileLineOf(snap: ReturnType<typeof profileSnapshot>, paused: PausedWork | undefined): LiveLine {
-    switch (snap.kind) {
-        case "not_ready":
-            return { glyph: null, role: "fgMuted", text: "runtime not ready" };
-        case "unavailable":
-            return { glyph: null, role: "fgMuted", text: "unavailable" };
-        case "absent":
-            return { glyph: null, role: "fgMuted", text: "not profiled" };
-        case "loaded": {
-            const p = snap.profile;
-            switch (p.status) {
-                case "pending":
-                case "running":
-                    if (paused !== undefined) {
-                        const word = pauseWordOf(paused);
-                        return {
-                            glyph: GLYPHS.warning,
-                            role: "warning",
-                            text: word === "paused" ? "paused" : `retrying${GLYPHS.ellipsis}`,
-                        };
-                    }
-                    return {
-                        glyph: GLYPHS.warning,
-                        role: "warning",
-                        text: `profiling${GLYPHS.ellipsis}`,
-                    };
-                case "completed": {
-                    const n = p.result?.partition?.keptFiles ?? p.result?.files?.length ?? 0;
-                    // Absolute local completed time (not a compact relative age): a finished profile is a
-                    // durable record read long after "8h ago" lost its anchor, so the rail matches the
-                    // details dialog. It may soft-wrap on long locales — acceptable in the fixed-width rail.
-                    return {
-                        glyph: GLYPHS.check,
-                        role: "success",
-                        text: `${n} file${n === 1 ? "" : "s"} ${GLYPHS.middot} ${absTime(p.completedAt)}`,
-                    };
-                }
-                case "failed":
-                    return { glyph: GLYPHS.cross, role: "error", text: firstLine(p.error) };
-                default: {
-                    const _exhaustive: never = p.status;
-                    return { glyph: null, role: "fgMuted", text: String(_exhaustive) };
-                }
-            }
-        }
-        default: {
-            const _exhaustive: never = snap;
-            return { glyph: null, role: "fgMuted", text: String(_exhaustive) };
-        }
-    }
-}
-
-/**
  * One MODELS-section row: an agent's currently-running model and effort (an em dash until the runtime
  * installs the switch), and — when a switch is scheduled behind in-flight agent work — a warn-colored
  * pending line naming the model and effort that will take effect once the work settles. Reads the live
@@ -472,7 +406,7 @@ export type UsageSection = { kind: "message"; text: string } | { kind: "figure";
  * The LABELLED form throughout, per the section's own capability spec: consumption is what this
  * section is FOR — the only rail section whose entire subject is a number — so it is read
  * deliberately rather than scanned and can afford the words. The compact arrow form is reserved for
- * the figures DECORATING the DATA PROFILE and RUNS rows, where the subject is the entity and words
+ * the figures DECORATING the RUNS rows, where the subject is the entity and words
  * would crowd the name they annotate.
  *
  * Nothing here adds anything to anything. The cache counts are breakdowns OF input and the reasoning
@@ -497,7 +431,7 @@ export function usageSectionOf(totals: UsageTotals): UsageSection {
 }
 
 /**
- * The one-line figure a tracked entity — the data profile, a run row — carries beneath its own line,
+ * The one-line figure a tracked entity — a run row — carries beneath its own line,
  * or `null` when it carries none at all.
  *
  * Three states from two facts. A reported figure is data-toned. Calls recorded whose providers
@@ -578,7 +512,7 @@ function Section(props: { label: string; value?: string; children: JSX.Element; 
         return props.label.length + space.sm + chars.length <= RAIL_CONTENT_WIDTH;
     };
     // The arrow reads `props.onActivate` at click time (reactive-safe, and the section activation is
-    // inert on the sections that pass none — only DATA PROFILE / RUNS / USAGE supply a callback).
+    // inert on the sections that pass none — only RUNS / USAGE supply a callback).
     return (
         <box flexDirection="column" paddingTop={1} onMouseUp={() => props.onActivate?.()}>
             <Show
@@ -643,13 +577,13 @@ export function AgentRow(props: { agent: AgentInstance; onOpen?: (agent: AgentIn
 
 /**
  * The toggleable sidebar (full-height; spans the main row beside both the stream and the input).
- * Fixed width (`size.railWidth`), NOT mouse-resizable. Six sections in fixed order — SESSION,
- * ANALYSIS, DATA PROFILE, RUNS, USAGE, MODELS. The first four follow the pipeline (the analysis's
- * inputs feed the DATA PROFILE, and the profile feeds the RUNS); USAGE then reports what all of that
+ * Fixed width (`size.railWidth`), NOT mouse-resizable. Sections in fixed order — SESSION,
+ * ANALYSIS, RUNS, USAGE, MODELS. The first three follow the work (the analysis and the sources of its
+ * project feed the RUNS); USAGE then reports what all of that
  * work consumed, and MODELS closes with the models it ran on — the accounting reads after the work it
  * accounts for, and the configuration footer stays last.
  *
- * ANALYSIS and USAGE render live SQLite-backed data; SESSION, DATA PROFILE and RUNS render live
+ * ANALYSIS and USAGE render live SQLite-backed data; SESSION and RUNS render live
  * Postgres data from the `thread` / `sidebar_live` stores, and MODELS the boot store (each snapshot
  * degrades gracefully before boot / on a read failure). Nothing here is mock.
  *
@@ -659,8 +593,7 @@ export function AgentRow(props: { agent: AgentInstance; onOpen?: (agent: AgentIn
  * former alone understates by orders of magnitude. That is a different reading from the session grain
  * `inflexa usage sessions` reports, which excludes runs so the grains still partition the analysis
  * total; the containment is visible rather than concealed because each run's own figure sits directly
- * above. The data profile is in NEITHER: its calls carry no thread, so its figures have exactly one
- * home, which is the DATA PROFILE section.
+ * above.
  *
  * USAGE reads the usage ledger of the server (`GET {A}/usage`), which is SQLite and needs nothing
  * behind the booted runtime, so it neither gates on boot state nor arms a timer of its own: the figures
@@ -715,7 +648,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     };
     // The bound thread's row, or null in every degraded kind — the SESSION section renders those as
     // muted placeholders rather than a title it does not have. The store (`hooks/thread.ts`) owns the
-    // read; the rail only reads its snapshot, the same split as DATA PROFILE / RUNS.
+    // read; the rail only reads its snapshot, the same split as RUNS.
     const thread = createMemo((): ThreadSummary | null => {
         const snap = openThread();
         return snap.kind === "loaded" ? snap.thread : null;
@@ -806,23 +739,14 @@ export function Sidebar(props: SidebarProps): JSX.Element {
         return section.kind === "message" ? section.text : null;
     });
 
-    // The data profile's own figures, taken from the snapshot the live store already publishes rather
-    // than read again here: the same totals feed the details dialog, whose composer is a pure
-    // snapshot→lines function, so one read behind one generation guard serves both.
-    const profileFigure = createMemo((): EntityFigure | null => {
-        const snap = profileSnapshot();
-        return entityFigureOf(snap.kind === "loaded" ? snap.usage : undefined);
-    });
-
     // The transfer rows and the package rows ride the gate store's poll: memos,
     // not bare accessors, because a row and its meter must describe the SAME
     // read — two independent calls could straddle a poll tick and disagree.
     const transferLines = createMemo(() => transferLinesOf(transferReports()));
     const packageRows = createMemo(() => packageLinesOf(pendingAddLines(), storeFlightLines(), props.onOpenFailedFlight));
 
-    // DATA PROFILE / RUNS live data comes from the module store (see `hooks/sidebar_live.ts`), which
-    // `App` refreshes on lifecycle edges + a bounded poll. The sidebar only reads the snapshots.
-    const profileLine = createMemo(() => profileLineOf(profileSnapshot(), pausedProfileOf(ws.analysis?.id)));
+    // RUNS live data comes from the module store (see `hooks/sidebar_live.ts`), which `App` refreshes on
+    // lifecycle edges + a bounded poll. The sidebar only reads the snapshots.
     const recentRuns = createMemo((): RunSummary[] => {
         const s = runsSnapshot();
         if (s.kind !== "loaded") return [];
@@ -902,9 +826,8 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                                         </text>
                                     </Show>
                                     {/* The absolute created time, not a compact age: a session is a durable
-                                    record the user comes back to, and the rail matches the vocabulary the
-                                    completed-profile line already uses. It may soft-wrap on long locales —
-                                    accepted in the fixed-width rail, as it is there. */}
+                                    record the user comes back to, and the rail matches the vocabulary of the
+                                    detail dialogs. It may soft-wrap on long locales — accepted in the fixed-width rail. */}
                                     <text fg={theme().fgMuted}>
                                         {absTime(t.createdAt)} {GLYPHS.middot} {props.messageCount()} msgs
                                     </text>
@@ -985,17 +908,6 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                         <For each={packageRows()}>{(line) => <RailLiveLine line={line} />}</For>
                     </Section>
                 </Show>
-
-                <Section label="DATA PROFILE" onActivate={props.onOpenProfile}>
-                    {/* The profile's spend belongs HERE and nowhere else in the rail: its calls carry no
-                        thread, so they belong to no session and appear in no session figure. Without it
-                        the work would be invisible in the rail while still counting toward the analysis. */}
-                    <text>
-                        <Show when={profileLine().glyph}>{(glyph) => <Fg role={profileLine().role}>{`${glyph()} `}</Fg>}</Show>
-                        <Fg role="fgMuted">{profileLine().text}</Fg>
-                        <EntityFigureSpan figure={profileFigure()} />
-                    </text>
-                </Section>
 
                 <Section label="RUNS" onActivate={props.onOpenRuns}>
                     <Switch>
@@ -1092,7 +1004,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                     the section foreground while every absence state here is deliberately muted, and a
                     value that changed rows with its tone would make the rail jump between renders.
 
-                    The LONG form (`820.3k in`), not the compact arrows the DATA PROFILE and RUNS rows
+                    The LONG form (`820.3k in`), not the compact arrows the RUNS rows
                     carry: this section's entire subject is the number, so it is read rather than
                     scanned and the words cost it nothing — while a labelled figure on a row whose
                     subject is a run would crowd the name it annotates. Both come from the same arm, so

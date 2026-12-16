@@ -3,7 +3,7 @@ import { okAsync } from "neverthrow";
 import { parseColor } from "@opentui/core";
 import { testRender } from "@opentui/solid";
 
-import type { CancelRunResult, DataProfileState, RunDetail, RunSummary } from "../../api/runs.ts";
+import type { CancelRunResult, RunDetail, RunSummary } from "../../api/runs.ts";
 import { DEFAULT_CLIENT_OPTS } from "../../client/api.ts";
 import { asStr256 } from "../../lib/types.ts";
 import { fakeClient } from "../../test_support/fake_client.ts";
@@ -60,10 +60,9 @@ function runRow(over: Partial<RunSummary> & { runId: string }): RunSummary {
     };
 }
 
-function optsFor(runs: RunSummary[], profile?: DataProfileState): RefreshOpts {
+function optsFor(runs: RunSummary[]): RefreshOpts {
     return {
         ready: () => true,
-        loadProfile: () => okAsync(profile ?? { status: null }),
         loadRuns: () => okAsync(runs),
         loadActiveRuns: () => okAsync(runs.filter((r) => r.status === "running")),
         loadRun: (_analysisId, runId) => {
@@ -113,7 +112,7 @@ async function mountApp(size = { width: 100, height: 26 }) {
     };
     await settle();
     return {
-        seed: (runs: RunSummary[], profile?: DataProfileState) => refreshSidebarData(analysis.id, optsFor(runs, profile)),
+        seed: (runs: RunSummary[]) => refreshSidebarData(analysis.id, optsFor(runs)),
         frame: settle,
         spans: () => setup.captureSpans().lines.flatMap((line) => line.spans),
         destroy: () => setup.renderer.destroy(),
@@ -234,17 +233,6 @@ function pushLeader(): void {
     const leader = resolveKeybind("app.leader");
     dispatchKey(key(leader.key, { ctrl: leader.ctrl ?? false, shift: leader.shift ?? false }));
 }
-
-/** A running data-profile row, the one shape the refresh publishes as a panel subject. */
-const runningProfile: DataProfileState = {
-    status: "running",
-    error: null,
-    startedAt: "2026-07-28T10:00:00.000Z",
-    completedAt: null,
-    result: null,
-    workflowId: "wf-profile-panel",
-    seedInputCount: 1,
-};
 
 const ABORT_DESC = "Abort the active run";
 
@@ -407,23 +395,6 @@ describe("App binds the abort of the focused run", () => {
         }
     });
 
-    test("while a profile shows, the chord opens nothing", async () => {
-        const app = await mountApp();
-        try {
-            await app.seed([], runningProfile);
-            expect(focusedSubject()?.kind).toBe("profile");
-            expect(activityPanelVisible()).toBe(true);
-
-            pushAbortChord();
-            await app.frame();
-
-            expect(dialogIsOpen()).toBe(false);
-        } finally {
-            dispatchKey(key("escape"));
-            app.destroy();
-        }
-    });
-
     test("the which-key overlay lists the binding only while a run shows", async () => {
         const app = await mountApp();
         try {
@@ -444,9 +415,9 @@ describe("App binds the abort of the focused run", () => {
             dispatchKey(key("escape"));
             toggleActivityPanel();
 
-            // A profile shows next: the run ended and only the profile is active.
-            await app.seed([runRow({ runId: "run-a", status: "completed", completedAt: "2026-07-28T10:01:00.000Z" })], runningProfile);
-            expect(focusedSubject()?.kind).toBe("profile");
+            // The run ended, thus no run shows.
+            await app.seed([runRow({ runId: "run-a", status: "completed", completedAt: "2026-07-28T10:01:00.000Z" })]);
+            expect(focusedSubject()).toBeNull();
             pushLeader();
             expect(listed()).toBe(false);
             expect(await app.frame()).not.toContain(ABORT_DESC);

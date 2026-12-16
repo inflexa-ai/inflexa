@@ -55,7 +55,6 @@ const activeRun: RunSummary = {
 
 const seedOpts: RefreshOpts = {
     ready: () => true,
-    loadProfile: () => okAsync({ status: null }),
     loadRuns: () => okAsync([activeRun]),
     loadActiveRuns: () => okAsync([activeRun]),
     loadRun: () => okAsync<RunDetail>({ ...activeRun, steps: [], plan: null, unattributedUsage: null }),
@@ -78,6 +77,8 @@ describe("the chord table of App", () => {
             const strokes = reachable.map((next) => next.stroke);
             const collisions = strokes.filter((stroke, index) => strokes.indexOf(stroke) !== index);
             expect(collisions).toEqual([]);
+            // The TUI shows no data profile, thus no stroke of the leader opens one.
+            expect(reachable.some((next) => next.desc === "Data profile")).toBe(false);
 
             // The two chords of the historical collision, apart and named.
             const byStroke = new Map(reachable.map((next) => [next.stroke, next.desc]));

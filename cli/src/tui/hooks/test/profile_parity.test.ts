@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { errAsync, okAsync } from "neverthrow";
 import { createRoot } from "solid-js";
 
-import type { ChatContext, DataProfileState, DataProfileView } from "../../../api/runs.ts";
+import type { ChatContext } from "../../../api/runs.ts";
 import { describeClientError, type ClientError } from "../../../client/api.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { buildAnalysis, buildWorkspace } from "../../../test_support/builders.ts";
@@ -119,24 +119,10 @@ function mountWatch(ws: Workspace, opts: ParityWatchOpts): () => void {
     return dispose;
 }
 
-function profileState(over: Partial<DataProfileState>): DataProfileState {
-    return {
-        status: "running",
-        error: null,
-        startedAt: "2026-07-08T00:00:00.000Z",
-        completedAt: null,
-        result: null,
-        workflowId: null,
-        seedInputCount: null,
-        ...over,
-    };
-}
-
-/** Refresh options that publish `profile` as the profile snapshot, with no runs. */
-function refreshOpts(profile: DataProfileView): RefreshOpts {
+/** Refresh options with no runs. */
+function refreshOpts(): RefreshOpts {
     return {
         ready: () => true,
-        loadProfile: () => okAsync(profile),
         loadRuns: () => okAsync([]),
         loadActiveRuns: () => okAsync([]),
         loadRun: () => errAsync(SERVER_ERROR),
@@ -182,13 +168,13 @@ describe("watchProfileParity — boot ready / swap edge", () => {
         }
     });
 
-    test("a settled profile asks nothing (scenario: A settled profile runs no pass)", async () => {
+    test("a refresh of the sidebar asks nothing again", async () => {
         bootReady();
         const h = watchRecorder();
         const dispose = mountWatch(wsMut("A"), h.opts);
         try {
-            await refreshSidebarData("A", refreshOpts(profileState({ status: "running" })));
-            await refreshSidebarData("A", refreshOpts(profileState({ status: "completed", completedAt: "2026-07-08T00:01:00.000Z" })));
+            await refreshSidebarData("A", refreshOpts());
+            await refreshSidebarData("A", refreshOpts());
             expect(h.drives).toEqual(["A"]);
         } finally {
             dispose();

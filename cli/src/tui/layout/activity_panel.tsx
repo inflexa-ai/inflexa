@@ -7,12 +7,12 @@ import { GLYPHS, space, stroke } from "../../lib/design_system.ts";
 import { runEvery } from "../../lib/timer.ts";
 import { Fg } from "../components/emphasis.tsx";
 import type { BackgroundItem } from "../../api/conversation.ts";
-import type { ActiveProfileProgress, ActiveRunProgress, PanelSubject } from "../hooks/sidebar_live.ts";
+import type { ActiveRunProgress, PanelSubject } from "../hooks/sidebar_live.ts";
 import type { RunStepView } from "../components/run_block.tsx";
 
-// The activity panel: the chat column's live readout for ONE focused subject — an analysis run, or
-// the analysis's data profile. Both are work a user waits on, and each renders only what is true of it:
-// a run has a frontier and a denominator, a profile has neither.
+// The activity panel: the chat column's live readout for ONE focused subject — an analysis run, or a
+// background call. Each renders only what is true of it: a run has a frontier and a denominator, a call
+// has neither.
 //
 // It is not a second step list. The sidebar RUNS section owns the list, and duplicating it would put
 // the same widget on screen twice. What the rail physically cannot carry is why this exists: at
@@ -42,7 +42,7 @@ export type ActivityPanelProps = {
     nextKeyLabel: string;
     /** Label for the chord that dismisses the panel. */
     dismissKeyLabel: string;
-    /** Label for the chord sequence that aborts the focused run or stops the focused call. A profile has no abort, so its legend never shows it. */
+    /** Label for the chord sequence that aborts the focused run or stops the focused call. */
     abortKeyLabel: string;
     /** Advance to the next active subject. */
     onNext: () => void;
@@ -74,7 +74,7 @@ const TITLE_RULE_COST = 4;
  * A total map rather than a ternary at the call site: a third subject kind then fails to compile here
  * instead of silently inheriting a run's legend.
  */
-const REGION_NAME: Record<PanelSubject["kind"], string> = { run: "RUN", call: "BACKGROUND", profile: "PROFILE" };
+const REGION_NAME: Record<PanelSubject["kind"], string> = { run: "RUN", call: "BACKGROUND" };
 
 /**
  * The legend a panel of `width` columns should carry: the widest of a fixed ladder that opentui will
@@ -90,12 +90,8 @@ const REGION_NAME: Record<PanelSubject["kind"], string> = { run: "RUN", call: "B
  * columns even the bare name is dropped by opentui — a panel that narrow cannot render its content
  * either, so it is not defended against here.
  *
- * `region` is a parameter rather than the constant it once was because the panel now shows two kinds of
- * work, and this function's whole output for a focused profile is a legend reading `PROFILE` — a name
- * asserting it fits a *run* legend would be false at the call site, and nothing type-checks a name.
- * Every rung is measured against the region it was given, so a longer name simply degrades sooner:
- * `PROFILE` is four columns longer than `RUN`, which makes its boundary widths different numbers, not
- * derivable from the run's.
+ * `region` is a parameter because the panel shows two kinds of work. Every rung is measured against the
+ * region it was given, so a longer name simply degrades sooner.
  */
 export function fitPanelLegend(opts: {
     readonly width: number;
@@ -110,10 +106,8 @@ export function fitPanelLegend(opts: {
     const multi = opts.activeCount > 1;
     const named = multi ? `${opts.region} ${opts.position}/${opts.activeCount}` : opts.region;
     const hide = `${opts.dismissKeyLabel} hide`;
-    // A run aborts and a background call stops, on the same chord. No canceler exists for the data profile, so
-    // its legend must not advertise a chord that the binding layer leaves disabled.
-    const abort =
-        opts.kind === "run" ? ` ${GLYPHS.middot} ${opts.abortKeyLabel} abort` : opts.kind === "call" ? ` ${GLYPHS.middot} ${opts.abortKeyLabel} stop` : "";
+    // A run aborts and a background call stops, on the same chord.
+    const abort = ` ${GLYPHS.middot} ${opts.abortKeyLabel} ${opts.kind === "run" ? "abort" : "stop"}`;
     const chords = multi ? `${opts.nextKeyLabel} next ${GLYPHS.middot} ${hide}${abort}` : `${hide}${abort}`;
     const bare = ` ${opts.region} `;
     // Every rung is padded so the label breathes inside the rule rather than butting against its
@@ -134,30 +128,13 @@ function frontierOf(steps: readonly RunStepView[]): RunStepView[] {
 }
 
 /**
- * The name a profile subject renders under.
- *
- * A literal here rather than a field on the subject: there is one data profile per analysis and it is
- * always the same operation, so routing this string through the store would dress a constant up as
- * data the ledger supplies — and the subject is deliberately kept to facts the ledger has. It matches
- * the sidebar's `DATA PROFILE` section label so the rail and the panel name the same work identically.
- *
- * Rejected: the analysis name (already on the status bar, so it would repeat rather than identify) and
- * a file count (the profile reports no per-file figure while it runs, and a profile carries no counts
- * here at all).
- */
-const PROFILE_NAME = "Data profile";
-
-/**
  * The chat column's live subject readout. Renders nothing (no rows at all) when no subject is focused,
  * so an idle chat composes exactly as it did before the panel existed.
  */
 export function ActivityPanel(props: ActivityPanelProps): JSX.Element {
     // Narrowed once each, so every arm's JSX reads its own kind's fields without re-testing the tag.
     const run = createMemo((): ActiveRunProgress | null => (props.subject?.kind === "run" ? props.subject.run : null));
-    const profile = createMemo((): ActiveProfileProgress | null => (props.subject?.kind === "profile" ? props.subject.profile : null));
     const call = createMemo((): BackgroundItem | null => (props.subject?.kind === "call" ? props.subject.call : null));
-    // Empty for a profile by construction, not by a case handled here: the union gives a profile no
-    // steps at all, so "a profile shows no frontier rows" is a property the compiler holds.
     const frontier = createMemo((): RunStepView[] => {
         const r = run();
         return r ? frontierOf(r.steps) : [];
@@ -169,8 +146,7 @@ export function ActivityPanel(props: ActivityPanelProps): JSX.Element {
         const s = props.subject;
         if (!s) return false;
         // A background call comes from the last read of the work, which keeps its items on a failed read.
-        if (s.kind === "call") return false;
-        return s.kind === "run" ? s.run.stale : s.profile.stale;
+        return s.kind === "run" && s.run.stale;
     });
 
     // Elapsed is a CLOCK readout, not a data readout. Computed inline during render it would advance
@@ -320,18 +296,6 @@ export function ActivityPanel(props: ActivityPanelProps): JSX.Element {
                             )}
                         </Show>
 
-                        {/* The profile's header is the run's minus everything a profile does not have: no
-                            count, because a profile is a single agent loop with no step decomposition and
-                            therefore no denominator. A synthesized `total: 1` was rejected — it would put a
-                            completion meter on screen for work that has no steps to complete, and the
-                            panel's whole credibility is that its numbers are the ledger's, which makes an
-                            invented denominator worse than none.
-
-                            The marker is the pair the rail's running-profile line uses, not the run's own:
-                            one piece of work should look like itself across both surfaces that show it, and
-                            borrowing the run's marker would make a profile read as a run in the one place
-                            the two sit side by side in a single navigable set. Staleness mutes it exactly as
-                            it mutes a run's. */}
                         {/* A background call: the tool that a message moved out of its turn, and how long it runs. Its
                             tool block in the transcript holds the detail of the call. */}
                         <Show when={call()}>
@@ -340,19 +304,6 @@ export function ActivityPanel(props: ActivityPanelProps): JSX.Element {
                                     <Fg role="warning">{`${GLYPHS.circleHalf} `}</Fg>
                                     <Fg role="fg">{c().title}</Fg>
                                     <Fg role="fgMuted">{`  runs in the background ${GLYPHS.middot} ${age(c().startedAt) ?? GLYPHS.emDash}`}</Fg>
-                                </text>
-                            )}
-                        </Show>
-
-                        <Show when={profile()}>
-                            {(p: Accessor<ActiveProfileProgress>) => (
-                                <text>
-                                    <Fg role={stale() ? "fgMuted" : "warning"}>{`${GLYPHS.warning} `}</Fg>
-                                    <Fg role={stale() ? "fgMuted" : "fg"}>{PROFILE_NAME}</Fg>
-                                    <Fg role="fgMuted">{`  ${GLYPHS.middot} ${age(p().startedAt) ?? GLYPHS.emDash}`}</Fg>
-                                    <Show when={stale()}>
-                                        <Fg role="fgMuted">{`  ${GLYPHS.middot} unavailable`}</Fg>
-                                    </Show>
                                 </text>
                             )}
                         </Show>

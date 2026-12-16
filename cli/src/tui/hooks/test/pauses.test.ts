@@ -11,7 +11,6 @@ import {
     dockedPause,
     headWait,
     notePausePart,
-    pausedProfileOf,
     pausedRunOf,
     pausedWorkSnapshot,
     pauseWordOf,
@@ -121,7 +120,6 @@ describe("refreshPausedWork — the paused work of the open analysis", () => {
         expect(items).toHaveLength(3);
         expect(pausedRunOf("A", "run-1")?.workId).toBe("run-1");
         expect(pausedRunOf("B", "run-1")).toBeUndefined();
-        expect(pausedProfileOf("A")?.workId).toBe("wf-p");
         expect(remedyOf("A", "turn-1")).toBe("Run `inflexa up` to sign in again.");
     });
 

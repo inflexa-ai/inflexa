@@ -32,7 +32,7 @@ import {
     watchSidebarData,
     type RefreshOpts,
 } from "../../hooks/sidebar_live.ts";
-import type { DataProfileState, DataProfileView, RunDetail, RunStepSummary, RunSummary } from "../../../api/runs.ts";
+import type { RunDetail, RunStepSummary, RunSummary } from "../../../api/runs.ts";
 import { __setClipboardWriterForTest } from "../../../lib/clipboard.ts";
 import { __resetNoticesForTest, currentNotice } from "../../hooks/notice.ts";
 import { __resetOpenThreadForTest, refreshOpenThread, type ThreadOpts } from "../../hooks/thread.ts";
@@ -185,21 +185,20 @@ describe("Sidebar source count follows the workspace store", () => {
     });
 });
 
-// The DATA PROFILE / RUNS sections render the `sidebar_live` store's snapshots. These
+// The RUNS section renders the `sidebar_live` store's snapshots. These
 // drive the store through `refreshSidebarData`'s injectable reads (no server) and assert the rendered
 // rail text — the truthfulness the change exists for. A null-analysis workspace keeps the fixture
-// minimal (no thread snapshot, no anchor/source reads), so only the two live sections vary between
-// cases. The figures ride the wire data: a profile, a run, or a step with no `usage` carries no figure.
+// minimal (no thread snapshot, no anchor/source reads), so only the live section varies between
+// cases. The figures ride the wire data: a run or a step with no `usage` carries no figure.
 
 /** The run detail of `run`, as `GET {A}/run/:runId` gives it: the row, its steps, and no step-less calls. */
 function detailOf(run: RunSummary, steps: RunStepSummary[]): RunDetail {
     return { ...run, steps, plan: null, unattributedUsage: null };
 }
 
-function refreshOpts(profile: DataProfileView | null, runs: RunSummary[], steps: RunStepSummary[] = [], over: Partial<RefreshOpts> = {}): RefreshOpts {
+function refreshOpts(runs: RunSummary[], steps: RunStepSummary[] = [], over: Partial<RefreshOpts> = {}): RefreshOpts {
     return {
         ready: () => true,
-        loadProfile: () => okAsync(profile ?? { status: null }),
         loadRuns: () => okAsync(runs),
         loadActiveRuns: () => okAsync(runs),
         loadRun: (_analysisId, runId) => {
@@ -224,22 +223,6 @@ function stepRow(stepId: string, status: RunStepSummary["status"]): RunStepSumma
     };
 }
 
-function completedProfile(fileCount: number): DataProfileState {
-    const files = Array.from({ length: fileCount }, (_, i) => ({
-        path: `f${i}.csv`,
-        description: "d",
-    }));
-    return {
-        status: "completed",
-        error: null,
-        startedAt: "2026-07-08T00:00:00.000Z",
-        completedAt: "2026-07-08T00:00:05.000Z",
-        result: { summary: "s", files, profiledAt: "2026-07-08T00:00:05.000Z" },
-        workflowId: null,
-        seedInputCount: null,
-    };
-}
-
 function runRow(over: Partial<RunSummary>): RunSummary {
     const runId = over.runId ?? "run-1";
     return {
@@ -260,40 +243,28 @@ function liveNode() {
     return sidebarNode(wsFor(null, "/x"));
 }
 
-describe("Sidebar DATA PROFILE / RUNS live sections", () => {
-    test("pre-ready: both live sections show muted placeholders and no ledger read runs", async () => {
+describe("Sidebar RUNS live section", () => {
+    test("pre-ready: the live section shows a muted placeholder and no ledger read runs", async () => {
         // The store starts not_ready (afterEach reset), so a render before any refresh degrades.
         const frame = await renderFrame(liveNode(), { width: 44, height: 24 });
-        expect(frame).toContain("DATA PROFILE");
+        expect(frame).not.toContain("DATA PROFILE");
         expect(frame).toContain("RUNS");
         expect(frame).toContain("runtime not ready");
     });
 
-    test("a completed profile shows the file count and the absolute completed time; no runs shows 'no runs'", async () => {
-        await refreshSidebarData("A", refreshOpts(completedProfile(2), []));
+    test("no runs shows 'no runs'", async () => {
+        await refreshSidebarData("A", refreshOpts([]));
         const frame = await renderFrame(liveNode(), { width: 44, height: 24 });
-        expect(frame).toContain("2 files");
-        // The completed-profile rail line is a durable-record readout: it pins the absolute local
-        // completed time (toLocaleString, via absTime) so the rail matches the details dialog — NOT a
-        // compact relative age. Assert the same absolute token the row computes.
-        expect(frame).toContain(absTime("2026-07-08T00:00:05.000Z"));
         expect(frame).toContain("no runs");
     });
 
-    test("a running profile shows 'profiling…'", async () => {
-        await refreshSidebarData("A", refreshOpts({ ...completedProfile(0), status: "running", result: null, completedAt: null }, []));
-        const frame = await renderFrame(liveNode(), { width: 44, height: 24 });
-        expect(frame).toContain("profiling");
-    });
-
-    test("runs render newest by run-id tail (not the constant workflow name) with a relative age; an unprofiled analysis reads 'not profiled'", async () => {
-        await refreshSidebarData("A", refreshOpts(null, [runRow({ runId: "run-aabbccddeeff", status: "running" })]));
+    test("runs render newest by run-id tail (not the constant workflow name) with a relative age", async () => {
+        await refreshSidebarData("A", refreshOpts([runRow({ runId: "run-aabbccddeeff", status: "running" })]));
         const frame = await renderFrame(liveNode(), { width: 44, height: 24 });
         // The row is keyed by the run's id tail — the per-run distinguisher — NOT "executeAnalysis",
         // which is the identical workflow name on every run.
         expect(frame).toContain(idTail("run-aabbccddeeff"));
         expect(frame).not.toContain("executeAnalysis");
-        expect(frame).toContain("not profiled");
         // A LIVE run stays in the compact relative-age vocabulary (only finished runs pin an
         // absolute time). Assert the same relative token the row computes, and that no full
         // local timestamp leaks onto a still-running run's row.
@@ -306,7 +277,7 @@ describe("Sidebar RUNS ask of a run agent", () => {
     test("a run whose run agent asks with no chat shows the question, and a click answers it in a new chat, not in the runs view", async () => {
         await refreshSidebarData(
             "A",
-            refreshOpts(null, [
+            refreshOpts([
                 runRow({ runId: "run-aabbccddeeff", ask: { askId: "ask-1", handle: "run-aabbccdd", question: "Which column is the batch?", options: [] } }),
             ]),
         );
@@ -343,7 +314,7 @@ describe("Sidebar RUNS ask of a run agent", () => {
 // The SESSION section renders the `hooks/thread.ts` snapshot: a placeholder ladder for every degraded
 // kind, and the pg-owned title + relative age once a row loads. Each case drives the REAL store through
 // `refreshOpenThread`'s injectable reads (no server) and asserts the rail text.
-// The placeholder strings are shared with DATA PROFILE / RUNS ("runtime not ready", "unavailable"), so
+// The placeholder strings are shared with RUNS ("runtime not ready", "unavailable"), so
 // every assertion is scoped to the lines the SESSION section owns rather than the whole frame.
 describe("Sidebar SESSION section", () => {
     // A UUIDv7-shaped thread id, as `resolveThreadId` mints. Its handle head (`0198`) is deliberately
@@ -418,7 +389,7 @@ describe("Sidebar SESSION section", () => {
     /**
      * Whether `needle` renders on a line the SESSION section owns — the rows between its label row and
      * the next section's. Line-scoped rather than frame-scoped because the rail's placeholder strings
-     * are shared with DATA PROFILE / RUNS, and each captured row also carries the rail border + scrollbar.
+     * are shared with RUNS, and each captured row also carries the rail border + scrollbar.
      *
      * The `ANALYSIS` terminator ENCODES the rail's fixed section order: a section inserted between
      * SESSION and ANALYSIS would silently widen this slice and let a foreign row satisfy an assertion
@@ -519,7 +490,7 @@ describe("Sidebar SESSION section", () => {
 
         expect(sessionHas(frame, TITLE)).toBe(true);
         // A session is a durable record the user comes back to, so the rail pins the absolute local
-        // time (the vocabulary the completed-profile line already reads in) rather than a compact age.
+        // time rather than a compact age.
         // Asserted through the same formatter the row computes, never a hardcoded token.
         expect(sessionHas(frame, absTime(CREATED_AT.toISOString()))).toBe(true);
         expect(sessionHas(frame, Date.relativeAge(CREATED_AT.getTime()))).toBe(false);
@@ -735,7 +706,7 @@ describe("Sidebar SESSION section", () => {
 describe("Sidebar RUNS progress embed", () => {
     test("an active newest run renders its bar and step window under the run row, without repeating the id", async () => {
         const steps = [stepRow("s1_cohort_summary", "completed"), stepRow("s2_mutation_assoc", "running"), stepRow("s3_clinical_assoc", "pending")];
-        await refreshSidebarData("A", refreshOpts(null, [runRow({ runId: "run-aabbccddeeff", status: "running" })], steps));
+        await refreshSidebarData("A", refreshOpts([runRow({ runId: "run-aabbccddeeff", status: "running" })], steps));
         const frame = await renderFrame(liveNode(), { width: 44, height: 30 });
 
         expect(frame).toContain("1/3");
@@ -753,7 +724,7 @@ describe("Sidebar RUNS progress embed", () => {
     test("a terminal newest run renders plain rows — no bar, no step window", async () => {
         await refreshSidebarData(
             "A",
-            refreshOpts(null, [
+            refreshOpts([
                 runRow({
                     runId: "run-aabbccddeeff",
                     status: "completed",
@@ -779,7 +750,7 @@ describe("Sidebar RUNS progress embed", () => {
         // takes the last 6, so a literal would drift from what the row prints.
         const runIds = ["run-000001", "run-000002", "run-000003", "run-000004"];
         const runs = runIds.map((runId) => runRow({ runId, status: "completed", completedAt: "2026-07-08T00:01:00.000Z" }));
-        await refreshSidebarData("A", refreshOpts(null, runs));
+        await refreshSidebarData("A", refreshOpts(runs));
         const frame = await renderFrame(liveNode(), { width: 44, height: 24 });
         expect(frame).toContain(idTail("run-000001"));
         expect(frame).toContain(idTail("run-000002"));
@@ -789,7 +760,7 @@ describe("Sidebar RUNS progress embed", () => {
 
     test("short terminals keep the top of the rail intact (the pane scrolls; sections are not squeezed away)", async () => {
         const steps = [stepRow("s1_cohort_summary", "completed"), stepRow("s2_mutation_assoc", "running"), stepRow("s3_clinical_assoc", "pending")];
-        await refreshSidebarData("A", refreshOpts(completedProfile(2), [runRow({ status: "running" })], steps));
+        await refreshSidebarData("A", refreshOpts([runRow({ status: "running" })], steps));
         // Size-dependent layout bugs hide at any single size — sweep several short heights.
         for (const height of [10, 14, 18]) {
             const frame = await renderFrame(liveNode(), { width: 44, height });
@@ -1006,7 +977,7 @@ describe("Sidebar MODELS section", () => {
     test("before the switch installs (empty models) the section reads 'runtime not ready'", async () => {
         const frame = await renderFrame(liveNode(), { width: 44, height: 24 });
         expect(frame).toContain("MODELS");
-        // Two 'runtime not ready' lines can appear (DATA PROFILE + MODELS); assert MODELS is present and
+        // Two 'runtime not ready' lines can appear (RUNS + MODELS); assert MODELS is present and
         // shows no model id.
         expect(frame).toContain("runtime not ready");
         expect(frame).not.toContain("chat claude");
@@ -1178,7 +1149,7 @@ describe("Sidebar RUNS progress embed — window scroll containment", () => {
 
     test("clicking an elision marker scrolls the window and does NOT open the runs picker", async () => {
         let opened = 0;
-        await refreshSidebarData("A", refreshOpts(null, [runRow({ status: "running" })], longRunSteps()));
+        await refreshSidebarData("A", refreshOpts([runRow({ status: "running" })], longRunSteps()));
         const setup = await testRender(
             runsNode(() => opened++),
             { width: 44, height: 34 },
@@ -1204,7 +1175,7 @@ describe("Sidebar RUNS progress embed — window scroll containment", () => {
 
     test("containment is narrow — a click elsewhere in the RUNS section still opens the picker", async () => {
         let opened = 0;
-        await refreshSidebarData("A", refreshOpts(null, [runRow({ status: "running" })], longRunSteps()));
+        await refreshSidebarData("A", refreshOpts([runRow({ status: "running" })], longRunSteps()));
         const setup = await testRender(
             runsNode(() => opened++),
             { width: 44, height: 34 },
@@ -1226,7 +1197,7 @@ describe("Sidebar RUNS progress embed — window scroll containment", () => {
 describe("Sidebar RUNS — concurrent runs", () => {
     /** Refresh options whose run read answers per run id, so two runs can differ. */
     function perRunOpts(runs: RunSummary[], stepsByRunId: Record<string, RunStepSummary[]>): RefreshOpts {
-        return refreshOpts(null, runs, [], {
+        return refreshOpts(runs, [], {
             loadRun: (_analysisId, runId) => {
                 const run = runs.find((r) => r.runId === runId) ?? runRow({ runId });
                 return okAsync(detailOf(run, stepsByRunId[runId] ?? []));
@@ -1380,7 +1351,7 @@ describe("Sidebar USAGE section", () => {
     /**
      * Whether `needle` renders on a line the USAGE section owns — the rows between its label row and
      * MODELS's. Frame-scoped assertions would be wrong here: "unavailable" is shared with SESSION /
-     * DATA PROFILE / RUNS, so a whole-frame `toContain` passes on another section's degraded row.
+     * RUNS, so a whole-frame `toContain` passes on another section's degraded row.
      * Like {@link sessionHas}, the MODELS terminator encodes the rail's fixed section order.
      */
     function usageHas(frame: string, needle: string): boolean {
@@ -1713,7 +1684,7 @@ describe("Sidebar USAGE section", () => {
         );
 
         expect(usageHas(frame, "unavailable")).toBe(true);
-        for (const label of ["SESSION", "ANALYSIS", "DATA PROFILE", "RUNS", "USAGE", "MODELS"]) {
+        for (const label of ["SESSION", "ANALYSIS", "RUNS", "USAGE", "MODELS"]) {
             expect(frame).toContain(label);
         }
         // The rail still carries the sections' own content, not just their labels.
@@ -1805,7 +1776,7 @@ describe("Sidebar USAGE section", () => {
             expect(usageHas(setup.captureCharFrame(), "no usage recorded")).toBe(true);
             const reads = server.urls.length;
 
-            // A row lands with no run active, no turn in flight, and no pending profile. There is no
+            // A row lands with no run active and no turn in flight. There is no
             // timer of this section's own, so nothing re-reads — which is observable as no request and
             // as the figure NOT moving. The re-read below is the counter-case that keeps this from
             // passing on a section that is simply broken.
@@ -1842,7 +1813,7 @@ describe("Sidebar USAGE section", () => {
                 { ...wsFor(a, dirA), sessionId: THREAD },
                 {
                     refresh: async (id) => {
-                        if (ledgerWrites) await refreshSidebarData(id, refreshOpts(null, [runRow({ status: "running" })]));
+                        if (ledgerWrites) await refreshSidebarData(id, refreshOpts([runRow({ status: "running" })]));
                     },
                     arm: (fn) => {
                         const tick = { fn, live: true };
@@ -1973,8 +1944,7 @@ describe("Sidebar USAGE section", () => {
     });
 });
 
-// DATA PROFILE and RUNS carry the figures of the entity they name — the profile's because its calls
-// carry no thread and have no other home, each run's because the session headline folds it in and the
+// RUNS carry the figures of the run they name, because the session headline folds them in and the
 // containment has to be visible rather than concealed. The rows come from `sidebar_live`'s snapshots,
 // so these drive the store through its injectable ledger reads.
 describe("Sidebar per-entity figures", () => {
@@ -1988,29 +1958,10 @@ describe("Sidebar per-entity figures", () => {
         return end < 0 ? after : after.slice(0, end);
     }
 
-    test("the profile's spend is visible where the profile is named", async () => {
-        await refreshSidebarData(
-            "A",
-            refreshOpts(
-                {
-                    ...completedProfile(2),
-                    usage: { calls: 4, inputTokens: 55_500, outputTokens: 3_200 },
-                },
-                [],
-            ),
-        );
-        const frame = await renderFrame(liveNode(), { width: 44, height: 30 });
-        const rows = sectionRows(frame, "DATA PROFILE", "RUNS");
-        expect(rows.some((l) => l.includes(`${GLYPHS.arrowUp}55.5k`))).toBe(true);
-        expect(rows.some((l) => l.includes(`${GLYPHS.arrowDown}3.2k`))).toBe(true);
-        // The profile's own line is still there — the figure decorates it, never replaces it.
-        expect(rows.some((l) => l.includes("2 files"))).toBe(true);
-    });
-
     test("each run row carries its OWN run's figures", async () => {
         await refreshSidebarData(
             "A",
-            refreshOpts(null, [
+            refreshOpts([
                 runRow({
                     runId: "run-aaaaaa",
                     status: "completed",
@@ -2036,14 +1987,13 @@ describe("Sidebar per-entity figures", () => {
         expect(rows[bRow]).toContain(`${GLYPHS.middot} ${GLYPHS.arrowUp}1.2k`);
     });
 
-    test("a run and a profile with no usage on the wire render without their figure", async () => {
+    test("a run with no usage on the wire renders without its figure", async () => {
         // The server leaves `usage` off an entity whose usage read failed: the wire form of a failed read.
-        await refreshSidebarData("A", refreshOpts(completedProfile(1), [runRow({ runId: "run-aaaaaa", status: "running" })]));
+        await refreshSidebarData("A", refreshOpts([runRow({ runId: "run-aaaaaa", status: "running" })]));
         const frame = await renderFrame(liveNode(), { width: 44, height: 30 });
-        // Both entities survive with everything else they carry — a missing decoration must never take
+        // The run survives with everything else it carries — a missing decoration must never take
         // the thing it decorates with it.
         expect(frame).toContain(idTail("run-aaaaaa"));
-        expect(frame).toContain("1 file");
         expect(frame).not.toContain(GLYPHS.arrowUp);
     });
 
@@ -2062,28 +2012,24 @@ describe("Sidebar per-entity figures", () => {
     test("an entity with no ledger rows carries no figure line at all", async () => {
         // `calls: 0` is not "reported nothing" — it is "made no calls", and the RUNS section is not the
         // place to announce that a run predates the ledger.
-        await refreshSidebarData("A", refreshOpts(completedProfile(1), [runRow({ runId: "run-aaaaaa", status: "completed" })]));
+        await refreshSidebarData("A", refreshOpts([runRow({ runId: "run-aaaaaa", status: "completed" })]));
         const frame = await renderFrame(liveNode(), { width: 44, height: 30 });
         expect(frame).toContain(idTail("run-aaaaaa"));
         expect(frame).not.toContain(GLYPHS.arrowUp);
-        // The row AFTER each entity's own is blank, not an indented em dash. Scoped to those two rows
+        // The row AFTER the run's own is blank, not an indented em dash. Scoped to that row
         // rather than the frame: the em dash is also the rail's absent-timestamp glyph, and this run
         // has no completion stamp, so a frame-wide assertion would pass or fail for the wrong reason.
         const runRows = sectionRows(frame, "RUNS", "USAGE");
         const runIdx = runRows.findIndex((l) => l.includes(idTail("run-aaaaaa")));
         expect(runIdx).toBeGreaterThanOrEqual(0);
         expect(runRows[runIdx + 1] ?? "").not.toContain(GLYPHS.emDash);
-        const profileRows = sectionRows(frame, "DATA PROFILE", "RUNS");
-        const profileIdx = profileRows.findIndex((l) => l.includes("1 file"));
-        expect(profileIdx).toBeGreaterThanOrEqual(0);
-        expect(profileRows[profileIdx + 1] ?? "").not.toContain(GLYPHS.emDash);
     });
 
     test("a run's figure paints the section foreground on a light theme", async () => {
         setTheme("github-light");
         await refreshSidebarData(
             "A",
-            refreshOpts(null, [
+            refreshOpts([
                 runRow({
                     runId: "run-aaaaaa",
                     status: "completed",

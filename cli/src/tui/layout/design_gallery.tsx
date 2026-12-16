@@ -53,16 +53,7 @@ import { FilePicker } from "../components/dialog/file_picker.tsx";
 import { RunDetailDialog } from "../components/dialog/run_detail_dialog.tsx";
 import { UsageDialog, type SessionUsageSnapshot } from "../components/dialog/usage_dialog.tsx";
 import type { ClientError } from "../../client/api.ts";
-import {
-    absTime,
-    absTimeShort,
-    idTail,
-    profileDetailLines,
-    shortRunName,
-    type ActiveProfileProgress,
-    type ActiveRunProgress,
-    type PanelSubject,
-} from "../hooks/sidebar_live.ts";
+import { absTime, absTimeShort, idTail, shortRunName, type ActiveRunProgress, type PanelSubject } from "../hooks/sidebar_live.ts";
 import {
     mockUserText,
     mockAssistantText,
@@ -77,7 +68,6 @@ import {
     mockRunCard,
     mockScriptLookups,
     mockRunCardIds,
-    galleryProfile,
     galleryRun,
     mockAskPrompts,
     mockAskCards,
@@ -86,7 +76,6 @@ import {
     mockRunningRun,
     mockRunDecisions,
     mockRunDetail,
-    mockDataProfile,
     mockUsageSnapshot,
     mockUsageSnapshotInputOnly,
     mockUsageSnapshotNoFigures,
@@ -111,7 +100,6 @@ const noop = (): void => {
 // the kind — so wrapping happens here once instead of at each of the eight call sites, where the
 // literal would bury the field the exhibit is actually demonstrating.
 const runSubject = (over?: Partial<ActiveRunProgress>): PanelSubject => ({ kind: "run", run: galleryRun(over) });
-const profileSubject = (over?: Partial<ActiveProfileProgress>): PanelSubject => ({ kind: "profile", profile: galleryProfile(over) });
 
 function State(props: { n: string; label: string; children: JSX.Element }): JSX.Element {
     return (
@@ -290,10 +278,10 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                     <text fg={theme().fgMuted}>ResultsDialog — with a single-key footer action affordance (inert here):</text>
                     <DialogShowcase>
                         <ResultsDialog
-                            title="Data profile"
-                            lines={["status: completed", "12 files"]}
-                            emptyText="no profile data"
-                            action={{ key: "r", label: "re-profile", enabled: true, onAction: noop }}
+                            title="Source counts.csv"
+                            lines={["state: ready", "12 files"]}
+                            emptyText="no source data"
+                            action={{ key: "r", label: "refresh", enabled: true, onAction: noop }}
                             onClose={noop}
                         />
                     </DialogShowcase>
@@ -580,7 +568,9 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                         streamPartId={noStreamId}
                         streamText={noStreamText}
                     />
-                    <text fg={theme().fgMuted}>the run agent of a run — its progress, an ask with the fallback and its time, and the report that ends the run:</text>
+                    <text fg={theme().fgMuted}>
+                        the run agent of a run — its progress, an ask with the fallback and its time, and the report that ends the run:
+                    </text>
                     <For each={[mockAgentNotices.runProgress, mockAgentNotices.runAsk, mockAgentNotices.runReport]}>
                         {(notice) => (
                             <MessageBlock
@@ -630,19 +620,7 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                     <text fg={theme().fgMuted}>empty fallback:</text>
                     <PlanCardBlock planId="mock-empty" title="Empty plan" steps={mockPlanGraphExhibits.empty} />
                 </State>
-                <State n="17" label="sidebar details — data profile, runs & usage (inert exhibits)">
-                    {/* Profile details reuse ResultsDialog verbatim; the lines are composed by the REAL
-                        `profileDetailLines` over a loaded mock snapshot, so the exhibit cannot drift from
-                        production output. */}
-                    <text fg={theme().fgMuted}>ResultsDialog — data-profile details (composed from a loaded profile snapshot):</text>
-                    <DialogShowcase>
-                        <ResultsDialog
-                            title={`Data profile ${GLYPHS.emDash} rna-seq-2026`}
-                            lines={profileDetailLines({ kind: "loaded", profile: mockDataProfile })}
-                            emptyText="no profile data"
-                            onClose={noop}
-                        />
-                    </DialogShowcase>
+                <State n="17" label="sidebar details — runs & usage (inert exhibits)">
                     {/* Row shape mirrors the live picker exactly (see `commands.tsx`): the plan title
                         alone on the wrapping first line, then a left-aligned `meta` line carrying the id
                         tail, status, compact start — and the run's token figure. The figure joins `meta`
@@ -679,7 +657,12 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                         queued), each step carrying its own compact figure:
                     </text>
                     <DialogShowcase>
-                        <RunDetailDialog run={mockRunningRun} loadDetail={() => okAsync(mockRunDetail)} loadDecisions={() => okAsync(mockRunDecisions)} onClose={noop} />
+                        <RunDetailDialog
+                            run={mockRunningRun}
+                            loadDetail={() => okAsync(mockRunDetail)}
+                            loadDecisions={() => okAsync(mockRunDecisions)}
+                            onClose={noop}
+                        />
                     </DialogShowcase>
                     {/* The USAGE section's dialog, narrowed to the two cuts with no entity of their own —
                         the model that answered and the agent that spent it. Every other grain now reports
@@ -1039,76 +1022,6 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                             subject={undefined}
                             activeCount={0}
                             position={0}
-                            nextKeyLabel={activityPanelNextKey}
-                            dismissKeyLabel={activityPanelToggleKey}
-                            abortKeyLabel={activityPanelAbortKey}
-                            onNext={noop}
-                        />
-                    </box>
-
-                    {/* THE OTHER SUBJECT KIND. A data profile is the second thing this panel can show, and
-                        it is shaped differently on purpose: no completion count and no frontier rows,
-                        because a profile is one agent loop with no step decomposition. A synthesized `1/1`
-                        was rejected — the panel's numbers are the ledger's, and an invented denominator is
-                        worse than none.
-
-                        Its marker is the pair the rail's running-profile line uses, so one piece of work
-                        looks like itself on both surfaces. The legend's region name comes from the focused
-                        subject, so it reads PROFILE here — and because `PROFILE` is four columns longer
-                        than `RUN`, its full legend first fits at a wider panel. */}
-                    <text fg={theme().fgMuted}>a running data profile — name, elapsed, and its live activity; no count and no step rows:</text>
-                    <box width="100%" backgroundColor={theme().bg}>
-                        <ActivityPanel
-                            subject={profileSubject()}
-                            activity="Running script profile.py"
-                            activeCount={1}
-                            position={1}
-                            nextKeyLabel={activityPanelNextKey}
-                            dismissKeyLabel={activityPanelToggleKey}
-                            abortKeyLabel={activityPanelAbortKey}
-                            onNext={noop}
-                        />
-                    </box>
-                    <text fg={theme().fgMuted}>
-                        a profile beside a run — runs always sort first, so a parity profile triggered on chat open never takes the panel from a launched run
-                        (this is position 2 of 2):
-                    </text>
-                    <box width="100%" backgroundColor={theme().bg}>
-                        <ActivityPanel
-                            subject={profileSubject()}
-                            activity="Indexing input descriptions for search"
-                            activeCount={2}
-                            position={2}
-                            nextKeyLabel={activityPanelNextKey}
-                            dismissKeyLabel={activityPanelToggleKey}
-                            abortKeyLabel={activityPanelAbortKey}
-                            onNext={noop}
-                        />
-                    </box>
-                    <text fg={theme().fgMuted}>
-                        degraded profile — the ledger read blipped, so the last known state renders muted and marked rather than vanishing:
-                    </text>
-                    <box width="100%" backgroundColor={theme().bg}>
-                        <ActivityPanel
-                            subject={profileSubject({ stale: true })}
-                            activity="Running script profile.py"
-                            activeCount={1}
-                            position={1}
-                            nextKeyLabel={activityPanelNextKey}
-                            dismissKeyLabel={activityPanelToggleKey}
-                            abortKeyLabel={activityPanelAbortKey}
-                            onNext={noop}
-                        />
-                    </box>
-                    <text fg={theme().fgMuted}>
-                        a profile whose workflow id is not recorded yet — no stream to subscribe to, so the activity line is omitted, not faked:
-                    </text>
-                    <box width="100%" backgroundColor={theme().bg}>
-                        <ActivityPanel
-                            subject={profileSubject({ workflowId: null })}
-                            activity={null}
-                            activeCount={1}
-                            position={1}
                             nextKeyLabel={activityPanelNextKey}
                             dismissKeyLabel={activityPanelToggleKey}
                             abortKeyLabel={activityPanelAbortKey}

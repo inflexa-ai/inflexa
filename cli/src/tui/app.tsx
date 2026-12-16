@@ -31,11 +31,11 @@ import {
 } from "./hooks/boot.ts";
 import * as conversation from "./hooks/conversation.ts";
 import { activeAsk, queuedCount, settleAsk, type PendingAsk } from "./hooks/asks.ts";
-import { clearTurnPause, dockedPause, pausedProfileOf, refreshPausedWork, remedyOf, type TurnScope, type TurnWait } from "./hooks/pauses.ts";
+import { clearTurnPause, dockedPause, refreshPausedWork, remedyOf, type TurnScope, type TurnWait } from "./hooks/pauses.ts";
 import { currentNotice, notify } from "./hooks/notice.ts";
 import { openArtifact } from "./hooks/artifacts.ts";
 import { backgroundItems } from "./hooks/background.ts";
-import { profileSnapshot, runsSnapshot, watchSidebarData, profileDetailLines } from "./hooks/sidebar_live.ts";
+import { runsSnapshot, watchSidebarData } from "./hooks/sidebar_live.ts";
 import { usePromptRecall } from "./hooks/prompt_recall.ts";
 import { openThread, watchOpenThread, type ThreadSnapshot } from "./hooks/thread.ts";
 import {
@@ -689,8 +689,8 @@ export function App(props: AppProps): JSX.Element {
     });
     /* oxlint-enable solid/reactivity */
 
-    // Auto-trigger the data profile at parity: fires once boot is `ready` and again on an
-    // in-place analysis swap, fire-and-forget, mapping the outcome to a notice. An app-level reactive
+    // Ask for the chat context, which starts a pass of each source of the project: fires once boot is `ready`
+    // and again on an in-place analysis swap, fire-and-forget, mapping the outcome to a notice. An app-level reactive
     // hook so the boot/analysis watch runs under App's reactive owner; never fires before `ready`.
     watchProfileParity(workspace);
 
@@ -898,24 +898,6 @@ export function App(props: AppProps): JSX.Element {
         }
     });
 
-    // Open the DATA PROFILE details view. Snapshots the profile as of open (a point-in-time view) and hands the
-    // composed lines to `ResultsDialog`, reused verbatim.
-    // TODO(extend): the re-profile action of one source comes with the details of a source (tasks 5.3 and 3.4).
-    function openProfile(): void {
-        const snap = profileSnapshot();
-        const analysis = workspace.analysis;
-        const name = analysis?.name;
-        const title = name ? `Data profile ${GLYPHS.emDash} ${name}` : "Data profile";
-        dialogPush(() => (
-            <ResultsDialog
-                title={title}
-                lines={profileDetailLines(snap, pausedProfileOf(analysis?.id))}
-                emptyText="no profile data"
-                onClose={() => dialogClose()}
-            />
-        ));
-    }
-
     // Open the RUNS flow — the runs picker → run-detail pair. Routed through the `runs.show`
     // command so the sidebar click, the leader chord, and the palette all share ONE open path
     // (the command's helper owns the fresh fetch and its pre-ready degrade).
@@ -925,7 +907,7 @@ export function App(props: AppProps): JSX.Element {
 
     // Open the TURN ERROR details view: the full cause of the last failed turn (stack, nested
     // `.cause`, the whole structured object) the one-line banner collapses. Snapshots the retained
-    // cause as of open, mirroring `openProfile`/`openRuns`. Opening with nothing stored is fine — the
+    // cause as of open, mirroring `openRuns`. Opening with nothing stored is fine — the
     // dialog shows its empty text. No footer action: this is a read-only inspection surface.
     function openTurnError(): void {
         dialogPush(() => (
@@ -955,16 +937,12 @@ export function App(props: AppProps): JSX.Element {
     }
 
     // A text-selection drag released over a Sidebar Section fires its `onMouseUp` (→ open dialog) on the
-    // SAME release the root `onMouseUp={copySelection}` handles — so a drag ending on DATA PROFILE/RUNS/
+    // SAME release the root `onMouseUp={copySelection}` handles — so a drag ending on RUNS/
     // USAGE would both copy AND pop the dialog. When a selection is live, treat the release as the tail of
     // that drag and suppress the open (mirrors the selection-aware ctrl+c guard above). Only the mouse path
-    // is guarded: the leader keys below invoke the unguarded `openProfile`/`openRuns` — a deliberate ctrl+x
-    // d/r keypress carries no drag context and should always open. USAGE has no chord, so the guarded
+    // is guarded: the leader key below invokes the unguarded `openRuns` — a deliberate ctrl+x
+    // r keypress carries no drag context and should always open. USAGE has no chord, so the guarded
     // wrapper is its only door.
-    function openProfileFromSidebar(): void {
-        if (renderer.getSelection()?.getSelectedText()) return;
-        openProfile();
-    }
     /** Show the conversation of an agent instance of the open thread: the one instance at once, or a pick of several. */
     function openAgentConversation(agent?: AgentInstance): void {
         const analysisId = workspace.analysis?.id;
@@ -1355,10 +1333,9 @@ export function App(props: AppProps): JSX.Element {
             },
             { chord: leaderSeq("b"), run: () => setSidebarOpen((open) => !open), desc: "Toggle sidebar", group: "App" },
             { chord: leaderSeq("p"), run: toggleActivityPanel, desc: "Toggle activity panel", group: "View" },
-            { chord: leaderSeq("]"), run: focusNextSubject, desc: "Next active run or profile", group: "View" },
+            { chord: leaderSeq("]"), run: focusNextSubject, desc: "Next active work", group: "View" },
             { chord: leaderSeq("a"), run: () => runCommandById("analysis.switch"), desc: "Switch analysis", group: "Analysis" },
             { chord: leaderSeq("n"), run: () => runCommandById("analysis.new"), desc: "New analysis", group: "Analysis" },
-            { chord: leaderSeq("d"), run: () => openProfile(), desc: "Data profile", group: "Analysis" },
             { chord: leaderSeq("r"), run: openRuns, desc: "Runs", group: "Analysis" },
             { chord: leaderSeq("g"), run: () => openAgentConversation(), desc: "Agent conversation", group: "View" },
             // The retry of a transfer row: the sidebar renders a terminal
@@ -1865,7 +1842,6 @@ export function App(props: AppProps): JSX.Element {
                         <Show when={sidebarOpen()}>
                             <Sidebar
                                 messageCount={conversation.messageCount}
-                                onOpenProfile={openProfileFromSidebar}
                                 onOpenRuns={openRunsFromSidebar}
                                 onAnswerRun={answerRunFromSidebar}
                                 onOpenAgent={openAgentFromSidebar}

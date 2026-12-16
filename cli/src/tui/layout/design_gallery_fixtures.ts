@@ -17,10 +17,10 @@ import type { AgentInstance } from "../../api/conversation.ts";
 import type { AgentViewEntry } from "../hooks/agent_view.ts";
 import type { AnalogyReportView, AnalogyView } from "../components/analogy_report_block.tsx";
 import type { NestedCallView, ToolBlockProps } from "../components/tool_block.tsx";
-import type { ActiveProfileProgress, ActiveRunProgress } from "../hooks/sidebar_live.ts";
+import type { ActiveRunProgress } from "../hooks/sidebar_live.ts";
 import type { SessionUsageSnapshot } from "../components/dialog/usage_dialog.tsx";
 import type { UsageTotals } from "../../api/usage.ts";
-import type { DataProfileState, RunDecisionList, RunDetail, RunStepSummary, RunSummary } from "../../api/runs.ts";
+import type { RunDecisionList, RunDetail, RunStepSummary, RunSummary } from "../../api/runs.ts";
 
 /** A run step's lifecycle state (mirrors `RunStepView.state`). */
 export type StepState = "done" | "running" | "failed" | "queued";
@@ -522,28 +522,6 @@ export const mockCortexRuns: RunSummary[] = [
     },
 ];
 
-/**
- * MOCK sample: a completed data-profile status row. The gallery drives the DATA PROFILE details
- * exhibit through the REAL `profileDetailLines` over this fixture, so what it shows is exactly what a
- * loaded profile snapshot composes — no hand-kept line list to drift from the composer.
- */
-export const mockDataProfile: DataProfileState = {
-    status: "completed",
-    error: null,
-    startedAt: Date.ago(5 * 60_000),
-    completedAt: Date.ago(4 * 60_000),
-    result: {
-        summary: "12 samples across 2 conditions; counts pass QC with no dropped libraries.",
-        files: [
-            { path: "data/counts.tsv", description: "gene-by-sample raw counts" },
-            { path: "data/meta.csv", description: "sample metadata (condition, batch)" },
-        ],
-        profiledAt: Date.ago(4 * 60_000),
-    },
-    workflowId: null,
-    seedInputCount: 2,
-};
-
 /** MOCK sample: one step of the newest run, with everything a step summary carries beside the named fields. */
 function mockStep(over: Partial<RunStepSummary> & Pick<RunStepSummary, "stepId" | "agentId" | "status">): RunStepSummary {
     return {
@@ -585,27 +563,6 @@ export function galleryRun(over: Partial<ActiveRunProgress> = {}): ActiveRunProg
             { label: "call variants", state: "queued", startedAt: null },
             { label: "summarize findings", state: "queued", startedAt: null },
         ],
-        stale: false,
-        ...over,
-    };
-}
-
-/**
- * MOCK: the running data profile's progress, as the run-activity panel receives it. A factory for the
- * same reason {@link galleryRun} is one — the exhibits vary a single field at a time.
- *
- * Carries no name and no counts because the type has neither: the panel's name for a profile is a
- * constant it renders itself, and a profile has no step decomposition to count.
- */
-export function galleryProfile(over: Partial<ActiveProfileProgress> = {}): ActiveProfileProgress {
-    return {
-        analysisId: "mock-analysis",
-        // Fixed rather than "now", for the same reason as the run fixture: a live clock would make the
-        // gallery's captured frames differ between runs.
-        startedAt: "2026-07-28T10:02:30.000Z",
-        // A realistic shape — `dataprofile:{analysisId}:{nonce}` is what the harness mints — so a reader
-        // can see that a profile is addressed by its WORKFLOW id, not by a run id.
-        workflowId: "dataprofile:mock-analysis:9f21f0d4-4a88-4c07-9b31-2e6a5c1f7d80",
         stale: false,
         ...over,
     };

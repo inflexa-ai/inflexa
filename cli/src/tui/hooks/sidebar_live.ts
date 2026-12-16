@@ -1,19 +1,14 @@
 import { createSignal, createEffect, createMemo, onCleanup } from "solid-js";
 import type { ResultAsync } from "neverthrow";
-import type { DataProfileGroup, DataProfilePartition, DataProfileResult } from "@inflexa-ai/harness/contracts/index.js";
-import { profileCaveats, profileDimensions, type ProfileDimensionView } from "@inflexa-ai/harness/app/data-profile-view";
 
-import type { PausedWork } from "../../api/paused_work.ts";
-import type { DataProfileState, DataProfileView, RunDetail, RunList, RunStatus, RunSummary, StepExecutionStatus } from "../../api/runs.ts";
-import type { UsageTotals } from "../../api/usage.ts";
+import type { RunDetail, RunList, RunStatus, RunSummary, StepExecutionStatus } from "../../api/runs.ts";
 import type { ClientError } from "../../client/api.ts";
-import { fetchDataProfile, fetchRun, fetchRuns } from "../../client/runs.ts";
+import { fetchRun, fetchRuns } from "../../client/runs.ts";
 import { getLogger } from "../../lib/log.ts";
 import { GLYPHS } from "../../lib/design_system.ts";
 import type { ThemeColors } from "../../lib/design_system.ts";
-import { describePausedWait } from "../../lib/pause_words.ts";
 import { runEvery } from "../../lib/timer.ts";
-import { formatTokenFigure, formatTokenFigureLabelled } from "../../lib/usage_format.ts";
+import { formatTokenFigure } from "../../lib/usage_format.ts";
 import type { Workspace } from "../contexts/workspace.ts";
 import type { RunStepView } from "../components/run_block.tsx";
 import { bootState, checkServer } from "./boot.ts";
@@ -24,7 +19,7 @@ import { refreshPolledAsks } from "./asks.ts";
 import { refreshPausedWork } from "./pauses.ts";
 import { chatStatus, type ChatStatus } from "./status.ts";
 
-// The sidebar's live ledger data — the data-profile status and the analysis's newest runs — held
+// The sidebar's live ledger data — the analysis's newest runs — held
 // here (not inside `sidebar.tsx`) so the holder is decoupled from its renderer, the same split as
 // `status.ts` / `boot.ts` / `conversation.ts`. The `Sidebar` reads the two snapshots reactively;
 // `refreshSidebarData` (re)populates them from the local server; `watchSidebarData` wires the
@@ -32,34 +27,8 @@ import { chatStatus, type ChatStatus } from "./status.ts";
 // module singleton is correct — and the two snapshots are the only reactive cells (the generation
 // token and the interval handle are plain infrastructure, nothing reacts to them).
 //
-// The server sends no notification of a change, so this reads the run and profile endpoints on
+// The server sends no notification of a change, so this reads the run endpoints on
 // lifecycle edges and on one bounded interval: fast while work is active, slow while idle.
-
-/**
- * The data-profile section's render input. `not_ready` before the runtime boots (no query is
- * attempted); `unavailable` on a `DbError` (never a crash); `absent` when the ledger row is null
- * (the analysis has not been profiled); `loaded` carries the ledger truth.
- */
-export type ProfileSnapshot =
-    | { kind: "not_ready" }
-    | { kind: "unavailable" }
-    | { kind: "absent" }
-    | {
-          kind: "loaded";
-          profile: DataProfileState;
-          /**
-           * What the profile's own calls consumed, from the local token ledger of the server.
-           *
-           * Carried on the snapshot rather than read by each surface because the profile's figures
-           * have exactly one home and two renderers: the rail's DATA PROFILE section and the details
-           * dialog {@link profileDetailLines} composes. The composer is a pure snapshot→lines
-           * function, so a figure it is not handed is a figure it cannot show.
-           *
-           * Absent when the ledger read failed — a missing figure leaves the section rendered without
-           * one, and never removes the profile it decorates.
-           */
-          usage?: UsageTotals;
-      };
 
 /**
  * The runs section's render input. `not_ready` before the runtime boots; `unavailable` on a failed
@@ -103,39 +72,6 @@ export type ActiveRunProgress = {
 };
 
 /**
- * Live progress of the analysis's data profile while it is running — the activity panel's second
- * kind of subject.
- *
- * Carries only what a profile HAS. There is no completion count and no step list because a profile is
- * a single agent loop with no step decomposition, so a `done/total` would have to be invented; and
- * there is no display name because there is one profile per analysis and it is always the same
- * operation, which makes the name a constant belonging to the renderer rather than a fact the ledger
- * supplies.
- */
-export type ActiveProfileProgress = {
-    /** The analysis whose profile this is — the map-free singleton's identity, carried for symmetry with a run's `runId`. */
-    analysisId: string;
-    /** When the profile started (ISO), for the elapsed readout. */
-    startedAt: string;
-    /**
-     * The DBOS workflow id the ledger row records — the stream to subscribe to for this profile's
-     * activity, or `null` when the row has not recorded one yet.
-     *
-     * `null` is a normal state, not an error: the body writes its id as its first durable step, so a
-     * freshly-claimed row has none, and a claim deliberately clears any previous attempt's id rather
-     * than leaving the row pointing at a stream that has already drained.
-     */
-    workflowId: string | null;
-    /**
-     * True when this entry was carried forward from a previous refresh because the profile read
-     * failed. Same meaning and the same reason as {@link ActiveRunProgress.stale}: the carry-forward
-     * is invisible from outside, so a surface that must mute itself on a blip has no other way to
-     * tell a stale entry from a fresh one.
-     */
-    stale: boolean;
-};
-
-/**
  * Every active run's progress, keyed by run id. Empty when nothing is active: no runs, all runs
  * terminal, or the runtime not booted.
  *
@@ -147,56 +83,27 @@ export type ActiveProfileProgress = {
  */
 export type ActiveRunProgressMap = ReadonlyMap<string, ActiveRunProgress>;
 
-/**
- * One thing the activity panel can be showing. A discriminated union rather than a widened run,
- * because the two kinds genuinely differ in what they have: a profile has no steps and no
- * denominator, and making those optional on one shape would push a guard into every consumer while
- * leaving "a profile with three running steps" representable.
- */
-export type PanelSubject =
-    | { readonly kind: "run"; readonly run: ActiveRunProgress }
-    | { readonly kind: "call"; readonly call: BackgroundItem }
-    | { readonly kind: "profile"; readonly profile: ActiveProfileProgress };
+/** One thing the activity panel can be showing: a run with its steps, or a background call that runs. */
+export type PanelSubject = { readonly kind: "run"; readonly run: ActiveRunProgress } | { readonly kind: "call"; readonly call: BackgroundItem };
 
-const [profile, setProfile] = createSignal<ProfileSnapshot>({ kind: "not_ready" });
 const [runs, setRuns] = createSignal<RunsSnapshot>({ kind: "not_ready" });
 // A fresh Map object per publish: Solid's default equality is referential, so mutating one in place
 // would update no consumer.
 const [activeRun, setActiveRun] = createSignal<ActiveRunProgressMap>(new Map());
-// A singleton, not a map: there is exactly one data profile per analysis and the store is scoped to
-// the open analysis, so a key would only ever hold one entry.
-const [activeProfile, setActiveProfile] = createSignal<ActiveProfileProgress | null>(null);
-
-/** The data-profile snapshot — read in a tracking scope to repaint on refresh. */
-export const profileSnapshot = profile;
 /** The runs snapshot — read in a tracking scope to repaint on refresh. */
 export const runsSnapshot = runs;
 /** Every active run's progress keyed by run id (empty when nothing is active) — read in a tracking scope. */
 export const activeRunProgress = activeRun;
-/** The running data profile's progress, or `null` when none is running — read in a tracking scope. */
-export const activeProfileProgress = activeProfile;
-
 /**
  * The live subjects the activity panel can show: every active run, then each background call of the open thread that
- * runs, then the running profile.
- *
- * Runs come FIRST, and that ordering is deliberate — it is the one place this module departs from
- * ordering by recency. The two kinds differ in PROVENANCE, not in recency: a profile is auto-triggered
- * when a chat opens on drifted inputs, so it can enter the set without the user having asked for
- * anything, and a newest-first set would routinely let it take the head and displace a run the user
- * launched deliberately. Ordering by kind makes the background thing reachable without ever making it
- * the thing on screen.
- *
- * DERIVED, not written: it holds no state of its own and introduces no second writer, so the refresh
- * remains the single owner of ordering and staleness.
+ * runs. DERIVED, not written: it holds no state of its own and introduces no second writer, so the refresh remains
+ * the single owner of ordering and staleness.
  */
 export const activeSubjects = createMemo((): readonly PanelSubject[] => {
     const subjects: PanelSubject[] = [...activeRun().values()].map((run) => ({ kind: "run", run }));
     for (const call of backgroundItems()) {
         if (call.state === "running") subjects.push({ kind: "call", call });
     }
-    const profile = activeProfile();
-    if (profile) subjects.push({ kind: "profile", profile });
     return subjects;
 });
 
@@ -205,7 +112,7 @@ export const activeSubjects = createMemo((): readonly PanelSubject[] => {
  * This is the live-rail vocabulary: the sidebar's fixed-width readouts (the session age, the run rows)
  * answer "how long ago" at a glance, where a full timestamp would overflow the rail and a slightly-stale
  * age still reads right. Durable-record readouts render the opposite — an absolute local time (see
- * {@link absTime}) — because a referenced record (a detail dialog, the rail's completed-profile line)
+ * {@link absTime}) — because a referenced record (a detail dialog)
  * is read long after "5m ago" meant anything.
  *
  * Homed in this hooks module (not `layout/sidebar.tsx`) beside {@link runMark} / {@link shortRunName},
@@ -220,7 +127,7 @@ export function relAge(iso: string | null): string {
 
 /**
  * Absolute local timestamp of an ISO string (`toLocaleString`), or an em dash when absent/unparseable.
- * The detail-dialog counterpart to {@link relAge}: the data-profile and runs dialogs render durable,
+ * The detail-dialog counterpart to {@link relAge}: the runs dialogs render durable,
  * referenced records read long after the fact — when a compact "5m" has lost its anchor — so they pin
  * the full local time. Same em-dash guard shape as {@link relAge}, so an absent/bad time collapses
  * identically across the rail and the dialogs.
@@ -242,180 +149,6 @@ export function absTimeShort(iso: string | null): string {
     if (iso === null) return GLYPHS.emDash;
     const t = Date.parse(iso);
     return Number.isNaN(t) ? GLYPHS.emDash : new Date(t).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
-}
-
-/** How many caveat lines the dialog prints before folding the rest into an `… and N more`. */
-const CAVEAT_LINE_CAP = 6;
-
-/** How many of a dimension's example values ride its one line. */
-const DIMENSION_SAMPLE_CAP = 3;
-
-/** The dataset's classification — domain, subtype, organism — or `null` when the snapshot carries none. */
-function datasetLineOf(r: DataProfileResult): string | null {
-    const parts = [r.domain, r.subtype, r.organism?.scientificName].filter(
-        (part: string | undefined): part is string => typeof part === "string" && part.length > 0,
-    );
-    return parts.length === 0 ? null : parts.join(` ${GLYPHS.middot} `);
-}
-
-/** The census in one line: kept files in groups, plus the unclassified/quarantined tallies only when nonzero. */
-function censusLineOf(p: DataProfilePartition): string {
-    const parts = [`${p.keptFiles} file${p.keptFiles === 1 ? "" : "s"} in ${p.groups} group${p.groups === 1 ? "" : "s"}`];
-    if (p.unclassifiedFiles > 0) parts.push(`${p.unclassifiedFiles} unclassified`);
-    if (p.quarantine.count > 0) parts.push(`${p.quarantine.count} quarantined`);
-    return parts.join(` ${GLYPHS.middot} `);
-}
-
-/** A group's dominant formats: the top two by file count, then a `+N` for the rest. */
-function formatsOf(formats: DataProfileGroup["formats"]): string | null {
-    if (formats.length === 0) return null;
-    const sorted = [...formats].sort((a, b) => b.count - a.count);
-    const names = sorted
-        .slice(0, 2)
-        .map((f) => f.format)
-        .join("/");
-    return sorted.length > 2 ? `${names} +${sorted.length - 2}` : names;
-}
-
-/**
- * One group's line: identity (`count × memberRepresents`), scale (compact bytes), dominant formats,
- * and the display pattern as the shape of the members. The swept residue is marked with the warning
- * glyph — it is what no operation claimed, not a declared grouping.
- */
-function groupLineOf(g: DataProfileGroup): string {
-    const facts = [`${g.count} ${GLYPHS.multiply} ${g.memberRepresents}`, g.totalBytes.formatBytes(), formatsOf(g.formats), g.displayPattern].filter(
-        (fact: string | null): fact is string => fact !== null && fact.length > 0,
-    );
-    return `  ${g.unclassified === true ? `${GLYPHS.warning} ` : ""}${g.name} ${GLYPHS.emDash} ${facts.join(` ${GLYPHS.middot} `)}`;
-}
-
-/** Largest first — bytes are the honest scale — with the swept residue always last. */
-function orderedGroups(groups: DataProfileGroup[]): DataProfileGroup[] {
-    return [...groups].sort((a, b) => Number(a.unclassified === true) - Number(b.unclassified === true) || b.totalBytes - a.totalBytes);
-}
-
-/**
- * One dimension's line: label, every reported cardinality (observations that disagree both stand —
- * the record declares no canonical count), and a bounded sample of values.
- */
-function dimensionLineOf(d: ProfileDimensionView): string {
-    const facts: string[] = [];
-    if (d.cardinalities.length > 0) {
-        facts.push(`${d.cardinalities.join("/")} value${d.cardinalities.length === 1 && d.cardinalities[0] === 1 ? "" : "s"}`);
-    }
-    if (d.exampleValues.length > 0) {
-        const shown = d.exampleValues.slice(0, DIMENSION_SAMPLE_CAP);
-        const truncated = d.exampleValues.length > shown.length || d.cardinalities.some((c) => c > shown.length);
-        facts.push(shown.join(", ") + (truncated ? `, ${GLYPHS.ellipsis}` : ""));
-    }
-    return facts.length === 0 ? `  ${d.label}` : `  ${d.label} ${GLYPHS.emDash} ${facts.join(` ${GLYPHS.middot} `)}`;
-}
-
-/**
- * Compose the DATA PROFILE details view's lines from a {@link ProfileSnapshot}. Pure
- * (snapshot → string[]) so every kind is unit-testable: the degraded kinds each yield one placeholder
- * line, and `loaded` yields the ledger truth, top-down — a status line, the started/completed absolute
- * local times plus the run duration (or the elapsed-at-open age while a profile is still running), the
- * error (on failure), then what the dataset IS (`dataset` classification + `census` partition line),
- * the summary prose, a groups section (or the legacy per-file `path — description` list), a dimensions
- * section, bounded caveats, and the seed-input count. Rendered verbatim by `ResultsDialog` (the design
- * gallery drives it over a mock).
- *
- * `paused` is the paused-work item of the profile, when the profile waits in a pause. Its row still reads `running`,
- * thus one line for each wait follows the status line and gives the cause.
- */
-export function profileDetailLines(snap: ProfileSnapshot, paused?: PausedWork): string[] {
-    switch (snap.kind) {
-        case "not_ready":
-            return ["runtime not ready"];
-        case "absent":
-            return ["not profiled yet"];
-        case "unavailable":
-            return ["profile status unavailable"];
-        case "loaded": {
-            const p = snap.profile;
-            const lines: string[] = [`status: ${p.status}`];
-            for (const wait of paused?.waiting ?? []) lines.push(describePausedWait(wait));
-            if (p.startedAt) lines.push(`started ${absTime(p.startedAt)}`);
-            if (p.completedAt) lines.push(`completed ${absTime(p.completedAt)}`);
-            // A finished profile (completed OR failed — the ledger stamps `completedAt` on both) shows
-            // how long it took; a still-running profile has no end yet, so the dialog — a point-in-time
-            // snapshot — shows the age elapsed at the moment it was opened instead of a duration.
-            const startedMs = p.startedAt ? Date.parse(p.startedAt) : NaN;
-            const completedMs = p.completedAt ? Date.parse(p.completedAt) : NaN;
-            if (!Number.isNaN(startedMs) && !Number.isNaN(completedMs)) {
-                lines.push(`duration ${Date.formatDuration(completedMs - startedMs)}`);
-            } else if (!Number.isNaN(startedMs)) {
-                lines.push(`elapsed ${Date.relativeAge(startedMs)}`);
-            }
-            // One more property line, in the same `label value` vocabulary as the timings above, and in
-            // the same notation every other surface prints a figure in. It belongs HERE and nowhere
-            // else in the dialog stack: the profile's calls carry no thread, so they are absent from
-            // every session figure by construction.
-            //
-            // Omitted when nothing was reported, exactly as `started`/`completed` are omitted when the
-            // ledger holds no stamp — an unconditional line would have to print a zero, which asserts
-            // a measurement the ledger does not hold.
-            //
-            // The LONG form, unlike the compact figure the rail's DATA PROFILE section carries for the
-            // same profile: this is a `label value` property line in a full-width dialog being read
-            // deliberately, where the rail's is a decoration scanned in a 37-cell column.
-            const usage = snap.usage ? formatTokenFigureLabelled(snap.usage) : "";
-            if (usage !== "") lines.push(`usage ${usage}`);
-            if (p.status === "failed" && p.error) {
-                lines.push("");
-                for (const line of p.error.split("\n")) lines.push(line);
-            }
-            if (p.result) {
-                const r = p.result;
-                const dataset = datasetLineOf(r);
-                const census = r.partition ? censusLineOf(r.partition) : null;
-                if (dataset !== null || census !== null) {
-                    lines.push("");
-                    if (dataset !== null) lines.push(`dataset ${dataset}`);
-                    if (census !== null) lines.push(`census ${census}`);
-                }
-                if (r.summary.trim().length > 0) {
-                    lines.push("");
-                    for (const line of r.summary.split("\n")) lines.push(line);
-                }
-                const groups = r.groups ?? [];
-                const files = r.files ?? [];
-                if (groups.length > 0) {
-                    lines.push("");
-                    lines.push(`groups (${groups.length}):`);
-                    for (const g of orderedGroups(groups)) lines.push(groupLineOf(g));
-                } else if (files.length > 0) {
-                    lines.push("");
-                    lines.push(`files (${files.length}):`);
-                    for (const f of files) lines.push(`  ${f.path} ${GLYPHS.emDash} ${f.description}`);
-                }
-                const dimensions = profileDimensions(r);
-                if (dimensions.length > 0) {
-                    lines.push("");
-                    lines.push(`dimensions (${dimensions.length}):`);
-                    for (const d of dimensions) lines.push(dimensionLineOf(d));
-                }
-                const caveats = profileCaveats(r);
-                if (caveats.length > 0) {
-                    lines.push("");
-                    lines.push(`caveats (${caveats.length}):`);
-                    for (const caveat of caveats.slice(0, CAVEAT_LINE_CAP)) lines.push(`  ${GLYPHS.warning} ${caveat}`);
-                    if (caveats.length > CAVEAT_LINE_CAP) lines.push(`  ${GLYPHS.ellipsis} and ${caveats.length - CAVEAT_LINE_CAP} more`);
-                }
-            }
-            // `seedInputCount` counts the desired-parity set; fall back to the count the profile itself
-            // covered when the seed was not recorded — the input signature — else 0.
-            const seedCount = p.seedInputCount ?? p.result?.inputSignature?.count ?? 0;
-            lines.push("");
-            lines.push(`${seedCount} seed input${seedCount === 1 ? "" : "s"}`);
-            return lines;
-        }
-        default: {
-            const _exhaustive: never = snap;
-            return [String(_exhaustive)];
-        }
-    }
 }
 
 /**
@@ -537,7 +270,7 @@ const POLL_INTERVAL_MS = 5_000;
 
 /**
  * The poll cadence while no work is active. An idle sidebar still polls, because a different client of
- * the same server (a second TUI, a CLI command, a GUI) can start a run or a profile, and the server
+ * the same server (a second TUI, a CLI command, a GUI) can start a run, and the server
  * sends no notification of it. This cadence is the bound on how late an idle sidebar shows that work.
  */
 const IDLE_POLL_INTERVAL_MS = 15_000;
@@ -574,28 +307,22 @@ export const RUN_STATUS_TERMINAL: Record<RunStatus, boolean> = {
 };
 
 /**
- * Whether the snapshots should keep the poll at its fast cadence: a pending/running data profile,
- * profile work that the server holds, any run in a non-terminal status, OR an `unavailable` snapshot.
- * Otherwise the poll runs at the idle cadence. This is the sole gate on the cadence — pure so the
- * decision is unit-testable without a reactive root.
+ * Whether the runs snapshot should keep the poll at its fast cadence: any run in a non-terminal status, OR an
+ * `unavailable` snapshot. Otherwise the poll runs at the idle cadence. This is the sole gate on the cadence — pure
+ * so the decision is unit-testable without a reactive root.
  *
- * `unavailable` counts because it is the failed-read degrade: a transient blip mid-profile/mid-run
- * would otherwise drop the poll to the idle cadence, so the section would stay stuck at "unavailable"
- * for up to a slow tick. The fast cadence lets the SAME cheap poll self-heal within 5s of the read
- * succeeding again. A persistent outage keeps that one failing read at 5s — accepted, exactly like a
- * genuinely wedged non-terminal run: it is bounded, cheap (≤10 rows), and the alternative (guessing
- * transient-vs-persistent) is worse.
+ * `unavailable` counts because it is the failed-read degrade: a transient blip mid-run would otherwise drop the
+ * poll to the idle cadence, so the section would stay stuck at "unavailable" for up to a slow tick. The fast cadence
+ * lets the SAME cheap poll self-heal within 5s of the read succeeding again. A persistent outage keeps that one
+ * failing read at 5s — accepted, exactly like a genuinely wedged non-terminal run.
  */
-export function hasActiveWork(profileSnap: ProfileSnapshot, runsSnap: RunsSnapshot): boolean {
-    const anyUnavailable = profileSnap.kind === "unavailable" || runsSnap.kind === "unavailable";
-    const profileActive = profileSnap.kind === "loaded" && (profileSnap.profile.status === "pending" || profileSnap.profile.status === "running");
-    const runsActive = runsSnap.kind === "loaded" && runsSnap.runs.some((r) => !RUN_STATUS_TERMINAL[r.status]);
-    return anyUnavailable || profileActive || runsActive;
+export function hasActiveWork(runsSnap: RunsSnapshot): boolean {
+    return runsSnap.kind === "unavailable" || (runsSnap.kind === "loaded" && runsSnap.runs.some((r) => !RUN_STATUS_TERMINAL[r.status]));
 }
 
 /**
  * The reads of {@link refreshSidebarData}, injectable so the refresh is unit-testable offline (no
- * server). Production callers omit the argument and get the boot phase and the run and profile
+ * server). Production callers omit the argument and get the boot phase and the run
  * endpoints; tests pass fakes whose reads resolve on the test's schedule, so interleaving two rapid
  * refreshes (the staleness guard) and the `error → unavailable` / `null → absent` ladder are
  * exercisable without a server.
@@ -603,8 +330,6 @@ export function hasActiveWork(profileSnap: ProfileSnapshot, runsSnap: RunsSnapsh
 export type RefreshOpts = {
     /** Whether the runtime of the server is ready. Real: the boot phase is `ready`. */
     readonly ready: () => boolean;
-    /** Read the data profile. Real: `GET {A}/data-profile`. */
-    readonly loadProfile: (analysisId: string) => ResultAsync<DataProfileView, ClientError>;
     /** Read the analysis's newest runs (newest-first, capped). Real: `GET {A}/runs` with `perPage` {@link RUNS_LIMIT}. */
     readonly loadRuns: (analysisId: string) => ResultAsync<RunSummary[], ClientError>;
     /**
@@ -633,7 +358,6 @@ const ACTIVE_RUNS_PAGE = 200;
 
 const DEFAULT_REFRESH_OPTS: RefreshOpts = {
     ready: () => bootState().phase === "ready",
-    loadProfile: (analysisId) => fetchDataProfile(analysisId),
     loadRuns: (analysisId) => fetchRuns(analysisId, { perPage: RUNS_LIMIT }).map((list: RunList) => list.runs),
     loadActiveRuns: (analysisId) => fetchRuns(analysisId, { active: true, perPage: ACTIVE_RUNS_PAGE }).map((list: RunList) => list.runs),
     loadRun: (analysisId, runId) => fetchRun(analysisId, runId),
@@ -647,28 +371,21 @@ const DEFAULT_REFRESH_OPTS: RefreshOpts = {
 let refreshGeneration = 0;
 
 /**
- * Reset BOTH snapshots to `not_ready` together (the torn-pair guarantee), clear the active-run progress
- * snapshot, and invalidate any in-flight refresh. Used at an analysis swap so the previous analysis's DATA
- * PROFILE / RUNS / progress embed never render (nor get dialog-snapshotted) during the swap's
- * one-round-trip refresh window, and by the test reset hook.
+ * Reset the runs snapshot to `not_ready`, clear the active-run progress snapshot, and invalidate any in-flight
+ * refresh. Used at an analysis swap so the previous analysis's RUNS / progress embed never render (nor get
+ * dialog-snapshotted) during the swap's one-round-trip refresh window, and by the test reset hook.
  */
 function resetSnapshots(): void {
     refreshGeneration += 1;
-    setProfile({ kind: "not_ready" });
     setRuns({ kind: "not_ready" });
     setActiveRun(new Map());
-    setActiveProfile(null);
 }
 
 /**
- * Repopulate both snapshots (and the active-run progress map) for `analysisId` from the local server.
- * No-ops to `not_ready` (both snapshots) and clears the progress map when the runtime is not ready —
- * the sidebar renders a muted placeholder and no request goes out (the no-op guard).
- *
- * The profile read `.match`es INDEPENDENTLY of the run reads: a failed profile read degrades the
- * profile section to `unavailable` while the runs section still loads, and vice versa — the two
- * sections never share a failure. A never-profiled analysis becomes `absent`, and every write is a
- * fresh object so Solid always reconciles.
+ * Repopulate the runs snapshot (and the active-run progress map) for `analysisId` from the local server.
+ * No-ops to `not_ready` and clears the progress map when the runtime is not ready — the sidebar renders a
+ * muted placeholder and no request goes out (the no-op guard). Every write is a fresh object so Solid always
+ * reconciles.
  *
  * The RUNS section is the merge of an uncapped non-terminal read (what is live) and a newest-N window
  * (what to list); either failing degrades to the other, and only both failing yields `unavailable`.
@@ -677,8 +394,7 @@ function resetSnapshots(): void {
  * reads. One run's failed read carries that run's previous entry forward, marked `stale`, and cannot
  * affect any other run's entry.
  *
- * The figures ride the same reads: the profile's totals on the profile, each listed run's totals on
- * its row, and each active run's step totals on its steps. A figure the server could not read is
+ * The figures ride the same reads: each listed run's totals on its row, and each active run's step totals on its steps. A figure the server could not read is
  * absent, and the entity it decorates still renders.
  *
  * Staleness: the refresh claims a {@link refreshGeneration} token at entry and re-checks it after
@@ -689,69 +405,17 @@ export async function refreshSidebarData(analysisId: string, opts: RefreshOpts =
     // — a swap to an unbooted scope must not later be overwritten by a slow read from the prior scope.
     const myRefresh = ++refreshGeneration;
     if (!opts.ready()) {
-        setProfile({ kind: "not_ready" });
         setRuns({ kind: "not_ready" });
         setActiveRun(new Map());
-        setActiveProfile(null);
         return;
     }
 
-    // Three awaited-inline reads, kept serial where the fan-out below is not: these are O(1) in the
-    // run count, so the round trips saved by racing them do not scale, and re-checking the generation
-    // token after EACH await lets a superseded refresh drop at the first opportunity instead of only
-    // after the slowest of the three. Each `.match`es INDEPENDENTLY, so a profile read failure
-    // degrades the profile section alone.
-    const profileRes = await opts.loadProfile(analysisId);
-    if (myRefresh !== refreshGeneration) return;
+    // Two awaited-inline reads, kept serial where the fan-out below is not: these are O(1) in the run count, and
+    // re-checking the generation token after EACH await lets a superseded refresh drop at the first opportunity.
     const runsRes = await opts.loadRuns(analysisId);
     if (myRefresh !== refreshGeneration) return;
     const activeRes = await opts.loadActiveRuns(analysisId);
     if (myRefresh !== refreshGeneration) return;
-
-    profileRes.match(
-        (view) => {
-            if (view.status === null) {
-                setProfile({ kind: "absent" });
-                return;
-            }
-            // The figure rides beside the row, never inside it: the row is the ledger truth, the figure a
-            // decoration that an absent read leaves off.
-            const { usage, ...profile } = view;
-            setProfile(usage === undefined ? { kind: "loaded", profile } : { kind: "loaded", profile, usage });
-        },
-        () => setProfile({ kind: "unavailable" }),
-    );
-
-    // The profile's panel-subject entry, published from the SAME read the section above uses — one
-    // reader, one generation token, no second staleness rule.
-    //
-    // Only a `running` profile is published. A `pending` row carries no `startedAt` (the ledger writes
-    // it on the transitions INTO `running`) and no workflow id, so a pending entry would be a name
-    // beside a blank elapsed and a blank activity — and `pending` means seeded-and-queued, while this
-    // entry describes work in flight. The poll's arming condition still counts pending as active work,
-    // which is right: that decides whether to keep looking, not whether there is anything to show.
-    //
-    // The `startedAt` conjunct is TYPE NARROWING, not a second rule: the ledger's `startedAt` is
-    // nullable while the entry's is not, and every claim into `running` stamps it in the same UPDATE.
-    // So a `running` row without one is a state the ledger does not produce, and this cannot silently
-    // hide a live profile — which is also why it is left unpinned by the tests rather than encoded as
-    // behaviour the ledger would have to keep honouring.
-    profileRes.match(
-        (view) =>
-            setActiveProfile(
-                view.status === "running" && view.startedAt !== null
-                    ? { analysisId, startedAt: view.startedAt, workflowId: view.workflowId, stale: false }
-                    : null,
-            ),
-        () =>
-            // A read failure carries the previous entry forward rather than dropping it. Without this a
-            // transient blip would remove the panel's profile entry entirely — the snapshot collapses to
-            // a single `unavailable` on any error — so the subject would vanish and return, which reads
-            // as the profile having finished and a new one starting. Re-stamped only on the fresh→stale
-            // edge; an already-stale entry is carried by IDENTITY so consumers memoized on it do not
-            // re-fire for a value that cannot have changed.
-            setActiveProfile((prev) => (prev === null || prev.stale ? prev : { ...prev, stale: true })),
-    );
 
     // The two run reads answer different questions, and the section survives EITHER failing.
     //   - the uncapped non-terminal read is the AUTHORITY on what is live;
@@ -921,8 +585,8 @@ export const pollTicks = pollTick;
  *
  *  1. **ready / analysis swap** — refresh when boot reaches `ready` and an analysis is open, and
  *     again whenever the open analysis changes.
- *  2. **turn completion** — refresh on the `busy → idle` down-edge of {@link chatStatus}, so a run or
- *     profile the agent launched during the turn is reflected without user action. `refresh` itself
+ *  2. **turn completion** — refresh on the `busy → idle` down-edge of {@link chatStatus}, so a run
+ *     the agent launched during the turn is reflected without user action. `refresh` itself
  *     no-ops when the runtime is not ready, so this needs no boot guard of its own.
  *  3. **bounded poll** — one interval, armed while an analysis is open: at {@link POLL_INTERVAL_MS}
  *     while {@link hasActiveWork} holds, else at
@@ -944,7 +608,7 @@ export const pollTicks = pollTick;
 export function watchSidebarData(workspace: Workspace, seams: WatchSeams = realWatchSeams): void {
     // Trigger 1 — ready + analysis (and analysis swap). On a genuine swap the two snapshots still hold
     // the PREVIOUS analysis's ledger data, and the refresh below is a full ledger round-trip — so
-    // without a synchronous reset the old analysis's DATA PROFILE / RUNS (and any dialog snapshot of
+    // without a synchronous reset the old analysis's RUNS (and any dialog snapshot of
     // them) would render for that whole window. Reset both to not_ready together BEFORE the refresh; the
     // refresh then repopulates for the new analysis (its generation token drops any prior in-flight read).
     let prevAnalysisId: string | null = null;
@@ -998,7 +662,7 @@ export function watchSidebarData(workspace: Workspace, seams: WatchSeams = realW
         }
     };
     const pollAnalysisId = createMemo<string | null>(() => workspace.analysis?.id ?? null);
-    const pollMs = createMemo<number>(() => (hasActiveWork(profileSnapshot(), runsSnapshot()) ? POLL_INTERVAL_MS : IDLE_POLL_INTERVAL_MS));
+    const pollMs = createMemo<number>(() => (hasActiveWork(runsSnapshot()) ? POLL_INTERVAL_MS : IDLE_POLL_INTERVAL_MS));
     // A tick fired while the previous refresh is still awaiting the server is DROPPED, not queued.
     // `refreshSidebarData` claims the generation token at entry, so a newer refresh CANCELS an older
     // one — without this guard, reads slower than the interval would leave every tick superseded by
