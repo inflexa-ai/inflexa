@@ -1,3 +1,4 @@
+import { MAX_MOUNTED_SOURCES } from "@inflexa-ai/harness/sandbox/mount-plan.js";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
@@ -86,11 +87,13 @@ import {
     getRunUsageTotals,
     listAnalysisUsageByRun,
     listRunUsageByStep,
+    listSourceRefsOfProject,
 } from "../../db/primary_query.ts";
 import { recordRunSeen } from "../../db/primary_mutation.ts";
 import { env } from "../../lib/env.ts";
 import { unknownRecordSchema } from "../../lib/json_record.ts";
 import { getLogger } from "../../lib/log.ts";
+import { sourceWork } from "../source_queue.ts";
 import { noteAnalysisActivity } from "../../modules/analysis/activity.ts";
 import { noteDataProfileState } from "../../modules/harness/agent_switch.ts";
 import type { HarnessRuntime } from "../../modules/harness/runtime.ts";
@@ -180,6 +183,8 @@ export type RunRoutesOpts<R extends PoolRuntime = HarnessRuntime> = {
     readonly decisionsOf: (runtime: R, runId: string) => Promise<RunDecisionList["decisions"]>;
     /** Start the legacy move of the marked analyses of a project in the background. Real: `moveLegacySiblings`. */
     readonly moveLegacySiblings: (projectId: string) => void;
+    /** Queue a pass of each source of a project that a sandbox mounts, at the open of a chat. Real: the queues of the sources. */
+    readonly passSources: (projectId: string) => void;
     /** Approve a stored plan and start its run with no model call. Each outcome rides the `Result`. */
     readonly approvePlan: (runtime: R, input: ApprovePlanInput) => ResultAsync<PlanApproval, ApprovePlanRefusal>;
     /** The image, the store, and the farm verdict for a sandbox of the analysis. */
@@ -229,6 +234,14 @@ export const DEFAULT_RUN_ROUTES_OPTS = {
     healFarm: healAnalysisFarm,
     approvePlan: (runtime: Pick<HarnessRuntime, "approvePlan">, input) => runtime.approvePlan(input),
     moveLegacySiblings: (projectId) => void moveLegacySiblings(projectId),
+    passSources: (projectId) => {
+        const sources = listSourceRefsOfProject(projectId, MAX_MOUNTED_SOURCES);
+        if (sources.isErr()) {
+            getLogger("server").warn({ err: sources.error, projectId }, "the sources of a project were not read at the open of a chat");
+            return;
+        }
+        for (const source of sources.value) void sourceWork.pass(source.id, "chat_open");
+    },
 } satisfies RunRoutesOpts;
 
 /** The open ask of each run agent of the analysis, by run id. */
@@ -506,15 +519,15 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         );
     });
 
-    // TODO(extend): run a pass of each source of the project of the analysis (tui-harness-chat), when the pass of
-    // the sources lands (task 3.4). Until then the open of a chat stages nothing.
     routes.get("/chat-context", runtimeGate, async (c) => {
         const analysisId = analysisParam(c);
         const analysis = loadAnalysis(analysisId);
         if (analysis.isErr()) return internalError(c, analysis.error, "read the analysis");
         if (analysis.value === null) return analysisNotFound(c, analysisId);
-        // A sibling whose disk returned joins the view after its legacy move. The chat does not wait for it.
+        // A sibling whose disk returned joins the view after its legacy move, and each source of the project gets a
+        // pass. The chat waits for neither.
         opts.moveLegacySiblings(analysis.value.projectId);
+        opts.passSources(analysis.value.projectId);
         const view = await loadProfileView(c.get("runtime").pool, analysisId, opts);
         if (view.isErr()) return internalError(c, view.error, "read the data profile");
         const body: ChatContext = { analysisId, agentId: CONVERSATION_AGENT_ID, dataProfile: view.value };

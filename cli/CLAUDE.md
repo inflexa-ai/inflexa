@@ -419,8 +419,8 @@ wire types of the two sides. Refer to [The local server](#the-local-server).
 - `src/server/` — the local server (server side). `serve.ts` is the composition
   root of `inflexa serve`. `app.ts` is the HTTP app with its credential check, and
   `routes/` holds the routes of each domain. The other files hold the boot, the
-  stop, the turn registry, the busy gate, the profile queue, and the analysis
-  guard. A route calls the logic of `src/modules/` and the
+  stop, the turn registry, the busy gate, the queues of the sources, and the
+  analysis guard. A route calls the logic of `src/modules/` and the
   queries of `src/db/`.
 - `src/client/` — the HTTP client of the local server (client side): the
   discovery and the start of a server (`server.ts`), the request helper (`api.ts`),
@@ -460,9 +460,9 @@ wire types of the two sides. Refer to [The local server](#the-local-server).
     verification, and the lineage walk that the provenance routes of the local
     server call. The `prov export`, `prov lineage`, and `prov verify` commands are
     clients of the server in `src/client/commands/prov.ts`
-  - `staging/` — it puts the analysis input files under the `data/` root of the
-    analysis workspace. It reads no file content, and it writes the
-    `StagedInput` manifest, whose summary the data-profile trigger accepts.
+  - `staging/` — the sources of a project: the source rules, the clone or the
+    copy of an open file, and the pass that stages a source into its root under
+    the sources dir and writes the records of its staged files.
 - `src/db/` — the shared SQLite layer (server side): `primary.ts` (the connection),
   `primary_migrations.ts`, `primary_query.ts`, `primary_mutation.ts`, `errors.ts`,
   and `util.ts`. The queries and the mutations stay here, verb-split, beside the

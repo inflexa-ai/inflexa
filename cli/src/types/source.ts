@@ -47,8 +47,16 @@ export type SourceState = {
  *   one, or a folder under one: `credentials.json`, `server.json`, and the roots of the sources are there.
  * - `not_real_path` — an attach of the agent whose real path is not the path that it gave, thus a link would carry
  *   the agent to a location that the person did not see.
+ * - `path_rule` — a path of more than 1024 bytes, or with a control character, a line or paragraph separator, a bidi
+ *   format character, a byte order mark, or a backslash: the records of the staged files cannot name it.
  */
-export const SOURCE_RULES = ["dot_segment", "unresolved", "root_or_home", "protected_folder", "not_real_path"] as const;
+export const SOURCE_RULES = ["dot_segment", "unresolved", "root_or_home", "protected_folder", "not_real_path", "path_rule"] as const;
 
 /** A rule of {@link SOURCE_RULES}. */
 export type SourceRule = (typeof SOURCE_RULES)[number];
+
+/**
+ * The most sources of a project that a mark of a listing reads (`isSource`). A project holds at most 64 sources, and
+ * only a project that migration 14 filled from the inputs of its analyses holds more.
+ */
+export const SOURCE_MARK_CAP = 1_000;

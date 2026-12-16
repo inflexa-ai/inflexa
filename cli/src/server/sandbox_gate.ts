@@ -10,11 +10,17 @@ import { describeCause } from "../lib/cause.ts";
 import { resolveRuntime } from "../lib/config.ts";
 import { CAPTURE_TIMEOUT_CODE, capture, ENGINE_QUERY_TIMEOUT_MS, resolveImageTotalBytes } from "../lib/container.ts";
 import { env } from "../lib/env.ts";
-import { analysisFarmPath, catalogFarmPath, peekFarmCompositionFailure } from "../modules/libs/composition.ts";
+import {
+    analysisFarmPath,
+    catalogFarmPath,
+    peekFarmCompositionFailure,
+    takeFarmCompositionFailure,
+    type FarmCompositionFailure,
+} from "../modules/libs/composition.ts";
 import { isPublishedSandboxImage } from "../modules/libs/images.ts";
 import { configuredSandboxImage } from "../modules/libs/pull.ts";
 import { catalogDownloadBytes, inspectStoreContent } from "../modules/libs/store_download.ts";
-import type { TransferReport } from "../modules/libs/transfers.ts";
+import { readTransferReports, type TransferReport } from "../modules/libs/transfers.ts";
 import type { TransferKind } from "../types/store.ts";
 
 /** The first line of a multi-line message, so a hint with its remedy stays one line. */
@@ -142,6 +148,103 @@ export async function readSandboxReadiness(analysisId: string, opts: SandboxRead
             failure: peekFarmCompositionFailure(analysisId)?.reason ?? null,
         },
     };
+}
+
+/** What {@link sandboxRefusal} reads. Tests replace each one. */
+export type SandboxGateOpts = {
+    readonly transfers: () => readonly TransferReport[];
+    /** The verdict of the machine for the farm with the id. */
+    readonly readiness: (farmId: string) => Promise<SandboxReadiness>;
+    /** The recorded failure of the farm. A gate of an act of a person takes it. A gate of the background reads it and leaves it. */
+    readonly readFarmFailure: (farmId: string) => FarmCompositionFailure | null;
+};
+
+/** The {@link SandboxGateOpts} of a profile that a person started: an attach or a refresh of a source. */
+export const DEFAULT_SANDBOX_GATE_OPTS: SandboxGateOpts = {
+    transfers: readTransferReports,
+    readiness: readSandboxReadiness,
+    readFarmFailure: takeFarmCompositionFailure,
+};
+
+/**
+ * The {@link SandboxGateOpts} of a profile that the server starts with no act of a person: a chat open, a retry
+ * after a refusal, and the start sweep. No person sees its refusal, thus it leaves a recorded farm failure in place,
+ * and the next profile that a person starts names it.
+ */
+export const BACKGROUND_SANDBOX_GATE_OPTS: SandboxGateOpts = { ...DEFAULT_SANDBOX_GATE_OPTS, readFarmFailure: peekFarmCompositionFailure };
+
+const TRANSFER_IN_FLIGHT = "A sandbox download is in flight. Run `inflexa sandbox status` to watch it, then try again when it ends.";
+
+/** True for the transfer of `kind` while a child holds it. */
+function liveTransfer(transfers: readonly TransferReport[], kind: TransferKind): boolean {
+    return transfers.some((report) => report.kind === kind && report.live);
+}
+
+/**
+ * Why the profile of a source cannot start a sandbox now, or `null` when it can. The trigger of a profile asks this
+ * first. The refusal is one line for a person, with the command that repairs the machine. The farm is the farm of
+ * the source in the channel.
+ *
+ * A live transfer refuses only when it changes what a sandbox mounts, or when the part that it brings is not
+ * complete yet. A catalog transfer in its `unpacking` phase merges into the store root, thus it refuses before the
+ * machine is read. A download phase writes only the blob cache, and an image pull swaps the tag only at its end,
+ * thus each serves a sandbox over a complete store and image.
+ */
+export async function sandboxRefusal(farmId: string, opts: SandboxGateOpts = DEFAULT_SANDBOX_GATE_OPTS): Promise<string | null> {
+    const transfers = opts.transfers();
+    if (transfers.some(mergesIntoStore)) return TRANSFER_IN_FLIGHT;
+    const machine = await opts.readiness(farmId);
+    const farmFailure = opts.readFarmFailure(farmId)?.reason ?? null;
+    return machineRefusal({ ...machine, farm: { ...machine.farm, failure: farmFailure } }, transfers);
+}
+
+/**
+ * The refusal of the machine verdict, or `null`. The filesystem and the engine decide usability, never a transfer
+ * row: a store that `inflexa store add` built has no catalog receipt and serves a sandbox. The row of the kind gives
+ * only the reason of a refusal.
+ */
+function machineRefusal(machine: SandboxReadiness, transfers: readonly TransferReport[]): string | null {
+    const image = machine.image;
+    switch (image.state) {
+        case "present":
+            break;
+        case "engine_error":
+            return image.message;
+        case "custom":
+            return `Sandbox image "${image.image}" is not present, and it is not the published image, thus no registry can supply it. Build it, or set the published image and run \`inflexa sandbox pull\`.`;
+        case "absent":
+            if (liveTransfer(transfers, "runtime_image")) return TRANSFER_IN_FLIGHT;
+            return `The sandbox image is not installed.${failureDetail(transfers, "runtime_image")} Run \`inflexa sandbox pull\` to download it.`;
+        default: {
+            const exhaustive: never = image;
+            throw new Error(`unhandled image state: ${JSON.stringify(exhaustive)}`);
+        }
+    }
+
+    const content = machine.store;
+    if (!storeComplete(content)) {
+        if (liveTransfer(transfers, "catalog")) return TRANSFER_IN_FLIGHT;
+        const catalog = transfers.find((report) => report.kind === "catalog")?.state;
+        const reason =
+            catalog === "declined"
+                ? "The package store was declined at setup, and the sandbox of a profile needs it."
+                : catalog === "canceled"
+                  ? "You stopped the package-store download, and the sandbox of a profile needs it."
+                  : `The package store is ${content === "missing" ? "not installed" : "incomplete"}.${failureDetail(transfers, "catalog")}`;
+        return `${reason} Run \`inflexa store download\` to obtain it.`;
+    }
+
+    const failure = machine.farm.failure;
+    if (failure !== null) {
+        return `The package farm of the profile could not be composed: ${failure}. Run \`inflexa store ls\` to see the store, then try again.`;
+    }
+    return null;
+}
+
+/** The first line of the recorded reason of a failed transfer of `kind`, with a leading space, or an empty string. */
+function failureDetail(transfers: readonly TransferReport[], kind: TransferKind): string {
+    const report = transfers.find((entry) => entry.kind === kind);
+    return report?.state === "failed" && report.row?.message ? ` ${firstLine(report.row.message)}` : "";
 }
 
 /** A catalog transfer in its `unpacking` phase merges into the store root, thus no sandbox can start under it. */

@@ -10,6 +10,7 @@ import { findMarkerUpwards } from "../../modules/anchor/marker.ts";
 import { str256 } from "../../lib/types.ts";
 import type { Project } from "../../types/project.ts";
 import { apiError, internalError, listEnvelope, parsePage, readBody, type ServerEnv } from "../http.ts";
+import { sourceWork, type SourceWork } from "../source_queue.ts";
 
 /** The body of `POST /api/v1/projects`. The db stores the tags comma-joined, thus a tag with a comma is refused here. */
 const createProjectBody = z.object({
@@ -18,8 +19,17 @@ const createProjectBody = z.object({
     tags: z.array(z.string().refine((tag) => !tag.includes(","), "A tag must not hold a comma.")).optional(),
 });
 
+/** What the routes of the projects start beyond SQLite. Tests replace it. */
+export type ProjectRouteOpts = {
+    /** The queues of the sources: the delete of a project queues the cleanup of each source that no project holds after it. */
+    readonly work: Pick<SourceWork, "remove">;
+};
+
+/** The production {@link ProjectRouteOpts}. */
+export const DEFAULT_PROJECT_ROUTE_OPTS: ProjectRouteOpts = { work: sourceWork };
+
 /** The routes under `/api/v1/projects` (draft 2.2). They read and write SQLite only, thus they need no runtime. */
-export function projectRoutes(): Hono<ServerEnv> {
+export function projectRoutes(opts: ProjectRouteOpts): Hono<ServerEnv> {
     const routes = new Hono<ServerEnv>();
 
     routes.get("/", (c) => {
@@ -88,8 +98,7 @@ export function projectRoutes(): Hono<ServerEnv> {
         const projectId = c.req.param("projectId");
         const deleted = deleteProject(projectId);
         if (deleted.isOk()) {
-            // TODO(extend): clean up the roots, the records, and the farms of `deletedSourceIds` in the queue of each
-            // source, when the pass of the sources lands (task 3.7). No pass stages a source yet, thus none exists.
+            for (const sourceId of deleted.value.deletedSourceIds) void opts.work.remove(sourceId);
             return deleted.value.deleted === 0 ? apiError(c, "not_found", "Project not found.") : c.json({ deleted: true } satisfies DeleteProjectResponse);
         }
         if (deleted.error.type !== "project_not_empty") return internalError(c, deleted.error, "delete a project");

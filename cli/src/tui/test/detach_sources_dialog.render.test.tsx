@@ -28,7 +28,17 @@ let outsideDir = "";
 let sources: SourceView[] = [];
 
 function sourceView(id: string, path: string, isDir: boolean): SourceView {
-    return { id, path, isDir, attachedAt: "2026-10-01T00:00:00.000Z", state: { kind: "ready" }, stagedBytes: 0, sizeAlert: false, lastPassCounts: null };
+    return {
+        id,
+        path,
+        isDir,
+        attachedAt: "2026-10-01T00:00:00.000Z",
+        state: { kind: "ready" },
+        stagedBytes: 0,
+        sizeAlert: false,
+        lastPassCounts: null,
+        workPending: false,
+    };
 }
 
 beforeEach(() => {

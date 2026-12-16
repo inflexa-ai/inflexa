@@ -1,3 +1,4 @@
+import type { Database } from "bun:sqlite";
 import { type Result } from "neverthrow";
 // The data profile's synthetic run id, imported so the CLI never writes it: the harness authors the
 // value where it stamps the frame, and a copy here would keep compiling through a rename there —
@@ -12,6 +13,7 @@ import { type Result } from "neverthrow";
 // is dependency-free by construction, so this import costs nothing measurable. The barrel re-exports
 // the same constant; that export is the contract, this is the access path.
 import { DATA_PROFILE_RUN_LITERAL } from "@inflexa-ai/harness/contracts/data-profile.js";
+import { MAX_MOUNTED_SOURCES } from "@inflexa-ai/harness/sandbox/mount-plan.js";
 import type { StoreEcosystem, StoreFlightRow, StoreFlightStatus, TransferKind, TransferPhase, TransferRow, TransferStatus } from "../types/store.ts";
 import type { DbError } from "./errors.ts";
 import type { Anchor } from "../types/anchor.ts";
@@ -1219,10 +1221,16 @@ export type SourcePageItem = {
     state: SourceState | null;
     /** The `counts` object of the report of the last pass of the channel, as JSON text, or `null` with no report. The pass owns its shape. */
     lastPassCountsJson: string | null;
+    /**
+     * The `unreachable` key of the report of the last pass of the channel (`absent`, `empty`, `unreadable`, or
+     * `kind_changed`), or `null` when the pass reached the source, when the report has no such key, or with no
+     * report. The pass owns the value set, thus a reader tests the value against it.
+     */
+    lastPassUnreachable: string | null;
 };
 
-/** A row of a read of {@link SourcePageItem}: the source, the attach time of the link, the state, and the counts of the report. */
-type SourcePageRow = SourceRow & SourceStateCols & { attached_at: number; counts: string | null };
+/** A row of a read of {@link SourcePageItem}: the source, the attach time of the link, the state, and the counts and the `unreachable` key of the report. */
+type SourcePageRow = SourceRow & SourceStateCols & { attached_at: number; counts: string | null; unreachable: string | null };
 
 function sourcePageItemFromRow(r: SourcePageRow): SourcePageItem {
     return {
@@ -1230,6 +1238,7 @@ function sourcePageItemFromRow(r: SourcePageRow): SourcePageItem {
         attachedAt: r.attached_at,
         state: sourceStateFromCols(r),
         lastPassCountsJson: r.counts,
+        lastPassUnreachable: r.unreachable,
     };
 }
 
@@ -1250,7 +1259,8 @@ export function listSourcesOfProject(
         const rows = conn
             .query<SourcePageRow, [string, SourceChannel, number, number]>(
                 `SELECT s.id, s.created_at, s.updated_at, s.path, s.is_dir, pg.attached_at,
-                        st.staged_bytes, st.profile_pending, st.refused_rule, json_extract(r.report, '$.counts') AS counts
+                        st.staged_bytes, st.profile_pending, st.refused_rule,
+                        json_extract(r.report, '$.counts') AS counts, json_extract(r.report, '$.unreachable') AS unreachable
                  FROM (SELECT source_id, attached_at FROM project_sources WHERE project_id = ?1
                        ORDER BY attached_at DESC, source_id DESC LIMIT ?3 OFFSET ?4) pg
                  JOIN sources s ON s.id = pg.source_id
@@ -1275,7 +1285,8 @@ export function getProjectSource(projectId: string, sourceId: string, channel: S
         const row = conn
             .query<SourcePageRow, [string, string, SourceChannel]>(
                 `SELECT s.id, s.created_at, s.updated_at, s.path, s.is_dir, ps.attached_at,
-                        st.staged_bytes, st.profile_pending, st.refused_rule, json_extract(r.report, '$.counts') AS counts
+                        st.staged_bytes, st.profile_pending, st.refused_rule,
+                        json_extract(r.report, '$.counts') AS counts, json_extract(r.report, '$.unreachable') AS unreachable
                  FROM project_sources ps
                  JOIN sources s ON s.id = ps.source_id
                  LEFT JOIN source_states st ON st.source_id = ps.source_id AND st.channel = ?3
@@ -1331,6 +1342,18 @@ export function listSourceRefsOfProject(projectId: string, limit: number): Resul
     });
 }
 
+/**
+ * The source row by its primary key, with no state of a channel, or `null` when the row is gone. A pass reads it
+ * first, and a `null` means that a detach or the start sweep deleted the source: the pass then writes nothing.
+ */
+export function getSource(sourceId: string): Result<SourceRef | null, DbError> {
+    return tryQuery("getSource", (conn) => {
+        // The statement selects `id`, `path`, and `is_dir` by name, so the row shape below holds.
+        const row = conn.query<{ id: string; path: string; is_dir: number }, [string]>("SELECT id, path, is_dir FROM sources WHERE id = ?").get(sourceId);
+        return row ? { id: row.id, path: row.path, isDir: row.is_dir === 1 } : null;
+    });
+}
+
 /** The source of a source scope when the view of {@link listViewSources} holds it in the channel, else `null`, and then the port rejects. */
 export function getViewSource(sourceId: string, channel: SourceChannel): Result<SourceRef | null, DbError> {
     return tryQuery("getViewSource", (conn) => {
@@ -1375,17 +1398,6 @@ export function getSourceReport(sourceId: string, channel: SourceChannel): Resul
             .query<{ report: string }, [string, SourceChannel]>("SELECT report FROM source_reports WHERE source_id = ? AND channel = ?")
             .get(sourceId, channel);
         return row?.report ?? null;
-    });
-}
-
-/** The ids of the sources with no project. The start sweep deletes each one, the same as a detach. */
-export function listOrphanSources(): Result<string[], DbError> {
-    return tryQuery("listOrphanSources", (conn) => {
-        // The statement selects `id` by name, so the row shape below holds.
-        const rows = conn
-            .query<{ id: string }, []>("SELECT id FROM sources s WHERE NOT EXISTS (SELECT 1 FROM project_sources ps WHERE ps.source_id = s.id)")
-            .all();
-        return rows.map((r) => r.id);
     });
 }
 
@@ -1441,6 +1453,50 @@ export function countSourcesUnder(prefix: string): Result<number, DbError> {
         // A bare aggregate with no GROUP BY always yields one row, thus the fallback cannot run.
         return row?.n ?? 0;
     });
+}
+
+/** The cap read of an attach: the links of the project, and the distinct paths of the request that the project does not hold. */
+export type SourceCap = {
+    /** The count of the links of the project. */
+    current: number;
+    /** The count of the distinct paths of the request that the project does not hold. */
+    requested: number;
+};
+
+/**
+ * The cap read of an attach in one statement, whatever the count of paths: a path that the project holds does not
+ * count, and a path given two times counts once. The attach runs it on its own connection inside its `IMMEDIATE`
+ * transaction, before its writes, where the write lock makes the read a guard.
+ */
+export function sourceCapOf(conn: Database, projectId: string, paths: readonly string[]): SourceCap {
+    const row = conn
+        .query<SourceCap, [string, string]>(
+            `SELECT (SELECT COUNT(*) FROM project_sources WHERE project_id = ?1) AS current, COUNT(*) AS requested
+             FROM (SELECT DISTINCT value AS path FROM json_each(?2)) r
+             WHERE NOT EXISTS (SELECT 1 FROM sources s JOIN project_sources ps ON ps.project_id = ?1 AND ps.source_id = s.id
+                               WHERE s.path = r.path)`,
+        )
+        .get(projectId, JSON.stringify(paths));
+    // A bare aggregate with no GROUP BY always yields one row, thus the fallback cannot run.
+    return row ?? { current: 0, requested: 0 };
+}
+
+/**
+ * The cap of a proposed attach of `paths` to a project, read before the attach asks the person. It takes no lock,
+ * thus another attach can change the counts before this attach, and the attach reads them again under its write
+ * lock. A gone project gives `current` 0 and counts each path.
+ */
+export function readSourceCap(projectId: string, paths: readonly string[]): Result<SourceCap, DbError> {
+    return tryQuery("readSourceCap", (conn) => sourceCapOf(conn, projectId, paths));
+}
+
+/**
+ * Whether an attach with this cap passes the limit of mounted sources. A request of paths that the project holds
+ * passes at each count, thus a project that migration 14 left above the limit accepts an attach of its own sources
+ * and refuses each new one.
+ */
+export function refusesSourceCap(cap: SourceCap): boolean {
+    return cap.requested > 0 && cap.current + cap.requested > MAX_MOUNTED_SOURCES;
 }
 
 // --- Data model: the siblings of an analysis, and the legacy marks ---

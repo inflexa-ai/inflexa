@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 
 import { freshDb } from "../../test_support/db.ts";
+import { present } from "../../lib/present.ts";
 import { tryMutation } from "../util.ts";
 import {
     attachSources,
@@ -23,6 +24,7 @@ import {
     recordRunSeen,
     subscribeStoreFlight,
     updateAnalysisProject,
+    updateProject,
 } from "../primary_mutation.ts";
 import {
     getProjectOfAnchor,
@@ -139,6 +141,15 @@ describe("insertAnalysis", () => {
         expect(second).toMatchObject({ type: "inserted", projectCreated: false, project: { id: "prj-new" }, analysis: { projectId: "prj-new" } });
         expect(count("SELECT COUNT(*) AS n FROM projects")).toBe(1);
         expect(getProjectOfAnchor("anc")._unsafeUnwrap()?.id).toBe("prj-new");
+    });
+
+    test("an analysis in a folder with a project gets each column of the project row", () => {
+        insertAnalysis(analysis("qc", "anc"), { type: "folder", newProjectId: "prj-new" })._unsafeUnwrap();
+        expect(updateProject("prj-new", { name: asStr256("Trial"), description: "the trial", tags: ["rna", "qc"] })._unsafeUnwrap()).toBe(1);
+
+        const outcome = insertAnalysis(analysis("de", "anc"), { type: "folder", newProjectId: "prj-unused" })._unsafeUnwrap();
+
+        expect(outcome).toMatchObject({ type: "inserted", projectCreated: false, project: present(getProjectOfAnchor("anc")._unsafeUnwrap()) });
     });
 
     test("a name that is taken gets a suffix", () => {

@@ -29,7 +29,7 @@ import { FAVICON_PNG, guiRoutes } from "./routes/gui.ts";
 import { DEFAULT_LICENSE_GATE_OPTS, licenseRoutes } from "./routes/license.ts";
 import { machineRoutes } from "./routes/machine.ts";
 import { pausedWorkCollectionRoutes, pausedWorkRoutes, workRoutes } from "./routes/paused_work.ts";
-import { projectRoutes } from "./routes/projects.ts";
+import { DEFAULT_PROJECT_ROUTE_OPTS, projectRoutes } from "./routes/projects.ts";
 import { DEFAULT_SOURCE_ROUTE_OPTS, sourceRoutes } from "./routes/sources.ts";
 import { provenanceRoutes } from "./routes/provenance.ts";
 import { reportPageRoutes, reportSessionAccessRoutes } from "./routes/report_pages.ts";
@@ -94,7 +94,7 @@ export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<
     app.route("/api/v1/setup", setupRoutes(deps.boot, deps.setup, license));
     app.route("/api/v1/setup/connection", setupConnectionRoutes(deps.boot, deps.setup, deps.lifecycle));
     app.route("/api/v1/fs", fsRoutes(deps.boot));
-    app.route("/api/v1/projects", projectRoutes());
+    app.route("/api/v1/projects", projectRoutes(DEFAULT_PROJECT_ROUTE_OPTS));
     app.route("/api/v1/projects/:projectId/sources", sourceRoutes(deps.boot, DEFAULT_SOURCE_ROUTE_OPTS));
     app.route("/api/v1", machineRoutes(deps.boot, deps.setup, deps.lifecycle));
     app.route("/api/v1", storeRoutes());
