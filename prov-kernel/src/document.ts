@@ -843,6 +843,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
             "inflexa:hash": input.hash,
             "inflexa:source": input.source,
             "inflexa:fileId": input.fileId,
+            "inflexa:analysisId": input.analysisId,
         });
         doc.used(sQn, eQn, undefined, `${NS_PREFIX}:used-input-${step.runId}-${step.stepId}-${fileDigest(input)}`);
     }
