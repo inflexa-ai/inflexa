@@ -17,6 +17,12 @@ import type { Querier } from "./db.js";
 
 export const SOURCE_FILE_PAGE_PATHS = 1000;
 
+/** The most source ids that {@link listStoredSourceIds} gives in one call. */
+export const STORED_SOURCE_ID_PAGE_MAX = 1000;
+
+/** The most source ids in one statement of {@link deleteSourceFilesOfSources}. */
+const DELETE_SOURCE_IDS_CHUNK = 500;
+
 /** What a stage writes for one file: the path in the source, the version tag of the storage, the size, and the hash. */
 export type StagedFile = {
     readonly path: string;
@@ -39,15 +45,18 @@ export type SourceFileRecord = {
 /** The hash and the size of a file that the reconcile of a step can record. */
 export type StagedBeforeRecord = { readonly path: string; readonly sizeBytes: number; readonly sha256: string };
 
-function pagesOf<T>(items: readonly T[]): T[][] {
+function pagesOf<T>(items: readonly T[], size = SOURCE_FILE_PAGE_PATHS): T[][] {
     const pages: T[][] = [];
-    for (let start = 0; start < items.length; start += SOURCE_FILE_PAGE_PATHS) pages.push(items.slice(start, start + SOURCE_FILE_PAGE_PATHS));
+    for (let start = 0; start < items.length; start += size) pages.push(items.slice(start, start + size));
     return pages;
 }
 
 /** Run `run` for each page in order, and stop at the first error. */
-function eachPage<T, R>(items: readonly T[], run: (page: T[]) => ResultAsync<R[], DbError>): ResultAsync<R[], DbError> {
-    return pagesOf(items).reduce<ResultAsync<R[], DbError>>((done, page) => done.andThen((rows) => run(page).map((more) => [...rows, ...more])), okAsync([]));
+function eachPage<T, R>(items: readonly T[], run: (page: T[]) => ResultAsync<R[], DbError>, size = SOURCE_FILE_PAGE_PATHS): ResultAsync<R[], DbError> {
+    return pagesOf(items, size).reduce<ResultAsync<R[], DbError>>(
+        (done, page) => done.andThen((rows) => run(page).map((more) => [...rows, ...more])),
+        okAsync([]),
+    );
 }
 
 function uniquePaths(paths: readonly string[]): string[] {
@@ -114,7 +123,34 @@ export function deleteSourceFilesOfSource(querier: Querier, sourceId: string): R
     });
 }
 
+/**
+ * Delete each record of a set of sources, in one statement for each chunk of at most 500 ids, and give the count of
+ * the records that it deleted. The statements run on the querier of the caller, thus a client in a transaction
+ * deletes all the chunks or none. A pool commits each chunk alone.
+ */
+export function deleteSourceFilesOfSources(querier: Querier, sourceIds: readonly string[]): ResultAsync<number, DbError> {
+    return eachPage(
+        [...new Set(sourceIds)],
+        (chunk) =>
+            tryMutation("sourceFiles.deleteSources", async () => {
+                const { rowCount } = await querier.query({ text: "DELETE FROM cortex_source_files WHERE source_id = ANY($1::text[])", values: [chunk] });
+                return [rowCount ?? 0];
+            }),
+        DELETE_SOURCE_IDS_CHUNK,
+    ).map((counts) => counts.reduce((sum, count) => sum + count, 0));
+}
+
 type RecordRow = { path: string; version_tag: string; size_bytes: string; sha256: string | null; staged_at: Date | null };
+
+function recordOf(row: RecordRow): SourceFileRecord {
+    return {
+        path: row.path,
+        versionTag: row.version_tag,
+        sizeBytes: Number(row.size_bytes),
+        sha256: row.sha256,
+        stagedAt: row.staged_at?.toISOString() ?? null,
+    };
+}
 
 /** The records of a set of paths of a source. A path with no record is absent. */
 export function readSourceFiles(querier: Querier, sourceId: string, paths: readonly string[]): ResultAsync<SourceFileRecord[], DbError> {
@@ -124,15 +160,57 @@ export function readSourceFiles(querier: Querier, sourceId: string, paths: reado
                 text: "SELECT path, version_tag, size_bytes, sha256, staged_at FROM cortex_source_files WHERE source_id = $1 AND path = ANY($2::text[])",
                 values: [sourceId, page],
             });
-            return rows.map((row): SourceFileRecord => ({
-                path: row.path,
-                versionTag: row.version_tag,
-                sizeBytes: Number(row.size_bytes),
-                sha256: row.sha256,
-                stagedAt: row.staged_at?.toISOString() ?? null,
-            }));
+            return rows.map(recordOf);
         }),
     );
+}
+
+/**
+ * The next page of the records of a source: at most {@link SOURCE_FILE_PAGE_PATHS} records with a path after `after`
+ * (from the first path when `after` is `null`), in the byte order of the paths. The statement is one range scan of
+ * the key. A page shorter than the limit is the last page.
+ */
+export function readSourceFilePage(querier: Querier, sourceId: string, after: string | null): ResultAsync<SourceFileRecord[], DbError> {
+    return tryQuery("sourceFiles.readPage", async () => {
+        const { rows } = await querier.query<RecordRow>({
+            text: `SELECT path, version_tag, size_bytes, sha256, staged_at FROM cortex_source_files
+                   WHERE source_id = $1 AND path > $2 ORDER BY path LIMIT $3`,
+            // The check of the table refuses an empty path, and `''` sorts before each other text, thus `''` starts at the first path.
+            values: [sourceId, after ?? "", SOURCE_FILE_PAGE_PATHS],
+        });
+        return rows.map(recordOf);
+    });
+}
+
+/**
+ * The distinct source ids that `cortex_source_files` or `cortex_source_profiles` holds, after `after` (from the first
+ * id when `after` is `null`), in the order of the key, at most `limit`. The limit clamps to 1 to
+ * {@link STORED_SOURCE_ID_PAGE_MAX}, thus a page shorter than the clamped limit is the last page.
+ *
+ * The ids of the files come from a loose scan of the key: each step of the recursive query reads the first key past
+ * the id before it, thus the statement reads one index entry for each source, not each record of a source.
+ */
+export function listStoredSourceIds(querier: Querier, after: string | null, limit: number): ResultAsync<string[], DbError> {
+    return tryQuery("sourceFiles.listStoredSourceIds", async () => {
+        const { rows } = await querier.query<{ source_id: string }>({
+            text: `WITH RECURSIVE files(source_id) AS (
+                       (SELECT source_id FROM cortex_source_files WHERE source_id > $1 ORDER BY source_id LIMIT 1)
+                       UNION ALL
+                       SELECT (SELECT f.source_id FROM cortex_source_files f
+                               WHERE f.source_id > files.source_id ORDER BY f.source_id LIMIT 1)
+                       FROM files WHERE files.source_id IS NOT NULL
+                   )
+                   SELECT source_id FROM (
+                       (SELECT source_id FROM files WHERE source_id IS NOT NULL LIMIT $2)
+                       UNION
+                       (SELECT source_id FROM cortex_source_profiles WHERE source_id > $1 ORDER BY source_id LIMIT $2)
+                   ) AS ids
+                   ORDER BY source_id LIMIT $2`,
+            // The checks of the tables refuse an empty id, and `''` sorts before each other text, thus `''` starts at the first id.
+            values: [after ?? "", Math.min(Math.max(Math.trunc(limit), 1), STORED_SOURCE_ID_PAGE_MAX)],
+        });
+        return rows.map((row) => row.source_id);
+    });
 }
 
 /** The records of a source that name bytes: their count, the sum of their sizes, and a digest of their paths and hashes. */

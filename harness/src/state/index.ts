@@ -134,9 +134,13 @@ export {
     clearSourceFileHashes,
     deleteSourceFiles,
     deleteSourceFilesOfSource,
+    deleteSourceFilesOfSources,
+    listStoredSourceIds,
+    readSourceFilePage,
     readSourceFiles,
     readSourceFilesStagedBefore,
     SOURCE_FILE_PAGE_PATHS,
+    STORED_SOURCE_ID_PAGE_MAX,
     summarizeSourceFiles,
     writeSourceFiles,
 } from "./source-files.js";

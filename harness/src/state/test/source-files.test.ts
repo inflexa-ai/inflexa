@@ -1,7 +1,7 @@
 /**
  * The records of the staged files of a source (`cortex_source_files`, contract H6): the checks of the table, the
- * writes in the transaction of a caller, the read in pages, and the read of the reconcile of a step, which compares
- * the staged time with the start of the step on the database clock.
+ * writes in the transaction of a caller, the read in pages, the read of the reconcile of a step, which compares
+ * the staged time with the start of the step on the database clock, and the pages and the deletes of a sweep.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -14,9 +14,13 @@ import {
     clearSourceFileHashes,
     deleteSourceFiles,
     deleteSourceFilesOfSource,
+    deleteSourceFilesOfSources,
+    listStoredSourceIds,
+    readSourceFilePage,
     readSourceFiles,
     readSourceFilesStagedBefore,
     SOURCE_FILE_PAGE_PATHS,
+    STORED_SOURCE_ID_PAGE_MAX,
     summarizeSourceFiles,
     writeSourceFiles,
     type StagedFile,
@@ -39,6 +43,17 @@ function hashOf(n: number): string {
 
 function file(path: string, n = 1): StagedFile {
     return { path, versionTag: `v${n}`, sizeBytes: 100 * n, sha256: hashOf(n) };
+}
+
+function byteOrder(a: string, b: string): number {
+    return Buffer.compare(Buffer.from(a), Buffer.from(b));
+}
+
+async function insertProfiles(sourceIds: readonly string[]): Promise<void> {
+    await pool.query({
+        text: "INSERT INTO cortex_source_profiles (source_id, status) SELECT unnest($1::text[]), 'pending'",
+        values: [sourceIds],
+    });
 }
 
 async function paths(sourceId: string): Promise<string[]> {
@@ -240,5 +255,87 @@ describe("the summary of a source", () => {
 
         expect((await summarizeSourceFiles(pool, "s1"))._unsafeUnwrap().digest).not.toBe(before.digest);
         expect((await summarizeSourceFiles(pool, "none"))._unsafeUnwrap()).toMatchObject({ count: 0, totalBytes: 0 });
+    });
+});
+
+describe("the pages and the deletes of a sweep", () => {
+    it("reads the records of a source in pages in the byte order of the paths after a path, and no record of another source", async () => {
+        const special = ["Zeta.csv", "alpha.csv", "_under.csv", "\u00E9t\u00E9.csv", "dir/A.csv", "dir/a.csv", "emoji/\u{1F9EC}.csv"];
+        const generated = Array.from({ length: SOURCE_FILE_PAGE_PATHS }, (_, index) => `gen/${String(index).padStart(5, "0")}.csv`);
+        const all = [...special, ...generated];
+        (
+            await writeSourceFiles(
+                pool,
+                "s1",
+                all.map((path, index) => file(path, index + 1)),
+            )
+        )._unsafeUnwrap();
+        (await writeSourceFiles(pool, "s0", [file("alpha.csv"), file("beta.csv")]))._unsafeUnwrap();
+        (await writeSourceFiles(pool, "s2", [file("gen/00000.csv"), file("zzz.csv")]))._unsafeUnwrap();
+        const expected = [...all].sort(byteOrder);
+
+        const first = (await readSourceFilePage(pool, "s1", null))._unsafeUnwrap();
+        const second = (await readSourceFilePage(pool, "s1", first.at(-1)?.path ?? null))._unsafeUnwrap();
+        const third = (await readSourceFilePage(pool, "s1", second.at(-1)?.path ?? null))._unsafeUnwrap();
+
+        expect(first).toHaveLength(SOURCE_FILE_PAGE_PATHS);
+        expect([...first, ...second].map((record) => record.path)).toEqual(expected);
+        expect(third).toEqual([]);
+        const index = all.indexOf("Zeta.csv");
+        expect(first[0]).toMatchObject({ path: "Zeta.csv", versionTag: `v${index + 1}`, sizeBytes: 100 * (index + 1), sha256: hashOf(index + 1) });
+        expect(first.every((record) => record.stagedAt !== null)).toBe(true);
+        expect((await readSourceFilePage(pool, "s1", "dir/"))._unsafeUnwrap()[0]?.path).toBe("dir/A.csv");
+    });
+
+    it("lists the ids of the sources with files only, with a profile only, and with both, in order, after an id, and at most the limit", async () => {
+        for (const sourceId of ["a1", "c3", "e5"]) (await writeSourceFiles(pool, sourceId, [file("x.csv"), file("y.csv"), file("z.csv")]))._unsafeUnwrap();
+        await insertProfiles(["b2", "c3", "d4"]);
+
+        expect((await listStoredSourceIds(pool, null, 10))._unsafeUnwrap()).toEqual(["a1", "b2", "c3", "d4", "e5"]);
+        expect((await listStoredSourceIds(pool, "b2", 10))._unsafeUnwrap()).toEqual(["c3", "d4", "e5"]);
+        expect((await listStoredSourceIds(pool, "c", 2))._unsafeUnwrap()).toEqual(["c3", "d4"]);
+        expect((await listStoredSourceIds(pool, null, 2))._unsafeUnwrap()).toEqual(["a1", "b2"]);
+        expect((await listStoredSourceIds(pool, "e5", 10))._unsafeUnwrap()).toEqual([]);
+    });
+
+    it("clamps the limit of the source ids to 1 to the maximum", async () => {
+        const ids = Array.from({ length: STORED_SOURCE_ID_PAGE_MAX + 5 }, (_, index) => `p${String(index).padStart(5, "0")}`);
+        await insertProfiles(ids);
+
+        expect((await listStoredSourceIds(pool, null, 0))._unsafeUnwrap()).toEqual(["p00000"]);
+        const page = (await listStoredSourceIds(pool, null, STORED_SOURCE_ID_PAGE_MAX * 5))._unsafeUnwrap();
+        expect(page).toEqual(ids.slice(0, STORED_SOURCE_ID_PAGE_MAX));
+    });
+
+    it("deletes the records of a set of sources across chunks of ids, gives the count, and leaves another source", async () => {
+        (await writeSourceFiles(pool, "s1", [file("a.csv"), file("b.csv"), file("c.csv")]))._unsafeUnwrap();
+        (await writeSourceFiles(pool, "s2", [file("a.csv"), file("b.csv")]))._unsafeUnwrap();
+        (await writeSourceFiles(pool, "s3", [file("a.csv")]))._unsafeUnwrap();
+        const filler = Array.from({ length: 1000 }, (_, index) => `missing-${index}`);
+        const ids = ["s1", ...filler.slice(0, 549), "s2", ...filler.slice(549), "s1"];
+
+        expect((await deleteSourceFilesOfSources(pool, ids))._unsafeUnwrap()).toBe(5);
+        expect(await paths("s1")).toEqual([]);
+        expect(await paths("s2")).toEqual([]);
+        expect(await paths("s3")).toEqual(["a.csv"]);
+        expect((await deleteSourceFilesOfSources(pool, []))._unsafeUnwrap()).toBe(0);
+    });
+
+    it("rolls back the delete of a set of sources with the transaction of the caller", async () => {
+        (await writeSourceFiles(pool, "s1", [file("a.csv"), file("b.csv")]))._unsafeUnwrap();
+        (await writeSourceFiles(pool, "s2", [file("a.csv")]))._unsafeUnwrap();
+        const ids = ["s1", ...Array.from({ length: 600 }, (_, index) => `missing-${index}`), "s2"];
+        const client = await pool.connect();
+        try {
+            await client.query("BEGIN");
+            expect((await deleteSourceFilesOfSources(client, ids))._unsafeUnwrap()).toBe(3);
+            expect((await readSourceFilePage(client, "s1", null))._unsafeUnwrap()).toEqual([]);
+            await client.query("ROLLBACK");
+        } finally {
+            client.release();
+        }
+
+        expect(await paths("s1")).toEqual(["a.csv", "b.csv"]);
+        expect(await paths("s2")).toEqual(["a.csv"]);
     });
 });
