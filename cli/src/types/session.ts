@@ -181,6 +181,8 @@ export type OpenableEntry = {
     caption?: string;
     /** The semantic reference this row opens. */
     target: OpenTarget;
+    /** The analysis of the project that made the file, when it is not the open analysis: the row names it, and the open resolves the path there. */
+    fromAnalysis?: { analysisId: string; name: string };
 };
 
 /**

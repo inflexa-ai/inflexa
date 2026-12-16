@@ -2181,6 +2181,11 @@ describe("Sidebar shows the Local files of the project", () => {
             expect(frame).toContain("Local files");
             expect(frame).toContain(`${GLYPHS.warning} counts/ absent`);
             expect(client.requests.map((r) => r.path)).toContain("/api/v1/projects/p1/sources/s1/items?page=0&perPage=8");
+            // The ANALYSIS section names the project of the analysis, also on a light theme.
+            expect(frame).toContain("proj: trial");
+            setTheme("github-light");
+            await setup.renderOnce();
+            expect(spanFg(setup, "proj: trial")?.equals(parseColor(themes["github-light"].colors.fgMuted))).toBe(true);
         } finally {
             setup.renderer.destroy();
         }
