@@ -10,6 +10,7 @@ import {
     type ProjectView,
     type ProjectViewAsk,
     type ReadableSet,
+    type ResolveProjectView,
 } from "@inflexa-ai/harness";
 import type { ViewSession } from "@inflexa-ai/harness/workspace/project-view.js";
 import { err, ok, type Result } from "neverthrow";
@@ -28,6 +29,7 @@ import {
     type SourceRef,
 } from "../../db/primary_query.ts";
 import { env } from "../../lib/env.ts";
+import { getLogger } from "../../lib/log.ts";
 import { projectNameFromFolder } from "../../lib/project_name.ts";
 import { withinDeadline } from "../../lib/timer.ts";
 import type { Analysis } from "../../types/analysis.ts";
@@ -201,8 +203,23 @@ export type ViewRefusal =
     /** The source of a source scope is gone, has no pass in the channel, or a source rule refused it. */
     | { type: "source_not_viewable"; sourceId: string };
 
+/**
+ * The view port of the harness over {@link projectViewOf}. It rejects for each refusal, because the harness fails the
+ * read or the sandbox that asked, and never falls back to a wider view. A sanctioned boundary throw, the same as the
+ * workspace-root port.
+ */
+export const resolveProjectViewPort: ResolveProjectView = (session, ask) =>
+    Promise.resolve(
+        projectViewOf(session, ask).match(
+            (view) => view,
+            (e) => {
+                throw new Error(describeViewRefusal(e));
+            },
+        ),
+    );
+
 /** The text of the rejection of the port. */
-export function describeViewRefusal(e: ViewRefusal | DbError): string {
+function describeViewRefusal(e: ViewRefusal | DbError): string {
     switch (e.type) {
         case "project_replaced":
             return `the session of analysis ${e.analysisId} names project ${e.sessionProjectId}, and the analysis is in project ${e.projectId}`;
@@ -270,7 +287,13 @@ function readableOf(projectId: string, analysisId: string): Result<ReadableSet, 
     return listMarkedAnalysisIds(projectId, MAX_READABLE_IDS + 1).andThen((marked): Result<ReadableSet, DbError> => {
         if (marked.length === 0) return ok({ kind: "all" });
         if (marked.length <= MAX_READABLE_IDS) return ok({ kind: "allExcept", analysisIds: marked });
-        return listUnmarkedSiblingIds(projectId, analysisId, MAX_READABLE_IDS).map((ids) => ({ kind: "only", analysisIds: ids }));
+        return listUnmarkedSiblingIds(projectId, analysisId, MAX_READABLE_IDS).map((ids): ReadableSet => {
+            getLogger("project").warn(
+                { projectId, readableIds: ids.length, bound: MAX_READABLE_IDS },
+                "the readable set of the project names only its newest unmarked analyses, because more analyses than the bound wait for the move of their old inputs",
+            );
+            return { kind: "only", analysisIds: ids };
+        });
     });
 }
 

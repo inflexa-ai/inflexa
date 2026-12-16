@@ -1,4 +1,5 @@
 import { dirname, join } from "node:path";
+import type { ResolveWorkspaceRoot } from "@inflexa-ai/harness";
 import { err, errAsync, ok, okAsync, ResultAsync, type Result } from "neverthrow";
 import type { Analysis } from "../../types/analysis.ts";
 import type { DbError } from "../../db/errors.ts";
@@ -204,6 +205,22 @@ export function invalidateWorkspaceRoot(analysisId?: string): void {
  * resolves from durable state — the property the workspace-root-resolution spec requires of the
  * seam, and the reason the memo may not be seeded from anywhere but this function.
  */
+/**
+ * The workspace-root port of the harness (workspace-root-resolution spec): analysis id →
+ * `<anchorPath>/.inflexa/analyses/<slug>`, derived from the database on each call, thus a workflow that DBOS
+ * recovers in a new process, or after an anchor move, resolves the current location. Injective through
+ * `UNIQUE (anchor_id, slug)`. It REJECTS on a failure: the port contract makes a failure cross a DBOS step boundary
+ * as a rejection, because a resolved err would be cached as a step success. This is a sanctioned boundary throw,
+ * the same bridge role as `unwrapOrThrow` of the harness.
+ */
+export const resolveWorkspaceRootPort: ResolveWorkspaceRoot = (analysisId) =>
+    workspaceRootForAnalysisId(analysisId).match(
+        (root) => root,
+        (e) => {
+            throw new Error(e.type === "workspace_unavailable" ? e.message : `workspace root for ${analysisId}: ${e.type}`);
+        },
+    );
+
 export function workspaceRootForAnalysisId(analysisId: string): ResultAsync<string, WorkspaceError> {
     const cached = rootCache.get(analysisId);
     if (cached !== undefined && Date.now() - cached.resolvedAt < ROOT_CACHE_TTL_MS) return okAsync(cached.root);
