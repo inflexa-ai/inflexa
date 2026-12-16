@@ -16,7 +16,7 @@
  *  6. `reconcile + register`— write artifact manifest entries to cortex_artifacts.
  *  7. `syncArtifacts`       — register provenance + upload missing file_ids
  *                             via the managed root (scoped to this run+step).
- *  8. `vector-index`        — index file descriptions + summary into pgvector.
+ *  8. `vector-index`        — index the files and the summary into the file index of the project.
  *  9. `sandbox.release`     — release the lease, which removes its machine.
  * 10. `mark-terminal`       — write the final status, emit `data-step-activity`
  *                             onto the parent's DBOS stream.
@@ -118,6 +118,8 @@ export type SandboxStepInput = {
     readonly analysisId: string;
     readonly runId: string;
     readonly stepId: string;
+    /** The name of the step in its plan: the step title of the index rows of its files. Absent in the input of a step that started before the field. */
+    readonly title?: string;
     readonly agentId: string;
     /**
      * The setup of the agent of the step in the snapshot of its run: the identity with the prompt, the attachments, the
@@ -277,7 +279,7 @@ export type SandboxStepDeps = {
     readonly toolOutputStore?: ToolOutputStore;
     /** Drives the agent loop and the post-step follow-up requests. */
     readonly provider: ChatProvider;
-    /** Write-side embedder for the post-step vector index. */
+    /** Write-side embedder for the post-step file index. */
     readonly embedding: EmbeddingProvider;
     /** The sandbox module. The step binds its lease, and releases it at the end. */
     readonly leases: SandboxLeases;

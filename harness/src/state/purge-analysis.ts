@@ -44,6 +44,7 @@ import { tryMutation, tryQuery, withTransaction, type DbError, type TransactionQ
 import type { Logger } from "../lib/logger.js";
 import { waitForMessageIdBackfill } from "../memory/message-ids.js";
 import { searchIndexName } from "../workspace/search-config.js";
+import { deleteFileIndexOfAnalysis } from "./file-index.js";
 import { isSqlIdentifier } from "./vector-store.js";
 
 /**
@@ -276,7 +277,8 @@ export function createAnalysisPurge({ pool, workflows, logger: injected }: Analy
                         (stage, { op, sql }) => stage.andThen(() => deleteRows(client, op, sql, analysisId).map(() => undefined)),
                         okAsync(undefined),
                     ).map(() => counts),
-                ),
+                )
+                .andThen((counts) => deleteFileIndexOfAnalysis(client, analysisId).map(() => counts)),
         );
 
     /**

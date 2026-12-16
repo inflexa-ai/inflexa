@@ -1,7 +1,7 @@
 /**
- * The index is a projection, so these assert what the projection PRODUCES: which tiers
- * exist, what each entry's id addresses, and what its text is composed from. Nothing here
- * asserts that a function was called.
+ * The rows of a profile are a projection, so these assert what the projection PRODUCES: which
+ * tiers exist, what each row's entry addresses, and what its embedded text is composed from.
+ * Nothing here asserts that a function was called.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -9,8 +9,9 @@ import { describe, expect, it } from "bun:test";
 import type { DataProfileResult } from "../../contracts/data-profile.js";
 import { buildManifest } from "../../input-scan/scan.js";
 import type { ScannedFile } from "../../input-scan/types.js";
-import { buildProfileIndexEntries } from "../data-profile-index.js";
+import { buildProfileIndexRows } from "../data-profile-index.js";
 import { presentAt, presentFind } from "../../lib/present.js";
+import { fileIndexText } from "../../workspace/file-index-writes.js";
 
 const SUBJECTS = 400;
 const ALIGNED = 398;
@@ -142,32 +143,31 @@ const LEGACY: DataProfileResult = {
 
 describe("a snapshot of the groups era", () => {
     it("writes three tiers: one per group, one per dimension, one per annotated member", () => {
-        const entries = buildProfileIndexEntries({ analysisId: "a1", result: RESOLVED, scan: scanFixture() });
+        const rows = buildProfileIndexRows({ result: RESOLVED, scan: scanFixture(), root: "" });
 
-        expect(entries.filter((e) => e.metadata.type === "input-group")).toHaveLength(3);
-        expect(entries.filter((e) => e.metadata.type === "input-dimension")).toHaveLength(2);
-        expect(entries.filter((e) => e.metadata.type === "input")).toHaveLength(2);
-        expect(entries).toHaveLength(7);
+        expect(rows.filter((r) => r.type === "input-group")).toHaveLength(3);
+        expect(rows.filter((r) => r.type === "input-dimension")).toHaveLength(2);
+        expect(rows.filter((r) => r.type === "input")).toHaveLength(2);
+        expect(rows).toHaveLength(7);
     });
 
-    it("writes no entry for a member the agent did not annotate", () => {
-        const entries = buildProfileIndexEntries({ analysisId: "a1", result: RESOLVED, scan: scanFixture() });
-        expect(entries.some((e) => e.id.includes("SUBJ_0002"))).toBe(false);
-        expect(entries.some((e) => e.id.includes("sheet_2.csv"))).toBe(false);
-        // The whole point of the tier bound: entries scale with judgement, not with files.
-        expect(entries.length).toBeLessThan(TOTAL_FILES);
+    it("writes no row for a member the agent did not annotate", () => {
+        const rows = buildProfileIndexRows({ result: RESOLVED, scan: scanFixture(), root: "" });
+        expect(rows.some((r) => r.entry.includes("SUBJ_0002"))).toBe(false);
+        expect(rows.some((r) => r.entry.includes("sheet_2.csv"))).toBe(false);
+        // The whole point of the tier bound: rows scale with judgement, not with files.
+        expect(rows.length).toBeLessThan(TOTAL_FILES);
     });
 
-    it("composes a group entry from its meaning, category, and description, and carries the template and counts in metadata", () => {
-        const entry = buildProfileIndexEntries({ analysisId: "a1", result: RESOLVED }).find((e) => e.metadata.group === "per-subject-calls");
-        if (entry === undefined) throw new Error("entry is absent");
+    it("embeds the text of a group from its meaning, category, and description, and carries the template and counts as details", () => {
+        const row = presentFind(buildProfileIndexRows({ result: RESOLVED, root: "" }), (r) => r.details?.group === "per-subject-calls");
 
-        expect(entry.id).toBe("/a1/group/per-subject-calls");
-        expect(entry.text).toContain("one member is one subject's small-variant calls");
-        expect(entry.text).toContain("Small-variant calls, one member per subject.");
-        expect(entry.text).toContain("variant-calls");
-        expect(entry.metadata).toMatchObject({
-            type: "input-group",
+        expect(row.entry).toBe("group/per-subject-calls");
+        expect(fileIndexText(row)).toBe(row.description ?? "");
+        expect(row.description).toContain("one member is one subject's small-variant calls");
+        expect(row.description).toContain("Small-variant calls, one member per subject.");
+        expect(row.description).toContain("variant-calls");
+        expect(row.details).toMatchObject({
             name: "per-subject variant calls",
             role: "data",
             category: "variant-calls",
@@ -179,94 +179,100 @@ describe("a snapshot of the groups era", () => {
     });
 
     it("names the swept residue as a group like any other, so the sweep is searchable", () => {
-        const entry = buildProfileIndexEntries({ analysisId: "a1", result: RESOLVED }).find((e) => e.metadata.group === "unclassified");
-        if (entry === undefined) throw new Error("entry is absent");
-        expect(entry.metadata).toMatchObject({ type: "input-group", unclassified: true, categoryLabel: "unclassified" });
+        const row = presentFind(buildProfileIndexRows({ result: RESOLVED, root: "" }), (r) => r.details?.group === "unclassified");
+        expect(row).toMatchObject({ type: "input-group", details: { unclassified: true, categoryLabel: "unclassified" } });
     });
 
-    it("composes a dimension entry from its label, category, and observation summaries", () => {
-        const entry = buildProfileIndexEntries({ analysisId: "a1", result: RESOLVED }).find((e) => e.metadata.dimension === "subject");
-        if (entry === undefined) throw new Error("entry is absent");
+    it("embeds the text of a dimension from its label, category, and observation summaries", () => {
+        const row = presentFind(buildProfileIndexRows({ result: RESOLVED, root: "" }), (r) => r.details?.dimension === "subject");
 
-        expect(entry.id).toBe("/a1/dimension/subject");
-        expect(entry.text).toContain("subject — subject, a biological dimension");
-        expect(entry.text).toContain("slot set-1.slot-1 (digits-fixed, 400 values, e.g. 0001, 0002)");
-        expect(entry.text).toContain("column subject_id of data/inputs/meta/sheet_1.csv, 402 values");
+        expect(row.entry).toBe("dimension/subject");
+        expect(fileIndexText(row)).toContain("subject — subject, a biological dimension");
+        expect(fileIndexText(row)).toContain("slot set-1.slot-1 (digits-fixed, 400 values, e.g. 0001, 0002)");
+        expect(fileIndexText(row)).toContain("column subject_id of data/inputs/meta/sheet_1.csv, 402 values");
         // Disagreeing observations both stand — no canonical cardinality anywhere.
-        expect(entry.metadata.cardinalities).toEqual([SUBJECTS, 402]);
-        expect(entry.metadata.groups).toEqual(["per-subject-calls"]);
+        expect(row.details?.cardinalities).toEqual([SUBJECTS, 402]);
+        expect(row.details?.groups).toEqual(["per-subject-calls"]);
     });
 
-    it("addresses an annotated member by its workspace path and composes its group's meaning into the text", () => {
-        const entries = buildProfileIndexEntries({ analysisId: "a1", result: RESOLVED });
-        const entry = presentFind(entries, (e) => e.metadata.type === "input" && e.metadata.group === "per-subject-calls");
+    it("addresses an annotated member by its path in the analysis and composes its group's meaning into the text", () => {
+        const row = presentFind(buildProfileIndexRows({ result: RESOLVED, root: "" }), (r) => r.entry === "data/inputs/vcf/SUBJ_0001.vcf.gz");
 
-        expect(entry.id).toBe("/a1/data/inputs/vcf/SUBJ_0001.vcf.gz");
-        expect(entry.text).toContain("The only member carrying a contig header.");
-        expect(entry.text).toContain("one member is one subject's small-variant calls");
-        expect(entry.metadata).toMatchObject({ type: "input", group: "per-subject-calls", groupName: "per-subject variant calls", format: "vcf" });
+        expect(row).toMatchObject({ type: "input", format: "vcf" });
+        expect(row.details).toBeUndefined();
+        expect(fileIndexText(row)).toBe(
+            "data/inputs/vcf/SUBJ_0001.vcf.gz | vcf | The only member carrying a contig header. In per-subject variant calls, where one member is one subject's small-variant calls.",
+        );
     });
 
-    it("templates every entry deterministically — the same record gives the same entries", () => {
-        const args = { analysisId: "a1", result: RESOLVED, scan: scanFixture() };
-        expect(buildProfileIndexEntries(args)).toEqual(buildProfileIndexEntries(args));
+    it("addresses the member of a source by its path below the root of the source, and drops a member outside it", () => {
+        const sourceRoot = "/project/src1";
+        const result: DataProfileResult = {
+            ...RESOLVED,
+            groups: (RESOLVED.groups ?? []).map((group) => ({
+                ...group,
+                memberAnnotations: (group.memberAnnotations ?? []).map((annotation) => ({
+                    ...annotation,
+                    path: annotation.path.startsWith("data/inputs/vcf/") ? `${sourceRoot}/${annotation.path.slice("data/inputs/".length)}` : annotation.path,
+                })),
+            })),
+        };
+
+        const members = buildProfileIndexRows({ result, root: sourceRoot }).filter((r) => r.type === "input");
+
+        expect(members.map((r) => r.entry)).toEqual(["vcf/SUBJ_0001.vcf.gz"]);
+    });
+
+    it("templates every row deterministically — the same record gives the same rows", () => {
+        const args = { result: RESOLVED, scan: scanFixture(), root: "" };
+        expect(buildProfileIndexRows(args)).toEqual(buildProfileIndexRows(args));
     });
 
     it("costs round trips that scale with judgement, not with files", () => {
-        const entries = buildProfileIndexEntries({ analysisId: "a1", result: RESOLVED, scan: scanFixture() });
-        expect(Math.ceil(entries.length / 256)).toBe(1);
+        const rows = buildProfileIndexRows({ result: RESOLVED, scan: scanFixture(), root: "" });
+        expect(Math.ceil(rows.length / 256)).toBe(1);
     });
 });
 
 describe("a snapshot of the kinds era", () => {
     it("keeps the kind and entity tiers it was written with", () => {
-        const entries = buildProfileIndexEntries({ analysisId: "a1", result: LEGACY, scan: scanFixture() });
+        const rows = buildProfileIndexRows({ result: LEGACY, scan: scanFixture(), root: "" });
 
-        expect(entries.filter((e) => e.metadata.type === "input-kind")).toHaveLength(2);
-        expect(entries.filter((e) => e.metadata.type === "input")).toHaveLength(SUBJECTS);
-        expect(entries.filter((e) => e.metadata.type === "input-group")).toHaveLength(0);
-        expect(entries.filter((e) => e.metadata.type === "input-dimension")).toHaveLength(0);
+        expect(rows.filter((r) => r.type === "input-kind")).toHaveLength(2);
+        expect(rows.filter((r) => r.type === "input")).toHaveLength(SUBJECTS);
+        expect(rows.filter((r) => r.type === "input-group")).toHaveLength(0);
+        expect(rows.filter((r) => r.type === "input-dimension")).toHaveLength(0);
     });
 
-    it("labels its entity entries with the axis the profile named", () => {
-        const entries = buildProfileIndexEntries({ analysisId: "a1", result: LEGACY, scan: scanFixture() });
-        const entity = presentFind(entries, (e) => e.metadata.type === "input");
-        expect(entity.metadata.axis).toBe("subject");
-        expect(entity.text).toContain("one subject's somatic variant calls");
+    it("labels its entity rows with the axis the profile named", () => {
+        const rows = buildProfileIndexRows({ result: LEGACY, scan: scanFixture(), root: "" });
+        const entity = presentFind(rows, (r) => r.type === "input");
+        expect(entity.details?.axis).toBe("subject");
+        expect(fileIndexText(entity)).toContain("one subject's somatic variant calls");
     });
 
     it("falls back to the notable files when a legacy profile carried no structure at all", () => {
-        const entries = buildProfileIndexEntries({
-            analysisId: "a1",
+        const rows = buildProfileIndexRows({
             result: {
                 summary: "Three matrices.",
                 profiledAt: "2026-01-01T00:00:00.000Z",
                 files: [{ path: "data/inputs/meta/sheet_1.csv", description: "Specimen annotations.", dataType: "sample-annotation" }],
             },
+            root: "",
         });
-        expect(entries).toHaveLength(1);
-        expect(presentAt(entries, 0).metadata.type).toBe("input");
-        expect(presentAt(entries, 0).id).toBe("/a1/data/inputs/meta/sheet_1.csv");
-        expect(presentAt(entries, 0).metadata.path).toBe("data/inputs/meta/sheet_1.csv");
+        expect(rows).toHaveLength(1);
+        expect(presentAt(rows, 0)).toMatchObject({ type: "input", entry: "data/inputs/meta/sheet_1.csv", description: "Specimen annotations." });
+        expect(fileIndexText(presentAt(rows, 0))).toBe("data/inputs/meta/sheet_1.csv | sample-annotation | Specimen annotations.");
     });
 
-    it("marks file-addressed entries with a metadata path and pattern entries with none", () => {
-        const resolved = buildProfileIndexEntries({ analysisId: "a1", result: RESOLVED });
-        for (const entry of resolved) {
-            const path = entry.metadata.path;
-            if (path === undefined) {
-                expect(entry.metadata.type).not.toBe("input");
-                continue;
-            }
-            if (typeof path !== "string") throw new Error("a file-addressed entry names a string path");
-            expect(entry.id).toBe(`/a1/${path}`);
-        }
-        expect(resolved.some((e) => e.metadata.path !== undefined)).toBe(true);
+    it("gives details to each pattern row and to no file row", () => {
+        const resolved = buildProfileIndexRows({ result: RESOLVED, root: "" });
+        for (const row of resolved) expect(row.details === undefined).toBe(row.type === "input");
 
-        const legacy = buildProfileIndexEntries({ analysisId: "a1", result: LEGACY, scan: scanFixture() });
-        for (const entity of legacy.filter((e) => e.metadata.type === "input")) {
-            expect(entity.metadata.entity).toBeDefined();
-            expect(entity.metadata.path).toBeUndefined();
+        const legacy = buildProfileIndexRows({ result: LEGACY, scan: scanFixture(), root: "" });
+        for (const entity of legacy.filter((r) => r.type === "input")) {
+            expect(entity.details?.entity).toBeDefined();
+            expect(entity.entry.startsWith("entity/")).toBe(true);
         }
     });
 });

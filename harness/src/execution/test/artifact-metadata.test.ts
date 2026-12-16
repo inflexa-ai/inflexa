@@ -174,7 +174,7 @@ describe("generateFileMetadata", () => {
         ]);
     });
 
-    it("falls back deterministically for files the model never describes", async () => {
+    it("falls back deterministically for files the model never describes, with no stand-in description", async () => {
         const { provider } = scriptedModel([
             submitCall("t1", [desc("a.csv")]),
             // Model stops without covering b.csv / c.csv.
@@ -185,16 +185,15 @@ describe("generateFileMetadata", () => {
         expect(out.entries).toHaveLength(3);
         expect(out.indexed).toBe(1);
         const b = presentFind(out.entries, (e) => e.dbPath === "p/b.csv");
-        expect(b.description).toContain("b.csv");
-        expect(b.description).toContain("automated description unavailable");
-        expect(b.metadata).toMatchObject({ format: "csv" });
+        expect(b.description).toBe("");
+        expect(b.metadata).toMatchObject({ dataType: "output", format: "csv" });
     });
 
-    it("includes size in the fallback description when provided", async () => {
+    it("gives no format to the fallback of a file with no extension", async () => {
         const { provider } = scriptedModel([stopTurn()]);
-        const out = await generateFileMetadata(options(provider, [{ dbPath: "p/x.csv", displayPath: "output/x.csv", sizeBytes: 2048 }]));
+        const out = await generateFileMetadata(options(provider, [{ dbPath: "p/README", displayPath: "output/README" }]));
         expect(out.indexed).toBe(0);
-        expect(presentAt(out.entries, 0).description).toContain("2048 bytes");
+        expect(presentAt(out.entries, 0)).toEqual({ dbPath: "p/README", description: "", metadata: { dataType: "output" } });
     });
 
     it("merges extraMetadata into described and fallback entries alike", async () => {
@@ -212,7 +211,10 @@ describe("generateFileMetadata", () => {
         const outDir = join(stepDir, "output");
         await mkdir(outDir, { recursive: true });
         await writeFile(join(outDir, "a.csv"), "gene,count\nTP53,42\n");
-        const fs = createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)) });
+        const fs = createWorkspaceFilesystem({
+            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+            resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)),
+        });
 
         const { provider, calls } = scriptedModel([
             // Inspect the real file before describing.
@@ -240,7 +242,7 @@ describe("generateFileMetadata", () => {
         expect(afterRead).toContain("TP53");
         // Undescribed files still get a deterministic fallback (lossless guarantee).
         const b = presentFind(out.entries, (e) => e.dbPath === "p/b.csv");
-        expect(b.description).toContain("automated description unavailable");
+        expect(b).toMatchObject({ description: "", metadata: { format: "csv" } });
     });
 
     it("refuses a tool outside the mask, and the refusal names the four tools that can run", async () => {
@@ -275,7 +277,7 @@ describe("generateFileMetadata", () => {
         const out = await generateFileMetadata(options(provider, ARTIFACTS_3));
         expect(out.indexed).toBe(0);
         expect(out.entries).toHaveLength(3);
-        expect(out.entries.every((e) => e.description.includes("unavailable"))).toBe(true);
+        expect(out.entries.map((e) => e.description)).toEqual(["", "", ""]);
     });
 
     it("gives the fallback to each file with no provider call when the step agent has no output tool", async () => {
@@ -295,7 +297,7 @@ describe("generateFileMetadata", () => {
         expect(out.indexed).toBe(0);
         expect(out.messages).toEqual([]);
         expect(out.entries.map((e) => e.dbPath)).toEqual(["p/a.csv", "p/b.csv", "p/c.csv"]);
-        expect(out.entries.every((e) => e.description.includes("automated description unavailable"))).toBe(true);
+        expect(out.entries.map((e) => e.description)).toEqual(["", "", ""]);
         const warns = logger.records.filter((r) => r.level === "warn");
         expect(warns).toHaveLength(1);
         expect(presentAt(warns, 0).fields).toMatchObject({ agentId: "test-step-agent", artifactCount: 3 });

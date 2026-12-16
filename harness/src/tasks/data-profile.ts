@@ -1,7 +1,7 @@
 /**
  * Data-profile DBOS workflow — scans the already-staged input tree, runs the
  * data-profiler sandbox agent over the scan, and indexes the profile's groups,
- * dimensions, and annotated members into the pgvector store. Inputs are staged under `data/inputs/` by the embedder before the
+ * dimensions, and annotated members into the file index of the project. Inputs are staged under `data/inputs/` by the embedder before the
  * run (see the data-profile-init spec); the body assumes a populated tree and never
  * downloads.
  *
@@ -19,7 +19,7 @@
 
 import { runOutside } from "../background/promote.js";
 import { putItem } from "../inbox/items.js";
-import type { Connectable } from "../lib/db-result.js";
+import { describeDbError, type Connectable, type DbError } from "../lib/db-result.js";
 import type { KindRegistry } from "../inbox/kinds.js";
 import type { ScriptRuntime } from "../tools/script/run-script.js";
 import { errorMessageOf } from "../lib/thrown.js";
@@ -30,7 +30,7 @@ import { randomUUID } from "node:crypto";
 import { ResultAsync, err, ok, type Result } from "neverthrow";
 
 import { forStep, forSubAgent, type AuthContext, type RunSession } from "../auth/types.js";
-import { presentFirst } from "../lib/present.js";
+import { presentAt, presentFirst } from "../lib/present.js";
 import { collapseWhitespace } from "../lib/text.js";
 import type { EnvironmentStorePaths } from "../config/environment-stores.js";
 import type { ExtendAnalysisFarm } from "../sandbox/types.js";
@@ -46,7 +46,6 @@ import { runWithSalvage, type LoopStep } from "../loop/run-loop.js";
 import { recordedInputOf } from "../loop/tool-adapter.js";
 import type { ToolOutputStore } from "../loop/tool-output.js";
 import { createNoopLogger } from "../lib/console-logger.js";
-import type { DbError } from "../lib/db-result.js";
 import type { Querier } from "../state/db.js";
 import { deliverNotice, passGate, type GateRefusal, type NoticeFailure } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
@@ -65,7 +64,8 @@ import { PROJECT_ROOT } from "../workspace/read-access.js";
 
 import { DATA_PROFILE_RESOURCES } from "../sandbox/estimate-data-profile-resources.js";
 import { generateExecutionId } from "../sandbox/execution-id.js";
-import { createVectorStore } from "../state/vector-store.js";
+import { replaceFileIndexProfile, type FileIndexOwner, type FileIndexProfileRow } from "../state/file-index.js";
+import { analysisIndexOwner, fileIndexText, type FileIndexProfileFacts } from "../workspace/file-index-writes.js";
 import { z } from "zod";
 
 import { ProfileSubmissionSchema, type ProfileSubmission } from "../schemas/data-profile-schemas.js";
@@ -77,7 +77,7 @@ import type { DetectedSets } from "../input-scan/set-types.js";
 import { scanInputTree } from "../input-scan/scan.js";
 import type { HeaderReadout, InputScan } from "../input-scan/types.js";
 import type { DataProfileDimension, DataProfileGroup, DataProfileProbeReport } from "../contracts/data-profile.js";
-import { PROFILE_INDEX_TYPES, buildProfileIndexEntries } from "./data-profile-index.js";
+import { buildProfileIndexRows } from "./data-profile-index.js";
 import { absorbRecipe, renderAbsorbDelta, type AbsorbKind, type AbsorbOutcome } from "./data-profile-absorb.js";
 import { formatResolutionErrors, resolveProfileSubmission, type ProfileResolution, type ResolvedGroup } from "./data-profile-resolve.js";
 import {
@@ -96,7 +96,6 @@ import {
 } from "../state/index.js";
 import { elapsedSinceIso, recordRunCompleted } from "../lib/metrics.js";
 import { createProfileActivityEmitter, type ProfileActivityEmitter } from "./data-profile-activity.js";
-import { ensureSearchIndex, searchIndexName } from "../workspace/search-config.js";
 // The run literal is declared in `contracts/` — a consumer reads it back off recorded usage, and this
 // module is unimportable to one that only wants the string (see the constant's own doc).
 import { DATA_PROFILE_RUN_LITERAL } from "../contracts/data-profile.js";
@@ -104,7 +103,7 @@ import { DATA_PROFILE_RUN_LITERAL } from "../contracts/data-profile.js";
 export const DATA_PROFILE_STEP_LITERAL = "profile" as const;
 export const DATA_PROFILE_AGENT_ID = "data-profiler" as const;
 
-/** Index entries embedded and upserted per round trip. */
+/** Index rows embedded per round trip: one page of the replace of the profile rows. */
 const INDEX_BATCH_SIZE = 256;
 
 const SUBMIT_PROFILE_TOOL_ID = "submit_profile";
@@ -259,7 +258,8 @@ export type DataProfileDeps = EnvironmentStorePaths & {
     /** Operational logging seam; omitted falls back to no-op. */
     readonly logger?: Logger;
     readonly provider: ChatProvider;
-    readonly pool: Querier;
+    /** The store. The replace of the rows of a profile in the file index runs in one transaction of it. */
+    readonly pool: Querier & Connectable;
     /** The sandbox module. The profile acquires its lease from it, and its agent runs commands on that lease. */
     readonly leases: SandboxLeases;
     readonly workspaceFs: WorkspaceFilesystem;
@@ -271,10 +271,9 @@ export type DataProfileDeps = EnvironmentStorePaths & {
     /** The agent catalog: the profiler takes its attachments from it. */
     readonly services: CatalogServices;
     /**
-     * Write-side embedder for the vector indexer. An instance, not endpoint
+     * Write-side embedder for the file index. An instance, not endpoint
      * config: the host composes its own realization (cloud endpoint, local
-     * in-process model, …) and the provider's `dimensions` sizes the
-     * per-analysis index — matching every other write-side workflow dep.
+     * in-process model, …) — matching every other write-side workflow dep.
      */
     readonly embedding: EmbeddingProvider;
     /** LLM usage-accounting seam for the profiler agent loop; omitted falls back to the no-op recorder. */
@@ -458,54 +457,59 @@ export function buildAbsorbedResult(
 }
 
 /**
- * Build and upsert the profile's vector index — one entry per group, one per dimension,
- * one per annotated member, none per unannotated file.
+ * The rows of a profile with their embeddings, one page for each batch: one round trip for each row made indexing 12 of
+ * the 39 minutes of the motivating profile. A failed embedding throws, thus the replace rolls back.
+ */
+async function* embeddedProfilePages(
+    rows: readonly FileIndexProfileFacts[],
+    embedding: EmbeddingProvider,
+    session: RunSession,
+): AsyncGenerator<FileIndexProfileRow[]> {
+    for (let start = 0; start < rows.length; start += INDEX_BATCH_SIZE) {
+        const batch = rows.slice(start, start + INDEX_BATCH_SIZE);
+        const vectors = unwrapOrThrow(await embedding.embed(batch.map(fileIndexText), session));
+        if (vectors.length !== batch.length) throw new Error(`data-profile: embedding returned ${vectors.length} vectors for ${batch.length} entries`);
+        yield batch.map((row, index) => ({ ...row, embedding: presentAt(vectors, index, "the vector of a row") }));
+    }
+}
+
+/**
+ * Replace the rows of a profile in the file index of the project, under its owner — one row per group, one per
+ * dimension, one per annotated member, none per unannotated file.
  *
  * A pure projection of the persisted profile crossed with the scan, so an absorb rebuilds
  * it from the same two things the agent path does. Embedding is not a model judgement:
  * leaving the index behind after an absorb would make the newly absorbed members
  * unsearchable while the record said they were profiled.
+ *
+ * Replace, don't merge: the rows are a projection of THIS profile, and an upsert keyed by entry
+ * leaves a renamed group, a dropped dimension, and a de-annotated member behind — searchable, and
+ * describing a profile that no longer exists. Best-effort: a failure keeps the rows of the earlier
+ * profile, goes to the log, and never fails the profile.
  */
-async function indexProfile(args: {
-    readonly deps: DataProfileDeps;
-    readonly analysisId: string;
+export async function indexProfile(args: {
+    readonly deps: Pick<DataProfileDeps, "pool" | "embedding">;
+    readonly owner: FileIndexOwner;
+    /** The root of the owner that each path of the profile starts with (see `buildProfileIndexRows`). */
+    readonly root: string;
     readonly session: RunSession;
     readonly record: DataProfileResult;
     readonly scan: InputScan;
     readonly logger: Logger;
 }): Promise<void> {
-    const { deps, analysisId, session, record, scan, logger } = args;
-    await ensureSearchIndex(deps.pool, analysisId, deps.embedding.dimensions);
-    const vectorStore = createVectorStore(deps.pool);
-    const indexName = searchIndexName(analysisId);
-    const entries = buildProfileIndexEntries({ analysisId, result: record, scan });
-
-    // Replace, don't merge. The tiers are a projection of THIS profile, and an upsert keyed
-    // by entry id leaves a renamed group, a dropped dimension, and a de-annotated member
-    // behind — searchable, and describing a profile that no longer exists.
-    unwrapOrThrow(await vectorStore.deleteByType({ indexName, types: [...PROFILE_INDEX_TYPES] }));
-
-    // Batched: both interfaces already take arrays, and one round trip per entry is
-    // what made indexing 12 of the 39 minutes the motivating profile took.
-    for (let start = 0; start < entries.length; start += INDEX_BATCH_SIZE) {
-        const batch = entries.slice(start, start + INDEX_BATCH_SIZE);
-        const vectors = unwrapOrThrow(
-            await deps.embedding.embed(
-                batch.map((entry) => entry.text),
-                session,
-            ),
-        );
-        if (vectors.length !== batch.length) throw new Error(`data-profile: embedding returned ${vectors.length} vectors for ${batch.length} entries`);
-        unwrapOrThrow(
-            await vectorStore.upsert({
-                indexName,
-                vectors,
-                metadata: batch.map((entry) => ({ ...entry.metadata, text: entry.text })),
-                ids: batch.map((entry) => entry.id),
-            }),
-        );
+    const { deps, owner, root, session, record, scan, logger } = args;
+    const rows = buildProfileIndexRows({ result: record, scan, root });
+    try {
+        const replaced = await replaceFileIndexProfile(deps.pool, owner, embeddedProfilePages(rows, deps.embedding, session));
+        if (replaced.isErr()) {
+            logger.warn("the file index of the profile did not land", { reason: describeDbError(replaced.error), ...logger.errorFields(replaced.error.cause) });
+            return;
+        }
+        logger.info("indexed profile", { entries: replaced.value.written, refused: replaced.value.refused, groups: record.groups?.length ?? 0 });
+    } catch (cause) {
+        if (isWorkflowCancellation(cause)) throw cause;
+        logger.warn("the file index of the profile did not land", logger.errorFields(cause));
     }
-    logger.info("indexed profile", { entries: entries.length, groups: record.groups?.length ?? 0 });
 }
 
 /**
@@ -661,7 +665,7 @@ async function analysisSubject(input: DataProfileWorkflowInput, deps: DataProfil
             );
         },
         prior: async () => unwrapOrThrow(await loadDataProfileStatus(deps.pool, analysisId))?.result ?? null,
-        index: (record, scan) => indexProfile({ deps, analysisId, session: runSession, record, scan, logger }),
+        index: (record, scan) => indexProfile({ deps, owner: analysisIndexOwner(runSession.scope), root: "", session: runSession, record, scan, logger }),
         settle: async (end) => {
             const write =
                 end.status === "completed"
@@ -949,11 +953,11 @@ export async function runProfileBody(
             // agent happened to write first. The resolution is pure, thus it gives the answer of the call.
             const resolution: ProfileResolution = resolveProfileSubmission(submission, detected, briefingMenu, { finalRound: !selected.accepted });
 
-            // 5. Index into vector store — one entry per group, one per dimension, one per annotated member.
+            // 5. Index into the file index of the project — one row per group, one per dimension, one per annotated member.
             //
             // Reported as `indexing`, not `persisting`: the contract defines `persisting` as step
             // bytes uploading to an artifact store, and a profile uploads nothing — its durable
-            // products are this vector index and the ledger row.
+            // products are its rows in the file index and the ledger row.
             await activity.indexing();
 
             const profileRecord = buildDataProfileResult(submission, resolution, inputSummary.signature, new Date().toISOString());

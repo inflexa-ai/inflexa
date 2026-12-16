@@ -31,6 +31,7 @@ import { scanInputTree } from "../../input-scan/scan.js";
 import { presentAt, presentFind } from "../../lib/present.js";
 import type { ChatProvider } from "../../providers/types.js";
 import { fakeLeases, leaseOverClient, type FakeLeases } from "../../sandbox/__fixtures__/leases.js";
+import { upsertFileIndexRows } from "../../state/file-index.js";
 import { writeSourceFiles } from "../../state/source-files.js";
 import { readSourceProfiles, type SourceProfile } from "../../state/source-profiles.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../testing.js";
@@ -253,6 +254,17 @@ async function nextSettled(sourceId: string, after: string, timeoutMs = 20_000):
     }
 }
 
+type SourceIndexRow = { type: string; entry: string; project_id: string | null; owner_kind: string | null; name: string | null };
+
+/** The rows of a source in the file index, with the name of a group. */
+async function indexRowsOf(sourceId: string): Promise<SourceIndexRow[]> {
+    const { rows } = await pool.query<SourceIndexRow>(
+        "SELECT type, entry, project_id, owner_kind, details->>'name' AS name FROM cortex_file_index WHERE source_id = $1 ORDER BY type, entry",
+        [sourceId],
+    );
+    return rows;
+}
+
 async function runningWorkflowOf(sourceId: string): Promise<string> {
     const row = await rowOf(sourceId);
     if (row?.status !== "running" || row.workflowId === null) throw new Error(`no running profile of ${sourceId}`);
@@ -324,6 +336,47 @@ describe("the profile of a source", () => {
         expect(presentFind(next.result?.groups ?? [], (group) => group.name === "reads").count).toBe(3);
         expect((await DBOS.getWorkflowStatus(next.workflowId ?? ""))?.input?.[0]).toMatchObject({ inputSummary: { count: 4 } });
     }, 40_000);
+
+    it("writes the rows of the profile under the source with no project, and a second profile replaces them", async () => {
+        const sourceId = await newSource(READS);
+        caseOf(sourceId, [submission(sourceId, await setIdOf(sourceId, "raw/")), reply([text("done")])]);
+        expect(await trigger(sourceId)).toBe("started");
+        await settled(sourceId, await runningWorkflowOf(sourceId));
+
+        const first = await indexRowsOf(sourceId);
+        expect(first.map((row) => [row.type, row.name, row.project_id, row.owner_kind])).toEqual([
+            ["input-group", "reads", null, null],
+            ["input-group", "sample sheet", null, null],
+        ]);
+        (
+            await upsertFileIndexRows(pool, { kind: "source", sourceId }, [
+                { type: "input-group", entry: "group/gone", details: { name: "gone" }, embedding: [1, 0, 0] },
+            ])
+        )._unsafeUnwrap();
+
+        await stage(sourceId, { "raw/s9.fastq": fastq("s9") });
+        expect(await trigger(sourceId)).toBe("started");
+        await settled(sourceId, await runningWorkflowOf(sourceId));
+
+        expect(await indexRowsOf(sourceId)).toEqual(first);
+    }, 30_000);
+
+    it("deletes the rows of the source in the file index at its removal, and keeps the rows of another source", async () => {
+        const sourceId = await newSource(READS);
+        const otherId = rig.nextWorkflowId("src-other-");
+        (
+            await upsertFileIndexRows(pool, { kind: "source", sourceId: otherId }, [{ type: "input-group", entry: "group/g", embedding: [1, 0, 0] }])
+        )._unsafeUnwrap();
+        caseOf(sourceId, [submission(sourceId, await setIdOf(sourceId, "raw/")), reply([text("done")])]);
+        expect(await trigger(sourceId)).toBe("started");
+        await settled(sourceId, await runningWorkflowOf(sourceId));
+        expect(await indexRowsOf(sourceId)).not.toEqual([]);
+
+        (await removeSourceProfile({ pool, logger: silentLogger }, { sourceId }))._unsafeUnwrap();
+
+        expect(await indexRowsOf(sourceId)).toEqual([]);
+        expect(await indexRowsOf(otherId)).toHaveLength(1);
+    }, 30_000);
 
     it("completes a source with no staged file as empty, with no workflow", async () => {
         const sourceId = await newSource({});

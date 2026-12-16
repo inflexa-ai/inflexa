@@ -27,6 +27,7 @@ import type { Logger } from "../lib/logger.js";
 import { elapsedSinceIso, recordRunCompleted } from "../lib/metrics.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import type { Querier } from "../state/db.js";
+import { deleteFileIndexOfSource } from "../state/file-index.js";
 import { clearPausesOfWork } from "../state/paused-work.js";
 import { summarizeSourceFiles, type SourceFilesSummary } from "../state/source-files.js";
 import {
@@ -45,6 +46,7 @@ import { PROJECT_ROOT, resolveSessionRoot } from "../workspace/read-access.js";
 import {
     DATA_PROFILE_AGENT_ID,
     DATA_PROFILE_STEP_LITERAL,
+    indexProfile,
     profileFailureReason,
     profileRevoke,
     runProfileBody,
@@ -116,8 +118,8 @@ function sourceSubject(input: SourceProfileWorkflowInput, deps: SourceProfileBod
             resolveSessionRoot({ resolveWorkspaceRoot: deps.resolveWorkspaceRoot, resolveProjectView: deps.resolveProjectView, logger }, runSession),
         leaseRoot: (workspaceRoot) => workspaceRoot,
         prior: async () => unwrapOrThrow(await readSourceProfiles(deps.pool, [sourceId]))[0]?.result ?? null,
-        // TODO(#1048 task 4.2): write the rows of the profile into the file index of the project, under the source.
-        index: () => Promise.resolve(),
+        index: (record, scan) =>
+            indexProfile({ deps, owner: { kind: "source", sourceId }, root: `${PROJECT_ROOT}/${sourceId}`, session: runSession, record, scan, logger }),
         settle: async (end) => {
             // A step, thus a recovery after the write reads the flag that the write cleared, and starts the next attempt.
             const write = await DBOS.runStep(
@@ -320,8 +322,9 @@ export type SourceProfileRemovalDeps = {
 
 /**
  * Remove the profile of a source that the embedder deletes (contract H2): cancel the workflow of a running profile,
- * the same as the stop of an analysis profile, and delete the row. The cancelled body revokes its run session on its
- * way out, and a late next attempt claims no row, because a removed row is gone.
+ * the same as the stop of an analysis profile, and delete the rows of the source in the file index and the row of the
+ * profile. The cancelled body revokes its run session on its way out, and a late next attempt claims no row, because a
+ * removed row is gone.
  */
 export function removeSourceProfile(deps: SourceProfileRemovalDeps, params: { readonly sourceId: string }): ResultAsync<void, DbError> {
     const { sourceId } = params;
@@ -331,10 +334,8 @@ export function removeSourceProfile(deps: SourceProfileRemovalDeps, params: { re
             const running = rows.find((row) => row.status === "running")?.workflowId ?? null;
             return running === null ? okAsync(undefined) : cancelProfile(deps, running, logger);
         })
-        .andThen(() =>
-            // TODO(#1048 task 4.6): delete the rows of the source in the file index of the project.
-            deleteSourceProfile(deps.pool, sourceId),
-        )
+        .andThen(() => deleteFileIndexOfSource(deps.pool, sourceId))
+        .andThen(() => deleteSourceProfile(deps.pool, sourceId))
         .map(() => undefined);
 }
 

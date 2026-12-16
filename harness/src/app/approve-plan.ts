@@ -24,11 +24,14 @@ import { conversationRecordTurn, createThreadHistory } from "../memory/thread-hi
 import { createThreadStore } from "../memory/thread-store.js";
 import { bindSessionEmit, type ProvenanceSeam } from "../provenance/seam.js";
 import { loadPlanRecord } from "../state/index.js";
+import type { MoveFileIndexToScope } from "../tasks/file-index-move.js";
 import { launchPlanRun, type LaunchPlanRunDeps, type LaunchPlanRunRefusal } from "../tools/execute-analysis.js";
 
 /** The deps of an approval: the deps of the launch, and the provenance sink of the host. */
 export type ApprovePlanDeps = LaunchPlanRunDeps & {
     readonly provenance?: ProvenanceSeam;
+    /** The file index of the analysis of a launch follows the project of its scope. */
+    readonly moveFileIndexToScope: MoveFileIndexToScope;
 };
 
 export type ApprovePlanInput = {
@@ -94,6 +97,7 @@ async function approve(deps: ApprovePlanDeps, input: ApprovePlanInput): Promise<
         scope: { kind: "analysis", analysisId, projectId, threadId },
         provenance: APPROVAL_PROVENANCE,
     };
+    await deps.moveFileIndexToScope(session);
     const launched = await launchPlanRun(deps, { session, planId, newestRunId: input.newestRunId });
     if (launched.isErr()) return err(launched.error);
     const { runId, started } = launched.value;

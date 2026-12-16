@@ -9,6 +9,7 @@ import type { QueryConfig } from "pg";
 import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
 import { presentAt } from "../lib/present.js";
 import type { Querier } from "./db.js";
+import { deleteFileIndexSessionRows, deleteFileIndexSessionRowsUnder } from "./file-index.js";
 import { ArtifactRole, ArtifactRowSchema, ArtifactTemplateSchema, type ArtifactOwnerKind, type ArtifactRow, type ArtifactTemplate } from "./schema.js";
 
 /**
@@ -156,9 +157,10 @@ export function upsertSessionArtifact(pool: Querier, input: SessionArtifactInput
 }
 
 /**
- * Delete the session rows of a list of paths of one analysis, in one statement through the key `(analysis_id, path)`.
- * A run row stays. An empty list sends no statement. The cost grows with the
- * length of the list, thus the caller bounds it.
+ * Delete the session rows of a list of paths of one analysis, in one statement through the key `(analysis_id, path)`,
+ * then the rows of the same session files in the file index ({@link deleteFileIndexSessionRows}), on the same querier.
+ * Thus a client in a transaction deletes both or neither. A run row stays. An empty list sends no statement. The cost
+ * grows with the length of the list, thus the caller bounds it.
  */
 export function deleteSessionArtifacts(pool: Querier, analysisId: string, paths: readonly string[]): ResultAsync<void, DbError> {
     return tryMutation("artifacts.deleteSessionArtifacts", async () => {
@@ -168,7 +170,9 @@ export function deleteSessionArtifacts(pool: Querier, analysisId: string, paths:
           WHERE analysis_id = $1 AND path = ANY($2::text[]) AND ${SESSION_ROW_SQL}`,
             values: [analysisId, [...paths]],
         });
-    });
+    })
+        .andThen(() => deleteFileIndexSessionRows(pool, analysisId, paths))
+        .map(() => undefined);
 }
 
 /** A folder of a session: two analysis-relative segments with no trailing slash, for example `report-sessions/t-1`. */
@@ -184,7 +188,9 @@ function isSessionDir(dir: string): boolean {
  * run row stays, and an empty list sends no statement.
  *
  * A host that removes the folders of a session calls this with the folders that it removed, thus no row outlives its
- * file. The purge of a thread keeps each session row, because the host decides about the bytes.
+ * file. The call then deletes the rows of the session files under the same folders in the file index
+ * ({@link deleteFileIndexSessionRowsUnder}), on the same querier, thus a client in a transaction deletes both or
+ * neither. The purge of a thread keeps each session row, because the host decides about the bytes.
  *
  * The match is an equality, thus a `_` or a `%` of a thread id matches only itself. The statement has no name, thus
  * Postgres plans it for the list that it gets, and it hashes the list. Then the statement reads each session row of the
@@ -203,7 +209,9 @@ export function deleteSessionArtifactsUnder(pool: Querier, analysisId: string, d
             AND split_part(path, '/', 1) || '/' || split_part(path, '/', 2) = ANY($2::text[])`,
             values: [analysisId, [...dirs]],
         });
-    });
+    })
+        .andThen(() => deleteFileIndexSessionRowsUnder(pool, analysisId, dirs))
+        .map(() => undefined);
 }
 
 export function queryUnsyncedStepArtifacts(pool: Querier, resourceId: string, runId: string, stepId: string): ResultAsync<ArtifactRow[], DbError> {

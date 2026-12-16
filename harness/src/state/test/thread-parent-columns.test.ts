@@ -188,6 +188,7 @@ describe("initCortexState and an open transaction on cortex_analysis_threads", (
             "20261216120200_record_the_staged_files_of_the_sources",
             "20261216120300_give_the_leases_and_the_pauses_a_source",
             "20261216120400_record_the_project_of_a_thread",
+            "20261216120500_index_the_files_of_the_projects",
         ]);
     }, 20_000);
 });

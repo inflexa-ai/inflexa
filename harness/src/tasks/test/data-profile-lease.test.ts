@@ -22,6 +22,7 @@ import { presentAt } from "../../lib/present.js";
 import { fakeLeases, leaseOverClient, type FakeLease } from "../../sandbox/__fixtures__/leases.js";
 import { DATA_PROFILE_RESOURCES } from "../../sandbox/estimate-data-profile-resources.js";
 import type { ExecRequest, ExecResult, SandboxRef } from "../../sandbox/types.js";
+import type { Connectable } from "../../lib/db-result.js";
 import type { Querier } from "../../state/db.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../testing.js";
 import { runDataProfileBody, type DataProfileDeps } from "../data-profile.js";
@@ -85,7 +86,8 @@ function runSession(): RunSession {
     };
 }
 
-const pool: Querier = { query: () => Promise.resolve({ rows: [], rowCount: 0 }) };
+const answersNothing: Querier = { query: () => Promise.resolve({ rows: [], rowCount: 0 }) };
+const pool: Querier & Connectable = { ...answersNothing, connect: () => Promise.resolve({ ...answersNothing, release: () => undefined }) };
 
 /** A sandbox client that records each command, and answers each decoder run with one readout line for each path. */
 function recordingClient(): { client: ReturnType<typeof makeFakeSandboxClient>; commands: ExecRequest[] } {

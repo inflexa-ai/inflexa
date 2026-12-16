@@ -11,8 +11,9 @@
  * reordered, or extra entry can never attach to the wrong file.
  *
  * Lossless contract: every input artifact appears in the result exactly
- * once. A file the model never describes gets a deterministic fallback
- * description, logged, never silently dropped.
+ * once. A file the model never describes gets a deterministic fallback entry
+ * with its type and its format and no description, logged, never silently
+ * dropped.
  *
  * `Session` is taken explicitly (see the harness-durable-runtime spec) — billing is a compile-time
  * obligation on every provider call.
@@ -30,14 +31,13 @@ import { SUBMIT_FILE_METADATA_TOOL_ID, type FileMetadataCell } from "../tools/sa
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
+import { fileFormatOf } from "../workspace/file-index-writes.js";
 
 export type ArtifactForMetadata = {
     /** Path used to update `cortex_artifacts` after metadata generation. */
     readonly dbPath: string;
     /** Path shown to the model and used as the per-file key. */
     readonly displayPath: string;
-    /** File size in bytes — surfaced in the deterministic fallback description. */
-    readonly sizeBytes?: number;
 };
 
 export type GenerateFileMetadataOptions = {
@@ -129,26 +129,15 @@ function buildEntry(artifact: ArtifactForMetadata, desc: SubmittedFileDescriptio
     return { dbPath: artifact.dbPath, description: desc.description, metadata };
 }
 
-function fileExtension(displayPath: string): string {
-    const base = displayPath.slice(displayPath.lastIndexOf("/") + 1);
-    const dot = base.lastIndexOf(".");
-    return dot > 0 ? base.slice(dot + 1).toLowerCase() : "unknown";
-}
-
 /**
- * Deterministic fallback for a file the model never described. No LLM call —
- * composed from facts already on disk so search still finds the file.
+ * Deterministic fallback for a file the model never described: the type and the format of its name, and no
+ * description. No LLM call, and no stand-in sentence that the file index would embed.
  */
 function fallbackEntry(artifact: ArtifactForMetadata, extra: Record<string, unknown> | undefined): FileMetadataEntry {
-    const fileType = inferArtifactType(artifact.displayPath);
-    const format = fileExtension(artifact.displayPath);
-    const sizePart = artifact.sizeBytes != null ? `, ${artifact.sizeBytes} bytes` : "";
-    const description = `${artifact.displayPath} — ${fileType} file (${format}${sizePart}); automated description unavailable.`;
-    return {
-        dbPath: artifact.dbPath,
-        description,
-        metadata: { ...extra, dataType: fileType, format },
-    };
+    const metadata: Record<string, unknown> = { ...extra, dataType: inferArtifactType(artifact.displayPath) };
+    const format = fileFormatOf(artifact.displayPath);
+    if (format !== undefined) metadata.format = format;
+    return { dbPath: artifact.dbPath, description: "", metadata };
 }
 
 /**
@@ -180,7 +169,7 @@ export async function generateFileMetadata(opts: GenerateFileMetadataOptions): P
     // The mask can let only a declared tool run, and an embedder whose agent
     // factory gives no cell to the agent declares no output tool.
     if (!opts.agent.tools.some((tool) => tool.id === SUBMIT_FILE_METADATA_TOOL_ID)) {
-        logger.warn("the step agent declares no submit_file_metadata, thus each file gets a deterministic fallback description", {
+        logger.warn("the step agent declares no submit_file_metadata, thus each file gets a deterministic fallback entry", {
             agentId: opts.agent.id,
             artifactCount: opts.artifacts.length,
         });
@@ -229,7 +218,7 @@ export async function generateFileMetadata(opts: GenerateFileMetadataOptions): P
     }
 
     if (fallbackPaths.length > 0) {
-        logger.warn("file(s) used a deterministic fallback description", {
+        logger.warn("file(s) used a deterministic fallback entry", {
             fallbackCount: fallbackPaths.length,
             artifactCount: opts.artifacts.length,
             fallbackPaths,

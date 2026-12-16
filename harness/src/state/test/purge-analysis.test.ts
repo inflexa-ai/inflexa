@@ -38,6 +38,7 @@ import { withSchema } from "../../__tests__/setup/postgres.js";
 import { createDbosWorkflowPurger } from "../../execution/dbos-workflow-purger.js";
 import type { WorkflowPurger } from "../../execution/workflow-purger.js";
 import { createThreadStore } from "../../memory/thread-store.js";
+import { isSafeId } from "../../workspace/paths.js";
 import { searchIndexName } from "../../workspace/search-config.js";
 import { createVectorStore } from "../vector-store.js";
 import { createAnalysisPurge, type AnalysisPurge } from "../purge-analysis.js";
@@ -69,6 +70,7 @@ const ANALYSIS_KEYED_TABLES = [
     "cortex_authoring_results",
     "cortex_paused_work",
     "cortex_sandbox_leases",
+    "cortex_file_index",
 ] as const;
 
 const NOTHING_LEFT: Record<string, number> = {
@@ -89,6 +91,7 @@ const NOTHING_LEFT: Record<string, number> = {
     cortex_authoring_results: 0,
     cortex_paused_work: 0,
     cortex_sandbox_leases: 0,
+    cortex_file_index: 0,
 };
 
 /** What `seedAnalysis` writes, so a survival assertion can name the same numbers. */
@@ -110,6 +113,7 @@ const FULLY_SEEDED: Record<string, number> = {
     cortex_authoring_results: 1,
     cortex_paused_work: 1,
     cortex_sandbox_leases: 1,
+    cortex_file_index: 2,
 };
 
 const SEEDED_MESSAGES = 4;
@@ -290,6 +294,15 @@ describe("createAnalysisPurge", () => {
                    VALUES ($1, $2, 1, $3, $2, 'run', $4, '{"cpu":1,"memoryGb":2}'::jsonb, 'granted')`,
             values: [leaseWorkflowId, childWorkflowId, analysisId, runIds[0]],
         });
+
+        // The file index refuses a row of an id that is not safe, thus such an analysis has no index row.
+        if (isSafeId(analysisId)) {
+            await rig.pool.query({
+                text: `INSERT INTO cortex_file_index (project_id, analysis_id, type, entry, embedding)
+                   VALUES ('p', $1, 'output', 'runs/0/output/out.csv', '[1,0,0]'), ('p', $1, 'input-group', 'group/g', '[0,1,0]')`,
+                values: [analysisId],
+            });
+        }
 
         if (opts?.vectorIndex !== false) {
             const store = createVectorStore(rig.pool);
@@ -831,7 +844,7 @@ describe("createAnalysisPurge", () => {
         const failure = (await purge.purgeAnalysis(analysisId))._unsafeUnwrapErr();
         expect(failure.op).toBe("purgeAnalysis.analysisId");
 
-        expect(await countsByAnalysis(analysisId)).toEqual(FULLY_SEEDED);
+        expect(await countsByAnalysis(analysisId)).toEqual({ ...FULLY_SEEDED, cortex_file_index: 0 });
         expect(await countMessages(doomed.threadIds)).toBe(SEEDED_MESSAGES);
         expect(await ledger.countStatusRows(doomed.workflowIds)).toBe(5);
         expect(await ledger.countDependentRows(doomed.workflowIds)).toEqual(ledger.dependentRows(5));

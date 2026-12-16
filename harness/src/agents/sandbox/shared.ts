@@ -198,7 +198,7 @@ function buildWorkspaceTools(deps: SandboxAgentDeps, readOnly: boolean, readLine
         createListFilesTool(workspaceFs, hostWorkingDir),
         createFileStatTool(workspaceFs, hostWorkingDir),
         createGrepTool(workspaceFs, hostWorkingDir, readLineage),
-        ...(embedding ? [createWorkspaceSearchTool(pool, embedding)] : []),
+        ...(embedding ? [createWorkspaceSearchTool(pool, embedding, workspaceFs.readAccess)] : []),
     ];
 }
 

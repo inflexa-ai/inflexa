@@ -49,12 +49,11 @@ import type { RunSynthesis } from "../schemas/run-synthesis.js";
 import { MAX_PROJECTED_SOURCES } from "../app/data-profile-orientation.js";
 import { readSessionProfiles } from "../app/session-profiles.js";
 import { readInstance, type AgentInstance } from "../state/agent-instances.js";
-import { createVectorStore } from "../state/vector-store.js";
 import type { ScriptRuntime } from "../tools/script/run-script.js";
 import type { AgentRole } from "../tools/agents.js";
 import { blockerOf, REPORT_TOOL_ID } from "../tools/sandbox/report-blocker.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
-import { ensureSearchIndex, searchIndexName } from "../workspace/search-config.js";
+import { analysisIndexOwner, fileFormatOf, writeFileIndexRows } from "../workspace/file-index-writes.js";
 import { runDir, type ResolveWorkspaceRoot } from "../workspace/paths.js";
 import { beginInstanceTurn, MAX_LATE_ROUNDS } from "./instances.js";
 import {
@@ -209,28 +208,22 @@ async function sendOutcome(deps: RunAgentDeps, runThreadId: string, runId: strin
     await runOutside(() => DBOS.send(runId, outcome, RUN_AGENT_OUTCOME_TOPIC, `outcome:${runId}`));
 }
 
-/** Keep an accepted synthesis: `synthesis.json` in the run directory, and the vector of the synthesis. */
+/** Keep an accepted synthesis: `synthesis.json` in the run directory, and its row in the file index of the project. */
 async function keepSynthesis(deps: RunAgentDeps, run: RunAgentRun, synthesis: RunSynthesis, session: AgentSession): Promise<string> {
     const workspaceRoot = await deps.resolveWorkspaceRoot(run.analysisId);
     await persistSynthesis({ workspaceRoot, runId: run.runId, synthesis });
     const path = `${runDir(run.runId)}/synthesis.json`;
-    try {
-        await ensureSearchIndex(deps.pool, run.analysisId, deps.embedding.dimensions);
-        const text = formatSynthesisEmbeddingText(synthesis);
-        const [vector] = unwrapOrThrow(await deps.embedding.embed([text], session));
-        if (vector === undefined) throw new Error("the embedding of the synthesis is empty");
-        unwrapOrThrow(
-            await createVectorStore(deps.pool).upsert({
-                indexName: searchIndexName(run.analysisId),
-                vectors: [vector],
-                metadata: [{ text, type: "synthesis", runId: run.runId, path }],
-                ids: [`/${run.analysisId}/${path}`],
-            }),
-        );
-    } catch (error) {
-        const logger = (deps.logger ?? createNoopLogger()).named("run-agent");
-        logger.warn("the vector index of the synthesis failed", { runId: run.runId, ...logger.errorFields(error) });
-    }
+    const logger = (deps.logger ?? createNoopLogger()).named("run-agent").named("file-index").with({ runId: run.runId });
+    await writeFileIndexRows({ pool: deps.pool, embedding: deps.embedding, logger }, analysisIndexOwner(session.scope), session, [
+        {
+            type: "synthesis",
+            entry: path,
+            ownerKind: "run",
+            runId: run.runId,
+            description: formatSynthesisEmbeddingText(synthesis),
+            format: fileFormatOf(path),
+        },
+    ]);
     return path;
 }
 

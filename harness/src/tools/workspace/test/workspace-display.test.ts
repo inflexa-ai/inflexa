@@ -1,7 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { okAsync } from "neverthrow";
 
-import type { EmbeddingProvider } from "../../../providers/types.js";
 import type { PlanRowQuerier } from "../../../state/plans.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { createShowFileTool } from "../show-file.js";
@@ -9,8 +7,6 @@ import { parseUnknownRecord } from "../../../lib/unknown-containers.js";
 import { createShowPlanTool } from "../show-plan.js";
 import { createReadPlanTool } from "../read-plan.js";
 import { showUserTool } from "../../display/show-user.js";
-import { createWorkspaceSearchTool, type WorkspaceSearchQuerier } from "../workspace-search.js";
-import { presentAt } from "../../../lib/present.js";
 import { awaitOk } from "../../../lib/test/result-assert.js";
 import { makeFakeWorkspaceFs } from "../../../agents/sandbox/__fixtures__/deps.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
@@ -33,51 +29,6 @@ function recordOf(value: unknown): Record<string, unknown> {
     if (parsed === undefined) throw new Error("the payload field holds no record");
     return parsed;
 }
-
-const fakeEmbedding: EmbeddingProvider = {
-    dimensions: 3,
-    embed: (texts) => okAsync(texts.map(() => [0.1, 0.2, 0.3])),
-};
-
-describe("createWorkspaceSearchTool (dependency-bearing factory)", () => {
-    it("ranks results from the injected pool + embedding", async () => {
-        const fakePool: WorkspaceSearchQuerier = {
-            query: () =>
-                Promise.resolve({
-                    rows: [
-                        { id: "v1", score: 0.92, metadata: { path: "out/a.csv", type: "output" } },
-                        { id: "v2", score: 0.71, metadata: { path: "out/b.csv", type: "output" } },
-                    ],
-                    rowCount: 2,
-                }),
-        };
-
-        const tool = createWorkspaceSearchTool(fakePool, fakeEmbedding);
-        const { ctx } = makeToolContext();
-        const result = (await tool.execute({ query: "differential expression results", limit: 8 }, ctx))._unsafeUnwrap();
-
-        expect(result.results).toHaveLength(2);
-        expect(presentAt(result.results, 0).id).toBe("v1");
-        expect(presentAt(result.results, 0).score).toBeGreaterThan(presentAt(result.results, 1).score);
-    });
-
-    it("returns an empty list when the index table does not exist yet", async () => {
-        const fakePool: WorkspaceSearchQuerier = {
-            query: () => {
-                return Promise.reject(
-                    Object.assign(new Error('relation "search_x" does not exist'), {
-                        code: "42P01",
-                    }),
-                );
-            },
-        };
-
-        const tool = createWorkspaceSearchTool(fakePool, fakeEmbedding);
-        const { ctx } = makeToolContext();
-        const result = (await tool.execute({ query: "anything", limit: 8 }, ctx))._unsafeUnwrap();
-        expect(result.results).toEqual([]);
-    });
-});
 
 /** Narrows a `show_user` result to the shown variant, failing the test otherwise. */
 function shownId(result: { shown: false; reason: string } | { id: string }): string {

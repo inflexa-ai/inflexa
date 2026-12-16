@@ -51,6 +51,7 @@ import { createNoopLogger } from "../lib/console-logger.js";
 import { dbosClientFor } from "../execution/dbos-workflow-purger.js";
 import { registerSandboxStep, type SandboxStepDeps, type SandboxStepInput, type SandboxStepResult } from "../workflows/sandbox-step.js";
 import { registerDataProfileWorkflow, stopDataProfile, type DataProfileDeps, type DataProfileWorkflowInput } from "../tasks/data-profile.js";
+import { registerFileIndexMove } from "../tasks/file-index-move.js";
 import {
     reconcileSourceProfiles,
     registerSourceProfileWorkflow,
@@ -505,7 +506,10 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     }
 
     const toolOutputStore = createToolOutputStore(conversation.pool);
-    const syncSessionFile = withSessionLedger(conversation.pool, conversation.logger ?? createNoopLogger(), deps.syncSessionFile);
+    const syncSessionFile = withSessionLedger(
+        { pool: conversation.pool, embedding: conversation.embedding, logger: conversation.logger ?? createNoopLogger() },
+        deps.syncSessionFile,
+    );
     // One view of the catalog for each agent of the runtime: the same connectors, credentials, and MCP servers.
     const mcp = createMcpConnections({ logger: conversation.logger, maxConnections: deps.mcp.maxConnections });
     const services: CatalogServices = {
@@ -650,6 +654,12 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         resolveProjectView: deps.resolveProjectView,
         runLauncher: conversation.runLauncher,
     });
+    const fileIndexMove = registerFileIndexMove({
+        pool: conversation.pool,
+        embedding: conversation.embedding,
+        runAuthorizer: conversation.runAuthorizer,
+        logger: conversation.logger,
+    });
 
     // The session runtime binds the per-session state to the thread behind the
     // tool boundary, thus one instance serves every report thread. It comes before
@@ -784,6 +794,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         onTurnStarted: deps.onTurnStarted,
         pauseRetryDelaysMs,
         runAgentTurns,
+        moveFileIndexToScope: fileIndexMove.moveToScope,
     });
 
     threadWaker.wake = wakeThread;
@@ -874,6 +885,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
                     logger: conversation.logger,
                     provenance: deps.provenance,
                     runModels,
+                    moveFileIndexToScope: fileIndexMove.moveToScope,
                 },
                 input,
             ),

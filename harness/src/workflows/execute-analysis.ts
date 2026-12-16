@@ -654,6 +654,7 @@ export function buildChildInput(args: {
         analysisId: input.analysisId,
         runId,
         stepId,
+        title: planStep.name,
         agentId: input.agentByStepId[stepId] ?? DEFAULT_EXECUTOR_ID,
         setup: stepSetupOf(input, input.agentByStepId[stepId] ?? DEFAULT_EXECUTOR_ID),
         // Carried into the child because lineage classification admits a same-run

@@ -48,6 +48,7 @@ BEGIN
               'chat-turn',
               'data-profile',
               'executeAnalysis',
+              'file-index-move',
               'run-agent-turn',
               'sandbox-lease',
               'sandbox-reconciler',

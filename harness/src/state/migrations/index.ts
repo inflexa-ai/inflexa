@@ -55,6 +55,7 @@ import { recordTheProfilesOfTheSources } from "./20261216120100_record_the_profi
 import { recordTheStagedFilesOfTheSources } from "./20261216120200_record_the_staged_files_of_the_sources.js";
 import { giveTheLeasesAndThePausesASource } from "./20261216120300_give_the_leases_and_the_pauses_a_source.js";
 import { recordTheProjectOfAThread } from "./20261216120400_record_the_project_of_a_thread.js";
+import { indexTheFilesOfTheProjects } from "./20261216120500_index_the_files_of_the_projects.js";
 
 /** What a host gives the migrations of the state tables. */
 export type CortexStateOpts = {
@@ -118,5 +119,6 @@ export function cortexMigrations(logger: Logger, opts: CortexStateOpts = {}): Re
         "20261216120200_record_the_staged_files_of_the_sources": recordTheStagedFilesOfTheSources,
         "20261216120300_give_the_leases_and_the_pauses_a_source": giveTheLeasesAndThePausesASource,
         "20261216120400_record_the_project_of_a_thread": recordTheProjectOfAThread,
+        "20261216120500_index_the_files_of_the_projects": indexTheFilesOfTheProjects,
     };
 }

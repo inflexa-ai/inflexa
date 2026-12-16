@@ -519,9 +519,9 @@ async function seedSessionFolders(pool: Pool, analysisId: string, folders: numbe
     );
 }
 
-/** A querier that plans each statement with `EXPLAIN` and keeps its total cost, and runs nothing. */
-function explainingQuerier(pool: Pool): { querier: Querier; costs: number[] } {
-    const costs: number[] = [];
+/** A querier that plans each statement with `EXPLAIN` and keeps its text and its total cost, and runs nothing. */
+function explainingQuerier(pool: Pool): { querier: Querier; plans: { text: string; cost: number }[] } {
+    const plans: { text: string; cost: number }[] = [];
     const querier: Querier = {
         query: async (config) => {
             const statement = typeof config === "string" ? { text: config, values: [] } : config;
@@ -529,11 +529,11 @@ function explainingQuerier(pool: Pool): { querier: Querier; costs: number[] } {
                 text: `EXPLAIN (FORMAT JSON) ${statement.text}`,
                 values: statement.values,
             });
-            costs.push(rows[0]?.["QUERY PLAN"][0].Plan["Total Cost"] ?? Number.NaN);
+            plans.push({ text: statement.text, cost: rows[0]?.["QUERY PLAN"][0].Plan["Total Cost"] ?? Number.NaN });
             return { rows: [], rowCount: 0 };
         },
     };
-    return { querier, costs };
+    return { querier, plans };
 }
 
 describe("the session rows of the ledger", () => {
@@ -732,8 +732,10 @@ describe("the session rows of the ledger", () => {
             )
         )._unsafeUnwrap();
 
-        expect(explained.costs).toHaveLength(2);
-        const [one, many] = explained.costs;
+        // The call also deletes the rows of the file index, with one range scan for each folder. This test is about the ledger.
+        const costs = explained.plans.filter((plan) => plan.text.includes("cortex_artifacts")).map((plan) => plan.cost);
+        expect(costs).toHaveLength(2);
+        const [one, many] = costs;
         expect(many).toBeLessThan(2 * (one ?? 0));
     });
 

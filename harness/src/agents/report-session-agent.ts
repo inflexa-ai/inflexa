@@ -185,7 +185,7 @@ export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgen
         createFileStatTool(workspaceFs),
         createGrepTool(workspaceFs),
         ...(deps.toolOutputStore ? [createReadToolOutputTool(deps.toolOutputStore)] : []),
-        createWorkspaceSearchTool(pool, embedding),
+        createWorkspaceSearchTool(pool, embedding, workspaceFs.readAccess),
         createInspectRunTool(pool),
         createInspectDataProfileTool(pool, workspaceFs.readAccess),
         // The gate of the draft. The edits of the draft are script tools below.

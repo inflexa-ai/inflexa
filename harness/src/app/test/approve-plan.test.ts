@@ -19,7 +19,9 @@ import { storedMessagesToChat } from "../../memory/conversation-display-replay.j
 import { createThreadHistory } from "../../memory/thread-history.js";
 import { createThreadStore } from "../../memory/thread-store.js";
 import type { ProvenanceSeam, SessionProvenanceEvent } from "../../provenance/seam.js";
+import { upsertFileIndexRows } from "../../state/file-index.js";
 import { insertRun, updateRunStatus, upsertAnalysis, upsertPlan } from "../../state/index.js";
+import { fileIndexScopeMove } from "../../tasks/file-index-move.js";
 import { approvePlan, type ApprovePlanDeps } from "../approve-plan.js";
 
 const ANALYSIS_ID = "analysis-approve-1";
@@ -103,6 +105,11 @@ function depsOf(d: ReturnType<typeof doubles>, over: Partial<ApprovePlanDeps> = 
         provenance: d.provenance,
         runModels: TEST_RUN_MODELS,
         services: testCatalogServices(createInMemoryCatalog()),
+        moveFileIndexToScope: fileIndexScopeMove({
+            pool,
+            runAuthorizer: d.runAuthorizer,
+            workflow: () => Promise.reject(new Error("no analysis of an approval test has an old index table")),
+        }),
         ...over,
     };
 }
@@ -142,6 +149,16 @@ describe("approvePlan", () => {
         expect(await runRows()).toEqual([{ run_id: approval.runId, thread_id: THREAD_ID, status: "running" }]);
         expect(approval.message?.role).toBe("system");
         expect(approval.message?.parts.map((part) => part.type)).toEqual(["data-plan-approval", "data-run-card"]);
+    });
+
+    it("moves the index rows of the analysis to the project of the scope of the approval", async () => {
+        const owner = { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p-earlier" } as const;
+        (await upsertFileIndexRows(pool, owner, [{ type: "output", entry: "runs/r1/de/output/de.csv", embedding: [1, 0, 0] }]))._unsafeUnwrap();
+
+        (await approvePlan(depsOf(doubles()), input()))._unsafeUnwrap();
+
+        const { rows } = await pool.query<{ project_id: string }>("SELECT project_id FROM cortex_file_index WHERE analysis_id = $1", [ANALYSIS_ID]);
+        expect(rows).toEqual([{ project_id: "p1" }]);
     });
 
     it("runs the approval under the session of the host with the provenance plan-approval", async () => {

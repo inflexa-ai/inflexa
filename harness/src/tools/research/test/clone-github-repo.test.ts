@@ -10,6 +10,7 @@ import { okAsync } from "neverthrow";
 import { computeSha256 } from "../../../lib/fs-helpers.js";
 import type { SessionProvenanceEvent } from "../../../provenance/seam.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
+import { refuseEmbedding } from "../../../runtime/__fixtures__/construction-core.js";
 import { withSessionLedger, type SessionFileWrite } from "../../../workspace/session-files.js";
 import { createCapturingLogger } from "../../../__tests__/setup/logger.js";
 import { withSchema } from "../../../__tests__/setup/postgres.js";
@@ -213,7 +214,7 @@ describe("the ledger of a clone copy", () => {
                 token: () => Promise.resolve(undefined),
                 apiBase: api.url,
                 resolveWorkspaceRoot: () => Promise.resolve(root),
-                syncSessionFile: withSessionLedger(pool, createCapturingLogger(), (write) => {
+                syncSessionFile: withSessionLedger({ pool, embedding: refuseEmbedding(), logger: createCapturingLogger() }, (write) => {
                     synced.push(write.path);
                     return okAsync(undefined);
                 }),

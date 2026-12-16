@@ -592,7 +592,7 @@ describe("the reply of a run agent to a chat", () => {
 });
 
 describe("the outcome of a run agent", () => {
-    it("persists an accepted synthesis and sends produced", async () => {
+    it("persists an accepted synthesis with its row in the file index of the project, and sends produced", async () => {
         const run = await runOf(FIXED);
         const [relative] = stepSummaryPaths(run.runId, "T2S1");
         const summaryPath = join(workspaceRoot, relative);
@@ -613,6 +613,12 @@ describe("the outcome of a run agent", () => {
         const outcome = await outcomeOf(run);
         expect(outcome).toMatchObject({ status: "produced", synthesisPath: `runs/${run.runId}/synthesis.json`, findings: [] });
         expect(await runOutcomeColumn(run.runThreadId)).toBe("produced");
+        const { rows } = await rig.pool.query<{ type: string; entry: string; project_id: string; owner_kind: string; run_id: string; description: string }>(
+            "SELECT type, entry, project_id, owner_kind, run_id, description FROM cortex_file_index WHERE analysis_id = $1",
+            [run.analysisId],
+        );
+        expect(rows).toMatchObject([{ type: "synthesis", entry: `runs/${run.runId}/synthesis.json`, project_id: "p1", owner_kind: "run", run_id: run.runId }]);
+        expect(rows[0]?.description).toContain("Treatment changes 42 genes.");
     });
 
     it("gives a turn with no outcome after the steps ended its salvage, then sends failed", async () => {

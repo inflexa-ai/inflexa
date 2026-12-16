@@ -139,7 +139,7 @@ describe("describeCall — conversation roster", () => {
     });
 
     it("workspace_search names the query, and the type filter when set", () => {
-        const tool = createWorkspaceSearchTool(notDrivenQuerier, notDrivenEmbedding);
+        const tool = createWorkspaceSearchTool(notDrivenQuerier, notDrivenEmbedding, refusingReadAccess);
 
         expect(describeCall(tool, { query: "differential expression results", limit: 8 })).toBe("differential expression results");
         expect(describeCall(tool, { query: "qc metrics", type: "summary", limit: 8 })).toBe("qc metrics (summary)");

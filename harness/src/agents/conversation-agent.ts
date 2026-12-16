@@ -440,7 +440,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             createReadPlanTool(pool),
             createShowFileTool(workspaceFs),
             // Workspace semantic search + raw read/grep over the read seam.
-            createWorkspaceSearchTool(pool, embedding),
+            createWorkspaceSearchTool(pool, embedding, workspaceFs.readAccess),
             createReadFileTool(workspaceFs),
             createListFilesTool(workspaceFs),
             createFileStatTool(workspaceFs),
