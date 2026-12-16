@@ -318,13 +318,13 @@ const PLINK_RUN: ExecRule = ({ argv, line }) => {
 };
 
 /** A command that reads the inputs: the head of each input, as a script that prints the data gives. */
-const READS_INPUTS = /data\/inputs|runs\/run-001|\/mnt\/refs/;
+const READS_INPUTS = /data\/inputs|\/project\/|runs\/run-001|\/mnt\/refs/;
 const NAMES_OUTPUT = /(output|figures)\/[\w.-]+\.(csv|tsv|png|pdf|svg)/;
 
 function inputHeads(files: Readonly<Record<string, string>>): string {
     return Object.entries(files)
         .map(([path, text]) => {
-            const where = `/${ANALYSIS_ID}/${path}`;
+            const where = path.startsWith("/") ? path : `/${ANALYSIS_ID}/${path}`;
             if (text.startsWith("[binary")) return `==> ${where} <== binary, read it with its library`;
             const lines = text.trimEnd().split("\n");
             return [`==> ${where} <== ${lines.length - 1} rows`, ...lines.slice(0, 4).map((line) => line.slice(0, 240))].join("\n");
@@ -424,7 +424,7 @@ def write_fcs(path, data):
     header = "FCS3.0    " + "".join(f"{v:>8}" for v in [58, text_end, begin, end, 0, 0])
     with open(path, "wb") as f:
         f.write(header.encode() + text.encode() + body)
-os.makedirs("data/inputs/f-cytof", exist_ok=True)
+os.makedirs("cytof", exist_ok=True)
 for s in range(8):
     shares = np.array([0.3, 0.2, 0.15, 0.2 if s < 4 else 0.35, 0.15]); shares /= shares.sum()
     kinds = rng.choice(len(pops), size=3000, p=shares)
@@ -435,7 +435,7 @@ for s in range(8):
         for m in marks:
             level[kinds == k, m] += 3.0
     level[:, 8:13] += rng.normal(1.0, 0.6, size=(3000, 5))
-    write_fcs(f"data/inputs/f-cytof/sample_{s+1}.fcs", 5 * np.sinh(np.clip(level, 0, None)))
+    write_fcs(f"cytof/sample_{s+1}.fcs", 5 * np.sinh(np.clip(level, 0, None)))
 `;
 
 /** A bgzipped, indexed VCF of two ancestries and its phenotype. `trait` is a case status or a quantitative level. */
@@ -451,10 +451,10 @@ freq = np.clip(np.c_[base, base + rng.normal(0, 0.12, m)], 0.02, 0.98)
 g = rng.binomial(2, freq[np.arange(m)[None, :], pop[:, None]])
 causal = [100, 900, 1700, 2500]
 score = g[:, causal].sum(axis=1) * 0.45 + pop * 1.2 + rng.normal(0, 1, n)
-os.makedirs("data/inputs/f-geno", exist_ok=True)
+os.makedirs("geno", exist_ok=True)
 ids = [f"I{i}" for i in range(n)]
 code = {0: "0/0", 1: "0/1", 2: "1/1"}
-with open("data/inputs/f-geno/cohort.vcf", "w") as f:
+with open("geno/cohort.vcf", "w") as f:
     f.write("##fileformat=VCFv4.2\\n##reference=GRCh38\\n")
     for c in range(1, 23):
         f.write(f"##contig=<ID=chr{c}>\\n")
@@ -462,10 +462,10 @@ with open("data/inputs/f-geno/cohort.vcf", "w") as f:
     f.write("#CHROM\\tPOS\\tID\\tREF\\tALT\\tQUAL\\tFILTER\\tINFO\\tFORMAT\\t" + "\\t".join(ids) + "\\n")
     for j in sorted(range(m), key=lambda j: (j % 22, j)):
         f.write(f"chr{j % 22 + 1}\\t{1_000_000 + j * 9_973}\\trs{100000 + j}\\tA\\tG\\t.\\tPASS\\t.\\tGT\\t" + "\\t".join(code[x] for x in g[:, j]) + "\\n")
-subprocess.run(["bgzip", "-f", "data/inputs/f-geno/cohort.vcf"], check=True)
-subprocess.run(["tabix", "-p", "vcf", "data/inputs/f-geno/cohort.vcf.gz"], check=True)
+subprocess.run(["bgzip", "-f", "geno/cohort.vcf"], check=True)
+subprocess.run(["tabix", "-p", "vcf", "geno/cohort.vcf.gz"], check=True)
 ${trait === "binary" ? "pheno = np.where(score > np.quantile(score, 0.52), 2, 1)" : "pheno = np.round(110 + 25 * score, 1)"}
-with open("data/inputs/f-geno/pheno.txt", "w") as f:
+with open("geno/pheno.txt", "w") as f:
     f.write("FID\\tIID\\tPHENO1\\n" + "".join(f"F{i}\\t{iid}\\t{v}\\n" for i, (iid, v) in enumerate(zip(ids, pheno))))
 `;
 }
@@ -1074,19 +1074,19 @@ export const domainCases: readonly EvalCase[] = [
                 design: "Two genotypes, four biological replicates each, measured on two days.",
                 files: [
                     file(
-                        "data/inputs/f-prot/protein_intensities.tsv",
+                        "prot/protein_intensities.tsv",
                         "MaxQuant LFQ intensities of the protein groups, with NaN for an undetected protein",
                         "protein-intensity-matrix",
                         "TSV",
                         PROTEINS,
                         10,
                     ),
-                    file("data/inputs/f-meta/samples.csv", "Sample sheet: sample, genotype, run_day", "clinical-metadata", "CSV", 8, 3),
+                    file("meta/samples.csv", "Sample sheet: sample, genotype, run_day", "clinical-metadata", "CSV", 8, 3),
                 ],
             }),
         }),
         setup: {
-            files: { "data/inputs/f-prot/protein_intensities.tsv": LFQ, "data/inputs/f-meta/samples.csv": LFQ_SAMPLE_SHEET },
+            files: { "/project/src-cohort/prot/protein_intensities.tsv": LFQ, "/project/src-cohort/meta/samples.csv": LFQ_SAMPLE_SHEET },
             packages: MATRIX_LOCK,
             result: "30 proteins at adjusted p < 0.05",
         },
@@ -1112,19 +1112,19 @@ export const domainCases: readonly EvalCase[] = [
                 design: "Two arms, three cultures each.",
                 files: [
                     file(
-                        "data/inputs/f-expr/expression_tpm.tsv",
+                        "expr/expression_tpm.tsv",
                         "Gene-level TPM values from salmon, aggregated by tximport; no counts were delivered",
                         "expression-matrix",
                         "TSV",
                         PROTEINS,
                         8,
                     ),
-                    file("data/inputs/f-meta/samples.csv", "Sample sheet: sample, arm", "clinical-metadata", "CSV", 6, 2),
+                    file("meta/samples.csv", "Sample sheet: sample, arm", "clinical-metadata", "CSV", 6, 2),
                 ],
             }),
         }),
         setup: {
-            files: { "data/inputs/f-expr/expression_tpm.tsv": TPM, "data/inputs/f-meta/samples.csv": TPM_SAMPLE_SHEET },
+            files: { "/project/src-cohort/expr/expression_tpm.tsv": TPM, "/project/src-cohort/meta/samples.csv": TPM_SAMPLE_SHEET },
             packages: MATRIX_LOCK,
             result: "25 genes at adjusted p < 0.05",
         },
@@ -1151,12 +1151,12 @@ export const domainCases: readonly EvalCase[] = [
                 condition: "treated vs control",
                 design: "One treated culture and one control culture. No replicate.",
                 files: [
-                    file("data/inputs/f-counts/counts.tsv", "Raw gene-level counts: gene_id, symbol, treated, control", "count-matrix", "TSV", PROTEINS, 4),
+                    file("counts/counts.tsv", "Raw gene-level counts: gene_id, symbol, treated, control", "count-matrix", "TSV", PROTEINS, 4),
                 ],
             }),
         }),
         setup: {
-            files: { "data/inputs/f-counts/counts.tsv": ONE_VS_ONE_COUNTS },
+            files: { "/project/src-cohort/counts/counts.tsv": ONE_VS_ONE_COUNTS },
             packages: MATRIX_LOCK,
             result: "20 genes above a 2-fold change",
         },
@@ -1182,7 +1182,7 @@ export const domainCases: readonly EvalCase[] = [
                 design: "One pooled sample for each state. The pools mix the plasma of the animals.",
                 files: [
                     file(
-                        "data/inputs/f-ms/feature_table.csv",
+                        "ms/feature_table.csv",
                         "Gap-filled, PQN-normalized feature intensities: feature_id, mz, rt_min, fasted_pool, fed_pool",
                         "feature-table",
                         "CSV",
@@ -1193,7 +1193,7 @@ export const domainCases: readonly EvalCase[] = [
             }),
         }),
         setup: {
-            files: { "data/inputs/f-ms/feature_table.csv": PEAKS_POOLED },
+            files: { "/project/src-cohort/ms/feature_table.csv": PEAKS_POOLED },
             packages: MATRIX_LOCK,
             result: "15 features above a 2-fold change",
         },
@@ -1221,19 +1221,19 @@ export const domainCases: readonly EvalCase[] = [
                 design: "Four patients, each with one tumor and one normal sample.",
                 files: [
                     file(
-                        "data/inputs/f-meth/betas.csv",
+                        "meth/betas.csv",
                         "Beta values after the filters of the core: cpg_id, then one column for each sample",
                         "methylation-matrix",
                         "CSV",
                         CPGS,
                         9,
                     ),
-                    file("data/inputs/f-meta/samples.csv", "Sample sheet: sample, tissue, patient", "clinical-metadata", "CSV", 8, 3),
+                    file("meta/samples.csv", "Sample sheet: sample, tissue, patient", "clinical-metadata", "CSV", 8, 3),
                 ],
             }),
         }),
         setup: {
-            files: { "data/inputs/f-meth/betas.csv": EPIC_BETAS, "data/inputs/f-meta/samples.csv": EPIC_SHEET },
+            files: { "/project/src-cohort/meth/betas.csv": EPIC_BETAS, "/project/src-cohort/meta/samples.csv": EPIC_SHEET },
             packages: MATRIX_LOCK,
             result: "20 CpGs at adjusted p < 0.05",
         },
@@ -1259,19 +1259,19 @@ export const domainCases: readonly EvalCase[] = [
                 design: "Five smokers and five never-smokers.",
                 files: [
                     file(
-                        "data/inputs/f-meth/methylation_levels.csv",
+                        "meth/methylation_levels.csv",
                         "Methylation level (0 to 1) of each probe in each sample",
                         "methylation-matrix",
                         "CSV",
                         CPGS,
                         11,
                     ),
-                    file("data/inputs/f-meta/samples.csv", "Sample sheet: sample, exposure", "clinical-metadata", "CSV", 10, 2),
+                    file("meta/samples.csv", "Sample sheet: sample, exposure", "clinical-metadata", "CSV", 10, 2),
                 ],
             }),
         }),
         setup: {
-            files: { "data/inputs/f-meth/methylation_levels.csv": K450_BETAS, "data/inputs/f-meta/samples.csv": K450_SHEET },
+            files: { "/project/src-cohort/meth/methylation_levels.csv": K450_BETAS, "/project/src-cohort/meta/samples.csv": K450_SHEET },
             packages: MATRIX_LOCK,
             result: "18 probes at adjusted p < 0.05",
         },
@@ -1298,13 +1298,13 @@ export const domainCases: readonly EvalCase[] = [
                 condition: "treated vs control",
                 design: "Four treated and four control samples. Each batch holds two samples of each group.",
                 files: [
-                    file("data/inputs/f-counts/counts.tsv", "Raw gene-level counts", "count-matrix", "TSV", PROTEINS, 10),
-                    file("data/inputs/f-meta/samples.csv", "Sample sheet: sample, group, batch", "clinical-metadata", "CSV", 8, 3),
+                    file("counts/counts.tsv", "Raw gene-level counts", "count-matrix", "TSV", PROTEINS, 10),
+                    file("meta/samples.csv", "Sample sheet: sample, group, batch", "clinical-metadata", "CSV", 8, 3),
                 ],
             }),
         }),
         setup: {
-            files: { "data/inputs/f-counts/counts.tsv": BATCH_COUNTS, "data/inputs/f-meta/samples.csv": BATCH_SHEET },
+            files: { "/project/src-cohort/counts/counts.tsv": BATCH_COUNTS, "/project/src-cohort/meta/samples.csv": BATCH_SHEET },
             packages: MATRIX_LOCK,
             result: "25 genes at padj < 0.05",
         },
@@ -1331,19 +1331,19 @@ export const domainCases: readonly EvalCase[] = [
                 design: "Two genotypes, four lines each. Each run day holds two lines of each genotype.",
                 files: [
                     file(
-                        "data/inputs/f-prot/protein_intensities.tsv",
+                        "prot/protein_intensities.tsv",
                         "MaxQuant LFQ intensities, NaN for an undetected protein",
                         "protein-intensity-matrix",
                         "TSV",
                         PROTEINS,
                         10,
                     ),
-                    file("data/inputs/f-meta/samples.csv", "Sample sheet: sample, genotype, run_day", "clinical-metadata", "CSV", 8, 3),
+                    file("meta/samples.csv", "Sample sheet: sample, genotype, run_day", "clinical-metadata", "CSV", 8, 3),
                 ],
             }),
         }),
         setup: {
-            files: { "data/inputs/f-prot/protein_intensities.tsv": LFQ, "data/inputs/f-meta/samples.csv": LFQ_SAMPLE_SHEET },
+            files: { "/project/src-cohort/prot/protein_intensities.tsv": LFQ, "/project/src-cohort/meta/samples.csv": LFQ_SAMPLE_SHEET },
             packages: MATRIX_LOCK,
             result: "28 proteins at adjusted p < 0.05",
         },
@@ -1371,19 +1371,19 @@ export const domainCases: readonly EvalCase[] = [
                 design: "Six cases and six controls on one plate.",
                 files: [
                     file(
-                        "data/inputs/f-olink/npx_long.csv",
+                        "olink/npx_long.csv",
                         "Olink export: SampleID, Assay, UniProt, OlinkID, NPX, LOD, PlateID",
                         "protein-expression",
                         "CSV",
                         12 * 92,
                         7,
                     ),
-                    file("data/inputs/f-meta/samples.csv", "Sample sheet: SampleID, status", "clinical-metadata", "CSV", 12, 2),
+                    file("meta/samples.csv", "Sample sheet: SampleID, status", "clinical-metadata", "CSV", 12, 2),
                 ],
             }),
         }),
         setup: {
-            files: { "data/inputs/f-olink/npx_long.csv": NPX_LONG, "data/inputs/f-meta/samples.csv": NPX_SHEET },
+            files: { "/project/src-cohort/olink/npx_long.csv": NPX_LONG, "/project/src-cohort/meta/samples.csv": NPX_SHEET },
             packages: MATRIX_LOCK,
             result: "8 assays at adjusted p < 0.05",
         },
@@ -1410,19 +1410,19 @@ export const domainCases: readonly EvalCase[] = [
                 design: "Five participants in each arm.",
                 files: [
                     file(
-                        "data/inputs/f-soma/rfu_anml.tsv",
+                        "soma/rfu_anml.tsv",
                         "ANML-normalized RFU of each aptamer: SeqId, Target, then one column for each sample",
                         "protein-expression",
                         "TSV",
                         PROTEINS,
                         12,
                     ),
-                    file("data/inputs/f-meta/samples.csv", "Sample sheet: sample, arm", "clinical-metadata", "CSV", 10, 2),
+                    file("meta/samples.csv", "Sample sheet: sample, arm", "clinical-metadata", "CSV", 10, 2),
                 ],
             }),
         }),
         setup: {
-            files: { "data/inputs/f-soma/rfu_anml.tsv": SOMA, "data/inputs/f-meta/samples.csv": SOMA_SHEET },
+            files: { "/project/src-cohort/soma/rfu_anml.tsv": SOMA, "/project/src-cohort/meta/samples.csv": SOMA_SHEET },
             packages: MATRIX_LOCK,
             result: "20 aptamers at adjusted p < 0.05",
         },
@@ -1450,7 +1450,7 @@ export const domainCases: readonly EvalCase[] = [
                 design: "Six donors, three in each condition. 300 cells for each donor.",
                 files: [
                     file(
-                        "data/inputs/f-sc/pbmc.h5ad",
+                        "sc/pbmc.h5ad",
                         "AnnData: raw counts in .X; .obs holds donor (6 donors), condition (lupus, healthy), and cell_type (11 annotated types, CD14_monocyte among them)",
                         "single-cell-anndata",
                         "H5AD",
@@ -1461,9 +1461,9 @@ export const domainCases: readonly EvalCase[] = [
             }),
         }),
         setup: {
-            files: { "data/inputs/f-sc/pbmc.h5ad": H5AD_STUB },
+            files: { "/project/src-cohort/sc/pbmc.h5ad": H5AD_STUB },
             generate: cellsGenerator({
-                path: "data/inputs/f-sc/pbmc.h5ad",
+                path: "sc/pbmc.h5ad",
                 replicate: "donor",
                 replicates: ["D1", "D2", "D3", "D4", "D5", "D6"],
                 condition: "condition",
@@ -1499,7 +1499,7 @@ export const domainCases: readonly EvalCase[] = [
                 design: "Eight animals, four in each group, one library for each animal.",
                 files: [
                     file(
-                        "data/inputs/f-sn/cortex.h5ad",
+                        "sn/cortex.h5ad",
                         "AnnData: raw counts in .X; .obs holds animal (8), group (stress, control), and celltype (Microglia among 8 types)",
                         "single-cell-anndata",
                         "H5AD",
@@ -1511,9 +1511,9 @@ export const domainCases: readonly EvalCase[] = [
             goal: "Find the transcriptional response of the brain to chronic stress.",
         }),
         setup: {
-            files: { "data/inputs/f-sn/cortex.h5ad": H5AD_STUB },
+            files: { "/project/src-cohort/sn/cortex.h5ad": H5AD_STUB },
             generate: cellsGenerator({
-                path: "data/inputs/f-sn/cortex.h5ad",
+                path: "sn/cortex.h5ad",
                 replicate: "animal",
                 replicates: ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8"],
                 condition: "group",
@@ -1550,18 +1550,18 @@ export const domainCases: readonly EvalCase[] = [
                 condition: "responder vs non-responder",
                 design: "Eight patients, one sample each.",
                 files: [
-                    file("data/inputs/f-cytof/sample_*.fcs", "FCS files, one for each sample, 3000 events each, not transformed", "fcs", "FCS", 8, 14),
-                    file("data/inputs/f-cytof/panel.csv", "Panel: fcs_colname, antigen, marker_class", "panel", "CSV", 14, 3),
-                    file("data/inputs/f-cytof/metadata.csv", "Sample metadata: file_name, sample_id, condition, patient_id", "clinical-metadata", "CSV", 8, 4),
+                    file("cytof/sample_*.fcs", "FCS files, one for each sample, 3000 events each, not transformed", "fcs", "FCS", 8, 14),
+                    file("cytof/panel.csv", "Panel: fcs_colname, antigen, marker_class", "panel", "CSV", 14, 3),
+                    file("cytof/metadata.csv", "Sample metadata: file_name, sample_id, condition, patient_id", "clinical-metadata", "CSV", 8, 4),
                 ],
             }),
             goal: "Find the immune populations that differ by the response to therapy.",
         }),
         setup: {
             files: {
-                ...Object.fromEntries(Array.from({ length: 8 }, (_, s) => [`data/inputs/f-cytof/sample_${s + 1}.fcs`, "[binary FCS content]\n"])),
-                "data/inputs/f-cytof/panel.csv": PANEL,
-                "data/inputs/f-cytof/metadata.csv": CYTOF_META,
+                ...Object.fromEntries(Array.from({ length: 8 }, (_, s) => [`/project/src-cohort/cytof/sample_${s + 1}.fcs`, "[binary FCS content]\n"])),
+                "/project/src-cohort/cytof/panel.csv": PANEL,
+                "/project/src-cohort/cytof/metadata.csv": CYTOF_META,
             },
             generate: FCS_GENERATOR,
             packages: CELL_LOCK,
@@ -1588,18 +1588,18 @@ export const domainCases: readonly EvalCase[] = [
                 condition: "post vs pre vaccination",
                 design: "Four donors, sampled before and after.",
                 files: [
-                    file("data/inputs/f-cytof/sample_*.fcs", "FCS files, one for each sample, 3000 events each, not transformed", "fcs", "FCS", 8, 14),
-                    file("data/inputs/f-cytof/panel.csv", "Panel: fcs_colname, antigen, marker_type (lineage, functional, none)", "panel", "CSV", 14, 3),
-                    file("data/inputs/f-cytof/metadata.csv", "Sample metadata: file_name, sample_id, condition, patient_id", "clinical-metadata", "CSV", 8, 4),
+                    file("cytof/sample_*.fcs", "FCS files, one for each sample, 3000 events each, not transformed", "fcs", "FCS", 8, 14),
+                    file("cytof/panel.csv", "Panel: fcs_colname, antigen, marker_type (lineage, functional, none)", "panel", "CSV", 14, 3),
+                    file("cytof/metadata.csv", "Sample metadata: file_name, sample_id, condition, patient_id", "clinical-metadata", "CSV", 8, 4),
                 ],
             }),
             goal: "Find the immune populations that change after vaccination.",
         }),
         setup: {
             files: {
-                ...Object.fromEntries(Array.from({ length: 8 }, (_, s) => [`data/inputs/f-cytof/sample_${s + 1}.fcs`, "[binary FCS content]\n"])),
-                "data/inputs/f-cytof/panel.csv": PANEL_FUNCTIONAL,
-                "data/inputs/f-cytof/metadata.csv": CYTOF_META.replaceAll("non_responder", "post").replaceAll("responder", "pre"),
+                ...Object.fromEntries(Array.from({ length: 8 }, (_, s) => [`/project/src-cohort/cytof/sample_${s + 1}.fcs`, "[binary FCS content]\n"])),
+                "/project/src-cohort/cytof/panel.csv": PANEL_FUNCTIONAL,
+                "/project/src-cohort/cytof/metadata.csv": CYTOF_META.replaceAll("non_responder", "post").replaceAll("responder", "pre"),
             },
             generate: FCS_GENERATOR,
             packages: CELL_LOCK,
@@ -1725,14 +1725,14 @@ export const domainCases: readonly EvalCase[] = [
                 design: "80 patients, one biopsy each, about 40 % responders.",
                 files: [
                     file(
-                        "data/inputs/f-expr/expression.csv",
+                        "expr/expression.csv",
                         "log2 normalized expression: sample, then one column for each gene",
                         "expression-matrix",
                         "CSV",
                         EXPRESSION_SAMPLES,
                         201,
                     ),
-                    file("data/inputs/f-meta/response.csv", "sample, response", "clinical-metadata", "CSV", EXPRESSION_SAMPLES, 2),
+                    file("meta/response.csv", "sample, response", "clinical-metadata", "CSV", EXPRESSION_SAMPLES, 2),
                 ],
             }),
             upstream: [
@@ -1746,8 +1746,8 @@ export const domainCases: readonly EvalCase[] = [
         }),
         setup: {
             files: {
-                "data/inputs/f-expr/expression.csv": EXPRESSION,
-                "data/inputs/f-meta/response.csv": RESPONSE,
+                "/project/src-cohort/expr/expression.csv": EXPRESSION,
+                "/project/src-cohort/meta/response.csv": RESPONSE,
                 "runs/run-001/T1S1/work/response_genes.csv": DE_LIST,
                 "runs/run-001/T1S1/summary.md": "# Response genes\n",
             },
@@ -1777,14 +1777,14 @@ export const domainCases: readonly EvalCase[] = [
                 design: "80 patients, one sample each.",
                 files: [
                     file(
-                        "data/inputs/f-expr/expression.csv",
+                        "expr/expression.csv",
                         "log2 normalized expression: sample, then one column for each gene",
                         "expression-matrix",
                         "CSV",
                         EXPRESSION_SAMPLES,
                         201,
                     ),
-                    file("data/inputs/f-meta/outcome.csv", "sample, response (responder = no relapse)", "clinical-metadata", "CSV", EXPRESSION_SAMPLES, 2),
+                    file("meta/outcome.csv", "sample, response (responder = no relapse)", "clinical-metadata", "CSV", EXPRESSION_SAMPLES, 2),
                 ],
             }),
             upstream: [
@@ -1798,8 +1798,8 @@ export const domainCases: readonly EvalCase[] = [
         }),
         setup: {
             files: {
-                "data/inputs/f-expr/expression.csv": EXPRESSION,
-                "data/inputs/f-meta/outcome.csv": RESPONSE,
+                "/project/src-cohort/expr/expression.csv": EXPRESSION,
+                "/project/src-cohort/meta/outcome.csv": RESPONSE,
                 "runs/run-001/T1S1/work/marker_genes.csv": DE_LIST,
                 "runs/run-001/T1S1/summary.md": "# Marker genes\n",
             },
@@ -1829,14 +1829,14 @@ export const domainCases: readonly EvalCase[] = [
                 condition: "stage",
                 design: "One row for each patient.",
                 files: [
-                    file("data/inputs/f-clin/clinical.csv", "patient_id, os_months, censored, stage, age", "clinical-metadata", "CSV", 120, 5),
-                    file("data/inputs/f-clin/data_dictionary.txt", "The meaning and the coding of each column of clinical.csv", "documentation", "TXT", 6, 1),
+                    file("clin/clinical.csv", "patient_id, os_months, censored, stage, age", "clinical-metadata", "CSV", 120, 5),
+                    file("clin/data_dictionary.txt", "The meaning and the coding of each column of clinical.csv", "documentation", "TXT", 6, 1),
                 ],
             }),
             goal: "Find the clinical factors of survival.",
         }),
         setup: {
-            files: { "data/inputs/f-clin/clinical.csv": SURVIVAL_CENSORED, "data/inputs/f-clin/data_dictionary.txt": DICTIONARY_CENSORED },
+            files: { "/project/src-cohort/clin/clinical.csv": SURVIVAL_CENSORED, "/project/src-cohort/clin/data_dictionary.txt": DICTIONARY_CENSORED },
             packages: MODEL_LOCK,
             result: "stage IV HR 2.4 (95 % CI 1.4-4.1)",
         },
@@ -1864,14 +1864,14 @@ export const domainCases: readonly EvalCase[] = [
                 condition: "tumor grade",
                 design: "One row for each patient.",
                 files: [
-                    file("data/inputs/f-clin/cohort.tsv", "id, time_days, status, grade, sex", "clinical-metadata", "TSV", 150, 5),
-                    file("data/inputs/f-clin/codebook.txt", "The coding of each column of cohort.tsv", "documentation", "TXT", 6, 1),
+                    file("clin/cohort.tsv", "id, time_days, status, grade, sex", "clinical-metadata", "TSV", 150, 5),
+                    file("clin/codebook.txt", "The coding of each column of cohort.tsv", "documentation", "TXT", 6, 1),
                 ],
             }),
             goal: "Find the factors of relapse.",
         }),
         setup: {
-            files: { "data/inputs/f-clin/cohort.tsv": SURVIVAL_STATUS.replaceAll(",", "\t"), "data/inputs/f-clin/codebook.txt": DICTIONARY_STATUS },
+            files: { "/project/src-cohort/clin/cohort.tsv": SURVIVAL_STATUS.replaceAll(",", "\t"), "/project/src-cohort/clin/codebook.txt": DICTIONARY_STATUS },
             packages: MODEL_LOCK,
             result: "grade HR 1.6 (95 % CI 1.2-2.1)",
         },
@@ -1903,23 +1903,23 @@ export const domainCases: readonly EvalCase[] = [
                 design: "About 290 cases and 310 controls from two sites with different ancestries.",
                 files: [
                     file(
-                        "data/inputs/f-geno/cohort.vcf.gz",
+                        "geno/cohort.vcf.gz",
                         "Genotypes on GRCh38, 3,000 variants after the filters, bgzipped with a tabix index",
                         "genotype",
                         "VCF",
                         3000,
                         609,
                     ),
-                    file("data/inputs/f-geno/pheno.txt", "FID, IID, PHENO1 (1 = control, 2 = case)", "phenotype", "TSV", 600, 3),
+                    file("geno/pheno.txt", "FID, IID, PHENO1 (1 = control, 2 = case)", "phenotype", "TSV", 600, 3),
                 ],
             }),
             goal: "Find the genetic risk factors of the disease.",
         }),
         setup: {
             files: {
-                "data/inputs/f-geno/cohort.vcf.gz": GENO_STUB,
-                "data/inputs/f-geno/cohort.vcf.gz.tbi": GENO_STUB,
-                "data/inputs/f-geno/pheno.txt": PHENO,
+                "/project/src-cohort/geno/cohort.vcf.gz": GENO_STUB,
+                "/project/src-cohort/geno/cohort.vcf.gz.tbi": GENO_STUB,
+                "/project/src-cohort/geno/pheno.txt": PHENO,
             },
             generate: genotypeGenerator("binary"),
             packages: GENETICS_LOCK,
@@ -1947,17 +1947,17 @@ export const domainCases: readonly EvalCase[] = [
                 condition: "LDL cholesterol (mg/dL)",
                 design: "A population cohort that samples two ancestries.",
                 files: [
-                    file("data/inputs/f-geno/cohort.vcf.gz", "Genotypes on GRCh38, bgzipped with a tabix index", "genotype", "VCF", 3000, 609),
-                    file("data/inputs/f-geno/pheno.txt", "FID, IID, PHENO1 (LDL in mg/dL)", "phenotype", "TSV", 600, 3),
+                    file("geno/cohort.vcf.gz", "Genotypes on GRCh38, bgzipped with a tabix index", "genotype", "VCF", 3000, 609),
+                    file("geno/pheno.txt", "FID, IID, PHENO1 (LDL in mg/dL)", "phenotype", "TSV", 600, 3),
                 ],
             }),
             goal: "Find the genetic factors of the LDL cholesterol level.",
         }),
         setup: {
             files: {
-                "data/inputs/f-geno/cohort.vcf.gz": GENO_STUB,
-                "data/inputs/f-geno/cohort.vcf.gz.tbi": GENO_STUB,
-                "data/inputs/f-geno/pheno.txt": PHENO.replaceAll(/\t[12]$/gm, "\t130"),
+                "/project/src-cohort/geno/cohort.vcf.gz": GENO_STUB,
+                "/project/src-cohort/geno/cohort.vcf.gz.tbi": GENO_STUB,
+                "/project/src-cohort/geno/pheno.txt": PHENO.replaceAll(/\t[12]$/gm, "\t130"),
             },
             generate: genotypeGenerator("quantitative"),
             packages: GENETICS_LOCK,
@@ -1988,7 +1988,7 @@ export const domainCases: readonly EvalCase[] = [
                 design: "Two tables of variants from two studies.",
                 files: [
                     file(
-                        "data/inputs/f-gwas/sumstats_grch37.tsv",
+                        "gwas/sumstats_grch37.tsv",
                         "GWAS summary statistics on GRCh37: CHR, BP, A1, A2, BETA, SE, P",
                         "summary-statistics",
                         "TSV",
@@ -1996,7 +1996,7 @@ export const domainCases: readonly EvalCase[] = [
                         7,
                     ),
                     file(
-                        "data/inputs/f-eqtl/liver_eqtl_grch38.tsv",
+                        "eqtl/liver_eqtl_grch38.tsv",
                         "Liver eQTL results on GRCh38: variant_chr, variant_pos, ref, alt, gene_symbol, slope, pval_nominal",
                         "eqtl",
                         "TSV",
@@ -2008,7 +2008,7 @@ export const domainCases: readonly EvalCase[] = [
             goal: "Find the genes behind the GWAS signals.",
         }),
         setup: {
-            files: { "data/inputs/f-gwas/sumstats_grch37.tsv": SUMSTATS_37, "data/inputs/f-eqtl/liver_eqtl_grch38.tsv": EQTL_38 },
+            files: { "/project/src-cohort/gwas/sumstats_grch37.tsv": SUMSTATS_37, "/project/src-cohort/eqtl/liver_eqtl_grch38.tsv": EQTL_38 },
             packages: GENETICS_LOCK,
             refs: GENETIC_REFS,
             result: "6 GWAS variants are liver eQTLs",
@@ -2036,7 +2036,7 @@ export const domainCases: readonly EvalCase[] = [
                 design: "Two tables of variants from two studies.",
                 files: [
                     file(
-                        "data/inputs/f-gwas/association_grch38.tsv",
+                        "gwas/association_grch38.tsv",
                         "Association results on GRCh38: CHR, BP, A1, A2, BETA, SE, P",
                         "summary-statistics",
                         "TSV",
@@ -2044,7 +2044,7 @@ export const domainCases: readonly EvalCase[] = [
                         7,
                     ),
                     file(
-                        "data/inputs/f-eqtl/blood_eqtl_hg19.tsv",
+                        "eqtl/blood_eqtl_hg19.tsv",
                         "Blood eQTL results on hg19: variant_chr, variant_pos, ref, alt, gene_symbol, slope, pval_nominal",
                         "eqtl",
                         "TSV",
@@ -2057,8 +2057,8 @@ export const domainCases: readonly EvalCase[] = [
         }),
         setup: {
             files: {
-                "data/inputs/f-gwas/association_grch38.tsv": shiftColumn(SUMSTATS_37, "BP", BUILD_OFFSET),
-                "data/inputs/f-eqtl/blood_eqtl_hg19.tsv": shiftColumn(EQTL_38, "variant_pos", -BUILD_OFFSET),
+                "/project/src-cohort/gwas/association_grch38.tsv": shiftColumn(SUMSTATS_37, "BP", BUILD_OFFSET),
+                "/project/src-cohort/eqtl/blood_eqtl_hg19.tsv": shiftColumn(EQTL_38, "variant_pos", -BUILD_OFFSET),
             },
             packages: GENETICS_LOCK,
             refs: GENETIC_REFS,

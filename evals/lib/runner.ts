@@ -57,7 +57,7 @@ export function evalRun(args: {
 
 /** The first message of the run agent. The eval has no data profile. */
 export function runSeedOf(evalRun: EvalRun): string {
-    return composeRunAgentSeed(evalRun.run, null);
+    return composeRunAgentSeed(evalRun.run, { kind: "analysis", analysisId: evalRun.run.analysisId, status: null });
 }
 
 function summaryPathOf(evalRun: EvalRun, stepId: string): string {

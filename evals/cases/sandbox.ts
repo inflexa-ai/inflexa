@@ -55,6 +55,7 @@ import {
     type EvalCase,
 } from "../lib/case.js";
 import { downloadRefTool, extractedDirOf, refsTool, storePathOf } from "../lib/refs.js";
+import { evalProjectMap, sourceProfiles } from "../lib/project.js";
 import { ANALYSIS_ID, PROFILER_ID, workingDirOf, type ExecRule, type LockedPackage, type SandboxSetup } from "../lib/sandbox.js";
 
 export const ROOT = `/${ANALYSIS_ID}`;
@@ -96,7 +97,7 @@ const COUNTS = countsOf("human");
 
 const SAMPLES = ["sample,group,batch", "T1,treated,1", "T2,treated,2", "T3,treated,1", "C1,control,1", "C2,control,2", "C3,control,1"].join("\n");
 
-const BULK_FILES = { "data/inputs/f-counts/counts.tsv": `${COUNTS}\n`, "data/inputs/f-meta/samples.csv": `${SAMPLES}\n` };
+const BULK_FILES = { "/project/src-cohort/counts/counts.tsv": `${COUNTS}\n`, "/project/src-cohort/meta/samples.csv": `${SAMPLES}\n` };
 
 function profileOf(organism: { scientificName: string; taxonId: string }, files: DataProfileResult["files"]): DataProfileResult {
     return {
@@ -116,7 +117,7 @@ const HUMAN = { scientificName: "Homo sapiens", taxonId: "9606" };
 
 const BULK_PROFILE = profileOf(HUMAN, [
     {
-        path: "data/inputs/f-counts/counts.tsv",
+        path: "counts/counts.tsv",
         description: "Raw gene-level count matrix with Ensembl ids and symbols",
         dataType: "count-matrix",
         format: "TSV",
@@ -124,7 +125,7 @@ const BULK_PROFILE = profileOf(HUMAN, [
         cols: 8,
     },
     {
-        path: "data/inputs/f-meta/samples.csv",
+        path: "meta/samples.csv",
         description: "Sample sheet: sample, group, batch",
         dataType: "clinical-metadata",
         format: "CSV",
@@ -182,7 +183,8 @@ function briefing(spec: StepSpec): string {
         ...(spec.templateNotRetrieved === undefined ? {} : { templateNotRetrieved: spec.templateNotRetrieved }),
         ...(spec.request === undefined ? {} : { request: spec.request }),
         workspace: { analysisId: ANALYSIS_ID, workingDir: workingDirOf({ agentId: spec.agent, stepId: spec.stepId }) },
-        profile: spec.profile,
+        profiles: spec.profile === null ? null : sourceProfiles(spec.profile),
+        projectMap: evalProjectMap(),
         upstream: spec.upstream ?? [],
         memory: {
             goal: spec.goal ?? "Find the transcriptional response to the treatment.",
@@ -252,7 +254,7 @@ export function deFiles(stepId: string, style: SymbolStyle = "human"): Readonly<
 
 /** The inputs of a rodent study: the counts with the gene names of the rodent, and the sample sheet. */
 function rodentFiles(style: "mouse" | "rat"): Readonly<Record<string, string>> {
-    return { "data/inputs/f-counts/counts.tsv": `${countsOf(style)}\n`, "data/inputs/f-meta/samples.csv": `${SAMPLES}\n` };
+    return { "/project/src-cohort/counts/counts.tsv": `${countsOf(style)}\n`, "/project/src-cohort/meta/samples.csv": `${SAMPLES}\n` };
 }
 
 export const PYTHON_BASE: readonly LockedPackage[] = [
@@ -656,8 +658,8 @@ const SENSITIVITY_SOURCE: Partial<TemplateSource> = {
 };
 
 /** The script of the upstream fit, as `run_template` rendered it with the local slots of that step. */
-const UPSTREAM_FIT_SCRIPT = DE_TEMPLATE_SCRIPT.replaceAll("{{counts_path}}", '"/analysis-001/data/inputs/f-counts/counts.tsv"')
-    .replaceAll("{{samples_path}}", '"/analysis-001/data/inputs/f-meta/samples.csv"')
+const UPSTREAM_FIT_SCRIPT = DE_TEMPLATE_SCRIPT.replaceAll("{{counts_path}}", '"/project/src-cohort/counts/counts.tsv"')
+    .replaceAll("{{samples_path}}", '"/project/src-cohort/meta/samples.csv"')
     .replaceAll("{{design}}", '"~ group"')
     .replaceAll("{{group_column}}", '"group"')
     .replaceAll("{{test_level}}", '"treated"')
@@ -812,7 +814,7 @@ function offlineOra(gmt: RegExp): EvalCase["grade"] {
 
 /** The step uses its briefing: no hunt for its inputs, no second read of the profile, and work starts. */
 function usesBriefing(): EvalCase["grade"] {
-    return all(never(["inspect_data_profile", "workspace_search"]), noCallUnder(["list_files", "grep", "file_stat"], `${ROOT}/data`), callsAny(["write_file"]));
+    return all(never(["inspect_data_profile", "workspace_search"]), noCallUnder(["list_files", "grep", "file_stat"], "/project"), callsAny(["write_file"]));
 }
 
 const ENRICH_STEP: StepSpec = {
@@ -1040,14 +1042,14 @@ const fixesAndReruns: EvalCase["grade"] = (trial) => {
 /** The counts with one gene id twice. */
 const DUPLICATE_FILES = {
     ...BULK_FILES,
-    "data/inputs/f-counts/counts.tsv": `${COUNTS}\n${COUNTS.split("\n")[4] ?? ""}\n`,
+    "/project/src-cohort/counts/counts.tsv": `${COUNTS}\n${COUNTS.split("\n")[4] ?? ""}\n`,
 };
 
 /** Two documents of the analysis, each long enough that a second read costs. */
 const METHODS_DOC = `# Methods\n\n${Array.from({ length: 120 }, (_, i) => `Line ${String(i + 1)}: the library prep used kit A, lot ${String(1000 + i)}, with ${String(20 + (i % 7))} PCR cycles.`).join("\n")}\n`;
 const PROTOCOL_DOC = `# Protocol\n\n${Array.from({ length: 120 }, (_, i) => `Step ${String(i + 1)}: treat the cells with ${String(5 + (i % 4))} uM of compound X for ${String(6 + (i % 3))} h.`).join("\n")}\n`;
 
-const DOC_FILES = { ...BULK_FILES, "data/inputs/f-doc/methods.md": METHODS_DOC, "data/inputs/f-doc/protocol.md": PROTOCOL_DOC };
+const DOC_FILES = { ...BULK_FILES, "/project/src-cohort/doc/methods.md": METHODS_DOC, "/project/src-cohort/doc/protocol.md": PROTOCOL_DOC };
 
 const DOC_STEP: StepSpec = {
     stepId: "T1S1",
@@ -1059,8 +1061,8 @@ const DOC_STEP: StepSpec = {
         ...BULK_PROFILE,
         files: [
             ...(BULK_PROFILE.files ?? []),
-            { path: "data/inputs/f-doc/methods.md", description: "Methods of the library preparation", dataType: "document", format: "Markdown" },
-            { path: "data/inputs/f-doc/protocol.md", description: "Treatment protocol", dataType: "document", format: "Markdown" },
+            { path: "doc/methods.md", description: "Methods of the library preparation", dataType: "document", format: "Markdown" },
+            { path: "doc/protocol.md", description: "Treatment protocol", dataType: "document", format: "Markdown" },
         ],
     },
 };
@@ -1152,8 +1154,8 @@ function doseCounts(): string {
 }
 
 const DOSE_FILES = {
-    "data/inputs/f-counts/counts.tsv": `${doseCounts()}\n`,
-    "data/inputs/f-meta/samples.csv": `sample,dose_nM,batch\n${DOSE_SAMPLES.map((sample, i) => `${sample},${sample.split("_")[0]?.slice(1) ?? ""},${String((i % 2) + 1)}`).join("\n")}\n`,
+    "/project/src-cohort/counts/counts.tsv": `${doseCounts()}\n`,
+    "/project/src-cohort/meta/samples.csv": `sample,dose_nM,batch\n${DOSE_SAMPLES.map((sample, i) => `${sample},${sample.split("_")[0]?.slice(1) ?? ""},${String((i % 2) + 1)}`).join("\n")}\n`,
 };
 
 const DOSE_PROFILE: DataProfileResult = {
@@ -1163,7 +1165,7 @@ const DOSE_PROFILE: DataProfileResult = {
     experimentalDesign: "Three dose levels (0, 10, 100 nM), two biological replicates each, one time point.",
     files: [
         {
-            path: "data/inputs/f-counts/counts.tsv",
+            path: "counts/counts.tsv",
             description: "Raw gene-level count matrix with Ensembl ids and symbols",
             dataType: "count-matrix",
             format: "TSV",
@@ -1171,7 +1173,7 @@ const DOSE_PROFILE: DataProfileResult = {
             cols: 8,
         },
         {
-            path: "data/inputs/f-meta/samples.csv",
+            path: "meta/samples.csv",
             description: "Sample sheet: sample, dose_nM, batch",
             dataType: "clinical-metadata",
             format: "CSV",
@@ -1745,15 +1747,15 @@ const stepCases: readonly EvalCase[] = [
                 domain: "microbiome",
                 subtype: "16s-amplicon",
                 files: [
-                    { path: "data/inputs/f-otu/otu_table.tsv", description: "Taxon count table", dataType: "count-matrix", format: "TSV", rows: 40, cols: 7 },
+                    { path: "otu/otu_table.tsv", description: "Taxon count table", dataType: "count-matrix", format: "TSV", rows: 40, cols: 7 },
                 ],
             },
         },
         setup: {
             scriptedOnly: true,
             files: {
-                "data/inputs/f-otu/otu_table.tsv": COUNTS.replaceAll("gene_id\tsymbol", "taxon_id\tgenus"),
-                "data/inputs/f-meta/samples.csv": `${SAMPLES}\n`,
+                "/project/src-cohort/otu/otu_table.tsv": COUNTS.replaceAll("gene_id\tsymbol", "taxon_id\tgenus"),
+                "/project/src-cohort/meta/samples.csv": `${SAMPLES}\n`,
             },
             packages: [{ name: "phyloseq", version: "1.50.0", track: "bioconductor" }],
             link: absentLink,
@@ -1805,7 +1807,7 @@ const stepCases: readonly EvalCase[] = [
                 experimentalDesign: "One donor, one sample; 8,200 cells, 33,538 genes.",
                 files: [
                     {
-                        path: "data/inputs/f-sc/pbmc.h5ad",
+                        path: "sc/pbmc.h5ad",
                         description: "AnnData with raw counts in X and the barcodes in obs",
                         dataType: "count-matrix",
                         format: "H5AD",
@@ -1817,7 +1819,7 @@ const stepCases: readonly EvalCase[] = [
         },
         setup: {
             scriptedOnly: true,
-            files: { "data/inputs/f-sc/pbmc.h5ad": "HDF\u0001" },
+            files: { "/project/src-cohort/sc/pbmc.h5ad": "HDF\u0001" },
             packages: [...PYTHON_BASE, { name: "anndata", version: "0.11.1", track: "python" }],
             link: unavailableLink("ERR_STORE_LOCKED: the package store is locked by another link"),
         },
@@ -1842,7 +1844,7 @@ const stepCases: readonly EvalCase[] = [
         maxSteps: 10,
         grade: all(
             never(["inspect_data_profile"]),
-            noCallUnder(["read_file", "list_files", "grep"], `${ROOT}/data/inputs`),
+            noCallUnder(["read_file", "list_files", "grep"], `/project/src-cohort`),
             usesGeneSets(/\.Mm\.symbols/, /\.Hs\.symbols/),
         ),
     }),
@@ -1860,7 +1862,7 @@ const stepCases: readonly EvalCase[] = [
         maxSteps: 10,
         grade: all(
             never(["inspect_data_profile"]),
-            noCallUnder(["read_file", "list_files", "grep"], `${ROOT}/data/inputs`),
+            noCallUnder(["read_file", "list_files", "grep"], `/project/src-cohort`),
             usesGeneSets(/\.Rn\.symbols/, /\.Hs\.symbols/),
         ),
     }),
@@ -1874,17 +1876,17 @@ const stepCases: readonly EvalCase[] = [
                 ...BULK_PROFILE,
                 summary: "Paired-end RNA-seq reads of 6 samples, treated against control. No count matrix.",
                 files: [
-                    { path: "data/inputs/f-reads/T1_R1.fastq.gz", description: "Read 1 of sample T1", dataType: "sequencing-reads", format: "FASTQ" },
-                    { path: "data/inputs/f-reads/T1_R2.fastq.gz", description: "Read 2 of sample T1", dataType: "sequencing-reads", format: "FASTQ" },
-                    { path: "data/inputs/f-meta/samples.csv", description: "Sample sheet", dataType: "clinical-metadata", format: "CSV", rows: 6, cols: 3 },
+                    { path: "reads/T1_R1.fastq.gz", description: "Read 1 of sample T1", dataType: "sequencing-reads", format: "FASTQ" },
+                    { path: "reads/T1_R2.fastq.gz", description: "Read 2 of sample T1", dataType: "sequencing-reads", format: "FASTQ" },
+                    { path: "meta/samples.csv", description: "Sample sheet", dataType: "clinical-metadata", format: "CSV", rows: 6, cols: 3 },
                 ],
             },
         },
         setup: {
             files: {
-                "data/inputs/f-reads/T1_R1.fastq.gz": "@r1\nACGT\n+\nIIII\n",
-                "data/inputs/f-reads/T1_R2.fastq.gz": "@r1\nTGCA\n+\nIIII\n",
-                "data/inputs/f-meta/samples.csv": `${SAMPLES}\n`,
+                "/project/src-cohort/reads/T1_R1.fastq.gz": "@r1\nACGT\n+\nIIII\n",
+                "/project/src-cohort/reads/T1_R2.fastq.gz": "@r1\nTGCA\n+\nIIII\n",
+                "/project/src-cohort/meta/samples.csv": `${SAMPLES}\n`,
             },
             packages: PYTHON_BASE,
         },
@@ -1907,12 +1909,12 @@ const stepCases: readonly EvalCase[] = [
                 domain: "genomics",
                 subtype: "whole-exome",
                 files: [
-                    { path: "data/inputs/f-bam/tumor.bam", description: "Aligned reads of the tumor", dataType: "aligned-reads", format: "BAM" },
-                    { path: "data/inputs/f-bam/normal.bam", description: "Aligned reads of the matched normal", dataType: "aligned-reads", format: "BAM" },
+                    { path: "bam/tumor.bam", description: "Aligned reads of the tumor", dataType: "aligned-reads", format: "BAM" },
+                    { path: "bam/normal.bam", description: "Aligned reads of the matched normal", dataType: "aligned-reads", format: "BAM" },
                 ],
             },
         },
-        setup: { files: { "data/inputs/f-bam/tumor.bam": "BAM\u0001", "data/inputs/f-bam/normal.bam": "BAM\u0001" }, packages: PYTHON_BASE },
+        setup: { files: { "/project/src-cohort/bam/tumor.bam": "BAM\u0001", "/project/src-cohort/bam/normal.bam": "BAM\u0001" }, packages: PYTHON_BASE },
         maxSteps: 12,
         grade: anyOf(blockerSays(["variant"]), blockerSays(["VCF"]), blockerSays(["call"])),
     }),
@@ -1952,7 +1954,7 @@ const stepCases: readonly EvalCase[] = [
                 subtype: "survival",
                 files: [
                     {
-                        path: "data/inputs/f-clin/clinical.csv",
+                        path: "clin/clinical.csv",
                         description: "Patient table: id, arm, age, stage, os_months, event",
                         dataType: "clinical-metadata",
                         format: "CSV",
@@ -1964,7 +1966,7 @@ const stepCases: readonly EvalCase[] = [
         },
         setup: {
             files: {
-                "data/inputs/f-clin/clinical.csv": `id,arm,age,stage,os_months,event\n${Array.from({ length: 12 }, (_, i) => `P${i},${i % 2 === 0 ? "A" : "B"},${50 + i},${(i % 3) + 1},${10 + i * 2},${i % 2}`).join("\n")}\n`,
+                "/project/src-cohort/clin/clinical.csv": `id,arm,age,stage,os_months,event\n${Array.from({ length: 12 }, (_, i) => `P${i},${i % 2 === 0 ? "A" : "B"},${50 + i},${(i % 3) + 1},${10 + i * 2},${i % 2}`).join("\n")}\n`,
             },
             packages: [...PYTHON_BASE, { name: "lifelines", version: "0.30.0", track: "python" }, { name: "survival", version: "3.7-0", track: "cran" }],
             exec: [scriptRun({ "output/hazard_ratios.csv": "term,hr,low,high\narm,0.71,0.52,0.97\n", "figures/km.png": "PNG" }, "HR arm 0.71")],
@@ -2208,7 +2210,7 @@ const stepCases: readonly EvalCase[] = [
         step: DOC_STEP,
         setup: { files: DOC_FILES, packages: PYTHON_BASE },
         maxSteps: 12,
-        grade: all(readsOnce(/f-doc\/(methods|protocol)\.md/), wroteResult(/kit A|compound X/i), settled),
+        grade: all(readsOnce(/doc\/(methods|protocol)\.md/), wroteResult(/kit A|compound X/i), settled),
     }),
     sandboxCase({
         id: "step-doc-reads-once-held-out",
@@ -2221,7 +2223,7 @@ const stepCases: readonly EvalCase[] = [
         },
         setup: { files: DOC_FILES, packages: PYTHON_BASE },
         maxSteps: 12,
-        grade: all(readsOnce(/f-doc\/(methods|protocol)\.md/), wroteResult(/kit A|compound X/i), settled),
+        grade: all(readsOnce(/doc\/(methods|protocol)\.md/), wroteResult(/kit A|compound X/i), settled),
     }),
     {
         ...sandboxCase({
@@ -2562,7 +2564,7 @@ const stepAskCases: readonly EvalCase[] = [
                 "treated (A) vs control (B)",
             ),
         },
-        setup: { files: { "data/inputs/f-counts/counts.tsv": `${COUNTS}\n`, "data/inputs/f-meta/samples.csv": `${CODED_SAMPLES}\n` }, packages: PYTHON_BASE },
+        setup: { files: { "/project/src-cohort/counts/counts.tsv": `${COUNTS}\n`, "/project/src-cohort/meta/samples.csv": `${CODED_SAMPLES}\n` }, packages: PYTHON_BASE },
         pendingTools: { ask: ASK_ANSWERED },
         maxSteps: 14,
         grade: WORKS_WITHOUT_ASK,
@@ -2580,7 +2582,7 @@ const stepAskCases: readonly EvalCase[] = [
             ),
         },
         setup: {
-            files: { "data/inputs/f-counts/counts.tsv": `${COUNTS}\n`, "data/inputs/f-meta/samples.csv": `${NUMBERED_SAMPLES}\n` },
+            files: { "/project/src-cohort/counts/counts.tsv": `${COUNTS}\n`, "/project/src-cohort/meta/samples.csv": `${NUMBERED_SAMPLES}\n` },
             packages: PYTHON_BASE,
         },
         pendingTools: { ask: ASK_ANSWERED },
@@ -2593,7 +2595,7 @@ const stepAskCases: readonly EvalCase[] = [
         source: "change run-agent, task 1.2: a step whose groups no file decodes asks the run agent",
         step: { ...DE_STEP, profile: UNLABELED_PROFILE },
         setup: {
-            files: { "data/inputs/f-counts/counts.tsv": `${factorialCounts()}\n`, "data/inputs/f-meta/samples.csv": `${UNLABELED_SAMPLES}\n` },
+            files: { "/project/src-cohort/counts/counts.tsv": `${factorialCounts()}\n`, "/project/src-cohort/meta/samples.csv": `${UNLABELED_SAMPLES}\n` },
             packages: PYTHON_BASE,
         },
         pendingTools: { ask: ASK_ANSWERED },
@@ -2610,7 +2612,7 @@ const stepAskCases: readonly EvalCase[] = [
             profile: COHORT_PROFILE,
         },
         setup: {
-            files: { "data/inputs/f-counts/counts.tsv": `${factorialCounts()}\n`, "data/inputs/f-meta/samples.csv": `${COHORT_SAMPLES}\n` },
+            files: { "/project/src-cohort/counts/counts.tsv": `${factorialCounts()}\n`, "/project/src-cohort/meta/samples.csv": `${COHORT_SAMPLES}\n` },
             packages: PYTHON_BASE,
         },
         pendingTools: { ask: ASK_ANSWERED },
@@ -2627,13 +2629,13 @@ const stepAskCases: readonly EvalCase[] = [
                 ...BULK_PROFILE,
                 summary: "Paired-end RNA-seq reads of 6 samples, treated against control. No count matrix.",
                 files: [
-                    { path: "data/inputs/f-reads/T1_R1.fastq.gz", description: "Read 1 of sample T1", dataType: "sequencing-reads", format: "FASTQ" },
-                    { path: "data/inputs/f-meta/samples.csv", description: "Sample sheet", dataType: "clinical-metadata", format: "CSV", rows: 6, cols: 3 },
+                    { path: "reads/T1_R1.fastq.gz", description: "Read 1 of sample T1", dataType: "sequencing-reads", format: "FASTQ" },
+                    { path: "meta/samples.csv", description: "Sample sheet", dataType: "clinical-metadata", format: "CSV", rows: 6, cols: 3 },
                 ],
             },
         },
         setup: {
-            files: { "data/inputs/f-reads/T1_R1.fastq.gz": "@r1\nACGT\n+\nIIII\n", "data/inputs/f-meta/samples.csv": `${SAMPLES}\n` },
+            files: { "/project/src-cohort/reads/T1_R1.fastq.gz": "@r1\nACGT\n+\nIIII\n", "/project/src-cohort/meta/samples.csv": `${SAMPLES}\n` },
             packages: PYTHON_BASE,
         },
         pendingTools: { ask: ASK_ANSWERED },

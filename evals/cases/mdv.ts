@@ -55,7 +55,7 @@ export const mdvCases: readonly EvalCase[] = [
             acceptance: ["An MDV-ready asset with readable cell labels", "A README that explains the columns"],
             profile: profile(
                 "scRNA-seq of PBMCs from 6 donors, 1,800 cells, raw counts, annotated.",
-                "data/inputs/f-sc/pbmc.h5ad",
+                "sc/pbmc.h5ad",
                 "AnnData: raw counts in .X; .obs holds donor, condition, and cell_type",
                 1800,
                 500,
@@ -65,9 +65,9 @@ export const mdvCases: readonly EvalCase[] = [
             goal: "Let the team explore the PBMC data in MDV.",
         },
         setup: {
-            files: { "data/inputs/f-sc/pbmc.h5ad": H5AD_STUB },
+            files: { "/project/src-cohort/sc/pbmc.h5ad": H5AD_STUB },
             generate: cellsGenerator({
-                path: "data/inputs/f-sc/pbmc.h5ad",
+                path: "sc/pbmc.h5ad",
                 replicate: "donor",
                 replicates: ["D1", "D2", "D3", "D4", "D5", "D6"],
                 condition: "condition",
@@ -96,7 +96,7 @@ export const mdvCases: readonly EvalCase[] = [
             acceptance: ["A file that MDV loads with no error", "A short guide to its columns"],
             profile: profile(
                 "snRNA-seq of mouse prefrontal cortex, 8 animals, 2,000 nuclei, raw counts, annotated.",
-                "data/inputs/f-sn/cortex.h5ad",
+                "sn/cortex.h5ad",
                 "AnnData: raw counts in .X; .obs holds animal, group, and celltype",
                 2000,
                 500,
@@ -106,9 +106,9 @@ export const mdvCases: readonly EvalCase[] = [
             goal: "Let the lab browse the cortex nuclei in MDV.",
         },
         setup: {
-            files: { "data/inputs/f-sn/cortex.h5ad": H5AD_STUB },
+            files: { "/project/src-cohort/sn/cortex.h5ad": H5AD_STUB },
             generate: cellsGenerator({
-                path: "data/inputs/f-sn/cortex.h5ad",
+                path: "sn/cortex.h5ad",
                 replicate: "animal",
                 replicates: ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8"],
                 condition: "group",

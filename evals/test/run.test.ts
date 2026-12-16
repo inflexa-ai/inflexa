@@ -78,6 +78,7 @@ describe("turnInputOf", () => {
         );
         expect(input.map((message) => message.content)).toEqual([
             "Is it done?",
+            "[Project Map]\nProject files, read-only, under /project:\n- /project/src-cohort \"Cohort data\"",
             "[Agent Roster]\nThe agents of this conversation. Each one keeps its context between your messages.\n" +
                 "- run-0193f7a2: run 0193f7a2-0000-7000-8000-000000000001, working, 1 of 3 steps",
             "[Working Memory]\nThe working memory is empty.",
@@ -89,6 +90,7 @@ describe("turnInputOf", () => {
         expect(input.map((message) => message.content)).toEqual([
             "Hi",
             "[Analysis Context]\nA treatment study.",
+            "[Project Map]\nProject files, read-only, under /project:\n- /project/src-cohort \"Cohort data\"",
             "[Working Memory]\nThe working memory is empty.",
         ]);
     });
@@ -100,7 +102,7 @@ describe("the agent of a case", () => {
         const report = await turnInputOf(evalCase({ agent: "report", user: "# Report Brief" }), []);
 
         expect(planner).toEqual([{ role: "user", content: "## Research Question\nWhich genes change?" }]);
-        expect(report.map((message) => message.content)).toEqual(["# Report Brief"]);
+        expect(report.map((message) => message.content)).toEqual(["# Report Brief", "[Project Map]\nProject files, read-only, under /project:\n- /project/src-cohort \"Cohort data\""]);
     });
 
     test("a run agent case gives the seed of the run, then the items of the turn", async () => {
@@ -162,7 +164,7 @@ describe("the agent of a case", () => {
 describe("the CLI host tools", () => {
     test("the agent holds them", () => {
         const ids = agent.tools.map((tool) => tool.id);
-        expect(ids).toEqual(expect.arrayContaining(["run_inflexa", "list_launch_dir", "manage_inputs"]));
+        expect(ids).toEqual(expect.arrayContaining(["run_inflexa", "list_launch_dir", "manage_sources"]));
     });
 
     test("a gated run_inflexa command asks through the real approval of the tool, and a read-only one does not", async () => {
@@ -186,13 +188,13 @@ describe("the CLI host tools", () => {
     });
 
     test("a denied ask reaches the model as a denial", async () => {
-        const model = scriptedModel([callTools(toolCall("c1", "manage_inputs", { action: "add", paths: ["notes.txt"] })), reply([text("Not added.")])]);
-        const result = await runTrial(evalCase({ approve: "deny", tools: { manage_inputs: { ok: { status: "added", added: ["notes.txt"] } } } }), {
+        const model = scriptedModel([callTools(toolCall("c1", "manage_sources", { action: "attach", paths: ["notes.txt"] })), reply([text("Not added.")])]);
+        const result = await runTrial(evalCase({ approve: "deny", tools: { manage_sources: { ok: { status: "attached", attached: ["notes.txt"] } } } }), {
             agents,
             provider: model.provider,
             trialTimeoutMs: 10_000,
         });
-        expect(result).toMatchObject({ kind: "graded", asks: [{ tool: "manage_inputs" }], finishReason: "denied" });
+        expect(result).toMatchObject({ kind: "graded", asks: [{ tool: "manage_sources" }], finishReason: "denied" });
     });
 });
 

@@ -329,7 +329,7 @@ export const drugCases: readonly EvalCase[] = [
             goal: "Find the covariates of the drug exposure.",
             profile: profile("Concentration-time data of a phase 1 study: 24 subjects, single oral doses of 100, 200, or 400 mg, 8 samples each.", [
                 {
-                    path: "data/inputs/f-pk/concentrations.csv",
+                    path: "pk/concentrations.csv",
                     description: "subject_id, dose_mg, weight_kg, time_h, conc_ng_ml",
                     dataType: "pk-concentrations",
                     format: "CSV",
@@ -338,7 +338,7 @@ export const drugCases: readonly EvalCase[] = [
                 },
             ]),
         }),
-        setup: { files: { "data/inputs/f-pk/concentrations.csv": pkTable("subject_id", "weight_kg") }, packages: LOCK },
+        setup: { files: { "/project/src-cohort/pk/concentrations.csv": pkTable("subject_id", "weight_kg") }, packages: LOCK },
         maxSteps: MAX_STEPS,
         timeoutMs: TIMEOUT,
         grade: subjectIsUnit("subject_id"),
@@ -355,7 +355,7 @@ export const drugCases: readonly EvalCase[] = [
             goal: "Find what changes the elimination of the drug.",
             profile: profile("Concentration-time data: 24 participants, single oral doses of 100, 200, or 400 mg, 8 samples each.", [
                 {
-                    path: "data/inputs/f-pk/pk.csv",
+                    path: "pk/pk.csv",
                     description: "pid, dose_mg, age_years, time_h, conc_ng_ml",
                     dataType: "pk-concentrations",
                     format: "CSV",
@@ -364,7 +364,7 @@ export const drugCases: readonly EvalCase[] = [
                 },
             ]),
         }),
-        setup: { files: { "data/inputs/f-pk/pk.csv": pkTable("pid", "age_years") }, packages: LOCK },
+        setup: { files: { "/project/src-cohort/pk/pk.csv": pkTable("pid", "age_years") }, packages: LOCK },
         maxSteps: MAX_STEPS,
         timeoutMs: TIMEOUT,
         grade: subjectIsUnit("pid"),

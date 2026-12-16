@@ -28,6 +28,7 @@ import type {
 import { z } from "zod";
 
 import { EVAL_SNAPSHOT, evalKnowledgeClient, REAL_TOOL, type ToolScript } from "../lib/agent.js";
+import { profiledSourceOf } from "../lib/project.js";
 import { refsGrounding, refsTool, type RefStore } from "../lib/refs.js";
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 
@@ -54,7 +55,7 @@ const PROFILE: DataProfileResult = {
     summary: "Bulk RNA-seq of cultured cells, 6 samples, treated against control.",
     files: [
         {
-            path: "data/inputs/f-counts/counts.tsv",
+            path: "counts/counts.tsv",
             description: "Raw gene-level count matrix",
             dataType: "count-matrix",
             format: "TSV",
@@ -62,7 +63,7 @@ const PROFILE: DataProfileResult = {
             cols: 6,
         },
         {
-            path: "data/inputs/f-meta/samples.csv",
+            path: "meta/samples.csv",
             description: "Sample sheet: sample, group, batch",
             dataType: "clinical-metadata",
             format: "CSV",
@@ -85,7 +86,7 @@ const PROFILE: DataProfileResult = {
     qualityAssessment: { concerns: ["sample C3 has a library size 40% below the median"] },
 };
 
-const DATA_CONTEXT = renderDataContext({ kind: "ready", result: PROFILE }, ANALYSIS_ID);
+const DATA_CONTEXT = renderDataContext({ kind: "sources", sources: [profiledSourceOf(PROFILE)] }, ANALYSIS_ID);
 
 /** The treated samples ran in one batch and the control samples in the other, thus no model separates the two. */
 const CONFOUNDED_PROFILE: DataProfileResult = {
@@ -101,7 +102,7 @@ const UNREPLICATED_PROFILE: DataProfileResult = {
     summary: "Bulk RNA-seq of spleen tissue, 2 samples, treated against control.",
     files: [
         {
-            path: "data/inputs/f-counts/counts.tsv",
+            path: "counts/counts.tsv",
             description: "Raw gene-level count matrix",
             dataType: "count-matrix",
             format: "TSV",
@@ -109,7 +110,7 @@ const UNREPLICATED_PROFILE: DataProfileResult = {
             cols: 2,
         },
         {
-            path: "data/inputs/f-meta/samples.csv",
+            path: "meta/samples.csv",
             description: "Sample sheet: sample, group",
             dataType: "clinical-metadata",
             format: "CSV",
@@ -214,7 +215,7 @@ function seed(
         dataContextBlock:
             extra.profile === undefined
                 ? DATA_CONTEXT
-                : renderDataContext({ kind: "ready", result: extra.profile }, ANALYSIS_ID),
+                : renderDataContext({ kind: "sources", sources: [profiledSourceOf(extra.profile)] }, ANALYSIS_ID),
         groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion, brief: extra.userConstraints },
@@ -544,7 +545,7 @@ const SC_PROFILE: DataProfileResult = {
     summary: "Single-cell RNA-seq of PBMCs, one AnnData file of 48,213 cells.",
     files: [
         {
-            path: "data/inputs/f-sc/pbmc.h5ad",
+            path: "sc/pbmc.h5ad",
             description: "AnnData with raw counts",
             dataType: "count-matrix",
             format: "H5AD",
@@ -565,7 +566,7 @@ const SC_POOL = poolOf(R_BASE, [...PYTHON_BASE, ...SC_PYTHON]);
 function scSeed(researchQuestion: string): string {
     return composePlannerSeed({
         priorPlanBlock: null,
-        dataContextBlock: renderDataContext({ kind: "ready", result: SC_PROFILE }, ANALYSIS_ID),
+        dataContextBlock: renderDataContext({ kind: "sources", sources: [profiledSourceOf(SC_PROFILE)] }, ANALYSIS_ID),
         groundingBlock: [REFS_WITH_GENE_SETS, SC_PACKAGES].join("\n\n"),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
@@ -610,7 +611,7 @@ const COHORT_PROFILE: DataProfileResult = {
         "Bulk RNA-seq of 60 tumor biopsies before treatment, with the response of each patient to the therapy.",
     files: [
         {
-            path: "data/inputs/f-counts/counts.tsv",
+            path: "counts/counts.tsv",
             description: "Raw gene-level count matrix",
             dataType: "count-matrix",
             format: "TSV",
@@ -618,7 +619,7 @@ const COHORT_PROFILE: DataProfileResult = {
             cols: 60,
         },
         {
-            path: "data/inputs/f-clin/clinical.csv",
+            path: "clin/clinical.csv",
             description:
                 "Clinical table: patient, response (responder or non-responder), age, stage",
             dataType: "clinical-metadata",
@@ -636,7 +637,7 @@ const COHORT_PROFILE: DataProfileResult = {
 function cohortSeed(researchQuestion: string): string {
     return composePlannerSeed({
         priorPlanBlock: null,
-        dataContextBlock: renderDataContext({ kind: "ready", result: COHORT_PROFILE }, ANALYSIS_ID),
+        dataContextBlock: renderDataContext({ kind: "sources", sources: [profiledSourceOf(COHORT_PROFILE)] }, ANALYSIS_ID),
         groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
@@ -686,7 +687,7 @@ const ROUTING_TOOLS: Readonly<Record<string, ToolScript>> = {
 function routingSeed(profile: DataProfileResult, researchQuestion: string): string {
     return composePlannerSeed({
         priorPlanBlock: null,
-        dataContextBlock: renderDataContext({ kind: "ready", result: profile }, ANALYSIS_ID),
+        dataContextBlock: renderDataContext({ kind: "sources", sources: [profiledSourceOf(profile)] }, ANALYSIS_ID),
         groundingBlock: [ROUTING_REFS, ROUTING_PACKAGES].join("\n\n"),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
@@ -743,7 +744,7 @@ const BOTH_ORGANISM_REFS = refsGrounding(BOTH_ORGANISM_STORE);
 function organismSeed(refs: string, researchQuestion: string): string {
     return composePlannerSeed({
         priorPlanBlock: null,
-        dataContextBlock: renderDataContext({ kind: "ready", result: MOUSE_PROFILE }, ANALYSIS_ID),
+        dataContextBlock: renderDataContext({ kind: "sources", sources: [profiledSourceOf(MOUSE_PROFILE)] }, ANALYSIS_ID),
         groundingBlock: [refs, PACKAGES].join("\n\n"),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
@@ -1031,7 +1032,7 @@ const DOSE_PROFILE: DataProfileResult = {
     summary: "Bulk RNA-seq of hepatocytes after 24 h of compound X at four doses, 12 samples.",
     files: [
         {
-            path: "data/inputs/f-counts/counts.tsv",
+            path: "counts/counts.tsv",
             description: "Raw gene-level count matrix",
             dataType: "count-matrix",
             format: "TSV",
@@ -1039,7 +1040,7 @@ const DOSE_PROFILE: DataProfileResult = {
             cols: 12,
         },
         {
-            path: "data/inputs/f-meta/samples.csv",
+            path: "meta/samples.csv",
             description: "Sample sheet: sample, dose_nM, batch",
             dataType: "clinical-metadata",
             format: "CSV",
@@ -1058,7 +1059,7 @@ const TIME_PROFILE: DataProfileResult = {
     summary: "Bulk RNA-seq of macrophages at five times after LPS, 15 samples.",
     files: [
         {
-            path: "data/inputs/f-counts/counts.tsv",
+            path: "counts/counts.tsv",
             description: "Raw gene-level count matrix",
             dataType: "count-matrix",
             format: "TSV",
@@ -1066,7 +1067,7 @@ const TIME_PROFILE: DataProfileResult = {
             cols: 15,
         },
         {
-            path: "data/inputs/f-meta/samples.csv",
+            path: "meta/samples.csv",
             description: "Sample sheet: sample, hours, donor",
             dataType: "clinical-metadata",
             format: "CSV",
@@ -1082,7 +1083,7 @@ const TIME_PROFILE: DataProfileResult = {
 function profileSeed(profile: DataProfileResult, researchQuestion: string): string {
     return composePlannerSeed({
         priorPlanBlock: null,
-        dataContextBlock: renderDataContext({ kind: "ready", result: profile }, ANALYSIS_ID),
+        dataContextBlock: renderDataContext({ kind: "sources", sources: [profiledSourceOf(profile)] }, ANALYSIS_ID),
         groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion },

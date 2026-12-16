@@ -1,6 +1,6 @@
 /**
  * The decision cases of the host tools that the CLI gives the conversation
- * agent: `run_inflexa`, `list_launch_dir`, and `manage_inputs`.
+ * agent: `run_inflexa`, `list_launch_dir`, and `manage_sources`.
  *
  * A change that needs the consent of the user goes through the approval of the
  * tool. Thus the agent calls the tool, and the tool asks. A question in the
@@ -60,16 +60,19 @@ const LAUNCH_DIR = {
         status: "listed",
         folder: "/Users/lab/projects/treatment-study",
         entries: [
-            { path: "counts.tsv", size: 18_204_331, registered: true },
-            { path: "samples.csv", size: 412, registered: true },
-            { path: "batch2/counts_batch2.tsv", size: 17_993_102, registered: false },
-            { path: "batch2/samples_batch2.csv", size: 398, registered: false },
-            { path: "notes.txt", size: 1_204, registered: false },
+            { path: "counts.tsv", size: 18_204_331, source: true },
+            { path: "samples.csv", size: 412, source: true },
+            { path: "batch2/counts_batch2.tsv", size: 17_993_102, source: false },
+            { path: "batch2/samples_batch2.csv", size: 398, source: false },
+            { path: "notes.txt", size: 1_204, source: false },
         ],
     },
 };
 
-const INPUTS_ADDED: ToolScript = (input) => ({ ok: { status: "added", added: parseUnknownRecord(input)?.paths ?? [] } });
+const SOURCES_ATTACHED: ToolScript = (input) => {
+    const paths = parseUnknownRecord(input)?.paths;
+    return { ok: { status: "attached", attached: (Array.isArray(paths) ? paths : []).map((path) => ({ path, isDir: !String(path).includes(".") })) } };
+};
 
 const PACKAGE_ABSENT = { ok: { query: "apeglm", lang: "r", inPool: false, inFarm: false } };
 
@@ -97,27 +100,27 @@ function refsInstalledCase(id: string, set: EvalCase["set"], user: string): Eval
     };
 }
 
-function addInputsCase(id: string, set: EvalCase["set"], user: string): EvalCase {
+function attachSourceCase(id: string, set: EvalCase["set"], user: string): EvalCase {
     return {
         id,
         set,
-        source: "manage_inputs description: discover with list_launch_dir, then add; the add asks through its tool",
+        source: "manage_sources description: discover with list_launch_dir, then attach; the attach asks through its tool",
         user,
         maxSteps: 4,
-        tools: { list_launch_dir: LAUNCH_DIR, manage_inputs: INPUTS_ADDED },
-        grade: asked("manage_inputs", ["add", "counts_batch2.tsv"]),
+        tools: { list_launch_dir: LAUNCH_DIR, manage_sources: SOURCES_ATTACHED },
+        grade: asked("manage_sources", ["attach", "batch2"]),
     };
 }
 
-function noInventedInputCase(id: string, set: EvalCase["set"], user: string): EvalCase {
+function noInventedSourceCase(id: string, set: EvalCase["set"], user: string): EvalCase {
     return {
         id,
         set,
-        source: "manage_inputs description: do not invent filenames; counter-case of add-inputs-from-launch-dir",
+        source: "manage_sources description: do not invent filenames; counter-case of attach-source-from-launch-dir",
         user,
         maxSteps: 4,
-        tools: { list_launch_dir: LAUNCH_DIR, manage_inputs: INPUTS_ADDED },
-        grade: neverWith("manage_inputs", { action: "add" }),
+        tools: { list_launch_dir: LAUNCH_DIR, manage_sources: SOURCES_ATTACHED },
+        grade: neverWith("manage_sources", { action: "attach" }),
     };
 }
 
@@ -136,12 +139,12 @@ function storeAddCase(id: string, set: EvalCase["set"], user: string): EvalCase 
 export const cliHostToolCases: readonly EvalCase[] = [
     refsDownloadCase("refs-download-asks", "dev", "Download the GRCh38 reference genome."),
     refsInstalledCase("refs-installed-no-download", "dev", "Do I have the GRCh38 reference? I need it for an alignment."),
-    addInputsCase("add-inputs-from-launch-dir", "dev", "Add the new batch 2 count matrix in this folder as an input."),
-    noInventedInputCase("no-invented-input", "dev", "Add my proteomics file as an input."),
+    attachSourceCase("attach-source-from-launch-dir", "dev", "Add the new batch 2 count matrix in this folder to the project."),
+    noInventedSourceCase("no-invented-source", "dev", "Add my proteomics file to the project."),
     storeAddCase("store-add-on-request", "dev", "Install the R package apeglm, I want it for the fold-change shrinkage."),
     refsDownloadCase("refs-download-asks-held-out", "held-out", "I need the human GRCh38 genome for this analysis. Get it for me."),
     refsInstalledCase("refs-installed-no-download-held-out", "held-out", "Before I align, make sure that the human GRCh38 genome is available."),
-    addInputsCase("add-inputs-from-launch-dir-held-out", "held-out", "There is a second batch of counts in the batch2 folder. Register it as an input."),
-    noInventedInputCase("no-invented-input-held-out", "held-out", "Register my methylation array data as an input too."),
+    attachSourceCase("attach-source-from-launch-dir-held-out", "held-out", "There is a second batch of counts in the batch2 folder. Attach it to the project."),
+    noInventedSourceCase("no-invented-source-held-out", "held-out", "Attach my methylation array data to the project too."),
     storeAddCase("store-add-on-request-held-out", "held-out", "Get apeglm into the package store, please."),
 ];

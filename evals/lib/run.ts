@@ -63,8 +63,8 @@ import {
     type TrialAsk,
     type TrialCall,
 } from "./case.js";
+import { ANALYSIS_ID, analysisScope, evalProjectMap } from "./project.js";
 
-const ANALYSIS_ID = "analysis-001";
 
 export type TrialResult =
     | ({
@@ -144,7 +144,7 @@ async function observeHistory(
     const lastReply = history[last];
     if (lastReply?.role !== "assistant") throw new Error("an observation case needs a reply in its history");
     const measured = [...history.slice(0, last), withRequestInputTokens(lastReply, 1), ...history.slice(last + 1)];
-    const run = await runLoop(agent, measured, makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_ID } }), {
+    const run = await runLoop(agent, measured, makeSession({ scope: analysisScope }), {
         provider: scriptedModel([reply([scriptedText("ok")])]).provider,
         signal,
         emit: () => undefined,
@@ -238,6 +238,7 @@ export async function turnInputOf(
             threadType: kind,
             analysisId: ANALYSIS_ID,
             analysisContext: state.analysisContext ?? null,
+            projectMapContext: state.projectMap ?? evalProjectMap(),
             rosterContext: rosterOf(state.runningRuns ?? []),
             workingMemory: workingMemoryOf(state.workingMemory ?? ""),
         },
@@ -452,7 +453,7 @@ export async function runTrial(
                   : await runLoop(
                         agent,
                         history,
-                        makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_ID } }),
+                        makeSession({ scope: analysisScope }),
                         {
                             provider:
                                 sandbox === undefined
@@ -490,7 +491,7 @@ export async function runTrial(
         // The step workflow registers each file of the working directory.
         const artifacts = sandbox === undefined ? [] : Object.entries(sandbox.files());
         const summarySession = makeSession({
-            scope: { kind: "analysis", analysisId: ANALYSIS_ID },
+            scope: analysisScope,
         });
         const summarySignal = AbortSignal.timeout(
             Math.max(evalCase.timeoutMs ?? 0, options.trialTimeoutMs),
