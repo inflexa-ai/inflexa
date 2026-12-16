@@ -18,7 +18,9 @@ import {
     type DownloadSizeReaders,
     type MachineSandboxReadinessOpts,
     readSandboxReadiness,
+    sandboxRefusal,
     transfersHoldingSandbox,
+    type SandboxGateOpts,
     type SandboxReadinessOpts,
 } from "../sandbox_gate.ts";
 import { anyOf } from "../../test_support/matchers.ts";
@@ -82,6 +84,52 @@ describe("transfersHoldingSandbox", () => {
         const seen: string[] = [];
 
         expect(await transfersHoldingSandbox([report("catalog", "installed", false)], reads("absent", "incomplete", seen))).toEqual([]);
+        expect(seen).toEqual([]);
+    });
+});
+
+describe("sandboxRefusal of the profile of a source", () => {
+    /** A machine with the image and the store, a farm of `farmId` with no failure, and no transfer, unless a test changes it. */
+    function gate(over: Partial<SandboxGateOpts> = {}, seen: string[] = []): SandboxGateOpts {
+        return {
+            transfers: () => [],
+            readiness: (farmId) => {
+                seen.push(farmId);
+                return Promise.resolve({
+                    image: { state: "present", image: "sandbox-base" },
+                    store: "installed",
+                    farm: { present: false, catalogPresent: true, failure: null },
+                });
+            },
+            readFarmFailure: () => null,
+            ...over,
+        };
+    }
+
+    test("passes with no farm yet, because the first profile makes the farm, and reads the farm of the source", async () => {
+        const seen: string[] = [];
+
+        expect(await sandboxRefusal("source-s1", gate({}, seen))).toBeNull();
+        expect(seen).toEqual(["source-s1"]);
+    });
+
+    test("refuses with the recorded failure of the farm of the source", async () => {
+        const refusal = await sandboxRefusal(
+            "source-s1",
+            gate({ readFarmFailure: (farmId) => (farmId === "source-s1" ? { analysisId: farmId, reason: "a package is absent" } : null) }),
+        );
+
+        expect(refusal).toBe(
+            "The package farm of the profile could not be composed: a package is absent. Run `inflexa store ls` to see the store, then try again.",
+        );
+    });
+
+    test("refuses while a catalog transfer merges into the store, before it reads the machine", async () => {
+        const seen: string[] = [];
+
+        const refusal = await sandboxRefusal("source-s1", gate({ transfers: () => [report("catalog", "running", true, null, "unpacking")] }, seen));
+
+        expect(refusal).toBe("A sandbox download is in flight. Run `inflexa sandbox status` to watch it, then try again when it ends.");
         expect(seen).toEqual([]);
     });
 });

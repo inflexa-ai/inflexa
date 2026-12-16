@@ -38,6 +38,9 @@ import { assertTestSandbox } from "../../../test_support/sandbox.ts";
 import {
     bootHarnessRuntime,
     buildAuthInjectingFetch,
+    cliRunAuthorizer,
+    farmIdOf,
+    SOURCE_PROFILE_USER,
     describeBootError,
     makeReportPageAssetLookup,
     resolveChatCredential,
@@ -1412,6 +1415,29 @@ describe("bootHarnessRuntime — the web-search engine", () => {
 // The direct-mode auth-injecting fetch (the config.fetch seam): per-request scheme rewrite + one 401
 // refresh/retry. Driven with a recording underlying fetch so the OUTGOING headers and retry count are the
 // assertions — no real network, no provider boot.
+describe("the source scope of the run authorizer and of the farm", () => {
+    const provenance = { agentId: "data-profile", callPath: ["data-profile"] };
+    const frame = { runId: "data-profile", stepId: "profile" };
+
+    test("a source scope runs as the user of the source profile, and an analysis scope as the local user", async () => {
+        const authorizer = cliRunAuthorizer();
+
+        const source = (await authorizer.authorize({ auth: makeLocalAuth(), scope: { kind: "source", sourceId: "s1" }, provenance, frame }))._unsafeUnwrap();
+        const analysis = (
+            await authorizer.authorize({ auth: makeLocalAuth(), scope: { kind: "analysis", analysisId: "a1", projectId: "p1" }, provenance, frame })
+        )._unsafeUnwrap();
+
+        expect(source.identity).toEqual({ user: SOURCE_PROFILE_USER });
+        expect(source.scope).toEqual({ kind: "source", sourceId: "s1" });
+        expect(analysis.identity).toEqual({ user: "local" });
+    });
+
+    test("a source has a farm of its own for each channel, and an analysis keeps its id", () => {
+        expect(farmIdOf({ resourceType: "source", resourceId: "s1" })).toBe(env.isDevelopment ? "source-dev-s1" : "source-s1");
+        expect(farmIdOf({ resourceType: "analysis", resourceId: "a1" })).toBe("a1");
+    });
+});
+
 describe("buildAuthInjectingFetch", () => {
     /** A recording underlying fetch: captures each request's headers and returns the queued statuses in order. */
     function recordingFetch(statuses: number[]): { fetch: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; seen: Headers[] } {

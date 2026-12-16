@@ -823,6 +823,19 @@ export function buildAuthInjectingFetch(source: CredentialSource, underlying: In
     return Object.assign(inject, { preconnect: fetch.preconnect });
 }
 
+/** The user of the run session of the profile of a source: no person runs it. */
+export const SOURCE_PROFILE_USER = "inflexa-source-profile";
+
+/** The local run authorizer, with the user {@link SOURCE_PROFILE_USER} for a source scope. */
+export function cliRunAuthorizer(): RunAuthorizer {
+    const local = createLocalRunAuthorizer();
+    return {
+        ...local,
+        authorize: (input) =>
+            local.authorize(input).map((session) => (input.scope.kind === "source" ? { ...session, identity: { user: SOURCE_PROFILE_USER } } : session)),
+    };
+}
+
 /**
  * The id of the package farm of a resource: the analysis id, or `source-{id}` for a source (`source-dev-{id}` in the
  * dev channel). The channels share the package store, and each channel runs its own profile of a source.
@@ -1200,7 +1213,7 @@ async function bootHarnessRuntimeOnce(
         // the run-trigger flow's async-edge authorize, AND the conversation agent's
         // execute_analysis tool (the local realization is stateless, so
         // sharing is purely to avoid duplication).
-        const runAuthorizer = createLocalRunAuthorizer();
+        const runAuthorizer = cliRunAuthorizer();
         // One launcher instance, shared by the conversation agent's execute_analysis
         // tool (wired through the conversation bundle) and the file-replay run
         // trigger (`runTriggerDeps`) — same reasoning as the shared authorizer: a
