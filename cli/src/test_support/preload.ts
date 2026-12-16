@@ -11,11 +11,12 @@ import "../extensions/index.ts";
 // module — and therefore before the first import of ../lib/env.ts, which Object.freezes its
 // XDG-derived paths at import time. Redirecting XDG_DATA_HOME/XDG_CONFIG_HOME here is the only way
 // to give integration tests an isolated SQLite DB + config dir instead of the developer's real
-// home. POSIX-only: env.ts keys off XDG on macOS/Linux (the dev/CI platforms); on win32 it would
-// read LOCALAPPDATA/APPDATA, which this sandbox does not set.
+// home. env.ts reads XDG on macOS and Linux, and LOCALAPPDATA and APPDATA on win32.
 const sandbox = mkdtempSync(join(tmpdir(), "inflexa-test-"));
 process.env.XDG_DATA_HOME = join(sandbox, "data");
 process.env.XDG_CONFIG_HOME = join(sandbox, "config");
+process.env.LOCALAPPDATA = join(sandbox, "data");
+process.env.APPDATA = join(sandbox, "config");
 // The data root variable wins over XDG_DATA_HOME (lib/env.ts), thus a value from the shell of the developer would
 // point each data path back at a real root.
 delete process.env.INFLEXA_DATA_DIR;

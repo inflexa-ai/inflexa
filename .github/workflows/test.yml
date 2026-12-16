@@ -62,6 +62,36 @@ jobs:
       - name: Run tests
         run: bun test
 
+  # The Local files of a project run on native Windows. The suites of the SQLite
+  # layer and of the path forms run there, and so do the tests of the facts of
+  # win32 (src/modules/staging/test/win32.test.ts).
+  cli-windows:
+    name: test (cli, windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: cli
+        shell: bash
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # The suites of this job import no prov-kernel, and the kernel link script
+      # cannot remove a link on Windows. Thus only the harness is linked.
+      - name: Use the local harness
+        run: |
+          bun install --frozen-lockfile --cwd ../harness
+          bun run harness:local
+
+      - name: Run tests
+        run: bun test src/db src/lib/test/paths.test.ts src/lib/test/source_entry.test.ts src/modules/staging/test/win32.test.ts
+
   harness:
     name: test (harness)
     runs-on: ubuntu-latest
