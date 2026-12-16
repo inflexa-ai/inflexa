@@ -688,7 +688,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
         prevStatus = status;
     });
 
-    const sourceCount = (): number => ws.sourceCount ?? 0;
+    const itemCount = (): number => ws.itemCount ?? 0;
 
     // The open session's cumulative spend — the conversation's own calls AND every run it launched —
     // read from the usage ledger of the server (`GET {A}/usage?threadId=`), which needs no poll of its own.
@@ -881,7 +881,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                     (badge first, then the sources/project text). */}
                     <text fg={theme().fgMuted}>
                         {isWide() && markerBadge() ? `${markerBadge()} ` : ""}
-                        {sourceCount()} source{sourceCount() === 1 ? "" : "s"}
+                        {itemCount()} item{itemCount() === 1 ? "" : "s"}
                         {ws.project ? ` ${GLYPHS.middot} proj: ${ws.project.name}` : ""}
                     </text>
                 </Section>

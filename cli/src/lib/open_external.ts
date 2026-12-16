@@ -2,8 +2,9 @@ import { readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { posix, win32 } from "node:path";
-import { err, errAsync, ok, ResultAsync, type Result } from "neverthrow";
+import { err, errAsync, ok, okAsync, ResultAsync, type Result } from "neverthrow";
 
+import { describeCause } from "./cause.ts";
 import { browserMode, type BrowserMode } from "./config.ts";
 import { terminalEnv } from "./env.ts";
 import { errnoCode } from "./fs.ts";
@@ -75,19 +76,22 @@ export function sshForwardCommand(port: number, sshConnection: string | null = t
  * unit-testable without mutating the global `process.platform` or the `/proc/version` probe:
  *
  *   - darwin → `open`
- *   - win32  → `cmd /c start "" <target>` (the empty `""` is START's title arg — without it a quoted
- *              path is taken as the window title, not the thing to open)
  *   - WSL    → `explorer.exe`, with a path that {@link openDocument} translates with `wslpath -w` first.
  *              Not `wslview`, which gives its argument to PowerShell.
  *   - linux  → `xdg-open`
+ *
+ * win32 has no argv: it calls `ShellExecuteW` ({@link OpenerOpts.shellExecute}), because `cmd /c start` runs the `&`,
+ * `|`, `^`, and `%` of a path.
  */
-// TODO(extend): win32 calls `ShellExecuteW` in place of `cmd /c start`, whose parser runs `&`, `|`, `^`, and `%`
-// of a path. Native Windows waits for its own design (artifact-open, the open of each platform).
-export function openerArgv(target: string, platform: NodeJS.Platform = process.platform, wsl: boolean = isWsl): string[] {
+export function openerArgv(target: string, platform: Exclude<NodeJS.Platform, "win32"> = darwinOrLinux(), wsl: boolean = isWsl): string[] {
     if (platform === "darwin") return ["open", target];
-    if (platform === "win32") return ["cmd", "/c", "start", "", target];
     if (wsl) return ["explorer.exe", target];
     return ["xdg-open", target];
+}
+
+/** The running platform for {@link openerArgv}. On win32 no caller reaches the argv, and the opener calls `ShellExecuteW`. */
+function darwinOrLinux(): Exclude<NodeJS.Platform, "win32"> {
+    return process.platform === "win32" ? "linux" : process.platform;
 }
 
 /** True when `/proc/version` names a Microsoft kernel — the standard WSL fingerprint. Pure for testability. */
@@ -128,7 +132,37 @@ export type OpenerOpts = {
     readonly display: boolean;
     /** The browser setting, read at each open (overridable for tests). */
     readonly browser: () => BrowserMode;
+    /** Open a path or a URL on win32 with `ShellExecuteW`, which starts no process of the CLI. Tests give their own. */
+    readonly shellExecute: (target: string) => Promise<ShellExecuteOutcome>;
 };
+
+/**
+ * What a call of `ShellExecuteW` did: the shell started the handler, the call gave a result of 32 or less, or the
+ * library or its symbol did not load.
+ */
+export type ShellExecuteOutcome = { kind: "opened" } | { kind: "failed"; result: number } | { kind: "unloaded"; message: string };
+
+/** Call `ShellExecuteW` in a new worker, and end the worker after its answer. An open is rare, thus no worker stays. */
+function shellExecuteInWorker(target: string): Promise<ShellExecuteOutcome> {
+    return new Promise((resolve) => {
+        let worker: Worker;
+        try {
+            // A literal URL of `import.meta.url`: the compiled build embeds the worker only in this form.
+            worker = new Worker(new URL("./shell_execute_worker.ts", import.meta.url));
+        } catch (cause) {
+            resolve({ kind: "unloaded", message: describeCause(cause) });
+            return;
+        }
+        const done = (outcome: ShellExecuteOutcome): void => {
+            worker.terminate();
+            resolve(outcome);
+        };
+        // The worker posts only a `ShellExecuteOutcome` (shell_execute_worker.ts), thus the data needs no parse.
+        worker.onmessage = (event: MessageEvent<ShellExecuteOutcome>) => done(event.data);
+        worker.onerror = (event) => done({ kind: "unloaded", message: event.message });
+        worker.postMessage(target);
+    });
+}
 
 /** Detached spawn: the opener must not keep the CLI's event loop alive (`.unref()`), and its output is discarded. */
 function spawnDetached(cmd: string[]): void {
@@ -163,6 +197,7 @@ export const DEFAULT_OPENER_OPTS: OpenerOpts = {
     sshConnection: terminalEnv.sshConnection,
     display: terminalEnv.display,
     browser: browserMode,
+    shellExecute: shellExecuteInWorker,
 };
 
 /** The display facts and the browser setting: `null` when a window can show, else the error of the call. */
@@ -172,19 +207,48 @@ function displayRefusal(opts: OpenerOpts): OpenExternalError | null {
     return noDisplay === null ? null : { type: "no_display", reason: noDisplay };
 }
 
-/** Spawn the argv of `target` for the platform. Under WSL, a path goes to Windows in its `wslpath -w` form. */
-function spawnOpener(target: string, kind: "path" | "url", opts: OpenerOpts): Result<void, OpenExternalError> {
+/**
+ * Open `target` for the platform: `ShellExecuteW` on win32, else the spawn of the argv. Under WSL, a path goes to Windows
+ * in its `wslpath -w` form.
+ */
+function startOpener(target: string, kind: "path" | "url", opts: OpenerOpts): ResultAsync<void, OpenExternalError> {
+    if (opts.platform !== "win32") return spawnOpener(target, kind, opts.platform, opts);
+    return new ResultAsync(
+        opts.shellExecute(target).then((outcome): Result<void, OpenExternalError> => {
+            switch (outcome.kind) {
+                case "opened":
+                    return ok(undefined);
+                case "failed":
+                    return err({ type: "open_failed", code: String(outcome.result), cause: new Error(`ShellExecuteW gave ${outcome.result}`) });
+                case "unloaded":
+                    return err({ type: "open_failed", code: null, cause: new Error(outcome.message) });
+                default: {
+                    const exhaustive: never = outcome;
+                    throw new Error(`unhandled ShellExecuteW outcome: ${JSON.stringify(exhaustive)}`);
+                }
+            }
+        }),
+    );
+}
+
+/** Spawn the argv of `target` for a platform other than win32. */
+function spawnOpener(
+    target: string,
+    kind: "path" | "url",
+    platform: Exclude<NodeJS.Platform, "win32">,
+    opts: OpenerOpts,
+): ResultAsync<void, OpenExternalError> {
     let platformTarget = target;
     if (opts.wsl && kind === "path") {
         const windowsPath = opts.toWindowsPath(target);
-        if (windowsPath === null) return err({ type: "open_failed", code: null, cause: new Error(`wslpath -w gave no path for ${target}`) });
+        if (windowsPath === null) return errAsync({ type: "open_failed", code: null, cause: new Error(`wslpath -w gave no path for ${target}`) });
         platformTarget = windowsPath;
     }
     try {
-        opts.spawn(openerArgv(platformTarget, opts.platform, opts.wsl));
-        return ok(undefined);
+        opts.spawn(openerArgv(platformTarget, platform, opts.wsl));
+        return okAsync(undefined);
     } catch (cause) {
-        return err({ type: "open_failed", code: errnoCode(cause) ?? null, cause });
+        return errAsync({ type: "open_failed", code: errnoCode(cause) ?? null, cause });
     }
 }
 
@@ -194,12 +258,12 @@ function spawnOpener(target: string, kind: "path" | "url", opts: OpenerOpts): Re
  * from a remote party. Gives `ok` once the opener started, and `err` (never a throw) when the opener binary is
  * missing or the spawn fails, thus the caller can show the URL. A session with no display gives `no_display`.
  */
-export function openUrl(url: string, opts: OpenerOpts = DEFAULT_OPENER_OPTS): Result<void, OpenExternalError> {
+export function openUrl(url: string, opts: OpenerOpts = DEFAULT_OPENER_OPTS): ResultAsync<void, OpenExternalError> {
     const refusal = displayRefusal(opts);
-    if (refusal !== null) return err(refusal);
-    if (url.includes("\0")) return err({ type: "refused", reason: "nul" });
-    if (!URL.canParse(url) || !["http:", "https:"].includes(new URL(url).protocol)) return err({ type: "refused", reason: "not_path_or_web_url" });
-    return spawnOpener(url, "url", opts);
+    if (refusal !== null) return errAsync(refusal);
+    if (url.includes("\0")) return errAsync({ type: "refused", reason: "nul" });
+    if (!URL.canParse(url) || !["http:", "https:"].includes(new URL(url).protocol)) return errAsync({ type: "refused", reason: "not_path_or_web_url" });
+    return startOpener(url, "url", opts);
 }
 
 /**
@@ -214,11 +278,7 @@ export function openDocument(path: string, opts: OpenerOpts = DEFAULT_OPENER_OPT
     if (path.includes("\0")) return errAsync({ type: "refused", reason: "nul" });
     if (!(opts.platform === "win32" ? win32 : posix).isAbsolute(path)) return errAsync({ type: "refused", reason: "not_path_or_web_url" });
     return new ResultAsync(
-        opts
-            .isFolder(path)
-            .then((folder): Result<void, OpenExternalError> =>
-                folder === true ? err({ type: "refused", reason: "folder" }) : spawnOpener(path, "path", opts),
-            ),
+        opts.isFolder(path).then((folder) => (folder === true ? err({ type: "refused", reason: "folder" }) : startOpener(path, "path", opts))),
     );
 }
 
@@ -233,8 +293,9 @@ export function revealExternal(item: string, pinned: string, opts: OpenerOpts = 
     if (refusal !== null) return err(refusal);
     if (item.includes("\0") || pinned.includes("\0")) return err({ type: "refused", reason: "nul" });
     if (opts.platform === "win32" || opts.wsl) return err({ type: "no_reveal" });
+    const platform = opts.platform;
     try {
-        opts.spawn(opts.platform === "darwin" ? ["open", "-R", item] : openerArgv(pinned, opts.platform, false));
+        opts.spawn(platform === "darwin" ? ["open", "-R", item] : openerArgv(pinned, platform, false));
         return ok(undefined);
     } catch (cause) {
         return err({ type: "open_failed", code: errnoCode(cause) ?? null, cause });

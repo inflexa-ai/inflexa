@@ -5,15 +5,7 @@ import { checkProjectView, type ViewSession } from "@inflexa-ai/harness/workspac
 import { z } from "zod";
 
 import { db } from "../../../db/primary.ts";
-import {
-    attachSources,
-    createProject,
-    insertAnchor,
-    recordAnalysisActivity,
-    writeSourceRefused,
-    writeSourceState,
-    detachSource,
-} from "../../../db/primary_mutation.ts";
+import { addItems, createProject, deleteProject, insertAnchor, recordAnalysisActivity, removeItem, writeSourceState } from "../../../db/primary_mutation.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { parsedJson } from "../../../test_support/json.ts";
@@ -23,7 +15,7 @@ import { projectViewOf, type ProjectViewOpts } from "../project.ts";
 // The view port of the CLI (project-view, "The CLI realizes ResolveProjectView from SQLite") over a real database.
 // Each view also passes the check of the harness, thus the harness takes it whole.
 
-const OPTS: ProjectViewOpts = { channel: "production", sourcesDir: "/data-root/sources" };
+const OPTS: ProjectViewOpts = { sourcesDir: "/data-root/sources" };
 
 function session(analysisId: string, projectId: string): ViewSession {
     return { identity: { user: "local" }, scope: { kind: "analysis", analysisId, projectId }, auth: {} };
@@ -60,13 +52,12 @@ function analysis(projectId: string, activity: number, name = orderedId("a")): s
     return id;
 }
 
-/** A source of `projectId` at `path`, with a pass in the production channel unless `passed` is false. */
+/** The Local files source of `projectId` with the item `path`, with a pass unless `passed` is false. */
 function source(projectId: string, path: string, passed = true): string {
-    const outcome = attachSources(projectId, [{ id: orderedId("s"), path, isDir: true }])._unsafeUnwrap();
-    const attached = outcome.type === "attached" ? outcome.sources[0] : undefined;
-    if (attached === undefined) throw new Error(`no attach of ${path}`);
-    if (passed) writeSourceState(attached.id, "production", { stagedBytes: 1, reportJson: "{}" })._unsafeUnwrap();
-    return attached.id;
+    const outcome = addItems(projectId, [{ id: orderedId("i"), path, isDir: true }], orderedId("s"))._unsafeUnwrap();
+    if (outcome.sourceId === null) throw new Error(`no add of ${path}`);
+    if (passed) writeSourceState(outcome.sourceId, { stagedBytes: 1, reportJson: "{}", items: [] })._unsafeUnwrap();
+    return outcome.sourceId;
 }
 
 function mark(analysisIds: readonly string[]): void {
@@ -81,21 +72,16 @@ beforeEach(() => {
 });
 
 describe("the view of an analysis", () => {
-    test("scenario: the view of an analysis gives each source with its root and name, and the siblings by activity", () => {
+    test("scenario: Many items are one mount: the view of an analysis gives the one Local files source with its root, and the siblings by activity", () => {
         const p1 = project("trial");
         const s1 = source(p1, "/data/trial/counts");
-        const s2 = source(p1, "/data/trial/meta\u001b[31m");
+        expect(source(p1, "/data/trial/meta")).toBe(s1);
         const a1 = analysis(p1, 10);
         const a2 = analysis(p1, 20);
         const a3 = analysis(p1, 30);
 
         expect(viewOf(session(a1, p1))).toEqual({
-            project: {
-                sources: [
-                    { sourceId: s2, name: "meta[31m", root: { hostPath: `/data-root/sources/${s2}` } },
-                    { sourceId: s1, name: "counts", root: { hostPath: `/data-root/sources/${s1}` } },
-                ],
-            },
+            project: { sources: [{ sourceId: s1, name: "Local files", root: { hostPath: `/data-root/sources/${s1}` } }] },
             siblings: [
                 { analysisId: a3, name: a3 },
                 { analysisId: a2, name: a2 },
@@ -126,13 +112,9 @@ describe("the view of an analysis", () => {
         });
     });
 
-    test("scenario: a source before its first pass and a refused source mount nothing", () => {
+    test("scenario: a source before its first pass mounts nothing", () => {
         const p1 = project("trial");
         source(p1, "/data/trial/fresh", false);
-        const refused = source(p1, "/data/trial/refused");
-        writeSourceRefused(refused, "production", "not_real_path")._unsafeUnwrap();
-        const other = source(p1, "/data/trial/dev-only", false);
-        writeSourceState(other, "development", { stagedBytes: 1, reportJson: "{}" })._unsafeUnwrap();
         const a1 = analysis(p1, 10);
 
         expect(viewOf(session(a1, p1)).project).toEqual({ sources: [] });
@@ -198,19 +180,34 @@ describe("the view of a source scope", () => {
         analysis(p1, 10);
 
         expect(viewOf(sourceSession(s1))).toEqual({
-            project: { sources: [{ sourceId: s1, name: "counts", root: { hostPath: `/data-root/sources/${s1}` } }] },
+            project: { sources: [{ sourceId: s1, name: "Local files", root: { hostPath: `/data-root/sources/${s1}` } }] },
             siblings: [],
             readable: EMPTY_PROJECT_VIEW.readable,
         });
     });
 
-    test("scenario: a detached source rejects, and so does a source with no pass", () => {
+    test("scenario: a source whose project went rejects, and so does a source with no pass", () => {
         const p1 = project("trial");
         const s1 = source(p1, "/data/trial/counts");
-        const fresh = source(p1, "/data/trial/fresh", false);
-        detachSource(p1, s1)._unsafeUnwrap();
+        deleteProject(p1)._unsafeUnwrap();
+        const fresh = source(project("cohort"), "/data/trial/fresh", false);
 
         expect(projectViewOf(sourceSession(s1), undefined, OPTS)._unsafeUnwrapErr()).toEqual({ type: "source_not_viewable", sourceId: s1 });
         expect(projectViewOf(sourceSession(fresh), undefined, OPTS)._unsafeUnwrapErr()).toEqual({ type: "source_not_viewable", sourceId: fresh });
+    });
+
+    test("both scopes omit a source while it holds a tombstone", () => {
+        const p1 = project("trial");
+        const added = addItems(p1, [{ id: orderedId("i"), path: "/data/trial/counts", isDir: true }], orderedId("s"))._unsafeUnwrap();
+        const s1 = added.sourceId;
+        const itemId = added.items[0]?.id;
+        if (s1 === null || itemId === undefined) throw new Error("expected source and item");
+        writeSourceState(s1, { stagedBytes: 1, reportJson: "{}", items: [] })._unsafeUnwrap();
+        const a1 = analysis(p1, 10);
+
+        removeItem(p1, itemId, Date.now())._unsafeUnwrap();
+
+        expect(viewOf(session(a1, p1)).project).toEqual({ sources: [] });
+        expect(projectViewOf(sourceSession(s1), undefined, OPTS)._unsafeUnwrapErr()).toEqual({ type: "source_not_viewable", sourceId: s1 });
     });
 });

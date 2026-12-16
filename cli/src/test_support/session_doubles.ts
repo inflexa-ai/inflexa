@@ -1,4 +1,4 @@
-import { err, errAsync, okAsync } from "neverthrow";
+import { errAsync, okAsync } from "neverthrow";
 
 import { type SessionOpts } from "../tui/commands.tsx";
 import type { Workspace } from "../tui/contexts/workspace.ts";
@@ -35,7 +35,7 @@ export function sessionOptsDouble(over: Partial<SessionOpts> = {}): SessionOptsD
         workingDirFor: () => "/work",
         refreshThread: () => {},
         mintReportPageAccess: () => errAsync({ type: "aborted" }),
-        openUrl: () => err({ type: "open_failed", code: null, cause: null }),
+        openUrl: () => errAsync({ type: "open_failed", code: null, cause: null }),
         notify: (n) => {
             notices.push(n);
         },
@@ -80,7 +80,7 @@ export function sessionScopeDouble(analysis: Analysis | null, sessionId: string 
         workingDir: "/work",
         project: null,
         anchor: null,
-        sourceCount: null,
+        itemCount: null,
         openDialog: () => {
             dialogs += 1;
         },

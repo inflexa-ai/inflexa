@@ -6,6 +6,7 @@ import {
     appendFileSync,
     chmodSync,
     existsSync,
+    linkSync,
     mkdirSync,
     mkdtempSync,
     readdirSync,
@@ -17,18 +18,21 @@ import {
     symlinkSync,
     writeFileSync,
 } from "node:fs";
+import { link } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SourceFileRecord } from "@inflexa-ai/harness/state/source-files.js";
 import { errAsync } from "neverthrow";
 
-import { attachSources, clearProfilePending, createProject, writeSourceRefused } from "../../../db/primary_mutation.ts";
-import { getSourceState } from "../../../db/primary_query.ts";
+import { addItems, clearProfilePending, createProject, removeItem } from "../../../db/primary_mutation.ts";
+import { getSourceState, listItems, listTombstones, listViewSources, TOMBSTONES_FROM_START, type ItemPageItem } from "../../../db/primary_query.ts";
 import { asStr256 } from "../../../lib/types.ts";
+import { db } from "../../../db/primary.ts";
 import { freshDb } from "../../../test_support/db.ts";
 import { memorySourceStore, type MemorySourceStore } from "../../../test_support/source_store.ts";
-import { DEFAULT_CLONE_OPTS, type CloneOpts } from "../clone.ts";
-import { runPass, type PassOpts, type PassOutcome, type SourceRecords } from "../pass.ts";
+import type { ProjectId } from "../../../types/project.ts";
+import { DEFAULT_LINK, type LinkCall } from "../link.ts";
+import { runPass, type PassOpts, type PassOutcome, type PublishLock, type SourceRecords } from "../pass.ts";
 import { readProtectedFolders, type ProtectedFolders } from "../rules.ts";
 
 // A pass over real folders and a real SQLite. The records of Postgres are a store in memory with the order of
@@ -59,20 +63,29 @@ afterEach(() => {
     }
 });
 
+/** No lock: one pass runs at one time in a test, unless the test gives its own lock. */
+const noLock: PublishLock = (_sourceId, fn) => fn();
+
 function optsWith(overrides: Partial<PassOpts> = {}): PassOpts {
-    return { channel: "production", sourcesDir, records, clone: DEFAULT_CLONE_OPTS, protectedFolders: () => readProtectedFolders(), ...overrides };
+    return { sourcesDir, records, link: DEFAULT_LINK, protectedFolders: () => readProtectedFolders(), publish: noLock, ...overrides };
 }
 
-/** Attach `path` to a new project, and give the id of its source. */
-function attach(path: string, isDir = true): string {
-    const project = createProject({ name: asStr256(`p-${randomUUIDv7()}`), description: null, tags: [] })._unsafeUnwrap();
-    const outcome = attachSources(project.id, [{ id: randomUUIDv7(), path, isDir }])._unsafeUnwrap();
-    const source = outcome.type === "attached" ? outcome.sources[0] : undefined;
-    if (source === undefined) throw new Error(`no attach of ${path}`);
-    return source.id;
+function newProject(): ProjectId {
+    return createProject({ name: asStr256(`p-${randomUUIDv7()}`), description: null, tags: [] })._unsafeUnwrap().id;
 }
 
-async function pass(sourceId: string, opts: PassOpts = optsWith(), cause: "attach" | "refresh" | "chat_open" = "attach"): Promise<PassOutcome> {
+/** An item of the Local files source of `projectId`. */
+type Added = { sourceId: string; itemId: string; entry: string; projectId: ProjectId };
+
+/** Add `path` to the Local files source of `projectId` (a new project by default). */
+function add(path: string, isDir = true, projectId: ProjectId = newProject()): Added {
+    const outcome = addItems(projectId, [{ id: randomUUIDv7(), path, isDir }], randomUUIDv7())._unsafeUnwrap();
+    const item = outcome.items[0];
+    if (item === undefined || outcome.sourceId === null) throw new Error(`no add of ${path}`);
+    return { sourceId: outcome.sourceId, itemId: item.id, entry: item.entry, projectId };
+}
+
+async function pass(sourceId: string, opts: PassOpts = optsWith(), cause: "add" | "refresh" | "chat_open" = "add"): Promise<PassOutcome> {
     return (await runPass(sourceId, cause, opts))._unsafeUnwrap();
 }
 
@@ -82,12 +95,16 @@ function passed(outcome: PassOutcome): Extract<PassOutcome, { kind: "passed" }> 
 }
 
 /** The paths under `files/` of a source, in sorted order. */
-function staged(sourceId: string, root = sourcesDir): string[] {
-    const files = join(root, sourceId, "files");
+function staged(sourceId: string): string[] {
+    const files = join(sourcesDir, sourceId, "files");
     if (!existsSync(files)) return [];
     return readdirSync(files, { recursive: true, encoding: "utf8" })
         .filter((path) => statSync(join(files, path)).isFile())
         .sort();
+}
+
+function stagedPath(sourceId: string, rel: string): string {
+    return join(sourcesDir, sourceId, "files", rel);
 }
 
 function recordOf(sourceId: string, path: string): SourceFileRecord | undefined {
@@ -98,9 +115,17 @@ function sha256(bytes: string): string {
     return createHash("sha256").update(bytes).digest("hex");
 }
 
-/** A folder source with `files`, each a path below it and its text. */
-function folderWith(files: Record<string, string>): string {
-    const dir = tmp("inflexa-pass-src-");
+/** The item of a project with its outcome of the last pass. */
+function itemOf(projectId: ProjectId, itemId: string): ItemPageItem | undefined {
+    return listItems(projectId, { limit: 200, offset: 0 })
+        ._unsafeUnwrap()
+        .items.find((row) => row.item.id === itemId);
+}
+
+/** A folder `trial` with `files`, each a path below it and its text. Its entry is `trial`. */
+function folderWith(files: Record<string, string>, name = "trial"): string {
+    const dir = join(tmp("inflexa-pass-src-"), name);
+    mkdirSync(dir);
     for (const [path, text] of Object.entries(files)) {
         mkdirSync(join(dir, path, ".."), { recursive: true });
         writeFileSync(join(dir, path), text);
@@ -108,280 +133,390 @@ function folderWith(files: Record<string, string>): string {
     return dir;
 }
 
-describe("the walk of a folder source", () => {
+/** A link that fails with `code`, as a file system with no links or a file on another device. */
+function failingLink(code: string): LinkCall {
+    return () => Promise.reject(Object.assign(new Error(code), { code }));
+}
+
+/** Clear the mark as the trigger does after the harness started the profile, and give the profile `completed`. */
+function profiled(sourceId: string): void {
+    records.profiles.set(sourceId, "completed");
+    clearProfilePending(sourceId)._unsafeUnwrap();
+}
+
+describe("the walk of a folder item", () => {
     test("dot entries and links stay out, and a skipped link names its target", async () => {
         const dir = folderWith({ "counts.csv": "a", ".env": "SECRET=1", ".git/config": "x" });
-        const target = folderWith({ "other.csv": "o" });
+        const target = folderWith({ "other.csv": "o" }, "other");
         symlinkSync(join(target, "other.csv"), join(dir, "ref.csv"));
-        const id = attach(dir);
+        const { sourceId } = add(dir);
 
-        const outcome = passed(await pass(id));
+        const outcome = passed(await pass(sourceId));
 
-        expect(staged(id)).toEqual(["counts.csv"]);
-        expect(outcome.report.paths.link).toEqual([`ref.csv -> ${join(target, "other.csv")}`]);
+        expect(staged(sourceId)).toEqual(["trial/counts.csv"]);
+        expect(outcome.report.paths.link).toEqual([`trial/ref.csv -> ${join(target, "other.csv")}`]);
         expect(outcome.report.counts.dot).toBe(2);
     });
 
     test("a folder that is a link to the home folder stages no file of it", async () => {
         const dir = folderWith({ "counts.csv": "a" });
         symlinkSync(homedir(), join(dir, "raw"));
-        const id = attach(dir);
+        const { sourceId } = add(dir);
 
-        const outcome = passed(await pass(id));
+        const outcome = passed(await pass(sourceId));
 
-        expect(staged(id)).toEqual(["counts.csv"]);
-        expect(outcome.report.paths.link).toEqual([`raw -> ${homedir()}`]);
+        expect(staged(sourceId)).toEqual(["trial/counts.csv"]);
+        expect(outcome.report.paths.link).toEqual([`trial/raw -> ${homedir()}`]);
     });
 
     test("the walk gives the paths in the order of COLLATE C: data-1.csv, data.csv, then data/x.csv", async () => {
-        const id = attach(folderWith({ "data/x.csv": "x", "data.csv": "d", "data-1.csv": "1" }));
+        const { sourceId } = add(folderWith({ "data/x.csv": "x", "data.csv": "d", "data-1.csv": "1" }));
 
-        await pass(id);
+        await pass(sourceId);
 
-        expect(records.writes.map((page) => page.map((file) => file.path))).toEqual([["data-1.csv", "data.csv", "data/x.csv"]]);
+        expect(records.writes.map((page) => page.map((file) => file.path))).toEqual([["trial/data-1.csv", "trial/data.csv", "trial/data/x.csv"]]);
     });
 
     test("a noise folder is counted in the report, and its files stay out", async () => {
-        const id = attach(folderWith({ "counts.csv": "a", "node_modules/pkg/index.js": "x" }));
+        const { sourceId } = add(folderWith({ "counts.csv": "a", "node_modules/pkg/index.js": "x" }));
 
-        const outcome = passed(await pass(id));
+        const outcome = passed(await pass(sourceId));
 
-        expect(staged(id)).toEqual(["counts.csv"]);
-        expect(outcome.report.counts.noise).toBe(1);
-        expect(outcome.report.paths.noise).toEqual(["node_modules"]);
+        expect(staged(sourceId)).toEqual(["trial/counts.csv"]);
+        expect(outcome.report.paths.noise).toEqual(["trial/node_modules"]);
     });
 
     test("quarantined names and the trees of the engines are not staged", async () => {
-        const id = attach(folderWith({ "counts.csv": "a", "._counts.csv": "x", "reads.bam.part": "x", "work/ab/cd/out.txt": "x", "__MACOSX/counts.csv": "x" }));
+        const { sourceId } = add(
+            folderWith({ "counts.csv": "a", "._counts.csv": "x", "reads.bam.part": "x", "work/ab/cd/out.txt": "x", "__MACOSX/counts.csv": "x" }),
+        );
 
-        const outcome = passed(await pass(id));
+        const outcome = passed(await pass(sourceId));
 
-        expect(staged(id)).toEqual(["counts.csv"]);
-        expect(outcome.report.paths.quarantined).toEqual(["reads.bam.part"]);
-        expect(outcome.report.paths.noise).toEqual(["__MACOSX", "work"]);
+        expect(staged(sourceId)).toEqual(["trial/counts.csv"]);
+        expect(outcome.report.paths.quarantined).toEqual(["trial/reads.bam.part"]);
+        expect(outcome.report.paths.noise).toEqual(["trial/__MACOSX", "trial/work"]);
     });
 
     test.skipIf(process.platform === "win32")("a named pipe does not block a pass, and the report counts it", async () => {
         const dir = folderWith({ "counts.csv": "a" });
         execFileSync("mkfifo", [join(dir, "pipe")]);
-        const id = attach(dir);
+        const { sourceId } = add(dir);
 
-        const outcome = passed(await pass(id));
+        const outcome = passed(await pass(sourceId));
 
-        expect(staged(id)).toEqual(["counts.csv"]);
-        expect(outcome.report.paths.special).toEqual(["pipe"]);
+        expect(staged(sourceId)).toEqual(["trial/counts.csv"]);
+        expect(outcome.report.paths.special).toEqual(["trial/pipe"]);
     });
 
-    test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("an unreadable file keeps its staged copy and its record", async () => {
+    test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("an unreadable file keeps its staged file and its record", async () => {
         const dir = folderWith({ "a.csv": "first", "b.csv": "b" });
-        const id = attach(dir);
-        await pass(id);
-        const before = recordOf(id, "a.csv");
+        const { sourceId } = add(dir);
+        await pass(sourceId);
+        const before = recordOf(sourceId, "trial/a.csv");
         chmodSync(join(dir, "a.csv"), 0o000);
 
-        const outcome = passed(await pass(id, optsWith(), "refresh"));
+        const outcome = passed(await pass(sourceId, optsWith(), "refresh"));
 
-        expect(staged(id)).toEqual(["a.csv", "b.csv"]);
-        expect(recordOf(id, "a.csv")).toEqual(before);
-        expect(outcome.report.paths.unreadable).toEqual(["a.csv"]);
+        expect(staged(sourceId)).toEqual(["trial/a.csv", "trial/b.csv"]);
+        expect(recordOf(sourceId, "trial/a.csv")).toEqual(before);
+        expect(outcome.report.paths.unreadable).toEqual(["trial/a.csv"]);
         expect(outcome.report.counts.kept).toBe(1);
     });
 
-    test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("an unreadable folder keeps the staged copies and the records under it", async () => {
+    test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("an unreadable folder keeps the staged files and the records under it", async () => {
         const dir = folderWith({ "raw/a.csv": "a", "raw/b.csv": "b", "raw.csv": "r", "z.csv": "z" });
-        const id = attach(dir);
-        await pass(id);
+        const { sourceId } = add(dir);
+        await pass(sourceId);
         chmodSync(join(dir, "raw"), 0o000);
 
-        const outcome = passed(await pass(id, optsWith(), "refresh"));
+        const outcome = passed(await pass(sourceId, optsWith(), "refresh"));
 
-        expect(staged(id)).toEqual(["raw.csv", "raw/a.csv", "raw/b.csv", "z.csv"]);
-        expect(recordOf(id, "raw/a.csv")?.sha256).toBe(sha256("a"));
-        expect(outcome.report.paths.unreadable).toEqual(["raw"]);
-        expect(outcome.report.counts.kept).toBe(2);
-        expect(outcome.report.counts.removed).toBe(0);
+        expect(staged(sourceId)).toEqual(["trial/raw.csv", "trial/raw/a.csv", "trial/raw/b.csv", "trial/z.csv"]);
+        expect(recordOf(sourceId, "trial/raw/a.csv")?.sha256).toBe(sha256("a"));
+        expect(outcome.report.paths.unreadable).toEqual(["trial/raw"]);
+        expect(outcome.report.counts).toMatchObject({ kept: 2, removed: 0 });
     });
 
     test("a folder whose identity is a protected folder is skipped, and the report names it", async () => {
         const dir = folderWith({ "counts.csv": "a", "view/credentials.json": "secret" });
-        const view = statSync(join(dir, "view"));
+        const view = statSync(join(dir, "view"), { bigint: true });
         const real = await readProtectedFolders();
-        // The identity of `view` stands for a bind mount of the data root inside the source.
+        // The identity of `view` stands for a bind mount of the data root inside the item.
         const folders: ProtectedFolders = {
             ...real,
             cliFolders: new Set([`${view.dev}:${view.ino}`]),
             cliFoldersAndAbove: new Set([`${view.dev}:${view.ino}`]),
         };
-        const id = attach(dir);
+        const { sourceId } = add(dir);
 
-        const outcome = passed(await pass(id, optsWith({ protectedFolders: () => Promise.resolve(folders) })));
+        const outcome = passed(await pass(sourceId, optsWith({ protectedFolders: () => Promise.resolve(folders) })));
 
-        expect(staged(id)).toEqual(["counts.csv"]);
-        expect(outcome.report.paths.protected).toEqual(["view"]);
+        expect(staged(sourceId)).toEqual(["trial/counts.csv"]);
+        expect(outcome.report.paths.protected).toEqual(["trial/view"]);
     });
 
-    test("a file source stages its file at files/{base name}", async () => {
+    test("a file item stages its file at files/{mount}/{name}", async () => {
         const dir = folderWith({ "counts.csv": "gene,count\n" });
-        const id = attach(join(dir, "counts.csv"), false);
+        const { sourceId, entry } = add(join(dir, "counts.csv"), false);
 
-        await pass(id);
+        await pass(sourceId);
 
-        expect(staged(id)).toEqual(["counts.csv"]);
-        expect(recordOf(id, "counts.csv")?.sha256).toBe(sha256("gene,count\n"));
+        expect(entry).toBe("trial/counts.csv");
+        expect(staged(sourceId)).toEqual(["trial/counts.csv"]);
+        expect(recordOf(sourceId, "trial/counts.csv")?.sha256).toBe(sha256("gene,count\n"));
+    });
+
+    test("file items group by parent folder, and two folders with the same name get a hash suffix", async () => {
+        const first = folderWith({ "counts.csv": "a" }, "x");
+        const second = folderWith({ "counts.csv": "b" }, "y");
+        const third = folderWith({ "counts.csv": "c" }, "x");
+        const a = add(join(first, "counts.csv"), false);
+        const b = add(join(second, "counts.csv"), false, a.projectId);
+        const c = add(join(third, "counts.csv"), false, a.projectId);
+
+        await pass(a.sourceId);
+
+        expect(b.sourceId).toBe(a.sourceId);
+        expect(c.sourceId).toBe(a.sourceId);
+        expect([a.entry, b.entry, c.entry]).toEqual(["x/counts.csv", "y/counts.csv", `x-${sha256(`files:${third}`).slice(0, 8)}/counts.csv`]);
+        expect(staged(a.sourceId)).toEqual(["x/counts.csv", c.entry, "y/counts.csv"].sort());
+        expect(readFileSync(stagedPath(a.sourceId, "y/counts.csv"), "utf8")).toBe("b");
+        expect(readFileSync(stagedPath(a.sourceId, c.entry), "utf8")).toBe("c");
+    });
+});
+
+/** True when the temporary folder keeps two names that differ only in case: a case-sensitive file system. */
+const caseSensitive = ((): boolean => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-case-")));
+    try {
+        writeFileSync(join(dir, "a"), "1");
+        writeFileSync(join(dir, "A"), "2");
+        return readdirSync(dir).length === 2;
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+})();
+
+describe("two names of one fold in a folder", () => {
+    test.skipIf(!caseSensitive)("scenario: A later name of the same fold does not replace a staged name", async () => {
+        const dir = folderWith({ "a.csv": "lower" });
+        const { sourceId } = add(dir);
+        await pass(sourceId);
+        writeFileSync(join(dir, "A.csv"), "upper");
+
+        const outcome = passed(await pass(sourceId, optsWith(), "refresh"));
+
+        expect(staged(sourceId)).toEqual(["trial/a.csv"]);
+        expect(outcome.report.paths.case_clash).toEqual(["trial/A.csv"]);
+    });
+
+    test.skipIf(!caseSensitive)("scenario: Two names that differ only in case stage the first in byte order", async () => {
+        const { sourceId } = add(folderWith({ "a.csv": "lower", "A.csv": "upper" }));
+
+        const outcome = passed(await pass(sourceId));
+
+        expect(staged(sourceId)).toEqual(["trial/A.csv"]);
+        expect(outcome.report.paths.case_clash).toEqual(["trial/a.csv"]);
     });
 });
 
 describe("the root of a source", () => {
-    test.skipIf(process.platform === "win32")("the sources dir and the root are private, and the staged tree is read-only for each user", async () => {
-        const id = attach(folderWith({ "raw/counts.csv": "a" }));
+    test.skipIf(process.platform === "win32")("the sources dir and the root are private, and the folders under files/ are 0755", async () => {
+        const { sourceId } = add(folderWith({ "raw/counts.csv": "a" }));
 
-        await pass(id);
+        await pass(sourceId);
 
-        const root = join(sourcesDir, id);
+        const root = join(sourcesDir, sourceId);
         expect(statSync(sourcesDir).mode & 0o777).toBe(0o700);
         expect(statSync(root).mode & 0o777).toBe(0o700);
         expect(statSync(join(root, "files")).mode & 0o777).toBe(0o755);
-        expect(statSync(join(root, "files", "raw")).mode & 0o777).toBe(0o755);
-        expect(statSync(join(root, "files", "raw", "counts.csv")).mode & 0o777).toBe(0o444);
+        expect(statSync(join(root, "files", "trial", "raw")).mode & 0o777).toBe(0o755);
     });
 
     test.skipIf(process.platform === "win32")("a sources dir and a root that exist with a wider mode are private again after a pass", async () => {
-        const id = attach(folderWith({ "counts.csv": "a" }));
-        mkdirSync(join(sourcesDir, id), { recursive: true });
+        const { sourceId } = add(folderWith({ "counts.csv": "a" }));
+        mkdirSync(join(sourcesDir, sourceId), { recursive: true });
         chmodSync(sourcesDir, 0o755);
-        chmodSync(join(sourcesDir, id), 0o777);
+        chmodSync(join(sourcesDir, sourceId), 0o777);
 
-        await pass(id);
+        await pass(sourceId);
 
         expect(statSync(sourcesDir).mode & 0o777).toBe(0o700);
-        expect(statSync(join(sourcesDir, id)).mode & 0o777).toBe(0o700);
+        expect(statSync(join(sourcesDir, sourceId)).mode & 0o777).toBe(0o700);
     });
 
-    test("two channels stage apart: each pass writes its own sources dir, its own records, and its own state", async () => {
-        const dir = folderWith({ "counts.csv": "a" });
-        const id = attach(dir);
-        const devDir = join(tmp("inflexa-pass-dev-"), "sources-dev");
-        const devRecords = memorySourceStore("development");
+    test("a partial stage of an earlier stop goes at the start of a pass", async () => {
+        const { sourceId } = add(folderWith({ "counts.csv": "a" }));
+        mkdirSync(join(sourcesDir, sourceId, ".staging"), { recursive: true });
+        writeFileSync(join(sourcesDir, sourceId, ".staging", "partial"), "half");
 
-        await pass(id);
-        await pass(id, optsWith({ channel: "development", sourcesDir: devDir, records: devRecords }));
+        await pass(sourceId);
 
-        expect(staged(id)).toEqual(["counts.csv"]);
-        expect(staged(id, devDir)).toEqual(["counts.csv"]);
-        expect(records.writes).toHaveLength(1);
-        expect(devRecords.writes).toHaveLength(1);
-        expect(getSourceState(id, "production")._unsafeUnwrap()).not.toBeNull();
-        expect(getSourceState(id, "development")._unsafeUnwrap()).not.toBeNull();
-    });
-
-    test("a partial copy of an earlier stop goes at the start of a pass", async () => {
-        const id = attach(folderWith({ "counts.csv": "a" }));
-        mkdirSync(join(sourcesDir, id, ".staging"), { recursive: true });
-        writeFileSync(join(sourcesDir, id, ".staging", "partial"), "half");
-
-        await pass(id);
-
-        expect(readdirSync(join(sourcesDir, id, ".staging"))).toEqual([]);
+        expect(readdirSync(join(sourcesDir, sourceId, ".staging"))).toEqual([]);
     });
 });
 
-describe("the stage of one file", () => {
-    for (const [name, clone] of [
-        ["a clone", DEFAULT_CLONE_OPTS],
-        ["a copy", { clone: null }],
-    ] as const) {
-        test(`an edit in place leaves the staged bytes and the hash until the next pass (${name})`, async () => {
-            const dir = folderWith({ "counts.csv": "first" });
-            const id = attach(dir);
-            await pass(id, optsWith({ clone }));
-            writeFileSync(join(dir, "counts.csv"), "other");
+describe("staging links each file, and copies only a file that cannot be linked", () => {
+    test.skipIf(process.platform === "win32")("scenario: A linked file is the file of the person, and its mode is unchanged", async () => {
+        const dir = folderWith({ "counts.csv": "gene,count\n" });
+        chmodSync(join(dir, "counts.csv"), 0o640);
+        const { sourceId } = add(dir);
 
-            expect(readFileSync(join(sourcesDir, id, "files", "counts.csv"), "utf8")).toBe("first");
-            expect(recordOf(id, "counts.csv")?.sha256).toBe(sha256("first"));
+        const outcome = passed(await pass(sourceId));
 
-            await pass(id, optsWith({ clone }), "refresh");
+        expect(statSync(stagedPath(sourceId, "trial/counts.csv")).ino).toBe(statSync(join(dir, "counts.csv")).ino);
+        expect(statSync(join(dir, "counts.csv")).mode & 0o777).toBe(0o640);
+        expect(outcome.report.counts.copied).toBe(0);
+    });
 
-            expect(readFileSync(join(sourcesDir, id, "files", "counts.csv"), "utf8")).toBe("other");
-            expect(recordOf(id, "counts.csv")?.sha256).toBe(sha256("other"));
-        });
-    }
-
-    test("an equal version tag copies no byte, and the tag holds the size, the modification time, and the change time", async () => {
+    test("scenario: A stable linked file is not staged again: the tag equals the tag of the file, and the pass links nothing", async () => {
         const dir = folderWith({ "counts.csv": "a" });
-        const id = attach(dir);
-        await pass(id);
+        const { sourceId } = add(dir);
+        await pass(sourceId);
         const facts = statSync(join(dir, "counts.csv"), { bigint: true });
-        const first = recordOf(id, "counts.csv");
-        let clones = 0;
-        const counting: CloneOpts = {
-            clone: () => {
-                clones += 1;
-                return Promise.resolve(false);
-            },
+        const first = recordOf(sourceId, "trial/counts.csv");
+        let links = 0;
+        const counting: LinkCall = (existing, target) => {
+            links += 1;
+            return link(existing, target);
         };
 
-        const outcome = passed(await pass(id, optsWith({ clone: counting }), "chat_open"));
+        const outcome = passed(await pass(sourceId, optsWith({ link: counting }), "chat_open"));
 
         expect(first?.versionTag).toBe(`${facts.size}:${facts.mtimeNs}:${facts.ctimeNs}`);
-        expect(clones).toBe(0);
+        expect(links).toBe(0);
         expect(records.writes).toHaveLength(1);
-        expect(recordOf(id, "counts.csv")).toEqual(first);
         expect(outcome.report.counts.unchanged).toBe(1);
     });
 
-    test("a staged file that a person deleted under the root is staged again", async () => {
-        const id = attach(folderWith({ "counts.csv": "a" }));
-        await pass(id);
-        chmodSync(join(sourcesDir, id, "files", "counts.csv"), 0o644);
-        rmSync(join(sourcesDir, id, "files", "counts.csv"));
+    test("scenario: Another name of the file changes only its change time: an equal hash writes the tag and marks nothing", async () => {
+        const dir = folderWith({ "counts.csv": "a" });
+        const { sourceId } = add(dir);
+        await pass(sourceId);
+        profiled(sourceId);
+        linkSync(join(dir, "counts.csv"), join(tmp("inflexa-pass-other-"), "second-name.csv"));
 
-        await pass(id, optsWith(), "refresh");
+        const outcome = passed(await pass(sourceId, optsWith(), "chat_open"));
 
-        expect(staged(id)).toEqual(["counts.csv"]);
-        expect(recordOf(id, "counts.csv")?.sha256).toBe(sha256("a"));
+        const facts = statSync(join(dir, "counts.csv"), { bigint: true });
+        expect(recordOf(sourceId, "trial/counts.csv")?.versionTag).toBe(`${facts.size}:${facts.mtimeNs}:${facts.ctimeNs}`);
+        expect(recordOf(sourceId, "trial/counts.csv")?.sha256).toBe(sha256("a"));
+        expect(outcome.pending).toBe(false);
+        expect(records.clears).toHaveLength(0);
     });
 
-    test("an edit with the same size is staged again", async () => {
-        const dir = folderWith({ "counts.csv": "aaaa" });
-        const id = attach(dir);
-        await pass(id);
-        writeFileSync(join(dir, "counts.csv"), "bbbb");
+    test("scenario: An edit in place changes the staged bytes until the next pass, which writes the new hash and marks the profile", async () => {
+        const dir = folderWith({ "counts.csv": "first" });
+        const { sourceId } = add(dir);
+        await pass(sourceId);
+        profiled(sourceId);
+        writeFileSync(join(dir, "counts.csv"), "other");
 
-        await pass(id, optsWith(), "refresh");
+        expect(readFileSync(stagedPath(sourceId, "trial/counts.csv"), "utf8")).toBe("other");
+        expect(recordOf(sourceId, "trial/counts.csv")?.sha256).toBe(sha256("first"));
 
-        expect(recordOf(id, "counts.csv")?.sha256).toBe(sha256("bbbb"));
+        const outcome = passed(await pass(sourceId, optsWith(), "chat_open"));
+
+        expect(recordOf(sourceId, "trial/counts.csv")?.sha256).toBe(sha256("other"));
+        expect(outcome.pending).toBe(true);
     });
 
-    test("a file that a program writes during each copy keeps no hash, and the source reports it", async () => {
+    test("scenario: A replace by a rename keeps the old bytes until the next pass, which links the new file", async () => {
+        const dir = folderWith({ "counts.csv": "first" });
+        const { sourceId } = add(dir);
+        await pass(sourceId);
+        writeFileSync(join(dir, "counts.csv.new"), "second");
+        renameSync(join(dir, "counts.csv.new"), join(dir, "counts.csv"));
+
+        expect(readFileSync(stagedPath(sourceId, "trial/counts.csv"), "utf8")).toBe("first");
+
+        await pass(sourceId, optsWith(), "refresh");
+
+        expect(readFileSync(stagedPath(sourceId, "trial/counts.csv"), "utf8")).toBe("second");
+        expect(statSync(stagedPath(sourceId, "trial/counts.csv")).ino).toBe(statSync(join(dir, "counts.csv")).ino);
+        expect(recordOf(sourceId, "trial/counts.csv")?.sha256).toBe(sha256("second"));
+    });
+
+    test("scenario: A swapped parent folder does not change the link: a link of another inode is removed, and no file of the other tree is staged", async () => {
+        const dir = folderWith({ "counts.csv": "mine" });
+        const other = folderWith({ "counts.csv": "secret" }, "other");
+        const { sourceId } = add(dir);
+        // The link reaches the file of another tree, as after a swap of a folder above the file between the open and the link.
+        const swapped: LinkCall = (_existing, target) => link(join(other, "counts.csv"), target);
+
+        const outcome = passed(await pass(sourceId, optsWith({ link: swapped })));
+
+        expect(staged(sourceId)).toEqual([]);
+        expect(recordOf(sourceId, "trial/counts.csv")).toBeUndefined();
+        expect(outcome.report.paths.unstable).toEqual(["trial/counts.csv"]);
+        expect(readdirSync(join(sourcesDir, sourceId, ".staging"))).toEqual([]);
+    });
+
+    for (const code of ["EXDEV", "EPERM", "EACCES", "EMLINK", "ENOTSUP", "EOPNOTSUPP"]) {
+        test(`a link that fails with ${code} copies the file, and each report counts the copy`, async () => {
+            const dir = folderWith({ "counts.csv": "abc" });
+            const { sourceId } = add(dir);
+
+            const first = passed(await pass(sourceId, optsWith({ link: failingLink(code) })));
+            const second = passed(await pass(sourceId, optsWith({ link: failingLink(code) }), "chat_open"));
+
+            expect(statSync(stagedPath(sourceId, "trial/counts.csv")).ino).not.toBe(statSync(join(dir, "counts.csv")).ino);
+            if (process.platform !== "win32") expect(statSync(stagedPath(sourceId, "trial/counts.csv")).mode & 0o777).toBe(0o444);
+            expect(recordOf(sourceId, "trial/counts.csv")?.sha256).toBe(sha256("abc"));
+            expect(first.report.counts).toMatchObject({ copied: 1, copiedBytes: 3 });
+            expect(second.report.counts).toMatchObject({ unchanged: 1, copied: 1, copiedBytes: 3 });
+        });
+    }
+
+    test("a link that fails with another error stages nothing, and the report names the file", async () => {
+        const { sourceId } = add(folderWith({ "counts.csv": "abc" }));
+
+        const outcome = passed(await pass(sourceId, optsWith({ link: failingLink("EIO") })));
+
+        expect(staged(sourceId)).toEqual([]);
+        expect(outcome.report.paths.copy_failed).toEqual(["trial/counts.csv"]);
+    });
+
+    test("scenario: A write during the stage of a copy is not paired with a hash", async () => {
         const dir = folderWith({ "busy.log": "start", "counts.csv": "a" });
-        const id = attach(dir);
-        // The write of the program comes during the clone call, thus after the first `fstat` of each try.
-        const writing: CloneOpts = {
-            clone: () => {
-                appendFileSync(join(dir, "busy.log"), "x");
-                return Promise.resolve(false);
-            },
+        const { sourceId } = add(dir);
+        // The write of the program comes after the first `fstat` of each try, and the link fails, thus the pass copies.
+        const writing: LinkCall = (existing) => {
+            if (existing.endsWith("busy.log")) appendFileSync(existing, "x");
+            return Promise.reject(Object.assign(new Error("EXDEV"), { code: "EXDEV" }));
         };
 
-        const outcome = passed(await pass(id, optsWith({ clone: writing })));
+        const outcome = passed(await pass(sourceId, optsWith({ link: writing })));
 
-        expect(recordOf(id, "busy.log")).toBeUndefined();
-        expect(staged(id)).toEqual(["counts.csv"]);
-        expect(outcome.report.paths.unstable).toEqual(["busy.log"]);
-        expect(readdirSync(join(sourcesDir, id, ".staging"))).toEqual([]);
+        expect(recordOf(sourceId, "trial/busy.log")).toBeUndefined();
+        expect(staged(sourceId)).toEqual(["trial/counts.csv"]);
+        expect(outcome.report.paths.unstable).toEqual(["trial/busy.log"]);
+        expect(readdirSync(join(sourcesDir, sourceId, ".staging"))).toEqual([]);
+    });
+
+    test("a staged file that a person deleted under the root is staged again", async () => {
+        const { sourceId } = add(folderWith({ "counts.csv": "a" }));
+        await pass(sourceId);
+        rmSync(stagedPath(sourceId, "trial/counts.csv"));
+
+        await pass(sourceId, optsWith(), "refresh");
+
+        expect(staged(sourceId)).toEqual(["trial/counts.csv"]);
+        expect(recordOf(sourceId, "trial/counts.csv")?.sha256).toBe(sha256("a"));
     });
 });
 
 describe("the merge of the walk and the records", () => {
     test("an unchanged pass of 5000 files reads its 5 pages and writes no record", async () => {
-        const dir = tmp("inflexa-pass-src-");
+        const dir = folderWith({});
         for (let i = 0; i < 5000; i += 1) writeFileSync(join(dir, `f${String(i).padStart(5, "0")}.csv`), `${i}`);
-        const id = attach(dir);
-        await pass(id);
+        const { sourceId } = add(dir);
+        await pass(sourceId);
         records.pageReads = 0;
         records.writes = [];
 
-        const outcome = passed(await pass(id, optsWith(), "chat_open"));
+        const outcome = passed(await pass(sourceId, optsWith(), "chat_open"));
 
         // The 5 pages hold the 5000 records. A page of exactly 1000 records is not known to be the last, thus one
         // more read finds no record.
@@ -391,243 +526,282 @@ describe("the merge of the walk and the records", () => {
         expect(outcome.report.counts).toMatchObject({ files: 5000, unchanged: 5000, staged: 0 });
     }, 60_000);
 
-    test("a deleted file and its record go", async () => {
+    test("scenario: A deleted file leaves the staged files, and its record goes", async () => {
         const dir = folderWith({ "counts.csv": "a", "other.csv": "b" });
-        const id = attach(dir);
-        await pass(id);
+        const { sourceId } = add(dir);
+        await pass(sourceId);
         rmSync(join(dir, "counts.csv"));
 
-        const outcome = passed(await pass(id, optsWith(), "refresh"));
+        const outcome = passed(await pass(sourceId, optsWith(), "refresh"));
 
-        expect(staged(id)).toEqual(["other.csv"]);
-        expect(recordOf(id, "counts.csv")).toBeUndefined();
+        expect(staged(sourceId)).toEqual(["trial/other.csv"]);
+        expect(recordOf(sourceId, "trial/counts.csv")).toBeUndefined();
         expect(outcome.report.counts.removed).toBe(1);
+        expect(existsSync(join(dir, "other.csv"))).toBe(true);
     });
 
     test("a deleted folder leaves no empty folder under files/", async () => {
         const dir = folderWith({ "raw/a/b.csv": "b", "other.csv": "o" });
-        const id = attach(dir);
-        await pass(id);
+        const { sourceId } = add(dir);
+        await pass(sourceId);
         rmSync(join(dir, "raw"), { recursive: true });
 
-        await pass(id, optsWith(), "refresh");
+        await pass(sourceId, optsWith(), "refresh");
 
-        expect(readdirSync(join(sourcesDir, id, "files"))).toEqual(["other.csv"]);
-    });
-
-    test("a file that became a folder of the same name is staged in its place", async () => {
-        const dir = folderWith({ data: "a file", "z.csv": "z" });
-        const id = attach(dir);
-        await pass(id);
-        rmSync(join(dir, "data"));
-        mkdirSync(join(dir, "data"));
-        writeFileSync(join(dir, "data", "x.csv"), "x");
-
-        await pass(id, optsWith(), "refresh");
-
-        expect(staged(id)).toEqual(["data/x.csv", "z.csv"]);
-        expect(recordOf(id, "data")).toBeUndefined();
-        expect(recordOf(id, "data/x.csv")?.sha256).toBe(sha256("x"));
+        expect(readdirSync(stagedPath(sourceId, "trial"))).toEqual(["other.csv"]);
     });
 
     test("a folder that became a file of the same name is staged in its place", async () => {
         const dir = folderWith({ "data/x.csv": "x", "z.csv": "z" });
-        const id = attach(dir);
-        await pass(id);
+        const { sourceId } = add(dir);
+        await pass(sourceId);
         rmSync(join(dir, "data"), { recursive: true });
         writeFileSync(join(dir, "data"), "a file");
 
-        const outcome = passed(await pass(id, optsWith(), "refresh"));
+        const outcome = passed(await pass(sourceId, optsWith(), "refresh"));
 
-        expect(staged(id)).toEqual(["data", "z.csv"]);
-        expect(recordOf(id, "data/x.csv")).toBeUndefined();
-        expect(recordOf(id, "data")?.sha256).toBe(sha256("a file"));
+        expect(staged(sourceId)).toEqual(["trial/data", "trial/z.csv"]);
+        expect(recordOf(sourceId, "trial/data/x.csv")).toBeUndefined();
+        expect(recordOf(sourceId, "trial/data")?.sha256).toBe(sha256("a file"));
         expect(outcome.report.paths.copy_failed).toBeUndefined();
     });
 
-    test("an absent source keeps its staged files and shows unreachable", async () => {
-        const dir = folderWith({ "counts.csv": "a" });
-        const id = attach(dir);
-        await pass(id);
-        renameSync(dir, `${dir}-moved`);
-        created.push(`${dir}-moved`);
+    test("the staged bytes of a source past 500 GB are in its state", async () => {
+        const { sourceId } = add(folderWith({ "big.bam": "x" }));
+        await pass(sourceId);
+        const record = recordOf(sourceId, "trial/big.bam");
+        if (record === undefined) throw new Error("no record");
+        // A record of 600 GB with the version tag of the file stands for a staged file of that size.
+        records.rows.set(`${sourceId}\0trial/big.bam`, { ...record, sizeBytes: 600 * 1000 ** 3 });
 
-        const outcome = passed(await pass(id, optsWith(), "refresh"));
+        await pass(sourceId, optsWith(), "chat_open");
 
-        expect(outcome.report.unreachable).toBe("absent");
-        expect(staged(id)).toEqual(["counts.csv"]);
-        expect(recordOf(id, "counts.csv")?.sha256).toBe(sha256("a"));
-        expect(getSourceState(id, "production")._unsafeUnwrap()?.state.stagedBytes).toBe(1);
+        expect(getSourceState(sourceId)._unsafeUnwrap()?.state.stagedBytes).toBe(600 * 1000 ** 3);
     });
 
-    test("an empty mount point keeps its staged files and shows unreachable", async () => {
+    test("a failed read of the records stops the pass with no report", async () => {
+        const { sourceId } = add(folderWith({ "counts.csv": "a" }));
+        const failing: SourceRecords = { ...records, page: () => errAsync({ type: "query_failed", op: "sourceFiles.readPage", cause: new Error("down") }) };
+
+        const outcome = await runPass(sourceId, "add", optsWith({ records: failing }));
+
+        expect(outcome._unsafeUnwrapErr()).toMatchObject({ type: "store_failed" });
+        expect(getSourceState(sourceId)._unsafeUnwrap()?.reportJson ?? null).toBeNull();
+    });
+});
+
+describe("the state of each item", () => {
+    test("a staged item has its counts of staged and skipped files", async () => {
+        const { sourceId, itemId, projectId } = add(folderWith({ "a.csv": "aa", "b.csv": "b", ".env": "x" }));
+
+        await pass(sourceId);
+
+        expect(itemOf(projectId, itemId)?.outcome).toEqual({
+            state: "staged",
+            rule: null,
+            reason: null,
+            stagedFiles: 2,
+            stagedBytes: 3,
+            skippedFiles: 1,
+            refusedFiles: 0,
+        });
+    });
+
+    test("scenario: A removed disk keeps the staged files, and the item shows unreachable absent", async () => {
         const dir = folderWith({ "counts.csv": "a" });
-        const id = attach(dir);
-        await pass(id);
+        const { sourceId, itemId, projectId } = add(dir);
+        await pass(sourceId);
+        renameSync(dir, `${dir}-moved`);
+
+        await pass(sourceId, optsWith(), "refresh");
+
+        expect(itemOf(projectId, itemId)?.outcome).toMatchObject({ state: "unreachable", reason: "absent", stagedFiles: 1 });
+        expect(staged(sourceId)).toEqual(["trial/counts.csv"]);
+        expect(recordOf(sourceId, "trial/counts.csv")?.sha256).toBe(sha256("a"));
+        expect(getSourceState(sourceId)._unsafeUnwrap()?.state.stagedBytes).toBe(1);
+    });
+
+    test("scenario: An empty mount point keeps the staged files, and the item shows unreachable empty", async () => {
+        const dir = folderWith({ "counts.csv": "a" });
+        const { sourceId, itemId, projectId } = add(dir);
+        await pass(sourceId);
         rmSync(join(dir, "counts.csv"));
 
-        const outcome = passed(await pass(id, optsWith(), "refresh"));
+        await pass(sourceId, optsWith(), "refresh");
 
-        expect(outcome.report.unreachable).toBe("empty");
-        expect(staged(id)).toEqual(["counts.csv"]);
-        expect(recordOf(id, "counts.csv")).not.toBeUndefined();
+        expect(itemOf(projectId, itemId)?.outcome).toMatchObject({ state: "unreachable", reason: "empty" });
+        expect(staged(sourceId)).toEqual(["trial/counts.csv"]);
     });
 
-    test("an empty folder with no record is ready, with files/ and a pending profile", async () => {
-        const id = attach(tmp("inflexa-pass-empty-"));
+    test("scenario: An empty folder to fill later is ready, with files/ and a pending profile", async () => {
+        const { sourceId, itemId, projectId } = add(folderWith({}));
 
-        const outcome = passed(await pass(id));
+        const outcome = passed(await pass(sourceId));
 
-        expect(outcome.report.unreachable).toBeNull();
-        expect(existsSync(join(sourcesDir, id, "files"))).toBe(true);
+        expect(itemOf(projectId, itemId)?.outcome).toMatchObject({ state: "staged", stagedFiles: 0 });
+        expect(existsSync(join(sourcesDir, sourceId, "files"))).toBe(true);
         expect(outcome.pending).toBe(true);
     });
 
-    test("a folder source whose path is now a file shows unreachable, and keeps its files", async () => {
+    test("a folder item whose path is now a file shows unreachable kind_changed, and keeps its files", async () => {
         const dir = folderWith({ "counts.csv": "a" });
-        const id = attach(dir);
-        await pass(id);
+        const { sourceId, itemId, projectId } = add(dir);
+        await pass(sourceId);
         rmSync(dir, { recursive: true });
         writeFileSync(dir, "a file now");
 
-        const outcome = passed(await pass(id, optsWith(), "refresh"));
+        await pass(sourceId, optsWith(), "refresh");
 
-        expect(outcome.report.unreachable).toBe("kind_changed");
-        expect(staged(id)).toEqual(["counts.csv"]);
+        expect(itemOf(projectId, itemId)?.outcome).toMatchObject({ state: "unreachable", reason: "kind_changed" });
+        expect(staged(sourceId)).toEqual(["trial/counts.csv"]);
     });
 
-    test("a file source whose file went from a folder with other entries loses its staged file", async () => {
+    test("a file item whose file went from a folder with other entries loses its staged file", async () => {
         const dir = folderWith({ "counts.csv": "a", "other.csv": "b" });
-        const id = attach(join(dir, "counts.csv"), false);
-        await pass(id);
+        const { sourceId } = add(join(dir, "counts.csv"), false);
+        await pass(sourceId);
         rmSync(join(dir, "counts.csv"));
 
-        const outcome = passed(await pass(id, optsWith(), "refresh"));
+        await pass(sourceId, optsWith(), "refresh");
 
-        expect(outcome.report.unreachable).toBeNull();
-        expect(staged(id)).toEqual([]);
-        expect(recordOf(id, "counts.csv")).toBeUndefined();
+        expect(staged(sourceId)).toEqual([]);
+        expect(recordOf(sourceId, "trial/counts.csv")).toBeUndefined();
     });
 
-    test("a file source whose folder is empty keeps its staged file", async () => {
+    test("a file item whose folder is empty keeps its staged file", async () => {
         const dir = folderWith({ "counts.csv": "a" });
-        const id = attach(join(dir, "counts.csv"), false);
-        await pass(id);
+        const { sourceId, itemId, projectId } = add(join(dir, "counts.csv"), false);
+        await pass(sourceId);
         rmSync(join(dir, "counts.csv"));
 
-        const outcome = passed(await pass(id, optsWith(), "refresh"));
+        await pass(sourceId, optsWith(), "refresh");
 
-        expect(outcome.report.unreachable).toBe("empty");
-        expect(staged(id)).toEqual(["counts.csv"]);
+        expect(itemOf(projectId, itemId)?.outcome).toMatchObject({ state: "unreachable", reason: "empty" });
+        expect(staged(sourceId)).toEqual(["trial/counts.csv"]);
     });
 
-    test("the staged bytes of a source past 500 GB are in its state", async () => {
-        const dir = folderWith({ "big.bam": "x" });
-        const id = attach(dir);
-        await pass(id);
-        const record = recordOf(id, "big.bam");
-        if (record === undefined) throw new Error("no record");
-        // A record of 600 GB with the version tag of the file stands for a staged file of that size.
-        records.rows.set(`${id}\0big.bam`, { ...record, sizeBytes: 600 * 1000 ** 3 });
+    test("scenarios: An item refused after a pass loses its staged files, and a refused item does not stop the other items", async () => {
+        const refusedDir = folderWith({ "counts.csv": "a" }, "data");
+        const okDir = folderWith({ "keep.csv": "k" }, "ok");
+        const first = add(refusedDir);
+        const second = add(okDir, true, first.projectId);
+        await pass(first.sourceId);
+        profiled(first.sourceId);
+        const facts = statSync(refusedDir, { bigint: true });
+        // The folder of the first item is now the data root: the rules refuse it.
+        const refusing: ProtectedFolders = {
+            ...(await readProtectedFolders()),
+            cliFolders: new Set([`${facts.dev}:${facts.ino}`]),
+            cliFoldersAndAbove: new Set([`${facts.dev}:${facts.ino}`]),
+        };
 
-        await pass(id, optsWith(), "chat_open");
+        const outcome = passed(await pass(first.sourceId, optsWith({ protectedFolders: () => Promise.resolve(refusing) }), "chat_open"));
 
-        expect(getSourceState(id, "production")._unsafeUnwrap()?.state.stagedBytes).toBe(600 * 1000 ** 3);
+        expect(itemOf(first.projectId, first.itemId)?.outcome).toMatchObject({ state: "refused", rule: "protected_folder" });
+        expect(itemOf(first.projectId, second.itemId)?.outcome).toMatchObject({ state: "staged", stagedFiles: 1 });
+        expect(staged(first.sourceId)).toEqual(["ok/keep.csv"]);
+        expect(recordOf(first.sourceId, "data/counts.csv")).toBeUndefined();
+        expect(outcome.pending).toBe(true);
+        expect(existsSync(join(refusedDir, "counts.csv"))).toBe(true);
+    });
+});
+
+describe("the remove of an item", () => {
+    test("scenario: A removed item leaves the staged files: the pass removes its entry and records, marks the profile, and deletes the tombstone", async () => {
+        const dir = folderWith({ "counts.csv": "a" });
+        const { sourceId, itemId, projectId } = add(dir);
+        await pass(sourceId);
+        profiled(sourceId);
+        removeItem(projectId, itemId, Date.now())._unsafeUnwrap();
+
+        const outcome = passed(await pass(sourceId, optsWith(), "refresh"));
+
+        expect(staged(sourceId)).toEqual([]);
+        expect(recordOf(sourceId, "trial/counts.csv")).toBeUndefined();
+        expect(outcome.pending).toBe(true);
+        expect(listTombstones(sourceId, TOMBSTONES_FROM_START, 10)._unsafeUnwrap()).toEqual([]);
+        expect(existsSync(join(sourcesDir, sourceId, ".trash"))).toBe(false);
+        expect(readFileSync(join(dir, "counts.csv"), "utf8")).toBe("a");
     });
 
-    test("a failed read of the records stops the pass with no state", async () => {
-        const id = attach(folderWith({ "counts.csv": "a" }));
-        const failing: SourceRecords = { ...records, page: () => errAsync({ type: "query_failed", op: "sourceFiles.readPage", cause: new Error("down") }) };
+    test("a tombstone with no staged file is deleted at the next pass", async () => {
+        const { sourceId, itemId, projectId } = add(folderWith({ "counts.csv": "a" }));
+        removeItem(projectId, itemId, Date.now())._unsafeUnwrap();
 
-        const outcome = await runPass(id, "attach", optsWith({ records: failing }));
+        await pass(sourceId);
 
-        expect(outcome._unsafeUnwrapErr()).toMatchObject({ type: "store_failed" });
-        expect(getSourceState(id, "production")._unsafeUnwrap()?.reportJson ?? null).toBeNull();
+        expect(listTombstones(sourceId, TOMBSTONES_FROM_START, 10)._unsafeUnwrap()).toEqual([]);
+    });
+
+    test("scenario: A pass that read the item before the remove publishes nothing of it", async () => {
+        const { sourceId, itemId, projectId } = add(folderWith({ "counts.csv": "a" }));
+        // The remove comes between the walk of the pass and its first publish: it writes the tombstone, then takes the lock.
+        let removed = false;
+        const removing: PublishLock = (id, fn) => {
+            if (!removed) {
+                removed = true;
+                removeItem(projectId, itemId, Date.now())._unsafeUnwrap();
+            }
+            return noLock(id, fn);
+        };
+
+        await pass(sourceId, optsWith({ publish: removing }));
+
+        expect(staged(sourceId)).toEqual([]);
+        expect(recordOf(sourceId, "trial/counts.csv")).toBeUndefined();
+        expect(readdirSync(join(sourcesDir, sourceId, ".staging"))).toEqual([]);
     });
 });
 
 describe("the pending profile of a source", () => {
     test("the first pass marks the profile before its first record", async () => {
-        const id = attach(folderWith({ "counts.csv": "a" }));
+        const { sourceId } = add(folderWith({ "counts.csv": "a" }));
 
-        const outcome = passed(await pass(id));
+        const outcome = passed(await pass(sourceId));
 
         expect(records.markedAtWrite).toEqual([true]);
         expect(outcome.pending).toBe(true);
     });
 
-    test("an open with no change and a completed profile marks nothing", async () => {
-        const id = attach(folderWith({ "counts.csv": "a" }));
-        await pass(id);
-        records.profiles.set(id, "completed");
-        // The trigger cleared the mark after the harness started the profile.
-        clearProfilePending(id, "production")._unsafeUnwrap();
+    test("scenario: An open with no change triggers nothing", async () => {
+        const { sourceId } = add(folderWith({ "counts.csv": "a" }));
+        await pass(sourceId);
+        profiled(sourceId);
 
-        const outcome = passed(await pass(id, optsWith(), "chat_open"));
+        const outcome = passed(await pass(sourceId, optsWith(), "chat_open"));
 
         expect(outcome.pending).toBe(false);
     });
 
-    test("a changed file marks the profile before the clear of its hash", async () => {
+    test("a changed file of a copy marks the profile before the clear of its hash", async () => {
         const dir = folderWith({ "counts.csv": "a" });
-        const id = attach(dir);
-        await pass(id);
-        records.profiles.set(id, "completed");
-        clearProfilePending(id, "production")._unsafeUnwrap();
+        const { sourceId } = add(dir);
+        await pass(sourceId, optsWith({ link: failingLink("EXDEV") }));
+        profiled(sourceId);
         writeFileSync(join(dir, "counts.csv"), "changed");
         const markedAtClear: boolean[] = [];
         const watching: SourceRecords = {
             ...records,
-            clearHashes: (sourceId, paths) => {
-                markedAtClear.push(getSourceState(sourceId, "production")._unsafeUnwrap()?.state.profilePending ?? false);
-                return records.clearHashes(sourceId, paths);
+            clearHashes: (id, paths) => {
+                markedAtClear.push(getSourceState(id)._unsafeUnwrap()?.state.profilePending ?? false);
+                return records.clearHashes(id, paths);
             },
         };
 
-        const outcome = passed(await pass(id, optsWith({ records: watching }), "chat_open"));
+        const outcome = passed(await pass(sourceId, optsWith({ records: watching, link: failingLink("EXDEV") }), "chat_open"));
 
         expect(markedAtClear).toEqual([true]);
         expect(outcome.pending).toBe(true);
     });
 
-    test("a failed profile is marked again by a refresh, and not by a chat open", async () => {
-        const id = attach(folderWith({ "counts.csv": "a" }));
-        await pass(id);
-        records.profiles.set(id, "failed");
-        clearProfilePending(id, "production")._unsafeUnwrap();
+    test("scenarios: A refresh retries a failed profile, and a chat open does not", async () => {
+        const { sourceId } = add(folderWith({ "counts.csv": "a" }));
+        await pass(sourceId);
+        records.profiles.set(sourceId, "failed");
+        clearProfilePending(sourceId)._unsafeUnwrap();
 
-        expect(passed(await pass(id, optsWith(), "chat_open")).pending).toBe(false);
-        expect(passed(await pass(id, optsWith(), "refresh")).pending).toBe(true);
-    });
-
-    test("a refused source stages nothing, clears the mark, and keeps the staged files of an earlier pass", async () => {
-        const dir = folderWith({ "counts.csv": "a" });
-        const id = attach(dir);
-        await pass(id);
-        const folders = await readProtectedFolders();
-        const facts = statSync(dir);
-        // The source is now the data root: the rules refuse it.
-        const refusing: ProtectedFolders = {
-            ...folders,
-            cliFolders: new Set([`${facts.dev}:${facts.ino}`]),
-            cliFoldersAndAbove: new Set([`${facts.dev}:${facts.ino}`]),
-        };
-
-        const outcome = await pass(id, optsWith({ protectedFolders: () => Promise.resolve(refusing) }), "refresh");
-
-        expect(outcome).toEqual({ kind: "refused", rule: "protected_folder" });
-        expect(staged(id)).toEqual(["counts.csv"]);
-        expect(getSourceState(id, "production")._unsafeUnwrap()?.state).toMatchObject({ profilePending: false, refusedRule: "protected_folder" });
-    });
-
-    test("the pass of a refused source marks the profile again when the rules let it in", async () => {
-        const id = attach(folderWith({ "counts.csv": "a" }));
-        writeSourceRefused(id, "production", "protected_folder")._unsafeUnwrap();
-        records.profiles.set(id, "completed");
-
-        const outcome = passed(await pass(id, optsWith(), "chat_open"));
-
-        expect(outcome.pending).toBe(true);
+        expect(passed(await pass(sourceId, optsWith(), "chat_open")).pending).toBe(false);
+        expect(passed(await pass(sourceId, optsWith(), "refresh")).pending).toBe(true);
     });
 
     test("a pass of a source whose row is gone writes nothing", async () => {
@@ -635,5 +809,324 @@ describe("the pending profile of a source", () => {
 
         expect(await pass(id)).toEqual({ kind: "gone" });
         expect(existsSync(join(sourcesDir, id))).toBe(false);
+    });
+});
+
+describe("a failed read of the items", () => {
+    test("stops the pass, and keeps each staged file and record", async () => {
+        const top = tmp("inflexa-pass-page-");
+        mkdirSync(join(top, "trial"));
+        writeFileSync(join(top, "trial", "a.csv"), "a");
+        const { sourceId } = add(join(top, "trial"));
+        passed(await pass(sourceId));
+        expect(staged(sourceId)).toEqual(["trial/a.csv"]);
+
+        // The read of the protected folders runs before the walk: a lost table there fails the first read of the items.
+        const broken = optsWith({
+            protectedFolders: () => {
+                db()._unsafeUnwrap().run("ALTER TABLE source_items RENAME TO source_items_gone");
+                return readProtectedFolders();
+            },
+        });
+        const outcome = await runPass(sourceId, "refresh", broken);
+
+        expect(outcome._unsafeUnwrapErr()).toMatchObject({ type: "store_failed" });
+        expect(staged(sourceId)).toEqual(["trial/a.csv"]);
+        expect(recordOf(sourceId, "trial/a.csv")?.sha256).toBe(sha256("a"));
+    });
+});
+
+describe("review regressions", () => {
+    test("K7: a file item uses its entry without duplicating its filename in records or skips", async () => {
+        const dir = folderWith({ "counts.csv": "ok", "reads.bam.part": "partial" });
+        const first = add(join(dir, "counts.csv"), false);
+        const second = add(join(dir, "reads.bam.part"), false, first.projectId);
+
+        const outcome = passed(await pass(first.sourceId));
+
+        expect(outcome.report.counts.path_rule ?? 0).toBe(0);
+        expect(staged(first.sourceId)).toEqual([first.entry]);
+        expect(recordOf(first.sourceId, first.entry)?.sha256).toBe(sha256("ok"));
+        expect(outcome.report.paths.quarantined).toEqual([second.entry]);
+    });
+
+    test("K4 + S2/R2/DB1: a failed refusal rename hides the source from views until a later pass completes cleanup", async () => {
+        const refusedDir = folderWith({ "counts.csv": "a" }, "data");
+        const first = add(refusedDir);
+        await pass(first.sourceId);
+        profiled(first.sourceId);
+        expect(
+            listViewSources(first.projectId)
+                ._unsafeUnwrap()
+                .map((s) => s.id),
+        ).toEqual([first.sourceId]);
+        const facts = statSync(refusedDir, { bigint: true });
+        const refusing: ProtectedFolders = {
+            ...(await readProtectedFolders()),
+            cliFolders: new Set([`${facts.dev}:${facts.ino}`]),
+            cliFoldersAndAbove: new Set([`${facts.dev}:${facts.ino}`]),
+        };
+        // A regular file at `.trash` makes `mkdir(.trash)` fail with EEXIST, simulating a failed rename.
+        writeFileSync(join(sourcesDir, first.sourceId, ".trash"), "block");
+        const order: string[] = [];
+        const watching: SourceRecords = {
+            ...records,
+            clearHashes: (id, paths) => {
+                order.push(`clear:${String(getSourceState(id)._unsafeUnwrap()?.state.profilePending ?? false)}`);
+                return records.clearHashes(id, paths);
+            },
+        };
+        const trackingPublish: PublishLock = (id, fn) => {
+            order.push("trash");
+            return noLock(id, fn);
+        };
+
+        const outcome = await runPass(
+            first.sourceId,
+            "chat_open",
+            optsWith({ records: watching, protectedFolders: () => Promise.resolve(refusing), publish: trackingPublish }),
+        );
+
+        expect(outcome._unsafeUnwrapErr()).toMatchObject({ type: "io_failed" });
+        expect(order).toEqual(["clear:true", "trash"]);
+        expect(getSourceState(first.sourceId)._unsafeUnwrap()?.state.profilePending).toBe(true);
+        expect(listViewSources(first.projectId)._unsafeUnwrap()).toEqual([]);
+        expect(recordOf(first.sourceId, "data/counts.csv")?.sha256).toBeNull();
+
+        rmSync(join(sourcesDir, first.sourceId, ".trash"), { force: true });
+        passed(await pass(first.sourceId, optsWith({ protectedFolders: () => Promise.resolve(refusing) }), "refresh"));
+        expect(staged(first.sourceId)).toEqual([]);
+        expect(recordOf(first.sourceId, "data/counts.csv")).toBeUndefined();
+        expect(
+            listViewSources(first.projectId)
+                ._unsafeUnwrap()
+                .map((s) => s.id),
+        ).toEqual([first.sourceId]);
+    });
+
+    test("B3-S2/K3: a refusal blocks the source before any cursor page read can fail", async () => {
+        const refusedDir = folderWith({ "counts.csv": "a" }, "data");
+        const first = add(refusedDir);
+        await pass(first.sourceId);
+        profiled(first.sourceId);
+        const facts = statSync(refusedDir, { bigint: true });
+        const refusing: ProtectedFolders = {
+            ...(await readProtectedFolders()),
+            cliFolders: new Set([`${facts.dev}:${facts.ino}`]),
+            cliFoldersAndAbove: new Set([`${facts.dev}:${facts.ino}`]),
+        };
+        const failingPage: SourceRecords = {
+            ...records,
+            page: () => errAsync({ type: "query_failed", op: "sourceFiles.readPage", cause: new Error("down") }),
+        };
+
+        const outcome = await runPass(first.sourceId, "refresh", optsWith({ records: failingPage, protectedFolders: () => Promise.resolve(refusing) }));
+
+        expect(outcome._unsafeUnwrapErr()).toMatchObject({ type: "store_failed" });
+        expect(getSourceState(first.sourceId)._unsafeUnwrap()?.blocked).toBe(true);
+        expect(listViewSources(first.projectId)._unsafeUnwrap()).toEqual([]);
+    });
+
+    test("B3-K4/DB1: after a failed refusal rename, an unreachable item keeps the source blocked until refusal cleanup finishes", async () => {
+        const refusedDir = folderWith({ "counts.csv": "a" }, "data");
+        const first = add(refusedDir);
+        await pass(first.sourceId);
+        profiled(first.sourceId);
+        const facts = statSync(refusedDir, { bigint: true });
+        const refusing: ProtectedFolders = {
+            ...(await readProtectedFolders()),
+            cliFolders: new Set([`${facts.dev}:${facts.ino}`]),
+            cliFoldersAndAbove: new Set([`${facts.dev}:${facts.ino}`]),
+        };
+        writeFileSync(join(sourcesDir, first.sourceId, ".trash"), "block");
+        const failed = await runPass(first.sourceId, "refresh", optsWith({ protectedFolders: () => Promise.resolve(refusing) }));
+        expect(failed._unsafeUnwrapErr()).toMatchObject({ type: "io_failed" });
+        expect(listViewSources(first.projectId)._unsafeUnwrap()).toEqual([]);
+
+        // Unblock `.trash`, then unplug the refused folder so the next pass sees it as unreachable and preserves its staged file.
+        rmSync(join(sourcesDir, first.sourceId, ".trash"), { force: true });
+        renameSync(refusedDir, `${refusedDir}-gone`);
+        passed(await pass(first.sourceId, optsWith({ protectedFolders: () => Promise.resolve(refusing) }), "refresh"));
+        expect(staged(first.sourceId)).toEqual(["data/counts.csv"]);
+        expect(getSourceState(first.sourceId)._unsafeUnwrap()?.blocked).toBe(true);
+        expect(listViewSources(first.projectId)._unsafeUnwrap()).toEqual([]);
+
+        // Once the folder returns, the next pass runs refusal cleanup and restores the source to the view.
+        renameSync(`${refusedDir}-gone`, refusedDir);
+        passed(await pass(first.sourceId, optsWith({ protectedFolders: () => Promise.resolve(refusing) }), "refresh"));
+        expect(staged(first.sourceId)).toEqual([]);
+        expect(getSourceState(first.sourceId)._unsafeUnwrap()?.blocked).toBe(false);
+        expect(
+            listViewSources(first.projectId)
+                ._unsafeUnwrap()
+                .map((s) => s.id),
+        ).toEqual([first.sourceId]);
+    });
+
+    test("B4-DB5: an unchanged refused item with no staged files or records does not mark profile_pending on chat_open", async () => {
+        const refusedDir = folderWith({ "counts.csv": "a" }, "data");
+        const first = add(refusedDir);
+        const facts = statSync(refusedDir, { bigint: true });
+        const refusing: ProtectedFolders = {
+            ...(await readProtectedFolders()),
+            cliFolders: new Set([`${facts.dev}:${facts.ino}`]),
+            cliFoldersAndAbove: new Set([`${facts.dev}:${facts.ino}`]),
+        };
+        await pass(first.sourceId, optsWith({ protectedFolders: () => Promise.resolve(refusing) }), "add");
+        profiled(first.sourceId);
+
+        const again = passed(await pass(first.sourceId, optsWith({ protectedFolders: () => Promise.resolve(refusing) }), "chat_open"));
+
+        expect(again.pending).toBe(false);
+        expect(getSourceState(first.sourceId)._unsafeUnwrap()?.state.profilePending).toBe(false);
+        expect(getSourceState(first.sourceId)._unsafeUnwrap()?.blocked).toBe(false);
+    });
+
+    test("DB3: publishing a batch of new files takes the publish lock once, not once per file", async () => {
+        const files: Record<string, string> = {};
+        for (let i = 0; i < 20; i++) files[`f${String(i).padStart(2, "0")}.csv`] = `row-${i}`;
+        const { sourceId } = add(folderWith(files));
+        let publishCalls = 0;
+        const counting: PublishLock = (id, fn) => {
+            publishCalls += 1;
+            return noLock(id, fn);
+        };
+
+        const outcome = passed(await pass(sourceId, optsWith({ publish: counting })));
+
+        expect(outcome.report.counts.staged).toBe(20);
+        expect(publishCalls).toBe(1);
+    });
+
+    test("DB4 + R7/DB8: more than PASS_PAGE_SIZE (1050) items and tombstones spools cleanly and persists all outcomes", async () => {
+        const total = 1050;
+        const top = tmp("inflexa-pass-db4-");
+        const projectId = newProject();
+        const refs: { id: string; path: string; isDir: boolean }[] = [];
+        for (let i = 0; i < total; i++) {
+            const p = join(top, `f${String(i).padStart(4, "0")}.csv`);
+            writeFileSync(p, `v${i}`);
+            refs.push({ id: randomUUIDv7(), path: p, isDir: false });
+        }
+        const added = addItems(projectId, refs, randomUUIDv7())._unsafeUnwrap();
+        if (added.sourceId === null) throw new Error("expected sourceId");
+        const sourceId = added.sourceId;
+
+        const first = passed(await pass(sourceId));
+        expect(first.report.counts.staged).toBe(total);
+        expect(readdirSync(join(sourcesDir, sourceId, ".staging"))).toEqual([]);
+        const firstPage = listItems(projectId, { limit: 1, offset: 0 })._unsafeUnwrap();
+        const lastPage = listItems(projectId, { limit: 1, offset: total - 1 })._unsafeUnwrap();
+        expect(firstPage.total).toBe(total);
+        expect(firstPage.items[0]?.outcome).toMatchObject({ state: "staged", stagedFiles: 1 });
+        expect(lastPage.items[0]?.outcome).toMatchObject({ state: "staged", stagedFiles: 1 });
+
+        for (const item of added.items) removeItem(projectId, item.id, Date.now())._unsafeUnwrap();
+        const second = passed(await pass(sourceId, optsWith(), "refresh"));
+        expect(second.report.counts.removed).toBe(total);
+        expect(listTombstones(sourceId, TOMBSTONES_FROM_START, 10)._unsafeUnwrap()).toEqual([]);
+        expect(readdirSync(join(sourcesDir, sourceId, ".staging"))).toEqual([]);
+        expect(staged(sourceId)).toEqual([]);
+        // Under C40 the empty mount directory is removed when its last file item leaves.
+        expect(readdirSync(join(sourcesDir, sourceId, "files"))).toEqual([]);
+    });
+
+    test("DB6: consecutive refused items batch into one clearHashes and one remove call", async () => {
+        const dir = folderWith(Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`r${String(i).padStart(2, "0")}.csv`, `v${i}`])), "refuse-batch");
+        const projectId = newProject();
+        const refs = Array.from({ length: 10 }, (_, i) => ({
+            id: randomUUIDv7(),
+            path: join(dir, `r${String(i).padStart(2, "0")}.csv`),
+            isDir: false,
+        }));
+        const added = addItems(projectId, refs, randomUUIDv7())._unsafeUnwrap();
+        if (added.sourceId === null) throw new Error("expected sourceId");
+        const sourceId = added.sourceId;
+        await pass(sourceId);
+        profiled(sourceId);
+
+        const facts = statSync(dir, { bigint: true });
+        const refusing: ProtectedFolders = {
+            ...(await readProtectedFolders()),
+            cliFolders: new Set([`${facts.dev}:${facts.ino}`]),
+            cliFoldersAndAbove: new Set([`${facts.dev}:${facts.ino}`]),
+        };
+        let clearCalls = 0;
+        let removeCalls = 0;
+        const counting: SourceRecords = {
+            ...records,
+            clearHashes: (id, paths) => {
+                clearCalls += 1;
+                return records.clearHashes(id, paths);
+            },
+            remove: (id, paths) => {
+                removeCalls += 1;
+                return records.remove(id, paths);
+            },
+        };
+
+        const outcome = passed(await pass(sourceId, optsWith({ records: counting, protectedFolders: () => Promise.resolve(refusing) }), "refresh"));
+
+        expect(outcome.report.counts.removed).toBe(10);
+        expect(clearCalls).toBe(1);
+        expect(removeCalls).toBe(1);
+        expect(staged(sourceId)).toEqual([]);
+    });
+
+    test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+        "DB4/S4: kept records under an early item pin its outcome across eviction at PASS_PAGE_SIZE",
+        async () => {
+            const top = tmp("inflexa-pass-keep-pin-");
+            const projectId = newProject();
+            const firstDir = join(top, "a0000");
+            mkdirSync(firstDir);
+            writeFileSync(join(firstDir, "secret.csv"), "keep-me");
+            const refs: { id: string; path: string; isDir: boolean }[] = [{ id: randomUUIDv7(), path: firstDir, isDir: true }];
+            // 1010 empty folder items push ReportBuilder.items past PASS_PAGE_SIZE (1000) after `a0000`.
+            for (let i = 1; i <= 1010; i++) {
+                const d = join(top, `z${String(i).padStart(4, "0")}`);
+                mkdirSync(d);
+                refs.push({ id: randomUUIDv7(), path: d, isDir: true });
+            }
+            const added = addItems(projectId, refs, randomUUIDv7())._unsafeUnwrap();
+            if (added.sourceId === null) throw new Error("expected sourceId");
+            const sourceId = added.sourceId;
+            await pass(sourceId);
+            chmodSync(join(firstDir, "secret.csv"), 0o000);
+
+            await pass(sourceId, optsWith(), "refresh");
+
+            const firstItem = added.items.find((i) => i.path === firstDir);
+            if (firstItem === undefined) throw new Error("expected firstDir item");
+            expect(itemOf(projectId, firstItem.id)?.outcome).toMatchObject({ state: "staged", stagedFiles: 1, stagedBytes: 7 });
+        },
+    );
+
+    test("T2: a failed rename of a tombstone leaves the source out of the view until a later pass completes revocation", async () => {
+        const dir = folderWith({ "counts.csv": "a" });
+        const { sourceId, itemId, projectId } = add(dir);
+        await pass(sourceId);
+        expect(
+            listViewSources(projectId)
+                ._unsafeUnwrap()
+                .map((s) => s.id),
+        ).toEqual([sourceId]);
+
+        removeItem(projectId, itemId, Date.now())._unsafeUnwrap();
+        // A regular file at `.trash` causes the tombstone rename to fail; the source stays out of the view.
+        writeFileSync(join(sourcesDir, sourceId, ".trash"), "block");
+        await pass(sourceId, optsWith(), "refresh");
+        expect(listViewSources(projectId)._unsafeUnwrap()).toEqual([]);
+        expect(listTombstones(sourceId, TOMBSTONES_FROM_START, 10)._unsafeUnwrap()).toHaveLength(1);
+
+        // Once the blocker is gone, the next pass revokes the entry, deletes the tombstone, and restores the source to the view.
+        rmSync(join(sourcesDir, sourceId, ".trash"), { force: true });
+        await pass(sourceId, optsWith(), "refresh");
+        expect(listTombstones(sourceId, TOMBSTONES_FROM_START, 10)._unsafeUnwrap()).toEqual([]);
+        expect(
+            listViewSources(projectId)
+                ._unsafeUnwrap()
+                .map((s) => s.id),
+        ).toEqual([sourceId]);
     });
 });

@@ -5,12 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 
-import { db } from "../../../db/primary.ts";
-import { attachSources, insertAnchor } from "../../../db/primary_mutation.ts";
-import { getAnalysis, listSourceRefsOfProject } from "../../../db/primary_query.ts";
+import { addItems, insertAnchor } from "../../../db/primary_mutation.ts";
+import { getAnalysis } from "../../../db/primary_query.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { createAnalysis } from "../../../modules/analysis/analysis.ts";
-import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
+import { freshDb, insertTestAnalysis, itemsOf } from "../../../test_support/db.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { MAX_BODY_BYTES } from "../../http.ts";
@@ -199,34 +198,27 @@ describe("DELETE /api/v1/projects/:projectId", () => {
         expect(analysisIds.map((id) => getAnalysis(id)._unsafeUnwrap()?.projectId)).toEqual([project.id, project.id]);
     });
 
-    test("scenario: an empty project goes with its source, whose cleanup is queued, a source of another project stays, and 404 after", async () => {
+    test("scenario: The delete of an empty project deletes its source, whose cleanup is queued, a source of another project stays, and 404 after", async () => {
         const project = projectBody.parse(await jsonBody(post({ name: "Liver" })));
         const other = projectBody.parse(await jsonBody(post({ name: "Kidney" })));
-        const own = { id: randomUUIDv7(), path: "/data/liver/counts", isDir: true };
-        const shared = { id: randomUUIDv7(), path: "/data/shared/ref", isDir: true };
-        attachSources(project.id, [own, shared])._unsafeUnwrap();
-        attachSources(other.id, [shared])._unsafeUnwrap();
+        const shared = "/data/shared/ref";
+        const own = addItems(
+            project.id,
+            [
+                { id: randomUUIDv7(), path: "/data/liver/counts", isDir: true },
+                { id: randomUUIDv7(), path: shared, isDir: true },
+            ],
+            randomUUIDv7(),
+        )._unsafeUnwrap();
+        addItems(other.id, [{ id: randomUUIDv7(), path: shared, isDir: true }], randomUUIDv7())._unsafeUnwrap();
 
         const deleted = await routes.request(`/${project.id}`, { method: "DELETE" });
 
         expect(deleted.status).toBe(200);
         expect(await deleted.json()).toEqual({ deleted: true });
-        expect(removed).toEqual([own.id]);
-        expect(
-            listSourceRefsOfProject(other.id, 10)
-                ._unsafeUnwrap()
-                .map((source) => source.path),
-        ).toEqual([shared.path]);
-        expect(
-            db()
-                ._unsafeUnwrap()
-                .query<{ path: string }, []>("SELECT path FROM sources ORDER BY path")
-                .all()
-                .map((row) => row.path),
-        ).toEqual([shared.path]);
-
-        const again = await routes.request(`/${project.id}`, { method: "DELETE" });
-        expect(again.status).toBe(404);
-        expect(await errorBody(again)).toHaveProperty("error", "not_found");
+        expect(removed).toEqual([own.sourceId ?? ""]);
+        expect(itemsOf(other.id).map((item) => item.path)).toEqual([shared]);
+        expect(itemsOf(project.id)).toEqual([]);
+        expect((await routes.request(`/${project.id}`)).status).toBe(404);
     });
 });

@@ -1,36 +1,35 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { randomUUIDv7 } from "bun";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import { Hono } from "hono";
+import { ok, okAsync } from "neverthrow";
 import { z } from "zod";
 
 import type { BusyReason } from "../../../api/analyses.ts";
-import { db } from "../../../db/primary.ts";
-import { attachSources, createProject, insertAnchor, writeSourceRefused, writeSourceState } from "../../../db/primary_mutation.ts";
-import { listSourceRefsOfProject } from "../../../db/primary_query.ts";
+import type { PassCause, PassReport } from "../../../api/sources.ts";
+import { addItems, createProject, insertAnchor, writeSourceState } from "../../../db/primary_mutation.ts";
+import { listTombstones, TOMBSTONES_FROM_START } from "../../../db/primary_query.ts";
 import { asStr256 } from "../../../lib/types.ts";
-import { lockProjects, SOURCE_CHANNEL } from "../../../modules/project/project.ts";
-import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
+import { lockProjects } from "../../../modules/project/project.ts";
+import type { PassOutcome, PassProgress } from "../../../modules/staging/pass.ts";
+import { freshDb, insertTestAnalysis, itemsOf } from "../../../test_support/db.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { idleBoot } from "../../../test_support/server.ts";
 import type { Project } from "../../../types/project.ts";
+import type { ServerBoot } from "../../boot.ts";
 import type { PoolRuntime, ServerEnv } from "../../http.ts";
 import { sourceRoutes, type SourceRouteOpts } from "../sources.ts";
-import type { PassCause, PassReport } from "../../../api/sources.ts";
-import type { PassOutcome, PassProgress } from "../../../modules/staging/pass.ts";
-import type { ServerBoot } from "../../boot.ts";
-import type { Querier } from "@inflexa-ai/harness/state/db.js";
-import { ok, okAsync } from "neverthrow";
 
 // The routes under their mount path, with no bearer check. The busy gate reads the turn registry and Postgres, the
 // copy probe reads the file system of the sources dir, and the queues of the sources run passes, thus each is a fake
-// here. The fake queue records each pass and each cleanup, and gives the progress that a test sets.
+// here. The fake queue records each pass and each trash of an entry, and gives the progress that a test sets.
 
-const queued: { passes: [string, PassCause][]; removes: string[]; progress: Map<string, PassProgress>; pending: Set<string>; gates: string[] } = {
+const queued: { passes: [string, PassCause][]; trashed: [string, string][]; progress: Map<string, PassProgress>; pending: Set<string>; gates: string[] } = {
     passes: [],
-    removes: [],
+    trashed: [],
     progress: new Map(),
     pending: new Set(),
     gates: [],
@@ -44,9 +43,9 @@ function fakeWork(onPass: (sourceId: string) => void = () => undefined, outcome:
             onPass(sourceId);
             return Promise.resolve(ok(outcome));
         },
-        remove: (sourceId) => {
-            queued.removes.push(sourceId);
-            return Promise.resolve();
+        trash: (sourceId, entry) => {
+            queued.trashed.push([sourceId, entry]);
+            return Promise.resolve(true);
         },
         progress: (sourceId) => queued.progress.get(sourceId) ?? null,
         pending: (sourceId) => queued.pending.has(sourceId),
@@ -55,7 +54,7 @@ function fakeWork(onPass: (sourceId: string) => void = () => undefined, outcome:
 
 const IDLE: SourceRouteOpts<PoolRuntime> = {
     busyReasons: () => Promise.resolve([]),
-    copyProbe: { sourcesDir: "/sources", clones: () => Promise.resolve(true), deviceOf: () => Promise.resolve(1) },
+    copyProbe: { sourcesDir: "/sources", links: () => Promise.resolve(true), deviceOf: () => Promise.resolve(1) },
     work: fakeWork(),
     profiles: () => okAsync([]),
     sandboxRefusal: (sourceId) => {
@@ -84,15 +83,13 @@ function appWith(opts: SourceRouteOpts<PoolRuntime> = IDLE, boot: ServerBoot<Poo
     return app;
 }
 
-/** A report of a pass with the counts and the paths that a test gives. */
-function reportOf(over: Partial<PassReport> = {}): PassReport {
+/** A report of a pass with the counts that a test gives. */
+function reportOf(counts: Partial<PassReport["counts"]> = {}): PassReport {
     return {
-        cause: "attach",
+        cause: "add",
         endedAt: "2026-12-16T10:00:00.000Z",
-        unreachable: null,
-        counts: { files: 3, staged: 3, unchanged: 0, removed: 0, kept: 0 },
+        counts: { files: 3, staged: 3, unchanged: 0, removed: 0, kept: 0, copied: 0, copiedBytes: 0, ...counts },
         paths: {},
-        ...over,
     };
 }
 
@@ -102,16 +99,26 @@ function post(app: Hono<ServerEnv<PoolRuntime>>, url: string, body: unknown): Pr
 
 const sourceView = z.looseObject({
     id: z.string(),
-    path: z.string(),
-    isDir: z.boolean(),
+    kind: z.literal("local"),
+    name: z.string(),
     state: z.looseObject({ kind: z.string() }),
+    itemCount: z.number(),
+    stagedBytes: z.number(),
+    copyWarning: z.string().nullable(),
     lastPassCounts: z.record(z.string(), z.number()).nullable(),
     profile: z.looseObject({ status: z.string() }).nullable().optional(),
     workPending: z.boolean(),
 });
-const sourceList = z.looseObject({ sources: z.array(sourceView), total: z.number(), mountLimit: z.number() });
-const attachedBody = z.looseObject({
-    attached: z.array(z.object({ id: z.string(), path: z.string(), isDir: z.boolean() })),
+const sourceList = z.looseObject({ sources: z.array(sourceView), total: z.number() });
+const itemList = z.looseObject({
+    items: z.array(z.object({ id: z.string(), entry: z.string(), path: z.string(), isDir: z.boolean(), state: z.looseObject({ kind: z.string() }) })),
+    total: z.number(),
+});
+/** The detail of one source: a source view with the report of its last pass. */
+const detailBody = z.looseObject({ lastPass: z.looseObject({ cause: z.string(), counts: z.record(z.string(), z.number()) }).nullable() });
+const addedBody = z.looseObject({
+    sourceId: z.string(),
+    items: z.array(z.object({ id: z.string(), path: z.string(), entry: z.string(), isDir: z.boolean() })),
     copyWarning: z.string().optional(),
 });
 
@@ -128,40 +135,18 @@ function project(name = "trial"): Project {
     return createProject({ name: asStr256(name), description: null, tags: [] })._unsafeUnwrap();
 }
 
-/** An id that sorts after each earlier id of the test, thus a tie of `attached_at` keeps the order of the attach. */
-let nextId = 0;
-function orderedId(): string {
-    nextId += 1;
-    return `00000000-0000-7000-8000-${String(nextId).padStart(12, "0")}`;
-}
-
-/** Attach the folder `path` to the project with no source rule, as migration 14 can leave a source. Gives the id. */
-function attachRaw(projectId: string, path: string): string {
-    const outcome = attachSources(projectId, [{ id: orderedId(), path, isDir: true }])._unsafeUnwrap();
-    const source = outcome.type === "attached" ? outcome.sources[0] : undefined;
-    if (source === undefined) throw new Error(`no attach of ${path}`);
-    return source.id;
-}
-
-/** {@link attachRaw} for each path of `paths`, in order. */
-function attachEach(projectId: string, paths: readonly string[]): void {
-    for (const path of paths) attachRaw(projectId, path);
-}
-
-/** The paths of `sources` rows, sorted. */
-function sourceRows(): string[] {
-    return db()
-        ._unsafeUnwrap()
-        .query<{ path: string }, []>("SELECT path FROM sources ORDER BY path")
-        .all()
-        .map((row) => row.path);
+/** Add the folder `path` to the Local files of the project with no source rule, as migration 14 can leave an item. */
+function addRaw(projectId: string, path: string): { sourceId: string; itemId: string } {
+    const outcome = addItems(projectId, [{ id: randomUUIDv7(), path, isDir: true }], randomUUIDv7())._unsafeUnwrap();
+    const item = outcome.items[0];
+    if (outcome.sourceId === null || item === undefined) throw new Error(`no add of ${path}`);
+    return { sourceId: outcome.sourceId, itemId: item.id };
 }
 
 beforeEach(() => {
     freshDb();
-    nextId = 0;
     queued.passes = [];
-    queued.removes = [];
+    queued.trashed = [];
     queued.progress.clear();
     queued.pending.clear();
     queued.gates = [];
@@ -173,284 +158,226 @@ afterEach(() => {
 });
 
 describe("GET /api/v1/projects/:projectId/sources", () => {
-    test("gives the sources newest attach first, with the mount limit, the state of each, and the counts of the last pass", async () => {
+    test("scenario: A new folder project has no source", async () => {
         const p = project();
-        const waiting = attachRaw(p.id, "/data/trial/a");
-        const ready = attachRaw(p.id, "/data/trial/b");
-        const refused = attachRaw(p.id, "/data/trial/c");
-        const foreign = attachRaw(p.id, "/data/trial/d");
-        const hidden = attachRaw(p.id, "/data/trial/.e");
-        const gone = attachRaw(p.id, "/data/trial/f");
-        const staging = attachRaw(p.id, "/data/trial/g");
-        const counts = { files: 3, staged: 3, unchanged: 0, removed: 0, kept: 0, dot: 1 };
-        writeSourceState(ready, SOURCE_CHANNEL, { stagedBytes: 12, reportJson: JSON.stringify(reportOf({ counts })) })._unsafeUnwrap();
-        writeSourceRefused(refused, SOURCE_CHANNEL, "not_real_path")._unsafeUnwrap();
-        writeSourceRefused(foreign, SOURCE_CHANNEL, "a_rule_of_a_later_build")._unsafeUnwrap();
-        writeSourceState(gone, SOURCE_CHANNEL, { stagedBytes: 5, reportJson: JSON.stringify(reportOf({ unreachable: "absent", counts })) })._unsafeUnwrap();
-        writeSourceState(staging, SOURCE_CHANNEL, { stagedBytes: 5, reportJson: JSON.stringify(reportOf({ counts })) })._unsafeUnwrap();
-        queued.progress.set(staging, { done: 2, total: null });
 
-        const response = await appWith().request(`/api/v1/projects/${p.id}/sources`);
+        const list = sourceList.parse(await jsonBody(appWith().request(`/api/v1/projects/${p.id}/sources`)));
 
-        expect(response.status).toBe(200);
-        const list = sourceList.parse(await jsonBody(response));
-        expect(list).toMatchObject({ total: 7, mountLimit: 64 });
-        expect(list.sources.map((source) => [source.id, source.state, source.lastPassCounts])).toEqual([
-            [staging, { kind: "staging", done: 2, total: 3 }, counts],
-            [gone, { kind: "unreachable", reason: "absent" }, counts],
-            [hidden, { kind: "refused", rule: "dot_segment" }, null],
-            [foreign, { kind: "refused", rule: "unresolved" }, null],
-            [refused, { kind: "refused", rule: "not_real_path" }, null],
-            [ready, { kind: "ready" }, counts],
-            [waiting, { kind: "staging", done: 0, total: null }, null],
-        ]);
+        expect(list).toMatchObject({ sources: [], total: 0 });
     });
 
-    test("scenario: a migrated project above the limit lists each source, with the mount limit", async () => {
+    test("gives the Local files source with its state, its item count, and the counts of the last pass", async () => {
         const p = project();
-        attachEach(
-            p.id,
-            Array.from({ length: 64 }, (_, index) => `/data/trial/s${index}`),
-        );
-        // Migration 14 can leave more than 64 links: it writes them with no cap.
-        const conn = db()._unsafeUnwrap();
-        for (let index = 64; index < 70; index++) {
-            const id = orderedId();
-            conn.query("INSERT INTO sources (id, created_at, updated_at, path, is_dir) VALUES (?, 1, 1, ?, 1)").run(id, `/data/trial/s${index}`);
-            conn.query("INSERT INTO project_sources (attached_at, project_id, source_id) VALUES (?, ?, ?)").run(Date.now(), p.id, id);
-        }
+        const { sourceId } = addRaw(p.id, "/data/trial/a");
+        addRaw(p.id, "/data/trial/b");
+        writeSourceState(sourceId, { stagedBytes: 3, reportJson: JSON.stringify(reportOf()), items: [] })._unsafeUnwrap();
 
-        const list = sourceList.parse(await jsonBody(appWith().request(`/api/v1/projects/${p.id}/sources?perPage=100`)));
+        const list = sourceList.parse(await jsonBody(appWith().request(`/api/v1/projects/${p.id}/sources`)));
 
-        expect(list.total).toBe(70);
-        expect(list.sources).toHaveLength(70);
-        expect(list.mountLimit).toBe(64);
+        expect(list.sources).toHaveLength(1);
+        expect(list.sources[0]).toMatchObject({ id: sourceId, name: "Local files", state: { kind: "ready" }, itemCount: 2, stagedBytes: 3, copyWarning: null });
+        expect(list.sources[0]?.lastPassCounts).toMatchObject({ files: 3, staged: 3 });
+    });
+
+    test("a pass that runs shows `staging` with its progress, and a last report with a copy gives the copy warning", async () => {
+        const p = project();
+        const { sourceId } = addRaw(p.id, "/data/trial/a");
+        writeSourceState(sourceId, { stagedBytes: 3, reportJson: JSON.stringify(reportOf({ copied: 2, copiedBytes: 2 })), items: [] })._unsafeUnwrap();
+        queued.progress.set(sourceId, { done: 1, total: null });
+
+        const [view] = sourceList.parse(await jsonBody(appWith().request(`/api/v1/projects/${p.id}/sources`))).sources;
+
+        expect(view?.state).toEqual({ kind: "staging", done: 1, total: 3 });
+        expect(view?.copyWarning).toContain("copied 2 files that it could not link");
     });
 
     test("names the project by its name, and 404 `not_found` for an unknown project", async () => {
-        const p = project("trial-42");
-        attachRaw(p.id, "/data/trial/a");
+        project("trial");
 
-        const byName = sourceList.parse(await jsonBody(appWith().request(`/api/v1/projects/${encodeURIComponent(p.name)}/sources`)));
-        expect(byName.sources.map((source) => source.path)).toEqual(["/data/trial/a"]);
+        expect((await appWith().request("/api/v1/projects/trial/sources")).status).toBe(200);
+        const response = await appWith().request("/api/v1/projects/gone/sources");
+        expect(response.status).toBe(404);
+        expect(await errorBody(response)).toHaveProperty("error", "not_found");
+    });
+});
 
-        const unknown = await appWith().request("/api/v1/projects/nope/sources");
-        expect(unknown.status).toBe(404);
-        expect(await errorBody(unknown)).toMatchObject({ error: "not_found", message: "Project not found." });
+describe("GET /api/v1/projects/:projectId/sources/:sourceId/items", () => {
+    test("gives the items in the order of their entries, with the state of their last pass or of the string rules", async () => {
+        const p = project();
+        const { sourceId, itemId: staged } = addRaw(p.id, "/data/trial/b");
+        const { itemId: hidden } = addRaw(p.id, "/data/.hidden");
+        const { itemId: fresh } = addRaw(p.id, "/data/trial/a");
+        writeSourceState(sourceId, {
+            stagedBytes: 1,
+            reportJson: JSON.stringify(reportOf()),
+            items: [{ itemId: staged, state: "staged", rule: null, reason: null, stagedFiles: 1, stagedBytes: 1, skippedFiles: 2, refusedFiles: 0 }],
+        })._unsafeUnwrap();
+
+        const list = itemList.parse(await jsonBody(appWith().request(`/api/v1/projects/${p.id}/sources/${sourceId}/items?page=0&perPage=2`)));
+
+        expect(list.total).toBe(3);
+        expect(list.items).toEqual([
+            { id: hidden, entry: ".hidden", path: "/data/.hidden", isDir: true, state: { kind: "refused", rule: "dot_segment" } },
+            { id: fresh, entry: "a", path: "/data/trial/a", isDir: true, state: { kind: "new" } },
+        ]);
+        const next = itemList.parse(await jsonBody(appWith().request(`/api/v1/projects/${p.id}/sources/${sourceId}/items?page=1&perPage=2`)));
+        expect(next.items.map((item) => [item.entry, item.state])).toEqual([
+            ["b", { kind: "ready", stagedFiles: 1, stagedBytes: 1, skippedFiles: 2, refusedFiles: 0 }],
+        ]);
+    });
+
+    test("404 `not_found` for a source of another project", async () => {
+        const p = project("trial");
+        const other = project("cohort");
+        const { sourceId } = addRaw(other.id, "/data/trial/a");
+
+        expect((await appWith().request(`/api/v1/projects/${p.id}/sources/${sourceId}/items`)).status).toBe(404);
     });
 });
 
 describe("POST /api/v1/projects/:projectId/sources", () => {
-    test("201 with the attached sources and no copy warning; a second attach of a path keeps its id", async () => {
+    test("scenarios: The first add makes the Local files source, and a clash gets the name of the parent folder; a second add of a path keeps its item", async () => {
         const p = project();
-        const dir = tmp();
-        mkdirSync(join(dir, "counts"));
-        writeFileSync(join(dir, "meta.tsv"), "x");
+        const x = tmp();
+        const y = tmp();
+        writeFileSync(join(x, "counts.csv"), "a");
+        writeFileSync(join(y, "counts.csv"), "b");
 
-        const response = await post(appWith(), `/api/v1/projects/${p.id}/sources`, { paths: [join(dir, "counts"), join(dir, "meta.tsv")] });
+        const first = addedBody.parse(await jsonBody(post(appWith(), `/api/v1/projects/${p.id}/sources`, { paths: [join(x, "counts.csv")] })));
+        const second = addedBody.parse(
+            await jsonBody(post(appWith(), `/api/v1/projects/${p.id}/sources`, { paths: [join(y, "counts.csv"), join(x, "counts.csv")] })),
+        );
 
-        expect(response.status).toBe(201);
-        const body = attachedBody.parse(await jsonBody(response));
-        expect(body.copyWarning).toBeUndefined();
-        expect(body.attached.map((source) => [source.path, source.isDir])).toEqual([
-            [join(dir, "counts"), true],
-            [join(dir, "meta.tsv"), false],
+        const xName = x.slice(x.lastIndexOf("/") + 1);
+        const yName = y.slice(y.lastIndexOf("/") + 1);
+        expect(first.items.map((item) => item.entry)).toEqual([`${xName}/counts.csv`]);
+        expect(second.sourceId).toBe(first.sourceId);
+        expect(second.items.map((item) => item.entry)).toEqual([`${yName}/counts.csv`, `${xName}/counts.csv`]);
+        expect(second.items[1]?.id).toBe(first.items[0]?.id);
+        expect(first.copyWarning).toBeUndefined();
+        expect(queued.passes).toEqual([
+            [first.sourceId, "add"],
+            [first.sourceId, "add"],
         ]);
-
-        const again = attachedBody.parse(await jsonBody(post(appWith(), `/api/v1/projects/${p.id}/sources`, { paths: [join(dir, "counts")] })));
-        expect(again.attached.map((source) => source.id)).toEqual(body.attached.slice(0, 1).map((source) => source.id));
-        expect(listSourceRefsOfProject(p.id, 10)._unsafeUnwrap()).toHaveLength(2);
-        // Each attach queues a pass of each source that it names, also of a source that the project held.
-        expect(queued.passes).toEqual([...body.attached.map((source): [string, PassCause] => [source.id, "attach"]), [again.attached[0]?.id ?? "", "attach"]]);
     });
 
-    test("gives the copy warning when the sources dir cannot clone, and attaches the source", async () => {
+    test("gives the copy warning when the sources dir cannot link, and adds the item", async () => {
         const p = project();
         const dir = tmp();
-        const copying = appWith({ ...IDLE, copyProbe: { ...IDLE.copyProbe, clones: () => Promise.resolve(false) } });
+        const copying = appWith({ ...IDLE, copyProbe: { ...IDLE.copyProbe, links: () => Promise.resolve(false) } });
 
-        const body = attachedBody.parse(await jsonBody(post(copying, `/api/v1/projects/${p.id}/sources`, { paths: [dir] })));
+        const body = addedBody.parse(await jsonBody(post(copying, `/api/v1/projects/${p.id}/sources`, { paths: [dir] })));
 
-        expect(body.copyWarning).toContain("cannot clone files");
-        expect(body.attached.map((source) => source.path)).toEqual([dir]);
+        expect(body.copyWarning).toContain("cannot link files");
+        expect(body.items.map((item) => item.path)).toEqual([dir]);
     });
 
-    test("400 `validation_error` with the path and the rule for a path that a rule refuses, and the project has no new source", async () => {
+    test("400 `validation_error` with the path and the rule for a path that a rule refuses, and the project has no item", async () => {
         const p = project();
         const dir = tmp();
         writeFileSync(join(dir, ".env"), "SECRET=1");
-        writeFileSync(join(dir, "ok.csv"), "x");
 
-        for (const [path, rule] of [
-            [join(dir, ".env"), "dot_segment"],
-            [join(dir, "gone"), "unresolved"],
-        ] as const) {
-            const response = await post(appWith(), `/api/v1/projects/${p.id}/sources`, { paths: [join(dir, "ok.csv"), path] });
-            expect(response.status).toBe(400);
-            expect(await errorBody(response)).toMatchObject({ error: "validation_error", details: { path, rule } });
-        }
-        const relative = await post(appWith(), `/api/v1/projects/${p.id}/sources`, { paths: ["data/counts.csv"] });
-        expect(relative.status).toBe(400);
-        expect((await errorBody(relative)).error).toBe("validation_error");
-        expect(sourceRows()).toEqual([]);
+        const response = await post(appWith(), `/api/v1/projects/${p.id}/sources`, { paths: [dir, join(dir, ".env")] });
+
+        expect(response.status).toBe(400);
+        expect(await errorBody(response)).toMatchObject({ error: "validation_error", details: { path: join(dir, ".env"), rule: "dot_segment" } });
+        expect(itemsOf(p.id)).toEqual([]);
     });
 
-    test("scenario: the 65th source is refused with 409 `too_many_sources`, the message asks for the folder, and the project keeps 64", async () => {
-        const p = project();
-        attachEach(
-            p.id,
-            Array.from({ length: 64 }, (_, index) => `/data/trial/s${index}`),
-        );
-        const dir = tmp();
-        writeFileSync(join(dir, "s65.csv"), "x");
-
-        const response = await post(appWith(), `/api/v1/projects/${p.id}/sources`, { paths: [join(dir, "s65.csv")] });
-
-        expect(response.status).toBe(409);
-        expect(await errorBody(response)).toEqual({
-            error: "too_many_sources",
-            message: "A project can hold at most 64 sources, and this one would hold 65. Name the folder that holds the files instead.",
-            details: { current: 64, requested: 1 },
-        });
-        expect(listSourceRefsOfProject(p.id, 100)._unsafeUnwrap()).toHaveLength(64);
-    });
-
-    test("404 `not_found` for an unknown project, and no source is written", async () => {
-        const dir = tmp();
-
-        const response = await post(appWith(), "/api/v1/projects/nope/sources", { paths: [dir] });
+    test("404 `not_found` for an unknown project, and no item is written", async () => {
+        const response = await post(appWith(), "/api/v1/projects/gone/sources", { paths: [tmp()] });
 
         expect(response.status).toBe(404);
-        expect(sourceRows()).toEqual([]);
+        expect(queued.passes).toEqual([]);
     });
 });
 
 describe("GET /api/v1/projects/:projectId/sources/:sourceId", () => {
     test("gives the source with the whole report of its last pass, or `null` before the first pass", async () => {
         const p = project();
-        const passed = attachRaw(p.id, "/data/trial/a");
-        const fresh = attachRaw(p.id, "/data/trial/b");
-        const report = reportOf({ counts: { files: 2, staged: 2, unchanged: 0, removed: 0, kept: 0, link: 1 }, paths: { link: ["ref.csv -> /data/other"] } });
-        writeSourceState(passed, SOURCE_CHANNEL, { stagedBytes: 7, reportJson: JSON.stringify(report) })._unsafeUnwrap();
+        const { sourceId } = addRaw(p.id, "/data/trial/a");
+        const before = detailBody.parse(await jsonBody(appWith().request(`/api/v1/projects/${p.id}/sources/${sourceId}`)));
+        expect(before.lastPass).toBeNull();
 
-        const detail = await jsonBody(appWith().request(`/api/v1/projects/${p.id}/sources/${passed}`));
-        expect(detail).toMatchObject({
-            id: passed,
-            path: "/data/trial/a",
-            state: { kind: "ready" },
-            stagedBytes: 7,
-            lastPassCounts: report.counts,
-            lastPass: report,
-        });
+        writeSourceState(sourceId, { stagedBytes: 3, reportJson: JSON.stringify(reportOf()), items: [] })._unsafeUnwrap();
+        const after = detailBody.parse(await jsonBody(appWith().request(`/api/v1/projects/${p.id}/sources/${sourceId}`)));
 
-        expect(await jsonBody(appWith().request(`/api/v1/projects/${p.id}/sources/${fresh}`))).toMatchObject({ id: fresh, lastPass: null });
+        expect(after.lastPass).toEqual(reportOf());
     });
 
     test("404 `not_found` for a source of another project", async () => {
-        const p = project("trial");
         const other = project("cohort");
-        const theirs = attachRaw(other.id, "/data/cohort/a");
+        const { sourceId } = addRaw(other.id, "/data/trial/a");
 
-        const response = await appWith().request(`/api/v1/projects/${p.id}/sources/${theirs}`);
-
-        expect(response.status).toBe(404);
-        expect(await errorBody(response)).toMatchObject({ error: "not_found", message: "Source not found." });
+        expect((await appWith().request(`/api/v1/projects/${project("trial").id}/sources/${sourceId}`)).status).toBe(404);
     });
 });
 
 describe("POST /api/v1/projects/:projectId/sources/:sourceId/refresh", () => {
     test("waits for the pass of the source, then gives the source with the report of that pass", async () => {
         const p = project();
-        const id = attachRaw(p.id, "/data/trial/a");
-        const report = reportOf({ cause: "refresh" });
-        const work = fakeWork((sourceId) => writeSourceState(sourceId, SOURCE_CHANNEL, { stagedBytes: 3, reportJson: JSON.stringify(report) })._unsafeUnwrap());
+        const { sourceId } = addRaw(p.id, "/data/trial/a");
+        const work = fakeWork((id) => writeSourceState(id, { stagedBytes: 3, reportJson: JSON.stringify(reportOf()), items: [] })._unsafeUnwrap());
 
-        const response = await appWith({ ...IDLE, work }, readyBoot).request(`/api/v1/projects/${p.id}/sources/${id}/refresh`, { method: "POST" });
+        const response = await appWith({ ...IDLE, work }, readyBoot).request(`/api/v1/projects/${p.id}/sources/${sourceId}/refresh`, { method: "POST" });
 
         expect(response.status).toBe(200);
-        expect(queued.passes).toEqual([[id, "refresh"]]);
-        expect(await jsonBody(response)).toMatchObject({ id, state: { kind: "ready" }, stagedBytes: 3, lastPass: report });
+        expect(queued.passes).toEqual([[sourceId, "refresh"]]);
+        expect(detailBody.parse(await jsonBody(response)).lastPass).toEqual(reportOf());
     });
 
-    test("scenario: a refresh with no sandbox image answers 409 `conflict` with the line of the gate, and no profile starts", async () => {
+    test("scenario: a refresh with no sandbox image answers 409 `conflict` with the line of the gate", async () => {
         const p = project();
-        const id = attachRaw(p.id, "/data/trial/a");
-        const pending: PassOutcome = { kind: "passed", report: reportOf({ cause: "refresh" }), pending: true };
-        const line = "The sandbox image is not installed. Run `inflexa sandbox pull` to download it.";
-        const opts: SourceRouteOpts<PoolRuntime> = { ...IDLE, work: fakeWork(() => undefined, pending), sandboxRefusal: () => Promise.resolve(line) };
+        const { sourceId } = addRaw(p.id, "/data/trial/a");
+        const pending: PassOutcome = { kind: "passed", report: reportOf(), pending: true };
+        const opts = { ...IDLE, work: fakeWork(undefined, pending), sandboxRefusal: () => Promise.resolve("The sandbox image is not installed.") };
 
-        const response = await appWith(opts, readyBoot).request(`/api/v1/projects/${p.id}/sources/${id}/refresh`, { method: "POST" });
+        const response = await appWith(opts, readyBoot).request(`/api/v1/projects/${p.id}/sources/${sourceId}/refresh`, { method: "POST" });
 
         expect(response.status).toBe(409);
-        expect(await errorBody(response)).toMatchObject({ error: "conflict", message: line });
-    });
-
-    test("a refresh whose pass leaves no profile pending asks no gate", async () => {
-        const p = project();
-        const id = attachRaw(p.id, "/data/trial/a");
-        const unchanged: PassOutcome = { kind: "passed", report: reportOf({ cause: "refresh" }), pending: false };
-
-        const response = await appWith({ ...IDLE, work: fakeWork(() => undefined, unchanged) }, readyBoot).request(
-            `/api/v1/projects/${p.id}/sources/${id}/refresh`,
-            {
-                method: "POST",
-            },
-        );
-
-        expect(response.status).toBe(200);
-        expect(queued.gates).toEqual([]);
-    });
-
-    test("404 `not_found` for a source of another project, and no pass runs", async () => {
-        const p = project("trial");
-        const theirs = attachRaw(project("cohort").id, "/data/cohort/a");
-
-        const response = await appWith(IDLE, readyBoot).request(`/api/v1/projects/${p.id}/sources/${theirs}/refresh`, { method: "POST" });
-
-        expect(response.status).toBe(404);
-        expect(queued.passes).toEqual([]);
+        expect(await errorBody(response)).toMatchObject({ error: "conflict", message: "The sandbox image is not installed." });
     });
 
     test("503 `unavailable` before the runtime is ready, because a pass needs the Postgres of the runtime", async () => {
         const p = project();
-        const id = attachRaw(p.id, "/data/trial/a");
+        const { sourceId } = addRaw(p.id, "/data/trial/a");
 
-        const response = await appWith().request(`/api/v1/projects/${p.id}/sources/${id}/refresh`, { method: "POST" });
+        const response = await appWith().request(`/api/v1/projects/${p.id}/sources/${sourceId}/refresh`, { method: "POST" });
 
         expect(response.status).toBe(503);
         expect(queued.passes).toEqual([]);
     });
 });
 
-describe("DELETE /api/v1/projects/:projectId/sources/:sourceId", () => {
-    test("detaches the source; the source goes with its last link, and stays while another project holds it", async () => {
-        const p = project("trial");
-        const other = project("cohort");
-        const own = attachRaw(p.id, "/data/trial/own");
-        const shared = attachRaw(p.id, "/data/shared/ref");
-        attachRaw(other.id, "/data/shared/ref");
+describe("DELETE /api/v1/projects/:projectId/sources/:sourceId/items/:itemId", () => {
+    test("scenario: A removed item is not mounted by the next work: the tombstone, the trash of its entry, then a pass", async () => {
+        const p = project();
+        const { sourceId, itemId } = addRaw(p.id, "/data/trial/a");
+        addRaw(p.id, "/data/trial/b");
 
-        for (const id of [own, shared]) {
-            const response = await appWith().request(`/api/v1/projects/${p.id}/sources/${id}`, { method: "DELETE" });
-            expect(response.status).toBe(200);
-            expect(await jsonBody(response)).toEqual({ detached: true });
-        }
+        const response = await appWith().request(`/api/v1/projects/${p.id}/sources/${sourceId}/items/${itemId}`, { method: "DELETE" });
 
-        expect(listSourceRefsOfProject(p.id, 10)._unsafeUnwrap()).toEqual([]);
-        expect(sourceRows()).toEqual(["/data/shared/ref"]);
-        // Only the source that no project holds after the detach gets its cleanup.
-        expect(queued.removes).toEqual([own]);
-        const again = await appWith().request(`/api/v1/projects/${p.id}/sources/${own}`, { method: "DELETE" });
+        expect(response.status).toBe(200);
+        expect(await jsonBody(response)).toEqual({ removed: true });
+        expect(itemsOf(p.id).map((item) => item.path)).toEqual(["/data/trial/b"]);
+        expect(
+            listTombstones(sourceId, TOMBSTONES_FROM_START, 10)
+                ._unsafeUnwrap()
+                .map((tombstone) => tombstone.id),
+        ).toEqual([itemId]);
+        expect(queued.trashed).toEqual([[sourceId, "a"]]);
+        expect(queued.passes).toEqual([[sourceId, "remove"]]);
+        const again = await appWith().request(`/api/v1/projects/${p.id}/sources/${sourceId}/items/${itemId}`, { method: "DELETE" });
         expect(again.status).toBe(404);
     });
 
-    test("409 `busy` with the reasons while work of an analysis of the project holds the mounts, and the source stays", async () => {
+    test("scenario: A remove during a run answers 409 `busy` with the reasons, and the item stays", async () => {
         const p = project();
         const now = Date.now();
         insertAnchor({ id: "anchor-1", createdAt: now, updatedAt: now, cachedPath: "/data/trial", markerWritten: false, lastSeen: now })._unsafeUnwrap();
         const analysisId = randomUUIDv7();
         insertTestAnalysis({ id: analysisId, createdAt: now, updatedAt: now, name: asStr256("qc"), slug: "qc", anchorId: "anchor-1", projectId: p.id });
-        const source = attachRaw(p.id, "/data/trial/a");
+        const { sourceId, itemId } = addRaw(p.id, "/data/trial/a");
         const asked: string[][] = [];
         const busy = appWith({
             ...IDLE,
@@ -460,56 +387,52 @@ describe("DELETE /api/v1/projects/:projectId/sources/:sourceId", () => {
             },
         });
 
-        const response = await busy.request(`/api/v1/projects/${p.id}/sources/${source}`, { method: "DELETE" });
+        const response = await busy.request(`/api/v1/projects/${p.id}/sources/${sourceId}/items/${itemId}`, { method: "DELETE" });
 
         expect(response.status).toBe(409);
         expect(await errorBody(response)).toEqual({
             error: "busy",
-            message: "Cannot detach a source while a run is in flight in the project.",
+            message: "Cannot remove an item while a run is in flight in the project.",
             details: { reasons: ["run"] },
         });
         expect(asked).toEqual([[analysisId]]);
-        expect(
-            listSourceRefsOfProject(p.id, 10)
-                ._unsafeUnwrap()
-                .map((ref) => ref.id),
-        ).toEqual([source]);
+        expect(itemsOf(p.id).map((item) => item.id)).toEqual([itemId]);
+        expect(queued.trashed).toEqual([]);
     });
 
     test("waits for the lock of the project", async () => {
         const p = project();
-        const source = attachRaw(p.id, "/data/trial/a");
+        const { sourceId, itemId } = addRaw(p.id, "/data/trial/a");
         const release = await lockProjects([p.id]);
         let settled = false;
 
-        const response = Promise.resolve(appWith().request(`/api/v1/projects/${p.id}/sources/${source}`, { method: "DELETE" })).then((r) => {
+        const response = Promise.resolve(appWith().request(`/api/v1/projects/${p.id}/sources/${sourceId}/items/${itemId}`, { method: "DELETE" })).then((r) => {
             settled = true;
             return r;
         });
-        // A free lock resolves in microtasks, thus a turn of the event loop shows that the detach waits.
+        // A free lock resolves in microtasks, thus a turn of the event loop shows that the remove waits.
         await new Promise<void>((resolve) => setImmediate(resolve));
         expect(settled).toBe(false);
-        expect(listSourceRefsOfProject(p.id, 10)._unsafeUnwrap()).toHaveLength(1);
+        expect(itemsOf(p.id)).toHaveLength(1);
 
         release();
         expect((await response).status).toBe(200);
-        expect(listSourceRefsOfProject(p.id, 10)._unsafeUnwrap()).toEqual([]);
+        expect(itemsOf(p.id)).toEqual([]);
     });
 });
 
 describe("the profile and the pending work of a source view", () => {
     test("gives the state of the profile from the harness and the work that the server holds", async () => {
         const p = project();
-        const profiled = attachRaw(p.id, "/data/trial/a");
-        const waiting = attachRaw(p.id, "/data/trial/b");
-        queued.pending.add(waiting);
+        const { sourceId } = addRaw(p.id, "/data/trial/a");
+        queued.pending.add(sourceId);
         const opts: SourceRouteOpts<PoolRuntime> = {
             ...IDLE,
             profiles: (_runtime, ids) => {
-                expect(ids).toEqual([waiting, profiled]);
+                expect(ids).toEqual([sourceId]);
                 return okAsync([
                     {
-                        sourceId: profiled,
+                        sourceId,
                         status: "failed",
                         error: "the sandbox stopped",
                         startedAt: null,
@@ -524,15 +447,14 @@ describe("the profile and the pending work of a source view", () => {
 
         const list = sourceList.parse(await jsonBody(appWith(opts, readyBoot).request(`/api/v1/projects/${p.id}/sources`)));
 
-        expect(list.sources.map((source) => [source.id, source.profile, source.workPending])).toEqual([
-            [waiting, null, true],
-            [profiled, { status: "failed", error: "the sandbox stopped", completedAt: "2026-12-16T10:00:00.000Z" }, false],
+        expect(list.sources.map((source) => [source.profile, source.workPending])).toEqual([
+            [{ status: "failed", error: "the sandbox stopped", completedAt: "2026-12-16T10:00:00.000Z" }, true],
         ]);
     });
 
     test("gives no profile before the runtime is ready", async () => {
         const p = project();
-        attachRaw(p.id, "/data/trial/a");
+        addRaw(p.id, "/data/trial/a");
 
         const list = sourceList.parse(await jsonBody(appWith().request(`/api/v1/projects/${p.id}/sources`)));
 
@@ -548,32 +470,32 @@ describe("the bound of the paths of a request", () => {
         const response = await post(appWith(), `/api/v1/projects/${p.id}/sources`, { paths });
 
         expect(response.status).toBe(400);
-        expect(listSourceRefsOfProject(p.id, 10)._unsafeUnwrap()).toEqual([]);
+        expect(itemsOf(p.id)).toEqual([]);
     });
 
     test("the probe answers 404 for a project that does not exist", async () => {
-        const response = await post(appWith(), "/api/v1/projects/gone/sources/clone-probe", { paths: ["/data/trial"] });
+        const response = await post(appWith(), "/api/v1/projects/gone/sources/link-probe", { paths: ["/data/trial"] });
 
         expect(response.status).toBe(404);
     });
 });
 
-describe("POST /api/v1/projects/:projectId/sources/clone-probe", () => {
-    test("gives the copy warning of the paths, refuses a path by the rules, and writes no source", async () => {
+describe("POST /api/v1/projects/:projectId/sources/link-probe", () => {
+    test("scenarios: A source on a different volume warns, and A refused path gets no probe; no item is written", async () => {
         const p = project();
         const dir = tmp();
         writeFileSync(join(dir, ".env"), "SECRET=1");
         const otherDevice = appWith({ ...IDLE, copyProbe: { ...IDLE.copyProbe, deviceOf: (path) => Promise.resolve(path === dir ? 2 : 1) } });
 
-        expect(await jsonBody(post(appWith(), `/api/v1/projects/${p.id}/sources/clone-probe`, { paths: [dir] }))).toEqual({ copyWarning: null });
+        expect(await jsonBody(post(appWith(), `/api/v1/projects/${p.id}/sources/link-probe`, { paths: [dir] }))).toEqual({ copyWarning: null });
         const warned = z
             .object({ copyWarning: z.string() })
-            .parse(await jsonBody(post(otherDevice, `/api/v1/projects/${p.id}/sources/clone-probe`, { paths: [dir] })));
+            .parse(await jsonBody(post(otherDevice, `/api/v1/projects/${p.id}/sources/link-probe`, { paths: [dir] })));
         expect(warned.copyWarning).toStartWith(`${dir} is on another volume than the data folder of Inflexa`);
 
-        const refused = await post(appWith(), `/api/v1/projects/${p.id}/sources/clone-probe`, { paths: [join(dir, ".env")] });
+        const refused = await post(appWith(), `/api/v1/projects/${p.id}/sources/link-probe`, { paths: [join(dir, ".env")] });
         expect(refused.status).toBe(400);
         expect(await errorBody(refused)).toMatchObject({ error: "validation_error", details: { rule: "dot_segment" } });
-        expect(sourceRows()).toEqual([]);
+        expect(itemsOf(p.id)).toEqual([]);
     });
 });

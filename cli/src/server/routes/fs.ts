@@ -3,7 +3,7 @@ import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import type { BigIntStats } from "node:fs";
 import { lstat, mkdir, realpath, stat } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { Hono, type Context } from "hono";
 import { err, ok, Result, ResultAsync } from "neverthrow";
@@ -42,15 +42,7 @@ import {
 import { addPin, recordRecentFile, removePin } from "../../db/primary_mutation.ts";
 // The SQLite error of the cli, aliased: `DbError` above is the Postgres error of the harness ledger.
 import type { DbError as LocalDbError } from "../../db/errors.ts";
-import {
-    getAnalysis,
-    listAnalysisPage,
-    listPins,
-    listRecentFiles,
-    listSourceRefsOfProject,
-    listSourcesOfProject,
-    type SourceRef,
-} from "../../db/primary_query.ts";
+import { getAnalysis, listAnalysisPage, listPins, listRecentFiles, listItems } from "../../db/primary_query.ts";
 import {
     compareEntries,
     countFolderEntries,
@@ -69,7 +61,7 @@ import { ASCII_LOWERCASE, ASCII_UPPERCASE, consistsOf, trimTrailing } from "../.
 import { ABSENT_CODES, contains, locateWorkspaceReadRoot } from "../../modules/analysis/boundary.ts";
 import { defaultOutputSubdir } from "../../modules/analysis/output.ts";
 import { extensionOf, fileKindOf, languageOf } from "../../modules/fs/file_kind.ts";
-import { SOURCE_CHANNEL } from "../../modules/project/project.ts";
+import { itemMarksOf } from "../../modules/project/project.ts";
 import {
     createSearchIndexCache,
     DEFAULT_SEARCH_LIMITS,
@@ -106,7 +98,6 @@ import {
     type OpenFile,
 } from "./files.ts";
 import { messageOf } from "../../lib/cause.ts";
-import { SOURCE_MARK_CAP } from "../../types/source.ts";
 
 /**
  * A place from which the server finds mounted volumes. A `parent` root is a folder whose entries are the candidates, for
@@ -194,8 +185,8 @@ const SEARCH_MAX_LIMIT = 200;
 /** The most recent files that one scope keeps, and the most that one read of a scope looks at. */
 const RECENT_FILES_CAP = 100;
 
-/** The most sources that the places read looks at. `count` still holds all of them. */
-const PLACE_SOURCES_CAP = 200;
+/** The most items of the Local files that the places read looks at. `count` still holds all of them. */
+const PLACE_ITEMS_CAP = 200;
 
 /** The most runs of the analysis section. */
 const PLACE_RUNS_CAP = 10;
@@ -227,37 +218,13 @@ type ListContext = {
     readonly identity: ProcessIdentity | null;
     /** The `hidden` value of the request. It sets the hidden rule of `itemCount`. */
     readonly hidden: boolean;
-    /** The canonical real path of each file source of the project of the analysis. */
-    readonly sourceFiles: ReadonlySet<string>;
-    /** The canonical real path of each folder source of the project of the analysis. */
-    readonly sourceFolders: ReadonlySet<string>;
+    /** The paths of the request that are an item of the Local files of the project of the analysis, or inside a folder item. */
+    readonly marked: ReadonlySet<string>;
 };
 
-/** True when the path is a source, or inside a folder source. A file source marks only its own path. */
-function isSourcePath(path: string, list: ListContext): boolean {
-    if (list.sourceFiles.has(path) || list.sourceFolders.has(path)) return true;
-    if (list.sourceFolders.size === 0) return false;
-    let current = path;
-    let parent = dirname(current);
-    while (parent !== current) {
-        if (list.sourceFolders.has(parent)) return true;
-        current = parent;
-        parent = dirname(current);
-    }
-    return false;
-}
-
-/** The files and the folders of the first `limit` sources of the project of an analysis. An analysis that is gone has none. */
-function sourcePathsOf(analysisId: string, limit: number): Result<{ files: Set<string>; folders: Set<string>; refs: SourceRef[] }, LocalDbError> {
-    return getAnalysis(analysisId).andThen((analysis) => {
-        const refs = analysis === null ? ok<SourceRef[], LocalDbError>([]) : listSourceRefsOfProject(analysis.projectId, limit);
-        return refs.map((sources) => {
-            const files = new Set<string>();
-            const folders = new Set<string>();
-            for (const source of sources) (source.isDir ? folders : files).add(source.path);
-            return { files, folders, refs: sources };
-        });
-    });
+/** The paths of `paths` that are an item of the project of an analysis, or inside a folder item. An analysis that is gone marks none. */
+function itemMarksOfAnalysis(analysisId: string, paths: readonly string[]): Result<Set<string>, LocalDbError> {
+    return getAnalysis(analysisId).andThen((analysis) => (analysis === null ? ok(new Set<string>()) : itemMarksOf(analysis.projectId, paths)));
 }
 
 async function entryView(entry: FolderEntry, list: ListContext, opts: FsRouteOpts): Promise<Omit<FolderEntryView, "origin">> {
@@ -283,7 +250,7 @@ async function entryView(entry: FolderEntry, list: ListContext, opts: FsRouteOpt
         writable: details.writable,
         hidden: entry.hidden,
         itemCount,
-        isSource: isSourcePath(entry.path, list),
+        isSource: list.marked.has(entry.path),
     };
 }
 
@@ -335,14 +302,15 @@ async function enrichEntries(
     hidden: boolean,
 ): Promise<Result<FolderEntryView[], Response>> {
     const analysisId = filterValue(c.req.query("analysisId"));
-    let sourceFiles = new Set<string>();
-    let sourceFolders = new Set<string>();
+    let marked = new Set<string>();
     let origins: Promise<ReadonlyMap<string, FileOrigin>> = Promise.resolve(new Map());
     if (analysisId !== undefined) {
-        const sources = sourcePathsOf(analysisId, SOURCE_MARK_CAP);
-        if (sources.isErr()) return err(internalError(c, sources.error, "read the sources of the project"));
-        sourceFiles = sources.value.files;
-        sourceFolders = sources.value.folders;
+        const marks = itemMarksOfAnalysis(
+            analysisId,
+            entries.map((entry) => entry.path),
+        );
+        if (marks.isErr()) return err(internalError(c, marks.error, "read the items of the project"));
+        marked = marks.value;
 
         const runtime = boot.runtime();
         if (runtime !== null) {
@@ -352,7 +320,7 @@ async function enrichEntries(
         }
     }
 
-    const list: ListContext = { identity, hidden, sourceFiles, sourceFolders };
+    const list: ListContext = { identity, hidden, marked };
     const queue = new PQueue({ concurrency: ENTRY_READ_WIDTH });
     const [views, originOf] = await Promise.all([Promise.all(entries.map((entry) => queue.add(() => entryView(entry, list, opts)))), origins]);
     return ok(views.map((view): FolderEntryView => ({ ...view, origin: originOf.get(view.path) ?? null })));
@@ -739,11 +707,9 @@ async function analysisPlaces(
     if (analysis.isErr()) return err(internalError(c, analysis.error, "read the analysis"));
     const root = await locateWorkspaceReadRoot(analysisId);
     if (root.isErr()) return err(internalError(c, root.error, "locate the workspace folder"));
-    const sources = sourcePathsOf(analysisId, PLACE_SOURCES_CAP);
-    if (sources.isErr()) return err(internalError(c, sources.error, "read the sources of the project"));
-    const sourceCount =
-        analysis.value === null ? ok(0) : listSourcesOfProject(analysis.value.projectId, SOURCE_CHANNEL, { limit: 0, offset: 0 }).map((page) => page.total);
-    if (sourceCount.isErr()) return err(internalError(c, sourceCount.error, "count the sources of the project"));
+    const listed = analysis.value === null ? ok({ items: [], total: 0 }) : listItems(analysis.value.projectId, { limit: PLACE_ITEMS_CAP, offset: 0 });
+    if (listed.isErr()) return err(internalError(c, listed.error, "read the items of the project"));
+    const refs = listed.value.items.map((row) => row.item);
 
     const items: PlaceItem[] = [];
     const workspace = root.value;
@@ -752,7 +718,7 @@ async function analysisPlaces(
     }
 
     const queue = new PQueue({ concurrency: ENTRY_READ_WIDTH });
-    const probed = await Promise.all(sources.value.refs.map((source) => queue.add(() => entryAt(source.path, source.isDir))));
+    const probed = await Promise.all(refs.map((item) => queue.add(() => entryAt(item.path, item.isDir))));
     const entries = probed.filter((entry) => entry !== null);
 
     const runtime = boot.runtime();
@@ -772,7 +738,7 @@ async function analysisPlaces(
               )
             : [];
 
-    const list: ListContext = { identity, hidden: false, sourceFiles: sources.value.files, sourceFolders: sources.value.folders };
+    const list: ListContext = { identity, hidden: false, marked: new Set(refs.map((item) => item.path)) };
     const [views, originOf, runPlaces] = await Promise.all([
         Promise.all(entries.map((entry) => queue.add(() => entryView(entry, list, opts)))),
         origins,
@@ -780,8 +746,8 @@ async function analysisPlaces(
     ]);
     items.push({
         kind: "sources",
-        label: "Sources",
-        count: sourceCount.value,
+        label: "Local files",
+        count: listed.value.total,
         entries: views.map((view): FolderEntryView => ({ ...view, origin: originOf.get(view.path) ?? null })),
     });
     items.push(...runPlaces);
@@ -1088,7 +1054,7 @@ export function fsRoutes(boot: ServerBoot<PoolRuntime>, opts: FsRouteOpts = DEFA
         const made = await ResultAsync.fromPromise(mkdir(path), (cause) => cause);
         if (made.isErr()) return makeFolderError(c, path, made.error);
         const entry: FolderEntry = { name: name.value, path, kind: "folder", hidden: name.value.startsWith(".") };
-        const list: ListContext = { identity, hidden: false, sourceFiles: new Set(), sourceFolders: new Set() };
+        const list: ListContext = { identity, hidden: false, marked: new Set() };
         return c.json({ ...(await entryView(entry, list, opts)), origin: null } satisfies FolderEntryView, 201);
     });
 

@@ -592,6 +592,11 @@ export type StackPaths = {
     readonly licenseRecordPath: string;
     /** The bundles of Inflexa Pro: `<root>/gui/<version>/`. Channel-aware, because a server deletes each bundle that it does not serve. */
     readonly guiDir: string;
+    /**
+     * The SQLite database. Channel-aware, because a source row names a staged tree in the sources dir of one channel, and
+     * because a dev build must never migrate the database of an installed binary.
+     */
+    readonly dbPath: string;
 };
 
 /**
@@ -617,6 +622,7 @@ export function stackPaths(root: string, fixedRoot: string, channel: string | un
     const serverLogFile = dev ? "server.dev.log" : "server.log";
     const licenseRecordFile = dev ? "license.dev.json" : "license.json";
     const guiDirName = dev ? "gui-dev" : "gui";
+    const dbFile = dev ? "agent.dev.db" : "agent.db";
     return {
         cliproxyConfigPath: join(root, proxyDir, "config.yaml"),
         cliproxyAuthDir: join(root, proxyDir, "auth"),
@@ -631,6 +637,7 @@ export function stackPaths(root: string, fixedRoot: string, channel: string | un
         serverLogPath: join(fixedRoot, "logs", serverLogFile),
         licenseRecordPath: join(root, licenseRecordFile),
         guiDir: join(root, guiDirName),
+        dbPath: join(root, dbFile),
     };
 }
 
@@ -664,7 +671,7 @@ export const stackError: string | null = stackConfig.error;
 export const env = Object.freeze({
     /** The data root of Inflexa (see {@link dataRoot}): the database, the logs, the package store, and the server files are in it. */
     dataDir: dataRoot.path,
-    dbPath: join(dataRoot.path, "agent.db"),
+    dbPath: stackDirs.dbPath,
     logDir: join(dataRoot.path, "logs"),
     /** The OAuth tokens of the MCP servers when the macOS Keychain is not available: a `0600` file, keyed by endpoint. */
     mcpTokensPath: join(dataRoot.path, "mcp-tokens.json"),

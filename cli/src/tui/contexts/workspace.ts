@@ -35,7 +35,7 @@ export type Workspace = {
     /** The home folder of the analysis, from the same read. `null` until it lands, and when the anchor row is gone. */
     anchor: AnchorView | null;
     /** The count of the sources of the project of the analysis, from the same read. `null` until it lands. */
-    sourceCount: number | null;
+    itemCount: number | null;
     /** Push a modal (picker / prompt / results) onto the dialog stack. */
     openDialog: (render: () => JSX.Element) => void;
     /** Pop the top modal. */
@@ -118,7 +118,7 @@ export function createWorkspace(init: WorkspaceInit, opts: WorkspaceOpts = DEFAU
             setStore("analysis", reconcile(toAnalysis(detail)));
             setStore("project", reconcile(detail.project));
             setStore("anchor", reconcile(detail.anchor));
-            setStore("sourceCount", detail.sourceCount);
+            setStore("itemCount", detail.itemCount);
         });
     const [store, setStore] = createStore<Workspace>({
         analysis: init.analysis,
@@ -126,7 +126,7 @@ export function createWorkspace(init: WorkspaceInit, opts: WorkspaceOpts = DEFAU
         workingDir: init.workingDir,
         project: null,
         anchor: null,
-        sourceCount: null,
+        itemCount: null,
         openDialog: init.openDialog,
         closeDialog: init.closeDialog,
         quit: init.quit,
@@ -140,7 +140,7 @@ export function createWorkspace(init: WorkspaceInit, opts: WorkspaceOpts = DEFAU
             // leaves that abort to the Chat effect on `sessionId` (resetHotState).
             if (!prev || prev.id !== analysis.id) opts.abortTurn();
             if (prev?.id === analysis.id) setStore({ analysis, sessionId: threadId, workingDir });
-            else setStore({ analysis, sessionId: threadId, workingDir, project: null, anchor: null, sourceCount: null });
+            else setStore({ analysis, sessionId: threadId, workingDir, project: null, anchor: null, itemCount: null });
             // Read again for the same analysis too: a set-project or a rename swaps in place.
             void refreshScope(analysis.id, true);
         },

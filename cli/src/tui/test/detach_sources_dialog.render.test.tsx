@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { testRender } from "@opentui/solid";
 
-import type { SourceList, SourceView } from "../../api/sources.ts";
+import type { ItemList, ItemView, SourceList, SourceView } from "../../api/sources.ts";
 import type { ClientOpts } from "../../client/api.ts";
 import { asStr256 } from "../../lib/types.ts";
 import { fakeClient } from "../../test_support/fake_client.ts";
@@ -17,27 +17,37 @@ import { openDetachSources } from "../commands.tsx";
 import type { Analysis } from "../../types/analysis.ts";
 import { isWhitespace } from "../../lib/text.ts";
 
-// The flat list of the sources drives the REAL `analysis.remove-input` flow, which detaches sources of the project,
-// against a fake client of the server, which lists the sources and records each detach. The server's own detach is
-// tested in `server/routes/test/sources.test.ts`.
+// The flat list of the Local files drives the REAL `analysis.remove-input` flow, which removes items of the project,
+// against a fake client of the server, which lists the source and its items and records each remove. The server's own
+// remove is tested in `server/routes/test/sources.test.ts`.
 
 const analysis: Analysis = { id: "a1", createdAt: 0, updatedAt: 0, name: asStr256("rna-seq"), slug: "rna-seq", anchorId: "anchor-1", projectId: "p1" };
 
 let anchorDir = "";
 let outsideDir = "";
-let sources: SourceView[] = [];
+let sources: ItemView[] = [];
 
-function sourceView(id: string, path: string, isDir: boolean): SourceView {
+const localFiles: SourceView = {
+    id: "src1",
+    kind: "local",
+    name: "Local files",
+    state: { kind: "ready" },
+    itemCount: 3,
+    stagedFiles: 0,
+    stagedBytes: 0,
+    sizeAlert: false,
+    copyWarning: null,
+    lastPassCounts: null,
+    workPending: false,
+};
+
+function sourceView(id: string, path: string, isDir: boolean): ItemView {
     return {
         id,
+        entry: path.slice(path.lastIndexOf("/") + 1),
         path,
         isDir,
-        attachedAt: "2026-10-01T00:00:00.000Z",
-        state: { kind: "ready" },
-        stagedBytes: 0,
-        sizeAlert: false,
-        lastPassCounts: null,
-        workPending: false,
+        state: { kind: "ready", stagedFiles: 1, stagedBytes: 1, skippedFiles: 0, refusedFiles: 0 },
     };
 }
 
@@ -64,12 +74,16 @@ afterEach(() => {
 /** A fake server that lists `sources` and detaches a source, or refuses each detach with `refusal`. */
 function server(refusal: { status: number; body: unknown } | null = null): { opts: ClientOpts; detaches: () => string[] } {
     const client = fakeClient((req) => {
-        if (req.method === "GET" && req.path.startsWith(`/api/v1/projects/${analysis.projectId}/sources`)) {
-            const list: SourceList = { sources, total: sources.length, page: 0, perPage: 200, hasMore: false, mountLimit: 64 };
+        if (req.method === "GET" && req.path.startsWith(`/api/v1/projects/${analysis.projectId}/sources/src1/items`)) {
+            const list: ItemList = { items: sources, total: sources.length, page: 0, perPage: 200, hasMore: false };
             return { status: 200, body: list };
         }
-        if (req.method === "DELETE" && req.path.startsWith(`/api/v1/projects/${analysis.projectId}/sources/`)) {
-            return refusal ?? { status: 200, body: { detached: true } };
+        if (req.method === "GET" && req.path.startsWith(`/api/v1/projects/${analysis.projectId}/sources`)) {
+            const list: SourceList = { sources: [localFiles], total: 1, page: 0, perPage: 200, hasMore: false };
+            return { status: 200, body: list };
+        }
+        if (req.method === "DELETE" && req.path.startsWith(`/api/v1/projects/${analysis.projectId}/sources/src1/items/`)) {
+            return refusal ?? { status: 200, body: { removed: true } };
         }
         return { status: 404, body: { error: "not_found", message: `No route for ${req.method} ${req.path}.` } };
     });
@@ -105,7 +119,7 @@ async function openList(workspace: Workspace, opts: ClientOpts): Promise<void> {
     await openDetachSources({ ...workspace, openDialog: (render) => dialogPush(render) }, opts);
 }
 
-describe("the flat list of the sources", () => {
+describe("the flat list of the Local files", () => {
     test("names each source by its path, marking a directory", async () => {
         const s = server();
         const setup = await testRender(dialogHostNode(ws()), { width: 120, height: 26 });

@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { randomUUIDv7 } from "bun";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { homedir, tmpdir, userInfo } from "node:os";
@@ -12,7 +11,6 @@ import { z } from "zod";
 import type { ApiError } from "../../../api/common.ts";
 import { addPin, deleteAnalysis, insertAnchor, recordAnalysisActivity, recordRecentFile } from "../../../db/primary_mutation.ts";
 import { db } from "../../../db/primary.ts";
-import { getAnalysis } from "../../../db/primary_query.ts";
 import { entryDetails } from "../../../lib/folder_listing.ts";
 import { subsequenceScore } from "../../../lib/fuzzy.ts";
 import type { LockOutcome } from "../../../lib/lock.ts";
@@ -662,8 +660,9 @@ describe("GET /api/v1/fs/list isSource and origin", () => {
         expect(facts(without)).toEqual(facts(withAnalysis));
     });
 
-    test("500 `internal_error` when the read of the sources of the project fails, with no ledger read", async () => {
-        db()._unsafeUnwrap().run("ALTER TABLE project_sources RENAME TO project_sources_unreadable");
+    test("500 `internal_error` when the read of the items of the project fails, with no ledger read", async () => {
+        writeFileSync(join(outside, "a.csv"), "x");
+        db()._unsafeUnwrap().run("ALTER TABLE sources RENAME TO sources_unreadable");
         const response = await listWith(readyBoot).request(`/list?path=${encodeURIComponent(outside)}&analysisId=a1`);
         expect(response.status).toBe(500);
         expect(await errorBody(response)).toHaveProperty("error", "internal_error");
@@ -2383,7 +2382,7 @@ describe("GET /api/v1/fs/places", () => {
 
             expect(itemsOf(body, "analysis")).toEqual([
                 { kind: "workspace", label: "Study", path: workspace },
-                { kind: "sources", label: "Sources", count: 0, entries: [] },
+                { kind: "sources", label: "Local files", count: 0, entries: [] },
                 { kind: "run", label: "r1", path: join(workspace, "runs", "r1") },
                 { kind: "step", label: "s1", path: join(workspace, "runs", "r1", "s1") },
             ]);
@@ -2465,24 +2464,19 @@ describe("GET /api/v1/fs/places", () => {
             expect(sources.entries[0]).toMatchObject({ name: "a.csv", path: join(root, "a.csv"), isSource: true, kind: "table", type: "file" });
         });
 
-        test("gives the entries of the first 200 sources, the newest attach first, and the count of all of them", async () => {
-            // Only migration 14 leaves a project above 64 sources, thus the rows go in with SQL.
-            const projectId = getAnalysis("a1")._unsafeUnwrap()?.projectId ?? "";
-            const conn = db()._unsafeUnwrap();
+        test("gives the entries of the first 200 items in the order of their entries, and the count of all of them", async () => {
             for (let i = 0; i < 205; i += 1) {
                 const path = join(root, `in-${String(i).padStart(3, "0")}.csv`);
                 writeFileSync(path, "x");
-                const id = randomUUIDv7();
-                conn.query("INSERT INTO sources (id, created_at, updated_at, path, is_dir) VALUES (?, 1, 1, ?, 0)").run(id, path);
-                conn.query("INSERT INTO project_sources (attached_at, project_id, source_id) VALUES (?, ?, ?)").run(i, projectId, id);
+                attachTestSource("a1", path, false);
             }
 
             const sources = sourcesOf(await places("?analysisId=a1"));
 
             expect(sources.count).toBe(205);
             expect(sources.entries).toHaveLength(200);
-            expect(sources.entries.some((entry) => entry.name === "in-204.csv")).toBe(true);
-            expect(sources.entries.some((entry) => entry.name === "in-004.csv")).toBe(false);
+            expect(sources.entries.some((entry) => entry.name === "in-000.csv")).toBe(true);
+            expect(sources.entries.some((entry) => entry.name === "in-204.csv")).toBe(false);
         });
 
         test("reads the runs one time and the origins one time for a request", async () => {
@@ -2500,8 +2494,8 @@ describe("GET /api/v1/fs/places", () => {
             expect(originCalls).toBe(1);
         });
 
-        test("500 `internal_error` when the sources cannot be read", async () => {
-            const read = spyOn(await import("../../../db/primary_query.ts"), "listSourceRefsOfProject").mockImplementation(() =>
+        test("500 `internal_error` when the items cannot be read", async () => {
+            const read = spyOn(await import("../../../db/primary_query.ts"), "listItems").mockImplementation(() =>
                 err({ type: "query_failed", op: "test", cause: "down" }),
             );
             try {

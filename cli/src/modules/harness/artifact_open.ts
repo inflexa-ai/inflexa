@@ -1,21 +1,21 @@
 import { randomUUIDv7 } from "bun";
 import { chmod, mkdir, readdir, rm, stat } from "node:fs/promises";
 import { basename, dirname, extname, join, posix } from "node:path";
-import { makeLocalAuth, type AgentSession } from "@inflexa-ai/harness";
+import { makeLocalAuth, type AgentSession, type ProjectView, type ResolveProjectView } from "@inflexa-ai/harness";
 import { validatePath } from "@inflexa-ai/harness/tools/lib/path-validation";
 import { openBelow } from "@inflexa-ai/harness/workspace/confined-open.js";
 import { createReadAccess, type OpenedTarget, type ReadAccess, type ReadTarget } from "@inflexa-ai/harness/workspace/read-access.js";
 import { err, ok, type Result, type ResultAsync } from "neverthrow";
 
-import { getAnalysis, getViewSource } from "../../db/primary_query.ts";
+import { getAnalysis, getItemOfRecordPath } from "../../db/primary_query.ts";
 import { env } from "../../lib/env.ts";
 import { mkdirResultAsync, pathExistsAsync, writeFileResultAsync } from "../../lib/fs.ts";
 import { getLogger, harnessLogger } from "../../lib/log.ts";
 import { pinnedFolder } from "../../lib/paths.ts";
 import { ASCII_DIGITS, ASCII_LOWERCASE, ASCII_UPPERCASE } from "../../lib/text.ts";
 import { resolveWorkspaceRootPort, workspaceRootForAnalysisId } from "../analysis/output.ts";
-import { resolveProjectViewPort, SOURCE_CHANNEL } from "../project/project.ts";
-import { DEFAULT_CLONE_OPTS, stageFromDescriptor, type CloneOpts } from "../staging/clone.ts";
+import { resolveProjectViewPort } from "../project/project.ts";
+import { copyFromDescriptor } from "../staging/link.ts";
 import { checkSourcePath, readProtectedFolders } from "../staging/rules.ts";
 import type { OpenTarget } from "../../types/session.ts";
 
@@ -124,7 +124,6 @@ export type AgentPathOpts = {
     readonly readAccess: ReadAccess;
     /** The private copies of the documents of an agent, one folder for each copy. */
     readonly previewsDir: string;
-    readonly clone: CloneOpts;
     /** The clock of the removal of the previews. */
     readonly now: () => number;
 };
@@ -137,9 +136,33 @@ export const DEFAULT_AGENT_PATH_OPTS: AgentPathOpts = {
         logger: harnessLogger("server"),
     }),
     previewsDir: env.previewsDir,
-    clone: DEFAULT_CLONE_OPTS,
     now: Date.now,
 };
+
+/**
+ * Wrap `opts` with a request-scoped project-view cache so resolving a multi-entry gallery reads SQLite's project view
+ * once per distinct `ask` set instead of twice per entry (`resolve` + `stat`). Leaves custom test `readAccess` untouched.
+ */
+export function scopedAgentPathOpts(opts: AgentPathOpts): AgentPathOpts {
+    if (opts.readAccess !== DEFAULT_AGENT_PATH_OPTS.readAccess) return opts;
+    const views = new Map<string, Promise<ProjectView>>();
+    const cachedView: ResolveProjectView = (session, ask) => {
+        const key = `${JSON.stringify(session.scope)}\0${ask?.analysisIds.join("\0") ?? ""}`;
+        const hit = views.get(key);
+        if (hit !== undefined) return hit;
+        const pending = resolveProjectViewPort(session, ask);
+        views.set(key, pending);
+        return pending;
+    };
+    return {
+        ...opts,
+        readAccess: createReadAccess({
+            resolveWorkspaceRoot: resolveWorkspaceRootPort,
+            resolveProjectView: cachedView,
+            logger: harnessLogger("server"),
+        }),
+    };
+}
 
 /** A preview older than this goes at the next start of the server or at the next preview. */
 const PREVIEW_TTL_MS = 24 * 60 * 60 * 1000;
@@ -229,17 +252,18 @@ function displayOf(target: ReadTarget): string | null {
 }
 
 /**
- * The original of a staged path: the stored path of its source, the folder that holds the file, and the path below
- * that folder, or `null` when there is none.
+ * The original of a staged path: the stored path of the item whose entry starts the path, the folder that holds the
+ * file, and the path below that folder, or `null` when there is none. The entry maps to its item before the open, thus
+ * a path `/project/{sourceId}/{entry}/...` opens the file of the person, never a staged entry.
  */
 function originalOf(sourceId: string, relative: string): { sourcePath: string; base: string; relative: string } | null {
-    const source = getViewSource(sourceId, SOURCE_CHANNEL).unwrapOr(null);
-    if (source === null) return null;
     // The walk stages no dot entry, thus a dot segment names no original.
     if (relative.split("/").some((segment) => segment.startsWith("."))) return null;
-    if (source.isDir) return { sourcePath: source.path, base: source.path, relative };
-    // A file source stages its one file at `files/{base name}`.
-    return relative === basename(source.path) ? { sourcePath: source.path, base: dirname(source.path), relative } : null;
+    const item = getItemOfRecordPath(sourceId, relative).unwrapOr(null);
+    if (item === null) return null;
+    if (!item.isDir) return relative === item.entry ? { sourcePath: item.path, base: dirname(item.path), relative: basename(item.path) } : null;
+    const below = relative === item.entry ? "" : relative.slice(item.entry.length + 1);
+    return { sourcePath: item.path, base: item.path, relative: below };
 }
 
 async function readyOf(opened: OpenedTarget, opts: AgentPathOpts): Promise<AgentPath> {
@@ -286,7 +310,7 @@ function previewName(base: string, id: string): string {
 }
 
 /**
- * A private copy of an agent document: a clone of the descriptor of the decision, or a copy from it, into a new folder
+ * A private copy of an agent document: a copy from the descriptor of the decision into a new folder
  * of the previews dir (`0700`), with the mode `0444`. An agent can swap the file for a link after the decision, and
  * the copy keeps the bytes and the type of the decision.
  */
@@ -305,7 +329,7 @@ async function previewOf(opened: OpenedTarget, opts: AgentPathOpts): Promise<Age
         getLogger("server").warn({ err: cause, folder }, "could not make the folder of a preview");
         return { type: "degraded", path: null, reason: "unresolved" };
     }
-    const staged = await stageFromDescriptor(opened.handle, opened.stats.size, folder, name, opts.clone);
+    const staged = await copyFromDescriptor(opened.handle, opened.stats.size, join(folder, name));
     if (staged.isErr()) {
         getLogger("server").warn({ err: staged.error.cause, folder }, "could not copy a preview");
         await rm(folder, { recursive: true, force: true });

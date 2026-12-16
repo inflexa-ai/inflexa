@@ -5,15 +5,18 @@ import { randomUUIDv7 } from "bun";
 import { err, ok, type Result } from "neverthrow";
 import PQueue from "p-queue";
 
-import type { SourceRef } from "../../db/primary_query.ts";
 import { dataRoot, env } from "../../lib/env.ts";
 import { isRemovedCodePoint } from "../../lib/project_name.ts";
-import type { SourceRule } from "../../types/source.ts";
+import { RECORD_KEY_MAX_BYTES } from "../../lib/source_entry.ts";
+import type { ItemRef, SourceRule } from "../../types/source.ts";
 
 /** A path that the rules let in: its canonical real path, and whether it is a folder. */
 export type CheckedSource = { realPath: string; isFolder: boolean };
 
-/** The `(st_dev, st_ino)` of a folder, as one string, thus a second path to one folder compares equal. */
+/**
+ * The `(st_dev, st_ino)` of a folder, as one string, thus a second path to one folder compares equal. The stat is
+ * `bigint`, because a 64-bit inode number of NTFS, XFS, or Btrfs loses bits in a double, and two folders compare equal.
+ */
 type Identity = string;
 
 /** The folders that the rules protect, read from the disk at each check, thus a moved data root counts. */
@@ -34,7 +37,7 @@ export type ProtectedFolders = {
 const DEFAULT_PROTECTED_PATHS = { home: homedir(), cli: [dataRoot.path, dataRoot.defaultPath, dirname(env.configPath)] } as const;
 
 async function identityOf(path: string): Promise<Identity | null> {
-    return stat(path).then(
+    return stat(path, { bigint: true }).then(
         (facts) => `${facts.dev}:${facts.ino}`,
         () => null,
     );
@@ -70,16 +73,13 @@ export async function readProtectedFolders(paths: { home: string; cli: readonly 
     };
 }
 
-/** The most bytes of a path that the records of the harness hold (the check of `cortex_source_files.path`). */
-const MAX_PATH_BYTES = 1024;
-
 /**
  * True when the records of the harness refuse `path`: more than 1024 bytes, or a code point of the name rule, a byte
  * order mark, or a backslash (the check of `cortex_source_files.path`). A source whose path breaks it would stage a
  * file that no record can name, and a write of a page with such a path fails as a whole.
  */
 export function breaksPathRule(path: string): boolean {
-    if (Buffer.byteLength(path) > MAX_PATH_BYTES) return true;
+    if (Buffer.byteLength(path) > RECORD_KEY_MAX_BYTES) return true;
     for (const char of path) {
         const code = char.codePointAt(0) ?? 0;
         if (isRemovedCodePoint(code) || code === 0xfeff || char === "\\") return true;
@@ -113,7 +113,7 @@ export async function checkSourcePath(request: SourceRequest, folders: Protected
     if (base !== null && realPath !== normalized) return err("not_real_path");
     if (hasDotSegment(realPath)) return err("dot_segment");
     if (breaksPathRule(realPath)) return err("path_rule");
-    const facts = await stat(realPath).catch(() => null);
+    const facts = await stat(realPath, { bigint: true }).catch(() => null);
     if (facts === null) return err("unresolved");
     const own = `${facts.dev}:${facts.ino}`;
     if (folders.homeAndAbove.has(own)) return err("root_or_home");
@@ -143,16 +143,16 @@ export type RefusedSource = { path: string; rule: SourceRule };
 const CHECK_WIDTH = 8;
 
 /**
- * Apply the source rules to each path of a request, at most {@link CHECK_WIDTH} at one time, and give a source
+ * Apply the source rules to each path of a request, at most {@link CHECK_WIDTH} at one time, and give an item
  * reference with a new id for each path, in the order of `paths`. The first refused path refuses the request. The
- * write of the references keeps the id of a path that a source holds already.
+ * add keeps the id of a path that the source holds already.
  */
-export async function checkSourcePaths(paths: readonly string[], agentBase: string | null): Promise<Result<SourceRef[], RefusedSource>> {
+export async function checkSourcePaths(paths: readonly string[], agentBase: string | null): Promise<Result<ItemRef[], RefusedSource>> {
     if (paths.length === 0) return ok([]);
     const folders = await readProtectedFolders();
     const queue = new PQueue({ concurrency: CHECK_WIDTH });
     const checked = await Promise.all(paths.map((given) => queue.add(() => checkSourcePath({ given, agentBase }, folders))));
-    const refs: SourceRef[] = [];
+    const refs: ItemRef[] = [];
     for (const [index, result] of checked.entries()) {
         // `checked` has one result for each path, in the order of `paths`.
         if (result.isErr()) return err({ path: paths[index] ?? "", rule: result.error });

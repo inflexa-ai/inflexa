@@ -665,26 +665,26 @@ describe("watchSidebarData — a tick reads what a different client changes", ()
             anchorId: "anchor-a",
             projectId: "p1",
         };
-        let sourceCount = 2;
+        let itemCount = 2;
         const ws = createWorkspace(
             { analysis: toAnalysis(view), sessionId: null, workingDir: "/work", openDialog: () => {}, closeDialog: () => {}, quit: async () => {} },
             {
                 abortTurn: () => {},
-                fetchDetail: () => Promise.resolve({ ...view, project: PROJECT_VIEW, anchor: null, outputDir: null, sourceCount, busy: [] }),
+                fetchDetail: () => Promise.resolve({ ...view, project: PROJECT_VIEW, anchor: null, outputDir: null, itemCount, busy: [] }),
             },
         );
         const poll = mountPoll(ws);
         try {
             await Promise.sleep(0);
-            expect(ws.sourceCount).toBe(2);
+            expect(ws.itemCount).toBe(2);
 
             // A second client renames the analysis and adds an input between two ticks.
             view = { ...view, name: "renamed by the GUI", slug: "renamed-by-the-gui" };
-            sourceCount = 3;
+            itemCount = 3;
             await poll.tick();
 
             expect(ws.analysis?.name).toBe(asStr256("renamed by the GUI"));
-            expect(ws.sourceCount).toBe(3);
+            expect(ws.itemCount).toBe(3);
         } finally {
             poll.dispose();
         }

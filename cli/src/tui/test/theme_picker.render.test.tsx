@@ -50,7 +50,7 @@ function stubWorkspace(onClose: () => void): Workspace {
         workingDir: process.cwd(),
         project: null,
         anchor: null,
-        sourceCount: null,
+        itemCount: null,
         openDialog: () => {},
         closeDialog: onClose,
         openSession: () => {},

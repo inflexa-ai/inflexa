@@ -4,8 +4,8 @@ import { rmSync } from "node:fs";
 
 import { env } from "../lib/env.ts";
 import { closeDb, db } from "../db/primary.ts";
-import { attachSources, insertAnalysis } from "../db/primary_mutation.ts";
-import { findProjectByRef, getAnalysis } from "../db/primary_query.ts";
+import { addItems, insertAnalysis } from "../db/primary_mutation.ts";
+import { findProjectByRef, getAnalysis, listItems } from "../db/primary_query.ts";
 import type { Analysis } from "../types/analysis.ts";
 import { assertTestSandbox } from "./sandbox.ts";
 
@@ -50,12 +50,19 @@ export function insertTestAnalysis(analysis: Analysis): Analysis {
     return outcome.analysis;
 }
 
-/** Attach `path` as a source of the project of the analysis `analysisId`, for a test, and give the id of the source. */
+/** Add `path` as an item of the Local files source of the project of the analysis `analysisId`, for a test, and give the id of the item. */
 export function attachTestSource(analysisId: string, path: string, isDir: boolean): string {
     const analysis = getAnalysis(analysisId)._unsafeUnwrap();
     if (analysis === null) throw new Error(`no test analysis ${analysisId}`);
-    const outcome = attachSources(analysis.projectId, [{ id: randomUUIDv7(), path, isDir }])._unsafeUnwrap();
-    const source = outcome.type === "attached" ? outcome.sources[0] : undefined;
-    if (source === undefined) throw new Error(`the test source ${path} was not attached: ${JSON.stringify(outcome)}`);
-    return source.id;
+    const outcome = addItems(analysis.projectId, [{ id: randomUUIDv7(), path, isDir }], randomUUIDv7())._unsafeUnwrap();
+    const item = outcome.items[0];
+    if (item === undefined) throw new Error(`the test item ${path} was not added`);
+    return item.id;
+}
+
+/** The live items of the Local files of a project, in the order of their entries: the id, the path, the entry, and the kind of each. */
+export function itemsOf(projectId: string): { id: string; path: string; entry: string; isDir: boolean }[] {
+    return listItems(projectId, { limit: 200, offset: 0 })
+        ._unsafeUnwrap()
+        .items.map(({ item }) => ({ id: item.id, path: item.path, entry: item.entry, isDir: item.isDir }));
 }

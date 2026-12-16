@@ -5,13 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { DETAIL_MAX_LENGTH, type AskRequest, type ToolContext } from "@inflexa-ai/harness";
-import { MAX_MOUNTED_SOURCES } from "@inflexa-ai/harness/sandbox/mount-plan.js";
 
-import { attachSources } from "../../../db/primary_mutation.ts";
-import { getAnalysis, listSourceRefsOfProject } from "../../../db/primary_query.ts";
+import { getAnalysis, getProjectSource } from "../../../db/primary_query.ts";
 import { str256 } from "../../../lib/types.ts";
 import { buildAgentSession, buildToolContext } from "../../../test_support/builders.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { freshDb, itemsOf } from "../../../test_support/db.ts";
 import { createAnalysis } from "../../analysis/analysis.ts";
 import { createManageSourcesTool, type ManageSourcesToolOpts } from "../sources_tool.ts";
 
@@ -21,9 +19,9 @@ type ManageSourcesInput = Parameters<ManageSourcesTool["execute"]>[0];
 /** The sources whose pass an attach queued, in order. */
 const queuedPasses: string[] = [];
 
-/** A copy probe of a sources dir that clones, on the device of every path: no copy warning. The queue records each pass. */
-const CLONING: ManageSourcesToolOpts = {
-    copyProbe: { sourcesDir: "/sources", clones: () => Promise.resolve(true), deviceOf: () => Promise.resolve(1) },
+/** A copy probe of a sources dir that links, on the device of every path: no copy warning. The queue records each pass. */
+const LINKING: ManageSourcesToolOpts = {
+    copyProbe: { sourcesDir: "/sources", links: () => Promise.resolve(true), deviceOf: () => Promise.resolve(1) },
     queuePass: (sourceId) => queuedPasses.push(sourceId),
 };
 
@@ -45,12 +43,9 @@ async function runCall(
     return { result: await tool.execute(input, ctx), request };
 }
 
-/** The real paths of the sources of the project of `analysisId`, newest attach first. */
+/** The real paths of the items of the Local files of the project of `analysisId`, in the order of their entries. */
 function sourcePaths(analysisId: string): string[] {
-    const projectId = getAnalysis(analysisId)._unsafeUnwrap()?.projectId ?? "";
-    return listSourceRefsOfProject(projectId, 100)
-        ._unsafeUnwrap()
-        .map((source) => source.path);
+    return itemsOf(getAnalysis(analysisId)._unsafeUnwrap()?.projectId ?? "").map((item) => item.path);
 }
 
 /**
@@ -81,44 +76,42 @@ function useAnalysis() {
 
 describe("manage_sources: the agent attaches a source only after the approval of the person", () => {
     const analysis = useAnalysis();
-    const tool = createManageSourcesTool(CLONING);
+    const tool = createManageSourcesTool(LINKING);
 
     test("an attach in the folder of the analysis waits for the person", async () => {
         const ctx = ctxFor(analysis.analysisId);
-        const input = { action: "attach" as const, paths: ["."] };
+        const input = { action: "add" as const, paths: ["."] };
         const request = await tool.approval?.(input, { invocationId: ctx.invocationId, session: ctx.session });
 
-        expect(request?.command).toBe(`attach: ${analysis.dir}`);
+        expect(request?.command).toBe(`add: ${analysis.dir}`);
         expect(sourcePaths(analysis.analysisId)).toEqual([]);
 
         const result = (await tool.execute(input, ctx))._unsafeUnwrap();
-        expect(result).toEqual({ status: "attached", attached: [{ path: analysis.dir, isDir: true }] });
-        expect(sourcePaths(analysis.analysisId)).toEqual([analysis.dir]);
-        // The attach queues the pass of the source, as the attach route does.
         const projectId = getAnalysis(analysis.analysisId)._unsafeUnwrap()?.projectId ?? "";
-        expect(queuedPasses).toEqual(
-            listSourceRefsOfProject(projectId, 10)
-                ._unsafeUnwrap()
-                .map((source) => source.id),
-        );
+        const sourceId = getProjectSource(projectId)._unsafeUnwrap()?.source.id ?? "";
+        const entry = analysis.dir.slice(analysis.dir.lastIndexOf("/") + 1);
+        expect(result).toEqual({ status: "added", sourceId, items: [{ path: analysis.dir, entry, isDir: true }] });
+        expect(sourcePaths(analysis.analysisId)).toEqual([analysis.dir]);
+        // The add queues the pass of the source, as the add route does.
+        expect(queuedPasses).toEqual([sourceId]);
     });
 
     test("no standing grant: each attach asks with a new grant key", async () => {
         writeFileSync(join(analysis.dir, "a.csv"), "x\n");
         writeFileSync(join(analysis.dir, "b.csv"), "x\n");
 
-        const first = await runCall(tool, { action: "attach", paths: ["a.csv"] }, analysis.analysisId);
-        const second = await runCall(tool, { action: "attach", paths: ["b.csv"] }, analysis.analysisId);
+        const first = await runCall(tool, { action: "add", paths: ["a.csv"] }, analysis.analysisId);
+        const second = await runCall(tool, { action: "add", paths: ["b.csv"] }, analysis.analysisId);
 
-        expect(first.request?.grantKey).toStartWith("manage_sources:attach:");
-        expect(second.request?.grantKey).toStartWith("manage_sources:attach:");
+        expect(first.request?.grantKey).toStartWith("manage_sources:add:");
+        expect(second.request?.grantKey).toStartWith("manage_sources:add:");
         expect(second.request?.grantKey).not.toBe(first.request?.grantKey);
-        expect(sourcePaths(analysis.analysisId)).toEqual([join(analysis.dir, "b.csv"), join(analysis.dir, "a.csv")]);
+        expect(sourcePaths(analysis.analysisId)).toEqual([join(analysis.dir, "a.csv"), join(analysis.dir, "b.csv")]);
     });
 
-    test("the agent cannot detach: the input refuses each action but list and attach", async () => {
+    test("scenario: The agent cannot remove an item: the input refuses each action but list and add", async () => {
         mkdirSync(join(analysis.dir, "counts"));
-        (await runCall(tool, { action: "attach", paths: ["counts"] }, analysis.analysisId)).result._unsafeUnwrap();
+        (await runCall(tool, { action: "add", paths: ["counts"] }, analysis.analysisId)).result._unsafeUnwrap();
 
         for (const action of ["detach", "remove", "rm"]) {
             expect(tool.inputSchema.safeParse({ action, paths: ["counts"] }).success).toBe(false);
@@ -129,11 +122,11 @@ describe("manage_sources: the agent attaches a source only after the approval of
     test("a relative path of the agent joins the folder of the analysis", async () => {
         mkdirSync(join(analysis.dir, "counts"));
 
-        const bare = await runCall(tool, { action: "attach", paths: ["counts"] }, analysis.analysisId);
-        const dotted = await runCall(tool, { action: "attach", paths: ["./counts"] }, analysis.analysisId);
+        const bare = await runCall(tool, { action: "add", paths: ["counts"] }, analysis.analysisId);
+        const dotted = await runCall(tool, { action: "add", paths: ["./counts"] }, analysis.analysisId);
 
-        expect(bare.request?.command).toBe(`attach: ${join(analysis.dir, "counts")}`);
-        expect(dotted.request?.command).toBe(`attach: ${join(analysis.dir, "counts")}`);
+        expect(bare.request?.command).toBe(`add: ${join(analysis.dir, "counts")}`);
+        expect(dotted.request?.command).toBe(`add: ${join(analysis.dir, "counts")}`);
         expect(sourcePaths(analysis.analysisId)).toEqual([join(analysis.dir, "counts")]);
     });
 
@@ -142,8 +135,8 @@ describe("manage_sources: the agent attaches a source only after the approval of
         try {
             symlinkSync(other, join(analysis.dir, "ref"));
 
-            const relative = await runCall(tool, { action: "attach", paths: ["ref"] }, analysis.analysisId);
-            const absolute = await runCall(tool, { action: "attach", paths: [join(analysis.dir, "ref")] }, analysis.analysisId);
+            const relative = await runCall(tool, { action: "add", paths: ["ref"] }, analysis.analysisId);
+            const absolute = await runCall(tool, { action: "add", paths: [join(analysis.dir, "ref")] }, analysis.analysisId);
 
             for (const call of [relative, absolute]) {
                 expect(call.request).toBeUndefined();
@@ -160,7 +153,7 @@ describe("manage_sources: the agent attaches a source only after the approval of
         writeFileSync(join(analysis.dir, ".env"), "SECRET=1\n");
 
         for (const path of [".env", "ghost.csv"]) {
-            const call = await runCall(tool, { action: "attach", paths: [path] }, analysis.analysisId);
+            const call = await runCall(tool, { action: "add", paths: [path] }, analysis.analysisId);
             expect(call.request).toBeUndefined();
             expect(call.result._unsafeUnwrap()).toMatchObject({ status: "refused", path });
         }
@@ -169,7 +162,7 @@ describe("manage_sources: the agent attaches a source only after the approval of
 
     test("a path that appears after an approval that asked nothing attaches nothing", async () => {
         const ctx = ctxFor(analysis.analysisId);
-        const input = { action: "attach" as const, paths: ["later"] };
+        const input = { action: "add" as const, paths: ["later"] };
         const request = await tool.approval?.(input, { invocationId: ctx.invocationId, session: ctx.session });
         mkdirSync(join(analysis.dir, "later"));
 
@@ -185,7 +178,7 @@ describe("manage_sources: the agent attaches a source only after the approval of
         mkdirSync(join(analysis.dir, "counts"));
         const asked = ctxFor(analysis.analysisId);
         const other = { ...ctxFor(analysis.analysisId), invocationId: "another-call" };
-        const input = { action: "attach" as const, paths: ["counts"] };
+        const input = { action: "add" as const, paths: ["counts"] };
         await tool.approval?.(input, { invocationId: asked.invocationId, session: asked.session });
 
         expect((await tool.execute(input, other))._unsafeUnwrap()).toEqual({ status: "not_approved" });
@@ -200,7 +193,7 @@ describe("manage_sources: the agent attaches a source only after the approval of
             const otherId = (await createAnalysis({ cwd: otherDir, name: str256("other")._unsafeUnwrap() }))._unsafeUnwrap().analysis.id;
             const asked = ctxFor(analysis.analysisId);
             const other = { ...ctxFor(otherId), invocationId: asked.invocationId };
-            const input = { action: "attach" as const, paths: [counts] };
+            const input = { action: "add" as const, paths: [counts] };
             await tool.approval?.(input, { invocationId: asked.invocationId, session: asked.session });
 
             expect((await tool.execute(input, other))._unsafeUnwrap()).toEqual({ status: "not_approved" });
@@ -210,64 +203,52 @@ describe("manage_sources: the agent attaches a source only after the approval of
         }
     });
 
-    test("an attach of more paths than a project can hold is refused by the input", () => {
-        const paths = Array.from({ length: MAX_MOUNTED_SOURCES + 1 }, (_, index) => `p${index}`);
-        expect(tool.inputSchema.safeParse({ action: "attach", paths }).success).toBe(false);
-        expect(tool.inputSchema.safeParse({ action: "attach", paths: paths.slice(1) }).success).toBe(true);
+    test("an add of more paths than one request can name is refused by the input", () => {
+        const paths = Array.from({ length: 1001 }, (_, index) => `p${index}`);
+        expect(tool.inputSchema.safeParse({ action: "add", paths }).success).toBe(false);
+        expect(tool.inputSchema.safeParse({ action: "add", paths: paths.slice(1) }).success).toBe(true);
     });
 
-    test("the request shows the copy warning when the sources dir cannot clone", async () => {
+    test("the request shows the copy warning when the sources dir cannot link", async () => {
         writeFileSync(join(analysis.dir, "a.csv"), "x\n");
-        const copying = createManageSourcesTool({ ...CLONING, copyProbe: { ...CLONING.copyProbe, clones: () => Promise.resolve(false) } });
+        const copying = createManageSourcesTool({ ...LINKING, copyProbe: { ...LINKING.copyProbe, links: () => Promise.resolve(false) } });
 
-        const call = await runCall(copying, { action: "attach", paths: ["a.csv"] }, analysis.analysisId);
+        const call = await runCall(copying, { action: "add", paths: ["a.csv"] }, analysis.analysisId);
 
-        expect(call.request?.detail).toContain("cannot clone files");
-        expect(call.result._unsafeUnwrap()).toMatchObject({ status: "attached" });
+        expect(call.request?.detail).toContain("cannot link files");
+        expect(call.result._unsafeUnwrap()).toMatchObject({ status: "added" });
     });
 
-    test("the request shows no copy warning when the sources dir clones on the device of the path", async () => {
+    test("the request shows no copy warning when the sources dir links on the device of the path", async () => {
         writeFileSync(join(analysis.dir, "a.csv"), "x\n");
 
-        const call = await runCall(tool, { action: "attach", paths: ["a.csv"] }, analysis.analysisId);
+        const call = await runCall(tool, { action: "add", paths: ["a.csv"] }, analysis.analysisId);
 
-        expect(call.request?.detail).toBe("Each analysis of the project can read these sources. The agent asks again for each attach.");
-    });
-
-    test("the 65th source is refused before the person is asked, and the project keeps 64", async () => {
-        const projectId = getAnalysis(analysis.analysisId)._unsafeUnwrap()?.projectId ?? "";
-        const held = Array.from({ length: 64 }, (_, index) => ({ id: randomUUIDv7(), path: `/data/trial/s${index}.csv`, isDir: false }));
-        attachSources(projectId, held)._unsafeUnwrap();
-        writeFileSync(join(analysis.dir, "s65.csv"), "x\n");
-
-        const call = await runCall(tool, { action: "attach", paths: ["s65.csv"] }, analysis.analysisId);
-
-        expect(call.request).toBeUndefined();
-        expect(call.result._unsafeUnwrap()).toEqual({ status: "too_many_sources", current: 64, requested: 1 });
-        expect(sourcePaths(analysis.analysisId)).toHaveLength(64);
+        expect(call.request?.detail).toBe("Each analysis of the project can read these files. The agent asks again for each add.");
     });
 
     test("an attach with no path asks nothing and attaches nothing", async () => {
-        const call = await runCall(tool, { action: "attach", paths: [] }, analysis.analysisId);
+        const call = await runCall(tool, { action: "add", paths: [] }, analysis.analysisId);
 
         expect(call.request).toBeUndefined();
-        expect(call.result._unsafeUnwrap()).toEqual({ status: "error", message: "attach requires at least one path" });
+        expect(call.result._unsafeUnwrap()).toEqual({ status: "error", message: "add requires at least one path" });
     });
 
     test("list gives the sources of the project, newest attach first, with no request", async () => {
         mkdirSync(join(analysis.dir, "counts"));
         writeFileSync(join(analysis.dir, "meta.tsv"), "x\n");
-        (await runCall(tool, { action: "attach", paths: ["counts"] }, analysis.analysisId)).result._unsafeUnwrap();
-        (await runCall(tool, { action: "attach", paths: ["meta.tsv"] }, analysis.analysisId)).result._unsafeUnwrap();
+        (await runCall(tool, { action: "add", paths: ["counts"] }, analysis.analysisId)).result._unsafeUnwrap();
+        (await runCall(tool, { action: "add", paths: ["meta.tsv"] }, analysis.analysisId)).result._unsafeUnwrap();
 
         const call = await runCall(tool, { action: "list" }, analysis.analysisId);
 
         expect(call.request).toBeUndefined();
+        const dirName = analysis.dir.slice(analysis.dir.lastIndexOf("/") + 1);
         expect(call.result._unsafeUnwrap()).toEqual({
             status: "listed",
-            sources: [
-                { path: join(analysis.dir, "meta.tsv"), isDir: false },
-                { path: join(analysis.dir, "counts"), isDir: true },
+            items: [
+                { path: join(analysis.dir, "counts"), entry: "counts", isDir: true },
+                { path: join(analysis.dir, "meta.tsv"), entry: `${dirName}/meta.tsv`, isDir: false },
             ],
             total: 2,
         });
@@ -281,7 +262,7 @@ describe("manage_sources: the agent attaches a source only after the approval of
     test("an attach after the folder of the analysis is gone reports no_anchor and asks nothing", async () => {
         rmSync(analysis.dir, { recursive: true, force: true });
 
-        const call = await runCall(tool, { action: "attach", paths: ["a.csv"] }, analysis.analysisId);
+        const call = await runCall(tool, { action: "add", paths: ["a.csv"] }, analysis.analysisId);
 
         expect(call.request).toBeUndefined();
         expect(call.result._unsafeUnwrap()).toEqual({ status: "no_anchor" });
@@ -289,7 +270,7 @@ describe("manage_sources: the agent attaches a source only after the approval of
 });
 
 describe("manage_sources: describeCall", () => {
-    const tool = createManageSourcesTool(CLONING);
+    const tool = createManageSourcesTool(LINKING);
 
     /** Read the hook the way the harness emit site reads it. */
     function describeCall(input: ManageSourcesInput): string | undefined {
@@ -297,10 +278,10 @@ describe("manage_sources: describeCall", () => {
         return tool.describeCall?.(input);
     }
 
-    test("an attach enumerates what fits on one line", () => {
-        expect(describeCall({ action: "attach", paths: ["counts.csv"] })).toBe("attach counts.csv");
+    test("an add enumerates what fits on one line", () => {
+        expect(describeCall({ action: "add", paths: ["counts.csv"] })).toBe("add counts.csv");
         // A count is not the gate: five short names still fit.
-        expect(describeCall({ action: "attach", paths: ["a.csv", "b.csv", "c.csv", "d.csv", "e.csv"] })).toBe("attach a.csv, b.csv, c.csv, d.csv, e.csv");
+        expect(describeCall({ action: "add", paths: ["a.csv", "b.csv", "c.csv", "d.csv", "e.csv"] })).toBe("add a.csv, b.csv, c.csv, d.csv, e.csv");
     });
 
     test("a list too long for the cap becomes a count, never a cut path", () => {
@@ -309,30 +290,31 @@ describe("manage_sources: describeCall", () => {
             "/Users/alice/data/experiments/rnaseq/batch-02/counts_matrix_filtered.csv",
             "/Users/alice/data/experiments/rnaseq/batch-02/sample_metadata.tsv",
         ];
-        expect(describeCall({ action: "attach", paths: long })).toBe("attach 2 paths");
+        expect(describeCall({ action: "add", paths: long })).toBe("add 2 paths");
 
-        const atCap = "x".repeat(DETAIL_MAX_LENGTH - "attach ".length);
-        expect(Array.from(describeCall({ action: "attach", paths: [atCap] }) ?? "").length).toBe(DETAIL_MAX_LENGTH);
-        expect(describeCall({ action: "attach", paths: [`${atCap}y`] })).toBe("attach 1 path");
+        const atCap = "x".repeat(DETAIL_MAX_LENGTH - "add ".length);
+        expect(Array.from(describeCall({ action: "add", paths: [atCap] }) ?? "").length).toBe(DETAIL_MAX_LENGTH);
+        expect(describeCall({ action: "add", paths: [`${atCap}y`] })).toBe("add 1 path");
     });
 
     test("a call with no paths is described by its action alone", () => {
         expect(describeCall({ action: "list" })).toBe("list");
-        expect(describeCall({ action: "attach" })).toBe("attach");
-        expect(describeCall({ action: "attach", paths: [] })).toBe("attach");
+        expect(describeCall({ action: "add" })).toBe("add");
+        expect(describeCall({ action: "add", paths: [] })).toBe("add");
     });
 });
 
 describe("manage_sources: view", () => {
     const analysis = useAnalysis();
-    const tool = createManageSourcesTool(CLONING);
+    const tool = createManageSourcesTool(LINKING);
 
     test("an attach call shows its input and its result, and the view declares the error", async () => {
         writeFileSync(join(analysis.dir, "data.csv"), "x,y\n1,2\n");
-        const input = { action: "attach" as const, paths: ["data.csv"] };
+        const input = { action: "add" as const, paths: ["data.csv"] };
         const result = (await runCall(tool, input, analysis.analysisId)).result._unsafeUnwrap();
 
-        expect(result).toEqual({ status: "attached", attached: [{ path: join(analysis.dir, "data.csv"), isDir: false }] });
+        const dirName = analysis.dir.slice(analysis.dir.lastIndexOf("/") + 1);
+        expect(result).toMatchObject({ status: "added", items: [{ path: join(analysis.dir, "data.csv"), entry: `${dirName}/data.csv`, isDir: false }] });
         expect(tool.view?.input?.(input)).toEqual(input);
         expect(tool.view?.result?.(input, result)).toEqual(result);
         expect(tool.view?.error).toBe(true);

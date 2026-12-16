@@ -339,7 +339,7 @@ describe("a second server of one data root", () => {
             const dataHome = tempDir();
             const dataRoot = join(dataHome, "inflexa");
             mkdirSync(dataRoot, { recursive: true });
-            const seeded = new Database(join(dataRoot, "agent.db"));
+            const seeded = new Database(join(dataRoot, "agent.dev.db"));
             runMigrations(
                 seeded,
                 migrations.filter((m) => m.version <= 13),
@@ -384,14 +384,14 @@ describe("a second server of one data root", () => {
             expect(discoveryBeforeCommit).toBe(false);
             expect(out.exitCode).toBe(0);
             expect(out.stdout).toContain("AFTER_WRITE=");
-            const conn = new Database(join(dataRoot, "agent.db"), { readonly: true });
+            const conn = new Database(join(dataRoot, "agent.dev.db"), { readonly: true });
             expect(conn.query<{ v: number }, []>("SELECT MAX(version) AS v FROM _migrations").get()?.v).toBe(migrations.at(-1)?.version ?? 0);
             conn.close();
         }, 30_000);
 
         test("a database that does not open binds no port and writes no discovery file (scenario: A failed migration starts no server)", async () => {
             const dataHome = tempDir();
-            const dbPath = join(dataHome, "inflexa", "agent.db");
+            const dbPath = join(dataHome, "inflexa", "agent.dev.db");
             mkdirSync(dirname(dbPath), { recursive: true });
             writeFileSync(dbPath, "not a database ".repeat(512));
             const port = freeLocalPort();

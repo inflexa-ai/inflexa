@@ -1,40 +1,68 @@
 import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 
-import type { Database } from "bun:sqlite";
+import { randomUUIDv7 } from "bun";
+import { SQLiteError, type Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 
 import { freshDb } from "../../test_support/db.ts";
-import { present } from "../../lib/present.ts";
-import { tryMutation } from "../util.ts";
+import { z } from "zod";
+import { parsedJson } from "../../test_support/json.ts";
+import { entryKey } from "../../lib/source_entry.ts";
+import { asStr256 } from "../../lib/types.ts";
+import type { ItemPassOutcome } from "../primary_mutation.ts";
 import {
-    attachSources,
+    addItems,
+    ITEM_STATE_CHUNK,
+    PROBE_ITEMS_SQL,
     clearProfilePending,
     createProject,
-    deleteSourcesWithNoProject,
-    detachSource,
-    insertAnchor,
+    deleteProject,
+    deleteTombstones,
     markProfilePending,
-    relocateAnchors,
-    updateAnchorCachedPath,
-    writeSourceRefused,
+    markSourceBlocked,
+    removeItem,
     writeSourceState,
 } from "../primary_mutation.ts";
 import {
-    countSourcesUnder,
+    findItemByFoldedPath,
+    getItemByEntry,
+    getItemByPath,
+    getItemOfRecordPath,
+    getLiveItem,
     getProjectSource,
     getSource,
     getSourceReport,
     getSourceState,
+    GET_VIEW_SOURCE_SQL,
     getViewSource,
+    ITEM_OF_RECORD_PATH_SQL,
+    ITEM_PAGE_MAX,
+    listItems,
+    listItemsOfSource,
+    listLiveItemIds,
+    listLiveItemPaths,
     listPendingProfiles,
     listSourceIds,
-    listSourceRefsOfProject,
-    listSourcesOfProject,
+    listTombstones,
+    listTombstonesOfAllSources,
     listViewSources,
-    readSourceCap,
-    refusesSourceCap,
-    type SourceRef,
+    LIST_ALL_TOMBSTONES_AFTER_SQL,
+    LIST_ALL_TOMBSTONES_FIRST_SQL,
+    LIST_ITEMS_SQL,
+    LIST_LIVE_ITEM_IDS_SQL,
+    LIST_LIVE_ITEM_PATHS_SQL,
+    LIVE_ITEM_BY_ENTRY_SQL,
+    LIVE_ITEM_SQL,
+    LIST_PENDING_PROFILES_SQL,
+    LIST_TOMBSTONES_SQL,
+    LIST_VIEW_SOURCES_SQL,
+    LIST_WALK_ITEMS_SQL,
+    TOMBSTONES_FROM_START,
+    type AllTombstonesCursor,
+    type SourceTombstone,
+    type TombstoneCursor,
+    type ViewSource,
 } from "../primary_query.ts";
-import { asStr256 } from "../../lib/types.ts";
 
 let conn: Database;
 
@@ -46,40 +74,37 @@ function newProjectId(name: string): string {
     return createProject({ name: asStr256(name), description: null, tags: [] })._unsafeUnwrap().id;
 }
 
-function src(id: string, path: string, isDir = false): SourceRef {
-    return { id, path, isDir };
+function ref(path: string, isDir = false): { id: string; path: string; isDir: boolean } {
+    return { id: randomUUIDv7(), path, isDir };
 }
 
-/** Attaches the sources and expects the attach to pass. */
-function attach(projectId: string, sources: readonly SourceRef[]): void {
-    expect(attachSources(projectId, sources)._unsafeUnwrap().type).toBe("attached");
+/** Adds the paths as files to the project, with a source id that the call mints, and gives the outcome. */
+function add(projectId: string, ...paths: string[]): { sourceId: string | null; items: { id: string; path: string; entry: string; isDir: boolean }[] } {
+    return addItems(
+        projectId,
+        paths.map((path) => ref(path)),
+        randomUUIDv7(),
+    )._unsafeUnwrap();
 }
 
-/** A source row and a link at a set time, for the tests of the order and of the merge. */
-function linkAt(projectId: string, id: string, path: string, attachedAt: number): void {
-    conn.query("INSERT OR IGNORE INTO sources (id, created_at, updated_at, path, is_dir) VALUES (?, 1, 1, ?, 0)").run(id, path);
-    conn.query("INSERT INTO project_sources (attached_at, project_id, source_id) VALUES (?, ?, ?)").run(attachedAt, projectId, id);
+/** The entries of the add, by path. */
+function entriesOf(outcome: ReturnType<typeof add>): Record<string, string> {
+    return Object.fromEntries(outcome.items.map((item) => [item.path, item.entry]));
 }
 
 function count(sql: string): number {
     return conn.query<{ n: number }, []>(sql).get()?.n ?? -1;
 }
 
-function insertError(sql: string): unknown {
-    const result = tryMutation("probe", (c) => c.run(sql));
-    return result.isErr() ? result.error : null;
-}
-
-function sourcesByPath(): { id: string; path: string }[] {
-    return conn.query<{ id: string; path: string }, []>("SELECT id, path FROM sources ORDER BY path").all();
-}
-
-function linksOf(sourceId: string): { project_id: string; attached_at: number }[] {
-    return conn
-        .query<{ project_id: string; attached_at: number }, [string]>(
-            "SELECT project_id, attached_at FROM project_sources WHERE source_id = ? ORDER BY project_id",
-        )
-        .all(sourceId);
+/** The code and the message of the SQLite error that `fn` throws, or `null` when it throws none. */
+function sqliteError(fn: () => unknown): { code: string | undefined; message: string } | null {
+    try {
+        fn();
+        return null;
+    } catch (cause) {
+        if (cause instanceof SQLiteError) return { code: cause.code, message: cause.message };
+        throw cause;
+    }
 }
 
 function planOf(sql: string, ...params: (string | number)[]): string[] {
@@ -89,847 +114,1741 @@ function planOf(sql: string, ...params: (string | number)[]): string[] {
         .map((row) => row.detail);
 }
 
-describe("the schema of the sources", () => {
-    test("each path that is not canonical is refused with SQLITE_CONSTRAINT_CHECK", () => {
-        for (const [i, path] of ["/data/trial/", "/a/", "//a", "/a//b", "/a/./b", "/a/.", "/a/../b", "/a/..", "a/b", "counts", ""].entries()) {
-            const error = insertError(`INSERT INTO sources (id, created_at, updated_at, path, is_dir) VALUES ('s${i}', 1, 1, '${path}', 0)`);
-            expect(error).toMatchObject({ type: "constraint_violation", constraint: "check" });
-        }
-        expect(count("SELECT COUNT(*) AS n FROM sources")).toBe(0);
+/** A source row for the tests that write the tables directly. */
+function sourceRow(projectId: string, id = `s-${projectId}`): string {
+    conn.query("INSERT INTO sources (id, created_at, updated_at, kind, project_id) VALUES (?, 1, 1, 'local', ?)").run(id, projectId);
+    return id;
+}
+
+type ItemInsert = { id?: string; path: string; entry: string; key?: string; isDir?: number; removedAt?: number | null; createdAt?: number };
+
+/** Inserts an item row directly: the key is the fold of the entry unless the test gives one. */
+function itemRow(sourceId: string, item: ItemInsert): string {
+    const id = item.id ?? `i-${sourceId}-${item.path}-${item.removedAt ?? "live"}`;
+    conn.query(
+        "INSERT INTO source_items (id, created_at, updated_at, path, entry, entry_key, is_dir, removed_at, source_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run(
+        id,
+        item.createdAt ?? 1,
+        item.createdAt ?? 1,
+        item.path,
+        item.entry,
+        item.key ?? entryKey(item.entry),
+        item.isDir ?? 0,
+        item.removedAt ?? null,
+        sourceId,
+    );
+    return id;
+}
+
+function outcome(itemId: string, overrides: Partial<ItemPassOutcome> = {}): ItemPassOutcome {
+    return { itemId, state: "staged", rule: null, reason: null, stagedFiles: 3, stagedBytes: 90, skippedFiles: 1, refusedFiles: 0, ...overrides };
+}
+
+describe("the schema of the sources and their items", () => {
+    test("a source needs its project, and a project has one source of each kind", () => {
+        const p1 = newProjectId("P1");
+
+        expect(sqliteError(() => sourceRow("p9", "s9"))?.code).toBe("SQLITE_CONSTRAINT_FOREIGNKEY");
+        sourceRow(p1, "s1");
+        expect(sqliteError(() => sourceRow(p1, "s2"))?.code).toBe("SQLITE_CONSTRAINT_UNIQUE");
+        expect(
+            sqliteError(() => conn.run(`INSERT INTO sources (id, created_at, updated_at, kind, project_id) VALUES ('s3', 1, 1, 'other', '${p1}')`)),
+        ).toBeNull();
+        expect(sqliteError(() => conn.run(`INSERT INTO sources (id, created_at, updated_at, kind, project_id) VALUES ('s4', 1, 1, '', '${p1}')`))?.code).toBe(
+            "SQLITE_CONSTRAINT_CHECK",
+        );
+        expect(sqliteError(() => sourceRow(newProjectId("P2"), "project"))?.code).toBe("SQLITE_CONSTRAINT_CHECK");
     });
 
-    test("the root, a dot segment, a dotted name, and the temporary prefix of a relocate pass", () => {
-        for (const [i, path] of ["/", "/a/.env", "/a/..b", "/a/.../b", "/.inflexa-relocate-019b/x"].entries()) {
-            expect(insertError(`INSERT INTO sources (id, created_at, updated_at, path, is_dir) VALUES ('s${i}', 1, 1, '${path}', 0)`)).toBeNull();
-        }
-    });
-
-    test("two sources at one path are refused, the id project is refused, and a kind outside 0 and 1 is refused", () => {
-        conn.run("INSERT INTO sources (id, created_at, updated_at, path, is_dir) VALUES ('s1', 1, 1, '/data/counts', 0)");
-
-        expect(insertError("INSERT INTO sources (id, created_at, updated_at, path, is_dir) VALUES ('s2', 1, 1, '/data/counts', 0)")).toMatchObject({
-            constraint: "unique",
-        });
-        expect(insertError("INSERT INTO sources (id, created_at, updated_at, path, is_dir) VALUES ('project', 1, 1, '/data/p', 0)")).toMatchObject({
-            constraint: "check",
-        });
-        expect(insertError("INSERT INTO sources (id, created_at, updated_at, path, is_dir) VALUES ('s3', 1, 1, '/data/k', 2)")).toMatchObject({
-            constraint: "check",
-        });
-    });
-
-    test("a refused state with a mark, an empty rule, and an unknown channel are refused, and each channel has one state", () => {
-        conn.run("INSERT INTO sources (id, created_at, updated_at, path, is_dir) VALUES ('s1', 1, 1, '/data/counts', 0)");
+    test("a null id is refused for a source and for an item", () => {
+        const p1 = newProjectId("P1");
+        const s1 = sourceRow(p1);
 
         expect(
-            insertError("INSERT INTO source_states (channel, profile_pending, refused_rule, source_id) VALUES ('production', 1, 'dot_segment', 's1')"),
-        ).toMatchObject({
-            constraint: "check",
-        });
-        expect(insertError("INSERT INTO source_states (channel, refused_rule, source_id) VALUES ('production', '', 's1')")).toMatchObject({
-            constraint: "check",
-        });
-        expect(insertError("INSERT INTO source_states (channel, source_id) VALUES ('staging', 's1')")).toMatchObject({ constraint: "check" });
-        expect(insertError("INSERT INTO source_states (channel, source_id) VALUES ('development', 's1')")).toBeNull();
-        expect(insertError("INSERT INTO source_states (channel, source_id) VALUES ('production', 's1')")).toBeNull();
-        expect(insertError("INSERT INTO source_states (channel, source_id) VALUES ('production', 's1')")).toMatchObject({ constraint: "unique" });
+            sqliteError(() => conn.run(`INSERT INTO sources (id, created_at, updated_at, kind, project_id) VALUES (NULL, 1, 1, 'local', '${p1}')`))?.code,
+        ).toBe("SQLITE_CONSTRAINT_NOTNULL");
+        expect(
+            sqliteError(() =>
+                conn.run(
+                    `INSERT INTO source_items (id, created_at, updated_at, path, entry, entry_key, is_dir, source_id) VALUES (NULL, 1, 1, '/a/x', 'x', 'x/', 0, '${s1}')`,
+                ),
+            )?.code,
+        ).toBe("SQLITE_CONSTRAINT_NOTNULL");
     });
 
-    test("a report that is not JSON, a NULL report, and a report with no state of its channel are refused", () => {
-        conn.run("INSERT INTO sources (id, created_at, updated_at, path, is_dir) VALUES ('s1', 1, 1, '/data/counts', 0)");
-        conn.run("INSERT INTO source_states (channel, source_id) VALUES ('production', 's1')");
+    test("two items at one path in one source are refused, and two sources hold one path", () => {
+        const s1 = sourceRow(newProjectId("P1"));
+        const s2 = sourceRow(newProjectId("P2"));
+        itemRow(s1, { path: "/data/counts", entry: "counts" });
 
-        expect(insertError("INSERT INTO source_reports (report, source_id, channel) VALUES ('{counts', 's1', 'production')")).toMatchObject({
-            constraint: "check",
-        });
-        expect(insertError("INSERT INTO source_reports (report, source_id, channel) VALUES (NULL, 's1', 'production')")).toMatchObject({
-            constraint: "not_null",
-        });
-        expect(insertError("INSERT INTO source_reports (report, source_id, channel) VALUES ('{}', 's1', 'development')")).toMatchObject({
-            constraint: "foreign_key",
-        });
+        expect(sqliteError(() => itemRow(s1, { id: "dup", path: "/data/counts", entry: "other" }))?.code).toBe("SQLITE_CONSTRAINT_UNIQUE");
+        expect(sqliteError(() => itemRow(s2, { path: "/data/counts", entry: "counts" }))).toBeNull();
     });
 
-    test("the delete of a source deletes its states and its reports in each channel", () => {
-        conn.run("INSERT INTO sources (id, created_at, updated_at, path, is_dir) VALUES ('s1', 1, 1, '/data/counts', 0)");
-        for (const channel of ["production", "development"]) {
-            conn.query("INSERT INTO source_states (channel, source_id) VALUES (?, 's1')").run(channel);
-            conn.query("INSERT INTO source_reports (report, source_id, channel) VALUES ('{}', 's1', ?)").run(channel);
+    test("a path that is not canonical, a root, or a relative path is refused", () => {
+        const s1 = sourceRow(newProjectId("P1"));
+        const refused = ["/data/trial/", "//a", "/a/./b", "/a/../b", "/a/.", "/a/..", "/a//b", "/", "a/b", "counts", ""];
+        for (const [i, path] of refused.entries()) {
+            expect(sqliteError(() => itemRow(s1, { id: `r${i}`, path, entry: `e${i}` }))?.code).toBe("SQLITE_CONSTRAINT_CHECK");
         }
+        for (const [i, path] of ["/a", "/a/.env", "/a/..b", "/a/.../b", "/a\\b", "/.inflexa-relocate-019b/y"].entries()) {
+            expect(sqliteError(() => itemRow(s1, { id: `ok${i}`, path, entry: `ok${i}` }))).toBeNull();
+        }
+        expect(count("SELECT COUNT(*) AS n FROM source_items")).toBe(6);
+    });
 
-        conn.run("DELETE FROM sources WHERE id = 's1'");
+    test("a canonical win32 path is accepted, and a win32 path that is not canonical, a root, or a device path is refused", () => {
+        const s1 = sourceRow(newProjectId("P1"));
+        for (const [i, path] of [
+            "C:\\data\\counts",
+            "D:\\x",
+            "\\\\srv\\share\\trial",
+            "C:\\.inflexa-relocate-019b\\y",
+            "\\\\srv\\share\\.inflexa-relocate-019b\\y",
+        ].entries()) {
+            expect(sqliteError(() => itemRow(s1, { id: `ok${i}`, path, entry: `ok${i}` }))).toBeNull();
+        }
+        const refused = [
+            "c:\\data",
+            "C:\\data\\",
+            "C:\\data/counts",
+            "C:\\data\\..\\x",
+            "C:\\data\\.",
+            "\\\\?\\C:\\data",
+            "\\\\.\\C:\\data",
+            "C:\\data\\\\x",
+            "\\\\srv\\\\share\\x",
+            "\\\\srv\\share\\",
+            "C:x",
+            "C:\\",
+            "\\\\srv\\share",
+        ];
+        for (const [i, path] of refused.entries()) {
+            expect(sqliteError(() => itemRow(s1, { id: `r${i}`, path, entry: `e${i}` }))?.code).toBe("SQLITE_CONSTRAINT_CHECK");
+        }
+    });
 
-        expect(count("SELECT COUNT(*) AS n FROM source_states")).toBe(0);
-        expect(count("SELECT COUNT(*) AS n FROM source_reports")).toBe(0);
+    test("an entry that is not a relative path is refused, and .env and a/b pass", () => {
+        const s1 = sourceRow(newProjectId("P1"));
+        for (const [i, entry] of ["", "/a", "a/", "a//b", "./a", "a/..", "..", ".", "a/./b"].entries()) {
+            expect(sqliteError(() => itemRow(s1, { id: `r${i}`, path: `/p${i}`, entry, key: `${entry}/` }))?.code).toBe("SQLITE_CONSTRAINT_CHECK");
+        }
+        for (const [i, entry] of [".env", "a/b", "...", "a/..b"].entries()) {
+            expect(sqliteError(() => itemRow(s1, { id: `ok${i}`, path: `/q${i}`, entry }))).toBeNull();
+        }
+    });
+
+    test("a key that does not match its entry is refused", () => {
+        const s1 = sourceRow(newProjectId("P1"));
+
+        expect(sqliteError(() => itemRow(s1, { id: "k1", path: "/a/b", entry: "a/b", key: "a/" }))?.code).toBe("SQLITE_CONSTRAINT_CHECK");
+        expect(sqliteError(() => itemRow(s1, { id: "k2", path: "/a/c", entry: "a/b", key: "a/b" }))?.code).toBe("SQLITE_CONSTRAINT_CHECK");
+        expect(sqliteError(() => itemRow(s1, { id: "k3", path: "/a/d", entry: "d", key: "/" }))?.code).toBe("SQLITE_CONSTRAINT_CHECK");
+    });
+
+    test("two entries with one fold are refused", () => {
+        const s1 = sourceRow(newProjectId("P1"));
+        itemRow(s1, { path: "/a/Data", entry: "Data" });
+
+        expect(sqliteError(() => itemRow(s1, { id: "dup", path: "/b/data", entry: "data" }))).toEqual({
+            code: "SQLITE_CONSTRAINT_TRIGGER",
+            message: "source_items.entry overlaps an entry of its source",
+        });
+    });
+
+    test("an entry never lands inside another entry, and an entry above one is refused", () => {
+        const s1 = sourceRow(newProjectId("P1"));
+        itemRow(s1, { path: "/a/y/counts.csv", entry: "y/counts.csv" });
+        const overlap = { code: "SQLITE_CONSTRAINT_TRIGGER", message: "source_items.entry overlaps an entry of its source" };
+
+        expect(sqliteError(() => itemRow(s1, { id: "above", path: "/b/y", entry: "y" }))).toEqual(overlap);
+        expect(sqliteError(() => itemRow(s1, { id: "below", path: "/b/z", entry: "y/counts.csv/x" }))).toEqual(overlap);
+        expect(sqliteError(() => itemRow(s1, { id: "sibling", path: "/b/s", entry: "y.csv" }))).toBeNull();
+    });
+
+    test("a name with a pattern character is only a character", () => {
+        const s1 = sourceRow(newProjectId("P1"));
+        itemRow(s1, { path: "/a/a%", entry: "a%" });
+        itemRow(s1, { path: "/a/b_", entry: "b_" });
+        itemRow(s1, { path: "/a/c*", entry: "c*" });
+
+        expect(sqliteError(() => itemRow(s1, { id: "ab", path: "/b/ab", entry: "ab" }))).toBeNull();
+        expect(sqliteError(() => itemRow(s1, { id: "bx", path: "/b/bx", entry: "bx" }))).toBeNull();
+        expect(sqliteError(() => itemRow(s1, { id: "cc", path: "/b/cc", entry: "cc" }))).toBeNull();
+    });
+
+    test("the entry of a tombstone stays taken, and a new item of its path needs a new entry", () => {
+        const s1 = sourceRow(newProjectId("P1"));
+        itemRow(s1, { id: "tomb", path: "/a/x", entry: "x", removedAt: 5 });
+
+        expect(sqliteError(() => itemRow(s1, { id: "same", path: "/a/x", entry: "x" }))?.code).toBe("SQLITE_CONSTRAINT_TRIGGER");
+        expect(sqliteError(() => itemRow(s1, { id: "new", path: "/a/x", entry: "a/x" }))).toBeNull();
+        expect(count("SELECT COUNT(*) AS n FROM source_items WHERE id = 'tomb'")).toBe(1);
+    });
+
+    test("a tombstone insert obeys the exclusion", () => {
+        const s1 = sourceRow(newProjectId("P1"));
+        itemRow(s1, { path: "/a/x", entry: "x" });
+
+        expect(sqliteError(() => itemRow(s1, { id: "t", path: "/b/y", entry: "x/y", removedAt: 5 }))).toEqual({
+            code: "SQLITE_CONSTRAINT_TRIGGER",
+            message: "source_items.entry overlaps an entry of its source",
+        });
+    });
+
+    test("a tombstone never becomes live again, and its time never changes", () => {
+        const s1 = sourceRow(newProjectId("P1"));
+        const tomb = itemRow(s1, { id: "tomb", path: "/a/x", entry: "x", removedAt: 5 });
+
+        for (const value of ["NULL", "9"]) {
+            expect(sqliteError(() => conn.run(`UPDATE source_items SET removed_at = ${value} WHERE id = '${tomb}'`))).toEqual({
+                code: "SQLITE_CONSTRAINT_TRIGGER",
+                message: "source_items.removed_at never changes again",
+            });
+        }
+    });
+
+    test("an entry never changes, nor does its key or its source", () => {
+        const p1 = newProjectId("P1");
+        const s1 = sourceRow(p1);
+        const s2 = sourceRow(newProjectId("P2"));
+        const item = itemRow(s1, { path: "/a/x", entry: "x" });
+
+        for (const set of ["entry_key = 'y/'", "entry = 'y'", `source_id = '${s2}'`]) {
+            expect(sqliteError(() => conn.run(`UPDATE source_items SET ${set} WHERE id = '${item}'`))).toEqual({
+                code: "SQLITE_CONSTRAINT_TRIGGER",
+                message: "source_items.entry never changes",
+            });
+        }
+        expect(sqliteError(() => conn.run(`UPDATE source_items SET path = '/a/moved', updated_at = 2 WHERE id = '${item}'`))).toBeNull();
+    });
+
+    test("the kind of an item is 0 or 1", () => {
+        const s1 = sourceRow(newProjectId("P1"));
+
+        expect(sqliteError(() => itemRow(s1, { path: "/a/x", entry: "x", isDir: 2 }))?.code).toBe("SQLITE_CONSTRAINT_CHECK");
+    });
+
+    test("the walk order is the order of the record keys: a folder sorts with its slash", () => {
+        const s1 = sourceRow(newProjectId("P1"));
+        itemRow(s1, { path: "/a/data", entry: "data", isDir: 1 });
+        itemRow(s1, { path: "/a/data.csv", entry: "data.csv" });
+        itemRow(s1, { path: "/a/Z", entry: "Z" });
+
+        const order = listItemsOfSource(s1, "", 10)
+            ._unsafeUnwrap()
+            .map((item) => item.entry);
+
+        expect(order).toEqual(["Z", "data.csv", "data"]);
+    });
+
+    test("a refused item has its rule, an unreachable item has its reason, and no other state has either", () => {
+        const s1 = sourceRow(newProjectId("P1"));
+        const item = itemRow(s1, { path: "/a/x", entry: "x" });
+        const insert = (state: string, rule: string | null, reason: string | null, id = item): void => {
+            conn.query(
+                "INSERT INTO source_item_states (state, rule, reason, staged_files, staged_bytes, skipped_files, refused_files, item_id) VALUES (?, ?, ?, 0, 0, 0, 0, ?)",
+            ).run(state, rule, reason, id);
+        };
+
+        for (const [state, rule, reason] of [
+            ["refused", null, null],
+            ["staged", "dot_segment", null],
+            ["unreachable", null, null],
+            ["staged", null, "absent"],
+            ["refused", "", null],
+            ["other", null, null],
+        ] as const) {
+            expect(sqliteError(() => insert(state, rule, reason))?.code).toBe("SQLITE_CONSTRAINT_CHECK");
+        }
+        expect(sqliteError(() => insert("refused", "dot_segment", null))).toBeNull();
+    });
+
+    test("one state for each source, a report needs the state, and a report is JSON", () => {
+        const s1 = sourceRow(newProjectId("P1"));
+
+        expect(sqliteError(() => conn.run(`INSERT INTO source_reports (report, source_id) VALUES ('{}', '${s1}')`))?.code).toBe("SQLITE_CONSTRAINT_FOREIGNKEY");
+        conn.run(`INSERT INTO source_states (source_id) VALUES ('${s1}')`);
+        expect(sqliteError(() => conn.run(`INSERT INTO source_states (source_id) VALUES ('${s1}')`))?.code).toBe("SQLITE_CONSTRAINT_PRIMARYKEY");
+        expect(sqliteError(() => conn.run(`INSERT INTO source_reports (report, source_id) VALUES ('{counts', '${s1}')`))?.code).toBe("SQLITE_CONSTRAINT_CHECK");
+        expect(sqliteError(() => conn.run(`INSERT INTO source_reports (report, source_id) VALUES (NULL, '${s1}')`))?.code).toBe("SQLITE_CONSTRAINT_NOTNULL");
+        expect(sqliteError(() => conn.run(`INSERT INTO source_reports (report, source_id) VALUES ('{}', '${s1}')`))).toBeNull();
+    });
+
+    test("a state is not blocked by default, and the block is 0 or 1", () => {
+        const s1 = sourceRow(newProjectId("P1"));
+        conn.run(`INSERT INTO source_states (source_id) VALUES ('${s1}')`);
+
+        expect(conn.query("SELECT blocked FROM source_states").all()).toEqual([{ blocked: 0 }]);
+        expect(sqliteError(() => conn.run("UPDATE source_states SET blocked = 2"))?.code).toBe("SQLITE_CONSTRAINT_CHECK");
+        expect(sqliteError(() => conn.run("UPDATE source_states SET blocked = NULL"))?.code).toBe("SQLITE_CONSTRAINT_NOTNULL");
+        expect(sqliteError(() => conn.run("UPDATE source_states SET blocked = 1"))).toBeNull();
+    });
+
+    test("no table of the sources has a column of a channel", () => {
+        for (const table of ["sources", "source_items", "source_item_states", "source_states", "source_reports"]) {
+            const columns = conn.query<{ name: string }, []>(`SELECT name FROM pragma_table_info('${table}')`).all();
+            expect(columns.map((c) => c.name)).not.toContain("channel");
+        }
+    });
+
+    test("the delete of a project with no analysis deletes its source, items, item states, state, and report", () => {
+        const p1 = newProjectId("P1");
+        const s1 = sourceRow(p1);
+        const item = itemRow(s1, { path: "/a/x", entry: "x" });
+        conn.run(
+            `INSERT INTO source_item_states (state, staged_files, staged_bytes, skipped_files, refused_files, item_id) VALUES ('staged', 1, 1, 0, 0, '${item}')`,
+        );
+        conn.run(`INSERT INTO source_states (source_id) VALUES ('${s1}')`);
+        conn.run(`INSERT INTO source_reports (report, source_id) VALUES ('{}', '${s1}')`);
+
+        conn.run(`DELETE FROM projects WHERE id = '${p1}'`);
+
+        for (const table of ["sources", "source_items", "source_item_states", "source_states", "source_reports"]) {
+            expect(count(`SELECT COUNT(*) AS n FROM ${table}`)).toBe(0);
+        }
     });
 });
 
-describe("attachSources", () => {
-    test("a failed attach to a gone project gives foreign_key and writes no source", () => {
-        const error = attachSources("p9", [src("s1", "/data/new")])._unsafeUnwrapErr();
+/** The 8 hex characters of the SHA-256 of a folder key, computed here apart from the code under test. */
+function hash8(folderKey: string): string {
+    return createHash("sha256").update(folderKey).digest("hex").slice(0, 8);
+}
+
+/** The last 12 hex characters of an item id. */
+function idHex12(id: string): string {
+    return id.replaceAll("-", "").slice(-12);
+}
+
+/** The count of statements that `run` prepared, and what it gave. */
+function counted<T>(run: () => T): { result: T; statements: number } {
+    const query = spyOn(conn, "query");
+    try {
+        const result = run();
+        return { result, statements: query.mock.calls.length };
+    } finally {
+        query.mockRestore();
+    }
+}
+
+describe("addItems", () => {
+    test("the first add makes the source of the kind local, with the entry of the parent folder and the file", () => {
+        const p1 = newProjectId("P1");
+
+        const outcome = add(p1, "/a/x/counts.csv");
+
+        expect(entriesOf(outcome)).toEqual({ "/a/x/counts.csv": "x/counts.csv" });
+        expect(conn.query("SELECT kind, project_id FROM sources").all()).toEqual([{ kind: "local", project_id: p1 }]);
+        expect(outcome.sourceId).toBe(conn.query<{ id: string }, []>("SELECT id FROM sources").get()?.id ?? "");
+        expect(count("SELECT COUNT(*) AS n FROM source_states")).toBe(0);
+    });
+
+    test("an add of no ref makes no source", () => {
+        const p1 = newProjectId("P1");
+
+        expect(addItems(p1, [], randomUUIDv7())._unsafeUnwrap()).toEqual({ sourceId: null, items: [] });
+        expect(count("SELECT COUNT(*) AS n FROM sources")).toBe(0);
+    });
+
+    test("a later add keeps the source row and writes the time of the add into its updated_at", () => {
+        const p1 = newProjectId("P1");
+        const first = add(p1, "/a/x/counts.csv");
+        conn.run("UPDATE sources SET updated_at = 1");
+
+        const second = add(p1, "/b/y/counts.csv");
+
+        expect(second.sourceId).toBe(first.sourceId);
+        expect(entriesOf(second)).toEqual({ "/b/y/counts.csv": "y/counts.csv" });
+        expect(count("SELECT COUNT(*) AS n FROM sources")).toBe(1);
+        expect(count("SELECT COUNT(*) AS n FROM sources WHERE updated_at > 1")).toBe(1);
+    });
+
+    test("an added folder takes its own name", () => {
+        const p1 = newProjectId("P1");
+
+        const outcome = addItems(p1, [ref("/data/raw", true)], randomUUIDv7())._unsafeUnwrap();
+
+        expect(entriesOf(outcome)).toEqual({ "/data/raw": "raw" });
+    });
+
+    test("1000 files of one folder share one folder, in three statements", () => {
+        const p1 = newProjectId("P1");
+        const names = Array.from({ length: 1000 }, (_, i) => `f${String(i + 1).padStart(4, "0")}.csv`);
+
+        const { result, statements } = counted(() => add(p1, ...names.map((name) => `/data/study/${name}`)));
+
+        expect(result.items.map((item) => item.entry)).toEqual(names.map((name) => `study/${name}`));
+        expect(statements).toBe(3);
+    });
+
+    test("a file added later to a folder that has a live file joins its folder", () => {
+        const p1 = newProjectId("P1");
+        add(p1, "/data/study/a.csv");
+
+        expect(entriesOf(add(p1, "/data/study/b.csv"))).toEqual({ "/data/study/b.csv": "study/b.csv" });
+    });
+
+    test("a file added later joins the hashed folder of its parent", () => {
+        const p1 = newProjectId("P1");
+        add(p1, "/x/study/z.csv");
+        expect(entriesOf(add(p1, "/data/study/a.csv"))).toEqual({ "/data/study/a.csv": `study-${hash8("files:/data/study")}/a.csv` });
+
+        const outcome = add(p1, "/data/study/b.csv", "/x/study/y.csv");
+
+        expect(entriesOf(outcome)).toEqual({ "/data/study/b.csv": `study-${hash8("files:/data/study")}/b.csv`, "/x/study/y.csv": "study/y.csv" });
+    });
+
+    test("two folders with one folded name get the name and the name with the hash of the second", () => {
+        const p1 = newProjectId("P1");
+        addItems(p1, [ref("/a/Data", true)], randomUUIDv7())._unsafeUnwrap();
+
+        const outcome = addItems(p1, [ref("/b/data", true)], randomUUIDv7())._unsafeUnwrap();
+
+        expect(entriesOf(outcome)).toEqual({ "/b/data": `data-${hash8("dir:/b/data")}` });
+    });
+
+    test("the files of two folders with one name in one request get the name and the name with the hash", () => {
+        const p1 = newProjectId("P1");
+
+        const outcome = add(p1, "/a/x/counts.csv", "/b/x/counts.csv", "/a/x/genes.tsv");
+
+        expect(outcome.items.map((item) => item.entry)).toEqual(["x/counts.csv", `x-${hash8("files:/b/x")}/counts.csv`, "x/genes.tsv"]);
+    });
+
+    test("an added folder and a file in it do not overlap", () => {
+        const p1 = newProjectId("P1");
+
+        const outcome = addItems(p1, [ref("/a/raw", true), ref("/a/raw/x.csv")], randomUUIDv7())._unsafeUnwrap();
+
+        expect(entriesOf(outcome)).toEqual({ "/a/raw": "raw", "/a/raw/x.csv": `raw-${hash8("files:/a/raw")}/x.csv` });
+    });
+
+    test("a file directly under a root gets the folder root", () => {
+        expect(entriesOf(add(newProjectId("P1"), "/x.csv"))).toEqual({ "/x.csv": "root/x.csv" });
+        expect(entriesOf(add(newProjectId("P2"), "D:\\x.csv"))).toEqual({ "D:\\x.csv": "root/x.csv" });
+    });
+
+    test("200 folders with one 252-byte name get the name and 199 hashed names of 255 bytes, in three statements", () => {
+        const p1 = newProjectId("P1");
+        const base = "n".repeat(252);
+
+        const { result, statements } = counted(() => add(p1, ...Array.from({ length: 200 }, (_, i) => `/g${i}/${base}/x.csv`)));
+
+        const entries = result.items.map((item) => item.entry);
+        expect(entries[0]).toBe(`${base}/x.csv`);
+        for (let i = 1; i < 200; i += 1) expect(entries[i]).toBe(`${"n".repeat(246)}-${hash8(`files:/g${i}/${base}`)}/x.csv`);
+        expect(statements).toBe(3);
+    });
+
+    test("200 folders with one Unicode name that the hash cuts get 200 different names, in three statements", () => {
+        const p1 = newProjectId("P1");
+        const base = "\u00e9".repeat(127);
+        add(p1, `/seed/${base}/x.csv`);
+
+        const { result, statements } = counted(() => add(p1, ...Array.from({ length: 200 }, (_, i) => `/g${i}/${base}/x.csv`)));
+
+        const entries = result.items.map((item) => item.entry);
+        for (const [i, entry] of entries.entries()) expect(entry).toBe(`${"\u00e9".repeat(123)}-${hash8(`files:/g${i}/${base}`)}/x.csv`);
+        expect(entries.every((entry) => Buffer.byteLength(entry.split("/")[0] ?? "") <= 255)).toBe(true);
+        expect(statements).toBe(3);
+    });
+
+    test("a re-add of the only file of a folder while its tombstone stays takes its own folder by its id, and the tombstone stays", () => {
+        const p1 = newProjectId("P1");
+        const first = add(p1, "/a/study/x.csv");
+        removeItem(p1, first.items[0]?.id ?? "", 100)._unsafeUnwrap();
+        const again = ref("/a/study/x.csv");
+
+        const second = addItems(p1, [again], randomUUIDv7())._unsafeUnwrap();
+
+        expect(second.items[0]?.entry).toBe(`study-${idHex12(again.id)}/x.csv`);
+        expect(second.items[0]?.id).toBe(again.id);
+        expect(conn.query("SELECT entry, removed_at FROM source_items ORDER BY removed_at").all()).toEqual([
+            { entry: `study-${idHex12(again.id)}/x.csv`, removed_at: null },
+            { entry: "study/x.csv", removed_at: 100 },
+        ]);
+    });
+
+    test("a re-add of a file while its tombstone stays in the shared folder takes its own folder by its id", () => {
+        const p1 = newProjectId("P1");
+        const first = add(p1, "/a/study/a.csv", "/a/study/x.csv");
+        removeItem(p1, first.items[1]?.id ?? "", 100)._unsafeUnwrap();
+        const again = ref("/a/study/x.csv");
+
+        const second = addItems(p1, [again, ref("/a/study/y.csv")], randomUUIDv7())._unsafeUnwrap();
+
+        expect(second.items.map((item) => item.entry)).toEqual([`study-${idHex12(again.id)}/x.csv`, "study/y.csv"]);
+        expect(second.items[0]?.id).toBe(again.id);
+    });
+
+    test("each re-add over a file tombstone takes a new folder by its id, also when the tombstone is in an id folder and the first tombstone is gone", () => {
+        const p1 = newProjectId("P1");
+        const first = add(p1, "/a/study/a.csv", "/a/study/x.csv");
+        const firstX = first.items[1]?.id ?? "";
+        removeItem(p1, firstX, 100)._unsafeUnwrap();
+        const again = ref("/a/study/x.csv");
+        expect(addItems(p1, [again], randomUUIDv7())._unsafeUnwrap().items[0]?.entry).toBe(`study-${idHex12(again.id)}/x.csv`);
+        removeItem(p1, again.id, 200)._unsafeUnwrap();
+        markProfilePending(first.sourceId ?? "")._unsafeUnwrap();
+        expect(deleteTombstones([firstX])._unsafeUnwrap()).toBe(1);
+        const third = ref("/a/study/x.csv");
+
+        const outcome = addItems(p1, [third], randomUUIDv7())._unsafeUnwrap();
+
+        expect(outcome.items[0]?.entry).toBe(`study-${idHex12(third.id)}/x.csv`);
+        expect(conn.query("SELECT entry, removed_at FROM source_items WHERE path = '/a/study/x.csv' ORDER BY removed_at").all()).toEqual([
+            { entry: `study-${idHex12(third.id)}/x.csv`, removed_at: null },
+            { entry: `study-${idHex12(again.id)}/x.csv`, removed_at: 200 },
+        ]);
+    });
+
+    test("two files of one folder that differ only in case: the second gets its own folder by its id", () => {
+        const p1 = newProjectId("P1");
+        const lower = ref("/a/study/a.csv");
+
+        const outcome = addItems(p1, [ref("/a/study/A.csv"), lower], randomUUIDv7())._unsafeUnwrap();
+
+        expect(outcome.items.map((item) => item.entry)).toEqual(["study/A.csv", `study-${idHex12(lower.id)}/a.csv`]);
+    });
+
+    test("a file of a later request that differs only in case from a live file gets its own folder by its id", () => {
+        const p1 = newProjectId("P1");
+        add(p1, "/a/study/A.csv");
+        const lower = ref("/a/study/a.csv");
+
+        const outcome = addItems(p1, [lower], randomUUIDv7())._unsafeUnwrap();
+
+        expect(outcome.items.map((item) => item.entry)).toEqual([`study-${idHex12(lower.id)}/a.csv`]);
+    });
+
+    test("a repeated add keeps the id, the entry, and the creation time, and writes the kind and the update time", () => {
+        const p1 = newProjectId("P1");
+        const first = addItems(p1, [ref("/a/x")], randomUUIDv7())._unsafeUnwrap();
+        const created = conn.query<{ created_at: number }, []>("SELECT created_at FROM source_items").get()?.created_at ?? 0;
+        conn.run("UPDATE source_items SET created_at = 1, updated_at = 1");
+
+        const second = addItems(p1, [{ id: randomUUIDv7(), path: "/a/x", isDir: true }], randomUUIDv7())._unsafeUnwrap();
+
+        expect(second.items).toEqual([{ id: first.items[0]?.id ?? "", path: "/a/x", entry: "a/x", isDir: true }]);
+        expect(conn.query("SELECT created_at, is_dir FROM source_items").all()).toEqual([{ created_at: 1, is_dir: 1 }]);
+        expect(count("SELECT COUNT(*) AS n FROM source_items WHERE updated_at > 1")).toBe(1);
+        expect(created).toBeGreaterThan(1);
+    });
+
+    test("an add that has a known path and new paths gives each in the order of the request", () => {
+        const p1 = newProjectId("P1");
+        const first = add(p1, "/a/x");
+
+        const outcome = add(p1, "/c/z", "/a/x", "/d/a/x");
+
+        expect(outcome.items.map((item) => [item.path, item.entry])).toEqual([
+            ["/c/z", "c/z"],
+            ["/a/x", "a/x"],
+            ["/d/a/x", `a-${hash8("files:/d/a")}/x`],
+        ]);
+        expect(outcome.items[1]?.id).toBe(first.items[0]?.id);
+    });
+
+    test("a path that the request gives two times makes one item", () => {
+        const p1 = newProjectId("P1");
+
+        const outcome = add(p1, "/a/x", "/a/x");
+
+        expect(outcome.items).toHaveLength(1);
+        expect(count("SELECT COUNT(*) AS n FROM source_items")).toBe(1);
+    });
+
+    test("a win32 path takes the win32 parent folder", () => {
+        const p1 = newProjectId("P1");
+
+        const outcome = add(p1, "C:\\Users\\u\\x.csv", "D:\\other\\u\\x.csv");
+
+        expect(entriesOf(outcome)).toEqual({ "C:\\Users\\u\\x.csv": "u/x.csv", "D:\\other\\u\\x.csv": `u-${hash8("files:D:\\other\\u")}/x.csv` });
+    });
+
+    test("two projects that add one path get two items, each with its own entry", () => {
+        const p1 = newProjectId("P1");
+        const p2 = newProjectId("P2");
+
+        const first = add(p1, "/data/x");
+        const second = add(p2, "/data/x");
+
+        expect(first.sourceId).not.toBe(second.sourceId);
+        expect(count("SELECT COUNT(*) AS n FROM source_items")).toBe(2);
+    });
+
+    test("a gone project gives foreign_key and writes no source and no item", () => {
+        const error = addItems("p9", [ref("/data/new")], randomUUIDv7())._unsafeUnwrapErr();
 
         expect(error).toMatchObject({ type: "constraint_violation", constraint: "foreign_key" });
         expect(count("SELECT COUNT(*) AS n FROM sources")).toBe(0);
+        expect(count("SELECT COUNT(*) AS n FROM source_items")).toBe(0);
     });
 
-    test("a repeated attach keeps the attach time and the id", () => {
+    test("a path that is not canonical gives a check violation and writes nothing", () => {
         const p1 = newProjectId("P1");
-        linkAt(p1, "s1", "/data/counts", 100);
 
-        const outcome = attachSources(p1, [src("s-new-id", "/data/counts")])._unsafeUnwrap();
+        const error = addItems(p1, [ref("/data/ok"), ref("/data/bad/")], randomUUIDv7())._unsafeUnwrapErr();
 
-        expect(outcome).toEqual({ type: "attached", current: 1, requested: 0, sources: [src("s1", "/data/counts")] });
-        expect(linksOf("s1")).toEqual([{ project_id: p1, attached_at: 100 }]);
-        expect(sourcesByPath()).toEqual([{ id: "s1", path: "/data/counts" }]);
-    });
-
-    test("a new attach writes the kind of the path and keeps the id", () => {
-        const p1 = newProjectId("P1");
-        attach(p1, [src("s1", "/data/reads", false)]);
-
-        attach(p1, [src("s-other", "/data/reads", true)]);
-
-        expect(conn.query("SELECT id, is_dir FROM sources").all()).toEqual([{ id: "s1", is_dir: 1 }]);
-    });
-
-    test("two projects that name one location share one source", () => {
-        const p1 = newProjectId("P1");
-        const p2 = newProjectId("P2");
-
-        attach(p1, [src("s1", "/data/counts")]);
-        attach(p2, [src("s2", "/data/counts")]);
-
-        expect(sourcesByPath()).toEqual([{ id: "s1", path: "/data/counts" }]);
-        expect(
-            linksOf("s1")
-                .map((l) => l.project_id)
-                .sort(),
-        ).toEqual([p1, p2].sort());
-    });
-
-    test("the 65th source is refused with the counts, and no source and no link of the request is new", () => {
-        const p1 = newProjectId("P1");
-        for (let i = 0; i < 60; i++) linkAt(p1, `s${i}`, `/data/f${i}`, i);
-        const request = [src("held", "/data/f0"), ...Array.from({ length: 5 }, (_, i) => src(`n${i}`, `/data/new${i}`))];
-
-        expect(attachSources(p1, request)._unsafeUnwrap()).toEqual({ type: "too_many_sources", current: 60, requested: 5 });
-
-        expect(count("SELECT COUNT(*) AS n FROM sources")).toBe(60);
-        expect(count("SELECT COUNT(*) AS n FROM project_sources")).toBe(60);
-    });
-
-    test("a source that the project holds does not count, also given two times", () => {
-        const p1 = newProjectId("P1");
-        for (let i = 0; i < 64; i++) linkAt(p1, `s${i}`, `/data/f${i}`, i);
-
-        const outcome = attachSources(p1, [src("x", "/data/f3"), src("y", "/data/f3")])._unsafeUnwrap();
-
-        expect(outcome).toMatchObject({ type: "attached", current: 64, requested: 0 });
-        expect(count("SELECT COUNT(*) AS n FROM project_sources")).toBe(64);
-    });
-
-    test("a project of 70 links accepts an attach of a path that it holds, and refuses a new one", () => {
-        const p1 = newProjectId("P1");
-        for (let i = 0; i < 70; i++) linkAt(p1, `s${i}`, `/data/f${i}`, i);
-
-        expect(attachSources(p1, [src("x", "/data/f9")])._unsafeUnwrap()).toMatchObject({ type: "attached", current: 70, requested: 0 });
-        expect(attachSources(p1, [src("x", "/data/f9"), src("y", "/data/new")])._unsafeUnwrap()).toEqual({
-            type: "too_many_sources",
-            current: 70,
-            requested: 1,
-        });
-        expect(count("SELECT COUNT(*) AS n FROM project_sources")).toBe(70);
-    });
-
-    test("a source of another project counts as new for this project", () => {
-        const p1 = newProjectId("P1");
-        const p2 = newProjectId("P2");
-        for (let i = 0; i < 64; i++) linkAt(p1, `s${i}`, `/data/f${i}`, i);
-        linkAt(p2, "other", "/data/other", 1);
-
-        expect(attachSources(p1, [src("x", "/data/other")])._unsafeUnwrap()).toEqual({ type: "too_many_sources", current: 64, requested: 1 });
-    });
-
-    test("an attach runs a fixed count of statements, whatever the count of paths", () => {
-        const p1 = newProjectId("P1");
-        const statements = (n: number): number => {
-            const query = spyOn(conn, "query");
-            try {
-                attach(
-                    p1,
-                    Array.from({ length: n }, (_, i) => src(`n${n}-${i}`, `/data/n${n}/f${i}`)),
-                );
-                return query.mock.calls.length;
-            } finally {
-                query.mockRestore();
-            }
-        };
-
-        const small = statements(2);
-        expect(small).toBeGreaterThan(0);
-        expect(statements(30)).toBe(small);
-    });
-});
-
-describe("the cap read of a proposed attach", () => {
-    test("a path that the project holds does not count, and a new path given two times counts once", () => {
-        const p1 = newProjectId("P1");
-        for (let i = 0; i < 3; i++) linkAt(p1, `s${i}`, `/data/f${i}`, i);
-
-        expect(readSourceCap(p1, ["/data/f0", "/data/new", "/data/new"])._unsafeUnwrap()).toEqual({ current: 3, requested: 1 });
-    });
-
-    test("64 held sources and one new path give requested 1, which the cap refuses", () => {
-        const p1 = newProjectId("P1");
-        for (let i = 0; i < 64; i++) linkAt(p1, `s${i}`, `/data/f${i}`, i);
-
-        const cap = readSourceCap(p1, ["/data/f0", "/data/new"])._unsafeUnwrap();
-
-        expect(cap).toEqual({ current: 64, requested: 1 });
-        expect(refusesSourceCap(cap)).toBe(true);
-    });
-
-    test("a migrated project of 70 links and a path that it holds give requested 0, which the cap accepts", () => {
-        const p1 = newProjectId("P1");
-        for (let i = 0; i < 70; i++) linkAt(p1, `s${i}`, `/data/f${i}`, i);
-
-        const cap = readSourceCap(p1, ["/data/f9"])._unsafeUnwrap();
-
-        expect(cap).toEqual({ current: 70, requested: 0 });
-        expect(refusesSourceCap(cap)).toBe(false);
-    });
-
-    test("the read gives the counts of the refusal of the attach, and writes nothing", () => {
-        const p1 = newProjectId("P1");
-        for (let i = 0; i < 60; i++) linkAt(p1, `s${i}`, `/data/f${i}`, i);
-        const request = [src("held", "/data/f0"), ...Array.from({ length: 5 }, (_, i) => src(`n${i}`, `/data/new${i}`))];
-
-        const cap = readSourceCap(
-            p1,
-            request.map((source) => source.path),
-        )._unsafeUnwrap();
-
-        expect(attachSources(p1, request)._unsafeUnwrap()).toEqual({ type: "too_many_sources", ...cap });
-        expect(count("SELECT COUNT(*) AS n FROM sources")).toBe(60);
-    });
-
-    test("the read is one statement, whatever the count of paths", () => {
-        const p1 = newProjectId("P1");
-        const statements = (n: number): number => {
-            const query = spyOn(conn, "query");
-            try {
-                readSourceCap(
-                    p1,
-                    Array.from({ length: n }, (_, i) => `/data/f${i}`),
-                )._unsafeUnwrap();
-                return query.mock.calls.length;
-            } finally {
-                query.mockRestore();
-            }
-        };
-
-        expect(statements(2)).toBe(1);
-        expect(statements(200)).toBe(1);
-    });
-});
-
-describe("detachSource", () => {
-    test("the last detach deletes the row and returns its id", () => {
-        const p1 = newProjectId("P1");
-        attach(p1, [src("s1", "/data/counts")]);
-
-        expect(detachSource(p1, "s1")._unsafeUnwrap()).toEqual({ deletedSourceId: "s1" });
+        expect(error).toMatchObject({ type: "constraint_violation", constraint: "check" });
         expect(count("SELECT COUNT(*) AS n FROM sources")).toBe(0);
-        expect(count("SELECT COUNT(*) AS n FROM project_sources")).toBe(0);
+        expect(count("SELECT COUNT(*) AS n FROM source_items")).toBe(0);
     });
 
-    test("a shared source stays, and the function returns no id", () => {
+    test("the count of statements is fixed: one ref and 64 refs of folders whose names clash send three statements each", () => {
+        const p1 = newProjectId("P1");
+        add(p1, ...Array.from({ length: 1000 }, (_, i) => `/seed/d${i}/study/counts.csv`));
+
+        const one = counted(() => add(p1, "/one/study/counts.csv")).statements;
+        const many = counted(() => add(p1, ...Array.from({ length: 64 }, (_, i) => `/many/g${i}/study/counts.csv`))).statements;
+
+        expect(one).toBe(3);
+        expect(many).toBe(3);
+    });
+
+    test("the probe seeks the live paths, the folder of a parent by a path range in its source, the reused entry and the file tombstone exactly, and scans no item", () => {
+        const p1 = newProjectId("P1");
+        add(p1, "/a/x");
+        const plan = planOf(PROBE_ITEMS_SQL, "s", "[]", "[]");
+        const seeks = (index: string, columns: string): boolean => plan.some((detail) => detail.includes(`INDEX ${index} (${columns})`));
+
+        expect(seeks("uq_source_items_path", "source_id=? AND path=?")).toBe(true);
+        expect(plan).toContain("SEARCH m USING INDEX uq_source_items_path (source_id=? AND path>? AND path<?)");
+        expect(seeks("uq_source_items_entry", "source_id=? AND entry_key=?")).toBe(true);
+        expect(seeks("uq_source_items_entry", "source_id=? AND entry_key>? AND entry_key<?")).toBe(true);
+        expect(seeks("idx_source_items_removed_path", "source_id=? AND path=?")).toBe(true);
+        const itemScans = ["source_items", "e", "i", "m", "t"].map((alias) => `SCAN ${alias}`);
+        expect(plan.filter((detail) => itemScans.some((scan) => detail === scan || detail.startsWith(`${scan} `)))).toEqual([]);
+    });
+});
+
+/** A seeded generator of numbers in [0, 1), so a failure of the random sequence below repeats. */
+function seededRandom(seed: number): () => number {
+    let state = seed;
+    return () => {
+        state = (state + 0x6d2b79f5) | 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+}
+
+describe("addItems under a random sequence of adds and removes", () => {
+    test("each add succeeds, a folder has one segment, a file has its mount folder and its own name, and the keys stay apart", () => {
+        const names = ["a", "A", "b", "raw", "Raw", "x.csv", "X.csv", "Data", "data", "\u00e9", "\u00c9", "\u00df", "SS", "c"];
+        for (const seed of [1, 2, 3]) {
+            conn = freshDb();
+            const p1 = newProjectId("P1");
+            const random = seededRandom(seed);
+            const pick = (): string => names[Math.floor(random() * names.length)] ?? "a";
+            const live: string[] = [];
+            for (let batch = 0; batch < 120; batch += 1) {
+                const paths = [
+                    ...new Set(
+                        Array.from({ length: 1 + Math.floor(random() * 6) }, () => `/${Array.from({ length: 1 + Math.floor(random() * 4) }, pick).join("/")}`),
+                    ),
+                ];
+                const refs = paths.map((path) => ref(path, random() < 0.3));
+                const known = new Set(live);
+
+                const outcome = addItems(p1, refs, randomUUIDv7())._unsafeUnwrap();
+
+                expect(outcome.items.map((item) => item.path)).toEqual(paths);
+                for (const item of outcome.items.filter((added) => !known.has(added.id))) {
+                    const segments = item.entry.split("/");
+                    if (item.isDir) expect(segments).toHaveLength(1);
+                    else expect(segments).toEqual([segments[0] ?? "", item.path.split("/").at(-1) ?? ""]);
+                }
+                live.push(...outcome.items.filter((added) => !known.has(added.id)).map((added) => added.id));
+                if (random() < 0.3 && live.length > 0) removeItem(p1, live.splice(Math.floor(random() * live.length), 1)[0] ?? "", 5)._unsafeUnwrap();
+            }
+            const keys = conn.query<{ entry_key: string }, []>("SELECT entry_key FROM source_items ORDER BY entry_key").all();
+            expect(keys.length).toBeGreaterThan(100);
+            for (const [i, row] of keys.entries()) expect(keys[i + 1]?.entry_key.startsWith(row.entry_key) ?? false).toBe(false);
+        }
+    });
+});
+
+describe("removeItem, the tombstones, and deleteTombstones", () => {
+    test("a remove keeps a tombstone, gives the item, and hides it from the list", () => {
         const p1 = newProjectId("P1");
         const p2 = newProjectId("P2");
-        attach(p1, [src("s1", "/data/counts")]);
-        attach(p2, [src("s1", "/data/counts")]);
+        const added = add(p1, "/a/x");
+        const id = added.items[0]?.id ?? "";
 
-        expect(detachSource(p1, "s1")._unsafeUnwrap()).toEqual({ deletedSourceId: null });
-        expect(linksOf("s1").map((l) => l.project_id)).toEqual([p2]);
+        expect(removeItem(p2, id, 100)._unsafeUnwrap()).toBeNull();
+        expect(removeItem(p1, id, 100)._unsafeUnwrap()).toEqual({ id, sourceId: added.sourceId ?? "", path: "/a/x", entry: "a/x" });
+        expect(removeItem(p1, id, 200)._unsafeUnwrap()).toBeNull();
+
+        expect(conn.query("SELECT id, removed_at FROM source_items").all()).toEqual([{ id, removed_at: 100 }]);
+        expect(listItems(p1, { limit: 10, offset: 0 })._unsafeUnwrap()).toEqual({ items: [], total: 0 });
+        expect(listTombstones(added.sourceId ?? "", TOMBSTONES_FROM_START, 1000)._unsafeUnwrap()).toEqual([
+            { id, entry: "a/x", entryKey: "a/x/", removedAt: 100 },
+        ]);
+        expect(getSource(added.sourceId ?? "")._unsafeUnwrap()).not.toBeNull();
     });
 
-    test("a link that the project does not hold gives null", () => {
+    test("a remove of an unknown item gives null", () => {
         const p1 = newProjectId("P1");
+        add(p1, "/a/x");
 
-        expect(detachSource(p1, "s1")._unsafeUnwrap()).toBeNull();
-    });
-});
-
-describe("the state of a source in each channel", () => {
-    let p1: string;
-
-    beforeEach(() => {
-        p1 = newProjectId("P1");
-        attach(p1, [src("s1", "/data/counts")]);
+        expect(removeItem(p1, "no-such-item", 100)._unsafeUnwrap()).toBeNull();
     });
 
-    test("a pending profile belongs to one channel", () => {
-        expect(markProfilePending("s1", "production")._unsafeUnwrap()).toBe(1);
-
-        expect(listPendingProfiles("development")._unsafeUnwrap()).toEqual([]);
-        expect(listPendingProfiles("production")._unsafeUnwrap()).toEqual(["s1"]);
-        expect(getSourceState("s1", "development")._unsafeUnwrap()).toBeNull();
-    });
-
-    test("the last write of a pass keeps a pending profile, and takes the staged bytes and the report", () => {
-        markProfilePending("s1", "production")._unsafeUnwrap();
-
-        expect(writeSourceState("s1", "production", { stagedBytes: 42, reportJson: '{"counts":{"files":3}}' })._unsafeUnwrap()).toBe(1);
-
-        expect(getSourceState("s1", "production")._unsafeUnwrap()).toEqual({
-            state: { stagedBytes: 42, profilePending: true, refusedRule: null },
-            reportJson: '{"counts":{"files":3}}',
-        });
-    });
-
-    test("a refused pass clears the mark, and keeps the staged bytes and the report", () => {
-        markProfilePending("s1", "production")._unsafeUnwrap();
-        writeSourceState("s1", "production", { stagedBytes: 42, reportJson: '{"counts":{}}' })._unsafeUnwrap();
-
-        expect(writeSourceRefused("s1", "production", "dot_segment")._unsafeUnwrap()).toBe(1);
-
-        expect(getSourceState("s1", "production")._unsafeUnwrap()).toEqual({
-            state: { stagedBytes: 42, profilePending: false, refusedRule: "dot_segment" },
-            reportJson: '{"counts":{}}',
-        });
-        expect(listPendingProfiles("production")._unsafeUnwrap()).toEqual([]);
-    });
-
-    test("a pass after a refusal clears the rule", () => {
-        writeSourceRefused("s1", "production", "home_folder")._unsafeUnwrap();
-
-        markProfilePending("s1", "production")._unsafeUnwrap();
-
-        expect(getSourceState("s1", "production")._unsafeUnwrap()?.state).toEqual({ stagedBytes: 0, profilePending: true, refusedRule: null });
-    });
-
-    test("a clear of the mark ends the pending profile", () => {
-        markProfilePending("s1", "production")._unsafeUnwrap();
-
-        expect(clearProfilePending("s1", "production")._unsafeUnwrap()).toBe(1);
-        expect(clearProfilePending("s1", "development")._unsafeUnwrap()).toBe(0);
-
-        expect(listPendingProfiles("production")._unsafeUnwrap()).toEqual([]);
-    });
-
-    test("a state write for a deleted source gives 0 changes, and no row exists", () => {
-        expect(markProfilePending("s9", "production")._unsafeUnwrap()).toBe(0);
-        expect(writeSourceState("s9", "production", { stagedBytes: 1, reportJson: "{}" })._unsafeUnwrap()).toBe(0);
-        expect(writeSourceRefused("s9", "production", "dot_segment")._unsafeUnwrap()).toBe(0);
-
-        expect(count("SELECT COUNT(*) AS n FROM source_states")).toBe(0);
-        expect(count("SELECT COUNT(*) AS n FROM source_reports")).toBe(0);
-    });
-
-    test("the detail of one source reads the whole report, and null for a channel with no report", () => {
-        const report = JSON.stringify({ counts: { skipped_link: 100 }, skipped_link: Array.from({ length: 100 }, (_, i) => `/data/counts/link-${i}`) });
-        writeSourceState("s1", "production", { stagedBytes: 7, reportJson: report })._unsafeUnwrap();
-
-        expect(getSourceReport("s1", "production")._unsafeUnwrap()).toBe(report);
-        expect(getSourceReport("s1", "development")._unsafeUnwrap()).toBeNull();
-    });
-
-    test("the read of the pending marks searches idx_source_states_pending and scans no table", () => {
-        const plan = planOf("SELECT source_id FROM source_states WHERE channel = ? AND profile_pending = 1", "production");
-
-        expect(plan.some((detail) => detail.includes("idx_source_states_pending"))).toBe(true);
-        expect(plan.some((detail) => detail.startsWith("SCAN"))).toBe(false);
-    });
-});
-
-describe("the view of the mounted sources", () => {
-    test("a source with no pass and a refused source are not in the view", () => {
+    test("the tombstones come in pages by the cursor, the oldest remove first, each once", () => {
         const p1 = newProjectId("P1");
-        attach(p1, [src("s1", "/data/one"), src("s2", "/data/two"), src("s3", "/data/three")]);
-        markProfilePending("s1", "production")._unsafeUnwrap();
-        markProfilePending("s2", "development")._unsafeUnwrap();
-        writeSourceRefused("s3", "production", "dot_segment")._unsafeUnwrap();
+        const s1 = sourceRow(p1);
+        const insert = conn.query(
+            "INSERT INTO source_items (id, created_at, updated_at, path, entry, entry_key, is_dir, removed_at, source_id) VALUES (?, 1, 1, ?, ?, ?, 0, ?, ?)",
+        );
+        conn.transaction(() => {
+            for (let i = 0; i < 2500; i += 1) {
+                const entry = `e${String(i).padStart(4, "0")}`;
+                insert.run(`t${String(i).padStart(4, "0")}`, `/t/${entry}`, entry, `${entry}/`, 1000 + Math.floor(i / 7), s1);
+            }
+        })();
 
-        expect(listViewSources(p1, "production")._unsafeUnwrap()).toEqual([src("s1", "/data/one")]);
-        expect(getViewSource("s3", "production")._unsafeUnwrap()).toBeNull();
-        expect(getViewSource("s1", "production")._unsafeUnwrap()).toEqual(src("s1", "/data/one"));
-        expect(getViewSource("s1", "development")._unsafeUnwrap()).toBeNull();
-    });
-
-    test("the view gives each of 70 sources, the newest attach first", () => {
-        const p1 = newProjectId("P1");
-        for (let i = 0; i < 70; i++) {
-            linkAt(p1, `s${String(i).padStart(2, "0")}`, `/data/f${i}`, 1_000 + i);
-            markProfilePending(`s${String(i).padStart(2, "0")}`, "production")._unsafeUnwrap();
+        const seen: string[] = [];
+        let cursor: TombstoneCursor = TOMBSTONES_FROM_START;
+        let pages = 0;
+        for (;;) {
+            const page = listTombstones(s1, cursor, 1000)._unsafeUnwrap();
+            if (page.length === 0) break;
+            pages += 1;
+            seen.push(...page.map((t) => t.id));
+            const last = page.at(-1);
+            cursor = { removedAt: last?.removedAt ?? 0, id: last?.id ?? "" };
         }
 
-        const view = listViewSources(p1, "production")._unsafeUnwrap();
+        expect(pages).toBe(3);
+        expect(seen).toHaveLength(2500);
+        expect(new Set(seen).size).toBe(2500);
+        expect(seen).toEqual([...seen].sort());
+    });
 
-        expect(view).toHaveLength(70);
-        expect(view[0]?.id).toBe("s69");
-        expect(view[69]?.id).toBe("s00");
+    test("the plan of the tombstone page searches idx_source_items_tombstones, with no temporary B-tree", () => {
+        const plan = planOf(LIST_TOMBSTONES_SQL, "s1", 0, "", 1000);
+
+        expect(plan.some((detail) => detail.includes("idx_source_items_tombstones"))).toBe(true);
+        expect(plan.some((detail) => detail.includes("TEMP B-TREE"))).toBe(false);
+    });
+
+    test("the live ids leave out a tombstone and a gone id, and read the ids of a list past the chunk of 1000", () => {
+        const p1 = newProjectId("P1");
+        const s1 = sourceRow(p1);
+        const ids: string[] = [];
+        conn.transaction(() => {
+            for (let i = 0; i < 2001; i += 1) {
+                const entry = `e${String(i).padStart(4, "0")}`;
+                ids.push(itemRow(s1, { id: `l${entry}`, path: `/l/${entry}`, entry }));
+            }
+            itemRow(s1, { id: "tomb", path: "/l/tomb", entry: "tomb", removedAt: 5 });
+        })();
+
+        const live = listLiveItemIds([...ids, "tomb", "gone", ids[0] ?? ""])._unsafeUnwrap();
+
+        expect(live).toEqual(new Set(ids));
+        expect(listLiveItemIds(["tomb", "gone"])._unsafeUnwrap().size).toBe(0);
+        expect(listLiveItemIds(ids.slice(999, 1001))._unsafeUnwrap()).toEqual(new Set(ids.slice(999, 1001)));
+    });
+
+    test("the live ids of an empty list send no statement, and a chunk is one statement", () => {
+        const ids = Array.from({ length: 2500 }, (_, i) => `x${i}`);
+        const query = spyOn(conn, "query");
+        try {
+            expect(listLiveItemIds([])._unsafeUnwrap().size).toBe(0);
+            expect(query.mock.calls.length).toBe(0);
+            listLiveItemIds(ids)._unsafeUnwrap();
+            expect(query.mock.calls.length).toBe(3);
+        } finally {
+            query.mockRestore();
+        }
+    });
+
+    test("the plan of the live ids searches the primary key of source_items, with no scan of the table", () => {
+        const plan = planOf(LIST_LIVE_ITEM_IDS_SQL, "[]");
+
+        expect(plan.some((detail) => detail.startsWith("SEARCH source_items") && detail.includes("INDEX sqlite_autoindex_source_items_1"))).toBe(true);
+        expect(plan.includes("SCAN source_items")).toBe(false);
+    });
+
+    test("the tombstone pages of all sources cross the sources in the order of source, remove time, and id", () => {
+        const s1 = sourceRow(newProjectId("P1"), "s-b");
+        const s2 = sourceRow(newProjectId("P2"), "s-a");
+        const s3 = sourceRow(newProjectId("P3"), "s-c");
+        conn.transaction(() => {
+            for (let i = 0; i < 1500; i += 1) {
+                const entry = `e${String(i).padStart(4, "0")}`;
+                itemRow(i % 2 === 0 ? s1 : s2, { id: `t${entry}`, path: `/t/${entry}`, entry, removedAt: 100 + Math.floor(i / 5) });
+            }
+            itemRow(s1, { id: "live", path: "/t/live", entry: "live" });
+            itemRow(s3, { id: "live3", path: "/t/live3", entry: "live3" });
+        })();
+
+        const seen: SourceTombstone[] = [];
+        let cursor: AllTombstonesCursor | null = null;
+        let pages = 0;
+        for (;;) {
+            const page: SourceTombstone[] = listTombstonesOfAllSources(cursor, 400)._unsafeUnwrap();
+            if (page.length === 0) break;
+            pages += 1;
+            seen.push(...page);
+            const last: SourceTombstone | undefined = page.at(-1);
+            cursor = last === undefined ? null : { sourceId: last.sourceId, removedAt: last.removedAt, id: last.id };
+        }
+
+        expect(pages).toBe(4);
+        expect(seen).toHaveLength(1500);
+        expect(new Set(seen.map((t) => t.id)).size).toBe(1500);
+        expect(new Set(seen.map((t) => t.sourceId))).toEqual(new Set([s1, s2]));
+        const order = (t: (typeof seen)[number]) => `${t.sourceId}\0${String(t.removedAt).padStart(8, "0")}\0${t.id}`;
+        expect(seen.map(order)).toEqual(seen.map(order).sort());
+        expect(seen[0]?.sourceId).toBe(s2);
+        expect(seen.at(-1)?.sourceId).toBe(s1);
+        expect(seen[0]?.entry).toBe(seen[0]?.id.slice(1));
+    });
+
+    test("the tombstone pages of all sources give nothing when no source has a tombstone", () => {
+        const p1 = newProjectId("P1");
+        const s1 = sourceRow(p1);
+        itemRow(s1, { path: "/t/live", entry: "live" });
+
+        expect(listTombstonesOfAllSources(null, 1000)._unsafeUnwrap()).toEqual([]);
+        expect(listTombstonesOfAllSources({ sourceId: s1, removedAt: 0, id: "" }, 1000)._unsafeUnwrap()).toEqual([]);
+    });
+
+    test("the plans of the tombstone pages of all sources search idx_source_items_tombstones, with no scan of the table and no temporary B-tree", () => {
+        const plans = [planOf(LIST_ALL_TOMBSTONES_FIRST_SQL, 1000), planOf(LIST_ALL_TOMBSTONES_AFTER_SQL, "s1", 0, "", 1000)];
+
+        for (const plan of plans) {
+            expect(plan.some((detail) => detail.includes("INDEX idx_source_items_tombstones"))).toBe(true);
+            expect(plan.includes("SCAN source_items")).toBe(false);
+            expect(plan.some((detail) => detail.includes("TEMP B-TREE"))).toBe(false);
+        }
+    });
+
+    test("a tombstone goes only after the mark, with its state row", () => {
+        const p1 = newProjectId("P1");
+        const added = add(p1, "/a/x", "/b/y");
+        const sourceId = added.sourceId ?? "";
+        const [live, gone] = added.items;
+        removeItem(p1, gone?.id ?? "", 100)._unsafeUnwrap();
+        writeSourceState(sourceId, { stagedBytes: 1, reportJson: "{}", items: [outcome(live?.id ?? "")] })._unsafeUnwrap();
+
+        expect(deleteTombstones([gone?.id ?? ""])._unsafeUnwrap()).toBe(0);
+        markProfilePending(sourceId)._unsafeUnwrap();
+        expect(deleteTombstones([gone?.id ?? "", live?.id ?? ""])._unsafeUnwrap()).toBe(1);
+
+        expect(conn.query("SELECT id FROM source_items").all()).toEqual([{ id: live?.id }]);
+    });
+
+    test("the delete of a tombstone takes its state row with it", () => {
+        const p1 = newProjectId("P1");
+        const added = add(p1, "/a/x");
+        const item = added.items[0]?.id ?? "";
+        const sourceId = added.sourceId ?? "";
+        writeSourceState(sourceId, { stagedBytes: 1, reportJson: "{}", items: [outcome(item)] })._unsafeUnwrap();
+        markProfilePending(sourceId)._unsafeUnwrap();
+        removeItem(p1, item, 100)._unsafeUnwrap();
+
+        deleteTombstones([item])._unsafeUnwrap();
+
+        expect(count("SELECT COUNT(*) AS n FROM source_item_states")).toBe(0);
+        expect(count("SELECT COUNT(*) AS n FROM source_items")).toBe(0);
+    });
+
+    test("a delete of no ids sends no statement", () => {
+        const query = spyOn(conn, "query");
+        try {
+            expect(deleteTombstones([])._unsafeUnwrap()).toBe(0);
+            expect(query.mock.calls.length).toBe(0);
+        } finally {
+            query.mockRestore();
+        }
     });
 });
 
-describe("the source refs of a project", () => {
-    test("the refs give each source of the project, the newest attach first with the id to break a tie, whatever its state", () => {
+describe("the lookup of an item by a typed path", () => {
+    test("a typed path finds the item, and an unknown path gives null", () => {
         const p1 = newProjectId("P1");
-        const p2 = newProjectId("P2");
-        linkAt(p1, "s1", "/data/one", 100);
-        linkAt(p1, "s2", "/data/two", 101);
-        linkAt(p1, "s3", "/data/three", 101);
-        attach(p1, [src("dir", "/data/folder", true)]);
-        linkAt(p2, "other", "/data/other", 200);
-        markProfilePending("s1", "production")._unsafeUnwrap();
-        writeSourceRefused("s2", "production", "dot_segment")._unsafeUnwrap();
+        const added = add(p1, "/a/x");
 
-        expect(listSourceRefsOfProject(p1, 10)._unsafeUnwrap()).toEqual([
-            src("dir", "/data/folder", true),
-            src("s3", "/data/three"),
-            src("s2", "/data/two"),
-            src("s1", "/data/one"),
-        ]);
-        expect(listSourceRefsOfProject("p9", 10)._unsafeUnwrap()).toEqual([]);
+        expect(getItemByPath(p1, "/a/x")._unsafeUnwrap()).toEqual({ id: added.items[0]?.id ?? "", path: "/a/x", entry: "x" });
+        expect(getItemByPath(p1, "/a/y")._unsafeUnwrap()).toBeNull();
+        expect(getItemByPath(newProjectId("P2"), "/a/x")._unsafeUnwrap()).toBeNull();
     });
 
-    test("the refs stop at the limit, also inside a tie of the attach time", () => {
+    test("a tombstone is not found", () => {
         const p1 = newProjectId("P1");
-        linkAt(p1, "s0", "/data/f0", 1_000);
-        linkAt(p1, "s1", "/data/f1", 1_001);
-        linkAt(p1, "s2", "/data/f2", 1_002);
-        linkAt(p1, "s3", "/data/f3", 1_002);
-        linkAt(p1, "s4", "/data/f4", 1_003);
+        const added = add(p1, "/a/x");
+        removeItem(p1, added.items[0]?.id ?? "", 5)._unsafeUnwrap();
 
-        expect(
-            listSourceRefsOfProject(p1, 2)
-                ._unsafeUnwrap()
-                .map((source) => source.id),
-        ).toEqual(["s4", "s3"]);
-        expect(listSourceRefsOfProject(p1, 0)._unsafeUnwrap()).toEqual([]);
-    });
-});
-
-describe("the page of the sources of a project", () => {
-    test("a source page reads the state of one channel, and keeps a source with no state", () => {
-        const p1 = newProjectId("P1");
-        linkAt(p1, "s1", "/data/one", 1);
-        linkAt(p1, "s2", "/data/two", 2);
-        markProfilePending("s1", "production")._unsafeUnwrap();
-        markProfilePending("s2", "development")._unsafeUnwrap();
-
-        const page = listSourcesOfProject(p1, "production", { limit: 10, offset: 0 })._unsafeUnwrap();
-
-        expect(page.total).toBe(2);
-        expect(page.items.map((item) => [item.source.id, item.state])).toEqual([
-            ["s2", null],
-            ["s1", { stagedBytes: 0, profilePending: true, refusedRule: null }],
-        ]);
+        expect(getItemByPath(p1, "/a/x")._unsafeUnwrap()).toBeNull();
+        expect(findItemByFoldedPath(p1, "/a/x")._unsafeUnwrap()).toBeNull();
     });
 
-    test("a source page gives the newest attach first, with the id to break a tie, in pages that do not overlap", () => {
+    test("the plan of the exact lookup searches uq_source_items_path", () => {
         const p1 = newProjectId("P1");
-        linkAt(p1, "s1", "/data/one", 100);
-        linkAt(p1, "s2", "/data/two", 101);
-        linkAt(p1, "s3", "/data/three", 101);
-
-        const first = listSourcesOfProject(p1, "production", { limit: 2, offset: 0 })._unsafeUnwrap();
-        const second = listSourcesOfProject(p1, "production", { limit: 2, offset: 2 })._unsafeUnwrap();
-
-        expect(first.items.map((item) => [item.source.id, item.attachedAt])).toEqual([
-            ["s3", 101],
-            ["s2", 101],
-        ]);
-        expect(second.items.map((item) => item.source.id)).toEqual(["s1"]);
-        expect(second.total).toBe(3);
-    });
-
-    test("a source page gives the counts of the report only, with no path of it", () => {
-        const p1 = newProjectId("P1");
-        attach(p1, [src("s1", "/data/counts", true)]);
-        const paths = Array.from({ length: 100 }, (_, i) => `/data/counts/link-${i}`);
-        writeSourceState("s1", "production", {
-            stagedBytes: 9,
-            reportJson: JSON.stringify({ counts: { files: 3, skipped_link: 100 }, skipped_link: paths }),
-        })._unsafeUnwrap();
-
-        const item = present(listSourcesOfProject(p1, "production", { limit: 10, offset: 0 })._unsafeUnwrap().items[0]);
-
-        expect(item.source).toMatchObject({ id: "s1", path: "/data/counts", isDir: true });
-        expect(item.lastPassCountsJson).toBe('{"files":3,"skipped_link":100}');
-        expect(JSON.stringify(item)).not.toContain("link-0");
-    });
-
-    test("a source page gives the unreachable key of the report, and null for a JSON null, for a report with no key, and with no report", () => {
-        const p1 = newProjectId("P1");
-        linkAt(p1, "absent", "/data/absent", 4);
-        linkAt(p1, "reached", "/data/reached", 3);
-        linkAt(p1, "old", "/data/old", 2);
-        linkAt(p1, "first", "/data/first", 1);
-        writeSourceState("absent", "production", {
-            stagedBytes: 9,
-            reportJson: JSON.stringify({ counts: { files: 3 }, unreachable: "absent" }),
-        })._unsafeUnwrap();
-        writeSourceState("reached", "production", { stagedBytes: 9, reportJson: JSON.stringify({ counts: { files: 3 }, unreachable: null }) })._unsafeUnwrap();
-        writeSourceState("old", "production", { stagedBytes: 9, reportJson: JSON.stringify({ counts: { files: 3 } }) })._unsafeUnwrap();
-
-        const items = listSourcesOfProject(p1, "production", { limit: 10, offset: 0 })._unsafeUnwrap().items;
-
-        expect(items.map((item) => [item.source.id, item.lastPassUnreachable])).toEqual([
-            ["absent", "absent"],
-            ["reached", null],
-            ["old", null],
-            ["first", null],
-        ]);
-        expect(items.map((item) => item.lastPassCountsJson)).toEqual(['{"files":3}', '{"files":3}', '{"files":3}', null]);
-    });
-
-    test("the plan sorts only in the subquery of project_sources, and searches the states and the reports after it", () => {
+        add(p1, "/a/x");
         const plan = planOf(
-            `SELECT s.id, s.created_at, s.updated_at, s.path, s.is_dir, pg.attached_at,
-                    st.staged_bytes, st.profile_pending, st.refused_rule,
-                    json_extract(r.report, '$.counts') AS counts, json_extract(r.report, '$.unreachable') AS unreachable
-             FROM (SELECT source_id, attached_at FROM project_sources WHERE project_id = ?1
-                   ORDER BY attached_at DESC, source_id DESC LIMIT ?3 OFFSET ?4) pg
-             JOIN sources s ON s.id = pg.source_id
-             LEFT JOIN source_states st ON st.source_id = pg.source_id AND st.channel = ?2
-             LEFT JOIN source_reports r ON r.source_id = pg.source_id AND r.channel = ?2
-             ORDER BY pg.attached_at DESC, pg.source_id DESC`,
-            "p",
-            "production",
-            10,
-            0,
+            `SELECT i.id, i.path, i.entry FROM source_items i
+             WHERE i.path = ?2 AND i.removed_at IS NULL AND i.source_id = (SELECT id FROM sources WHERE project_id = ?1 AND kind = 'local')`,
+            p1,
+            "/a/x",
         );
 
-        // The co-routine `pg` holds the one sort, and the outer loop over `pg` searches the state and the report of each row of the page.
-        expect(plan.filter((detail) => detail.includes("TEMP B-TREE"))).toEqual(["USE TEMP B-TREE FOR ORDER BY"]);
-        const at = (prefix: string): number => plan.findIndex((detail) => detail.startsWith(prefix));
-        expect(at("CO-ROUTINE pg")).toBe(0);
-        expect(at("USE TEMP B-TREE FOR ORDER BY")).toBeLessThan(at("SCAN pg"));
-        expect(at("SCAN pg")).toBeLessThan(at("SEARCH st USING PRIMARY KEY"));
-        expect(at("SCAN pg")).toBeLessThan(at("SEARCH r USING INDEX sqlite_autoindex_source_reports_1"));
+        expect(plan.some((detail) => detail.includes("uq_source_items_path"))).toBe(true);
+    });
+
+    test("a typed win32 path matches with the Unicode fold, which COLLATE NOCASE does not", () => {
+        const p1 = newProjectId("P1");
+        const added = add(p1, "D:\\Donn\u00e9es\\x.csv");
+
+        expect(findItemByFoldedPath(p1, "D:\\DONN\u00c9ES\\x.csv")._unsafeUnwrap()).toEqual({
+            id: added.items[0]?.id ?? "",
+            path: "D:\\Donn\u00e9es\\x.csv",
+            entry: "x.csv",
+        });
+        expect(conn.query("SELECT 1 FROM source_items WHERE path = ? COLLATE NOCASE").all("D:\\DONN\u00c9ES\\x.csv")).toEqual([]);
+        expect(findItemByFoldedPath(p1, "D:\\other\\x.csv")._unsafeUnwrap()).toBeNull();
+    });
+
+    test("two fold matches are an ambiguity, and the exact match still finds its item", () => {
+        const p1 = newProjectId("P1");
+        const added = add(p1, "D:\\stra\u00dfe\\x.csv", "D:\\strasse\\x.csv");
+        const [i1, i2] = added.items;
+
+        const ambiguous = findItemByFoldedPath(p1, "D:\\STRASSE\\x.csv")._unsafeUnwrapErr();
+        const exact = findItemByFoldedPath(p1, "D:\\strasse\\x.csv")._unsafeUnwrap();
+
+        expect(ambiguous.type).toBe("ambiguous_path");
+        const matches = ambiguous.type === "ambiguous_path" ? ambiguous.matches.toSorted((a, b) => a.path.localeCompare(b.path)) : [];
+        expect(matches).toEqual(
+            [
+                { id: i1?.id ?? "", path: "D:\\stra\u00dfe\\x.csv" },
+                { id: i2?.id ?? "", path: "D:\\strasse\\x.csv" },
+            ].toSorted((a, b) => a.path.localeCompare(b.path)),
+        );
+        expect(exact?.id).toBe(i2?.id ?? "");
+    });
+
+    test("the fold compare reads each page: a match after the first page is found, and a second match on a later page is an ambiguity", () => {
+        const p1 = newProjectId("P1");
+        const s1 = sourceRow(p1);
+        conn.transaction(() => {
+            for (let i = 0; i < 2100; i += 1) itemRow(s1, { path: `C:\\fill\\f${String(i).padStart(4, "0")}`, entry: `f${String(i).padStart(4, "0")}` });
+            itemRow(s1, { id: "late-1", path: "C:\\zz\\Late", entry: "zz-late-1" });
+        })();
+
+        expect(findItemByFoldedPath(p1, "C:\\ZZ\\LATE")._unsafeUnwrap()?.id).toBe("late-1");
+        itemRow(s1, { id: "late-2", path: "C:\\ZZ\\late", entry: "zz-late-2" });
+        expect(findItemByFoldedPath(p1, "c:\\zz\\LATE")._unsafeUnwrapErr()).toMatchObject({ type: "ambiguous_path" });
     });
 });
 
-describe("one source of a project", () => {
-    test("a source of the project gives the attach time of its own link, its state, and the counts of its report", () => {
-        const p1 = newProjectId("P1");
-        const p2 = newProjectId("P2");
-        linkAt(p1, "s1", "/data/one", 100);
-        linkAt(p2, "s1", "/data/one", 200);
-        writeSourceState("s1", "production", {
-            stagedBytes: 9,
-            reportJson: JSON.stringify({ counts: { files: 3 }, skipped_link: ["/data/one/l"] }),
-        })._unsafeUnwrap();
+/** Whether a plan line is a probe of an entry index of one source by its key: the unique index, or the partial index of the live items. */
+function searchesEntryKey(detail: string): boolean {
+    return ["uq_source_items_entry", "idx_source_items_live"].some((index) => detail === `SEARCH i USING INDEX ${index} (source_id=? AND entry_key=?)`);
+}
 
-        expect(getProjectSource(p1, "s1", "production")._unsafeUnwrap()).toEqual({
-            source: { id: "s1", createdAt: 1, updatedAt: 1, path: "/data/one", isDir: false },
-            attachedAt: 100,
-            state: { stagedBytes: 9, profilePending: false, refusedRule: null },
-            lastPassCountsJson: '{"files":3}',
-            lastPassUnreachable: null,
-        });
-        expect(getProjectSource(p2, "s1", "production")._unsafeUnwrap()?.attachedAt).toBe(200);
-    });
-
-    test("a source whose last pass did not reach it gives the unreachable key of its report, and a JSON null gives null", () => {
-        const p1 = newProjectId("P1");
-        linkAt(p1, "s1", "/data/one", 100);
-        writeSourceState("s1", "production", {
-            stagedBytes: 9,
-            reportJson: JSON.stringify({ counts: { files: 3 }, unreachable: "kind_changed" }),
-        })._unsafeUnwrap();
-        writeSourceState("s1", "development", { stagedBytes: 9, reportJson: JSON.stringify({ counts: { files: 3 }, unreachable: null }) })._unsafeUnwrap();
-
-        expect(getProjectSource(p1, "s1", "production")._unsafeUnwrap()).toMatchObject({
-            lastPassCountsJson: '{"files":3}',
-            lastPassUnreachable: "kind_changed",
-        });
-        expect(getProjectSource(p1, "s1", "development")._unsafeUnwrap()).toMatchObject({ lastPassCountsJson: '{"files":3}', lastPassUnreachable: null });
-    });
-
-    test("a source with no state in the channel gives a null state, null counts, and no unreachable key", () => {
-        const p1 = newProjectId("P1");
-        linkAt(p1, "s1", "/data/one", 100);
-        markProfilePending("s1", "development")._unsafeUnwrap();
-
-        expect(getProjectSource(p1, "s1", "production")._unsafeUnwrap()).toMatchObject({
-            attachedAt: 100,
-            state: null,
-            lastPassCountsJson: null,
-            lastPassUnreachable: null,
-        });
-    });
-
-    test("a source of another project and an unknown id give null", () => {
-        const p1 = newProjectId("P1");
-        const p2 = newProjectId("P2");
-        linkAt(p1, "s1", "/data/one", 100);
-        linkAt(p2, "other", "/data/other", 100);
-
-        expect(getProjectSource(p1, "other", "production")._unsafeUnwrap()).toBeNull();
-        expect(getProjectSource(p1, "s9", "production")._unsafeUnwrap()).toBeNull();
-    });
-});
-
-describe("the source row of a pass", () => {
-    test("a source gives its id, its path, and its kind, whatever its state, and a gone row gives null", () => {
-        const p1 = newProjectId("P1");
-        attach(p1, [src("dir", "/data/folder", true), src("file", "/data/one.csv")]);
-        writeSourceRefused("file", "production", "dot_segment")._unsafeUnwrap();
-
-        expect(getSource("dir")._unsafeUnwrap()).toEqual(src("dir", "/data/folder", true));
-        expect(getSource("file")._unsafeUnwrap()).toEqual(src("file", "/data/one.csv"));
-        expect(getSource("gone")._unsafeUnwrap()).toBeNull();
-    });
-
-    test("a detach of the last link makes the row of a queued pass gone", () => {
-        const p1 = newProjectId("P1");
-        attach(p1, [src("s1", "/data/counts")]);
-
-        detachSource(p1, "s1")._unsafeUnwrap();
-
-        expect(getSource("s1")._unsafeUnwrap()).toBeNull();
-    });
-});
-
-describe("the start sweep", () => {
-    function sourceAt(id: string, path: string): void {
-        conn.query("INSERT INTO sources (id, created_at, updated_at, path, is_dir) VALUES (?, 1, 1, ?, 0)").run(id, path);
+describe("the live item of a record path", () => {
+    function sourceOf(projectId: string): string {
+        return getProjectSource(projectId)._unsafeUnwrap()?.source.id ?? "";
     }
 
-    test("the sweep deletes each source with no project, with its states and reports, and returns the ids", () => {
+    test("an entry, a folder entry above the path, and a longer entry each give their item, and a path under no entry gives null", () => {
+        const p1 = newProjectId("P1");
+        const added = addItems(p1, [ref("/a/x/counts.csv"), ref("/b/y/counts.csv"), ref("/d/run1", true), ref("/d/other.csv")], randomUUIDv7())._unsafeUnwrap();
+        const [counts, y, run1, other] = added.items;
+        const s1 = added.sourceId ?? "";
+
+        expect(y?.entry).toBe("y/counts.csv");
+        expect(getItemOfRecordPath(s1, "x/counts.csv")._unsafeUnwrap()).toEqual({
+            id: counts?.id ?? "",
+            path: "/a/x/counts.csv",
+            entry: "x/counts.csv",
+            isDir: false,
+        });
+        expect(getItemOfRecordPath(s1, "y/counts.csv")._unsafeUnwrap()?.id).toBe(y?.id ?? "");
+        expect(getItemOfRecordPath(s1, "d/other.csv")._unsafeUnwrap()?.id).toBe(other?.id ?? "");
+        expect(getItemOfRecordPath(s1, "run1")._unsafeUnwrap()).toEqual({ id: run1?.id ?? "", path: "/d/run1", entry: "run1", isDir: true });
+        expect(getItemOfRecordPath(s1, "run1/sub/deep/z.csv")._unsafeUnwrap()?.id).toBe(run1?.id ?? "");
+        expect(getItemOfRecordPath(s1, "y/other.csv")._unsafeUnwrap()).toBeNull();
+        expect(getItemOfRecordPath(s1, "run10/z.csv")._unsafeUnwrap()).toBeNull();
+        expect(getItemOfRecordPath(s1, "x/counts.csv.bak")._unsafeUnwrap()).toBeNull();
+        expect(getItemOfRecordPath(s1, "y")._unsafeUnwrap()).toBeNull();
+    });
+
+    test("an empty path, a leading slash, and a path with an empty segment give null", () => {
+        const p1 = newProjectId("P1");
+        const added = add(p1, "/a/x");
+
+        expect(getItemOfRecordPath(added.sourceId ?? "", "")._unsafeUnwrap()).toBeNull();
+        expect(getItemOfRecordPath(added.sourceId ?? "", "/x")._unsafeUnwrap()).toBeNull();
+        expect(getItemOfRecordPath(added.sourceId ?? "", "/")._unsafeUnwrap()).toBeNull();
+        expect(getItemOfRecordPath(added.sourceId ?? "", "x/")._unsafeUnwrap()).toBeNull();
+    });
+
+    test("a file item matches its own path only, and a folder item matches each path below it", () => {
+        const p1 = newProjectId("P1");
+        const added = addItems(p1, [ref("/a/counts.csv"), ref("/a/run1", true)], randomUUIDv7())._unsafeUnwrap();
+        const [counts, run1] = added.items;
+        const s1 = added.sourceId ?? "";
+
+        expect(getItemOfRecordPath(s1, "a/counts.csv")._unsafeUnwrap()?.id).toBe(counts?.id ?? "");
+        expect(getItemOfRecordPath(s1, "a")._unsafeUnwrap()).toBeNull();
+        expect(getItemOfRecordPath(s1, "a/counts.csv/child")._unsafeUnwrap()).toBeNull();
+        expect(getItemOfRecordPath(s1, "a/counts.csv/child/deep.csv")._unsafeUnwrap()).toBeNull();
+        expect(getItemOfRecordPath(s1, "run1")._unsafeUnwrap()?.id).toBe(run1?.id ?? "");
+        expect(getItemOfRecordPath(s1, "run1/")._unsafeUnwrap()?.id).toBe(run1?.id ?? "");
+        expect(getItemOfRecordPath(s1, "run1/child/deep.csv")._unsafeUnwrap()?.id).toBe(run1?.id ?? "");
+    });
+
+    test("the entry matches as it is stored: the case of the path is not folded", () => {
+        const p1 = newProjectId("P1");
+        const added = addItems(p1, [ref("/a/data", true)], randomUUIDv7())._unsafeUnwrap();
+
+        expect(getItemOfRecordPath(added.sourceId ?? "", "data/x.csv")._unsafeUnwrap()?.entry).toBe("data");
+        expect(getItemOfRecordPath(added.sourceId ?? "", "Data/x.csv")._unsafeUnwrap()).toBeNull();
+    });
+
+    test("a tombstone, an unknown source, and the entry of another source give null", () => {
         const p1 = newProjectId("P1");
         const p2 = newProjectId("P2");
-        attach(p1, [src("linked", "/data/linked")]);
-        attach(p2, [src("shared", "/data/shared")]);
-        attach(p1, [src("shared", "/data/shared")]);
-        sourceAt("orphan-a", "/data/orphan-a");
-        sourceAt("orphan-b", "/data/orphan-b");
-        for (const channel of ["production", "development"] as const) {
-            writeSourceState("orphan-a", channel, { stagedBytes: 1, reportJson: "{}" })._unsafeUnwrap();
-            writeSourceState("linked", channel, { stagedBytes: 1, reportJson: "{}" })._unsafeUnwrap();
+        const added = add(p1, "/a/x", "/a/y");
+        const other = add(p2, "/a/x");
+        removeItem(p1, added.items[0]?.id ?? "", 5)._unsafeUnwrap();
+
+        expect(getItemOfRecordPath(added.sourceId ?? "", "a/x")._unsafeUnwrap()).toBeNull();
+        expect(getItemOfRecordPath(added.sourceId ?? "", "a/x/z")._unsafeUnwrap()).toBeNull();
+        expect(getItemOfRecordPath(added.sourceId ?? "", "a/y")._unsafeUnwrap()?.entry).toBe("a/y");
+        expect(getItemOfRecordPath("no-source", "a/y")._unsafeUnwrap()).toBeNull();
+        expect(getItemOfRecordPath(other.sourceId ?? "", "a/y")._unsafeUnwrap()).toBeNull();
+        expect(sourceOf(p2)).toBe(other.sourceId ?? "");
+    });
+
+    test("a path with many segments reads one statement", () => {
+        const p1 = newProjectId("P1");
+        const added = add(p1, "/a/x");
+        const query = spyOn(conn, "query");
+        try {
+            getItemOfRecordPath(added.sourceId ?? "", `x/${Array.from({ length: 200 }, (_, i) => `s${i}`).join("/")}`)._unsafeUnwrap();
+            expect(query.mock.calls.length).toBe(1);
+        } finally {
+            query.mockRestore();
         }
-
-        expect(deleteSourcesWithNoProject()._unsafeUnwrap().sort()).toEqual(["orphan-a", "orphan-b"]);
-
-        expect(sourcesByPath().map((s) => s.id)).toEqual(["linked", "shared"]);
-        expect(count("SELECT COUNT(*) AS n FROM source_states WHERE source_id = 'orphan-a'")).toBe(0);
-        expect(count("SELECT COUNT(*) AS n FROM source_reports WHERE source_id = 'orphan-a'")).toBe(0);
-        expect(count("SELECT COUNT(*) AS n FROM source_states WHERE source_id = 'linked'")).toBe(2);
-        expect(count("SELECT COUNT(*) AS n FROM source_reports WHERE source_id = 'linked'")).toBe(2);
     });
 
-    test("the sweep with no source without a project deletes nothing", () => {
+    test("the plan probes the entry index for each candidate, with no scan of the table", () => {
         const p1 = newProjectId("P1");
-        attach(p1, [src("linked", "/data/linked")]);
+        add(p1, "/a/x", "/a/y");
+        const plan = planOf(ITEM_OF_RECORD_PATH_SQL, "s1", "[]");
 
-        expect(deleteSourcesWithNoProject()._unsafeUnwrap()).toEqual([]);
-        expect(sourcesByPath()).toEqual([{ id: "linked", path: "/data/linked" }]);
+        expect(plan.some(searchesEntryKey)).toBe(true);
+        expect(plan.some((detail) => detail.startsWith("SCAN i") || detail.startsWith("SCAN source_items"))).toBe(false);
     });
+});
 
-    test("an attach before the sweep keeps the row, and an attach after the sweep makes a new source", () => {
+describe("the live items at a list of paths", () => {
+    test("a file, a folder, a tombstone, an unknown path, and a path of another project give the live ones with their kind", () => {
         const p1 = newProjectId("P1");
-        sourceAt("kept", "/data/kept");
-        sourceAt("swept", "/data/swept");
-        attach(p1, [src("kept-new-id", "/data/kept")]);
+        const p2 = newProjectId("P2");
+        const added = addItems(p1, [ref("/a/f.csv"), ref("/a/dir", true), ref("/a/gone.csv")], randomUUIDv7())._unsafeUnwrap();
+        add(p2, "/b/other.csv");
+        removeItem(p1, added.items[2]?.id ?? "", 5)._unsafeUnwrap();
 
-        expect(deleteSourcesWithNoProject()._unsafeUnwrap()).toEqual(["swept"]);
-        attach(p1, [src("swept-new-id", "/data/swept")]);
+        const live = listLiveItemPaths(p1, ["/a/f.csv", "/a/dir", "/a/gone.csv", "/a/unknown", "/b/other.csv", "/a/f.csv"])._unsafeUnwrap();
 
-        expect(sourcesByPath()).toEqual([
-            { id: "kept", path: "/data/kept" },
-            { id: "swept-new-id", path: "/data/swept" },
+        expect([...live.entries()].toSorted(([a], [b]) => a.localeCompare(b))).toEqual([
+            ["/a/dir", true],
+            ["/a/f.csv", false],
         ]);
     });
 
-    test("the sweep scans the sources once and searches idx_project_sources_source for each row", () => {
-        const plan = planOf("DELETE FROM sources WHERE NOT EXISTS (SELECT 1 FROM project_sources ps WHERE ps.source_id = sources.id) RETURNING id");
+    test("a path that a new item took after a tombstone is live", () => {
+        const p1 = newProjectId("P1");
+        const first = add(p1, "/a/x");
+        removeItem(p1, first.items[0]?.id ?? "", 5)._unsafeUnwrap();
+        expect(listLiveItemPaths(p1, ["/a/x"])._unsafeUnwrap().size).toBe(0);
 
-        expect(plan.filter((detail) => detail.startsWith("SCAN"))).toEqual(["SCAN sources"]);
-        expect(plan).toContain("SEARCH ps USING COVERING INDEX idx_project_sources_source (source_id=?)");
+        add(p1, "/a/x");
+
+        expect([...listLiveItemPaths(p1, ["/a/x"])._unsafeUnwrap()]).toEqual([["/a/x", false]]);
+    });
+
+    test("a project with no source, and an empty list, give an empty map, and the empty list sends no query", () => {
+        const p1 = newProjectId("P1");
+        const query = spyOn(conn, "query");
+        try {
+            expect(listLiveItemPaths(p1, [])._unsafeUnwrap().size).toBe(0);
+            expect(query.mock.calls.length).toBe(0);
+            expect(listLiveItemPaths(p1, ["/a/x"])._unsafeUnwrap().size).toBe(0);
+            expect(query.mock.calls.length).toBe(1);
+        } finally {
+            query.mockRestore();
+        }
+    });
+
+    test("a list of 2500 paths reads one statement for each chunk of 1000, and finds the items of each chunk", () => {
+        const p1 = newProjectId("P1");
+        const s1 = sourceRow(p1);
+        const paths = Array.from({ length: 2500 }, (_, i) => `/c/f${String(i).padStart(4, "0")}`);
+        conn.transaction(() => {
+            for (const [i, path] of paths.entries())
+                if (i % 3 !== 0) itemRow(s1, { path, entry: `f${String(i).padStart(4, "0")}`, isDir: i % 7 === 0 ? 1 : 0 });
+        })();
+        const query = spyOn(conn, "query");
+        try {
+            const live = listLiveItemPaths(p1, paths)._unsafeUnwrap();
+            expect(query.mock.calls.length).toBe(3);
+            expect(live.size).toBe(paths.filter((_, i) => i % 3 !== 0).length);
+            expect(live.get("/c/f0007")).toBe(true);
+            expect(live.get("/c/f0001")).toBe(false);
+            expect(live.has("/c/f0000")).toBe(false);
+            expect(live.get("/c/f2498")).toBe(false);
+        } finally {
+            query.mockRestore();
+        }
+    });
+
+    test("the plan probes uq_source_items_path for each path, with no scan of the table", () => {
+        const p1 = newProjectId("P1");
+        add(p1, "/a/x", "/a/y");
+        const plan = planOf(LIST_LIVE_ITEM_PATHS_SQL, p1, "[]");
+
+        expect(plan.some((detail) => detail === "SEARCH i USING INDEX uq_source_items_path (source_id=? AND path=?)")).toBe(true);
+        expect(plan.some((detail) => detail.startsWith("SCAN i") || detail.startsWith("SCAN source_items"))).toBe(false);
+    });
+});
+
+describe("the live item by its id and by its entry", () => {
+    test("an id gives its live item, and a tombstone, an unknown id, and the item of another project give null", () => {
+        const p1 = newProjectId("P1");
+        const p2 = newProjectId("P2");
+        const added = addItems(p1, [ref("/a/x"), ref("/a/dir", true), ref("/a/gone")], randomUUIDv7())._unsafeUnwrap();
+        const other = add(p2, "/b/y");
+        const [x, dir, gone] = added.items;
+        removeItem(p1, gone?.id ?? "", 5)._unsafeUnwrap();
+
+        expect(getLiveItem(p1, x?.id ?? "")._unsafeUnwrap()).toEqual({ id: x?.id ?? "", path: "/a/x", entry: "a/x", isDir: false });
+        expect(getLiveItem(p1, dir?.id ?? "")._unsafeUnwrap()).toEqual({ id: dir?.id ?? "", path: "/a/dir", entry: "dir", isDir: true });
+        expect(getLiveItem(p1, gone?.id ?? "")._unsafeUnwrap()).toBeNull();
+        expect(getLiveItem(p1, "unknown")._unsafeUnwrap()).toBeNull();
+        expect(getLiveItem(p1, other.items[0]?.id ?? "")._unsafeUnwrap()).toBeNull();
+        expect(getLiveItem(p2, other.items[0]?.id ?? "")._unsafeUnwrap()?.path).toBe("/b/y");
+    });
+
+    test("the plan of the id lookup searches the primary key of source_items", () => {
+        const p1 = newProjectId("P1");
+        add(p1, "/a/x");
+        const plan = planOf(LIVE_ITEM_SQL, p1, "x");
+
+        expect(plan.some((detail) => detail.startsWith("SEARCH i USING INDEX sqlite_autoindex_source_items_1 (id=?)"))).toBe(true);
+        expect(plan.some((detail) => detail.startsWith("SCAN i") || detail.startsWith("SCAN source_items"))).toBe(false);
+    });
+
+    test("an entry gives its live item by the key, which folds the case, and a folder above it, a tombstone, and another project give null", () => {
+        const p1 = newProjectId("P1");
+        const p2 = newProjectId("P2");
+        const added = addItems(p1, [ref("/b/y/counts.csv"), ref("/a/data", true), ref("/a/gone")], randomUUIDv7())._unsafeUnwrap();
+        add(p2, "/c/counts.csv");
+        const [counts, data, gone] = added.items;
+        removeItem(p1, gone?.id ?? "", 5)._unsafeUnwrap();
+
+        expect(getItemByEntry(p1, "counts.csv")._unsafeUnwrap()).toEqual({ id: counts?.id ?? "", path: "/b/y/counts.csv", entry: "counts.csv", isDir: false });
+        expect(getItemByEntry(p1, "DATA")._unsafeUnwrap()).toEqual({ id: data?.id ?? "", path: "/a/data", entry: "data", isDir: true });
+        expect(getItemByEntry(p1, "data/sub")._unsafeUnwrap()).toBeNull();
+        expect(getItemByEntry(p1, "da")._unsafeUnwrap()).toBeNull();
+        expect(getItemByEntry(p1, "gone")._unsafeUnwrap()).toBeNull();
+        expect(getItemByEntry(newProjectId("P3"), "counts.csv")._unsafeUnwrap()).toBeNull();
+        expect(getItemByEntry(p2, "counts.csv")._unsafeUnwrap()?.path).toBe("/c/counts.csv");
+    });
+
+    test("the plan of the entry lookup searches the entry index of its source", () => {
+        const p1 = newProjectId("P1");
+        add(p1, "/a/x");
+        const plan = planOf(LIVE_ITEM_BY_ENTRY_SQL, p1, "x/");
+
+        expect(plan.some(searchesEntryKey)).toBe(true);
+        expect(plan.some((detail) => detail.startsWith("SCAN i") || detail.startsWith("SCAN source_items"))).toBe(false);
+    });
+});
+
+describe("the item list", () => {
+    test("a page reads the state of each item: a refusal with its rule, an unreachable item with its reason, and an item with no pass", () => {
+        const p1 = newProjectId("P1");
+        const added = add(p1, "/q/a", "/q/b", "/q/c", "/q/d");
+        const [a, b, c, d] = added.items;
+        writeSourceState(added.sourceId ?? "", {
+            stagedBytes: 0,
+            reportJson: "{}",
+            items: [
+                outcome(a?.id ?? "", { state: "refused", rule: "dot_segment", stagedFiles: 0, stagedBytes: 0 }),
+                outcome(b?.id ?? "", { state: "unreachable", reason: "absent" }),
+            ],
+        })._unsafeUnwrap();
+        removeItem(p1, d?.id ?? "", 5)._unsafeUnwrap();
+
+        const page = listItems(p1, { limit: 10, offset: 0 })._unsafeUnwrap();
+
+        expect(page.total).toBe(3);
+        expect(page.items.map((i) => i.item.entry)).toEqual(["q/a", "q/b", "q/c"]);
+        expect(page.items[0]?.outcome).toMatchObject({ state: "refused", rule: "dot_segment", reason: null });
+        expect(page.items[1]?.outcome).toMatchObject({ state: "unreachable", rule: null, reason: "absent", stagedFiles: 3, stagedBytes: 90, skippedFiles: 1 });
+        expect(page.items[2]?.outcome).toBeNull();
+        expect(page.items[2]?.item).toMatchObject({ id: c?.id ?? "", path: "/q/c", entry: "q/c", isDir: false });
+    });
+
+    test("a page follows the order of the key, not the order of the entry bytes", () => {
+        const p1 = newProjectId("P1");
+        addItems(p1, [ref("/q/b", true), ref("/q/A", true), ref("/q/c", true)], randomUUIDv7())._unsafeUnwrap();
+
+        const page = listItems(p1, { limit: 2, offset: 0 })._unsafeUnwrap();
+
+        expect(page.items.map((i) => i.item.entry)).toEqual(["A", "b"]);
+        expect(page.total).toBe(3);
+        expect(
+            listItems(p1, { limit: 2, offset: 2 })
+                ._unsafeUnwrap()
+                .items.map((i) => i.item.entry),
+        ).toEqual(["c"]);
+    });
+
+    test("a page is cut to 200 items", () => {
+        const p1 = newProjectId("P1");
+        const s1 = sourceRow(p1);
+        conn.transaction(() => {
+            for (let i = 0; i < 1000; i += 1) itemRow(s1, { path: `/many/f${String(i).padStart(4, "0")}`, entry: `f${String(i).padStart(4, "0")}` });
+        })();
+
+        const page = listItems(p1, { limit: 500, offset: 0 })._unsafeUnwrap();
+
+        expect(page.items).toHaveLength(ITEM_PAGE_MAX);
+        expect(page.total).toBe(1000);
+    });
+
+    test("a project with no source gives no item and a total of 0", () => {
+        expect(listItems(newProjectId("P1"), { limit: 10, offset: 0 })._unsafeUnwrap()).toEqual({ items: [], total: 0 });
+    });
+
+    test("a page and its total are two statements, whatever the size of the page", () => {
+        const p1 = newProjectId("P1");
+        add(p1, ...Array.from({ length: 30 }, (_, i) => `/q/f${i}`));
+        const statements = (limit: number): number => {
+            const query = spyOn(conn, "query");
+            try {
+                listItems(p1, { limit, offset: 0 })._unsafeUnwrap();
+                return query.mock.calls.length;
+            } finally {
+                query.mockRestore();
+            }
+        };
+
+        expect(statements(5)).toBe(2);
+        expect(statements(30)).toBe(2);
+    });
+
+    test("the plan of the page searches idx_source_items_live in a co-routine, has no temporary B-tree, and reads no report", () => {
+        const plan = planOf(LIST_ITEMS_SQL, "p", 10, 0);
+
+        expect(plan[0]).toStartWith("CO-ROUTINE pg");
+        expect(plan.some((detail) => detail.includes("idx_source_items_live"))).toBe(true);
+        expect(plan.some((detail) => detail.includes("TEMP B-TREE"))).toBe(false);
+        expect(plan.some((detail) => detail.includes("source_reports"))).toBe(false);
+        expect(plan.some((detail) => detail.includes("SEARCH t USING PRIMARY KEY"))).toBe(true);
+    });
+});
+
+describe("the source of a project", () => {
+    test("a project with no source gives null, and a source gives its live items, no state, and no counts", () => {
+        const p1 = newProjectId("P1");
+        const p2 = newProjectId("P2");
+        const added = add(p2, "/a/x", "/a/y", "/a/z");
+        removeItem(p2, added.items[2]?.id ?? "", 5)._unsafeUnwrap();
+
+        expect(getProjectSource(p1)._unsafeUnwrap()).toBeNull();
+        expect(getProjectSource(p2)._unsafeUnwrap()).toMatchObject({
+            source: { id: added.sourceId, kind: "local", projectId: p2 },
+            itemCount: 2,
+            state: null,
+            countsJson: null,
+        });
+    });
+
+    test("a source with a state gives the staged bytes, the pending mark, and the counts of the report with no path", () => {
+        const p1 = newProjectId("P1");
+        const added = add(p1, "/a/x");
+        const sourceId = added.sourceId ?? "";
+        writeSourceState(sourceId, {
+            stagedBytes: 42,
+            reportJson: JSON.stringify({ counts: { files: 3, staged: 2 }, paths: { dot: [".env"] } }),
+            items: [],
+        })._unsafeUnwrap();
+        markProfilePending(sourceId)._unsafeUnwrap();
+
+        const detail = getProjectSource(p1)._unsafeUnwrap();
+
+        expect(detail?.state).toEqual({ stagedBytes: 42, profilePending: true });
+        expect(parsedJson(detail?.countsJson ?? "null", z.object({ files: z.number(), staged: z.number() }))).toEqual({ files: 3, staged: 2 });
+        expect(detail?.countsJson).not.toContain(".env");
+    });
+
+    test("the plan reads the source by its project and kind, the state by its key, and the live items on a partial index", () => {
+        const plan = planOf(
+            `SELECT s.id, (SELECT COUNT(*) FROM source_items i WHERE i.source_id = s.id AND i.removed_at IS NULL) AS item_count,
+                    st.staged_bytes, json_extract(r.report, '$.counts') AS counts
+             FROM sources s LEFT JOIN source_states st ON st.source_id = s.id LEFT JOIN source_reports r ON r.source_id = s.id
+             WHERE s.project_id = ?1 AND s.kind = 'local'`,
+            "p",
+        );
+
+        expect(plan.some((detail) => detail.includes("uq_sources_project_kind"))).toBe(true);
+        // The count reads a partial index of the live items, and never `uq_source_items_entry`, which holds the tombstones too.
+        expect(plan.some((detail) => detail.includes("idx_source_items_live") || detail.includes("idx_source_items_walk"))).toBe(true);
+        expect(plan.some((detail) => detail.includes("uq_source_items_entry"))).toBe(false);
+    });
+
+    test("the view gives a source only once a pass made its state row, with the name of its kind", () => {
+        const p1 = newProjectId("P1");
+        const p2 = newProjectId("P2");
+        const first = add(p1, "/a/x");
+        add(p2, "/a/x");
+
+        expect(listViewSources(p1)._unsafeUnwrap()).toEqual([]);
+        expect(getViewSource(first.sourceId ?? "")._unsafeUnwrap()).toBeNull();
+        markProfilePending(first.sourceId ?? "")._unsafeUnwrap();
+
+        expect(listViewSources(p1)._unsafeUnwrap()).toEqual([{ id: first.sourceId ?? "", kind: "local", name: "Local files", projectId: p1 }]);
+        expect(listViewSources(p2)._unsafeUnwrap()).toEqual([]);
+        expect(getViewSource(first.sourceId ?? "")._unsafeUnwrap()).toEqual({ id: first.sourceId ?? "", kind: "local", name: "Local files", projectId: p1 });
+    });
+
+    test("a source that holds a tombstone is not in the view until the pass deletes the tombstone", () => {
+        const p1 = newProjectId("P1");
+        const added = add(p1, "/a/x", "/b/y");
+        const sourceId = added.sourceId ?? "";
+        const gone = added.items[0]?.id ?? "";
+        markProfilePending(sourceId)._unsafeUnwrap();
+        const view: ViewSource = { id: sourceId, kind: "local", name: "Local files", projectId: p1 };
+        expect(listViewSources(p1)._unsafeUnwrap()).toEqual([view]);
+        expect(getViewSource(sourceId)._unsafeUnwrap()).toEqual(view);
+
+        removeItem(p1, gone, 100)._unsafeUnwrap();
+
+        expect(listViewSources(p1)._unsafeUnwrap()).toEqual([]);
+        expect(getViewSource(sourceId)._unsafeUnwrap()).toBeNull();
+        expect(deleteTombstones([gone])._unsafeUnwrap()).toBe(1);
+        expect(listViewSources(p1)._unsafeUnwrap()).toEqual([view]);
+        expect(getViewSource(sourceId)._unsafeUnwrap()).toEqual(view);
+    });
+
+    test("a tombstone hides its own source only", () => {
+        const p1 = newProjectId("P1");
+        const p2 = newProjectId("P2");
+        const first = add(p1, "/a/x");
+        const second = add(p2, "/a/x");
+        markProfilePending(first.sourceId ?? "")._unsafeUnwrap();
+        markProfilePending(second.sourceId ?? "")._unsafeUnwrap();
+
+        removeItem(p1, first.items[0]?.id ?? "", 100)._unsafeUnwrap();
+
+        expect(listViewSources(p1)._unsafeUnwrap()).toEqual([]);
+        expect(
+            listViewSources(p2)
+                ._unsafeUnwrap()
+                .map((source) => source.id),
+        ).toEqual([second.sourceId ?? ""]);
+    });
+
+    test("a blocked source leaves both views without setting profile_pending, and the next state write clears the block and restores both views", () => {
+        const p1 = newProjectId("P1");
+        const added = add(p1, "/a/x");
+        const sourceId = added.sourceId ?? "";
+        writeSourceState(sourceId, { stagedBytes: 7, reportJson: "{}", items: [] })._unsafeUnwrap();
+        clearProfilePending(sourceId)._unsafeUnwrap();
+        const view: ViewSource = { id: sourceId, kind: "local", name: "Local files", projectId: p1 };
+        expect(listViewSources(p1)._unsafeUnwrap()).toEqual([view]);
+
+        expect(markSourceBlocked(sourceId)._unsafeUnwrap()).toBe(1);
+
+        expect(listViewSources(p1)._unsafeUnwrap()).toEqual([]);
+        expect(getViewSource(sourceId)._unsafeUnwrap()).toBeNull();
+        expect(conn.query("SELECT staged_bytes, profile_pending, blocked FROM source_states").all()).toEqual([
+            { staged_bytes: 7, profile_pending: 0, blocked: 1 },
+        ]);
+
+        expect(writeSourceState(sourceId, { stagedBytes: 9, reportJson: "{}", items: [] })._unsafeUnwrap()).toBe(1);
+
+        expect(listViewSources(p1)._unsafeUnwrap()).toEqual([view]);
+        expect(getViewSource(sourceId)._unsafeUnwrap()).toEqual(view);
+        expect(conn.query("SELECT staged_bytes, profile_pending, blocked FROM source_states").all()).toEqual([
+            { staged_bytes: 9, profile_pending: 0, blocked: 0 },
+        ]);
+    });
+
+    test("a state write with the block keeps the source blocked and out of both views, and a write with no block clears it", () => {
+        const p1 = newProjectId("P1");
+        const added = add(p1, "/a/x");
+        const sourceId = added.sourceId ?? "";
+        const view: ViewSource = { id: sourceId, kind: "local", name: "Local files", projectId: p1 };
+        writeSourceState(sourceId, { stagedBytes: 7, reportJson: "{}", items: [] })._unsafeUnwrap();
+        expect(getSourceState(sourceId)._unsafeUnwrap()?.blocked).toBe(false);
+        expect(markSourceBlocked(sourceId)._unsafeUnwrap()).toBe(1);
+        expect(getSourceState(sourceId)._unsafeUnwrap()?.blocked).toBe(true);
+
+        expect(writeSourceState(sourceId, { stagedBytes: 8, reportJson: '{"n":1}', items: [], blocked: true })._unsafeUnwrap()).toBe(1);
+
+        expect(getSourceState(sourceId)._unsafeUnwrap()).toEqual({ state: { stagedBytes: 8, profilePending: false }, reportJson: '{"n":1}', blocked: true });
+        expect(listViewSources(p1)._unsafeUnwrap()).toEqual([]);
+        expect(getViewSource(sourceId)._unsafeUnwrap()).toBeNull();
+
+        expect(writeSourceState(sourceId, { stagedBytes: 9, reportJson: "{}", items: [], blocked: false })._unsafeUnwrap()).toBe(1);
+
+        expect(getSourceState(sourceId)._unsafeUnwrap()?.blocked).toBe(false);
+        expect(listViewSources(p1)._unsafeUnwrap()).toEqual([view]);
+        expect(getViewSource(sourceId)._unsafeUnwrap()).toEqual(view);
+    });
+
+    test("the first state write of a source with the block makes a blocked row", () => {
+        const p1 = newProjectId("P1");
+        const added = add(p1, "/a/x");
+        const sourceId = added.sourceId ?? "";
+
+        expect(writeSourceState(sourceId, { stagedBytes: 1, reportJson: "{}", items: [], blocked: true })._unsafeUnwrap()).toBe(1);
+
+        expect(getSourceState(sourceId)._unsafeUnwrap()?.blocked).toBe(true);
+        expect(conn.query("SELECT blocked FROM source_states").all()).toEqual([{ blocked: 1 }]);
+        expect(getViewSource(sourceId)._unsafeUnwrap()).toBeNull();
+    });
+
+    test("a block of a source with no state row makes a blocked row without profile_pending, and a block of a gone source writes nothing", () => {
+        const p1 = newProjectId("P1");
+        const added = add(p1, "/a/x");
+        const sourceId = added.sourceId ?? "";
+
+        expect(markSourceBlocked(sourceId)._unsafeUnwrap()).toBe(1);
+        expect(markSourceBlocked("s9")._unsafeUnwrap()).toBe(0);
+
+        expect(conn.query("SELECT profile_pending, blocked, source_id FROM source_states").all()).toEqual([
+            { profile_pending: 0, blocked: 1, source_id: sourceId },
+        ]);
+        expect(listViewSources(p1)._unsafeUnwrap()).toEqual([]);
+        expect(getViewSource(sourceId)._unsafeUnwrap()).toBeNull();
+    });
+
+    test("a block hides its own source only", () => {
+        const p1 = newProjectId("P1");
+        const p2 = newProjectId("P2");
+        const first = add(p1, "/a/x");
+        const second = add(p2, "/a/x");
+        markProfilePending(first.sourceId ?? "")._unsafeUnwrap();
+        markProfilePending(second.sourceId ?? "")._unsafeUnwrap();
+
+        markSourceBlocked(first.sourceId ?? "")._unsafeUnwrap();
+
+        expect(listViewSources(p1)._unsafeUnwrap()).toEqual([]);
+        expect(getViewSource(second.sourceId ?? "")._unsafeUnwrap()?.id).toBe(second.sourceId ?? "");
+    });
+
+    test("the plans of the view search the source by its key and the tombstones on idx_source_items_tombstones, with no scan of the items", () => {
+        const plans = [planOf(LIST_VIEW_SOURCES_SQL, "p"), planOf(GET_VIEW_SOURCE_SQL, "s")];
+
+        for (const plan of plans) {
+            expect(plan.some((detail) => detail.startsWith("SEARCH t USING COVERING INDEX idx_source_items_tombstones (source_id=?"))).toBe(true);
+            expect(plan.some((detail) => detail.startsWith("SCAN source_items") || detail.startsWith("SCAN t"))).toBe(false);
+        }
+    });
+
+    test("the row of a pass gives its id, its kind, and its project, and a gone row gives null", () => {
+        const p1 = newProjectId("P1");
+        const added = add(p1, "/a/x");
+
+        expect(getSource(added.sourceId ?? "")._unsafeUnwrap()).toEqual({ id: added.sourceId ?? "", kind: "local", projectId: p1 });
+        expect(getSource("s9")._unsafeUnwrap()).toBeNull();
     });
 
     test("the ids that name a row", () => {
-        const p1 = newProjectId("P1");
-        attach(p1, [src("linked", "/data/linked")]);
-        sourceAt("orphan", "/data/orphan");
+        const added = add(newProjectId("P1"), "/a/x");
 
-        expect(listSourceIds(["linked", "orphan", "gone", "linked"])._unsafeUnwrap()).toEqual(new Set(["linked", "orphan"]));
-        expect(listSourceIds([])._unsafeUnwrap()).toEqual(new Set());
+        expect([...listSourceIds([added.sourceId ?? "", "gone", added.sourceId ?? ""])._unsafeUnwrap()]).toEqual([added.sourceId ?? ""]);
+        expect(listSourceIds([])._unsafeUnwrap().size).toBe(0);
     });
 });
 
-describe("the count of the sources under a prefix", () => {
-    function sourceAt(id: string, path: string): void {
-        conn.query("INSERT INTO sources (id, created_at, updated_at, path, is_dir) VALUES (?, 1, 1, ?, 0)").run(id, path);
-    }
+describe("the items of a pass in the order of the walk", () => {
+    test("the pages follow the walk key, with no item twice, no tombstone, and a folder sorted with its slash", () => {
+        const p1 = newProjectId("P1");
+        const s1 = sourceRow(p1);
+        conn.transaction(() => {
+            for (let i = 0; i < 2500; i += 1) {
+                const entry = `n${String(i).padStart(4, "0")}`;
+                itemRow(s1, { path: `/w/${entry}`, entry, isDir: i % 5 === 0 ? 1 : 0 });
+            }
+            itemRow(s1, { id: "tomb", path: "/w/gone", entry: "gone", removedAt: 5 });
+        })();
 
-    test("a prefix counts its own path and each path under it, and no sibling that only starts with it", () => {
-        for (const [i, path] of ["/a/b", "/a/b/x", "/a/b/x/y", "/a/bc", "/a/b-x", "/a/b.d", "/a"].entries()) sourceAt(`s${i}`, path);
+        const seen: string[] = [];
+        let after = "";
+        for (let pages = 0; pages < 10; pages += 1) {
+            const page = listItemsOfSource(s1, after, 1000)._unsafeUnwrap();
+            if (page.length === 0) break;
+            seen.push(...page.map((item) => item.entry));
+            after = page.at(-1)?.walkKey ?? "";
+        }
 
-        expect(countSourcesUnder("/a/b")._unsafeUnwrap()).toBe(3);
+        expect(seen).toHaveLength(2500);
+        expect(new Set(seen).size).toBe(2500);
+        expect(seen).not.toContain("gone");
+        expect(seen).toEqual([...seen].sort());
     });
 
-    test("a prefix with no source gives 0", () => {
-        sourceAt("s1", "/a/bc");
+    test("the plan of the walk page searches idx_source_items_walk, with no temporary B-tree", () => {
+        const plan = planOf(LIST_WALK_ITEMS_SQL, "s1", "", 1000);
 
-        expect(countSourcesUnder("/a/b")._unsafeUnwrap()).toBe(0);
-        expect(countSourcesUnder("/z")._unsafeUnwrap()).toBe(0);
+        expect(plan.some((detail) => detail.includes("idx_source_items_walk"))).toBe(true);
+        expect(plan.some((detail) => detail.includes("TEMP B-TREE"))).toBe(false);
     });
 });
 
-describe("the relocate of the sources", () => {
-    function anchor(id: string, cachedPath: string): void {
-        insertAnchor({ id, createdAt: 1, updatedAt: 1, cachedPath, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-    }
+describe("the state of a source", () => {
+    test("the mark makes the state row, the last write keeps the mark and takes the staged bytes and the report, and the clear ends the mark", () => {
+        const added = add(newProjectId("P1"), "/a/x");
+        const sourceId = added.sourceId ?? "";
 
-    test("a heal moves no source", () => {
-        const p1 = newProjectId("P1");
-        attach(p1, [src("s1", "/data/trial/counts")]);
-        anchor("anc", "/data/trial");
-
-        expect(updateAnchorCachedPath("anc", "/data/trial-v1")._unsafeUnwrap()).toBe(1);
-
-        expect(sourcesByPath()).toEqual([{ id: "s1", path: "/data/trial/counts" }]);
+        expect(markProfilePending(sourceId)._unsafeUnwrap()).toBe(1);
+        expect(getSourceState(sourceId)._unsafeUnwrap()).toEqual({ state: { stagedBytes: 0, profilePending: true }, reportJson: null, blocked: false });
+        expect(writeSourceState(sourceId, { stagedBytes: 90, reportJson: '{"counts":{}}', items: [] })._unsafeUnwrap()).toBe(1);
+        expect(getSourceState(sourceId)._unsafeUnwrap()).toEqual({
+            state: { stagedBytes: 90, profilePending: true },
+            reportJson: '{"counts":{}}',
+            blocked: false,
+        });
+        expect(clearProfilePending(sourceId)._unsafeUnwrap()).toBe(1);
+        expect(getSourceState(sourceId)._unsafeUnwrap()?.state.profilePending).toBe(false);
     });
 
-    test("a relocate onto an existing source merges: one source with both links, and the other row and its states go", () => {
+    test("a source with no pass has no state, and a clear of it changes nothing", () => {
+        const added = add(newProjectId("P1"), "/a/x");
+
+        expect(getSourceState(added.sourceId ?? "")._unsafeUnwrap()).toBeNull();
+        expect(clearProfilePending(added.sourceId ?? "")._unsafeUnwrap()).toBe(0);
+    });
+
+    test("a write for a gone source gives 0 changes, and no row exists", () => {
+        expect(markProfilePending("s9")._unsafeUnwrap()).toBe(0);
+        expect(writeSourceState("s9", { stagedBytes: 1, reportJson: "{}", items: [outcome("i9")] })._unsafeUnwrap()).toBe(0);
+
+        for (const table of ["source_states", "source_reports", "source_item_states"]) expect(count(`SELECT COUNT(*) AS n FROM ${table}`)).toBe(0);
+    });
+
+    test("the detail of one source reads the whole report, and null with no report", () => {
         const p1 = newProjectId("P1");
-        const p2 = newProjectId("P2");
-        attach(p1, [src("moved", "/a/b/x")]);
-        attach(p2, [src("kept", "/a/c/x")]);
-        markProfilePending("moved", "production")._unsafeUnwrap();
-        writeSourceState("moved", "development", { stagedBytes: 1, reportJson: "{}" })._unsafeUnwrap();
-        anchor("anc", "/a/b");
+        const withReport = add(p1, "/a/x");
+        const without = add(newProjectId("P2"), "/a/x");
+        const paths = Array.from({ length: 100 }, (_, i) => `skipped/${i}`);
+        writeSourceState(withReport.sourceId ?? "", {
+            stagedBytes: 1,
+            reportJson: JSON.stringify({ counts: { files: 1 }, paths: { dot: paths } }),
+            items: [],
+        })._unsafeUnwrap();
+        markProfilePending(without.sourceId ?? "")._unsafeUnwrap();
 
-        const outcome = relocateAnchors([{ id: "anc", path: "/a/c" }], "/a/b", "/a/c")._unsafeUnwrap();
+        const report = parsedJson(
+            getSourceReport(withReport.sourceId ?? "")._unsafeUnwrap() ?? "null",
+            z.object({ paths: z.object({ dot: z.array(z.string()) }) }),
+        );
 
-        expect(outcome).toEqual({ type: "relocated", anchors: 1, sources: 0, mergedSourceIds: ["moved"] });
-        expect(sourcesByPath()).toEqual([{ id: "kept", path: "/a/c/x" }]);
+        expect(report.paths.dot).toEqual(paths);
+        expect(getSourceReport(without.sourceId ?? "")._unsafeUnwrap()).toBeNull();
+        expect(getSourceReport("s9")._unsafeUnwrap()).toBeNull();
+    });
+
+    test("a pass writes the outcome of each live item, drops the outcome of a tombstone, and succeeds", () => {
+        const p1 = newProjectId("P1");
+        const added = add(p1, "/q/a", "/q/b", "/q/c");
+        const [i1, i2, i3] = added.items;
+        removeItem(p1, i3?.id ?? "", 5)._unsafeUnwrap();
+
+        const changes = writeSourceState(added.sourceId ?? "", {
+            stagedBytes: 90,
+            reportJson: "{}",
+            items: [
+                outcome(i1?.id ?? ""),
+                outcome(i2?.id ?? "", { state: "refused", rule: "protected_folder", stagedFiles: 0, stagedBytes: 0, skippedFiles: 0 }),
+                outcome(i3?.id ?? ""),
+            ],
+        })._unsafeUnwrap();
+
+        expect(changes).toBe(1);
         expect(
-            linksOf("kept")
-                .map((l) => l.project_id)
-                .sort(),
-        ).toEqual([p1, p2].sort());
+            conn
+                .query("SELECT item_id, state, rule, reason, staged_files, staged_bytes, skipped_files, refused_files FROM source_item_states ORDER BY item_id")
+                .all(),
+        ).toEqual(
+            [
+                { item_id: i1?.id, state: "staged", rule: null, reason: null, staged_files: 3, staged_bytes: 90, skipped_files: 1, refused_files: 0 },
+                {
+                    item_id: i2?.id,
+                    state: "refused",
+                    rule: "protected_folder",
+                    reason: null,
+                    staged_files: 0,
+                    staged_bytes: 0,
+                    skipped_files: 0,
+                    refused_files: 0,
+                },
+            ].sort((a, b) => (a.item_id ?? "").localeCompare(b.item_id ?? "")),
+        );
+    });
+
+    test("an item state that breaks a check rolls the write back", () => {
+        const added = add(newProjectId("P1"), "/q/a");
+
+        const error = writeSourceState(added.sourceId ?? "", {
+            stagedBytes: 7,
+            reportJson: "{}",
+            items: [outcome(added.items[0]?.id ?? "", { state: "refused", rule: null })],
+        })._unsafeUnwrapErr();
+
+        expect(error).toMatchObject({ type: "constraint_violation", constraint: "check" });
+        expect(count("SELECT COUNT(*) AS n FROM source_states")).toBe(0);
+    });
+
+    test("a write sends one upsert of the items for each chunk of 1000, and an unchanged pass changes no row", () => {
+        const p1 = newProjectId("P1");
+        const s1 = sourceRow(p1);
+        const ids: string[] = [];
+        conn.transaction(() => {
+            for (let i = 0; i < 2000; i += 1) ids.push(itemRow(s1, { path: `/b/f${String(i).padStart(4, "0")}`, entry: `f${String(i).padStart(4, "0")}` }));
+        })();
+        const items = ids.map((id) => outcome(id));
+        writeSourceState(s1, { stagedBytes: 1, reportJson: "{}", items })._unsafeUnwrap();
+        const before = conn.query<{ total: number }, []>("SELECT total_changes() AS total").get()?.total ?? 0;
+        const query = spyOn(conn, "query");
+        try {
+            writeSourceState(s1, { stagedBytes: 1, reportJson: "{}", items })._unsafeUnwrap();
+            const upserts = query.mock.calls.filter((call) => call[0].includes("INTO source_item_states"));
+            expect(upserts).toHaveLength(2);
+        } finally {
+            query.mockRestore();
+        }
+        const after = conn.query<{ total: number }, []>("SELECT total_changes() AS total").get()?.total ?? 0;
+
+        // The state row and the report row are the two rows that the second write changes.
+        expect(after - before).toBe(2);
+        expect(count("SELECT COUNT(*) AS n FROM source_item_states")).toBe(2000);
+    });
+
+    test("a write reads a generator one chunk at a time, and writes each chunk before it reads the next", () => {
+        const p1 = newProjectId("P1");
+        const s1 = sourceRow(p1);
+        const total = 2 * ITEM_STATE_CHUNK + 500;
+        const ids: string[] = [];
+        conn.transaction(() => {
+            for (let i = 0; i < total; i += 1) ids.push(itemRow(s1, { path: `/b/f${String(i).padStart(5, "0")}`, entry: `f${String(i).padStart(5, "0")}` }));
+        })();
+        const written: number[] = [];
+        function* outcomes(): Generator<ItemPassOutcome> {
+            for (const [i, id] of ids.entries()) {
+                if (i % ITEM_STATE_CHUNK === 0) written.push(count("SELECT COUNT(*) AS n FROM source_item_states"));
+                yield outcome(id);
+            }
+        }
+        const query = spyOn(conn, "query");
+        try {
+            expect(writeSourceState(s1, { stagedBytes: 1, reportJson: "{}", items: outcomes() })._unsafeUnwrap()).toBe(1);
+            expect(query.mock.calls.filter((call) => call[0].includes("INTO source_item_states"))).toHaveLength(3);
+        } finally {
+            query.mockRestore();
+        }
+
+        expect(written).toEqual([0, ITEM_STATE_CHUNK, 2 * ITEM_STATE_CHUNK]);
+        expect(count("SELECT COUNT(*) AS n FROM source_item_states")).toBe(total);
+    });
+
+    test("a generator that throws rolls back the write and gives mutation_failed", () => {
+        const p1 = newProjectId("P1");
+        const s1 = sourceRow(p1);
+        const ids: string[] = [];
+        conn.transaction(() => {
+            for (let i = 0; i < ITEM_STATE_CHUNK + 10; i += 1)
+                ids.push(itemRow(s1, { path: `/b/f${String(i).padStart(5, "0")}`, entry: `f${String(i).padStart(5, "0")}` }));
+        })();
+        function* broken(): Generator<ItemPassOutcome> {
+            for (const id of ids.slice(0, ITEM_STATE_CHUNK + 5)) yield outcome(id);
+            throw new Error("the spool read failed");
+        }
+
+        const error = writeSourceState(s1, { stagedBytes: 1, reportJson: "{}", items: broken() })._unsafeUnwrapErr();
+
+        expect(error).toMatchObject({ type: "mutation_failed", op: "writeSourceState" });
+        expect(count("SELECT COUNT(*) AS n FROM source_item_states")).toBe(0);
         expect(count("SELECT COUNT(*) AS n FROM source_states")).toBe(0);
         expect(count("SELECT COUNT(*) AS n FROM source_reports")).toBe(0);
-        expect(conn.query("SELECT cached_path FROM anchors WHERE id = 'anc'").get()).toEqual({ cached_path: "/a/c" });
     });
 
-    test("a relocate respects the path boundary", () => {
+    test("a pass that changes 100 outcomes writes those rows", () => {
         const p1 = newProjectId("P1");
-        attach(p1, [src("s1", "/a/b/x"), src("s2", "/a/bc/y"), src("s3", "/a/b")]);
+        const s1 = sourceRow(p1);
+        const ids: string[] = [];
+        conn.transaction(() => {
+            for (let i = 0; i < 500; i += 1) ids.push(itemRow(s1, { path: `/b/f${String(i).padStart(4, "0")}`, entry: `f${String(i).padStart(4, "0")}` }));
+        })();
+        writeSourceState(s1, { stagedBytes: 1, reportJson: "{}", items: ids.map((id) => outcome(id)) })._unsafeUnwrap();
+        const before = conn.query<{ total: number }, []>("SELECT total_changes() AS total").get()?.total ?? 0;
 
-        const outcome = relocateAnchors([], "/a/b", "/a/c")._unsafeUnwrap();
+        writeSourceState(s1, { stagedBytes: 1, reportJson: "{}", items: ids.map((id, i) => outcome(id, { stagedFiles: i < 100 ? 4 : 3 })) })._unsafeUnwrap();
 
-        expect(outcome).toEqual({ type: "relocated", anchors: 0, sources: 2, mergedSourceIds: [] });
-        expect(sourcesByPath()).toEqual([
-            { id: "s2", path: "/a/bc/y" },
-            { id: "s3", path: "/a/c" },
-            { id: "s1", path: "/a/c/x" },
-        ]);
+        expect((conn.query<{ total: number }, []>("SELECT total_changes() AS total").get()?.total ?? 0) - before).toBe(102);
     });
 
-    test("a relocate to the parent folder merges the source at the target and keeps the other", () => {
+    test("the pending marks are the sources with the mark set, and the plan reads the covering partial index only", () => {
+        const a = add(newProjectId("P1"), "/a/x");
+        const b = add(newProjectId("P2"), "/a/x");
+        const c = add(newProjectId("P3"), "/a/x");
+        for (const added of [a, b, c]) writeSourceState(added.sourceId ?? "", { stagedBytes: 0, reportJson: "{}", items: [] })._unsafeUnwrap();
+        markProfilePending(a.sourceId ?? "")._unsafeUnwrap();
+        markProfilePending(c.sourceId ?? "")._unsafeUnwrap();
+
+        expect(listPendingProfiles()._unsafeUnwrap().sort()).toEqual([a.sourceId ?? "", c.sourceId ?? ""].sort());
+        const plan = planOf(LIST_PENDING_PROFILES_SQL);
+        expect(plan).toEqual(["SCAN source_states USING COVERING INDEX idx_source_states_pending"]);
+    });
+});
+
+describe("the delete of a project", () => {
+    test("a project with an analysis gives project_not_empty, and the project, its source, and its items stay", () => {
         const p1 = newProjectId("P1");
-        const p2 = newProjectId("P2");
-        attach(p1, [src("bx", "/a/b/x"), src("bbx", "/a/b/b/x")]);
-        attach(p2, [src("ax", "/a/x")]);
+        add(p1, "/a/x");
+        conn.run("INSERT INTO anchors (id, created_at, updated_at, cached_path, marker_written, last_seen) VALUES ('anc', 1, 1, '/data/trial', 1, 1)");
+        conn.run(`INSERT INTO analyses (id, created_at, updated_at, name, slug, anchor_id, project_id) VALUES ('a1', 1, 1, 'a1', 'a1', 'anc', '${p1}')`);
 
-        relocateAnchors([], "/a/b", "/a")._unsafeUnwrap();
+        expect(deleteProject(p1)._unsafeUnwrapErr()).toEqual({ type: "project_not_empty", projectId: p1 });
 
-        expect(sourcesByPath()).toEqual([
-            { id: "bbx", path: "/a/b/x" },
-            { id: "ax", path: "/a/x" },
-        ]);
-        expect(
-            linksOf("ax")
-                .map((l) => l.project_id)
-                .sort(),
-        ).toEqual([p1, p2].sort());
-        expect(linksOf("bbx").map((l) => l.project_id)).toEqual([p1]);
+        expect(count("SELECT COUNT(*) AS n FROM projects")).toBe(1);
+        expect(count("SELECT COUNT(*) AS n FROM sources")).toBe(1);
+        expect(count("SELECT COUNT(*) AS n FROM source_items")).toBe(1);
     });
 
-    test("a relocate into a subfolder keeps each source, and no source merges", () => {
+    test("an empty project goes with its source, its items, its states, and its report, and gives the source id", () => {
         const p1 = newProjectId("P1");
-        const p2 = newProjectId("P2");
-        attach(p1, [src("ax", "/a/x")]);
-        attach(p2, [src("abx", "/a/b/x")]);
+        const added = add(p1, "/a/x", "/a/y");
+        writeSourceState(added.sourceId ?? "", { stagedBytes: 1, reportJson: "{}", items: [outcome(added.items[0]?.id ?? "")] })._unsafeUnwrap();
+        removeItem(p1, added.items[1]?.id ?? "", 5)._unsafeUnwrap();
 
-        const outcome = relocateAnchors([], "/a", "/a/b")._unsafeUnwrap();
+        const deleted = deleteProject(p1)._unsafeUnwrap();
 
-        expect(outcome).toMatchObject({ sources: 2, mergedSourceIds: [] });
-        expect(sourcesByPath()).toEqual([
-            { id: "abx", path: "/a/b/b/x" },
-            { id: "ax", path: "/a/b/x" },
-        ]);
+        expect(deleted).toEqual({ deleted: 1, deletedSourceIds: [added.sourceId ?? ""] });
+        for (const table of ["projects", "sources", "source_items", "source_item_states", "source_states", "source_reports"]) {
+            expect(count(`SELECT COUNT(*) AS n FROM ${table}`)).toBe(0);
+        }
     });
 
-    test("a merge keeps the earlier attach, and a project of only the moved source keeps its time", () => {
+    test("a project with no source gives no source id, and a gone project deletes nothing", () => {
         const p1 = newProjectId("P1");
-        const p2 = newProjectId("P2");
-        linkAt(p1, "old", "/m/old/x", 100);
-        linkAt(p1, "new", "/m/new/x", 50);
-        linkAt(p2, "old", "/m/old/x", 200);
 
-        relocateAnchors([], "/m/old", "/m/new")._unsafeUnwrap();
-
-        expect(linksOf("new")).toEqual(
-            [
-                { project_id: p1, attached_at: 50 },
-                { project_id: p2, attached_at: 200 },
-            ].sort((a, b) => a.project_id.localeCompare(b.project_id)),
-        );
-        expect(sourcesByPath()).toEqual([{ id: "new", path: "/m/new/x" }]);
-    });
-
-    test("a relocate refuses the root as the old or the new prefix, and writes nothing", () => {
-        const p1 = newProjectId("P1");
-        attach(p1, [src("root", "/"), src("x", "/data/x")]);
-        anchor("anc", "/data");
-
-        expect(relocateAnchors([{ id: "anc", path: "/" }], "/", "/data")._unsafeUnwrap()).toEqual({ type: "root_prefix" });
-        expect(relocateAnchors([{ id: "anc", path: "/" }], "/data", "/")._unsafeUnwrap()).toEqual({ type: "root_prefix" });
-
-        expect(sourcesByPath()).toEqual([
-            { id: "root", path: "/" },
-            { id: "x", path: "/data/x" },
-        ]);
-        expect(conn.query("SELECT cached_path FROM anchors").get()).toEqual({ cached_path: "/data" });
-    });
-
-    test("a relocate refuses a prefix that is not canonical, and writes nothing", () => {
-        const p1 = newProjectId("P1");
-        attach(p1, [src("d", "/data"), src("x", "/data/x")]);
-        anchor("anc", "/data");
-
-        expect(relocateAnchors([{ id: "anc", path: "/archive" }], "/data/", "/archive")._unsafeUnwrap()).toEqual({
-            type: "non_canonical_prefix",
-            prefix: "/data/",
-        });
-        expect(relocateAnchors([{ id: "anc", path: "/archive" }], "/data", "/archive/")._unsafeUnwrap()).toEqual({
-            type: "non_canonical_prefix",
-            prefix: "/archive/",
-        });
-
-        expect(sourcesByPath()).toEqual([
-            { id: "d", path: "/data" },
-            { id: "x", path: "/data/x" },
-        ]);
-        expect(conn.query("SELECT cached_path FROM anchors").get()).toEqual({ cached_path: "/data" });
-    });
-
-    test("no temporary prefix stays after a relocate", () => {
-        const p1 = newProjectId("P1");
-        attach(p1, [src("a", "/m/old/a"), src("b", "/m/old/b")]);
-        attach(p1, [src("e", "/m/new/a")]);
-
-        relocateAnchors([], "/m/old", "/m/new")._unsafeUnwrap();
-
-        expect(count("SELECT COUNT(*) AS n FROM sources WHERE path LIKE '/.inflexa-relocate-%'")).toBe(0);
-        expect(sourcesByPath()).toEqual([
-            { id: "e", path: "/m/new/a" },
-            { id: "b", path: "/m/new/b" },
-        ]);
+        expect(deleteProject(p1)._unsafeUnwrap()).toEqual({ deleted: 1, deletedSourceIds: [] });
+        expect(deleteProject(p1)._unsafeUnwrap()).toEqual({ deleted: 0, deletedSourceIds: [] });
     });
 });

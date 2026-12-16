@@ -11,6 +11,7 @@ import type {
     RepairAnchorResponse,
     SkippedAnchorView,
 } from "../../api/anchors.ts";
+import { listAnalysesByProject, listProjectIdsUnderPrefix } from "../../db/primary_query.ts";
 import { getLogger } from "../../lib/log.ts";
 import {
     analysesOfAnchors,
@@ -28,6 +29,7 @@ import type { HarnessRuntime } from "../../modules/harness/runtime.ts";
 import type { ServerBoot } from "../boot.ts";
 import { workspaceBusyReasons } from "../busy_gate.ts";
 import { absolutePath, apiError, internalError, readBody, unavailableDetails, type ServerEnv } from "../http.ts";
+import { lockProjects } from "../../modules/project/project.ts";
 
 /**
  * What the anchor routes read beyond SQLite and the disk. Tests replace each one. `R` is the runtime handle: the
@@ -137,29 +139,65 @@ export function anchorRoutes<R>(boot: ServerBoot<R>, opts: AnchorRouteOpts<R>): 
         const body = await readBody(c, relocateBody);
         if (body.isErr()) return body.error;
         const dryRun = body.value.dryRun ?? false;
-        const relocated =
-            "fromPath" in body.value
-                ? await relocateAnchor(body.value.fromPath, body.value.toPath, { dryRun })
-                : relocateAnchorPrefix(body.value.from, body.value.to, { dryRun });
-        return relocated.match(
-            (outcome) => c.json({ dryRun, ...outcome } satisfies RelocateAnchorResponse),
-            (e) => {
-                switch (e.type) {
-                    case "not_tracked":
-                        return apiError(c, "not_found", `No anchor is tracked at ${e.path}.`);
-                    case "root_prefix":
-                        return apiError(c, "validation_error", ROOT_PREFIX_MESSAGE);
-                    case "non_canonical_prefix":
-                        return apiError(c, "validation_error", `relocate needs an absolute path with no trailing "/" and no "." or ".." part: ${e.prefix}`);
-                    case "db_failed":
-                        return internalError(c, e.cause, "relocate the anchors");
-                    default: {
-                        const exhaustive: never = e;
-                        throw new Error(`unhandled relocate error: ${JSON.stringify(exhaustive)}`);
+        const fromPrefix = "fromPath" in body.value ? body.value.fromPath : body.value.from;
+
+        let release: (() => void) | null = null;
+        try {
+            if (!dryRun) {
+                // Lock every project holding affected items (re-locking if a concurrent add introduces a new project)
+                // and refuse with 409 busy while any affected project has live work, matching item removal.
+                let locked: string[] = [];
+                for (;;) {
+                    const found = listProjectIdsUnderPrefix(fromPrefix);
+                    if (found.isErr()) return internalError(c, found.error, "read the projects affected by relocate");
+                    const next = found.value;
+                    if (next.length === locked.length && next.every((id, i) => id === locked[i])) break;
+                    release?.();
+                    release = next.length > 0 ? await lockProjects(next) : null;
+                    locked = next;
+                }
+                for (const projectId of locked) {
+                    const members = listAnalysesByProject(projectId);
+                    if (members.isErr()) return internalError(c, members.error, "read the analyses of the project");
+                    for (const member of members.value) {
+                        const busy = await opts.busyReasons(member.id, boot.runtime());
+                        const [firstBusy] = busy;
+                        if (firstBusy !== undefined) {
+                            return apiError(c, "busy", `Cannot relocate while ${describeBusyReason(firstBusy)} in a project with affected items.`, {
+                                reasons: busy,
+                            });
+                        }
                     }
                 }
-            },
-        );
+            }
+            const relocated =
+                "fromPath" in body.value
+                    ? await relocateAnchor(body.value.fromPath, body.value.toPath, { dryRun })
+                    : relocateAnchorPrefix(body.value.from, body.value.to, { dryRun });
+            return relocated.match(
+                (outcome) => c.json({ dryRun, ...outcome } satisfies RelocateAnchorResponse),
+                (e) => {
+                    switch (e.type) {
+                        case "not_tracked":
+                            return apiError(c, "not_found", `No anchor is tracked at ${e.path}.`);
+                        case "root_prefix":
+                            return apiError(c, "validation_error", ROOT_PREFIX_MESSAGE);
+                        case "non_canonical_prefix":
+                            return apiError(c, "validation_error", `relocate needs an absolute path with no trailing "/" and no "." or ".." part: ${e.prefix}`);
+                        case "mixed_prefix_forms":
+                            return apiError(c, "validation_error", "relocate needs two prefixes of one form: two POSIX paths, or two Windows paths.");
+                        case "db_failed":
+                            return internalError(c, e.cause, "relocate the anchors");
+                        default: {
+                            const exhaustive: never = e;
+                            throw new Error(`unhandled relocate error: ${JSON.stringify(exhaustive)}`);
+                        }
+                    }
+                },
+            );
+        } finally {
+            release?.();
+        }
     });
 
     routes.post("/prune", async (c) => {

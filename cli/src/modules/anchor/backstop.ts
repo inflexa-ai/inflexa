@@ -6,7 +6,7 @@ import type { AnalysisPurgeOutcome, DbError as PgError } from "@inflexa-ai/harne
 import type { BusyReason } from "../../api/analyses.ts";
 import type { Anchor } from "../../types/anchor.ts";
 import type { DbError } from "../../db/errors.ts";
-import { countSourcesUnder, getAnchor, listAnalysesByAnchor, listAnchors } from "../../db/primary_query.ts";
+import { countItemsUnder, getAnchor, listAnalysesByAnchor, listAnchors } from "../../db/primary_query.ts";
 import {
     deleteAnalysesForAnchor,
     deleteAnchor,
@@ -82,8 +82,8 @@ export type Relocation = { anchorId: string; before: string; after: string };
 /** What a relocation did, or would do with `dryRun`. */
 export type RelocateOutcome = {
     relocated: Relocation[];
-    /** The sources at or under the old path that the relocation moved, or would move. A source that lands on the path of a source merges into it. */
-    sources: number;
+    /** The items at or under the old path that the relocation moved, or would move. An item that lands on the path of an item of its source merges into it. */
+    items: number;
     /** One folder only: the anchor wrote a marker, but the target holds no marker of it. */
     markerMissing: boolean;
 };
@@ -115,7 +115,7 @@ async function relocate(fromPath: string, toPath: string, opts: { dryRun: boolea
     const targetMarker = await readMarker(to).unwrapOr(null);
     const relocated = [{ anchorId: anchor.id, before: from, after: to }];
     const markerMissing = anchor.markerWritten && targetMarker?.anchorId !== anchor.id;
-    return applyRelocation(relocated, from, to, opts).map((sources): RelocateOutcome => ({ relocated, sources, markerMissing }));
+    return applyRelocation(relocated, from, to, opts).map((items): RelocateOutcome => ({ relocated, items, markerMissing }));
 }
 
 /**
@@ -136,13 +136,13 @@ export function relocateAnchorPrefix(fromPrefix: string, toPrefix: string, opts:
                 before: a.cachedPath,
                 after: toPrefix + a.cachedPath.slice(fromPrefix.length),
             }));
-            return applyRelocation(relocated, fromPrefix, toPrefix, opts).map((sources): RelocateOutcome => ({ relocated, sources, markerMissing: false }));
+            return applyRelocation(relocated, fromPrefix, toPrefix, opts).map((items): RelocateOutcome => ({ relocated, items, markerMissing: false }));
         });
 }
 
-/** The write of a relocation in one transaction, or with `dryRun` the count of the sources that it would move. Gives the count of the sources. */
+/** The write of a relocation in one transaction, or with `dryRun` the count of the items that it would move. Gives the count of the items. */
 function applyRelocation(relocated: readonly Relocation[], fromPrefix: string, toPrefix: string, opts: { dryRun: boolean }): Result<number, RelocateError> {
-    if (opts.dryRun) return countSourcesUnder(fromPrefix).mapErr((cause): RelocateError => ({ type: "db_failed", cause }));
+    if (opts.dryRun) return countItemsUnder(fromPrefix).mapErr((cause): RelocateError => ({ type: "db_failed", cause }));
     return relocateAnchors(
         relocated.map((r) => ({ id: r.anchorId, path: r.after })),
         fromPrefix,
@@ -150,7 +150,7 @@ function applyRelocation(relocated: readonly Relocation[], fromPrefix: string, t
     )
         .mapErr((cause): RelocateError => ({ type: "db_failed", cause }))
         .andThen((outcome): Result<number, RelocateError> =>
-            outcome.type === "relocated" ? ok(outcome.sources + outcome.mergedSourceIds.length) : err(outcome),
+            outcome.type === "relocated" ? ok(outcome.items + outcome.merged.length) : err(outcome),
         );
 }
 

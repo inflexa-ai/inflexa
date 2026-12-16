@@ -39,8 +39,8 @@ function initFor(analysis: Analysis): WorkspaceInit {
 }
 
 /** The body of `GET {A}` for `view`, with its project and its source count. */
-function detail(view: AnalysisView, project: ProjectView, sourceCount: number): AnalysisDetail {
-    return { ...view, project, anchor: null, outputDir: null, sourceCount, busy: [] };
+function detail(view: AnalysisView, project: ProjectView, itemCount: number): AnalysisDetail {
+    return { ...view, project, anchor: null, outputDir: null, itemCount, busy: [] };
 }
 
 /** Fakes plus recorders: each scope read parks until the test settles it. */
@@ -87,7 +87,7 @@ describe("openSession — analysis swap", () => {
         await t.settle("a1", detail(VIEW_A, PROJECT, 2));
 
         expect(t.reads).toEqual(["a1", "a1"]);
-        expect(ws.sourceCount).toBe(2);
+        expect(ws.itemCount).toBe(2);
     });
 
     test("only an open of an analysis records a sighting of its folder: a read again does not", () => {
@@ -137,10 +137,10 @@ describe("openSession — analysis swap", () => {
         expect(ws.sessionId).toBe("s2");
         expect(ws.workingDir).toBe("/dir2");
         expect(ws.project).toBeNull();
-        expect(ws.sourceCount).toBeNull();
+        expect(ws.itemCount).toBeNull();
         await t.settle("b1", detail(VIEW_B, PROJECT, 3));
         expect(ws.project?.name).toBe("Liver");
-        expect(ws.sourceCount).toBe(3);
+        expect(ws.itemCount).toBe(3);
     });
 
     test("same-analysis session swap: no explicit abort, session/dir updated in place, project read again", () => {
@@ -168,6 +168,6 @@ describe("openSession — analysis swap", () => {
 
         expect(ws.analysis?.id).toBe("a1");
         expect(ws.project).toBeNull();
-        expect(ws.sourceCount).toBeNull();
+        expect(ws.itemCount).toBeNull();
     });
 });

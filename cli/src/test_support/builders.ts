@@ -30,7 +30,7 @@ export function buildWorkspace(overrides: Partial<Workspace> = {}): Workspace {
         workingDir: "/work",
         project: null,
         anchor: null,
-        sourceCount: null,
+        itemCount: null,
         openDialog: () => undefined,
         closeDialog: () => undefined,
         openSession: () => undefined,

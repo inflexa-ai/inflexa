@@ -1,19 +1,20 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { randomUUIDv7 } from "bun";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SourceProfileTrigger } from "@inflexa-ai/harness";
 import { errAsync, okAsync, ResultAsync } from "neverthrow";
 
-import { attachSources, createProject, detachSource } from "../../db/primary_mutation.ts";
+import { addItems, createProject, deleteProject, removeItem } from "../../db/primary_mutation.ts";
 import { getSource, getSourceState } from "../../db/primary_query.ts";
 import { asStr256 } from "../../lib/types.ts";
-import { DEFAULT_CLONE_OPTS } from "../../modules/staging/clone.ts";
+import type { ProjectId } from "../../types/project.ts";
+import { DEFAULT_LINK } from "../../modules/staging/link.ts";
 import { readProtectedFolders } from "../../modules/staging/rules.ts";
 import { freshDb } from "../../test_support/db.ts";
 import { memorySourceStore, type MemorySourceStore } from "../../test_support/source_store.ts";
-import { createSourceWork, type SourceProfilePorts, type SourceWork, type SourceWorkOpts } from "../source_queue.ts";
+import { createSourceWork, trashTombstonesAtStart, type SourceProfilePorts, type SourceWork, type SourceWorkOpts } from "../source_queue.ts";
 
 // The queues of the sources over real folders, a real SQLite, the records in memory, and the profile ports of the
 // harness as a recorder. The timers are a list that a test fires, thus no test waits for a debounce.
@@ -75,9 +76,8 @@ const profiles: SourceProfilePorts = {
 
 function optsWith(over: Partial<SourceWorkOpts> = {}): SourceWorkOpts {
     return {
-        channel: "production",
         sourcesDir,
-        clone: DEFAULT_CLONE_OPTS,
+        link: DEFAULT_LINK,
         protectedFolders: () => readProtectedFolders(),
         sandboxRefusal: (sourceId, byPerson) => {
             gates.push({ sourceId, byPerson });
@@ -112,19 +112,20 @@ async function started(opts: SourceWorkOpts = optsWith()): Promise<SourceWork> {
     return work;
 }
 
-/** A folder source of a new project, with a file. Gives the id of the source and of the project. */
-function folderSource(): { id: string; projectId: string; dir: string } {
-    const dir = tmp("inflexa-queue-src-");
+/** The Local files source of a new project, with one folder item `trial` that holds a file. */
+function folderSource(): { id: string; projectId: ProjectId; dir: string; itemId: string } {
+    const dir = join(tmp("inflexa-queue-src-"), "trial");
+    mkdirSync(dir);
     writeFileSync(join(dir, "counts.csv"), "a");
     const project = createProject({ name: asStr256(`p-${randomUUIDv7()}`), description: null, tags: [] })._unsafeUnwrap();
-    const outcome = attachSources(project.id, [{ id: randomUUIDv7(), path: dir, isDir: true }])._unsafeUnwrap();
-    const source = outcome.type === "attached" ? outcome.sources[0] : undefined;
-    if (source === undefined) throw new Error("no attach");
-    return { id: source.id, projectId: project.id, dir };
+    const outcome = addItems(project.id, [{ id: randomUUIDv7(), path: dir, isDir: true }], randomUUIDv7())._unsafeUnwrap();
+    const item = outcome.items[0];
+    if (outcome.sourceId === null || item === undefined) throw new Error("no add");
+    return { id: outcome.sourceId, projectId: project.id, dir, itemId: item.id };
 }
 
 function pending(sourceId: string): boolean {
-    return getSourceState(sourceId, "production")._unsafeUnwrap()?.state.profilePending ?? false;
+    return getSourceState(sourceId)._unsafeUnwrap()?.state.profilePending ?? false;
 }
 
 describe("the profile trigger of a source", () => {
@@ -132,7 +133,7 @@ describe("the profile trigger of a source", () => {
         const work = await started();
         const { id } = folderSource();
 
-        (await work.pass(id, "attach"))._unsafeUnwrap();
+        (await work.pass(id, "add"))._unsafeUnwrap();
         expect(triggers).toEqual([]);
         expect(timers.map((timer) => timer.ms)).toEqual([500]);
 
@@ -148,7 +149,7 @@ describe("the profile trigger of a source", () => {
         const work = await started();
         const { id, dir } = folderSource();
 
-        (await work.pass(id, "attach"))._unsafeUnwrap();
+        (await work.pass(id, "add"))._unsafeUnwrap();
         writeFileSync(join(dir, "more.csv"), "b");
         (await work.pass(id, "refresh"))._unsafeUnwrap();
         (await work.pass(id, "refresh"))._unsafeUnwrap();
@@ -160,7 +161,7 @@ describe("the profile trigger of a source", () => {
     test("scenario: an open with no change triggers nothing", async () => {
         const work = await started();
         const { id } = folderSource();
-        (await work.pass(id, "attach"))._unsafeUnwrap();
+        (await work.pass(id, "add"))._unsafeUnwrap();
         await fireTimers();
         store.profiles.set(id, "completed");
         triggers = [];
@@ -174,7 +175,7 @@ describe("the profile trigger of a source", () => {
     test("scenario: a stop between the pass and the trigger starts the profile after the start sweep", async () => {
         const before = await started();
         const { id } = folderSource();
-        (await before.pass(id, "attach"))._unsafeUnwrap();
+        (await before.pass(id, "add"))._unsafeUnwrap();
         // The process stops here: its armed timer never fires.
         timers = [];
 
@@ -191,7 +192,7 @@ describe("the profile trigger of a source", () => {
         const stopping: MemorySourceStore = { ...store, write: () => errAsync({ type: "mutation_failed", op: "sourceFiles.write", cause: new Error("stop") }) };
         const before = createSourceWork(optsWith());
         await before.start({ store: stopping, profiles });
-        expect((await before.pass(id, "attach")).isErr()).toBe(true);
+        expect((await before.pass(id, "add")).isErr()).toBe(true);
         expect(pending(id)).toBe(true);
 
         await started();
@@ -200,26 +201,10 @@ describe("the profile trigger of a source", () => {
         expect(triggers).toEqual([id]);
     });
 
-    test("scenario: a refused source starts no profile, also after a start", async () => {
-        const { id, dir } = folderSource();
-        const folders = await readProtectedFolders();
-        // The source is now the data root: the rules refuse it.
-        const own = statSync(dir);
-        const refusing = { ...folders, cliFolders: new Set([`${own.dev}:${own.ino}`]), cliFoldersAndAbove: new Set([`${own.dev}:${own.ino}`]) };
-        const work = await started(optsWith({ protectedFolders: () => Promise.resolve(refusing) }));
-
-        expect((await work.pass(id, "attach"))._unsafeUnwrap()).toEqual({ kind: "refused", rule: "protected_folder" });
-        await fireTimers();
-        await started();
-        await fireTimers();
-
-        expect(triggers).toEqual([]);
-    });
-
     test("scenario: a refresh retries a failed profile, and a chat open does not", async () => {
         const work = await started();
         const { id } = folderSource();
-        (await work.pass(id, "attach"))._unsafeUnwrap();
+        (await work.pass(id, "add"))._unsafeUnwrap();
         await fireTimers();
         store.profiles.set(id, "failed");
         triggers = [];
@@ -239,7 +224,7 @@ describe("the profile trigger of a source", () => {
         const { id } = folderSource();
         refusal = "The sandbox image is not installed.";
 
-        (await work.pass(id, "attach"))._unsafeUnwrap();
+        (await work.pass(id, "add"))._unsafeUnwrap();
         await fireTimers();
 
         expect(triggers).toEqual([]);
@@ -251,12 +236,12 @@ describe("the profile trigger of a source", () => {
         expect(triggers).toEqual([id]);
     });
 
-    test("an attach or a refresh takes the recorded farm failure, and a chat open and a retry of the timer leave it for a person", async () => {
+    test("an add or a refresh takes the recorded farm failure, and a chat open and a retry of the timer leave it for a person", async () => {
         const work = await started();
         const { id, dir } = folderSource();
         refusal = "The package farm of the profile could not be composed.";
 
-        (await work.pass(id, "attach"))._unsafeUnwrap();
+        (await work.pass(id, "add"))._unsafeUnwrap();
         await fireTimers();
         await fireTimers();
         writeFileSync(join(dir, "more.csv"), "b");
@@ -275,7 +260,7 @@ describe("the profile trigger of a source", () => {
         await work.start({ store, profiles: failing });
         const { id } = folderSource();
 
-        (await work.pass(id, "attach"))._unsafeUnwrap();
+        (await work.pass(id, "add"))._unsafeUnwrap();
         await fireTimers();
 
         expect(pending(id)).toBe(true);
@@ -307,11 +292,11 @@ describe("the passes of a chat open", () => {
         await work.start({ store: held, profiles });
         const { id } = folderSource();
 
-        const attach = work.pass(id, "attach");
+        const added = work.pass(id, "add");
         await atPage;
         const opens = [work.pass(id, "chat_open"), work.pass(id, "chat_open"), work.pass(id, "chat_open")];
         release();
-        (await attach)._unsafeUnwrap();
+        (await added)._unsafeUnwrap();
         for (const open of opens) (await open)._unsafeUnwrap();
         expect(store.pageReads).toBe(2);
 
@@ -332,7 +317,7 @@ describe("a throw in the work of a source", () => {
         await work.start({ store: throwing, profiles });
         const { id } = folderSource();
 
-        const failed = await work.pass(id, "attach");
+        const failed = await work.pass(id, "add");
         expect(failed._unsafeUnwrapErr()).toMatchObject({ type: "io_failed", op: "pass" });
 
         const next = await work.pass(id, "refresh");
@@ -349,11 +334,11 @@ describe("a throw in the work of a source", () => {
         const work = createSourceWork(optsWith());
         await work.start({ store, profiles: failing });
         const { id, projectId } = folderSource();
-        detachSource(projectId, id)._unsafeUnwrap();
+        deleteProject(projectId)._unsafeUnwrap();
 
         await work.remove(id);
 
-        expect((await work.pass(id, "attach"))._unsafeUnwrap()).toEqual({ kind: "gone" });
+        expect((await work.pass(id, "add"))._unsafeUnwrap()).toEqual({ kind: "gone" });
     });
 
     test("a trigger whose sandbox gate throws keeps the mark", async () => {
@@ -366,7 +351,7 @@ describe("a throw in the work of a source", () => {
         );
         const { id } = folderSource();
 
-        (await work.pass(id, "attach"))._unsafeUnwrap();
+        (await work.pass(id, "add"))._unsafeUnwrap();
         await fireTimers();
 
         expect(triggers).toEqual([]);
@@ -375,12 +360,12 @@ describe("a throw in the work of a source", () => {
 });
 
 describe("the delete of a source", () => {
-    test("scenario: the last detach deletes the source: its profile, its records, its farm, and its root go after its queued pass", async () => {
+    test("scenario: The delete of an empty project deletes its source: its profile, its records, its farm, and its root go after its queued pass", async () => {
         const work = await started();
         const { id, projectId } = folderSource();
         store.profiles.set(id, "completed");
-        const passed = work.pass(id, "attach");
-        expect(detachSource(projectId, id)._unsafeUnwrap()).toEqual({ deletedSourceId: id });
+        const passed = work.pass(id, "add");
+        expect(deleteProject(projectId)._unsafeUnwrap()).toEqual({ deleted: 1, deletedSourceIds: [id] });
         const removed = work.remove(id);
 
         (await passed)._unsafeUnwrap();
@@ -401,8 +386,8 @@ describe("the delete of a source", () => {
         const work = createSourceWork(optsWith());
         await work.start({ store, profiles: refusing });
         const { id, projectId } = folderSource();
-        (await work.pass(id, "attach"))._unsafeUnwrap();
-        detachSource(projectId, id)._unsafeUnwrap();
+        (await work.pass(id, "add"))._unsafeUnwrap();
+        deleteProject(projectId)._unsafeUnwrap();
 
         await work.remove(id);
 
@@ -415,8 +400,8 @@ describe("the delete of a source", () => {
     test("the cleanup cancels the armed trigger of the source", async () => {
         const work = await started();
         const { id, projectId } = folderSource();
-        (await work.pass(id, "attach"))._unsafeUnwrap();
-        detachSource(projectId, id)._unsafeUnwrap();
+        (await work.pass(id, "add"))._unsafeUnwrap();
+        deleteProject(projectId)._unsafeUnwrap();
 
         await work.remove(id);
         await fireTimers();
@@ -426,20 +411,6 @@ describe("the delete of a source", () => {
 });
 
 describe("the start sweep", () => {
-    test("deletes each source row with no project, and removes its leftovers", async () => {
-        const work = await started();
-        const { id, projectId } = folderSource();
-        (await work.pass(id, "attach"))._unsafeUnwrap();
-        // A process that stopped after the commit of a detach and before its cleanup leaves the leftovers.
-        detachSource(projectId, id)._unsafeUnwrap();
-
-        await started();
-
-        expect(getSource(id)._unsafeUnwrap()).toBeNull();
-        expect(existsSync(join(sourcesDir, id))).toBe(false);
-        expect([...store.rows.keys()]).toEqual([]);
-    });
-
     test("a failed removal of the profiles keeps the records of the ids that SQLite does not hold, and the next sweep removes them", async () => {
         const stray = randomUUIDv7();
         store.profiles.set(stray, "completed");
@@ -537,7 +508,7 @@ describe("the start sweep", () => {
         expect(existsSync(join(outside, "keep.csv"))).toBe(true);
     });
 
-    test("scenario: a failed sweep logs its error, and the pass of an attach runs", async () => {
+    test("scenario: a failed sweep logs its error, and the pass of an add runs", async () => {
         const failing: MemorySourceStore = {
             ...store,
             storedIds: () => errAsync({ type: "query_failed", op: "sourceFiles.listStoredSourceIds", cause: new Error("down") }),
@@ -546,7 +517,7 @@ describe("the start sweep", () => {
         await work.start({ store: failing, profiles });
         const { id } = folderSource();
 
-        const outcome = (await work.pass(id, "attach"))._unsafeUnwrap();
+        const outcome = (await work.pass(id, "add"))._unsafeUnwrap();
 
         expect(outcome.kind).toBe("passed");
     });
@@ -554,7 +525,7 @@ describe("the start sweep", () => {
     test("a pass that a client asks for before the ready edge runs after the sweep", async () => {
         const work = createSourceWork(optsWith());
         const { id } = folderSource();
-        const passed = work.pass(id, "attach");
+        const passed = work.pass(id, "add");
         await Promise.sleep(20);
         expect(work.progress(id)).toEqual({ done: 0, total: null });
         expect(existsSync(join(sourcesDir, id))).toBe(false);
@@ -563,5 +534,71 @@ describe("the start sweep", () => {
 
         expect((await passed)._unsafeUnwrap().kind).toBe("passed");
         expect(work.progress(id)).toBeNull();
+    });
+});
+
+describe("the tombstones at the start", () => {
+    test("each staged entry of a tombstone moves to the trash before the server listens, and the next pass deletes the tombstone", async () => {
+        const work = await started();
+        const { id, projectId, itemId } = folderSource();
+        (await work.pass(id, "add"))._unsafeUnwrap();
+        // A stop between the tombstone of a remove and its rename leaves the staged entry.
+        removeItem(projectId, itemId, Date.now())._unsafeUnwrap();
+        expect(existsSync(join(sourcesDir, id, "files", "trial", "counts.csv"))).toBe(true);
+
+        expect(trashTombstonesAtStart(sourcesDir)._unsafeUnwrap()).toBe(1);
+
+        expect(existsSync(join(sourcesDir, id, "files", "trial"))).toBe(false);
+        (await work.pass(id, "refresh"))._unsafeUnwrap();
+        expect([...store.rows.keys()]).toEqual([]);
+        expect(existsSync(join(sourcesDir, id, ".trash"))).toBe(false);
+    });
+
+    test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a rename that fails stops the start with the entry", async () => {
+        const work = await started();
+        const { id, projectId, itemId } = folderSource();
+        (await work.pass(id, "add"))._unsafeUnwrap();
+        removeItem(projectId, itemId, Date.now())._unsafeUnwrap();
+        // A root that the server cannot write: the rename of the entry fails.
+        chmodSync(join(sourcesDir, id), 0o500);
+        try {
+            expect(trashTombstonesAtStart(sourcesDir)._unsafeUnwrapErr()).toEqual({
+                type: "tombstone_rename_failed",
+                sourceId: id,
+                entry: "trial",
+            });
+        } finally {
+            chmodSync(join(sourcesDir, id), 0o700);
+        }
+    });
+});
+
+describe("the publish lock", () => {
+    test("the work of one source under the lock runs one at a time, in the order of the calls", async () => {
+        const work = createSourceWork(optsWith());
+        const order: string[] = [];
+        let release = (): void => {};
+        const held = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+
+        const first = work.publish("s1", async () => {
+            order.push("first start");
+            await held;
+            order.push("first end");
+        });
+        const second = work.publish("s1", () => {
+            order.push("second");
+            return Promise.resolve();
+        });
+        const other = work.publish("s2", () => {
+            order.push("other source");
+            return Promise.resolve();
+        });
+        await other;
+        release();
+        await Promise.all([first, second]);
+
+        expect(order).toEqual(["first start", "other source", "first end", "second"]);
     });
 });

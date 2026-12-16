@@ -1,5 +1,4 @@
-import type { Database } from "bun:sqlite";
-import { type Result } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 // The data profile's synthetic run id, imported so the CLI never writes it: the harness authors the
 // value where it stamps the frame, and a copy here would keep compiling through a rename there —
 // silently returning the profile's rows to the run grouping as an unnamed run, which is the exact
@@ -13,14 +12,25 @@ import { type Result } from "neverthrow";
 // is dependency-free by construction, so this import costs nothing measurable. The barrel re-exports
 // the same constant; that export is the contract, this is the access path.
 import { DATA_PROFILE_RUN_LITERAL } from "@inflexa-ai/harness/contracts/data-profile.js";
-import { MAX_MOUNTED_SOURCES } from "@inflexa-ai/harness/sandbox/mount-plan.js";
 import type { StoreEcosystem, StoreFlightRow, StoreFlightStatus, TransferKind, TransferPhase, TransferRow, TransferStatus } from "../types/store.ts";
 import type { DbError } from "./errors.ts";
 import type { Anchor } from "../types/anchor.ts";
 import type { Project } from "../types/project.ts";
 import type { Analysis, AnalysisId } from "../types/analysis.ts";
 import type { PickerPin, RecentFile } from "../types/picker.ts";
-import type { Source, SourceChannel, SourceState } from "../types/source.ts";
+import {
+    SOURCE_KIND_NAMES,
+    SOURCE_KINDS,
+    SOURCE_RULES,
+    type ItemOutcome,
+    type ItemStateName,
+    type Source,
+    type SourceItem,
+    type SourceKind,
+    type SourceState,
+} from "../types/source.ts";
+import { pathBound, pathFormOf, pathSeparator } from "../lib/paths.ts";
+import { entryKey, foldEntry } from "../lib/source_entry.ts";
 import { asStr256, type IdOrName, type Str256 } from "../lib/types.ts";
 import { tryQuery } from "./util.ts";
 
@@ -1185,218 +1195,497 @@ export function listRecentFiles(opts: { analysisId: string | null; limit: number
     });
 }
 
-// --- Data model: the sources of a project ---
+// --- Data model: the Local files source of a project, and its items ---
 
-/** A source as an attach names it and as the view mounts it: the id, the canonical real path, and the kind. */
-export type SourceRef = Pick<Source, "id" | "path" | "isDir">;
+/** The most items that one page of {@link listItems} gives. A larger `limit` is cut to it. */
+export const ITEM_PAGE_MAX = 200;
 
-/** A row of the columnar `sources` table. */
-type SourceRow = {
-    id: string;
-    created_at: number;
-    updated_at: number;
-    path: string;
-    is_dir: number;
-};
+/** The most items that one page of {@link listItemsOfSource}, and the most tombstones that one page of {@link listTombstones}, gives to a pass. */
+export const PASS_PAGE_SIZE = 1000;
 
-/** A row of `source_states` of one channel, or the NULL columns of the `LEFT JOIN` of a source with no pass in that channel. */
-type SourceStateCols = {
-    staged_bytes: number | null;
-    profile_pending: number | null;
-    refused_rule: string | null;
-};
+/** The source row of a pass: its id, its kind, and its project. */
+export type SourceRef = Pick<Source, "id" | "kind" | "projectId">;
 
-function sourceStateFromCols(r: SourceStateCols): SourceState | null {
-    // `staged_bytes` is NOT NULL in the table, thus a NULL comes only from a missing row of the LEFT JOIN.
-    if (r.staged_bytes === null) return null;
-    return { stagedBytes: r.staged_bytes, profilePending: r.profile_pending === 1, refusedRule: r.refused_rule };
+/** A source for the view of a project: the name of its kind is a constant of the kind. */
+export type ViewSource = { id: string; kind: SourceKind; name: string; projectId: string };
+
+/** A row of the columnar `sources` table with the columns of {@link SourceRef}. */
+type SourceRefRow = { id: string; kind: string; project_id: string };
+
+/** The kind of a source row, or `null` for a kind that this build does not know: such a source is left out, because no build mounts it. */
+function sourceKindFromRow(kind: string): SourceKind | null {
+    return SOURCE_KINDS.find((known) => known === kind) ?? null;
 }
 
-/** A source of a page, with the time of its attach to the project, its state in the channel, and the counts of the report of its last pass. */
-export type SourcePageItem = {
-    source: Source;
-    /** The time in epoch milliseconds of the first attach of the source to the project. */
-    attachedAt: number;
-    /** `null` when the source had no pass in the channel. */
-    state: SourceState | null;
-    /** The `counts` object of the report of the last pass of the channel, as JSON text, or `null` with no report. The pass owns its shape. */
-    lastPassCountsJson: string | null;
-    /**
-     * The `unreachable` key of the report of the last pass of the channel (`absent`, `empty`, `unreadable`, or
-     * `kind_changed`), or `null` when the pass reached the source, when the report has no such key, or with no
-     * report. The pass owns the value set, thus a reader tests the value against it.
-     */
-    lastPassUnreachable: string | null;
+function sourceRefFromRow(r: SourceRefRow): SourceRef | null {
+    const kind = sourceKindFromRow(r.kind);
+    return kind === null ? null : { id: r.id, kind, projectId: r.project_id };
+}
+
+/** A row of `source_item_states` that a `LEFT JOIN` can leave NULL, for an item with no pass. */
+type ItemOutcomeCols = {
+    state: ItemStateName | null;
+    rule: string | null;
+    reason: string | null;
+    staged_files: number | null;
+    staged_bytes: number | null;
+    skipped_files: number | null;
+    refused_files: number | null;
 };
 
-/** A row of a read of {@link SourcePageItem}: the source, the attach time of the link, the state, and the counts and the `unreachable` key of the report. */
-type SourcePageRow = SourceRow & SourceStateCols & { attached_at: number; counts: string | null; unreachable: string | null };
-
-function sourcePageItemFromRow(r: SourcePageRow): SourcePageItem {
+function itemOutcomeFromCols(r: ItemOutcomeCols): ItemOutcome | null {
+    // `state` is NOT NULL in the table, thus a NULL comes only from a missing row of the LEFT JOIN, and the counts are NOT NULL beside it.
+    if (r.state === null) return null;
     return {
-        source: { id: r.id, createdAt: r.created_at, updatedAt: r.updated_at, path: r.path, isDir: r.is_dir === 1 },
-        attachedAt: r.attached_at,
-        state: sourceStateFromCols(r),
-        lastPassCountsJson: r.counts,
-        lastPassUnreachable: r.unreachable,
+        state: r.state,
+        // A rule that this build does not know reads as `null`: the union of the source rules owns the value set.
+        rule: SOURCE_RULES.find((known) => known === r.rule) ?? null,
+        reason: r.reason,
+        stagedFiles: r.staged_files ?? 0,
+        stagedBytes: r.staged_bytes ?? 0,
+        skippedFiles: r.skipped_files ?? 0,
+        refusedFiles: r.refused_files ?? 0,
     };
 }
 
+/** A row of `source_items` as a page reads it. */
+type ItemRow = { id: string; created_at: number; updated_at: number; path: string; entry: string; is_dir: number };
+
+function itemFromRow(r: ItemRow): SourceItem {
+    return { id: r.id, createdAt: r.created_at, updatedAt: r.updated_at, path: r.path, entry: r.entry, isDir: r.is_dir === 1 };
+}
+
+/** An item of a page with the outcome of its last pass, or `null` when it had no pass. The list applies the string rules to such an item. */
+export type ItemPageItem = { item: SourceItem; outcome: ItemOutcome | null };
+
 /**
- * One page of the sources of a project, the newest attach first, with the source id to break a tie, plus the count
- * of all its sources. The page sorts and pages the links first, then joins the rows of the page only: a form that
- * joins before the sort puts each report of the project into the sorter. The `LEFT JOIN`s keep a source with no
- * pass in the channel. The page gives the counts of a report and no path of it; {@link getSourceReport} gives the
- * whole report.
+ * The page of the live items of the Local files source of a project, in the order of `entry_key`. The subquery skips the
+ * offset on the partial `idx_source_items_live`, which holds no tombstone, and the page joins only its own rows by rowid
+ * and then the state of each row. The form that joins before the offset is 20 times slower at a deep offset. Exported for
+ * the plan test.
  */
-export function listSourcesOfProject(
-    projectId: string,
-    channel: SourceChannel,
-    page: { limit: number; offset: number },
-): Result<{ items: SourcePageItem[]; total: number }, DbError> {
-    return tryQuery("listSourcesOfProject", (conn) => {
+export const LIST_ITEMS_SQL = `SELECT i.id, i.created_at, i.updated_at, i.path, i.entry, i.is_dir,
+        t.state, t.rule, t.reason, t.staged_files, t.staged_bytes, t.skipped_files, t.refused_files
+ FROM (SELECT rowid AS r, entry_key FROM source_items
+       WHERE source_id = (SELECT id FROM sources WHERE project_id = ?1 AND kind = 'local') AND removed_at IS NULL
+       ORDER BY entry_key LIMIT ?2 OFFSET ?3) pg
+ JOIN source_items i ON i.rowid = pg.r
+ LEFT JOIN source_item_states t ON t.item_id = i.id
+ ORDER BY pg.entry_key`;
+
+/**
+ * One page of the live items of the Local files source of a project, and the count of all its live items. At most
+ * {@link ITEM_PAGE_MAX} items. The page reads no report. A project with no source gives no item and the total 0.
+ */
+export function listItems(projectId: string, page: { limit: number; offset: number }): Result<{ items: ItemPageItem[]; total: number }, DbError> {
+    return tryQuery("listItems", (conn) => {
         // The statement selects each column of the row type by name, so the row shape below holds.
         const rows = conn
-            .query<SourcePageRow, [string, SourceChannel, number, number]>(
-                `SELECT s.id, s.created_at, s.updated_at, s.path, s.is_dir, pg.attached_at,
-                        st.staged_bytes, st.profile_pending, st.refused_rule,
-                        json_extract(r.report, '$.counts') AS counts, json_extract(r.report, '$.unreachable') AS unreachable
-                 FROM (SELECT source_id, attached_at FROM project_sources WHERE project_id = ?1
-                       ORDER BY attached_at DESC, source_id DESC LIMIT ?3 OFFSET ?4) pg
-                 JOIN sources s ON s.id = pg.source_id
-                 LEFT JOIN source_states st ON st.source_id = pg.source_id AND st.channel = ?2
-                 LEFT JOIN source_reports r ON r.source_id = pg.source_id AND r.channel = ?2
-                 ORDER BY pg.attached_at DESC, pg.source_id DESC`,
-            )
-            .all(projectId, channel, page.limit, page.offset);
-        const total = conn.query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM project_sources WHERE project_id = ?").get(projectId)?.n ?? 0;
-        return { items: rows.map(sourcePageItemFromRow), total };
+            .query<ItemRow & ItemOutcomeCols, [string, number, number]>(LIST_ITEMS_SQL)
+            .all(projectId, Math.min(page.limit, ITEM_PAGE_MAX), page.offset);
+        const total =
+            conn
+                .query<{ n: number }, [string]>(
+                    `SELECT COUNT(*) AS n FROM source_items
+                     WHERE source_id = (SELECT id FROM sources WHERE project_id = ?1 AND kind = 'local') AND removed_at IS NULL`,
+                )
+                .get(projectId)?.n ?? 0;
+        return { items: rows.map((r) => ({ item: itemFromRow(r), outcome: itemOutcomeFromCols(r) })), total };
     });
 }
 
+/** A live item in the order of the walk of a pass. */
+export type WalkItem = { id: string; path: string; entry: string; isDir: boolean; walkKey: string };
+
 /**
- * One source of a project in the shape of an item of {@link listSourcesOfProject}, in one statement on the primary
- * key of `project_sources`: `attachedAt` is the attach time of the link of this project. `null` when the project
- * holds no link to the source, also when another project holds it. {@link getSourceReport} gives the whole report.
+ * The page of the live items of a source after a walk key, in the order of the walk: the byte order of the record
+ * keys, where a folder item sorts by its entry and then `/`. The expression must be the text of the index
+ * `idx_source_items_walk`, else the planner does not use the index. Exported for the plan test.
  */
-export function getProjectSource(projectId: string, sourceId: string, channel: SourceChannel): Result<SourcePageItem | null, DbError> {
+export const LIST_WALK_ITEMS_SQL = `SELECT id, path, entry, is_dir, iif(is_dir, entry || '/', entry) AS walk_key FROM source_items
+ WHERE source_id = ?1 AND removed_at IS NULL AND iif(is_dir, entry || '/', entry) > ?2
+ ORDER BY iif(is_dir, entry || '/', entry) LIMIT ?3`;
+
+/**
+ * The items of a source for a pass, in keyset pages of at most `limit` on `idx_source_items_walk`: the first page
+ * starts after `""`, and the next page after the `walkKey` of the last item. A tombstone is not in a page.
+ */
+export function listItemsOfSource(sourceId: string, afterWalkKey: string, limit: number): Result<WalkItem[], DbError> {
+    return tryQuery("listItemsOfSource", (conn) => {
+        // The statement selects each column of the row type by name, so the row shape below holds.
+        const rows = conn
+            .query<{ id: string; path: string; entry: string; is_dir: number; walk_key: string }, [string, string, number]>(LIST_WALK_ITEMS_SQL)
+            .all(sourceId, afterWalkKey, limit);
+        return rows.map((r) => ({ id: r.id, path: r.path, entry: r.entry, isDir: r.is_dir === 1, walkKey: r.walk_key }));
+    });
+}
+
+/** The cursor of the first page of {@link listTombstones}. */
+export const TOMBSTONES_FROM_START: TombstoneCursor = { removedAt: 0, id: "" };
+
+/** The position after a tombstone in the order of the pages of {@link listTombstones}: the time of its remove, then its id. */
+export type TombstoneCursor = { removedAt: number; id: string };
+
+/** An item that a remove, or a relocate onto an item of its source, made a tombstone. */
+export type Tombstone = { id: string; entry: string; entryKey: string; removedAt: number };
+
+/** The page of the tombstones of a source after a cursor, the oldest remove first. Exported for the plan test. */
+export const LIST_TOMBSTONES_SQL = `SELECT id, entry, entry_key, removed_at FROM source_items
+ WHERE source_id = ?1 AND removed_at IS NOT NULL AND (removed_at, id) > (?2, ?3)
+ ORDER BY removed_at, id LIMIT ?4`;
+
+/**
+ * The tombstones of a source in keyset pages of at most `limit`, the oldest remove first, in one range of
+ * `idx_source_items_tombstones`. The pass gives the `removedAt` and the `id` of the last row of a page as the cursor
+ * of the next page, and {@link TOMBSTONES_FROM_START} for the first. An empty page ends the read.
+ */
+export function listTombstones(sourceId: string, after: TombstoneCursor, limit: number): Result<Tombstone[], DbError> {
+    return tryQuery("listTombstones", (conn) => {
+        // The statement selects each column of the row type by name, so the row shape below holds.
+        const rows = conn
+            .query<{ id: string; entry: string; entry_key: string; removed_at: number }, [string, number, string, number]>(LIST_TOMBSTONES_SQL)
+            .all(sourceId, after.removedAt, after.id, limit);
+        return rows.map((r) => ({ id: r.id, entry: r.entry, entryKey: r.entry_key, removedAt: r.removed_at }));
+    });
+}
+
+/** The count of ids that one statement of {@link listLiveItemIds} reads, the same as the chunk of `writeSourceState`. */
+export const LIVE_ITEM_IDS_CHUNK = 1000;
+
+/** The ids of one chunk that are live items, by the primary key of `source_items`. Exported for the plan test. */
+export const LIST_LIVE_ITEM_IDS_SQL = "SELECT id FROM source_items WHERE id IN (SELECT value FROM json_each(?)) AND removed_at IS NULL";
+
+/**
+ * The ids of the list that are live items (`removed_at IS NULL`), in one statement for each chunk of
+ * {@link LIVE_ITEM_IDS_CHUNK} ids. An id that is gone, and the id of a tombstone, is not in the set. The pass reads it
+ * under the publish lock for the batch of files that it publishes. The ids ride as one JSON array parameter, thus no
+ * list passes the ceiling of bound parameters. An empty list sends no query.
+ */
+export function listLiveItemIds(itemIds: readonly string[]): Result<Set<string>, DbError> {
+    return tryQuery("listLiveItemIds", (conn) => {
+        const distinct = [...new Set(itemIds)];
+        const live = new Set<string>();
+        for (let from = 0; from < distinct.length; from += LIVE_ITEM_IDS_CHUNK) {
+            // The statement selects `id` by name, so the row shape below holds.
+            const rows = conn.query<{ id: string }, [string]>(LIST_LIVE_ITEM_IDS_SQL).all(JSON.stringify(distinct.slice(from, from + LIVE_ITEM_IDS_CHUNK)));
+            for (const r of rows) live.add(r.id);
+        }
+        return live;
+    });
+}
+
+/** The position after a tombstone in the order of the pages of {@link listTombstonesOfAllSources}: its source, the time of its remove, then its id. */
+export type AllTombstonesCursor = { sourceId: string; removedAt: number; id: string };
+
+/** A tombstone of any source, with the source that owns its root. */
+export type SourceTombstone = { sourceId: string; id: string; entry: string; removedAt: number };
+
+/**
+ * The first page of the tombstones of all sources, and the page after a cursor. `source_id` is `NOT NULL` with a
+ * foreign key to `sources`, thus a read of `source_items` alone gives each tombstone of each source, and a join to
+ * `sources` adds no row. The row-value bound is a range on `idx_source_items_tombstones`, which has the order of the
+ * `ORDER BY`. Exported for the plan test.
+ */
+export const LIST_ALL_TOMBSTONES_FIRST_SQL = `SELECT source_id, id, entry, removed_at FROM source_items
+ WHERE removed_at IS NOT NULL
+ ORDER BY source_id, removed_at, id LIMIT ?1`;
+
+export const LIST_ALL_TOMBSTONES_AFTER_SQL = `SELECT source_id, id, entry, removed_at FROM source_items
+ WHERE removed_at IS NOT NULL AND (source_id, removed_at, id) > (?1, ?2, ?3)
+ ORDER BY source_id, removed_at, id LIMIT ?4`;
+
+/**
+ * The tombstones of all sources in keyset pages of at most `limit`, in the order of source, then the time of the
+ * remove, then the id, in one range of `idx_source_items_tombstones`. The first page starts after `null`, and the next
+ * page after the `sourceId`, the `removedAt`, and the `id` of the last row. An empty page ends the read. The start
+ * reads it, page by page, to rename the entry of each tombstone that still has a staged folder.
+ */
+export function listTombstonesOfAllSources(after: AllTombstonesCursor | null, limit: number): Result<SourceTombstone[], DbError> {
+    return tryQuery("listTombstonesOfAllSources", (conn) => {
+        // The statements select each column of the row type by name, so the row shape below holds.
+        const rows =
+            after === null
+                ? conn.query<TombstoneAllRow, [number]>(LIST_ALL_TOMBSTONES_FIRST_SQL).all(limit)
+                : conn
+                      .query<TombstoneAllRow, [string, number, string, number]>(LIST_ALL_TOMBSTONES_AFTER_SQL)
+                      .all(after.sourceId, after.removedAt, after.id, limit);
+        return rows.map((r) => ({ sourceId: r.source_id, id: r.id, entry: r.entry, removedAt: r.removed_at }));
+    });
+}
+
+type TombstoneAllRow = { source_id: string; id: string; entry: string; removed_at: number };
+
+/** The identity of a live item for a person who typed its path. */
+export type ItemMatch = Pick<SourceItem, "id" | "path" | "entry">;
+
+const ITEM_BY_PATH_SQL = `SELECT i.id, i.path, i.entry FROM source_items i
+ WHERE i.path = ?2 AND i.removed_at IS NULL AND i.source_id = (SELECT id FROM sources WHERE project_id = ?1 AND kind = 'local')`;
+
+/**
+ * The live item of the Local files source of a project at exactly `path`, in one statement on `uq_source_items_path`,
+ * or `null`. The caller resolves the path that a person typed first (decision 10), then removes the item by its id.
+ */
+export function getItemByPath(projectId: string, path: string): Result<ItemMatch | null, DbError> {
+    return tryQuery("getItemByPath", (conn) => conn.query<ItemMatch, [string, string]>(ITEM_BY_PATH_SQL).get(projectId, path));
+}
+
+/** A live item with its kind, for a caller that maps a path to the item that holds it. */
+export type LiveItem = Pick<SourceItem, "id" | "path" | "entry" | "isDir">;
+
+type LiveItemRow = { id: string; path: string; entry: string; is_dir: number };
+
+function liveItemFromRow(r: LiveItemRow): LiveItem {
+    return { id: r.id, path: r.path, entry: r.entry, isDir: r.is_dir === 1 };
+}
+
+/**
+ * The live item of a source whose entry is a prefix of a record path, at a `/` or at the end. The candidates ride as
+ * a JSON array of `{ e, k }` (the entry and its key) in `?2`. The `CROSS JOIN` makes the candidates the outer loop, thus
+ * each one probes the index of the entry by its key: a plain `JOIN` lets the planner, which has no statistics, walk the
+ * source instead. The test on `entry` makes the match exact: the key folds the case, but a record path names its entry as
+ * stored. `w` is 1 for the candidate that is the whole record path: a proper prefix matches a folder item only, because
+ * a file has nothing below it. Exported for the plan test.
+ */
+export const ITEM_OF_RECORD_PATH_SQL = `SELECT i.id, i.path, i.entry, i.is_dir FROM json_each(?2) c
+ CROSS JOIN source_items i ON i.source_id = ?1 AND i.entry_key = c.value ->> 'k' AND i.removed_at IS NULL
+ WHERE i.entry = c.value ->> 'e' AND (i.is_dir = 1 OR c.value ->> 'w' = 1)`;
+
+/**
+ * The live item of a source whose entry is `recordPath` or a folder above it: `a/b/c.csv` gives the item with the entry
+ * `a/b/c.csv`, `a/b`, or `a`. No entry is above another entry of a source (decision 3), thus at most one item matches,
+ * and one statement reads the candidates, the prefixes of the record path at each `/`. A tombstone is not an item.
+ */
+export function getItemOfRecordPath(sourceId: string, recordPath: string): Result<LiveItem | null, DbError> {
+    return tryQuery("getItemOfRecordPath", (conn) => {
+        const candidates: { e: string; k: string; w: 0 | 1 }[] = [];
+        for (let at = recordPath.indexOf("/", 1); ; at = recordPath.indexOf("/", at + 1)) {
+            const entry = at === -1 ? recordPath : recordPath.slice(0, at);
+            // An entry never starts with `/` and has no empty segment, thus a prefix that does matches nothing.
+            if (entry !== "") candidates.push({ e: entry, k: entryKey(entry), w: at === -1 ? 1 : 0 });
+            if (at === -1) break;
+        }
+        if (candidates.length === 0) return null;
+        // The statement selects each column of the row type by name, so the row shape below holds.
+        const row = conn.query<LiveItemRow, [string, string]>(ITEM_OF_RECORD_PATH_SQL).get(sourceId, JSON.stringify(candidates));
+        return row === null ? null : liveItemFromRow(row);
+    });
+}
+
+/** The count of paths that one statement of {@link listLiveItemPaths} reads. */
+export const LIVE_ITEM_PATHS_CHUNK = 1000;
+
+/**
+ * The live items of the Local files source of a project at the paths of one chunk, in `?2` as a JSON array. The `CROSS JOIN`
+ * makes the paths the outer loop, thus each one probes `uq_source_items_path`, which holds live rows only. A plain `JOIN` walks the
+ * source for each path: 130 ms for 1000 paths in 300000 items, against 0.5 ms. Exported for the plan test.
+ */
+export const LIST_LIVE_ITEM_PATHS_SQL = `SELECT i.path, i.is_dir FROM json_each(?2) j
+ CROSS JOIN source_items i ON i.path = j.value AND i.removed_at IS NULL
+ WHERE i.source_id = (SELECT id FROM sources WHERE project_id = ?1 AND kind = 'local')`;
+
+/**
+ * Of `paths`, the ones that are the path of a live item of the Local files source of a project, each with its `isDir`,
+ * in one statement for each chunk of {@link LIVE_ITEM_PATHS_CHUNK} paths on `uq_source_items_path`. The paths ride as one
+ * JSON array parameter, thus no list passes the ceiling of bound parameters. A path that is no item, and the path of a
+ * tombstone, is not in the map. An empty list sends no query.
+ */
+export function listLiveItemPaths(projectId: string, paths: readonly string[]): Result<Map<string, boolean>, DbError> {
+    return tryQuery("listLiveItemPaths", (conn) => {
+        const distinct = [...new Set(paths)];
+        const live = new Map<string, boolean>();
+        for (let from = 0; from < distinct.length; from += LIVE_ITEM_PATHS_CHUNK) {
+            // The statement selects each column of the row type by name, so the row shape below holds.
+            const rows = conn
+                .query<{ path: string; is_dir: number }, [string, string]>(LIST_LIVE_ITEM_PATHS_SQL)
+                .all(projectId, JSON.stringify(distinct.slice(from, from + LIVE_ITEM_PATHS_CHUNK)));
+            for (const r of rows) live.set(r.path, r.is_dir === 1);
+        }
+        return live;
+    });
+}
+
+/** The live item by its id, when it is in the Local files source of a project. Exported for the plan test. */
+export const LIVE_ITEM_SQL = `SELECT i.id, i.path, i.entry, i.is_dir FROM source_items i
+ WHERE i.id = ?2 AND i.removed_at IS NULL AND i.source_id = (SELECT id FROM sources WHERE project_id = ?1 AND kind = 'local')`;
+
+/** The live item by its id, in one statement on the primary key, or `null`: an unknown id, a tombstone, and the item of another project give `null`. */
+export function getLiveItem(projectId: string, itemId: string): Result<LiveItem | null, DbError> {
+    return tryQuery("getLiveItem", (conn) => {
+        const row = conn.query<LiveItemRow, [string, string]>(LIVE_ITEM_SQL).get(projectId, itemId);
+        return row === null ? null : liveItemFromRow(row);
+    });
+}
+
+/** The live item of the Local files source of a project by the key of its entry. Exported for the plan test. */
+export const LIVE_ITEM_BY_ENTRY_SQL = `SELECT i.id, i.path, i.entry, i.is_dir FROM source_items i
+ WHERE i.entry_key = ?2 AND i.removed_at IS NULL AND i.source_id = (SELECT id FROM sources WHERE project_id = ?1 AND kind = 'local')`;
+
+/**
+ * The live item whose `entry_key` is the key of `entry` (`entryKey`), in one statement on the entry index of its source,
+ * or `null`. The key folds the case, thus `Data` finds the item with the entry `data`, as the clash rule treats them as one name.
+ */
+export function getItemByEntry(projectId: string, entry: string): Result<LiveItem | null, DbError> {
+    return tryQuery("getItemByEntry", (conn) => {
+        const row = conn.query<LiveItemRow, [string, string]>(LIVE_ITEM_BY_ENTRY_SQL).get(projectId, entryKey(entry));
+        return row === null ? null : liveItemFromRow(row);
+    });
+}
+
+/** The error of {@link findItemByFoldedPath} when the fold of a typed path matches the fold of more than one stored path. */
+export type AmbiguousPath = { type: "ambiguous_path"; matches: { id: string; path: string }[] };
+
+/**
+ * The item for a path that a person typed on win32 when the path does not resolve (an absent disk): the exact match
+ * first, in one statement. With no exact match, it compares the fold of the typed path with the fold of each stored path of a
+ * live item, in the code, with the fold function of `entry_key`, in keyset pages of {@link PASS_PAGE_SIZE} items. It
+ * reads each page and does not stop at the first match: one fold match gives the item, and two or more give the error
+ * `ambiguous_path` with their ids and paths, because `straße` and `strasse` fold to one value. `COLLATE NOCASE` is not
+ * the compare of win32, because it folds ASCII letters only.
+ */
+export function findItemByFoldedPath(projectId: string, typed: string): Result<ItemMatch | null, DbError | AmbiguousPath> {
+    const exact = getItemByPath(projectId, typed);
+    if (exact.isErr() || exact.value !== null) return exact;
+    return tryQuery("findItemByFoldedPath", (conn): ItemMatch[] => {
+        const wanted = foldEntry(typed);
+        const matches: ItemMatch[] = [];
+        let after = "";
+        for (;;) {
+            // The statement selects each column of the row type by name, so the row shape below holds.
+            const page = conn
+                .query<{ id: string; path: string; entry: string; entry_key: string }, [string, string, number]>(
+                    `SELECT id, path, entry, entry_key FROM source_items
+                     WHERE source_id = (SELECT id FROM sources WHERE project_id = ?1 AND kind = 'local') AND removed_at IS NULL AND entry_key > ?2
+                     ORDER BY entry_key LIMIT ?3`,
+                )
+                .all(projectId, after, PASS_PAGE_SIZE);
+            for (const row of page) if (foldEntry(row.path) === wanted) matches.push({ id: row.id, path: row.path, entry: row.entry });
+            const last = page.at(-1);
+            if (last === undefined || page.length < PASS_PAGE_SIZE) return matches;
+            after = last.entry_key;
+        }
+    }).andThen((matches): Result<ItemMatch | null, AmbiguousPath> => {
+        if (matches.length > 1) return err({ type: "ambiguous_path", matches: matches.map((m) => ({ id: m.id, path: m.path })) });
+        return ok(matches[0] ?? null);
+    });
+}
+
+/** The Local files source of a project: the row, the count of its live items, its state, and the counts of its last report. */
+export type SourceDetail = {
+    source: Source;
+    itemCount: number;
+    /** `null` when the source had no pass. */
+    state: SourceState | null;
+    /** The `counts` object of the report of the last pass as JSON text, or `null` with no report. The pass owns its shape. */
+    countsJson: string | null;
+};
+
+/**
+ * The Local files source of a project in one statement, or `null` when the project has no source yet. It gives the
+ * count of the live items, the state row, and the counts of the report, and no path of the report ({@link getSourceReport} gives the whole report).
+ */
+export function getProjectSource(projectId: string): Result<SourceDetail | null, DbError> {
     return tryQuery("getProjectSource", (conn) => {
         // The statement selects each column of the row type by name, so the row shape below holds.
         const row = conn
-            .query<SourcePageRow, [string, string, SourceChannel]>(
-                `SELECT s.id, s.created_at, s.updated_at, s.path, s.is_dir, ps.attached_at,
-                        st.staged_bytes, st.profile_pending, st.refused_rule,
-                        json_extract(r.report, '$.counts') AS counts, json_extract(r.report, '$.unreachable') AS unreachable
-                 FROM project_sources ps
-                 JOIN sources s ON s.id = ps.source_id
-                 LEFT JOIN source_states st ON st.source_id = ps.source_id AND st.channel = ?3
-                 LEFT JOIN source_reports r ON r.source_id = ps.source_id AND r.channel = ?3
-                 WHERE ps.project_id = ?1 AND ps.source_id = ?2`,
+            .query<
+                {
+                    id: string;
+                    created_at: number;
+                    updated_at: number;
+                    item_count: number;
+                    staged_bytes: number | null;
+                    profile_pending: number | null;
+                    counts: string | null;
+                },
+                [string]
+            >(
+                `SELECT s.id, s.created_at, s.updated_at,
+                        (SELECT COUNT(*) FROM source_items i WHERE i.source_id = s.id AND i.removed_at IS NULL) AS item_count,
+                        st.staged_bytes, st.profile_pending, json_extract(r.report, '$.counts') AS counts
+                 FROM sources s
+                 LEFT JOIN source_states st ON st.source_id = s.id
+                 LEFT JOIN source_reports r ON r.source_id = s.id
+                 WHERE s.project_id = ?1 AND s.kind = 'local'`,
             )
-            .get(projectId, sourceId, channel);
-        return row ? sourcePageItemFromRow(row) : null;
-    });
-}
-
-/**
- * The sources of a project that a sandbox can mount in a channel: each source with a row of the channel and no rule
- * that refused it, the newest attach first, with the source id to break a tie. A source with no row had no pass and
- * has no `files/`. It gives each such source, with no limit, because the read tools of the harness resolve each one;
- * the harness mounts the first 64. It reads no file system.
- */
-export function listViewSources(projectId: string, channel: SourceChannel): Result<SourceRef[], DbError> {
-    return tryQuery("listViewSources", (conn) => {
-        // The statement selects `id`, `path`, and `is_dir` by name, so the row shape below holds.
-        const rows = conn
-            .query<{ id: string; path: string; is_dir: number }, [string, SourceChannel]>(
-                `SELECT s.id, s.path, s.is_dir
-                 FROM project_sources ps
-                 JOIN source_states st ON st.source_id = ps.source_id AND st.channel = ?2 AND st.refused_rule IS NULL
-                 JOIN sources s ON s.id = ps.source_id
-                 WHERE ps.project_id = ?1
-                 ORDER BY ps.attached_at DESC, ps.source_id DESC`,
-            )
-            .all(projectId, channel);
-        return rows.map((r) => ({ id: r.id, path: r.path, isDir: r.is_dir === 1 }));
-    });
-}
-
-/**
- * The sources linked to a project, at most `limit`, in the order of {@link listSourcesOfProject}: the newest attach
- * first, with the source id to break a tie. It reads no state of a channel, thus a source with no pass is in. The
- * subquery sorts and cuts the links before the join, thus a project above the limit reads only the rows that it gives.
- */
-export function listSourceRefsOfProject(projectId: string, limit: number): Result<SourceRef[], DbError> {
-    return tryQuery("listSourceRefsOfProject", (conn) => {
-        // The statement selects `id`, `path`, and `is_dir` by name, so the row shape below holds.
-        const rows = conn
-            .query<{ id: string; path: string; is_dir: number }, [string, number]>(
-                `SELECT s.id, s.path, s.is_dir
-                 FROM (SELECT source_id, attached_at FROM project_sources WHERE project_id = ?1
-                       ORDER BY attached_at DESC, source_id DESC LIMIT ?2) pg
-                 JOIN sources s ON s.id = pg.source_id
-                 ORDER BY pg.attached_at DESC, pg.source_id DESC`,
-            )
-            .all(projectId, limit);
-        return rows.map((r) => ({ id: r.id, path: r.path, isDir: r.is_dir === 1 }));
-    });
-}
-
-/**
- * The source row by its primary key, with no state of a channel, or `null` when the row is gone. A pass reads it
- * first, and a `null` means that a detach or the start sweep deleted the source: the pass then writes nothing.
- */
-export function getSource(sourceId: string): Result<SourceRef | null, DbError> {
-    return tryQuery("getSource", (conn) => {
-        // The statement selects `id`, `path`, and `is_dir` by name, so the row shape below holds.
-        const row = conn.query<{ id: string; path: string; is_dir: number }, [string]>("SELECT id, path, is_dir FROM sources WHERE id = ?").get(sourceId);
-        return row ? { id: row.id, path: row.path, isDir: row.is_dir === 1 } : null;
-    });
-}
-
-/** The source of a source scope when the view of {@link listViewSources} holds it in the channel, else `null`, and then the port rejects. */
-export function getViewSource(sourceId: string, channel: SourceChannel): Result<SourceRef | null, DbError> {
-    return tryQuery("getViewSource", (conn) => {
-        const row = conn
-            .query<{ id: string; path: string; is_dir: number }, [string, SourceChannel]>(
-                `SELECT s.id, s.path, s.is_dir FROM sources s
-                 JOIN source_states st ON st.source_id = s.id AND st.channel = ?2 AND st.refused_rule IS NULL
-                 WHERE s.id = ?1`,
-            )
-            .get(sourceId, channel);
-        return row ? { id: row.id, path: row.path, isDir: row.is_dir === 1 } : null;
-    });
-}
-
-/**
- * The state of a source in one channel and the report of its last pass, in one statement, or `null` when the
- * channel has no row of the source: the next pass is its first pass in the channel. The report is JSON text, and
- * the pass owns its shape.
- */
-export function getSourceState(sourceId: string, channel: SourceChannel): Result<{ state: SourceState; reportJson: string | null } | null, DbError> {
-    return tryQuery("getSourceState", (conn) => {
-        const row = conn
-            .query<{ staged_bytes: number; profile_pending: number; refused_rule: string | null; report: string | null }, [string, SourceChannel]>(
-                `SELECT st.staged_bytes, st.profile_pending, st.refused_rule, r.report
-                 FROM source_states st
-                 LEFT JOIN source_reports r ON r.source_id = st.source_id AND r.channel = st.channel
-                 WHERE st.source_id = ?1 AND st.channel = ?2`,
-            )
-            .get(sourceId, channel);
-        if (!row) return null;
+            .get(projectId);
+        if (row === null) return null;
         return {
-            state: { stagedBytes: row.staged_bytes, profilePending: row.profile_pending === 1, refusedRule: row.refused_rule },
-            reportJson: row.report,
+            source: { id: row.id, createdAt: row.created_at, updatedAt: row.updated_at, kind: "local", projectId },
+            itemCount: row.item_count,
+            // `staged_bytes` is NOT NULL in the table, thus a NULL comes only from a missing row of the LEFT JOIN.
+            state: row.staged_bytes === null ? null : { stagedBytes: row.staged_bytes, profilePending: row.profile_pending === 1 },
+            countsJson: row.counts,
         };
     });
 }
 
-/** The whole report of the last pass of a source in one channel, with its paths, as JSON text, or `null` with no report in the channel. Only the detail of one source reads it. */
-export function getSourceReport(sourceId: string, channel: SourceChannel): Result<string | null, DbError> {
-    return tryQuery("getSourceReport", (conn) => {
+/** The test that a source holds no tombstone: one probe of the partial `idx_source_items_tombstones` by the source. */
+const NO_TOMBSTONE_SQL = "NOT EXISTS (SELECT 1 FROM source_items t WHERE t.source_id = s.id AND t.removed_at IS NOT NULL)";
+
+/** The statement of {@link listViewSources}. Exported for the plan test. */
+export const LIST_VIEW_SOURCES_SQL = `SELECT s.id, s.kind FROM sources s JOIN source_states st ON st.source_id = s.id
+ WHERE s.project_id = ?1 AND st.blocked = 0 AND ${NO_TOMBSTONE_SQL} ORDER BY s.id`;
+
+/** The statement of {@link getViewSource}. Exported for the plan test. */
+export const GET_VIEW_SOURCE_SQL = `SELECT s.id, s.kind, s.project_id FROM sources s JOIN source_states st ON st.source_id = s.id
+ WHERE s.id = ?1 AND st.blocked = 0 AND ${NO_TOMBSTONE_SQL}`;
+
+/**
+ * A tombstone or a block keeps the staged root out of the view until the pass finishes cleanup.
+ * The database guard also applies after a crash between the mark and the removal of the staged files.
+ */
+export function listViewSources(projectId: string): Result<ViewSource[], DbError> {
+    return tryQuery("listViewSources", (conn) => {
+        // The statement selects `id` and `kind` by name, so the row shape below holds.
+        const rows = conn.query<{ id: string; kind: string }, [string]>(LIST_VIEW_SOURCES_SQL).all(projectId);
+        return rows.flatMap((r) => {
+            const kind = sourceKindFromRow(r.kind);
+            return kind === null ? [] : [{ id: r.id, kind, name: SOURCE_KIND_NAMES[kind], projectId }];
+        });
+    });
+}
+
+export function getViewSource(sourceId: string): Result<ViewSource | null, DbError> {
+    return tryQuery("getViewSource", (conn) => {
+        const row = conn.query<SourceRefRow, [string]>(GET_VIEW_SOURCE_SQL).get(sourceId);
+        const kind = row === null ? null : sourceKindFromRow(row.kind);
+        return row === null || kind === null ? null : { id: row.id, kind, name: SOURCE_KIND_NAMES[kind], projectId: row.project_id };
+    });
+}
+
+/**
+ * The source row by its primary key, with no state, or `null` when the row is gone. A pass reads it first, and a
+ * `null` means that the delete of its project deleted the source: the pass then writes nothing.
+ */
+export function getSource(sourceId: string): Result<SourceRef | null, DbError> {
+    return tryQuery("getSource", (conn) => {
+        const row = conn.query<SourceRefRow, [string]>("SELECT id, kind, project_id FROM sources WHERE id = ?").get(sourceId);
+        return row === null ? null : sourceRefFromRow(row);
+    });
+}
+
+/**
+ * The state of a source and the report of its last pass, in one statement, or `null` when the source has no state row:
+ * the next pass is its first pass. The report is JSON text, and the pass owns its shape.
+ */
+export function getSourceState(sourceId: string): Result<{ state: SourceState; reportJson: string | null; blocked: boolean } | null, DbError> {
+    return tryQuery("getSourceState", (conn) => {
         const row = conn
-            .query<{ report: string }, [string, SourceChannel]>("SELECT report FROM source_reports WHERE source_id = ? AND channel = ?")
-            .get(sourceId, channel);
+            .query<{ staged_bytes: number; profile_pending: number; report: string | null; blocked: number }, [string]>(
+                `SELECT st.staged_bytes, st.profile_pending, r.report, st.blocked
+                 FROM source_states st LEFT JOIN source_reports r ON r.source_id = st.source_id
+                 WHERE st.source_id = ?1`,
+            )
+            .get(sourceId);
+        if (row === null) return null;
+        return { state: { stagedBytes: row.staged_bytes, profilePending: row.profile_pending === 1 }, reportJson: row.report, blocked: row.blocked === 1 };
+    });
+}
+
+/** The whole report of the last pass of a source, with its paths, as JSON text, or `null` with no report. Only the detail of one source reads it. */
+export function getSourceReport(sourceId: string): Result<string | null, DbError> {
+    return tryQuery("getSourceReport", (conn) => {
+        const row = conn.query<{ report: string }, [string]>("SELECT report FROM source_reports WHERE source_id = ?").get(sourceId);
         return row?.report ?? null;
     });
 }
@@ -1416,87 +1705,69 @@ export function listSourceIds(ids: readonly string[]): Result<Set<string>, DbErr
     });
 }
 
+/** The ids of the sources whose profile waits. The partial `idx_source_states_pending` holds an entry only while a mark is set. Exported for the plan test. */
+export const LIST_PENDING_PROFILES_SQL = "SELECT source_id FROM source_states WHERE profile_pending = 1";
+
 /**
- * The ids of the sources whose profile waits in one channel. The partial index `idx_source_states_pending` holds
- * an entry only while a mark is set, thus the read follows the count of the marks, not the count of the sources.
- * The table `CHECK` keeps each refused source out.
+ * The ids of the sources whose profile waits, in one scan of the partial index `idx_source_states_pending`, thus the
+ * read follows the count of the marks and not the count of the sources.
  */
-export function listPendingProfiles(channel: SourceChannel): Result<string[], DbError> {
+export function listPendingProfiles(): Result<string[], DbError> {
     return tryQuery("listPendingProfiles", (conn) => {
         // The statement selects `source_id` by name, so the row shape below holds.
-        const rows = conn
-            .query<{ source_id: string }, [SourceChannel]>("SELECT source_id FROM source_states WHERE channel = ? AND profile_pending = 1")
-            .all(channel);
-        return rows.map((r) => r.source_id);
+        return conn
+            .query<{ source_id: string }, []>(LIST_PENDING_PROFILES_SQL)
+            .all()
+            .map((r) => r.source_id);
     });
 }
 
 /**
- * The SQL test that `column` is the path `prefix` or a path under it on a true path boundary: a range on
- * `sqlite_autoindex_sources_2` (`'0'` is the character after `/`), then the boundary test inside the range. A form
- * with a top-level `OR` scans the whole index. `column` and `prefix` are SQL text, a column and a parameter such as
- * `?1`, never a value, because the text goes into the statement as it is. The test does not hold for the prefix `/`,
- * and a prefix that is not canonical matches nothing: `/data/` tests the character after `/data/`.
+ * The SQL test that `column` is the path `prefix` or a path under it on a true path boundary: a range on `uq_source_items_path`
+ * (`$bound` is the character after the separator), then the boundary test inside the range (`$sep`). A form with a top-level `OR`
+ * scans the whole index. `column` and `prefix` are SQL text, a column and a parameter such as `$old`, never a value, because the
+ * text goes into the statement as it is. The caller binds `$sep` and `$bound` for the form of the prefix (`pathSeparator`, `pathBound`).
+ * The test does not hold for a root, and a prefix that is not canonical matches nothing: `/data/` tests the character after `/data/`.
  */
 export function underPathSql(column: string, prefix: string): string {
-    return `(${column} >= ${prefix} AND ${column} < ${prefix} || '0' AND (${column} = ${prefix} OR substr(${column}, length(${prefix}) + 1, 1) = '/'))`;
+    return `(${column} >= ${prefix} AND ${column} < ${prefix} || $bound AND (${column} = ${prefix} OR substr(${column}, length(${prefix}) + 1, 1) = $sep))`;
 }
 
+export const COUNT_ITEMS_UNDER_SQL = `SELECT COUNT(*) AS n FROM sources s CROSS JOIN source_items i INDEXED BY uq_source_items_path
+ WHERE i.source_id = s.id AND i.removed_at IS NULL AND ${underPathSql("i.path", "$prefix")}`;
+
 /**
- * The count of the sources at `prefix` or under it on a true path boundary, linked or not: the sources that a
- * relocate from `prefix` moves. The caller refuses `/` and a prefix that is not canonical first, as the relocate
- * does, because {@link underPathSql} does not hold for them.
+ * The count of the live items at `prefix` or under it on a true path boundary, in each source: the items that a relocate
+ * from `prefix` moves. The caller refuses a root, a prefix that is not canonical, and a pair of two forms first, as the
+ * relocate does, because {@link underPathSql} does not hold for them. A prefix in neither form counts 0.
  */
-export function countSourcesUnder(prefix: string): Result<number, DbError> {
-    return tryQuery("countSourcesUnder", (conn) => {
-        const row = conn.query<{ n: number }, [string]>(`SELECT COUNT(*) AS n FROM sources WHERE ${underPathSql("path", "?1")}`).get(prefix);
+export function countItemsUnder(prefix: string): Result<number, DbError> {
+    return tryQuery("countItemsUnder", (conn) => {
+        const form = pathFormOf(prefix);
+        if (form === null) return 0;
+        const row = conn
+            .query<{ n: number }, { $prefix: string; $sep: string; $bound: string }>(COUNT_ITEMS_UNDER_SQL)
+            .get({ $prefix: prefix, $sep: pathSeparator(form), $bound: pathBound(form) });
         // A bare aggregate with no GROUP BY always yields one row, thus the fallback cannot run.
         return row?.n ?? 0;
     });
 }
 
-/** The cap read of an attach: the links of the project, and the distinct paths of the request that the project does not hold. */
-export type SourceCap = {
-    /** The count of the links of the project. */
-    current: number;
-    /** The count of the distinct paths of the request that the project does not hold. */
-    requested: number;
-};
+const LIST_PROJECTS_UNDER_SQL = `SELECT DISTINCT s.project_id FROM sources s CROSS JOIN source_items i INDEXED BY uq_source_items_path
+ WHERE i.source_id = s.id AND i.removed_at IS NULL AND ${underPathSql("i.path", "$prefix")}
+ ORDER BY s.project_id`;
 
-/**
- * The cap read of an attach in one statement, whatever the count of paths: a path that the project holds does not
- * count, and a path given two times counts once. The attach runs it on its own connection inside its `IMMEDIATE`
- * transaction, before its writes, where the write lock makes the read a guard.
- */
-export function sourceCapOf(conn: Database, projectId: string, paths: readonly string[]): SourceCap {
-    const row = conn
-        .query<SourceCap, [string, string]>(
-            `SELECT (SELECT COUNT(*) FROM project_sources WHERE project_id = ?1) AS current, COUNT(*) AS requested
-             FROM (SELECT DISTINCT value AS path FROM json_each(?2)) r
-             WHERE NOT EXISTS (SELECT 1 FROM sources s JOIN project_sources ps ON ps.project_id = ?1 AND ps.source_id = s.id
-                               WHERE s.path = r.path)`,
-        )
-        .get(projectId, JSON.stringify(paths));
-    // A bare aggregate with no GROUP BY always yields one row, thus the fallback cannot run.
-    return row ?? { current: 0, requested: 0 };
-}
-
-/**
- * The cap of a proposed attach of `paths` to a project, read before the attach asks the person. It takes no lock,
- * thus another attach can change the counts before this attach, and the attach reads them again under its write
- * lock. A gone project gives `current` 0 and counts each path.
- */
-export function readSourceCap(projectId: string, paths: readonly string[]): Result<SourceCap, DbError> {
-    return tryQuery("readSourceCap", (conn) => sourceCapOf(conn, projectId, paths));
-}
-
-/**
- * Whether an attach with this cap passes the limit of mounted sources. A request of paths that the project holds
- * passes at each count, thus a project that migration 14 left above the limit accepts an attach of its own sources
- * and refuses each new one.
- */
-export function refusesSourceCap(cap: SourceCap): boolean {
-    return cap.requested > 0 && cap.current + cap.requested > MAX_MOUNTED_SOURCES;
+/** Distinct project ids holding live items at or under `prefix` on a true path boundary, in sorted order for lock acquisition. */
+export function listProjectIdsUnderPrefix(prefix: string): Result<string[], DbError> {
+    return tryQuery("listProjectIdsUnderPrefix", (conn) => {
+        const form = pathFormOf(prefix);
+        if (form === null) return [];
+        // The statement selects `project_id` by name, so the row shape below holds.
+        const rows = conn
+            .query<{ project_id: string }, { $prefix: string; $sep: string; $bound: string }>(LIST_PROJECTS_UNDER_SQL)
+            .all({ $prefix: prefix, $sep: pathSeparator(form), $bound: pathBound(form) });
+        return rows.map((row) => row.project_id);
+    });
 }
 
 // --- Data model: the siblings of an analysis, and the legacy marks ---

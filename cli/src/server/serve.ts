@@ -30,6 +30,7 @@ import { ownInstall, stableExecutable } from "../modules/update/channel.ts";
 import { buildApp } from "./app.ts";
 import { createServerBoot, DEFAULT_SERVER_BOOT_OPTS } from "./boot.ts";
 import { BROWSER_SESSION_LIMIT, createBrowserSessionStore, type BrowserSessionStore } from "./browser_session.ts";
+import { trashTombstonesAtStart } from "./source_queue.ts";
 import type { ServerEnv } from "./http.ts";
 import { createServerLifecycle, DEFAULT_SERVER_LIFECYCLE_OPTS, type Successor } from "./lifecycle.ts";
 import { createSetupService, watchSetupRun } from "./setup.ts";
@@ -128,6 +129,17 @@ export async function runServe(predecessor?: Predecessor): Promise<void> {
                 e.type === "migration_failed"
                     ? e.message
                     : `Could not open the database ${printable(env.dbPath)} (${printable(describeCause(e.cause))}). Make the file readable, or move it away.`,
+            ),
+    );
+    // A stop between the tombstone of a remove and the rename of its entry leaves the staged files of a removed item.
+    // They move before the bind, thus no turn and no run mounts them (design decision 4).
+    trashTombstonesAtStart().match(
+        () => undefined,
+        (e) =>
+            fail(
+                e.type === "tombstone_rename_failed"
+                    ? `Could not move the staged files ${printable(e.entry)} of a removed item of source ${e.sourceId} to its trash. Make the folder ${printable(env.sourcesDir)} writable, then start Inflexa again.`
+                    : `Could not read the removed items of the sources (${printable(describeCause(e.cause))}).`,
             ),
     );
     // Bind before the discovery file is written: a second server fails here, and it must not replace the file of

@@ -35,7 +35,7 @@ describe("inflexa run --plan (e2e)", () => {
         const result = await runCliAsync(["run", "ana1", "--plan", plan], { env: e2e.server().childEnv });
 
         expect(result.exitCode).toBe(1);
-        expect(`${result.stdout}${result.stderr}`).toContain('The project of "Liver" has no staged source.');
+        expect(`${result.stdout}${result.stderr}`).toContain('The project of "Liver" has no staged Local files.');
         expect(existsSync(join(env.sourcesDir, sourceId))).toBe(false);
     });
 });

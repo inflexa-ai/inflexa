@@ -8,9 +8,9 @@ import type { ToolContext } from "@inflexa-ai/harness";
 
 import { str256 } from "../../../lib/types.ts";
 import { buildAgentSession, buildToolContext } from "../../../test_support/builders.ts";
-import { freshDb } from "../../../test_support/db.ts";
-import { attachSources } from "../../../db/primary_mutation.ts";
-import { getAnalysis, listSourceRefsOfProject } from "../../../db/primary_query.ts";
+import { freshDb, itemsOf } from "../../../test_support/db.ts";
+import { addItems } from "../../../db/primary_mutation.ts";
+import { getAnalysis } from "../../../db/primary_query.ts";
 import { createAnalysis } from "../../analysis/analysis.ts";
 import { createLaunchDirTool } from "../launch_dir_tool.ts";
 import { awaitOk } from "../../../test_support/result.ts";
@@ -44,14 +44,18 @@ describe("list_launch_dir tool", () => {
         mkdirSync(join(dir, "node_modules"));
         writeFileSync(join(dir, "node_modules", "pkg.js"), "x");
 
-        // A file source and a folder source of the project: the tool marks the file, and each file in the folder.
+        // A file item and a folder item of the project: the tool marks the file, and each file in the folder.
         mkdirSync(join(dir, "raw"));
         writeFileSync(join(dir, "raw", "c.txt"), "abc");
         const projectId = getAnalysis(analysisId)._unsafeUnwrap()?.projectId ?? "";
-        attachSources(projectId, [
-            { id: randomUUIDv7(), path: join(dir, "a.csv"), isDir: false },
-            { id: randomUUIDv7(), path: join(dir, "raw"), isDir: true },
-        ])._unsafeUnwrap();
+        addItems(
+            projectId,
+            [
+                { id: randomUUIDv7(), path: join(dir, "a.csv"), isDir: false },
+                { id: randomUUIDv7(), path: join(dir, "raw"), isDir: true },
+            ],
+            randomUUIDv7(),
+        )._unsafeUnwrap();
 
         const result = (await tool.execute({}, ctxFor(analysisId)))._unsafeUnwrap();
         expect(result.status).toBe("listed");
@@ -71,7 +75,7 @@ describe("list_launch_dir tool", () => {
         await awaitOk(tool.execute({}, ctxFor(analysisId)));
         await awaitOk(tool.execute({}, ctxFor(analysisId)));
         const projectId = getAnalysis(analysisId)._unsafeUnwrap()?.projectId ?? "";
-        expect(listSourceRefsOfProject(projectId, 10)._unsafeUnwrap()).toHaveLength(0);
+        expect(itemsOf(projectId)).toHaveLength(0);
     });
 
     test("reports no_analysis outside an analysis scope", async () => {

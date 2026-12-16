@@ -2,7 +2,7 @@ import type { DataProfileLifecycleStatus } from "@inflexa-ai/harness/contracts/i
 
 import type { ListEnvelope } from "./common.ts";
 import type { ProjectView } from "./projects.ts";
-import type { AttachedSourceView } from "./sources.ts";
+import type { AddedItemView } from "./sources.ts";
 import type { RunStatus } from "./runs.ts";
 import type { UsageTotals } from "./usage.ts";
 
@@ -114,8 +114,8 @@ export type AnalysisDetail = AnalysisView & {
     anchor: AnchorView | null;
     /** The workspace folder `<anchor>/.inflexa/analyses/<slug>`. `null` when the anchor folder cannot be located or is not writable. */
     outputDir: string | null;
-    /** The count of the sources of the project of the analysis. */
-    sourceCount: number;
+    /** The count of the live items of the Local files source of the project of the analysis. */
+    itemCount: number;
     /** Empty when the workspace folder can move. */
     busy: BusyReason[];
 };
@@ -127,7 +127,7 @@ export type CreateAnalysisRequest = {
     folder: string;
     /** A project by id or by name. Absent: the project of the folder, else a new project of the folder. */
     project?: string;
-    /** Absolute paths that become sources of the project. */
+    /** Absolute paths that become items of the Local files source of the project. */
     sources?: string[];
 };
 
@@ -135,9 +135,11 @@ export type CreateAnalysisRequest = {
 export type CreateAnalysisResponse = AnalysisDetail & {
     /** `true` when the creation made the project of the analysis: the folder had no project. */
     projectCreated: boolean;
-    /** The sources that the creation attached to the project, with their real paths. */
-    sources: AttachedSourceView[];
-    /** Present when staging will copy a new source, because the sources dir cannot clone it. */
+    /** The Local files source of the project, or `null` when the creation added no item to a project with no source. */
+    sourceId: string | null;
+    /** The items that the creation added to the Local files source, with their real paths and entries. */
+    items: AddedItemView[];
+    /** Present when staging will copy a new item, because the sources dir cannot link it, or it is on another device. */
     copyWarning?: string;
 };
 
@@ -228,15 +230,15 @@ export type OutputDirView = {
     path: string;
 };
 
-/** The body of `POST /api/v1/analyses/clone-probe`: the folder that will hold a new analysis, and the paths of its first sources. */
-export type CloneProbeRequest = {
+/** The body of `POST /api/v1/analyses/link-probe`: the folder that will hold a new analysis, and the paths of its first sources. */
+export type LinkProbeRequest = {
     /** The absolute path of the folder that becomes the anchor of the analysis. */
     folder: string;
     /** Absolute paths of the sources. */
     paths: string[];
 };
 
-/** The body of a clone probe response. `copyWarning` is present when staging will copy a source, because the sources dir cannot clone it. */
-export type CloneProbeResult = {
+/** The body of a link probe response. `copyWarning` is present when staging will copy a source, because the sources dir cannot link it, or it is on another device. */
+export type LinkProbeResult = {
     copyWarning: string | null;
 };

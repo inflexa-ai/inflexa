@@ -226,7 +226,7 @@ The walk of a folder item MUST open each folder and each file by descriptor with
 
 ### Requirement: The root of a source is under the sources dir of the build
 
-The root of a source MUST be `{sources dir}/{sourceId}`, with `files/`, `profile/`, and `.staging/`, where the sources dir is `{data root}/sources` for the production channel and `{data root}/sources-dev` for the dev channel. On POSIX, the sources dir and each root MUST have the mode `0700`, each folder under `files/` the mode `0755`, and each copied file the mode `0444`; a linked file MUST keep the mode of the file of the person. On win32 the CLI MUST set no mode. The package farm of a source MUST be `source-{sourceId}`. The dev build MUST read and write its own SQLite file, `agent.dev.db`, never `agent.db`. The staged bytes, the pending profile, and the report of the last pass MUST be kept for each channel. A source id MUST be a UUIDv7 that the call site mints, and the server MUST never use it again.
+The root of a source MUST be `{sources dir}/{sourceId}`, with `files/`, `profile/`, and `.staging/`, where the sources dir is `{data root}/sources` for the production channel and `{data root}/sources-dev` for the dev channel. On POSIX, the sources dir and each root MUST have the mode `0700`, each folder under `files/` the mode `0755`, and each copied file the mode `0444`; a linked file MUST keep the mode of the file of the person. On win32 the CLI MUST set no mode. The package farm of a source MUST be `source-{sourceId}`. The dev build MUST read and write its own SQLite file, `agent.dev.db`, never `agent.db`. A source id MUST be a UUIDv7 that the call site mints, and the server MUST never use it again.
 
 #### Scenario: The dev build has its own database
 

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { PassThrough } from "node:stream";
 
-import { err, ok } from "neverthrow";
+import { errAsync, ok, okAsync } from "neverthrow";
 
 import { captureConsole } from "../../../test_support/console_capture.ts";
 import { fakeClient } from "../../../test_support/fake_client.ts";
@@ -108,7 +108,7 @@ describe("inflexa mcp auth", () => {
             },
             open: (url) => {
                 opened.push(url);
-                return ok(undefined);
+                return okAsync(undefined);
             },
             sshConnection: "10.0.0.5 51000 10.0.0.9 22",
             input,
@@ -144,7 +144,7 @@ describe("inflexa mcp auth", () => {
             discover: () => ok({ baseUrl: "http://server.test", token: "t" }),
             fetch: () => Promise.resolve(new Response(body, { headers: { "Content-Type": "text/event-stream" } })),
             write: (line) => lines.push(line),
-            open: () => err({ type: "no_display", reason: "disabled" }),
+            open: () => errAsync({ type: "no_display", reason: "disabled" }),
             sshConnection: null,
             input: null,
             deliver: () => Promise.resolve(ok(undefined)),

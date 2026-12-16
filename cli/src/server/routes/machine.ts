@@ -32,7 +32,7 @@ import {
     type ConfigError,
 } from "../../lib/config.ts";
 import { runtimeIds } from "../../lib/container.ts";
-import { getProjectSource } from "../../db/primary_query.ts";
+import { getLiveItem } from "../../db/primary_query.ts";
 import { env, isReservedPostgresPort, reservedPostgresPorts } from "../../lib/env.ts";
 import { errnoCode, mkdirResultAsync, pathExistsAsync, statResult, statResultAsync } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
@@ -42,7 +42,6 @@ import { isMember } from "../../lib/types.ts";
 import { findAnalysis } from "../../modules/analysis/analysis.ts";
 import { classifyRealPath, workspaceReadRoot } from "../../modules/analysis/boundary.ts";
 import { locateOrEnsureOutputDir } from "../../modules/analysis/output.ts";
-import { SOURCE_CHANNEL } from "../../modules/project/project.ts";
 import { checkSourcePath, readProtectedFolders } from "../../modules/staging/rules.ts";
 import { describeSourceRule } from "../../api/sources.ts";
 import { describeAuthError, loadAuth } from "../../modules/auth/auth.ts";
@@ -172,7 +171,7 @@ const openFolderBody = z.discriminatedUnion("target", [
     z.object({ target: z.literal("data_dir") }),
     z.object({ target: z.literal("output_dir"), analysisId: z.string().min(1) }),
     z.object({ target: z.literal("workspace"), analysisId: z.string().min(1), path: z.string() }),
-    z.object({ target: z.literal("source"), projectId: z.string().min(1), sourceId: z.string().min(1) }),
+    z.object({ target: z.literal("item"), projectId: z.string().min(1), itemId: z.string().min(1) }),
     z.object({ target: z.literal("logs_dir") }),
     z.object({ target: z.literal("reference_store") }),
     z.object({ target: z.literal("package_store") }),
@@ -461,8 +460,8 @@ async function folderForTarget(c: Context<ServerEnv>, requested: OpenFolderBody)
         }
         case "package_store":
             return ensureStoreFolder(c, env.packageStoreDir);
-        case "source":
-            return sourceFolder(c, requested.projectId, requested.sourceId);
+        case "item":
+            return itemFolder(c, requested.projectId, requested.itemId);
         case "output_dir":
         case "workspace":
             return analysisFolder(c, requested);
@@ -528,21 +527,21 @@ async function workspaceFolder(c: Context<ServerEnv>, analysisId: string, path: 
 }
 
 /**
- * The folder of a source of a project: the stored path of a folder source, or the parent folder of a file source.
- * A source of another project is 404, and a source that the source rules refuse now is 409. The disk guard answers
- * for a path that names nothing.
+ * The folder of an item of the Local files of a project: the stored path of a folder item, or the parent folder of a
+ * file item. An item of another project, and a removed item, are 404, and an item that the source rules refuse now is
+ * 409. The disk guard answers for a path that names nothing.
  */
-async function sourceFolder(c: Context<ServerEnv>, projectId: string, sourceId: string): Promise<Result<string, Response>> {
-    const found = getProjectSource(projectId, sourceId, SOURCE_CHANNEL);
-    if (found.isErr()) return err(internalError(c, found.error, "read the source"));
-    if (found.value === null) return err(apiError(c, "not_found", `The project ${projectId} has no source ${sourceId}.`));
-    const source = found.value.source;
-    const checked = await checkSourcePath({ given: source.path, agentBase: null }, await readProtectedFolders());
-    // A source on a disk that is not connected does not resolve: the disk guard gives the 404 of a path that names nothing.
+async function itemFolder(c: Context<ServerEnv>, projectId: string, itemId: string): Promise<Result<string, Response>> {
+    const found = getLiveItem(projectId, itemId);
+    if (found.isErr()) return err(internalError(c, found.error, "read the item"));
+    if (found.value === null) return err(apiError(c, "not_found", `The project ${projectId} has no item ${itemId}.`));
+    const item = found.value;
+    const checked = await checkSourcePath({ given: item.path, agentBase: null }, await readProtectedFolders());
+    // An item on a disk that is not connected does not resolve: the disk guard gives the 404 of a path that names nothing.
     if (checked.isErr() && checked.error !== "unresolved") {
-        return err(apiError(c, "conflict", `The source ${source.path} is refused: ${describeSourceRule(checked.error)}`));
+        return err(apiError(c, "conflict", `The item ${item.path} is refused: ${describeSourceRule(checked.error)}`));
     }
-    return ok(source.isDir ? source.path : dirname(source.path));
+    return ok(item.isDir ? item.path : dirname(item.path));
 }
 
 /** A store folder as it is, else made first. A file where the folder belongs reaches the disk guard. */

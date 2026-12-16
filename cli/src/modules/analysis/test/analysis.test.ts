@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -8,9 +8,9 @@ import { makeBaseSlug, createAnalysis } from "../analysis.ts";
 import { readMarker } from "../../anchor/marker.ts";
 import { archivedOutputSubdir, defaultOutputSubdir, disposeWorkspace, invalidateWorkspaceRoot, resolveOutputDir } from "../output.ts";
 import { env } from "../../../lib/env.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { freshDb, itemsOf } from "../../../test_support/db.ts";
 import { createProject, deleteAnalysis, deleteProject } from "../../../db/primary_mutation.ts";
-import { getAnchor, listAnalyses, listProjectPage, listSourceRefsOfProject } from "../../../db/primary_query.ts";
+import { getAnchor, listAnalyses, listProjectPage } from "../../../db/primary_query.ts";
 import { asStr256, str256, type Str256 } from "../../../lib/types.ts";
 import { lockProjects, type JoinCheckOpts } from "../../project/project.ts";
 import { parsedJson } from "../../../test_support/json.ts";
@@ -237,7 +237,7 @@ describe("createAnalysis in a project", () => {
         expect(getAnchor(created.analysis.anchorId)._unsafeUnwrap()?.cachedPath).toBe(dir);
         expect(created.projectCreated).toBe(true);
         expect(created.project).toMatchObject({ id: created.analysis.projectId, name: "trial", anchorId: created.analysis.anchorId });
-        expect(listSourceRefsOfProject(created.project.id, 10)._unsafeUnwrap()).toEqual([]);
+        expect(itemsOf(created.project.id)).toEqual([]);
     });
 
     test("the second analysis joins the project of the folder, and makes no project (scenario: The second analysis joins the project of the folder)", async () => {
@@ -283,17 +283,14 @@ describe("createAnalysis in a project", () => {
         expect(de.projectCreated).toBe(false);
     });
 
-    test("paths become sources of the project, with their real paths (scenario: Paths become sources of the project)", async () => {
+    test("paths become items of the Local files of the project, with their real paths and entries", async () => {
         const dir = folder("trial");
         writeFileSync(join(dir, "counts.csv"), "a,b\n");
         const created = (await createAnalysis({ cwd: dir, name: nameOf("QC"), sourcePaths: [join(dir, "counts.csv")] }))._unsafeUnwrap();
 
-        expect(created.sources.map((source) => [source.path, source.isDir])).toEqual([[join(dir, "counts.csv"), false]]);
-        expect(
-            listSourceRefsOfProject(created.project.id, 10)
-                ._unsafeUnwrap()
-                .map((source) => source.path),
-        ).toEqual([join(dir, "counts.csv")]);
+        expect(created.sourceId).not.toBeNull();
+        expect(created.items.map((item) => [item.path, item.entry, item.isDir])).toEqual([[join(dir, "counts.csv"), "trial/counts.csv", false]]);
+        expect(itemsOf(created.project.id).map((item) => item.path)).toEqual([join(dir, "counts.csv")]);
     });
 
     test("a refused source path makes no marker, no project, and no analysis (scenario: A refused source path makes no project)", async () => {
@@ -307,7 +304,7 @@ describe("createAnalysis in a project", () => {
         expect(listProjectPage({ limit: 10, offset: 0 })._unsafeUnwrap().total).toBe(0);
     });
 
-    test("65 file paths give too_many_sources, and leave no analysis, no project, and no farm", async () => {
+    test("65 file paths make 65 items: a source has no limit of items", async () => {
         const dir = folder("trial");
         const paths = Array.from({ length: 65 }, (_, index) => {
             const path = join(dir, `s${index}.csv`);
@@ -315,15 +312,10 @@ describe("createAnalysis in a project", () => {
             return path;
         });
 
-        const farms = (): string[] => (existsSync(join(env.packageStoreDir, "farms")) ? readdirSync(join(env.packageStoreDir, "farms")) : []);
-        const before = farms();
+        const created = (await createAnalysis({ cwd: dir, name: nameOf("QC"), sourcePaths: paths }))._unsafeUnwrap();
 
-        const e = (await createAnalysis({ cwd: dir, name: nameOf("QC"), sourcePaths: paths }))._unsafeUnwrapErr();
-
-        expect(e).toEqual({ type: "too_many_sources", current: 0, requested: 65 });
-        expect(listAnalyses()._unsafeUnwrap()).toEqual([]);
-        expect(listProjectPage({ limit: 10, offset: 0 })._unsafeUnwrap().total).toBe(0);
-        expect(farms()).toEqual(before);
+        expect(created.items).toHaveLength(65);
+        expect(itemsOf(created.project.id)).toHaveLength(65);
     });
 
     test("a named project that a delete removed before the write gives project_gone, and no analysis", async () => {

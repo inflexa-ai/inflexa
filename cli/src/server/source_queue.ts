@@ -1,4 +1,6 @@
+import { lstatSync, mkdirSync, renameSync } from "node:fs";
 import { readdir, lstat, rm } from "node:fs/promises";
+import { randomUUIDv7 } from "bun";
 import { join } from "node:path";
 
 import { makeLocalAuth, SOURCE_PROFILE_REMOVAL_MAX_IDS, type CoreRuntime } from "@inflexa-ai/harness";
@@ -10,29 +12,36 @@ import {
     listStoredSourceIds,
     STORED_SOURCE_ID_PAGE_MAX,
 } from "@inflexa-ai/harness/state/source-files.js";
-import { err, type Result, type ResultAsync } from "neverthrow";
+import { err, ok, type Result, type ResultAsync } from "neverthrow";
 import PQueue from "p-queue";
 import { z } from "zod";
 
 import type { PassCause } from "../api/sources.ts";
-import { clearProfilePending, deleteSourcesWithNoProject } from "../db/primary_mutation.ts";
-import { getSourceState, listPendingProfiles, listSourceIds } from "../db/primary_query.ts";
+import { clearProfilePending } from "../db/primary_mutation.ts";
+import { getSourceState, listPendingProfiles, listSourceIds, listTombstonesOfAllSources, PASS_PAGE_SIZE } from "../db/primary_query.ts";
 import { env } from "../lib/env.ts";
 import { getLogger } from "../lib/log.ts";
 import { runAfter } from "../lib/timer.ts";
 import { farmIdOf } from "../modules/harness/runtime.ts";
 import { removeAnalysisFarm } from "../modules/libs/composition.ts";
-import { SOURCE_CHANNEL } from "../modules/project/project.ts";
-import { DEFAULT_CLONE_OPTS, type CloneOpts } from "../modules/staging/clone.ts";
-import { runPass, sourceRecordsOf, type PassError, type PassOutcome, type PassProgress, type SourceRecords } from "../modules/staging/pass.ts";
+import { DEFAULT_LINK, type LinkCall } from "../modules/staging/link.ts";
+import {
+    runPass,
+    sourceRecordsOf,
+    trashEntry,
+    type PassError,
+    type PassOutcome,
+    type PassProgress,
+    type PublishLock,
+    type SourceRecords,
+} from "../modules/staging/pass.ts";
 import { readProtectedFolders, type ProtectedFolders } from "../modules/staging/rules.ts";
-import type { SourceChannel } from "../types/source.ts";
 import { BACKGROUND_SANDBOX_GATE_OPTS, DEFAULT_SANDBOX_GATE_OPTS, sandboxRefusal } from "./sandbox_gate.ts";
 
 // The work of the sources in the server (project-sources, "One queue for each source, and passes only on an act of
 // the person"): each pass, each profile trigger, and each cleanup of one source runs in one queue for that source,
 // thus one writer changes its root and its records. At most 2 passes run at one time on the machine. The queues
-// start at the ready edge of the runtime, after the start sweep, because a pass needs the Postgres of the channel.
+// start at the ready edge of the runtime, after the start sweep, because a pass needs the Postgres of the server.
 
 /** The records of the staged files in Postgres: the reads and writes of a pass, and the deletes of a cleanup and of the sweep. */
 export type SourceStore = SourceRecords & {
@@ -62,11 +71,10 @@ export type SourceWorkHandle = { readonly store: SourceStore; readonly profiles:
 
 /** What the work of the sources reads and starts beyond SQLite. Tests replace each one. */
 export type SourceWorkOpts = {
-    readonly channel: SourceChannel;
     readonly sourcesDir: string;
-    readonly clone: CloneOpts;
+    readonly link: LinkCall;
     readonly protectedFolders: () => Promise<ProtectedFolders>;
-    /** Why the sandbox of the profile of a source cannot start now, or `null`. `byPerson`: an attach or a refresh started it. */
+    /** Why the sandbox of the profile of a source cannot start now, or `null`. `byPerson`: an add, a remove, or a refresh started it. */
     readonly sandboxRefusal: (sourceId: string, byPerson: boolean) => Promise<string | null>;
     /** Remove the package farm of a source. */
     readonly removeFarm: (sourceId: string) => Promise<void>;
@@ -74,16 +82,15 @@ export type SourceWorkOpts = {
     readonly schedule: (fn: () => void, ms: number) => () => void;
 };
 
-/** The farm of the profile of a source in the channel of this process. */
+/** The farm of the profile of a source. */
 function sourceFarmId(sourceId: string): string {
     return farmIdOf({ resourceType: "source", resourceId: sourceId });
 }
 
 /** The production {@link SourceWorkOpts}. */
 export const DEFAULT_SOURCE_WORK_OPTS: SourceWorkOpts = {
-    channel: SOURCE_CHANNEL,
     sourcesDir: env.sourcesDir,
-    clone: DEFAULT_CLONE_OPTS,
+    link: DEFAULT_LINK,
     protectedFolders: () => readProtectedFolders(),
     sandboxRefusal: (sourceId, byPerson) => sandboxRefusal(sourceFarmId(sourceId), byPerson ? DEFAULT_SANDBOX_GATE_OPTS : BACKGROUND_SANDBOX_GATE_OPTS),
     removeFarm: async (sourceId) => {
@@ -103,8 +110,12 @@ export type SourceWork = {
     start(handle: SourceWorkHandle): Promise<void>;
     /** Queue a pass of the source after each queued work of it. The promise settles when the pass ran. */
     pass(sourceId: string, cause: PassCause): Promise<Result<PassOutcome, PassError>>;
-    /** Queue the cleanup of a source whose row a detach or a delete removed, after each queued pass of it. */
+    /** Queue the cleanup of a source whose row the delete of its project removed, after each queued pass of it. */
     remove(sourceId: string): Promise<void>;
+    /** The publish lock of each source: a pass and the remove of an item share it. */
+    readonly publish: PublishLock;
+    /** Move `files/{entry}` of a source to its trash under the publish lock. `false`: the rename failed, and the entry stays. */
+    trash(sourceId: string, entry: string): Promise<boolean>;
     /** The progress of the pass of the source that runs or waits, or `null`. */
     progress(sourceId: string): PassProgress | null;
     /** True while the server holds work of the source that the ledger of the harness does not show: a pass or a cleanup that waits or runs, or an armed trigger. */
@@ -139,6 +150,22 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
     const armed = new Map<string, { cancel: () => void; byPerson: boolean }>();
     // The newest pass of each source that waits in its queue and has not started.
     const waiting = new Map<string, Promise<Result<PassOutcome, PassError>>>();
+    // The tail of the publish lock of each source. It is apart from the queue, because the remove of an item runs in a route.
+    const publishTails = new Map<string, Promise<unknown>>();
+
+    const publish: PublishLock = <T>(sourceId: string, fn: () => Promise<T>): Promise<T> => {
+        const tail = publishTails.get(sourceId) ?? Promise.resolve();
+        const next = tail.then(fn, fn);
+        const settled = next.then(
+            () => undefined,
+            () => undefined,
+        );
+        publishTails.set(sourceId, settled);
+        void settled.then(() => {
+            if (publishTails.get(sourceId) === settled) publishTails.delete(sourceId);
+        });
+        return next;
+    };
 
     /** Run `work` after each queued work of the source. A rejected predecessor still lets its successors run. */
     function serialize<T>(sourceId: string, work: () => Promise<T>): Promise<T> {
@@ -181,7 +208,7 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
      */
     async function fire(sourceId: string, byPerson: boolean): Promise<void> {
         const handle = await ready;
-        const state = getSourceState(sourceId, opts.channel);
+        const state = getSourceState(sourceId);
         if (state.isErr()) {
             log.warn({ err: state.error, sourceId }, "the state of a pending source was not read");
             return;
@@ -198,7 +225,7 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
             log.warn({ refusal: triggered.error, sourceId }, "the profile of a source did not start, and its mark stays");
             return;
         }
-        const cleared = clearProfilePending(sourceId, opts.channel);
+        const cleared = clearProfilePending(sourceId);
         if (cleared.isErr()) log.warn({ err: cleared.error, sourceId }, "the pending mark of a source was not cleared");
     }
 
@@ -240,17 +267,13 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
     }
 
     /**
-     * The start sweep: end each disagreement of SQLite, the Postgres of the channel, and the sources dir. Each source
-     * row with no project goes the same as at a detach, each root with no row goes with its profile, its records, and
-     * its farm, and each id of Postgres that SQLite does not hold loses its profile and its records.
+     * The start sweep: end each disagreement of SQLite, the Postgres of the server, and the sources dir. Each root with no
+     * row goes with its profile, its records, and its farm, and each id of Postgres that SQLite does not hold loses its
+     * profile and its records. A source row always has its project (the foreign key cascades), thus no row is an orphan.
      */
     async function sweep(handle: SourceWorkHandle): Promise<void> {
         const reconciled = await handle.profiles.reconcileSourceProfiles();
         if (reconciled.isErr()) log.warn({ err: reconciled.error }, "the orphan reconcile of the source profiles failed");
-
-        const orphans = deleteSourcesWithNoProject();
-        if (orphans.isErr()) log.warn({ err: orphans.error }, "the sources with no project were not read");
-        if (orphans.isOk() && orphans.value.length > 0) await removeLeftovers(handle, orphans.value);
 
         const entries = await readdir(opts.sourcesDir, { withFileTypes: true }).catch(() => []);
         const roots = entries.filter((entry) => entry.isDirectory() && sourceRootName.safeParse(entry.name).success).map((entry) => entry.name);
@@ -291,7 +314,7 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
         async start(handle) {
             await sweep(handle).catch((cause: unknown) => log.error({ err: cause }, "the start sweep of the sources failed"));
             markReady(handle);
-            const pending = listPendingProfiles(opts.channel);
+            const pending = listPendingProfiles();
             if (pending.isErr()) log.warn({ err: pending.error }, "the pending profiles were not read");
             for (const sourceId of pending.unwrapOr([])) arm(sourceId, false);
         },
@@ -308,13 +331,7 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
                 // `waiting` when it runs. A call of `work` in the same tick would read `pass` before its assignment.
                 if (waiting.get(sourceId) === pass) waiting.delete(sourceId);
                 const handle = await ready;
-                const passOpts = {
-                    channel: opts.channel,
-                    sourcesDir: opts.sourcesDir,
-                    records: handle.store,
-                    clone: opts.clone,
-                    protectedFolders: opts.protectedFolders,
-                };
+                const passOpts = { sourcesDir: opts.sourcesDir, records: handle.store, link: opts.link, protectedFolders: opts.protectedFolders, publish };
                 // A throw of a file system call or of a store becomes the error of the pass: a route drops the promise,
                 // and an unhandled rejection ends the server.
                 const outcome = await passes.add(() =>
@@ -323,7 +340,7 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
                     ),
                 );
                 if (outcome.isErr()) log.warn({ err: outcome.error, sourceId }, "a pass of a source failed");
-                else if (outcome.value.kind === "refused" || outcome.value.kind === "gone") cancelTrigger(sourceId);
+                else if (outcome.value.kind === "gone") cancelTrigger(sourceId);
                 else if (outcome.value.pending) arm(sourceId, cause !== "chat_open");
                 return outcome;
             }).finally(() => {
@@ -342,6 +359,12 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
             );
         },
 
+        publish,
+
+        trash(sourceId, entry) {
+            return trashEntry(opts.sourcesDir, sourceId, entry, publish);
+        },
+
         progress(sourceId) {
             return running.get(sourceId) ?? null;
         },
@@ -354,3 +377,36 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
 
 /** The work of the sources of this server process. */
 export const sourceWork: SourceWork = createSourceWork();
+
+/** A tombstone whose staged entry did not move to the trash: a server that listened would mount a removed file. */
+export type TombstoneRenameError = { type: "tombstone_rename_failed"; sourceId: string; entry: string } | { type: "store_failed"; cause: unknown };
+
+/**
+ * Before the server listens: move the staged entry of each tombstone that still has `files/{entry}` to `.trash/` of its
+ * root (design decision 4, "The tombstones at the start"). A stop between the tombstone of a remove and its rename thus
+ * leaves no removed file for the first turn. It reads only SQLite and the sources dir, thus it needs no runtime. It is
+ * synchronous and takes no publish lock: it runs before the bind, when no route serves and no queue of a source runs,
+ * thus `runServe` reaches its bind with no wait.
+ */
+export function trashTombstonesAtStart(sourcesDir: string = env.sourcesDir): Result<number, TombstoneRenameError> {
+    let moved = 0;
+    for (let after: { sourceId: string; removedAt: number; id: string } | null = null; ;) {
+        const page = listTombstonesOfAllSources(after, PASS_PAGE_SIZE);
+        if (page.isErr()) return err({ type: "store_failed", cause: page.error });
+        for (const tombstone of page.value) {
+            const root = join(sourcesDir, tombstone.sourceId);
+            const from = join(root, "files", tombstone.entry);
+            try {
+                if (lstatSync(from, { throwIfNoEntry: false }) === undefined) continue;
+                mkdirSync(join(root, ".trash"), { recursive: true });
+                renameSync(from, join(root, ".trash", randomUUIDv7()));
+                moved += 1;
+            } catch {
+                return err({ type: "tombstone_rename_failed", sourceId: tombstone.sourceId, entry: tombstone.entry });
+            }
+        }
+        const last = page.value.at(-1);
+        if (page.value.length < PASS_PAGE_SIZE || last === undefined) return ok(moved);
+        after = { sourceId: last.sourceId, removedAt: last.removedAt, id: last.id };
+    }
+}

@@ -1,44 +1,48 @@
 import type { DbError as HarnessDbError } from "@inflexa-ai/harness/lib/db-result.js";
-import { MAX_MOUNTED_SOURCES } from "@inflexa-ai/harness/sandbox/mount-plan.js";
 import { readBoundedSourceProfiles, type BoundedSourceProfile } from "@inflexa-ai/harness/state/source-profiles.js";
+import { randomUUIDv7 } from "bun";
 import { Hono, type Context } from "hono";
 import { err, ok, type Result, type ResultAsync } from "neverthrow";
 import { z } from "zod";
 
-import type { CloneProbeResult } from "../../api/analyses.ts";
+import type { LinkProbeResult } from "../../api/analyses.ts";
 import { describeBusyReason, type BusyReason } from "../../api/analyses.ts";
 import {
     describeSourceRule,
     SIZE_ALERT_BYTES,
     UNREACHABLE_REASONS,
-    type AttachSourcesResponse,
-    type DetachSourceResponse,
+    type AddItemsResponse,
+    type ItemList,
+    type ItemStateView,
+    type ItemView,
     type PassReport,
+    type RemoveItemResponse,
     type SourceDetail,
     type SourceList,
     type SourceProfileView,
     type SourceStateView,
     type SourceView,
 } from "../../api/sources.ts";
-import { attachSources, detachSource, type TooManySources } from "../../db/primary_mutation.ts";
+import { addItems, removeItem } from "../../db/primary_mutation.ts";
 import {
     getProjectSource,
     getProjectWithCount,
     getSourceReport,
     listAnalysesByProject,
-    listSourcesOfProject,
+    listItems,
     listUsageTotalsByScope,
+    type ItemPageItem,
     type LlmUsageTotals,
-    type SourcePageItem,
+    type SourceDetail as StoredSource,
 } from "../../db/primary_query.ts";
+import { isMember } from "../../lib/types.ts";
 import { getLogger } from "../../lib/log.ts";
 import { farmIdOf } from "../../modules/harness/runtime.ts";
-import { lockProjects, SOURCE_CHANNEL } from "../../modules/project/project.ts";
-import { copyWarningOf, DEFAULT_COPY_PROBE_OPTS, type CopyProbeOpts } from "../../modules/staging/clone.ts";
+import { lockProjects } from "../../modules/project/project.ts";
+import { copyWarningOf, DEFAULT_COPY_PROBE_OPTS, type CopyProbeOpts } from "../../modules/staging/link.ts";
 import type { PassProgress } from "../../modules/staging/pass.ts";
 import { checkSourcePaths, readProtectedFolders, stringRuleOf, type ProtectedFolders } from "../../modules/staging/rules.ts";
-import { isMember } from "../../lib/types.ts";
-import { SOURCE_RULES, type SourceRule } from "../../types/source.ts";
+import { SOURCE_KIND_NAMES, type SourceRule } from "../../types/source.ts";
 import type { ServerBoot } from "../boot.ts";
 import { workspaceBusyReasons } from "../busy_gate.ts";
 import { DEFAULT_SANDBOX_GATE_OPTS, sandboxRefusal } from "../sandbox_gate.ts";
@@ -64,17 +68,23 @@ const countsSchema = z.record(z.string(), z.number());
  * another build of the data root, stays. A report of another shape gives no report.
  */
 const reportSchema = z.object({
-    cause: z.enum(["attach", "refresh", "chat_open"]),
+    cause: z.enum(["add", "remove", "refresh", "chat_open"]),
     endedAt: z.string(),
-    unreachable: z.enum(UNREACHABLE_REASONS).nullable(),
-    counts: z.object({ files: z.number(), staged: z.number(), unchanged: z.number(), removed: z.number(), kept: z.number() }).catchall(z.number()),
+    counts: z
+        .object({
+            files: z.number(),
+            staged: z.number(),
+            unchanged: z.number(),
+            removed: z.number(),
+            kept: z.number(),
+            copied: z.number(),
+            copiedBytes: z.number(),
+        })
+        .catchall(z.number()),
     paths: z.record(z.string(), z.array(z.string())),
 }) satisfies z.ZodType<PassReport>;
 
-/**
- * The most paths of one request. A project holds at most 64 sources, and the bound keeps the work of the rules of
- * one request small: each path costs a `realpath` and a `stat` of each folder above it.
- */
+/** The most paths of one request: each path costs a `realpath` and a `stat` of each folder above it. */
 export const MAX_REQUEST_PATHS = 1000;
 
 const pathsBody = z.object({ paths: z.array(absolutePath).min(1).max(MAX_REQUEST_PATHS) });
@@ -84,8 +94,8 @@ export type SourceRouteOpts<R extends PoolRuntime> = {
     /** Why the work of these analyses holds the mounts of their project now. Empty when it does not. */
     readonly busyReasons: (analysisIds: readonly string[], runtime: R | null) => Promise<BusyReason[]>;
     readonly copyProbe: CopyProbeOpts;
-    /** The queues of the sources: the passes, the cleanups, the progress of a pass, and the work that waits. */
-    readonly work: Pick<SourceWork, "pass" | "remove" | "progress" | "pending">;
+    /** The queues of the sources: the passes, the trash of an entry, the progress of a pass, and the work that waits. */
+    readonly work: Pick<SourceWork, "pass" | "trash" | "progress" | "pending">;
     /** The profiles of the sources in the ledger of the harness, in one read for a page. */
     readonly profiles: (runtime: R, sourceIds: readonly string[]) => ResultAsync<BoundedSourceProfile[], HarnessDbError>;
     /** Why the sandbox of the profile of a source cannot start now, or `null`. The gate of an act of a person. */
@@ -103,11 +113,11 @@ export const DEFAULT_SOURCE_ROUTE_OPTS: SourceRouteOpts<PoolRuntime> = {
 };
 
 /**
- * The routes under `/api/v1/projects/:projectId/sources` (project-sources, "The routes and the commands of the
- * sources"): the list, the view of one source, the attach, the refresh, the detach, and the clone probe. The attach
- * and the probe apply the source rules first. An attach and a refresh queue a pass of the source. The detach holds
- * the lock of the project and waits for no live work of it, because a sandbox of that work mounts the root of the
- * source, and it queues the cleanup of a source that no project holds after it.
+ * The routes under `/api/v1/projects/:projectId/sources` (project-sources, "The routes and the commands of the Local
+ * files"): the list, the view of one source, the items, the add of items, the refresh, the remove of an item, and the
+ * link probe. The add and the probe apply the source rules first. An add, a remove, and a refresh queue a pass of the
+ * source. The remove holds the lock of the project and waits for no live work of it, because a sandbox of that work
+ * mounts the root of the source.
  */
 export function sourceRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: SourceRouteOpts<R>): Hono<ServerEnv<R>> {
     const routes = new Hono<ServerEnv<R>>();
@@ -115,15 +125,15 @@ export function sourceRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: S
     routes.get("/", async (c) => {
         const project = projectOfRoute(c);
         if (project.isErr()) return project.error;
-        const projectId = project.value;
         const page = parsePage(c.req.query("page"), c.req.query("perPage"));
-        const listed = listSourcesOfProject(projectId, SOURCE_CHANNEL, { limit: page.perPage, offset: page.page * page.perPage });
-        if (listed.isErr()) return internalError(c, listed.error, "list the sources");
-        const views = await sourceViews(listed.value.items, boot.runtime(), opts);
-        return c.json({ ...listEnvelope("sources", views, listed.value.total, page), mountLimit: MAX_MOUNTED_SOURCES } satisfies SourceList);
+        const found = getProjectSource(project.value);
+        if (found.isErr()) return internalError(c, found.error, "list the sources");
+        const all = found.value === null ? [] : [found.value];
+        const views = await sourceViews(all.slice(page.page * page.perPage, (page.page + 1) * page.perPage), boot.runtime(), opts);
+        return c.json(listEnvelope("sources", views, all.length, page) satisfies SourceList);
     });
 
-    routes.post("/clone-probe", async (c) => {
+    routes.post("/link-probe", async (c) => {
         const project = projectOfRoute(c);
         if (project.isErr()) return project.error;
         const body = await readBody(c, pathsBody, { maxBytes: SOURCE_PATHS_BODY_MAX_BYTES });
@@ -131,68 +141,76 @@ export function sourceRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: S
         const checked = await checkSourcePaths(body.value.paths, null);
         if (checked.isErr()) return sourceRefused(c, checked.error.path, checked.error.rule);
         const copyWarning = await copyWarningOf(
-            checked.value.map((source) => source.path),
+            checked.value.map((ref) => ref.path),
             opts.copyProbe,
         );
-        return c.json({ copyWarning } satisfies CloneProbeResult);
+        return c.json({ copyWarning } satisfies LinkProbeResult);
     });
 
     routes.post("/", async (c) => {
         const project = projectOfRoute(c);
         if (project.isErr()) return project.error;
-        const projectId = project.value;
         const body = await readBody(c, pathsBody, { maxBytes: SOURCE_PATHS_BODY_MAX_BYTES });
         if (body.isErr()) return body.error;
         const checked = await checkSourcePaths(body.value.paths, null);
         if (checked.isErr()) return sourceRefused(c, checked.error.path, checked.error.rule);
-        const attached = attachSources(projectId, checked.value);
-        if (attached.isErr()) {
-            const e = attached.error;
-            // The links of a project row that is gone fail their foreign key, and the transaction writes no source.
+        const added = addItems(project.value, checked.value, randomUUIDv7());
+        if (added.isErr()) {
+            const e = added.error;
+            // The source of a project row that is gone fails its foreign key, and the transaction writes no item.
             if (e.type === "constraint_violation" && e.constraint === "foreign_key") return apiError(c, "not_found", "Project not found.");
-            return internalError(c, e, "attach the sources");
+            return internalError(c, e, "add the items");
         }
-        if (attached.value.type === "too_many_sources") return tooManySources(c, attached.value);
-        const sources = attached.value.sources;
-        // The pass waits in the queue of the source for the runtime, thus an attach before the boot stages later.
-        for (const source of sources) void opts.work.pass(source.id, "attach");
+        const sourceId = added.value.sourceId;
+        if (sourceId === null) return internalError(c, null, "add the items");
+        // The pass waits in the queue of the source for the runtime, thus an add before the boot stages later.
+        void opts.work.pass(sourceId, "add");
         const copyWarning = await copyWarningOf(
-            sources.map((source) => source.path),
+            added.value.items.map((item) => item.path),
             opts.copyProbe,
         );
-        return c.json({ attached: sources, copyWarning: copyWarning ?? undefined } satisfies AttachSourcesResponse, 201);
+        return c.json({ sourceId, items: added.value.items, copyWarning: copyWarning ?? undefined } satisfies AddItemsResponse, 201);
     });
 
     routes.get("/:sourceId", async (c) => {
-        const project = projectOfRoute(c);
-        if (project.isErr()) return project.error;
-        return sourceDetail(c, project.value, c.req.param("sourceId"), boot.runtime(), opts);
+        const source = sourceOfRoute(c);
+        if (source.isErr()) return source.error;
+        return sourceDetail(c, source.value, boot.runtime(), opts);
+    });
+
+    routes.get("/:sourceId/items", async (c) => {
+        const source = sourceOfRoute(c);
+        if (source.isErr()) return source.error;
+        const page = parsePage(c.req.query("page"), c.req.query("perPage"));
+        const listed = listItems(source.value.source.projectId, { limit: page.perPage, offset: page.page * page.perPage });
+        if (listed.isErr()) return internalError(c, listed.error, "list the items");
+        const folders = await readProtectedFolders();
+        const views = listed.value.items.map((row) => itemView(row, folders));
+        return c.json(listEnvelope("items", views, listed.value.total, page) satisfies ItemList);
     });
 
     // A refresh waits for its pass, and the pass needs the Postgres of the runtime. A pass that leaves the profile
     // pending asks the sandbox gate of a person: a refusal is the 409 with its line, and the trigger waits for the
     // sandbox in the queue of the source.
     routes.post("/:sourceId/refresh", requireRuntime(boot), async (c) => {
-        const project = projectOfRoute(c);
-        if (project.isErr()) return project.error;
-        const sourceId = c.req.param("sourceId");
-        const held = getProjectSource(project.value, sourceId, SOURCE_CHANNEL);
-        if (held.isErr()) return internalError(c, held.error, "read the source");
-        if (held.value === null) return apiError(c, "not_found", "Source not found.");
+        const source = sourceOfRoute(c);
+        if (source.isErr()) return source.error;
+        const sourceId = source.value.source.id;
         const passed = await opts.work.pass(sourceId, "refresh");
         if (passed.isErr()) return internalError(c, passed.error, "refresh the source");
         if (passed.value.kind === "passed" && passed.value.pending) {
             const refusal = await opts.sandboxRefusal(sourceId);
             if (refusal !== null) return apiError(c, "conflict", refusal);
         }
-        return sourceDetail(c, project.value, sourceId, c.get("runtime"), opts);
+        const fresh = sourceOfRoute(c);
+        if (fresh.isErr()) return fresh.error;
+        return sourceDetail(c, fresh.value, c.get("runtime"), opts);
     });
 
-    routes.delete("/:sourceId", async (c) => {
-        const project = projectOfRoute(c);
-        if (project.isErr()) return project.error;
-        const projectId = project.value;
-        const sourceId = c.req.param("sourceId");
+    routes.delete("/:sourceId/items/:itemId", async (c) => {
+        const source = sourceOfRoute(c);
+        if (source.isErr()) return source.error;
+        const { projectId, id: sourceId } = source.value.source;
         const release = await lockProjects([projectId]);
         try {
             const members = listAnalysesByProject(projectId);
@@ -203,14 +221,16 @@ export function sourceRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: S
             );
             const [firstBusy] = busy;
             if (firstBusy !== undefined) {
-                return apiError(c, "busy", `Cannot detach a source while ${describeBusyReason(firstBusy)} in the project.`, { reasons: busy });
+                return apiError(c, "busy", `Cannot remove an item while ${describeBusyReason(firstBusy)} in the project.`, { reasons: busy });
             }
-            const detached = detachSource(projectId, sourceId);
-            if (detached.isErr()) return internalError(c, detached.error, "detach the source");
-            if (detached.value === null) return apiError(c, "not_found", "Source not found.");
-            const deleted = detached.value.deletedSourceId;
-            if (deleted !== null) void opts.work.remove(deleted);
-            return c.json({ detached: true } satisfies DetachSourceResponse);
+            const removed = removeItem(projectId, c.req.param("itemId"), Date.now());
+            if (removed.isErr()) return internalError(c, removed.error, "remove the item");
+            if (removed.value === null || removed.value.sourceId !== sourceId) return apiError(c, "not_found", "Item not found.");
+            // The tombstone is committed: the start of the server and the next pass move the entry when this rename fails.
+            const trashed = await opts.work.trash(sourceId, removed.value.entry);
+            void opts.work.pass(sourceId, "remove");
+            if (!trashed) return internalError(c, null, "move the staged files of the item");
+            return c.json({ removed: true } satisfies RemoveItemResponse);
         } finally {
             release();
         }
@@ -226,52 +246,41 @@ function projectOfRoute(c: Context): Result<string, Response> {
     return found.value === null ? err(apiError(c, "not_found", "Project not found.")) : ok(found.value.project.id);
 }
 
+/** The Local files source of the project of the route, or the 404 of a source that the project does not hold. */
+function sourceOfRoute(c: Context): Result<StoredSource, Response> {
+    return projectOfRoute(c).andThen((projectId) => {
+        const found = getProjectSource(projectId);
+        if (found.isErr()) return err(internalError(c, found.error, "read the source"));
+        return found.value === null || found.value.source.id !== c.req.param("sourceId") ? err(apiError(c, "not_found", "Source not found.")) : ok(found.value);
+    });
+}
+
 /** The 400 of a path that a source rule refused. */
 export function sourceRefused(c: Context, path: string, rule: SourceRule): Response {
     return apiError(c, "validation_error", `${path}: ${describeSourceRule(rule)}`, { path, rule });
 }
 
-/** The 409 of an attach that would pass the limit of sources of a project: the counts, and the folder in place of the files. */
-export function tooManySources(c: Context, e: TooManySources): Response {
-    return apiError(
-        c,
-        "too_many_sources",
-        `A project can hold at most ${MAX_MOUNTED_SOURCES} sources, and this one would hold ${e.current + e.requested}. Name the folder that holds the files instead.`,
-        { current: e.current, requested: e.requested },
-    );
-}
-
-/** The view of one source of the project with the whole report of its last pass, or the 404 of a source that the project does not hold. */
-async function sourceDetail<R extends PoolRuntime>(
-    c: Context,
-    projectId: string,
-    sourceId: string,
-    runtime: R | null,
-    opts: SourceRouteOpts<R>,
-): Promise<Response> {
-    const found = getProjectSource(projectId, sourceId, SOURCE_CHANNEL);
-    if (found.isErr()) return internalError(c, found.error, "read the source");
-    if (found.value === null) return apiError(c, "not_found", "Source not found.");
-    const report = getSourceReport(sourceId, SOURCE_CHANNEL);
+/** The view of the source with the whole report of its last pass. */
+async function sourceDetail<R extends PoolRuntime>(c: Context, source: StoredSource, runtime: R | null, opts: SourceRouteOpts<R>): Promise<Response> {
+    const report = getSourceReport(source.source.id);
     if (report.isErr()) return internalError(c, report.error, "read the report of the source");
-    const [view] = await sourceViews([found.value], runtime, opts);
-    // `sourceViews` gives one view for each item.
+    const [view] = await sourceViews([source], runtime, opts);
+    // `sourceViews` gives one view for each source.
     if (view === undefined) return internalError(c, null, "read the source");
     const lastPass = report.value === null ? null : JSON.parseWith(report.value, reportSchema);
     return c.json({ ...view, lastPass } satisfies SourceDetail);
 }
 
 /**
- * The views of the items of a page, with one read of the protected folders, one read of the usage, and one read of
- * the profiles of the harness for the page. A failed read of the usage or of the profiles leaves that field absent: a
- * list that cannot show the cost or the profile is better than no list.
+ * The views of the sources, with one read of the usage and one read of the profiles of the harness. A failed read of
+ * the usage or of the profiles leaves that field absent: a list that cannot show the cost or the profile is better
+ * than no list.
  */
-async function sourceViews<R extends PoolRuntime>(items: readonly SourcePageItem[], runtime: R | null, opts: SourceRouteOpts<R>): Promise<SourceView[]> {
-    const folders = await readProtectedFolders();
-    const ids = items.map((item) => item.source.id);
+async function sourceViews<R extends PoolRuntime>(sources: readonly StoredSource[], runtime: R | null, opts: SourceRouteOpts<R>): Promise<SourceView[]> {
+    const ids = sources.map((source) => source.source.id);
     const usage = listUsageTotalsByScope("source", ids).unwrapOr(null);
     const profiles =
-        runtime === null
+        runtime === null || ids.length === 0
             ? null
             : await opts.profiles(runtime, ids).match(
                   (rows) => new Map(rows.map((row) => [row.sourceId, row] as const)),
@@ -280,9 +289,9 @@ async function sourceViews<R extends PoolRuntime>(items: readonly SourcePageItem
                       return null;
                   },
               );
-    return items.map((item) => {
-        const view = sourceView(item, folders, usage?.get(item.source.id), opts.work.progress(item.source.id), opts.work.pending(item.source.id));
-        return profiles === null ? view : { ...view, profile: profileViewOf(profiles.get(item.source.id)) };
+    return sources.map((source) => {
+        const view = sourceView(source, usage?.get(source.source.id), opts.work.progress(source.source.id), opts.work.pending(source.source.id));
+        return profiles === null ? view : { ...view, profile: profileViewOf(profiles.get(source.source.id)) };
     });
 }
 
@@ -291,23 +300,32 @@ function profileViewOf(row: BoundedSourceProfile | undefined): SourceProfileView
     return row === undefined ? null : { status: row.status, error: row.error, completedAt: row.completedAt };
 }
 
-function sourceView(
-    item: SourcePageItem,
-    folders: Pick<ProtectedFolders, "homeRealPaths" | "cliRealPaths">,
-    usage: LlmUsageTotals | undefined,
-    progress: PassProgress | null,
-    workPending: boolean,
-): SourceView {
-    const stagedBytes = item.state?.stagedBytes ?? 0;
-    const lastPassCounts = item.lastPassCountsJson === null ? null : JSON.parseWith(item.lastPassCountsJson, countsSchema);
+/** The warning of a source whose last report counts a staged copy. */
+function copiedWarning(copied: number): string {
+    return `Staging copied ${copied} ${copied === 1 ? "file" : "files"} that it could not link, and each copy uses disk space equal to the size of its file.`;
+}
+
+function sourceView(source: StoredSource, usage: LlmUsageTotals | undefined, progress: PassProgress | null, workPending: boolean): SourceView {
+    const stagedBytes = source.state?.stagedBytes ?? 0;
+    const lastPassCounts = source.countsJson === null ? null : JSON.parseWith(source.countsJson, countsSchema);
+    const copied = lastPassCounts?.copied ?? 0;
+    const stagedFiles = (lastPassCounts?.staged ?? 0) + (lastPassCounts?.unchanged ?? 0) + (lastPassCounts?.kept ?? 0);
+    const state: SourceStateView =
+        progress !== null
+            ? { kind: "staging", done: progress.done, total: progress.total ?? lastPassCounts?.files ?? null }
+            : source.state === null
+              ? { kind: "staging", done: 0, total: null }
+              : { kind: "ready" };
     return {
-        id: item.source.id,
-        path: item.source.path,
-        isDir: item.source.isDir,
-        attachedAt: new Date(item.attachedAt).toISOString(),
-        state: stateOf(item, folders, progress, lastPassCounts?.files ?? null),
+        id: source.source.id,
+        kind: source.source.kind,
+        name: SOURCE_KIND_NAMES[source.source.kind],
+        state,
+        itemCount: source.itemCount,
+        stagedFiles,
         stagedBytes,
         sizeAlert: stagedBytes > SIZE_ALERT_BYTES,
+        copyWarning: copied > 0 ? copiedWarning(copied) : null,
         lastPassCounts,
         usage,
         workPending,
@@ -315,25 +333,35 @@ function sourceView(
 }
 
 /**
- * The state of a source: `staging` while a pass runs or waits, with the file count of the last pass as its total,
- * else the rule that refused it at its last pass, the reason that its last pass did not reach it, or `ready`. A
- * source with no pass in the channel shows the rules that read no disk, else it waits for its first pass.
+ * The view of an item: the state of its last pass, or the rules that read no disk before its first pass. A rule or a
+ * reason that this build does not name came from another build of the same data root.
  */
-function stateOf(
-    item: SourcePageItem,
-    folders: Pick<ProtectedFolders, "homeRealPaths" | "cliRealPaths">,
-    progress: PassProgress | null,
-    lastFiles: number | null,
-): SourceStateView {
-    if (progress !== null) return { kind: "staging", done: progress.done, total: progress.total ?? lastFiles };
-    if (item.state !== null) {
-        const stored = item.state.refusedRule;
-        // A rule or a reason that this build does not name came from another build of the same data root.
-        if (stored !== null) return { kind: "refused", rule: isMember(SOURCE_RULES, stored) ? stored : "unresolved" };
-        const unreachable = item.lastPassUnreachable;
-        if (unreachable !== null) return { kind: "unreachable", reason: isMember(UNREACHABLE_REASONS, unreachable) ? unreachable : "unreadable" };
-        return { kind: "ready" };
+function itemView(row: ItemPageItem, folders: Pick<ProtectedFolders, "homeRealPaths" | "cliRealPaths">): ItemView {
+    return { id: row.item.id, entry: row.item.entry, path: row.item.path, isDir: row.item.isDir, state: itemStateOf(row, folders) };
+}
+
+function itemStateOf(row: ItemPageItem, folders: Pick<ProtectedFolders, "homeRealPaths" | "cliRealPaths">): ItemStateView {
+    const outcome = row.outcome;
+    if (outcome === null) {
+        const rule = stringRuleOf(row.item.path, folders);
+        return rule === null ? { kind: "new" } : { kind: "refused", rule };
     }
-    const rule = stringRuleOf(item.source.path, folders);
-    return rule === null ? { kind: "staging", done: 0, total: null } : { kind: "refused", rule };
+    switch (outcome.state) {
+        case "staged":
+            return {
+                kind: "ready",
+                stagedFiles: outcome.stagedFiles,
+                stagedBytes: outcome.stagedBytes,
+                skippedFiles: outcome.skippedFiles,
+                refusedFiles: outcome.refusedFiles,
+            };
+        case "refused":
+            return { kind: "refused", rule: outcome.rule ?? "unresolved" };
+        case "unreachable":
+            return { kind: "unreachable", reason: outcome.reason !== null && isMember(UNREACHABLE_REASONS, outcome.reason) ? outcome.reason : "unreadable" };
+        default: {
+            const exhaustive: never = outcome.state;
+            throw new Error(`unhandled item state: ${JSON.stringify(exhaustive)}`);
+        }
+    }
 }

@@ -124,7 +124,7 @@ describe("a new analysis in a folder that is not writable", () => {
 // A source add asks "Continue?" when the copy warning applies, which depends on the file system of the sources
 // dir. The input "y" answers it, and a run with no warning reads no input.
 describe("inflexa source (e2e)", () => {
-    test("add, ls, and rm act on the project of the nearest folder with a marker", async () => {
+    test("scenario: Add an item to the project of the folder; ls and rm act on the project of the nearest folder with a marker", async () => {
         const dir = tmp();
         const project = basename(dir);
         mkdirSync(join(dir, "counts"));
@@ -133,37 +133,42 @@ describe("inflexa source (e2e)", () => {
 
         const added = await runCliAsync(["source", "add", "counts", "meta.tsv"], { cwd: dir, env: server.childEnv, stdin: "y\n" });
         expect(added.exitCode).toBe(0);
-        expect(added.stdout).toContain(`Attached to project "${project}": `);
+        expect(added.stdout).toContain(`Added to the Local files of project "${project}":`);
+        expect(added.stdout).toContain(`counts  ${join(dir, "counts")}`);
 
         const listed = await runCliAsync(["source", "ls"], { cwd: join(dir, "counts"), env: server.childEnv });
         expect(listed.exitCode).toBe(0);
-        expect(listed.stdout).toContain(`Sources of project "${project}" (2):`);
-        expect(listed.stdout).toContain(`dir   ${join(dir, "counts")}  (waits for its first pass)`);
-        expect(listed.stdout).toContain(`file  ${join(dir, "meta.tsv")}  (waits for its first pass)`);
+        expect(listed.stdout).toContain(`Local files of project "${project}" (waits for its first pass):`);
+        expect(listed.stdout).toContain(`dir   counts  ${join(dir, "counts")}  (waits for its first pass)`);
+        expect(listed.stdout).toContain(`file  ${project}/meta.tsv  ${join(dir, "meta.tsv")}  (waits for its first pass)`);
 
-        const removed = await runCliAsync(["source", "rm", "counts"], { cwd: dir, env: server.childEnv });
+        const removed = await runCliAsync(["source", "rm", join(dir, "counts")], { cwd: dir, env: server.childEnv });
         expect(removed.exitCode).toBe(0);
-        expect(removed.stdout).toContain(`Detached ${join(dir, "counts")} from project "${project}".`);
+        expect(removed.stdout).toContain(`Removed ${join(dir, "counts")} from the Local files of project "${project}".`);
 
         const after = await runCliAsync(["source", "ls", "--json"], { cwd: dir, env: server.childEnv });
-        expect(parsedJson(after.stdout, sourceListJson).sources.map((source) => source.path)).toEqual([join(dir, "meta.tsv")]);
+        expect(parsedJson(after.stdout, itemListJson).items.map((item) => item.path)).toEqual([join(dir, "meta.tsv")]);
     });
 
-    test("rm matches a source by the real path of its argument", async () => {
+    test("scenario: Remove an item by its entry; rm also matches the real path of its argument", async () => {
         const dir = tmp();
         mkdirSync(join(dir, "counts"));
+        mkdirSync(join(dir, "raw"));
         await seed(dir, "rna");
-        expect((await runCliAsync(["source", "add", "counts"], { cwd: dir, env: server.childEnv, stdin: "y\n" })).exitCode).toBe(0);
+        expect((await runCliAsync(["source", "add", "counts", "raw"], { cwd: dir, env: server.childEnv, stdin: "y\n" })).exitCode).toBe(0);
         const elsewhere = tmp();
         symlinkSync(join(dir, "counts"), join(elsewhere, "link"));
 
-        const removed = await runCliAsync(["source", "rm", join(elsewhere, "link"), "--project", basename(dir)], { cwd: elsewhere, env: server.childEnv });
+        const byEntry = await runCliAsync(["source", "rm", "raw", "--project", basename(dir)], { cwd: elsewhere, env: server.childEnv });
+        const byLink = await runCliAsync(["source", "rm", join(elsewhere, "link"), "--project", basename(dir)], { cwd: elsewhere, env: server.childEnv });
 
-        expect(removed.exitCode).toBe(0);
-        expect(removed.stdout).toContain(`Detached ${join(dir, "counts")} from project "${basename(dir)}".`);
+        expect(byEntry.exitCode).toBe(0);
+        expect(byEntry.stdout).toContain(`Removed ${join(dir, "raw")} from the Local files of project "${basename(dir)}".`);
+        expect(byLink.exitCode).toBe(0);
+        expect(byLink.stdout).toContain(`Removed ${join(dir, "counts")} from the Local files of project "${basename(dir)}".`);
     });
 
-    test("a folder with no project asks for --project, and --project names the project by its name", async () => {
+    test("scenario: A folder with no project asks for --project, and --project names the project by its name", async () => {
         const dir = tmp();
         await seed(dir, "rna");
         const outside = tmp();
@@ -174,36 +179,38 @@ describe("inflexa source (e2e)", () => {
 
         const named = await runCliAsync(["source", "ls", "--project", basename(dir)], { cwd: outside, env: server.childEnv });
         expect(named.exitCode).toBe(0);
-        expect(named.stdout).toContain(`Project "${basename(dir)}" has no source.`);
+        expect(named.stdout).toContain(`Project "${basename(dir)}" has no Local files.`);
     });
 
-    test("a refused path and a path that is not a source change nothing", async () => {
+    test("a refused path and a path that is not an item change nothing", async () => {
         const dir = tmp();
         writeFileSync(join(dir, ".env"), "SECRET=1");
+        mkdirSync(join(dir, "raw"));
         await seed(dir, "rna");
 
         const refused = await runCliAsync(["source", "add", ".env"], { cwd: dir, env: server.childEnv, stdin: "y\n" });
         expect(refused.exitCode).toBe(1);
         expect(refused.stderr).toContain(`${join(dir, ".env")}: `);
 
+        expect((await runCliAsync(["source", "add", "raw"], { cwd: dir, env: server.childEnv, stdin: "y\n" })).exitCode).toBe(0);
         const absent = await runCliAsync(["source", "rm", "counts"], { cwd: dir, env: server.childEnv });
         expect(absent.exitCode).toBe(1);
-        expect(absent.stderr).toContain(`Project "${basename(dir)}" has no source at ${join(dir, "counts")}.`);
+        expect(absent.stderr).toContain(`Project "${basename(dir)}" has no item counts.`);
 
         const listed = await runCliAsync(["source", "ls", "--json"], { cwd: dir, env: server.childEnv });
-        expect(parsedJson(listed.stdout, sourceListJson).sources).toEqual([]);
+        expect(parsedJson(listed.stdout, itemListJson).items.map((item) => item.path)).toEqual([join(dir, "raw")]);
     });
 });
 
 describe("inflexa source refresh (e2e)", () => {
-    test("names a path that is not a source of the project, and runs no pass", async () => {
+    test("a project with no Local files runs no pass", async () => {
         const dir = tmp();
         await seed(dir, "rna");
 
-        const refused = await runCliAsync(["source", "refresh", "counts"], { cwd: dir, env: server.childEnv });
+        const refused = await runCliAsync(["source", "refresh"], { cwd: dir, env: server.childEnv });
 
         expect(refused.exitCode).toBe(1);
-        expect(refused.stderr).toContain(`Project "${basename(dir)}" has no source at ${join(dir, "counts")}.`);
+        expect(refused.stderr).toContain(`Project "${basename(dir)}" has no Local files.`);
     });
 
     test("a refresh before the runtime is ready exits with the state of the server, because a pass needs its Postgres", async () => {
@@ -212,7 +219,7 @@ describe("inflexa source refresh (e2e)", () => {
         await seed(dir, "rna");
         expect((await runCliAsync(["source", "add", "counts"], { cwd: dir, env: server.childEnv, stdin: "y\n" })).exitCode).toBe(0);
 
-        const refused = await runCliAsync(["source", "refresh", "counts"], { cwd: dir, env: server.childEnv });
+        const refused = await runCliAsync(["source", "refresh"], { cwd: dir, env: server.childEnv });
 
         expect(refused.exitCode).toBe(1);
         expect(refused.stderr).toContain("The Inflexa server is still booting its runtime (phase `starting`).");
@@ -220,7 +227,7 @@ describe("inflexa source refresh (e2e)", () => {
 });
 
 /** The fields of `inflexa source ls --json` that a test reads. */
-const sourceListJson = z.looseObject({ sources: z.array(z.looseObject({ path: z.string() })) });
+const itemListJson = z.looseObject({ items: z.array(z.looseObject({ path: z.string() })) });
 
 describe("inflexa analysis set-project (e2e)", () => {
     test("moves the analysis to the project, and an unknown project changes nothing", async () => {
