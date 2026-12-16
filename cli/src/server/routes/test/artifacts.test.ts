@@ -1,5 +1,19 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+    chmodSync,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    realpathSync,
+    rmSync,
+    statSync,
+    renameSync,
+    symlinkSync,
+    utimesSync,
+    writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ArtifactPage, ArtifactPageQuery } from "@inflexa-ai/harness";
@@ -9,7 +23,8 @@ import { errAsync, okAsync } from "neverthrow";
 import { z } from "zod";
 
 import type { ServerBootState } from "../../../api/server.ts";
-import { insertAnchor } from "../../../db/primary_mutation.ts";
+import { attachSources, insertAnchor, writeSourceState } from "../../../db/primary_mutation.ts";
+import { env } from "../../../lib/env.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
@@ -19,13 +34,23 @@ import { jsonBody } from "../../../test_support/response_body.ts";
 import type { ServerBoot } from "../../boot.ts";
 import type { OpenTarget } from "../../../types/session.ts";
 import type { PoolRuntime, ServerEnv } from "../../http.ts";
+import { DEFAULT_AGENT_PATH_OPTS, prunePreviews } from "../../../modules/harness/artifact_open.ts";
 import { artifactRoutes, type ArtifactRoutesOpts } from "../artifacts.ts";
 import { DEFAULT_FS_ROUTE_OPTS, fsRoutes } from "../fs.ts";
 import { anyOf } from "../../../test_support/matchers.ts";
 
 // The route alone, mounted at its path with no bearer check and no analysis guard: `app.test.ts` covers
 // those. A test that computes on a body parses the fields that it reads. A key beyond them stays on the parsed value.
-const resolvedBody = z.looseObject({ entries: z.array(z.looseObject({ error: z.looseObject({ type: z.string() }).optional() })) });
+const resolvedBody = z.looseObject({
+    entries: z.array(
+        z.looseObject({
+            path: z.string().nullable(),
+            action: z.string().optional(),
+            folder: z.string().optional(),
+            error: z.looseObject({ type: z.string() }).optional(),
+        }),
+    ),
+});
 const listBody = z.looseObject({
     artifacts: z.array(
         z.looseObject({ path: z.string(), role: z.string(), kind: z.string().nullable(), language: z.string(), absolutePath: z.string().nullable() }),
@@ -48,11 +73,19 @@ const readyBoot: ServerBoot<PoolRuntime> = {
 const startingState: ServerBootState = { ...identity, phase: "starting", boot: { attemptStartedAt: identity.startedAt, step: null, done: [] } };
 const startingBoot: ServerBoot<PoolRuntime> = { state: () => startingState, runtime: () => null, start: () => Promise.resolve() };
 
-function appWith(opts: ArtifactRoutesOpts, boot: ServerBoot<PoolRuntime> = readyBoot): Hono<ServerEnv> {
-    return new Hono<ServerEnv>().route("/api/v1/analyses/:analysisId/artifacts", artifactRoutes(boot, opts));
+/** The previews dir of this file: the real ReadAccess and the real clone, with the copies in a folder of the test. */
+const PREVIEWS = join(realpathSync(mkdtempSync(join(tmpdir(), "inflexa-previews-"))), "previews");
+
+afterAll(() => {
+    rmSync(join(PREVIEWS, ".."), { recursive: true, force: true });
+});
+
+function appWith(opts: Pick<ArtifactRoutesOpts, "listArtifacts">, boot: ServerBoot<PoolRuntime> = readyBoot): Hono<ServerEnv> {
+    const routes = artifactRoutes(boot, { ...opts, agentPath: { ...DEFAULT_AGENT_PATH_OPTS, previewsDir: PREVIEWS } });
+    return new Hono<ServerEnv>().route("/api/v1/analyses/:analysisId/artifacts", routes);
 }
 
-const UNEXPECTED: ArtifactRoutesOpts = {
+const UNEXPECTED: Pick<ArtifactRoutesOpts, "listArtifacts"> = {
     listArtifacts: () => {
         throw new Error("the test did not expect a call of listArtifacts");
     },
@@ -63,14 +96,15 @@ const app = appWith(UNEXPECTED, startingBoot);
 
 const created: string[] = [];
 
-/** Seed a resolvable analysis (anchor marker + rows) and return its workspace root, made on disk. */
-async function seedAnalysis(analysisId: string): Promise<string> {
+/** Seed a resolvable analysis (anchor marker + rows) in its own folder and project, and return its workspace root, made on disk. */
+async function seedAnalysis(analysisId: string, projectId = "p1"): Promise<string> {
     // The canonical path, because the list route joins the canonical workspace root and macOS reaches `tmpdir()` through a link.
     const home = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-artifact-route-")));
     created.push(home);
-    (await writeMarker(home, "A1"))._unsafeUnwrap();
-    insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: home, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-    insertTestAnalysis({ id: analysisId, createdAt: 1, updatedAt: 1, name: asStr256("A"), slug: "a", anchorId: "A1", projectId: "p1" });
+    const anchorId = `anchor-${analysisId}`;
+    (await writeMarker(home, anchorId))._unsafeUnwrap();
+    insertAnchor({ id: anchorId, createdAt: 1, updatedAt: 1, cachedPath: home, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+    insertTestAnalysis({ id: analysisId, createdAt: 1, updatedAt: 1, name: asStr256(analysisId), slug: "a", anchorId, projectId });
     const root = (await workspaceRootForAnalysisId(analysisId))._unsafeUnwrap();
     mkdirSync(root, { recursive: true });
     return root;
@@ -160,41 +194,38 @@ describe("POST {A}/artifacts/resolve", () => {
         }
     });
 
-    test("a symbolic link that leaves the workspace resolves nowhere and is degraded", async () => {
+    test("a symbolic link resolves nowhere and is degraded, also one that stays inside the workspace", async () => {
         const root = await seedAnalysis("ana-1");
         const outside = mkdtempSync(join(tmpdir(), "inflexa-artifact-outside-"));
         created.push(outside);
         writeFileSync(join(outside, "secret.txt"), "TOP-SECRET");
         mkdirSync(join(root, "runs", "R", "A"), { recursive: true });
+        writeFileSync(join(root, "runs", "R", "A", "real.csv"), "a\n");
         symlinkSync(join(outside, "secret.txt"), join(root, "runs", "R", "A", "leak.txt"));
         symlinkSync(outside, join(root, "runs", "R", "A", "linked"));
+        symlinkSync(join(root, "runs", "R", "A", "real.csv"), join(root, "runs", "R", "A", "alias.csv"));
 
         for (const materialize of [false, true]) {
             const response = await resolve(
                 "ana-1",
-                [
-                    { kind: "workspace-file", path: "runs/R/A/leak.txt" },
-                    { kind: "workspace-file", path: "runs/R/A/linked/secret.txt" },
-                ],
+                ["leak.txt", "linked/secret.txt", "alias.csv"].map((name) => ({ kind: "workspace-file", path: `runs/R/A/${name}` })),
                 materialize,
             );
             for (const entry of resolvedBody.parse(await jsonBody(response)).entries) {
                 expect(entry).toMatchObject({ path: null, degraded: true });
-                if (materialize) expect(entry.error).toEqual({ type: "unavailable", reason: "the path is not inside the analysis" });
+                if (materialize) expect(entry.error).toEqual({ type: "unavailable", reason: "the path is not inside the analysis or its project" });
             }
         }
+        expect(existsSync(PREVIEWS) ? readdirSync(PREVIEWS) : []).toEqual([]);
     });
 
-    test("a link that stays inside the workspace, a folder, and an absent file still resolve as before", async () => {
+    test("a folder reveals its real path with the step folder, and an absent file is missing", async () => {
         const root = await seedAnalysis("ana-1");
         mkdirSync(join(root, "runs", "R", "A", "figures"), { recursive: true });
-        writeFileSync(join(root, "runs", "R", "A", "real.csv"), "a\n");
-        symlinkSync(join(root, "runs", "R", "A", "real.csv"), join(root, "runs", "R", "A", "alias.csv"));
 
         const response = await resolve(
             "ana-1",
             [
-                { kind: "workspace-file", path: "runs/R/A/alias.csv" },
                 { kind: "workspace-file", path: "runs/R/A/figures" },
                 { kind: "workspace-file", path: "runs/R/A/gone.csv" },
             ],
@@ -202,23 +233,14 @@ describe("POST {A}/artifacts/resolve", () => {
         );
 
         const { entries } = resolvedBody.parse(await jsonBody(response));
-        // The response keeps the joined path, not the real path.
-        // A table and a folder are revealed, each with the step folder as its pinned folder.
         expect(entries[0]).toEqual({
-            kind: "workspace-file",
-            path: join(root, "runs", "R", "A", "alias.csv"),
-            degraded: false,
-            action: "reveal",
-            folder: join(root, "runs", "R", "A"),
-        });
-        expect(entries[1]).toEqual({
             kind: "workspace-file",
             path: join(root, "runs", "R", "A", "figures"),
             degraded: false,
             action: "reveal",
             folder: join(root, "runs", "R", "A"),
         });
-        expect(entries[2]).toEqual({
+        expect(entries[1]).toEqual({
             kind: "workspace-file",
             path: join(root, "runs", "R", "A", "gone.csv"),
             degraded: true,
@@ -226,11 +248,13 @@ describe("POST {A}/artifacts/resolve", () => {
         });
     });
 
-    test("only a document of the list opens, also with an extension in upper case; each other file is revealed", async () => {
+    test("only a document of the list opens, from a private copy, also with an extension in upper case; each other file is revealed", async () => {
         const root = await seedAnalysis("ana-1");
-        mkdirSync(join(root, "runs", "R", "A", "work"), { recursive: true });
+        const step = join(root, "runs", "R", "A");
+        mkdirSync(join(step, "work"), { recursive: true });
         const names = ["volcano.PNG", "report.pdf", "notes.md", "page.html", "plot.svg", "de.csv", "sheet.xlsx", "x.command"];
-        for (const name of names) writeFileSync(join(root, "runs", "R", "A", "work", name), "x");
+        for (const name of names) writeFileSync(join(step, "work", name), "x");
+        chmodSync(join(step, "work", "x.command"), 0o755);
 
         const response = await resolve(
             "ana-1",
@@ -239,11 +263,159 @@ describe("POST {A}/artifacts/resolve", () => {
         );
 
         const { entries } = resolvedBody.parse(await jsonBody(response));
-        expect(entries.map((entry) => entry["action"])).toEqual(["open", "open", "open", "reveal", "reveal", "reveal", "reveal", "reveal"]);
-        expect(new Set(entries.map((entry) => entry["folder"]))).toEqual(new Set([join(root, "runs", "R", "A")]));
+        expect(entries.map((entry) => entry.action)).toEqual(["open", "open", "open", "reveal", "reveal", "reveal", "reveal", "reveal"]);
+        for (const entry of entries.slice(0, 3)) {
+            expect(entry.path ?? "").toStartWith(`${PREVIEWS}/`);
+            expect(entry.folder).toBe(join(entry.path ?? "", ".."));
+        }
+        expect(entries.slice(3).map((entry) => [entry.path, entry.folder])).toEqual(names.slice(3).map((name) => [join(step, "work", name), step]));
     });
 
-    test("an analysis whose folder cannot be located resolves each entry to `unresolved`", async () => {
+    test("scenario: a document of an agent opens from a private copy that keeps the bytes of the decision", async () => {
+        const root = await seedAnalysis("ana-1");
+        const figures = join(root, "runs", "r1", "s1", "figures");
+        mkdirSync(figures, { recursive: true });
+        writeFileSync(join(figures, "volcano.pdf"), "%PDF decided");
+        writeFileSync(join(figures, "other.pdf"), "%PDF other");
+
+        const [entry] = resolvedBody.parse(
+            await jsonBody(resolve("ana-1", [{ kind: "workspace-file", path: "runs/r1/s1/figures/volcano.pdf" }], true)),
+        ).entries;
+        rmSync(join(figures, "volcano.pdf"));
+        symlinkSync(join(figures, "other.pdf"), join(figures, "volcano.pdf"));
+
+        const preview = entry?.path ?? "";
+        expect(entry?.action).toBe("open");
+        expect(preview).toStartWith(`${PREVIEWS}/`);
+        expect(readFileSync(preview, "utf8")).toBe("%PDF decided");
+        expect(statSync(preview).mode & 0o777).toBe(0o444);
+        expect(statSync(join(preview, "..")).mode & 0o777).toBe(0o700);
+    });
+
+    test("scenario: an agent name with a command character opens from a clean name", async () => {
+        const root = await seedAnalysis("ana-1");
+        mkdirSync(join(root, "runs", "r1", "s1", "figures"), { recursive: true });
+        writeFileSync(join(root, "runs", "r1", "s1", "figures", "x&calc&y.PDF"), "%PDF");
+
+        const [entry] = resolvedBody.parse(
+            await jsonBody(resolve("ana-1", [{ kind: "workspace-file", path: "runs/r1/s1/figures/x&calc&y.PDF" }], true)),
+        ).entries;
+
+        const name = (entry?.path ?? "").split("/").at(-1) ?? "";
+        expect(name.startsWith("x_calc_y-") && name.endsWith(".pdf")).toBe(true);
+        expect(name).toHaveLength("x_calc_y-".length + 8 + ".pdf".length);
+    });
+
+    test("scenario: a project file of a card opens the original, and shows the bytes of the original", async () => {
+        const root = await seedAnalysis("ana-1");
+        // The folder of the anchor holds the workspace at `.inflexa/analyses/a`.
+        const data = join(root, "..", "..", "..", "trial-data");
+        mkdirSync(data);
+        writeFileSync(join(data, "counts.csv"), "edited after the pass");
+        writeFileSync(join(data, "notes.md"), "# notes");
+        const outcome = attachSources("p1", [{ id: "0193a2b4-0000-7000-8000-000000000001", path: realpathSync(data), isDir: true }])._unsafeUnwrap();
+        const sourceId = outcome.type === "attached" ? (outcome.sources[0]?.id ?? "") : "";
+        writeSourceState(sourceId, "development", { stagedBytes: 1, reportJson: "{}" })._unsafeUnwrap();
+        writeSourceState(sourceId, "production", { stagedBytes: 1, reportJson: "{}" })._unsafeUnwrap();
+        const staged = join(env.sourcesDir, sourceId, "files");
+        mkdirSync(staged, { recursive: true });
+        writeFileSync(join(staged, "counts.csv"), "staged");
+        writeFileSync(join(staged, "notes.md"), "# notes");
+
+        const display = resolvedBody.parse(
+            await jsonBody(resolve("ana-1", [{ kind: "workspace-file", path: `/project/${sourceId}/counts.csv` }], false)),
+        ).entries;
+        expect(display).toEqual([{ kind: "workspace-file", path: join(realpathSync(data), "counts.csv"), degraded: false }]);
+
+        const { entries } = resolvedBody.parse(
+            await jsonBody(
+                resolve(
+                    "ana-1",
+                    ["counts.csv", "notes.md", "gone.csv"].map((name) => ({ kind: "workspace-file", path: `/project/${sourceId}/${name}` })),
+                    true,
+                ),
+            ),
+        );
+        expect(entries[0]).toEqual({
+            kind: "workspace-file",
+            path: join(realpathSync(data), "counts.csv"),
+            degraded: false,
+            action: "reveal",
+            folder: realpathSync(data),
+        });
+        expect(readFileSync(entries[0]?.path ?? "", "utf8")).toBe("edited after the pass");
+        // A document of the person opens in place, because no agent writes the folder of a source.
+        expect(entries[1]).toMatchObject({ path: join(realpathSync(data), "notes.md"), action: "open" });
+        expect(entries[2]).toEqual({
+            kind: "workspace-file",
+            path: join(realpathSync(data), "gone.csv"),
+            degraded: true,
+            error: { type: "missing", path: join(realpathSync(data), "gone.csv") },
+        });
+    });
+
+    test("the original of a source whose stored path is now a link opens nothing, the same as its next pass", async () => {
+        const root = await seedAnalysis("ana-1");
+        const data = join(root, "..", "..", "..", "trial-data");
+        mkdirSync(data);
+        writeFileSync(join(data, "counts.csv"), "x");
+        const stored = realpathSync(data);
+        const outcome = attachSources("p1", [{ id: "0193a2b4-0000-7000-8000-000000000002", path: stored, isDir: true }])._unsafeUnwrap();
+        const sourceId = outcome.type === "attached" ? (outcome.sources[0]?.id ?? "") : "";
+        writeSourceState(sourceId, "development", { stagedBytes: 1, reportJson: "{}" })._unsafeUnwrap();
+        writeSourceState(sourceId, "production", { stagedBytes: 1, reportJson: "{}" })._unsafeUnwrap();
+        const staged = join(env.sourcesDir, sourceId, "files");
+        mkdirSync(staged, { recursive: true });
+        writeFileSync(join(staged, "counts.csv"), "x");
+        // A person moves the folder and leaves a link at its stored path.
+        renameSync(stored, `${stored}-moved`);
+        symlinkSync(`${stored}-moved`, stored);
+
+        const { entries } = resolvedBody.parse(await jsonBody(resolve("ana-1", [{ kind: "workspace-file", path: `/project/${sourceId}/counts.csv` }], true)));
+
+        expect(entries).toEqual([
+            { kind: "workspace-file", path: join(stored, "counts.csv"), degraded: true, error: { type: "missing", path: join(stored, "counts.csv") } },
+        ]);
+    });
+
+    test("a resolve that writes files takes at most 64 entries", async () => {
+        await seedAnalysis("ana-1");
+        const many = Array.from({ length: 65 }, (_, index) => ({ kind: "workspace-file", path: `runs/r1/s1/x${index}.png` }));
+
+        expect((await resolve("ana-1", many, true)).status).toBe(400);
+        expect((await resolve("ana-1", many, false)).status).toBe(200);
+    });
+
+    test("scenario: a path of another project is refused, and a path of an analysis of the same project is revealed", async () => {
+        const root = await seedAnalysis("ana-1");
+        const sibling = await seedAnalysis("ana-2");
+        const stranger = await seedAnalysis("ana-9", "p9");
+        for (const tree of [root, sibling, stranger]) {
+            mkdirSync(join(tree, "runs", "r1", "s1", "output"), { recursive: true });
+            writeFileSync(join(tree, "runs", "r1", "s1", "output", "x.csv"), "x");
+        }
+
+        const { entries } = resolvedBody.parse(
+            await jsonBody(
+                resolve(
+                    "ana-1",
+                    ["ana-9", "ana-2"].map((id) => ({ kind: "workspace-file", path: `/${id}/runs/r1/s1/output/x.csv` })),
+                    true,
+                ),
+            ),
+        );
+
+        expect(entries[0]).toMatchObject({ path: null, degraded: true, error: { type: "unavailable" } });
+        expect(entries[1]).toEqual({
+            kind: "workspace-file",
+            path: join(sibling, "runs", "r1", "s1", "output", "x.csv"),
+            degraded: false,
+            action: "reveal",
+            folder: join(sibling, "runs", "r1", "s1"),
+        });
+    });
+
+    test("an analysis that SQLite does not hold resolves each entry to `unresolved`", async () => {
         const response = await resolve("no-such-analysis", [{ kind: "workspace-file", path: "runs/out.csv" }], true);
 
         const [entry] = resolvedBody.parse(await jsonBody(response)).entries;
@@ -579,5 +751,27 @@ describe("GET {A}/artifacts", () => {
 
         expect(response.status).toBe(500);
         expect(await response.json()).toMatchObject({ error: "internal_error" });
+    });
+});
+
+describe("prunePreviews", () => {
+    test("removes each preview older than 24 hours, and keeps a newer one", async () => {
+        const dir = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-prune-")));
+        created.push(dir);
+        const now = Date.UTC(2026, 11, 16);
+        for (const [name, ageHours] of [
+            ["old", 25],
+            ["new", 23],
+        ] as const) {
+            mkdirSync(join(dir, name));
+            writeFileSync(join(dir, name, `${name}.pdf`), "x");
+            chmodSync(join(dir, name, `${name}.pdf`), 0o444);
+            const at = new Date(now - ageHours * 60 * 60 * 1000);
+            utimesSync(join(dir, name), at, at);
+        }
+
+        await prunePreviews({ previewsDir: dir, now: () => now });
+
+        expect(readdirSync(dir)).toEqual(["new"]);
     });
 });

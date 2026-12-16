@@ -12,6 +12,7 @@ import { API_VERSION, type ServerBootState, type ServerDiscovery, type ShutdownM
 import { readServerDiscovery, serverBaseUrl } from "../client/api.ts";
 import { DEFAULT_ENSURE_SERVER_OPTS, describeServerError, discoveryProcess, lookupServer, SERVER_STOP_WAIT_MS, waitForServer } from "../client/server.ts";
 import { db } from "../db/primary.ts";
+import { DEFAULT_AGENT_PATH_OPTS, prunePreviews } from "../modules/harness/artifact_open.ts";
 import { describeCause } from "../lib/cause.ts";
 import { fail } from "../lib/cli.ts";
 import { selfInvocation } from "../lib/self_invocation.ts";
@@ -184,6 +185,8 @@ export async function runServe(predecessor?: Predecessor): Promise<void> {
         stopAnalysisActivity();
         return Promise.resolve();
     });
+    // The previews of a past session go in the background: a client of this start makes new ones.
+    void prunePreviews(DEFAULT_AGENT_PATH_OPTS);
     // The 10-second flush gate of the pending store adds runs here, not in a client: an agent add can
     // wait while no TUI runs.
     const stopPendingFlush = watchPendingFlush();

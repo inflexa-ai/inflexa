@@ -1,11 +1,22 @@
-import { dirname, extname, join, posix, resolve } from "node:path";
+import { randomUUIDv7 } from "bun";
+import { chmod, mkdir, readdir, rm, stat } from "node:fs/promises";
+import { basename, dirname, extname, join, posix } from "node:path";
+import { makeLocalAuth, type AgentSession } from "@inflexa-ai/harness";
 import { validatePath } from "@inflexa-ai/harness/tools/lib/path-validation";
+import { openBelow } from "@inflexa-ai/harness/workspace/confined-open.js";
+import { createReadAccess, type OpenedTarget, type ReadAccess, type ReadTarget } from "@inflexa-ai/harness/workspace/read-access.js";
 import { err, ok, type Result, type ResultAsync } from "neverthrow";
 
-import { mkdirResultAsync, pathExistsAsync, statResultAsync, writeFileResultAsync } from "../../lib/fs.ts";
+import { getAnalysis, getViewSource } from "../../db/primary_query.ts";
+import { env } from "../../lib/env.ts";
+import { mkdirResultAsync, pathExistsAsync, writeFileResultAsync } from "../../lib/fs.ts";
+import { getLogger, harnessLogger } from "../../lib/log.ts";
 import { pinnedFolder } from "../../lib/paths.ts";
-import { classifyRealPath, workspaceReadRoot } from "../analysis/boundary.ts";
-import { workspaceRootForAnalysisId } from "../analysis/output.ts";
+import { ASCII_DIGITS, ASCII_LOWERCASE, ASCII_UPPERCASE } from "../../lib/text.ts";
+import { resolveWorkspaceRootPort, workspaceRootForAnalysisId } from "../analysis/output.ts";
+import { resolveProjectViewPort, SOURCE_CHANNEL } from "../project/project.ts";
+import { DEFAULT_CLONE_OPTS, stageFromDescriptor, type CloneOpts } from "../staging/clone.ts";
+import { checkSourcePath, readProtectedFolders } from "../staging/rules.ts";
 import type { OpenTarget } from "../../types/session.ts";
 
 // The `artifact-open` capability: open-time RESOLUTION (reference → path) and MATERIALIZATION
@@ -38,38 +49,16 @@ function presentationFilePath(analysisId: string, filename: string): Promise<str
     );
 }
 
-/**
- * False when a `workspace-file` path must resolve nowhere: its form is bad, its real path leaves the real path of the
- * workspace root, or the real-path test fails. An agent can write a symbolic link in its step folder, and a join of
- * the path to the root does not see it. An absent path resolves only when it is inside the root as text, with each
- * `.` and `..` resolved: an absent path outside it is the same as `outside`. True for a path that is inside, for an
- * absent path inside the root as text, and for an unknown workspace root: the flow of {@link resolveEntryPath} and
- * {@link entryDegraded} decides those. A folder inside the root is inside.
- */
-export async function workspaceFileResolvable(analysisId: string, path: string): Promise<boolean> {
-    if (validatePath(path) !== null) return false;
-    const root = await workspaceReadRoot(analysisId);
-    if (root.isErr()) return true;
-    const verdict = await classifyRealPath([root.value], resolve(root.value.text, path));
-    return verdict.match(
-        (v) => v.type === "in" || (v.type === "absent" && v.insideAsText),
-        () => false,
-    );
-}
+/** An entry of a card that the server writes or that names nothing: each kind but an agent path. */
+export type PresentationTarget = Exclude<OpenTarget, { kind: "workspace-file" }>;
 
 /**
  * The path an entry WOULD resolve to, for display beside the card — never materializes and never opens.
- * `workspace-file` joins the analysis workspace root (`null` when the root is unresolvable — a moved or
- * deleted anchor); `echart`/`svg` name their deterministic presentations file (which may not exist until
- * opened); `unavailable` has no path.
+ * `echart`/`svg` name their deterministic presentations file (which may not exist until opened); `unavailable`
+ * has no path.
  */
-export async function resolveEntryPath(analysisId: string, target: OpenTarget): Promise<string | null> {
+export async function resolveEntryPath(analysisId: string, target: PresentationTarget): Promise<string | null> {
     switch (target.kind) {
-        case "workspace-file":
-            return workspaceRootForAnalysisId(analysisId).match(
-                (root) => join(root, target.path),
-                () => null,
-            );
         case "echart":
             return presentationFilePath(analysisId, `${target.presId}.html`);
         case "svg":
@@ -94,55 +83,27 @@ const DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set(["png", "jpg", "jpeg", 
 /** How a client shows a ready path: `open` for a document, else `reveal` of the item with its pinned folder. */
 export type OpenAction = { action: "open" | "reveal"; folder: string };
 
-/**
- * The action of a ready path: `open` only for a regular file whose extension is in the document list, and
- * `reveal` for each other file and each folder. `folder` is the pinned folder that a reveal of Linux opens.
- */
-// TODO(extend): an `open` of a file of an agent tree gives a private clone of the descriptor of `ReadAccess.open`
-// under the previews dir (project-view, "A file reference of an agent resolves through ReadAccess").
-export async function openActionOf(path: string): Promise<OpenAction> {
-    const facts = (await statResultAsync(path, "openActionOf")).unwrapOr(null);
-    const document = facts?.isFile() === true && DOCUMENT_EXTENSIONS.has(extname(path).slice(1).toLowerCase());
-    return { action: document ? "open" : "reveal", folder: pinnedFolder(path, facts?.isDirectory() === true) };
+/** True for a regular file whose extension is in the document list. */
+function isDocument(path: string, isFile: boolean): boolean {
+    return isFile && DOCUMENT_EXTENSIONS.has(extname(path).slice(1).toLowerCase());
 }
 
 /**
- * True when an entry should render in the degraded state: a `workspace-file` whose resolved path is
- * missing (workspace desync) or `unavailable` (a failed preview). `echart`/`svg` are never degraded —
- * they materialize on demand, so their presentations file's absence is expected, not a fault.
+ * The action of a ready path from the facts of its decision: `open` only for a regular file whose extension is in
+ * the document list, and `reveal` for each other file and each folder. `folder` is the pinned folder that a reveal of
+ * Linux opens.
  */
-export async function entryDegraded(analysisId: string, target: OpenTarget): Promise<boolean> {
-    switch (target.kind) {
-        case "workspace-file": {
-            const path = await resolveEntryPath(analysisId, target);
-            return path === null || !(await pathExistsAsync(path));
-        }
-        case "echart":
-        case "svg":
-            return false;
-        case "unavailable":
-            return true;
-        default: {
-            const _exhaustive: never = target;
-            return _exhaustive;
-        }
-    }
+export function openActionOf(path: string, facts: { isFile: boolean; isFolder: boolean }): OpenAction {
+    return { action: isDocument(path, facts.isFile) ? "open" : "reveal", folder: pinnedFolder(path, facts.isFolder) };
 }
 
 /**
- * Resolve an entry to a concrete, ready-to-open location WITHOUT opening it: `workspace-file` returns
- * the resolved workspace path (missing → `missing`); `echart`/`svg` materialize their presentations
- * file and return it; `unavailable` never resolves. The REPL printer links to the path (an OSC 8
- * `file://` path), and the artifact route of the server gives it to the client that opens it. Never throws.
+ * Materialize an entry WITHOUT opening it: `echart`/`svg` write their presentations file and return it;
+ * `unavailable` never resolves. The artifact route of the server gives the path to the client that opens it.
+ * An `echart` or `svg` file is made on open, thus it is never degraded. Never throws.
  */
-export async function materializeTarget(analysisId: string, target: OpenTarget): Promise<Result<string, OpenArtifactError>> {
+export async function materializeTarget(analysisId: string, target: PresentationTarget): Promise<Result<string, OpenArtifactError>> {
     switch (target.kind) {
-        case "workspace-file": {
-            const path = await resolveEntryPath(analysisId, target);
-            if (path === null) return err({ type: "unresolved" });
-            if (!(await pathExistsAsync(path))) return err({ type: "missing", path });
-            return ok(path);
-        }
         case "echart":
             return materializeEchart(analysisId, target);
         case "svg":
@@ -153,6 +114,222 @@ export async function materializeTarget(analysisId: string, target: OpenTarget):
             const _exhaustive: never = target;
             return _exhaustive;
         }
+    }
+}
+
+// ── an agent path through ReadAccess (project-view, "A file reference of an agent resolves through ReadAccess") ──
+
+/** What the resolve of an agent path reads and writes beyond SQLite. Tests replace each one. */
+export type AgentPathOpts = {
+    readonly readAccess: ReadAccess;
+    /** The private copies of the documents of an agent, one folder for each copy. */
+    readonly previewsDir: string;
+    readonly clone: CloneOpts;
+    /** The clock of the removal of the previews. */
+    readonly now: () => number;
+};
+
+/** The production {@link AgentPathOpts}: one ReadAccess over the ports of the harness, and the previews dir of the channel. */
+export const DEFAULT_AGENT_PATH_OPTS: AgentPathOpts = {
+    readAccess: createReadAccess({
+        resolveWorkspaceRoot: resolveWorkspaceRootPort,
+        resolveProjectView: resolveProjectViewPort,
+        logger: harnessLogger("server"),
+    }),
+    previewsDir: env.previewsDir,
+    clone: DEFAULT_CLONE_OPTS,
+    now: Date.now,
+};
+
+/** A preview older than this goes at the next start of the server or at the next preview. */
+const PREVIEW_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** The most characters of the stem of the name of a preview. */
+const PREVIEW_STEM_CHARS = 100;
+
+/** The characters that the stem of the name of a preview keeps. */
+const PREVIEW_NAME_CHARS = `${ASCII_UPPERCASE}${ASCII_LOWERCASE}${ASCII_DIGITS}._-`;
+
+/**
+ * A decided agent path. `ready` gives the path that a client shows, and with `materialize` how it shows it.
+ * `degraded` gives why the path shows broken, and the path for display when ReadAccess decided one.
+ */
+export type AgentPath =
+    { type: "ready"; path: string; open: OpenAction | null } | { type: "degraded"; path: string | null; reason: "out_of_scope" | "not_found" | "unresolved" };
+
+/** The session of the local person on an analysis, with its project now, or `null` when SQLite does not hold the analysis. */
+export function readSessionOf(analysisId: string): AgentSession | null {
+    const analysis = getAnalysis(analysisId);
+    if (analysis.isErr()) {
+        getLogger("server").warn({ err: analysis.error, analysisId }, "could not read the analysis of a file reference");
+        return null;
+    }
+    if (analysis.value === null) return null;
+    return {
+        identity: { user: "local" },
+        scope: { kind: "analysis", analysisId, projectId: analysis.value.projectId },
+        provenance: { agentId: "artifact-resolve", callPath: ["artifact-resolve"] },
+        auth: makeLocalAuth(),
+    };
+}
+
+/**
+ * Decide an agent path through ReadAccess. Without `materialize`, it gives the path for display and reads no byte.
+ * With it, it opens the path by the confinement rule and decides on that descriptor: a folder and each file that is
+ * not a document reveal their real path, a document of a tree that an agent writes opens from a private copy of the
+ * descriptor, and a project file opens its original.
+ */
+export async function resolveAgentPath(
+    session: AgentSession,
+    path: string,
+    materialize: boolean,
+    opts: AgentPathOpts = DEFAULT_AGENT_PATH_OPTS,
+): Promise<AgentPath> {
+    if (!materialize) return displayPathOf(session, path, opts);
+    const opened = await opts.readAccess.open(session, path, { kind: "any" }, (target) => readyOf(target, opts));
+    if (opened.isErr()) return unresolved(session, path, opened.error);
+    switch (opened.value.kind) {
+        case "ok":
+            return opened.value.value;
+        case "out_of_scope":
+            return { type: "degraded", path: null, reason: "out_of_scope" };
+        case "not_found":
+            return { type: "degraded", path: opened.value.target === undefined ? null : displayOf(opened.value.target), reason: "not_found" };
+        default: {
+            const exhaustive: never = opened.value;
+            throw new Error(`unhandled read outcome: ${JSON.stringify(exhaustive)}`);
+        }
+    }
+}
+
+function unresolved(session: AgentSession, path: string, cause: unknown): AgentPath {
+    getLogger("server").warn({ err: cause, scope: session.scope, path }, "could not decide a file reference");
+    return { type: "degraded", path: null, reason: "unresolved" };
+}
+
+async function displayPathOf(session: AgentSession, path: string, opts: AgentPathOpts): Promise<AgentPath> {
+    const decided = await opts.readAccess.resolve(session, path);
+    if (decided.isErr()) return unresolved(session, path, decided.error);
+    if (decided.value.kind !== "ok") return { type: "degraded", path: null, reason: decided.value.kind === "out_of_scope" ? "out_of_scope" : "not_found" };
+    const display = displayOf(decided.value);
+    const facts = await opts.readAccess.stat(session, path);
+    if (facts.isErr()) return unresolved(session, path, facts.error);
+    // The stat opens by the confinement rule, thus a link that the lexical decision let pass is out of scope here.
+    if (facts.value.kind === "out_of_scope") return { type: "degraded", path: null, reason: "out_of_scope" };
+    return facts.value.kind === "ok" && display !== null
+        ? { type: "ready", path: display, open: null }
+        : { type: "degraded", path: display, reason: "not_found" };
+}
+
+/** The path that a person sees for a target: the original of a project file, else the host path of the target. */
+function displayOf(target: ReadTarget): string | null {
+    if (target.root.kind !== "source") return target.absolute;
+    const original = originalOf(target.root.sourceId, target.relative);
+    return original === null ? null : join(original.base, original.relative);
+}
+
+/**
+ * The original of a staged path: the stored path of its source, the folder that holds the file, and the path below
+ * that folder, or `null` when there is none.
+ */
+function originalOf(sourceId: string, relative: string): { sourcePath: string; base: string; relative: string } | null {
+    const source = getViewSource(sourceId, SOURCE_CHANNEL).unwrapOr(null);
+    if (source === null) return null;
+    // The walk stages no dot entry, thus a dot segment names no original.
+    if (relative.split("/").some((segment) => segment.startsWith("."))) return null;
+    if (source.isDir) return { sourcePath: source.path, base: source.path, relative };
+    // A file source stages its one file at `files/{base name}`.
+    return relative === basename(source.path) ? { sourcePath: source.path, base: dirname(source.path), relative } : null;
+}
+
+async function readyOf(opened: OpenedTarget, opts: AgentPathOpts): Promise<AgentPath> {
+    const facts = { isFile: opened.stats.isFile(), isFolder: opened.stats.isDirectory() };
+    if (opened.target.root.kind === "source") return projectFileOf(opened.target.root.sourceId, opened.target.relative);
+    if (isDocument(opened.realPath, facts.isFile)) return previewOf(opened, opts);
+    return { type: "ready", path: opened.realPath, open: openActionOf(opened.realPath, facts) };
+}
+
+/**
+ * The original of a project file, opened by the open rule of a pass: the source rules on the stored path of the
+ * source now, then the confinement rule below its real path. A source whose path is no longer its real path, or that
+ * a rule refuses now, opens nothing, the same as its next pass stages nothing. An original is a file of the person,
+ * outside each tree that an agent writes, thus it opens in place. The server never gives a staged path, because an
+ * opener can write the path that it gets.
+ */
+async function projectFileOf(sourceId: string, relative: string): Promise<AgentPath> {
+    const original = originalOf(sourceId, relative);
+    if (original === null) return { type: "degraded", path: null, reason: "not_found" };
+    const checked = await checkSourcePath({ given: original.sourcePath, agentBase: null }, await readProtectedFolders());
+    if (checked.isErr() || checked.value.realPath !== original.sourcePath) {
+        return { type: "degraded", path: join(original.base, original.relative), reason: "not_found" };
+    }
+    const opened = await openBelow(original.base, original.relative, "any", ({ realPath, stats }) =>
+        Promise.resolve({ realPath, isFile: stats.isFile(), isFolder: stats.isDirectory() }),
+    );
+    const display = join(original.base, original.relative);
+    if (opened.isErr() || opened.value.kind !== "ok") return { type: "degraded", path: display, reason: "not_found" };
+    const { realPath, isFile, isFolder } = opened.value.value;
+    return { type: "ready", path: realPath, open: openActionOf(realPath, { isFile, isFolder }) };
+}
+
+/**
+ * The name of a preview: the stem of the base name with each character outside `A-Z`, `a-z`, `0-9`, `.`, `_`, and `-`
+ * replaced by `_` and cut to 100 characters, then `-` and the first 8 characters of the id, then the extension in
+ * lowercase. Thus no text of an agent that an opener can read as a command, and no device name of Windows, reaches it.
+ */
+function previewName(base: string, id: string): string {
+    const extension = extname(base);
+    const stem = Array.from(base.slice(0, base.length - extension.length), (char) => (PREVIEW_NAME_CHARS.includes(char) ? char : "_"))
+        .join("")
+        .slice(0, PREVIEW_STEM_CHARS);
+    return `${stem}-${id.slice(0, 8)}${extension.toLowerCase()}`;
+}
+
+/**
+ * A private copy of an agent document: a clone of the descriptor of the decision, or a copy from it, into a new folder
+ * of the previews dir (`0700`), with the mode `0444`. An agent can swap the file for a link after the decision, and
+ * the copy keeps the bytes and the type of the decision.
+ */
+async function previewOf(opened: OpenedTarget, opts: AgentPathOpts): Promise<AgentPath> {
+    void prunePreviews(opts);
+    const id = randomUUIDv7();
+    const folder = join(opts.previewsDir, id);
+    const name = previewName(basename(opened.realPath), id);
+    try {
+        // The modes are set again, because `mkdir` gives its mode only to a folder that it makes, and a umask can narrow it.
+        await mkdir(opts.previewsDir, { recursive: true, mode: 0o700 });
+        await chmod(opts.previewsDir, 0o700);
+        await mkdir(folder, { mode: 0o700 });
+        await chmod(folder, 0o700);
+    } catch (cause) {
+        getLogger("server").warn({ err: cause, folder }, "could not make the folder of a preview");
+        return { type: "degraded", path: null, reason: "unresolved" };
+    }
+    const staged = await stageFromDescriptor(opened.handle, opened.stats.size, folder, name, opts.clone);
+    if (staged.isErr()) {
+        getLogger("server").warn({ err: staged.error.cause, folder }, "could not copy a preview");
+        await rm(folder, { recursive: true, force: true });
+        return { type: "degraded", path: null, reason: "unresolved" };
+    }
+    const preview = join(folder, name);
+    await chmod(preview, 0o444);
+    return { type: "ready", path: preview, open: { action: "open", folder } };
+}
+
+/**
+ * Remove each preview older than 24 hours. The server calls it at its start and at each new preview. A failure goes
+ * to the log only, because an old copy harms nothing and the next call tries again.
+ */
+export async function prunePreviews(opts: Pick<AgentPathOpts, "previewsDir" | "now">): Promise<void> {
+    const cutoff = opts.now() - PREVIEW_TTL_MS;
+    const names = await readdir(opts.previewsDir).catch((): string[] => []);
+    for (const name of names) {
+        const path = join(opts.previewsDir, name);
+        const facts = await stat(path).catch(() => null);
+        if (facts === null || facts.mtimeMs >= cutoff) continue;
+        await rm(path, { recursive: true, force: true }).catch((cause: unknown) =>
+            getLogger("server").warn({ err: cause, path }, "could not remove an old preview"),
+        );
     }
 }
 

@@ -10,6 +10,7 @@ import {
     type ProjectView,
     type ProjectViewAsk,
     type ReadableSet,
+    type ResolveProjectView,
 } from "@inflexa-ai/harness";
 import type { ViewSession } from "@inflexa-ai/harness/workspace/project-view.js";
 import { err, ok, type Result } from "neverthrow";
@@ -201,8 +202,23 @@ export type ViewRefusal =
     /** The source of a source scope is gone, has no pass in the channel, or a source rule refused it. */
     | { type: "source_not_viewable"; sourceId: string };
 
+/**
+ * The view port of the harness over {@link projectViewOf}. It rejects for each refusal, because the harness fails the
+ * read or the sandbox that asked, and never falls back to a wider view. A sanctioned boundary throw, the same as the
+ * workspace-root port.
+ */
+export const resolveProjectViewPort: ResolveProjectView = (session, ask) =>
+    Promise.resolve(
+        projectViewOf(session, ask).match(
+            (view) => view,
+            (e) => {
+                throw new Error(describeViewRefusal(e));
+            },
+        ),
+    );
+
 /** The text of the rejection of the port. */
-export function describeViewRefusal(e: ViewRefusal | DbError): string {
+function describeViewRefusal(e: ViewRefusal | DbError): string {
     switch (e.type) {
         case "project_replaced":
             return `the session of analysis ${e.analysisId} names project ${e.sessionProjectId}, and the analysis is in project ${e.projectId}`;
