@@ -25,6 +25,7 @@ import {
     refreshSidebarData,
     RUN_STATUS_TERMINAL,
     runsSnapshot,
+    setLocalFilesWork,
     watchSidebarData,
     type RefreshOpts,
 } from "../sidebar_live.ts";
@@ -621,6 +622,12 @@ describe("watchSidebarData — an idle TUI sees the work of a different client",
             serverRuns = [runRow({ runId: "other-client", status: "completed" }), runRow({ runId: "done", status: "completed" })];
             await tick();
             expect(hasActiveWork(runsSnapshot())).toBe(false);
+            expect(liveCadences()).toEqual([15_000]);
+
+            setLocalFilesWork(true);
+            expect(liveCadences()).toEqual([5_000]);
+
+            setLocalFilesWork(false);
             expect(liveCadences()).toEqual([15_000]);
         } finally {
             dispose();

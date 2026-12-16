@@ -1373,6 +1373,7 @@ export function App(props: AppProps): JSX.Element {
                 group: "Session",
             },
             { chord: leaderSeq("t"), run: () => runCommandById("view.theme"), desc: "Change theme", group: "View" },
+            { chord: leaderSeq("l"), run: () => runCommandById("analysis.refresh-local-files"), desc: "Refresh Local files", group: "Analysis" },
             { chord: leaderSeq("e"), run: openTurnError, desc: "Turn error details", group: "App" },
             { chord: leaderSeq("q"), run: () => void quit(), desc: "Quit", group: "App" },
         ],

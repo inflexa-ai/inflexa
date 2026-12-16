@@ -65,7 +65,8 @@ import {
     workingDirOf,
 } from "../client/analyses.ts";
 import { createProject, deleteProject, fetchProjects } from "../client/projects.ts";
-import { addItems, fetchItems, fetchSources, probeNewAnalysisSources, probeSources, removeItem } from "../client/sources.ts";
+import { addItems, fetchItems, fetchSources, probeNewAnalysisSources, probeSources, refreshSource, removeItem } from "../client/sources.ts";
+import { pokeLocalFiles } from "./layout/local_files.tsx";
 import {
     describeBusyReason,
     type AnalysisSummary,
@@ -1913,6 +1914,40 @@ async function fetchLocalFiles(projectId: string, client: ClientOpts = DEFAULT_C
     }
 }
 
+/**
+ * Run a pass of the Local files of the project of the open analysis, and tell the outcome of the pass. A refusal of the
+ * sandbox gate of the server (409 `conflict`) starts no profile, and shows the line of the server. The TUI shows no
+ * state of the profile.
+ */
+export async function refreshLocalFiles(ctx: Workspace, client: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
+    const a = ctx.analysis;
+    if (a === null) return;
+    if (bootState().phase !== "ready") {
+        notify(refuseBeforeReady(bootState().phase));
+        return;
+    }
+    const sources = await fetchSources(a.projectId, { page: 0, perPage: 1 }, client);
+    if (sources.isErr()) {
+        notify({ kind: "error", text: `Could not read the Local files: ${clientErrorText(sources.error)}` });
+        return;
+    }
+    const source = sources.value.sources[0];
+    if (source === undefined) {
+        notify({ kind: "info", text: "This project has no Local files. Add a folder or a file first." });
+        return;
+    }
+    const refreshed = await refreshSource(a.projectId, source.id, client);
+    pokeLocalFiles();
+    refreshed.match(
+        (detail) => notify({ kind: "info", text: `Local files: ${detail.stagedFiles} file${detail.stagedFiles === 1 ? "" : "s"} staged` }),
+        (e) =>
+            notify({
+                kind: "error",
+                text: e.type === "http" && e.status === 409 ? `Could not start: ${e.body.message}` : `Could not refresh the Local files: ${clientErrorText(e)}`,
+            }),
+    );
+}
+
 /** Remove each item of `items`, one at a time, and give the count that went and the first error. */
 async function removeEach(
     projectId: string,
@@ -1960,6 +1995,7 @@ function ManageSourcesDialog(props: { projectId: string; files: LocalFiles }): J
                     if (removal.failure !== null) notify({ kind: "error", text: `Remove failed (${removal.failure})` });
                     else if (added.length === 0 && dropped.length === 0) notify({ kind: "info", text: "Local files unchanged" });
                     else notify({ kind: "info", text: `Local files updated: +${added.length} -${removal.removed}` });
+                    pokeLocalFiles();
                     void ws.refreshScope();
                     const current = ws.analysis;
                     if (current !== null) void refreshSidebarData(current.id);
@@ -2016,6 +2052,7 @@ function DetachSourcesDialog(props: { projectId: string; sourceId: string; items
                 void removeEach(props.projectId, props.sourceId, chosen, props.client).then(({ removed, failure }) => {
                     if (failure !== null) notify({ kind: "error", text: `Remove failed (${failure})` });
                     else notify({ kind: "info", text: `Removed ${removed} ${removed === 1 ? "item" : "items"}` });
+                    pokeLocalFiles();
                     void ws.refreshScope();
                     const current = ws.analysis;
                     if (current !== null) void refreshSidebarData(current.id);
@@ -2763,6 +2800,14 @@ export const commands: Command[] = [
         category: "Analysis",
         enabled: (ctx) => ctx.analysis !== null,
         run: (ctx) => openDetachSources(ctx),
+    },
+    {
+        id: "analysis.refresh-local-files",
+        title: "Refresh Local files",
+        description: "Stage the changes of the Local files of the project of this analysis now",
+        category: "Analysis",
+        enabled: (ctx) => ctx.analysis !== null,
+        run: (ctx) => refreshLocalFiles(ctx),
     },
     {
         id: "analysis.set-project",

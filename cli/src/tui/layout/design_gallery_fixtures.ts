@@ -14,6 +14,8 @@ import type { PausedWaitView } from "../../lib/pause_words.ts";
 import { formatTokenFigure } from "../../lib/usage_format.ts";
 import type { LiveAskPart, ThinkingPart, FileEditPart, Part, PlanCardStepView } from "../../types/session.ts";
 import type { AgentInstance } from "../../api/conversation.ts";
+import type { SourceView } from "../../api/sources.ts";
+import type { LocalFilesView } from "./local_files.tsx";
 import type { AgentViewEntry } from "../hooks/agent_view.ts";
 import type { AnalogyReportView, AnalogyView } from "../components/analogy_report_block.tsx";
 import type { NestedCallView, ToolBlockProps } from "../components/tool_block.tsx";
@@ -998,4 +1000,50 @@ export const mockRunDecisions: RunDecisionList = {
             at: "2026-12-02T11:00:00.000Z",
         },
     ],
+};
+
+const mockLocalFilesSource: SourceView = {
+    id: "s1",
+    kind: "local",
+    name: "Local files",
+    state: { kind: "ready" },
+    itemCount: 5,
+    stagedFiles: 1840,
+    stagedBytes: 612 * 1000 ** 3,
+    sizeAlert: true,
+    copyWarning: "Staging will copy some files, because the sources folder cannot link them.",
+    lastPassCounts: null,
+    workPending: false,
+};
+
+/** The Local files of a project in the rail: a ready source with each item state, and a source in its first pass. */
+export const mockLocalFiles: { ready: LocalFilesView; staging: LocalFilesView } = {
+    ready: {
+        source: mockLocalFilesSource,
+        items: [
+            {
+                id: "i1",
+                entry: "counts",
+                path: "/data/trial/counts",
+                isDir: true,
+                state: { kind: "ready", stagedFiles: 1838, stagedBytes: 612 * 1000 ** 3, skippedFiles: 4, refusedFiles: 0 },
+            },
+            {
+                id: "i2",
+                entry: "samples.csv",
+                path: "/data/trial/samples.csv",
+                isDir: false,
+                state: { kind: "ready", stagedFiles: 1, stagedBytes: 2048, skippedFiles: 0, refusedFiles: 0 },
+            },
+            { id: "i3", entry: "raw", path: "/Volumes/lab/raw", isDir: true, state: { kind: "unreachable", reason: "absent" } },
+            { id: "i4", entry: "keys", path: "/data/.secrets/keys", isDir: true, state: { kind: "refused", rule: "dot_segment" } },
+            { id: "i5", entry: "meta.tsv", path: "/data/trial/meta.tsv", isDir: false, state: { kind: "new" } },
+        ],
+        total: 7,
+    },
+    staging: {
+        source: { ...mockLocalFilesSource, state: { kind: "staging", done: 412, total: 1840 }, sizeAlert: false, copyWarning: null },
+        items: [],
+        total: 0,
+    },
 };
