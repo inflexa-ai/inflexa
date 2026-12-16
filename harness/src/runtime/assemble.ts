@@ -51,7 +51,7 @@ import { createNoopLogger } from "../lib/console-logger.js";
 import { dbosClientFor } from "../execution/dbos-workflow-purger.js";
 import { registerSandboxStep, type SandboxStepDeps, type SandboxStepInput, type SandboxStepResult } from "../workflows/sandbox-step.js";
 import { registerDataProfileWorkflow, stopDataProfile, type DataProfileDeps, type DataProfileWorkflowInput } from "../tasks/data-profile.js";
-import { registerFileIndexMove } from "../tasks/file-index-move.js";
+import { moveFileIndexToProject, registerFileIndexMove, type FileIndexProjectMove, type FileIndexProjectMoveRefusal } from "../tasks/file-index-move.js";
 import {
     reconcileSourceProfiles,
     registerSourceProfileWorkflow,
@@ -464,6 +464,12 @@ export type CoreRuntime = {
      */
     readonly reconcileSourceProfiles: () => ResultAsync<string[], DbError>;
     /**
+     * Move the rows of an analysis in the file index to a project at once, for an embedder that moves the analysis to
+     * another project outside a turn. Gives the count of the rows that moved. An unsafe id, or the reserved id of an
+     * analysis, gives `invalid` and moves nothing.
+     */
+    readonly moveFileIndexToProject: (move: FileIndexProjectMove) => ResultAsync<number, FileIndexProjectMoveRefusal>;
+    /**
      * Approve a stored plan by its id and start its run with no model call. It runs over the deps that
      * reach the `execute_analysis` tool of the conversation agent, thus the approval and the tool launch
      * a plan the same way.
@@ -866,6 +872,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
                 params,
             ),
         reconcileSourceProfiles: () => reconcileSourceProfiles(conversation.pool),
+        moveFileIndexToProject: (move) => moveFileIndexToProject(conversation.pool, move),
         citationResolver,
         runs: {
             decisionsOf: async (runId) => unwrapOrThrow(await decisionsOf(conversation.pool, runId)),

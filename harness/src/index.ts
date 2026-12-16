@@ -677,6 +677,8 @@ export type {
 // The profile of a source (contract H2). An embedder reaches it through `CoreRuntime.triggerSourceProfile`,
 // `CoreRuntime.removeSourceProfile`, and `CoreRuntime.reconcileSourceProfiles`.
 export type { SourceProfileTrigger, SourceProfileTriggerParams, SourceProfileTriggerRefusal, SourceProfileWorkflowInput } from "./tasks/source-profile.js";
+// The move of the file index of an analysis to another project outside a turn: `CoreRuntime.moveFileIndexToProject`.
+export type { FileIndexProjectMove, FileIndexProjectMoveRefusal } from "./tasks/file-index-move.js";
 /**
  * The synthetic run id the data-profile workflow stamps onto its own frame — the profile has no run
  * row, so this literal is the only thing that identifies its work as the profile's.

@@ -16,7 +16,7 @@ import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import type { RunAuthorizer } from "../../execution/run-authorizer.js";
 import type { EmbeddingProvider } from "../../providers/types.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
-import { oldSearchTableExists, upsertFileIndexRows } from "../../state/file-index.js";
+import { oldSearchTableExists, searchFileIndex, upsertFileIndexRows } from "../../state/file-index.js";
 import { createVectorStore } from "../../state/vector-store.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
 import { createWorkspaceSearchTool, type WorkspaceSearchHit } from "../../tools/workspace/workspace-search.js";
@@ -26,6 +26,7 @@ import { searchIndexName } from "../../workspace/search-config.js";
 import {
     fileIndexMoveWorkflowId,
     fileIndexScopeMove,
+    moveFileIndexToProject,
     runFileIndexMoveBody,
     type FileIndexMoveDeps,
     type FileIndexMoveInput,
@@ -314,5 +315,56 @@ describe("the move of an old per-analysis table", () => {
         expect(rows).toEqual([{ project_id: "P" }]);
         expect(await DBOS.getWorkflowStatus(fileIndexMoveWorkflowId(a))).toBeNull();
         expect(authorized).not.toContain(a);
+    });
+});
+
+describe("the move of the file index to a project that an embedder names", () => {
+    /** The analyses whose rows a search of the project gives, for a reader of each analysis of the project. */
+    async function ownersIn(projectId: string): Promise<string[]> {
+        const hits = (
+            await searchFileIndex(pool, {
+                reach: { kind: "analysis", projectId, analysisId: `reader-of-${projectId}`, readable: { kind: "all" }, sourceIds: [] },
+                vector: [1, 0, 0],
+                text: "",
+                limit: 50,
+            })
+        )._unsafeUnwrap();
+        return [...new Set(hits.flatMap((hit) => (hit.owner.kind === "analysis" ? [hit.owner.analysisId] : [])))];
+    }
+
+    it("moves each row of the analysis at once: a search of the new project gives them, and a search of the old project gives none", async () => {
+        const a = rig.nextWorkflowId("an-");
+        const [before, after] = [rig.nextWorkflowId("p-"), rig.nextWorkflowId("p-")];
+        (
+            await upsertFileIndexRows(pool, { kind: "analysis", analysisId: a, projectId: before }, [
+                { type: "output", entry: "runs/r1/de/output/de.csv", embedding: [1, 0, 0] },
+                { type: "summary", entry: "runs/r1/de/output/summary.md", embedding: [1, 0, 0] },
+            ])
+        )._unsafeUnwrap();
+        expect(await ownersIn(before)).toEqual([a]);
+
+        const moved = await moveFileIndexToProject(pool, { analysisId: a, projectId: after });
+
+        expect(moved._unsafeUnwrap()).toBe(2);
+        expect(await ownersIn(after)).toEqual([a]);
+        expect(await ownersIn(before)).toEqual([]);
+        expect((await moveFileIndexToProject(pool, { analysisId: a, projectId: after }))._unsafeUnwrap()).toBe(0);
+    });
+
+    it.each([
+        ["an unsafe analysis id", (_a: string) => ({ analysisId: "../a", projectId: "p" }), "the analysisId of the scope is not a safe id"],
+        ["an unsafe project id", (a: string) => ({ analysisId: a, projectId: "p/q" }), "the projectId of the scope is not a safe id"],
+        ["the reserved analysis id", (_a: string) => ({ analysisId: "project", projectId: "p" }), "the id project is reserved for the project files"],
+    ])("refuses %s as invalid, and moves no row", async (_label, moveOf, reason) => {
+        const a = rig.nextWorkflowId("an-");
+        const before = rig.nextWorkflowId("p-");
+        (
+            await upsertFileIndexRows(pool, { kind: "analysis", analysisId: a, projectId: before }, [{ type: "output", entry: "x.csv", embedding: [1, 0, 0] }])
+        )._unsafeUnwrap();
+
+        const refused = await moveFileIndexToProject(pool, moveOf(a));
+
+        expect(refused._unsafeUnwrapErr()).toEqual({ kind: "invalid", reason });
+        expect(await ownersIn(before)).toEqual([a]);
     });
 });

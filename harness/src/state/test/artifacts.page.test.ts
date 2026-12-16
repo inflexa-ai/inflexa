@@ -519,21 +519,28 @@ async function seedSessionFolders(pool: Pool, analysisId: string, folders: numbe
     );
 }
 
-/** A querier that plans each statement with `EXPLAIN` and keeps its text and its total cost, and runs nothing. */
-function explainingQuerier(pool: Pool): { querier: Querier; plans: { text: string; cost: number }[] } {
-    const plans: { text: string; cost: number }[] = [];
+type PlanNode = { readonly "Total Cost": number; readonly "Parent Relationship"?: string; readonly Plans?: readonly PlanNode[] };
+
+/**
+ * A querier that plans each statement with `EXPLAIN`, keeps the total cost of the scan of the ledger rows, and runs
+ * nothing. The scan is the outer child of the delete: the top node also carries the cost of the delete of the file index
+ * in the `WITH` of the statement.
+ */
+function explainingQuerier(pool: Pool): { querier: Querier; costs: number[] } {
+    const costs: number[] = [];
     const querier: Querier = {
         query: async (config) => {
             const statement = typeof config === "string" ? { text: config, values: [] } : config;
-            const { rows } = await pool.query<{ "QUERY PLAN": [{ Plan: { "Total Cost": number } }] }>({
+            const { rows } = await pool.query<{ "QUERY PLAN": [{ Plan: PlanNode }] }>({
                 text: `EXPLAIN (FORMAT JSON) ${statement.text}`,
                 values: statement.values,
             });
-            plans.push({ text: statement.text, cost: rows[0]?.["QUERY PLAN"][0].Plan["Total Cost"] ?? Number.NaN });
+            const scan = rows[0]?.["QUERY PLAN"][0].Plan.Plans?.find((plan) => plan["Parent Relationship"] === "Outer");
+            costs.push(scan?.["Total Cost"] ?? Number.NaN);
             return { rows: [], rowCount: 0 };
         },
     };
-    return { querier, plans };
+    return { querier, costs };
 }
 
 describe("the session rows of the ledger", () => {
@@ -717,7 +724,7 @@ describe("the session rows of the ledger", () => {
         expect(folders.slice(300).every((folder) => kept.get(folder.split("/")[1] ?? "") === 2)).toBe(true);
     });
 
-    it("plans the delete of 1,000 folders at less than two times the cost of one folder", async () => {
+    it("plans the scan of the ledger under 1,000 folders at less than two times the cost of one folder", async () => {
         const analysisId = "session-a11";
         await seedSessionFolders(pool, analysisId, 200, ["derived/a.csv"]);
         await pool.query("ANALYZE cortex_artifacts");
@@ -732,10 +739,8 @@ describe("the session rows of the ledger", () => {
             )
         )._unsafeUnwrap();
 
-        // The call also deletes the rows of the file index, with one range scan for each folder. This test is about the ledger.
-        const costs = explained.plans.filter((plan) => plan.text.includes("cortex_artifacts")).map((plan) => plan.cost);
-        expect(costs).toHaveLength(2);
-        const [one, many] = costs;
+        expect(explained.costs).toHaveLength(2);
+        const [one, many] = explained.costs;
         expect(many).toBeLessThan(2 * (one ?? 0));
     });
 

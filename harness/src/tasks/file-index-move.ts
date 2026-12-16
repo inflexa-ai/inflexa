@@ -19,8 +19,9 @@
  */
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
-import { okAsync, type ResultAsync } from "neverthrow";
+import { errAsync, okAsync, type ResultAsync } from "neverthrow";
 
+import { scopeRefusal } from "../auth/scope.js";
 import type { AgentSession, RunSession } from "../auth/types.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import { allWithConcurrency } from "../lib/async-utils.js";
@@ -315,6 +316,24 @@ export function registerFileIndexMove(deps: FileIndexMoveDeps): { readonly workf
         name: FILE_INDEX_MOVE_WORKFLOW,
     });
     return { workflow, moveToScope: fileIndexScopeMove({ ...deps, workflow }) };
+}
+
+/** An analysis that an embedder moves to another project: the analysis and the project that it moves to. */
+export type FileIndexProjectMove = { readonly analysisId: string; readonly projectId: string };
+
+/** Why {@link moveFileIndexToProject} moved nothing: an id that a scope refuses ({@link scopeRefusal}), or the store. */
+export type FileIndexProjectMoveRefusal = { readonly kind: "invalid"; readonly reason: string } | { readonly kind: "store_failed"; readonly cause: DbError };
+
+/**
+ * Move each row of the analysis to the project at once, in one statement, and give the count of the rows that moved. An
+ * embedder calls it when it moves an analysis to another project outside a turn: the open of a turn and the approval of
+ * a plan make the same move, but only at their next call. The move of an old table that runs still writes its later rows
+ * under the project of its start, and the next open of a turn moves them.
+ */
+export function moveFileIndexToProject(pool: Querier, move: FileIndexProjectMove): ResultAsync<number, FileIndexProjectMoveRefusal> {
+    const reason = scopeRefusal({ kind: "analysis", analysisId: move.analysisId, projectId: move.projectId });
+    if (reason !== undefined) return errAsync({ kind: "invalid", reason });
+    return moveFileIndexOfAnalysis(pool, move.analysisId, move.projectId).mapErr((cause): FileIndexProjectMoveRefusal => ({ kind: "store_failed", cause }));
 }
 
 export type FileIndexScopeMoveDeps = {

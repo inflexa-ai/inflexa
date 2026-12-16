@@ -5,7 +5,8 @@
  *
  * A row has one owner: an analysis, under the project of the scope that wrote it, or a source, under no project. Its
  * natural key is the owner, the type, and the entry. Each accessor takes the querier of the caller, except the replace
- * of the profile rows of an owner, which opens its own transaction.
+ * of the profile rows of an owner, which opens its own transaction. The deletes of the rows of the session files are
+ * statement texts that the artifact ledger puts into its own delete.
  *
  * Each write that takes a set of rows sends one statement for each page of at most {@link FILE_INDEX_PAGE_ROWS} rows,
  * thus no statement grows with the count of the rows. A write skips each row whose entry breaks the check of the
@@ -355,64 +356,35 @@ export function deleteFileIndexOfSource(querier: Querier, sourceId: string): Res
 }
 
 /**
- * Delete the rows of the session files of an analysis at a list of entries, and give the count. A session file has an
- * `output` row that no run owns, thus a row of a run stays, the same as in the artifact ledger. Each statement takes
- * at most {@link FILE_INDEX_PAGE_ROWS} entries, and an empty list sends no statement.
+ * The delete of the rows of the session files of the analysis `$1` at the entries `$2` (`text[]`). A session file has
+ * an `output` row that no run owns, thus a row of a run stays, the same as in the artifact ledger. The ledger puts the
+ * text in the `WITH` of its own delete, thus one statement deletes the rows of the ledger and of the index, or neither.
  */
-export function deleteFileIndexSessionRows(querier: Querier, analysisId: string, entries: readonly string[]): ResultAsync<number, DbError> {
-    return pagesOf([...new Set(entries)]).reduce<ResultAsync<number, DbError>>(
-        (done, page) =>
-            done.andThen((count) =>
-                tryMutation("fileIndex.deleteSessionRows", async () => {
-                    const { rowCount } = await querier.query({
-                        text: `DELETE FROM cortex_file_index
-                               WHERE analysis_id = $1 AND type = 'output' AND entry = ANY($2::text[]) AND owner_kind IS DISTINCT FROM 'run'`,
-                        values: [analysisId, page],
-                    });
-                    return count + (rowCount ?? 0);
-                }),
-            ),
-        okAsync(0),
-    );
-}
+export const DELETE_FILE_INDEX_SESSION_ROWS_AT = `DELETE FROM cortex_file_index
+    WHERE analysis_id = $1 AND type = 'output' AND entry = ANY($2::text[]) AND owner_kind IS DISTINCT FROM 'run'`;
 
 /**
- * Delete the rows of the session files of an analysis under a list of folders, and give the count. A folder is a path
- * relative to the root of the analysis with no trailing slash, and a row is under it when its entry starts with the
- * folder and a slash. A row of a run stays. Each statement takes at most {@link FILE_INDEX_PAGE_ROWS} folders, and an
- * empty list sends no statement.
+ * The delete of the rows of the session files of the analysis `$1` under the folders `$2` (`text[]`), the same as
+ * {@link DELETE_FILE_INDEX_SESSION_ROWS_AT}. A folder is a path relative to the root of the analysis with no trailing
+ * slash, and a row is under it when its entry starts with the folder and a slash.
  *
  * Each folder is one range scan of the key `(analysis_id, type, entry)`. The entry is `COLLATE "C"`, and `0` is the
  * character after `/`, thus the range from `<folder>/` to `<folder>0` holds exactly the entries under the folder. The
  * `OFFSET 0` keeps the scan of each folder a separate subquery: as a join, the planner can compare each session row
- * of the analysis with each folder of the page.
+ * of the analysis with each folder of the list.
  */
-export function deleteFileIndexSessionRowsUnder(querier: Querier, analysisId: string, folders: readonly string[]): ResultAsync<number, DbError> {
-    return pagesOf([...new Set(folders)]).reduce<ResultAsync<number, DbError>>(
-        (done, page) =>
-            done.andThen((count) =>
-                tryMutation("fileIndex.deleteSessionRowsUnder", async () => {
-                    const { rowCount } = await querier.query({
-                        text: `DELETE FROM cortex_file_index
-                               WHERE id = ANY(ARRAY(
-                                   SELECT under.id FROM unnest($2::text[]) AS d(folder)
-                                   CROSS JOIN LATERAL (
-                                       SELECT id FROM cortex_file_index
-                                       WHERE analysis_id = $1 AND type = 'output'
-                                         AND entry > (d.folder || '/') AND entry < (d.folder || '0')
-                                         AND owner_kind IS DISTINCT FROM 'run'
-                                       OFFSET 0
-                                   ) AS under
-                               ))
-                                 AND owner_kind IS DISTINCT FROM 'run'`,
-                        values: [analysisId, page],
-                    });
-                    return count + (rowCount ?? 0);
-                }),
-            ),
-        okAsync(0),
-    );
-}
+export const DELETE_FILE_INDEX_SESSION_ROWS_UNDER = `DELETE FROM cortex_file_index
+    WHERE id = ANY(ARRAY(
+        SELECT under.id FROM unnest($2::text[]) AS d(folder)
+        CROSS JOIN LATERAL (
+            SELECT id FROM cortex_file_index
+            WHERE analysis_id = $1 AND type = 'output'
+              AND entry > (d.folder || '/') AND entry < (d.folder || '0')
+              AND owner_kind IS DISTINCT FROM 'run'
+            OFFSET 0
+        ) AS under
+    ))
+      AND owner_kind IS DISTINCT FROM 'run'`;
 
 /** Move each row of an analysis that names another project to `projectId`, in one statement, and give the count. */
 export function moveFileIndexOfAnalysis(querier: Querier, analysisId: string, projectId: string): ResultAsync<number, DbError> {

@@ -11,12 +11,11 @@ import type { Pool } from "pg";
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { forgetMigrations, withSchema } from "../../__tests__/setup/postgres.js";
 import { searchIndexName } from "../../workspace/search-config.js";
+import { deleteSessionArtifacts, deleteSessionArtifactsUnder, upsertSessionArtifact } from "../artifacts.js";
 import type { Querier } from "../db.js";
 import {
     deleteFileIndexOfAnalysis,
     deleteFileIndexOfSource,
-    deleteFileIndexSessionRows,
-    deleteFileIndexSessionRowsUnder,
     dropOldSearchTable,
     FILE_INDEX_HIT_DESCRIPTION_CHARS,
     FILE_INDEX_PAGE_ROWS,
@@ -459,15 +458,8 @@ describe("the delete of the rows of the session files", () => {
         ]);
         await write(B, [sessionFile("notes/a.md")]);
 
-        const deleted = await deleteFileIndexSessionRows(pool, "a", [
-            "notes/a.md",
-            "notes/b.md",
-            "notes/early.md",
-            "runs/r1/de/output/x.csv",
-            "notes/absent.md",
-        ]);
+        (await deleteSessionArtifacts(pool, "a", ["notes/a.md", "notes/b.md", "notes/early.md", "runs/r1/de/output/x.csv", "notes/absent.md"]))._unsafeUnwrap();
 
-        expect(deleted._unsafeUnwrap()).toBe(3);
         expect((await stored()).map((row) => [row.owner, row.type, row.entry])).toEqual([
             ["a", "input", "notes/a.md"],
             ["a", "output", "notes/kept.md"],
@@ -493,25 +485,52 @@ describe("the delete of the rows of the session files", () => {
         ]);
         await write(B, [sessionFile("conversation-sessions/t-1/derived/a.csv")]);
 
-        const deleted = await deleteFileIndexSessionRowsUnder(pool, "a", ["conversation-sessions/t-1", "report-sessions/t_1"]);
+        (await deleteSessionArtifactsUnder(pool, "a", ["conversation-sessions/t-1", "report-sessions/t_1"]))._unsafeUnwrap();
 
-        expect(deleted._unsafeUnwrap()).toBe(3);
         expect((await stored()).map((row) => [row.owner, row.entry])).toEqual([
             ...[...outside, "conversation-sessions/t-1/run.csv"].sort((x, y) => Buffer.compare(Buffer.from(x), Buffer.from(y))).map((entry) => ["a", entry]),
             ["b", "conversation-sessions/t-1/derived/a.csv"],
         ]);
     });
 
-    it("sends one statement for each page of entries or of folders, and none for an empty list", async () => {
+    it("keeps the ledger rows and the index rows when the delete of the index rows fails, with a pool as the querier", async () => {
+        const files = ["notes/b.md", "report-sessions/t-1/derived/a.csv"];
+        for (const path of files) {
+            (
+                await upsertSessionArtifact(pool, { analysisId: "a", path, hash: "sha256:x", size: 1, owner: { kind: "thread", threadId: "t-1" } })
+            )._unsafeUnwrap();
+        }
+        await write(
+            A,
+            files.map((entry) => sessionFile(entry)),
+        );
+        await pool.query(
+            "CREATE FUNCTION refuse_the_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the index refuses the delete'; END $$",
+        );
+        await pool.query("CREATE TRIGGER refuse_the_delete BEFORE DELETE ON cortex_file_index FOR EACH ROW EXECUTE FUNCTION refuse_the_delete()");
+
+        const under = await deleteSessionArtifactsUnder(pool, "a", ["report-sessions/t-1"]);
+        const at = await deleteSessionArtifacts(pool, "a", ["notes/b.md"]);
+
+        const ledger = await pool.query<{ path: string }>("SELECT path FROM cortex_artifacts WHERE analysis_id = 'a' ORDER BY path");
+        expect(ledger.rows.map((row) => row.path)).toEqual(files);
+        expect((await stored()).map((row) => row.entry)).toEqual(files);
+        expect(under._unsafeUnwrapErr()).toMatchObject({ type: "mutation_failed", op: "artifacts.deleteSessionArtifactsUnder" });
+        expect(under._unsafeUnwrapErr().cause).toMatchObject({ message: "the index refuses the delete" });
+        expect(at._unsafeUnwrapErr()).toMatchObject({ type: "mutation_failed", op: "artifacts.deleteSessionArtifacts" });
+        expect(at._unsafeUnwrapErr().cause).toMatchObject({ message: "the index refuses the delete" });
+    });
+
+    it("sends one statement for the ledger and the index of a list longer than a page, and none for an empty list", async () => {
         const counted = countingQuerier(pool);
         const many = Array.from({ length: FILE_INDEX_PAGE_ROWS * 2 + 1 }, (_, n) => `notes/f${n}`);
 
-        (await deleteFileIndexSessionRows(counted.querier, "a", many))._unsafeUnwrap();
-        (await deleteFileIndexSessionRowsUnder(counted.querier, "a", many))._unsafeUnwrap();
-        (await deleteFileIndexSessionRows(counted.querier, "a", []))._unsafeUnwrap();
-        (await deleteFileIndexSessionRowsUnder(counted.querier, "a", []))._unsafeUnwrap();
+        (await deleteSessionArtifacts(counted.querier, "a", many))._unsafeUnwrap();
+        (await deleteSessionArtifactsUnder(counted.querier, "a", many))._unsafeUnwrap();
+        (await deleteSessionArtifacts(counted.querier, "a", []))._unsafeUnwrap();
+        (await deleteSessionArtifactsUnder(counted.querier, "a", []))._unsafeUnwrap();
 
-        expect(counted.calls()).toBe(6);
+        expect(counted.calls()).toBe(2);
     });
 
     it("plans the delete under 500 folders as one range scan of the key for each folder", async () => {
@@ -537,7 +556,7 @@ describe("the delete of the rows of the session files", () => {
         };
 
         const folders = Array.from({ length: 500 }, (_, n) => `conversation-sessions/t-${n + 1}`);
-        (await deleteFileIndexSessionRowsUnder(explaining, "a", folders))._unsafeUnwrap();
+        (await deleteSessionArtifactsUnder(explaining, "a", folders))._unsafeUnwrap();
 
         expect(plans).toHaveLength(1);
         const plan = plans[0] ?? "";
