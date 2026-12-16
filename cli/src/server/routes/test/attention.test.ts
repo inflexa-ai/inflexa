@@ -194,6 +194,7 @@ function appOver(
                 healFarm: () => Promise.reject(new Error("unused")),
                 approvePlan: () => errAsync({ type: "thread_not_found" }),
                 moveLegacySiblings: () => undefined,
+                passSources: () => undefined,
                 ...runOpts,
             }),
         );

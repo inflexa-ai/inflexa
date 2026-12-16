@@ -96,6 +96,14 @@ describe("the source rules", () => {
         expect((await person(join(base, "ref")))._unsafeUnwrap().realPath).toBe(join(top, "data", "other"));
     });
 
+    test("A path that the records cannot name is refused: a control character, a bidi mark, a backslash, or more than 1024 bytes", async () => {
+        for (const name of ["new\nline", "rtl\u202emark", "back\\slash"]) {
+            mkdirSync(join(top, "data", name));
+            expect((await person(join(top, "data", name)))._unsafeUnwrapErr()).toBe("path_rule");
+        }
+        expect((await person(join(top, "data", "x".repeat(1100))))._unsafeUnwrapErr()).toBe("path_rule");
+    });
+
     test("a relative path of a person is refused, because only the agent has a folder to join it to", async () => {
         expect((await person("data/trial"))._unsafeUnwrapErr()).toBe("unresolved");
     });
@@ -106,5 +114,11 @@ describe("the rules that read no disk", () => {
         expect(stringRuleOf(home, folders)).toBe("root_or_home");
         expect(stringRuleOf(join(top, "data", "trial", ".inflexa", "analyses", "qc"), folders)).toBe("dot_segment");
         expect(stringRuleOf(join(top, "data", "trial", "counts"), folders)).toBeNull();
+    });
+
+    test("The data root and the config folder show the rule of the folders of Inflexa, and a control character the path rule", () => {
+        expect(stringRuleOf(dataRoot, folders)).toBe("protected_folder");
+        expect(stringRuleOf(config, folders)).toBe("protected_folder");
+        expect(stringRuleOf(join(top, "data", "a\u0007b"), folders)).toBe("path_rule");
     });
 });

@@ -25,6 +25,7 @@ import { resolveHarnessConfig, resolveModelConnection } from "../modules/harness
 import { bootHarnessRuntime, describeBootError, type HarnessBootError, type HarnessRuntime } from "../modules/harness/runtime.ts";
 import { ensureProxyReady } from "../modules/infra/setup.ts";
 import { collectStoreDebris } from "../modules/libs/store.ts";
+import { sourceStoreOf, sourceWork } from "./source_queue.ts";
 
 /**
  * The boot of the harness runtime inside the server, as the routes see it. `R` is the handle that a route gets
@@ -87,7 +88,11 @@ export type BootProgressOpts = {
 export const DEFAULT_SERVER_BOOT_OPTS: Omit<ServerBootOpts, "missingSetup" | "postgresJob"> = {
     boot: bootServerRuntime,
     now: () => new Date(),
-    onReady: collectDebrisAtReady,
+    onReady: (runtime) => {
+        collectDebrisAtReady();
+        // In the background: each route serves during the start sweep, and the queues of the sources start after it.
+        void sourceWork.start({ store: sourceStoreOf(runtime.pool), profiles: runtime.sourceProfiles });
+    },
     onSettle: () => undefined,
 };
 
@@ -244,7 +249,8 @@ async function bootServerRuntime(
     const config = resolveHarnessConfig();
     if (config.configError) return err(fromHarnessBootError({ type: "harness_config_invalid", issues: config.configError.issues }));
 
-    return (await bootHarnessRuntime({ config, makeSessionPagePublisher })).mapErr(fromHarnessBootError);
+    const queueSourcePass = (sourceId: string): void => void sourceWork.pass(sourceId, "attach");
+    return (await bootHarnessRuntime({ config, makeSessionPagePublisher, queueSourcePass })).mapErr(fromHarnessBootError);
 }
 
 /**

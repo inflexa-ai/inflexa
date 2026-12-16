@@ -62,15 +62,15 @@ and its logic-local types. The routes of the local server call its logic.
   derivations, the statements, the crypto primitives, and the sidecar schema —
   comes from `@inflexa-ai/prov-kernel`; the recorder owns only the lifecycle
   around it.
-- **`staging/`** — it puts the analysis input files under the `data/` root of the
-  analysis workspace. It reads no file content, and it writes the
-  `StagedInput` manifest, whose summary the data-profile trigger accepts.
+- **`staging/`** — the sources of a project: the source rules, the clone or the
+  copy of an open file, and the pass that stages a source into its root under
+  the sources dir and writes the records of its staged files.
 
 ## Shared infrastructure
 
 - **`src/server/`** — the local server: `inflexa serve`, the HTTP routes of each
   domain, the boot of the runtime, the stop, and the coordination that one process
-  needs (the turn registry, the busy gate, the profile queue).
+  needs (the turn registry, the busy gate, the queues of the sources).
 - **`src/client/`** — the HTTP client of the local server: the discovery, the
   start of a server, the fetchers, and the actions of the `instance` commands
   and of the `server` commands. A message goes to `POST {T}/chat`, which answers

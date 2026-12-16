@@ -3,7 +3,7 @@ import { randomUUIDv7 } from "bun";
 import { posix } from "node:path";
 import { err, ok, type Result } from "neverthrow";
 import { tryMutation, withTransaction } from "./util.ts";
-import { PROJECT_COLS, projectFromRow, type ProjectRow, type SourceRef, underPathSql } from "./primary_query.ts";
+import { PROJECT_COLS, projectFromRow, type ProjectRow, refusesSourceCap, sourceCapOf, type SourceRef, underPathSql } from "./primary_query.ts";
 import type { TransferKind, TransferPhase } from "../types/store.ts";
 import type { DbError } from "./errors.ts";
 import type { Anchor, AnchorId } from "../types/anchor.ts";
@@ -101,9 +101,6 @@ export function deleteAnchor(id: string): Result<number, DbError> {
 
 // --- Data model: analyses ---
 
-/** The count of sources that a sandbox mounts, and thus the most links that an attach leaves in a project. */
-const SOURCE_LIMIT = 64;
-
 /** The refusal of an attach that would pass the limit of sources of a project. It writes nothing. */
 export type TooManySources = {
     type: "too_many_sources";
@@ -153,7 +150,11 @@ export function insertAnalysis(
                 if (target === null) return null;
 
                 const request = distinctByPath(sources);
-                const cap = readSourceCap(conn, target.project.id, request);
+                const cap = sourceCapOf(
+                    conn,
+                    target.project.id,
+                    request.map((source) => source.path),
+                );
                 if (refusesSourceCap(cap)) return { type: "too_many_sources", ...cap };
 
                 if (target.created) insertProjectRow(conn, target.project);
@@ -182,6 +183,9 @@ export function insertAnalysis(
     );
 }
 
+/** The folder of an anchor and the row of its project, or the NULL columns of the `LEFT JOIN` when the folder has no project. */
+type FolderHomeRow = { cached_path: string } & (ProjectRow | { [K in keyof ProjectRow]: null });
+
 /**
  * The project of a new analysis, read in the transaction of the insert: the named project, else the project of
  * the folder, else a new folder project that the caller inserts after the cap check. `null` when the named project
@@ -196,17 +200,15 @@ function resolveAnalysisProject(
         const row = conn.query<ProjectRow, [string]>(`SELECT ${PROJECT_COLS} FROM projects WHERE id = ?`).get(choice.projectId);
         return row ? { project: projectFromRow(row), created: false } : null;
     }
-    // One statement gives the folder of the anchor and its project. An anchor row that is gone gives no row: the
-    // insert of the project then fails on its foreign key, the same as the insert of the analysis would.
+    // One statement gives the folder of the anchor and the row of its project, NULL columns when the folder has no
+    // project. An anchor row that is gone gives no row: the insert of the project then fails on its foreign key, the
+    // same as the insert of the analysis would.
     const home = conn
-        .query<{ cached_path: string; project_id: string | null }, [string]>(
-            "SELECT n.cached_path, p.id AS project_id FROM anchors n LEFT JOIN projects p ON p.anchor_id = n.id WHERE n.id = ?",
+        .query<FolderHomeRow, [string]>(
+            `SELECT n.cached_path, p.* FROM anchors n LEFT JOIN (SELECT ${PROJECT_COLS} FROM projects) p ON p.anchor_id = n.id WHERE n.id = ?`,
         )
         .get(analysis.anchorId);
-    if (home?.project_id) {
-        const row = conn.query<ProjectRow, [string]>(`SELECT ${PROJECT_COLS} FROM projects WHERE id = ?`).get(home.project_id);
-        if (row) return { project: projectFromRow(row), created: false };
-    }
+    if (home !== null && home.id !== null) return { project: projectFromRow(home), created: false };
     const folderName = home ? posix.basename(home.cached_path) : "";
     return {
         project: {
@@ -330,32 +332,6 @@ function distinctByPath(sources: readonly SourceRef[]): SourceRef[] {
 }
 
 /**
- * The cap read of an attach, in one statement, inside the `IMMEDIATE` transaction of the caller and before its
- * writes: the links of the project, and the distinct paths of the request that the project does not hold. The
- * write lock of the transaction makes the read a guard: no other attach adds a link before the commit.
- */
-function readSourceCap(conn: Database, projectId: string, sources: readonly SourceRef[]): { current: number; requested: number } {
-    const row = conn
-        .query<{ current: number; requested: number }, [string, string]>(
-            `SELECT (SELECT COUNT(*) FROM project_sources WHERE project_id = ?1) AS current, COUNT(*) AS requested
-             FROM (SELECT DISTINCT value AS path FROM json_each(?2)) r
-             WHERE NOT EXISTS (SELECT 1 FROM sources s JOIN project_sources ps ON ps.project_id = ?1 AND ps.source_id = s.id
-                               WHERE s.path = r.path)`,
-        )
-        .get(projectId, JSON.stringify(sources.map((source) => source.path)));
-    // A bare aggregate with no GROUP BY always yields one row, thus the fallback cannot run.
-    return row ?? { current: 0, requested: 0 };
-}
-
-/**
- * Whether an attach passes the limit. A request of paths that the project holds passes at each count, thus a
- * project that migration 14 left above the limit accepts an attach of its own sources and refuses each new one.
- */
-function refusesSourceCap(cap: { current: number; requested: number }): boolean {
-    return cap.requested > 0 && cap.current + cap.requested > SOURCE_LIMIT;
-}
-
-/**
  * The writes of an attach, with a fixed count of statements whatever the count of paths: one upsert of the
  * sources, then one insert of the links. An existing path keeps its id and takes the kind of this attach. An
  * existing link keeps its `attached_at`, thus a repeated attach changes no order. It writes no `source_states` row.
@@ -395,7 +371,11 @@ export function attachSources(projectId: ProjectId, sources: readonly SourceRef[
         () =>
             tryMutation("attachSources", (conn): AttachSourcesOutcome => {
                 const request = distinctByPath(sources);
-                const cap = readSourceCap(conn, projectId, request);
+                const cap = sourceCapOf(
+                    conn,
+                    projectId,
+                    request.map((source) => source.path),
+                );
                 if (refusesSourceCap(cap)) return { type: "too_many_sources", ...cap };
                 return { type: "attached", ...cap, sources: writeSources(conn, projectId, request, Date.now()) };
             }),
@@ -415,6 +395,21 @@ function deleteOrphanSources(conn: Database, ids: readonly string[]): string[] {
         )
         .all(JSON.stringify(ids))
         .map((r) => r.id);
+}
+
+/**
+ * The source rows of the start sweep: deletes each source that no link holds, in one statement with the guard in
+ * the statement, the same as a detach. Thus a concurrent attach either keeps the row or makes a new source. Their
+ * states and reports go by the cascade. Returns the ids of the deleted rows, whose leftovers the caller cleans up.
+ */
+export function deleteSourcesWithNoProject(): Result<string[], DbError> {
+    return tryMutation("deleteSourcesWithNoProject", (conn) => {
+        // The statement returns `id` by name, so the row shape below holds.
+        return conn
+            .query<{ id: string }, []>("DELETE FROM sources WHERE NOT EXISTS (SELECT 1 FROM project_sources ps WHERE ps.source_id = sources.id) RETURNING id")
+            .all()
+            .map((r) => r.id);
+    });
 }
 
 /**

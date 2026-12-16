@@ -6,6 +6,8 @@ import {
     type AnalysisPurgeOutcome,
     type DataProfileSummary,
     type DbError as PgError,
+    type FileIndexProjectMove,
+    type FileIndexProjectMoveRefusal,
     type LatestRunSummary,
 } from "@inflexa-ai/harness";
 import type { BuiltinProvFormat } from "@inflexa-ai/tsprov";
@@ -80,7 +82,8 @@ import { present } from "../../lib/present.ts";
 import { toProjectView } from "./projects.ts";
 import { copyWarningOf, DEFAULT_COPY_PROBE_OPTS, type CopyProbeOpts } from "../../modules/staging/clone.ts";
 import { checkSourcePaths } from "../../modules/staging/rules.ts";
-import { sourceRefused, tooManySources } from "./sources.ts";
+import { MAX_REQUEST_PATHS, sourceRefused, tooManySources } from "./sources.ts";
+import { sourceWork, type SourceWork } from "../source_queue.ts";
 
 /** How many existence checks of the anchor folders of a page run at one time. */
 const DISK_READ_WIDTH = 8;
@@ -94,6 +97,8 @@ export type AnalysisRouteOpts<R extends PoolRuntime = HarnessRuntime> = {
     readonly busyReasons: (analysisIds: readonly string[], runtime: R | null) => Promise<BusyReason[]>;
     /** The reads of the check that a move keeps the analyses of a project on one file system. */
     readonly joinCheck: JoinCheckOpts;
+    /** Move the rows of the analysis in the file index of the harness to its new project. */
+    readonly moveFileIndex: (runtime: R, move: FileIndexProjectMove) => ResultAsync<number, FileIndexProjectMoveRefusal>;
     /** Whether the analysis has a workspace folder on disk now. An unlocatable anchor folder reads as none. */
     readonly hasWorkspaceOnDisk: (analysis: Analysis) => Promise<boolean>;
     /** Drain the in-memory provenance appends into the stored chain. `false` when the flush could not run. */
@@ -113,6 +118,7 @@ export type AnalysisRouteOpts<R extends PoolRuntime = HarnessRuntime> = {
 export const DEFAULT_ANALYSIS_ROUTE_OPTS: AnalysisRouteOpts = {
     busyReasons: (analysisIds, runtime) => workspaceBusyReasons(analysisIds, runtime),
     joinCheck: DEFAULT_JOIN_CHECK_OPTS,
+    moveFileIndex: (runtime, move) => runtime.moveFileIndexToProject(move),
     hasWorkspaceOnDisk: (analysis) =>
         locateExistingOutputDir(analysis).match(
             (dir) => dir !== null,
@@ -162,6 +168,8 @@ export type AnalysisListOpts<R extends PoolRuntime = HarnessRuntime> = {
     readonly joinCheck: JoinCheckOpts;
     /** The reads of the copy warning of the sources of a creation. */
     readonly copyProbe: CopyProbeOpts;
+    /** The queues of the sources: a creation with sources queues the pass of each one. */
+    readonly work: Pick<SourceWork, "pass">;
 };
 
 /** The production {@link AnalysisListOpts}. */
@@ -174,6 +182,7 @@ export const DEFAULT_ANALYSIS_LIST_OPTS: AnalysisListOpts = {
     hasRunningTurn,
     joinCheck: DEFAULT_JOIN_CHECK_OPTS,
     copyProbe: DEFAULT_COPY_PROBE_OPTS,
+    work: sourceWork,
 };
 
 const sortQuery = z.enum(["activity", "created"] satisfies AnalysisSort[]);
@@ -182,7 +191,7 @@ const createBody = z.object({
     name: z.string(),
     folder: absolutePath,
     project: z.string().optional(),
-    sources: z.array(absolutePath).optional(),
+    sources: z.array(absolutePath).max(MAX_REQUEST_PATHS).optional(),
 });
 
 const resolveBody = z.object({
@@ -193,7 +202,7 @@ const resolveBody = z.object({
     touch: z.boolean().optional(),
 });
 
-const cloneProbeBody = z.object({ folder: absolutePath, paths: z.array(absolutePath) });
+const cloneProbeBody = z.object({ folder: absolutePath, paths: z.array(absolutePath).min(1).max(MAX_REQUEST_PATHS) });
 
 const patchBody = z.object({
     name: z.string().optional(),
@@ -303,6 +312,7 @@ export function analysisCollectionRoutes<R extends PoolRuntime>(boot: ServerBoot
         }
         const created = await createAnalysis({ cwd: body.value.folder, name: name.value, sourcePaths: body.value.sources, projectId }, opts.joinCheck);
         if (created.isErr()) return createRefusal(c, created.error, body.value.project);
+        for (const source of created.value.sources) void opts.work.pass(source.id, "attach");
         const copyWarning = await copyWarningOf(
             created.value.sources.map((source) => source.path),
             opts.copyProbe,
@@ -617,21 +627,42 @@ async function moveAnalysis<R extends PoolRuntime>(
     if (held.isErr()) return internalError(c, held.error, "lock the project of the analysis");
     if (held.value === null) return apiError(c, "not_found", "Analysis not found.");
     try {
-        if (held.value.projectId === target) return null;
-        const busy = await opts.busyReasons([analysis.id], runtime);
-        const [firstBusy] = busy;
-        if (firstBusy !== undefined) return apiError(c, "busy", `Cannot move the analysis while ${describeBusyReason(firstBusy)}.`, { reasons: busy });
-        const anchor = getAnchor(analysis.anchorId);
-        if (anchor.isErr()) return internalError(c, anchor.error, "read the folder of the analysis");
-        if (anchor.value !== null) {
-            const other = await folderOnOtherFileSystem(target, anchor.value.cachedPath, opts.joinCheck);
-            if (other.isErr()) return internalError(c, other.error, "read the folders of the project");
-            if (other.value !== null) return otherFileSystem(c, other.value);
+        if (held.value.projectId !== target) {
+            const busy = await opts.busyReasons([analysis.id], runtime);
+            const [firstBusy] = busy;
+            if (firstBusy !== undefined) return apiError(c, "busy", `Cannot move the analysis while ${describeBusyReason(firstBusy)}.`, { reasons: busy });
+            const anchor = getAnchor(analysis.anchorId);
+            if (anchor.isErr()) return internalError(c, anchor.error, "read the folder of the analysis");
+            if (anchor.value !== null) {
+                const other = await folderOnOtherFileSystem(target, anchor.value.cachedPath, opts.joinCheck);
+                if (other.isErr()) return internalError(c, other.error, "read the folders of the project");
+                if (other.value !== null) return otherFileSystem(c, other.value);
+            }
+            const updated = updateAnalysisProject(analysis.id, target);
+            if (updated.isErr()) return internalError(c, updated.error, "set the project of the analysis");
+            if (updated.value === null) return apiError(c, "not_found", "Project not found.");
+            if (updated.value === 0) return apiError(c, "not_found", "Analysis not found.");
+        } else if (runtime === null || (await opts.busyReasons([analysis.id], runtime)).length > 0) {
+            // A move into its own project only moves the index again. The open of the work of a busy analysis moved
+            // its index, and a move now can deadlock with the index writes of that work.
+            return null;
         }
-        const updated = updateAnalysisProject(analysis.id, target);
-        if (updated.isErr()) return internalError(c, updated.error, "set the project of the analysis");
-        if (updated.value === null) return apiError(c, "not_found", "Project not found.");
-        if (updated.value === 0) return apiError(c, "not_found", "Analysis not found.");
+        // The locks still hold, thus no turn of the analysis opens on the index of the old project. A move into the
+        // project that the analysis has already moves the index again, thus it repairs a move that failed. With no
+        // runtime, or after a failed move, the harness moves the index at the next turn open or plan approval.
+        if (runtime !== null) {
+            const moved = await opts.moveFileIndex(runtime, { analysisId: analysis.id, projectId: target });
+            if (moved.isErr())
+                getLogger("server").warn(
+                    { err: moved.error, analysisId: analysis.id },
+                    "the file index of a moved analysis keeps its old project until its next turn",
+                );
+            else if (moved.value > 0)
+                getLogger("server").info(
+                    { analysisId: analysis.id, projectId: target, rows: moved.value },
+                    "moved the file index of an analysis to its project",
+                );
+        }
         return null;
     } finally {
         held.value.release();

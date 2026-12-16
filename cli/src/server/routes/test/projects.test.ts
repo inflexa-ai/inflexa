@@ -18,8 +18,17 @@ import { projectRoutes } from "../projects.ts";
 import { anyOf } from "../../../test_support/matchers.ts";
 
 // The routes alone, with no app and no bearer check: `app.test.ts` covers those. A test that computes on a body
-// parses the fields that it reads. A key beyond them stays on the parsed value.
-const routes = projectRoutes();
+// parses the fields that it reads. A key beyond them stays on the parsed value. The queues of the sources are a
+// list of the cleanups that a delete queued.
+const removed: string[] = [];
+const routes = projectRoutes({
+    work: {
+        remove: (sourceId) => {
+            removed.push(sourceId);
+            return Promise.resolve();
+        },
+    },
+});
 
 const projectBody = z.looseObject({ id: z.string(), name: z.string(), createdAt: z.string() });
 const projectPageBody = z.looseObject({ projects: z.array(z.looseObject({ name: z.string(), analysisCount: z.number() })), hasMore: z.boolean() });
@@ -30,6 +39,7 @@ function post(body: unknown): Promise<Response> {
 
 beforeEach(() => {
     freshDb();
+    removed.length = 0;
 });
 
 describe("POST /api/v1/projects", () => {
@@ -189,7 +199,7 @@ describe("DELETE /api/v1/projects/:projectId", () => {
         expect(analysisIds.map((id) => getAnalysis(id)._unsafeUnwrap()?.projectId)).toEqual([project.id, project.id]);
     });
 
-    test("scenario: an empty project goes with its source, a source of another project stays, and 404 after", async () => {
+    test("scenario: an empty project goes with its source, whose cleanup is queued, a source of another project stays, and 404 after", async () => {
         const project = projectBody.parse(await jsonBody(post({ name: "Liver" })));
         const other = projectBody.parse(await jsonBody(post({ name: "Kidney" })));
         const own = { id: randomUUIDv7(), path: "/data/liver/counts", isDir: true };
@@ -201,6 +211,7 @@ describe("DELETE /api/v1/projects/:projectId", () => {
 
         expect(deleted.status).toBe(200);
         expect(await deleted.json()).toEqual({ deleted: true });
+        expect(removed).toEqual([own.id]);
         expect(
             listSourceRefsOfProject(other.id, 10)
                 ._unsafeUnwrap()

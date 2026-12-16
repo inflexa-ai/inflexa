@@ -9,6 +9,7 @@ import {
     attachSources,
     clearProfilePending,
     createProject,
+    deleteSourcesWithNoProject,
     detachSource,
     insertAnchor,
     markProfilePending,
@@ -20,15 +21,17 @@ import {
 import {
     countSourcesUnder,
     getProjectSource,
+    getSource,
     getSourceReport,
     getSourceState,
     getViewSource,
-    listOrphanSources,
     listPendingProfiles,
     listSourceIds,
     listSourceRefsOfProject,
     listSourcesOfProject,
     listViewSources,
+    readSourceCap,
+    refusesSourceCap,
     type SourceRef,
 } from "../primary_query.ts";
 import { asStr256 } from "../../lib/types.ts";
@@ -268,6 +271,68 @@ describe("attachSources", () => {
     });
 });
 
+describe("the cap read of a proposed attach", () => {
+    test("a path that the project holds does not count, and a new path given two times counts once", () => {
+        const p1 = newProjectId("P1");
+        for (let i = 0; i < 3; i++) linkAt(p1, `s${i}`, `/data/f${i}`, i);
+
+        expect(readSourceCap(p1, ["/data/f0", "/data/new", "/data/new"])._unsafeUnwrap()).toEqual({ current: 3, requested: 1 });
+    });
+
+    test("64 held sources and one new path give requested 1, which the cap refuses", () => {
+        const p1 = newProjectId("P1");
+        for (let i = 0; i < 64; i++) linkAt(p1, `s${i}`, `/data/f${i}`, i);
+
+        const cap = readSourceCap(p1, ["/data/f0", "/data/new"])._unsafeUnwrap();
+
+        expect(cap).toEqual({ current: 64, requested: 1 });
+        expect(refusesSourceCap(cap)).toBe(true);
+    });
+
+    test("a migrated project of 70 links and a path that it holds give requested 0, which the cap accepts", () => {
+        const p1 = newProjectId("P1");
+        for (let i = 0; i < 70; i++) linkAt(p1, `s${i}`, `/data/f${i}`, i);
+
+        const cap = readSourceCap(p1, ["/data/f9"])._unsafeUnwrap();
+
+        expect(cap).toEqual({ current: 70, requested: 0 });
+        expect(refusesSourceCap(cap)).toBe(false);
+    });
+
+    test("the read gives the counts of the refusal of the attach, and writes nothing", () => {
+        const p1 = newProjectId("P1");
+        for (let i = 0; i < 60; i++) linkAt(p1, `s${i}`, `/data/f${i}`, i);
+        const request = [src("held", "/data/f0"), ...Array.from({ length: 5 }, (_, i) => src(`n${i}`, `/data/new${i}`))];
+
+        const cap = readSourceCap(
+            p1,
+            request.map((source) => source.path),
+        )._unsafeUnwrap();
+
+        expect(attachSources(p1, request)._unsafeUnwrap()).toEqual({ type: "too_many_sources", ...cap });
+        expect(count("SELECT COUNT(*) AS n FROM sources")).toBe(60);
+    });
+
+    test("the read is one statement, whatever the count of paths", () => {
+        const p1 = newProjectId("P1");
+        const statements = (n: number): number => {
+            const query = spyOn(conn, "query");
+            try {
+                readSourceCap(
+                    p1,
+                    Array.from({ length: n }, (_, i) => `/data/f${i}`),
+                )._unsafeUnwrap();
+                return query.mock.calls.length;
+            } finally {
+                query.mockRestore();
+            }
+        };
+
+        expect(statements(2)).toBe(1);
+        expect(statements(200)).toBe(1);
+    });
+});
+
 describe("detachSource", () => {
     test("the last detach deletes the row and returns its id", () => {
         const p1 = newProjectId("P1");
@@ -494,10 +559,35 @@ describe("the page of the sources of a project", () => {
         expect(JSON.stringify(item)).not.toContain("link-0");
     });
 
+    test("a source page gives the unreachable key of the report, and null for a JSON null, for a report with no key, and with no report", () => {
+        const p1 = newProjectId("P1");
+        linkAt(p1, "absent", "/data/absent", 4);
+        linkAt(p1, "reached", "/data/reached", 3);
+        linkAt(p1, "old", "/data/old", 2);
+        linkAt(p1, "first", "/data/first", 1);
+        writeSourceState("absent", "production", {
+            stagedBytes: 9,
+            reportJson: JSON.stringify({ counts: { files: 3 }, unreachable: "absent" }),
+        })._unsafeUnwrap();
+        writeSourceState("reached", "production", { stagedBytes: 9, reportJson: JSON.stringify({ counts: { files: 3 }, unreachable: null }) })._unsafeUnwrap();
+        writeSourceState("old", "production", { stagedBytes: 9, reportJson: JSON.stringify({ counts: { files: 3 } }) })._unsafeUnwrap();
+
+        const items = listSourcesOfProject(p1, "production", { limit: 10, offset: 0 })._unsafeUnwrap().items;
+
+        expect(items.map((item) => [item.source.id, item.lastPassUnreachable])).toEqual([
+            ["absent", "absent"],
+            ["reached", null],
+            ["old", null],
+            ["first", null],
+        ]);
+        expect(items.map((item) => item.lastPassCountsJson)).toEqual(['{"files":3}', '{"files":3}', '{"files":3}', null]);
+    });
+
     test("the plan sorts only in the subquery of project_sources, and searches the states and the reports after it", () => {
         const plan = planOf(
             `SELECT s.id, s.created_at, s.updated_at, s.path, s.is_dir, pg.attached_at,
-                    st.staged_bytes, st.profile_pending, st.refused_rule, json_extract(r.report, '$.counts') AS counts
+                    st.staged_bytes, st.profile_pending, st.refused_rule,
+                    json_extract(r.report, '$.counts') AS counts, json_extract(r.report, '$.unreachable') AS unreachable
              FROM (SELECT source_id, attached_at FROM project_sources WHERE project_id = ?1
                    ORDER BY attached_at DESC, source_id DESC LIMIT ?3 OFFSET ?4) pg
              JOIN sources s ON s.id = pg.source_id
@@ -536,16 +626,38 @@ describe("one source of a project", () => {
             attachedAt: 100,
             state: { stagedBytes: 9, profilePending: false, refusedRule: null },
             lastPassCountsJson: '{"files":3}',
+            lastPassUnreachable: null,
         });
         expect(getProjectSource(p2, "s1", "production")._unsafeUnwrap()?.attachedAt).toBe(200);
     });
 
-    test("a source with no state in the channel gives a null state and null counts", () => {
+    test("a source whose last pass did not reach it gives the unreachable key of its report, and a JSON null gives null", () => {
+        const p1 = newProjectId("P1");
+        linkAt(p1, "s1", "/data/one", 100);
+        writeSourceState("s1", "production", {
+            stagedBytes: 9,
+            reportJson: JSON.stringify({ counts: { files: 3 }, unreachable: "kind_changed" }),
+        })._unsafeUnwrap();
+        writeSourceState("s1", "development", { stagedBytes: 9, reportJson: JSON.stringify({ counts: { files: 3 }, unreachable: null }) })._unsafeUnwrap();
+
+        expect(getProjectSource(p1, "s1", "production")._unsafeUnwrap()).toMatchObject({
+            lastPassCountsJson: '{"files":3}',
+            lastPassUnreachable: "kind_changed",
+        });
+        expect(getProjectSource(p1, "s1", "development")._unsafeUnwrap()).toMatchObject({ lastPassCountsJson: '{"files":3}', lastPassUnreachable: null });
+    });
+
+    test("a source with no state in the channel gives a null state, null counts, and no unreachable key", () => {
         const p1 = newProjectId("P1");
         linkAt(p1, "s1", "/data/one", 100);
         markProfilePending("s1", "development")._unsafeUnwrap();
 
-        expect(getProjectSource(p1, "s1", "production")._unsafeUnwrap()).toMatchObject({ attachedAt: 100, state: null, lastPassCountsJson: null });
+        expect(getProjectSource(p1, "s1", "production")._unsafeUnwrap()).toMatchObject({
+            attachedAt: 100,
+            state: null,
+            lastPassCountsJson: null,
+            lastPassUnreachable: null,
+        });
     });
 
     test("a source of another project and an unknown id give null", () => {
@@ -559,13 +671,89 @@ describe("one source of a project", () => {
     });
 });
 
-describe("the reads of the start sweep", () => {
-    test("the orphan sources and the ids that name a row", () => {
+describe("the source row of a pass", () => {
+    test("a source gives its id, its path, and its kind, whatever its state, and a gone row gives null", () => {
+        const p1 = newProjectId("P1");
+        attach(p1, [src("dir", "/data/folder", true), src("file", "/data/one.csv")]);
+        writeSourceRefused("file", "production", "dot_segment")._unsafeUnwrap();
+
+        expect(getSource("dir")._unsafeUnwrap()).toEqual(src("dir", "/data/folder", true));
+        expect(getSource("file")._unsafeUnwrap()).toEqual(src("file", "/data/one.csv"));
+        expect(getSource("gone")._unsafeUnwrap()).toBeNull();
+    });
+
+    test("a detach of the last link makes the row of a queued pass gone", () => {
+        const p1 = newProjectId("P1");
+        attach(p1, [src("s1", "/data/counts")]);
+
+        detachSource(p1, "s1")._unsafeUnwrap();
+
+        expect(getSource("s1")._unsafeUnwrap()).toBeNull();
+    });
+});
+
+describe("the start sweep", () => {
+    function sourceAt(id: string, path: string): void {
+        conn.query("INSERT INTO sources (id, created_at, updated_at, path, is_dir) VALUES (?, 1, 1, ?, 0)").run(id, path);
+    }
+
+    test("the sweep deletes each source with no project, with its states and reports, and returns the ids", () => {
+        const p1 = newProjectId("P1");
+        const p2 = newProjectId("P2");
+        attach(p1, [src("linked", "/data/linked")]);
+        attach(p2, [src("shared", "/data/shared")]);
+        attach(p1, [src("shared", "/data/shared")]);
+        sourceAt("orphan-a", "/data/orphan-a");
+        sourceAt("orphan-b", "/data/orphan-b");
+        for (const channel of ["production", "development"] as const) {
+            writeSourceState("orphan-a", channel, { stagedBytes: 1, reportJson: "{}" })._unsafeUnwrap();
+            writeSourceState("linked", channel, { stagedBytes: 1, reportJson: "{}" })._unsafeUnwrap();
+        }
+
+        expect(deleteSourcesWithNoProject()._unsafeUnwrap().sort()).toEqual(["orphan-a", "orphan-b"]);
+
+        expect(sourcesByPath().map((s) => s.id)).toEqual(["linked", "shared"]);
+        expect(count("SELECT COUNT(*) AS n FROM source_states WHERE source_id = 'orphan-a'")).toBe(0);
+        expect(count("SELECT COUNT(*) AS n FROM source_reports WHERE source_id = 'orphan-a'")).toBe(0);
+        expect(count("SELECT COUNT(*) AS n FROM source_states WHERE source_id = 'linked'")).toBe(2);
+        expect(count("SELECT COUNT(*) AS n FROM source_reports WHERE source_id = 'linked'")).toBe(2);
+    });
+
+    test("the sweep with no source without a project deletes nothing", () => {
         const p1 = newProjectId("P1");
         attach(p1, [src("linked", "/data/linked")]);
-        conn.run("INSERT INTO sources (id, created_at, updated_at, path, is_dir) VALUES ('orphan', 1, 1, '/data/orphan', 0)");
 
-        expect(listOrphanSources()._unsafeUnwrap()).toEqual(["orphan"]);
+        expect(deleteSourcesWithNoProject()._unsafeUnwrap()).toEqual([]);
+        expect(sourcesByPath()).toEqual([{ id: "linked", path: "/data/linked" }]);
+    });
+
+    test("an attach before the sweep keeps the row, and an attach after the sweep makes a new source", () => {
+        const p1 = newProjectId("P1");
+        sourceAt("kept", "/data/kept");
+        sourceAt("swept", "/data/swept");
+        attach(p1, [src("kept-new-id", "/data/kept")]);
+
+        expect(deleteSourcesWithNoProject()._unsafeUnwrap()).toEqual(["swept"]);
+        attach(p1, [src("swept-new-id", "/data/swept")]);
+
+        expect(sourcesByPath()).toEqual([
+            { id: "kept", path: "/data/kept" },
+            { id: "swept-new-id", path: "/data/swept" },
+        ]);
+    });
+
+    test("the sweep scans the sources once and searches idx_project_sources_source for each row", () => {
+        const plan = planOf("DELETE FROM sources WHERE NOT EXISTS (SELECT 1 FROM project_sources ps WHERE ps.source_id = sources.id) RETURNING id");
+
+        expect(plan.filter((detail) => detail.startsWith("SCAN"))).toEqual(["SCAN sources"]);
+        expect(plan).toContain("SEARCH ps USING COVERING INDEX idx_project_sources_source (source_id=?)");
+    });
+
+    test("the ids that name a row", () => {
+        const p1 = newProjectId("P1");
+        attach(p1, [src("linked", "/data/linked")]);
+        sourceAt("orphan", "/data/orphan");
+
         expect(listSourceIds(["linked", "orphan", "gone", "linked"])._unsafeUnwrap()).toEqual(new Set(["linked", "orphan"]));
         expect(listSourceIds([])._unsafeUnwrap()).toEqual(new Set());
     });
