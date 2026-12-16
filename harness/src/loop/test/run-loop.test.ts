@@ -781,6 +781,30 @@ describe("runLoop — the round sink", () => {
         await expect(run).rejects.toThrow("overloaded");
         expect(rounds.flatMap((round) => round.messages.map((m) => m.role))).toEqual(["assistant", "tool", "user"]);
     });
+
+    it("gives no open round to the sink when a workflow cancel or ownership loss ends the run", async () => {
+        for (const error of [new DBOSErrors.DBOSWorkflowCancelledError("wf-1"), new DBOSErrors.DBOSWorkflowConflictError("wf-1")]) {
+            const rounds: AgentRound[] = [];
+            const { provider } = scriptedModel([reply([text("done")])]);
+            const { emit } = recordingEmit();
+
+            const run = runLoop(
+                agentWith([]),
+                [user("go")],
+                makeSession(),
+                options(provider, emit, {
+                    onRound: (round) => Promise.resolve(void rounds.push(round)),
+                    inbox: {
+                        take: ({ step }) => (step === 0 ? Promise.resolve([]) : Promise.reject(error)),
+                        adopt: () => undefined,
+                    },
+                }),
+            );
+
+            await expect(run).rejects.toBe(error);
+            expect(rounds).toEqual([]);
+        }
+    });
 });
 
 describe("runLoop — tool results", () => {

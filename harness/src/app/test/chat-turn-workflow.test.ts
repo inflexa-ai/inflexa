@@ -746,10 +746,8 @@ describe("a chat turn as a workflow", () => {
         const threadId = `thread-${rig.nextWorkflowId()}`;
 
         const turnId = await startTurn(threadId);
-        const ended = DBOS.retrieveWorkflow(turnId)
-            .getResult()
-            .catch(() => undefined);
-        const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
+        await waitUntil(() => parkedWrite);
+        const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended: executionLeft(turnId) });
         await handle.getResult();
 
         expect(toolRuns).toBe(1);
@@ -778,10 +776,8 @@ describe("a chat turn as a workflow", () => {
         let turnId = "";
         try {
             turnId = await startTurn(threadId);
-            const ended = DBOS.retrieveWorkflow(turnId)
-                .getResult()
-                .catch(() => undefined);
-            const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
+            await waitUntil(() => parkedWrite);
+            const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended: executionLeft(turnId) });
             await handle.getResult();
         } finally {
             compactionRules = undefined;
@@ -822,10 +818,8 @@ describe("a chat turn as a workflow", () => {
 
         try {
             const turnId = await startTurn(threadId);
-            const ended = DBOS.retrieveWorkflow(turnId)
-                .getResult()
-                .catch(() => undefined);
-            const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
+            await waitUntil(() => parkedWrite);
+            const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended: executionLeft(turnId) });
             await handle.getResult();
         } finally {
             compactionRules = undefined;
@@ -949,10 +943,8 @@ describe("a chat turn as a workflow", () => {
         const threadId = `thread-${rig.nextWorkflowId()}`;
 
         const turnId = await startTurn(threadId);
-        const ended = DBOS.retrieveWorkflow(turnId)
-            .getResult()
-            .catch(() => undefined);
-        const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
+        await waitUntil(() => parkedWrite);
+        const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended: executionLeft(turnId) });
         await handle.getResult();
 
         expect(toolRuns).toBe(1);
@@ -1063,10 +1055,7 @@ describe("a chat turn as a workflow", () => {
 
         const turnId = await startTurn(threadId);
         await pausedWorkOf(turnId);
-        const ended = DBOS.retrieveWorkflow(turnId)
-            .getResult()
-            .catch(() => undefined);
-        const handle = await recoverAtCrashPoint(turnId, () => true, { ended });
+        const handle = await recoverAtCrashPoint(turnId, () => true, { ended: executionLeft(turnId, 15_000) });
 
         expect(await work.resume(sessionWithSecret(), turnId)).toEqual({ kind: "resumed", workflows: 1 });
         await handle.getResult();
@@ -1095,10 +1084,7 @@ describe("a chat turn as a workflow", () => {
         } finally {
             patch.mockRestore();
         }
-        const ended = DBOS.retrieveWorkflow(turnId)
-            .getResult()
-            .catch(() => undefined);
-        const handle = await recoverAtCrashPoint(turnId, () => true, { ended });
+        const handle = await recoverAtCrashPoint(turnId, () => true, { ended: executionLeft(turnId, 15_000) });
 
         expect(await work.resume(sessionWithSecret(), turnId)).toEqual({ kind: "resumed", workflows: 1 });
         await handle.getResult();
@@ -1161,11 +1147,9 @@ describe("a chat turn as a workflow", () => {
         (await createThreadStore(rig.pool).setModel(threadId, PINNED))._unsafeUnwrap();
 
         const turnId = await startTurn(threadId);
+        await waitUntil(() => parkedWrite);
         // A turn that started on a harness before the pin of the model recorded its prepare step with no `model` key.
-        const ended = DBOS.retrieveWorkflow(turnId)
-            .getResult()
-            .catch(() => undefined)
-            .then(() => dropStoredModel(turnId, PINNED));
+        const ended = executionLeft(turnId).then(() => dropStoredModel(turnId, PINNED));
         const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
         await handle.getResult();
 
@@ -1186,13 +1170,11 @@ describe("a chat turn as a workflow", () => {
         const threadId = `thread-${rig.nextWorkflowId()}`;
 
         const turnId = await startTurn(threadId);
+        await waitUntil(() => parkedWrite);
         // The restart loses the live credential of the thread, thus the resume finds none.
-        const ended = Promise.all([
-            DBOS.retrieveWorkflow(turnId)
-                .getResult()
-                .catch(() => undefined),
-            waitUntil(() => parkedWrite).then(() => turnCredentials.drop(threadId)),
-        ]);
+        const ended = executionLeft(turnId).then(() => {
+            turnCredentials.drop(threadId);
+        });
         const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
 
         const paused = await pausedWorkOf(turnId);
@@ -1730,14 +1712,11 @@ describe("the inbox of a chat turn workflow", () => {
             (await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "also the batch effect" })).kind,
         ).toBe("queued");
         openGate();
-        const ended = DBOS.retrieveWorkflow(turnId)
-            .getResult()
-            .catch(() => undefined);
         await waitUntil(() => parkedWrite);
         expect(
             (await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "and a third question" })).kind,
         ).toBe("queued");
-        const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
+        const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended: executionLeft(turnId) });
         await handle.getResult();
 
         expect(scripted.calls).toHaveLength(3);
@@ -1884,10 +1863,8 @@ describe("the inbox of a chat turn workflow", () => {
         await waitUntil(() => waitingFirst);
         const queued = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "and the second one" });
         if (queued.kind !== "queued") throw new Error(`the message was not queued: ${queued.kind}`);
-        const ended = DBOS.retrieveWorkflow(turnId)
-            .getResult()
-            .catch(() => undefined);
-        const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
+        await waitUntil(() => parkedWrite);
+        const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended: executionLeft(turnId) });
         await handle.getResult();
 
         expect(controlled.calls).toHaveLength(2);
@@ -2115,9 +2092,6 @@ describe("the background calls of a chat turn workflow", () => {
         const turnId = await startTurn(threadId, "look up KRAS");
         await waitUntil(() => lookupStarted.has("i1"));
         await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "and a side question" });
-        const ended = DBOS.retrieveWorkflow(turnId)
-            .getResult()
-            .catch(() => undefined);
         await waitUntil(() => parkedWrite);
         // The process starts again: a sweep of a new incarnation of the same executor finds the call.
         const swept = await sweepInterrupted(rig.pool, { executorId: DBOS.executorID, incarnation: "a-later-incarnation" }, (call) =>
@@ -2133,7 +2107,7 @@ describe("the background calls of a chat turn workflow", () => {
                 .filter((call) => call.threadId === threadId)
                 .map((call) => call.callId),
         ).toEqual([`${turnId}:i1`]);
-        const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
+        const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended: executionLeft(turnId) });
         await handle.getResult();
 
         expect(lookupRuns).toBe(1);
@@ -2367,10 +2341,8 @@ describe("the promoted sub-agents of a chat turn workflow", () => {
         const turnId = await startTurn(threadId, "plan the analysis");
         await waitUntil(() => childWaiting);
         await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "meanwhile" });
-        const ended = DBOS.retrieveWorkflow(turnId)
-            .getResult()
-            .catch(() => undefined);
-        const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
+        await waitUntil(() => parkedWrite);
+        const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended: executionLeft(turnId) });
         await handle.getResult();
 
         expect(scripted.calls).toHaveLength(2);
@@ -3890,10 +3862,8 @@ describe("the hooks of the host at the start of a turn", () => {
         const threadId = `thread-${rig.nextWorkflowId()}`;
 
         const turnId = await startTurn(threadId);
-        const ended = DBOS.retrieveWorkflow(turnId)
-            .getResult()
-            .catch(() => undefined);
-        const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
+        await waitUntil(() => parkedWrite);
+        const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended: executionLeft(turnId) });
         await handle.getResult();
 
         expect(await turnRecords(threadId)).toEqual([{ status: "done", reason: null }]);
