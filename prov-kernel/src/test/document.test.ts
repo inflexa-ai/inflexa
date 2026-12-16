@@ -98,6 +98,34 @@ describe("document builders", () => {
         expect(Object.keys(json.used ?? {})).toContain("inflexa:used-run-r1");
     });
 
+    test("a read of another analysis keys the entity that the producer recorded, and names the producer", () => {
+        const model = buildDocumentModel();
+        const producer = model.freshDocument({ analysisId: "B" });
+        const qcKey = { path: "runs/r1/qc/work/output/qc.csv", hash: "sha256:ccc" };
+        model.appendFileWritten(producer, "B", actor, { ...qcKey, size: 10, producer: "command" }, "command", "anthropic/test-model");
+        const consumer = model.freshDocument({ analysisId: "A" });
+        model.appendInputUsed(consumer, "A", actor, step, { ...qcKey, source: "artifact", analysisId: "B" });
+
+        const produced = Object.keys(serializeUnified(producer).entity ?? {});
+        const read = serializeUnified(consumer).entity?.[model.fileQName(qcKey)];
+        expect(produced).toContain(model.fileQName(qcKey));
+        expect(read).toMatchObject({ "inflexa:path": qcKey.path, "inflexa:source": "artifact", "inflexa:analysisId": "B" });
+    });
+
+    test("a read of a project file keeps its canonical path, thus two analyses that read it key one entity", () => {
+        const model = buildDocumentModel();
+        const projectKey = { path: "/project/src1/raw/a.fastq", hash: "sha256:ddd" };
+        const first = model.freshDocument({ analysisId: "A" });
+        const second = model.freshDocument({ analysisId: "B" });
+        model.appendInputUsed(first, "A", actor, step, { ...projectKey, source: "project" });
+        model.appendInputUsed(second, "B", actor, { runId: "r9", stepId: "s9" }, { ...projectKey, source: "project" });
+
+        const qn = model.fileQName(projectKey);
+        expect(serializeUnified(first).entity?.[qn]).toMatchObject({ "inflexa:path": projectKey.path, "inflexa:source": "project" });
+        expect(Object.keys(serializeUnified(second).entity ?? {})).toContain(qn);
+        expect(serializeUnified(first).entity?.[qn]).not.toHaveProperty("inflexa:analysisId");
+    });
+
     test("re-building the same statements twice dedupes under unified()", () => {
         const model = buildDocumentModel();
         const doc = model.freshDocument({ analysisId: "a1" });
