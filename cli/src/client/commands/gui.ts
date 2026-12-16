@@ -1,4 +1,4 @@
-import { ok, type Result } from "neverthrow";
+import { ok, type ResultAsync } from "neverthrow";
 
 import { NONCE_LIFETIME_MS } from "../../api/browser_session.ts";
 import { fail } from "../../lib/cli.ts";
@@ -8,7 +8,7 @@ import { requestSessionNonce } from "../browser_session.ts";
 
 /** What `inflexa gui` reads, prints, and opens. Tests replace each one. */
 export type GuiOpts = ClientOpts & {
-    readonly open: (target: string) => Result<void, OpenExternalError>;
+    readonly open: (target: string) => ResultAsync<void, OpenExternalError>;
     readonly write: (line: string) => void;
 };
 
@@ -37,7 +37,7 @@ export async function gui(opts: GuiOpts = DEFAULT_GUI_OPTS): Promise<void> {
     const link = `${endpoint.baseUrl}/api/v1/session?nonce=${nonce}&next=/gui/`;
     opts.write(link);
     opts.write(`This link works one time, within ${NONCE_LIFETIME_MS / 1000} s.`);
-    opts.open(link).match(
+    await opts.open(link).match(
         () => undefined,
         (e) => opts.write(signInOpenHint(e, link)),
     );

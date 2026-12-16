@@ -1,14 +1,15 @@
 import { Database } from "bun:sqlite";
 import { closeSync, fsyncSync, openSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
-import { basename, dirname, join, posix } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { randomUUIDv7 } from "bun";
-import { MAX_MOUNTED_SOURCES } from "@inflexa-ai/harness/sandbox/mount-plan.js";
 import { Result, ok, err } from "neverthrow";
 import type { DbError } from "./errors.ts";
 import type { Migration } from "./util.ts";
 import { acquireInstanceLock, instanceLockHolder, releaseInstanceLock } from "../lib/lock.ts";
 import { getLogger } from "../lib/log.ts";
-import { projectNameFromFolder, uniqueProjectName } from "../lib/project_name.ts";
+import { canonicalPath, isRootPath, parentPathOf, pathBaseName, pathFormOf } from "../lib/paths.ts";
+import { projectNameFromFolder } from "../lib/project_name.ts";
+import { chooseSourceEntry, EntryKeys, folderMount } from "../lib/source_entry.ts";
 
 export const migrations: Migration[] = [
     {
@@ -549,7 +550,7 @@ export const migrations: Migration[] = [
         `,
     },
     {
-        // A mandatory project, and the sources of a project in place of the inputs of an analysis.
+        // A mandatory project, and one Local files source for each project in place of the inputs of an analysis.
         //
         // A project gains an optional home folder. At most one project has a folder, and a prune of the anchor
         // leaves the project with no folder. The `ADD COLUMN` has a NULL default, thus SQLite permits its
@@ -559,16 +560,24 @@ export const migrations: Migration[] = [
         // cascades a delete into each child of the table (see migration 10). The triggers can come before the
         // backfill of the code step, because the backfill writes no NULL.
         //
-        // A source is one folder or one file that a person named, keyed by its canonical real path, thus one
-        // location has one source whatever anchors exist above it. The `CHECK` of `path` refuses each other form
-        // of a path, because `UNIQUE` keeps one source for each location only when each writer stores that
-        // form. It reads no disk: `/` and a segment that starts with a dot pass, because a migrated input can
-        // hold them, and the first pass of the source refuses them.
+        // A source belongs to one project and has a kind: this change writes `local` only. The kinds are no `CHECK`
+        // list, because a rebuild of `sources` under `foreign_keys = ON` deletes each item by the cascade. The paths
+        // are the items: one live item for each real path of a source, in the POSIX or the win32 form. The `CHECK` of
+        // `path` reads no disk, thus a segment that starts with a dot passes: a migrated input can hold one, the first
+        // pass refuses it, and the temporary prefix of a relocate is one.
         //
-        // The state of a source is kept for each build channel, because the channels share this file but each
-        // has its own sources dir and its own Postgres. The report of a pass is a table apart, because the view,
-        // the source list, and the start sweep read `source_states`, and a report in its row makes each of them
-        // read the report too. `source_reports` keeps its rowid: a report of 7 KB is above a twentieth of a page.
+        // The entry of an item is its name in the staged tree, and it never changes. `entry_key` is the fold of the
+        // entry and then `/`. SQLite cannot compute the fold, thus one function of `src/lib/` is its only writer, and
+        // the `CHECK` tests only the shape. No key of a source is a prefix of another key of that source: the entry
+        // trigger holds it at each insert, and the code step makes it after the backfill, because a trigger that can
+        // abort makes a statement journal for each insert, and the backfill then took more than twice the time.
+        //
+        // A remove keeps its row as a tombstone until a pass removed the staged files and the records of its entry.
+        // The tombstone keeps its entry, thus no new item takes it meanwhile. Each partial index reads live items only.
+        //
+        // The state of the staged copy is a table apart from the report of the pass, because the view and the start
+        // sweep read `source_states`, and a report in its row makes each of them read the report too. The outcome of
+        // each item is `source_item_states`. A dev build has its own database file, thus no table has a channel.
         //
         // `legacy_input_moves` marks each analysis whose old `data/inputs` tree can still be in its workspace.
         // The view leaves out a marked sibling until the legacy move deletes the mark.
@@ -576,48 +585,78 @@ export const migrations: Migration[] = [
         // `idx_analyses_project_activity` replaces `idx_analyses_project`: it serves the foreign-key lookup of
         // `project_id` and the sibling read of the view, which orders by the activity, with no sort.
         //
-        // The code step moves each analysis with no project into the project of its folder, and each input
-        // into a source of the project of its analysis, then drops `analysis_inputs`. It runs in code,
-        // because each new row takes a UUIDv7 id and a project name takes the name rule.
+        // The code step moves each analysis with no project into the project of its folder, and each input into an
+        // item of the Local files source of the project of its analysis, then drops `analysis_inputs`. It runs in code,
+        // because each new row takes a UUIDv7 id, a project takes the name rule, and an item takes the entry rule.
         version: 14,
-        up: `
+        up: String.raw`
             ALTER TABLE projects ADD COLUMN anchor_id TEXT REFERENCES anchors(id) ON DELETE SET NULL;
             CREATE UNIQUE INDEX uq_projects_anchor ON projects(anchor_id) WHERE anchor_id IS NOT NULL;
             CREATE TABLE sources (
-                id TEXT PRIMARY KEY CHECK (id <> 'project'),
+                id TEXT NOT NULL PRIMARY KEY CHECK (id <> 'project'),
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
-                path TEXT NOT NULL UNIQUE CHECK (
-                    substr(path, 1, 1) = '/'
-                    AND (path = '/' OR (substr(path, -1) <> '/' AND instr(path, '//') = 0
-                        AND instr(path || '/', '/./') = 0 AND instr(path || '/', '/../') = 0))
-                ),
-                is_dir INTEGER NOT NULL CHECK (is_dir IN (0, 1))
+                kind TEXT NOT NULL CHECK (kind <> ''),
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE
             );
+            CREATE UNIQUE INDEX uq_sources_project_kind ON sources(project_id, kind);
+            CREATE TABLE source_items (
+                id TEXT NOT NULL PRIMARY KEY,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                path TEXT NOT NULL CHECK (
+                    (substr(path, 1, 1) = '/' AND path <> '/' AND substr(path, -1) <> '/' AND instr(path, '//') = 0
+                     AND instr(path || '/', '/./') = 0 AND instr(path || '/', '/../') = 0)
+                    OR (instr(path, '/') = 0 AND substr(path, -1) <> '\'
+                        AND instr(path || '\', '\.\') = 0 AND instr(path || '\', '\..\') = 0
+                        AND ((path GLOB '[A-Z]:\?*' AND instr(substr(path, 3), '\\') = 0)
+                          OR (path GLOB '\\[^\?.]*\?*\?*' AND instr(substr(path, 2), '\\') = 0)))
+                ),
+                entry TEXT NOT NULL CHECK (
+                    entry <> '' AND substr(entry, 1, 1) <> '/' AND substr(entry, -1) <> '/' AND instr(entry, '//') = 0
+                    AND instr('/' || entry || '/', '/./') = 0 AND instr('/' || entry || '/', '/../') = 0
+                ),
+                entry_key TEXT NOT NULL CHECK (
+                    entry_key <> '/' AND substr(entry_key, -1) = '/'
+                    AND length(entry_key) - length(replace(entry_key, '/', '')) = length(entry) - length(replace(entry, '/', '')) + 1
+                ),
+                is_dir INTEGER NOT NULL CHECK (is_dir IN (0, 1)),
+                removed_at INTEGER,
+                source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE
+            );
+            CREATE UNIQUE INDEX uq_source_items_entry ON source_items(source_id, entry_key);
+            CREATE UNIQUE INDEX uq_source_items_path ON source_items(source_id, path) WHERE removed_at IS NULL;
+            CREATE INDEX idx_source_items_walk ON source_items(source_id, iif(is_dir, entry || '/', entry)) WHERE removed_at IS NULL;
+            CREATE INDEX idx_source_items_tombstones ON source_items(source_id, removed_at, id) WHERE removed_at IS NOT NULL;
+            CREATE INDEX idx_source_items_removed_path ON source_items(source_id, path) WHERE removed_at IS NOT NULL AND is_dir = 0;
+            CREATE INDEX idx_source_items_live ON source_items(source_id, entry_key) WHERE removed_at IS NULL;
+            CREATE TRIGGER trg_source_items_entry_update BEFORE UPDATE OF entry, entry_key, source_id ON source_items
+                BEGIN SELECT RAISE(ABORT, 'source_items.entry never changes'); END;
+            CREATE TRIGGER trg_source_items_tombstone BEFORE UPDATE OF removed_at ON source_items WHEN OLD.removed_at IS NOT NULL
+                BEGIN SELECT RAISE(ABORT, 'source_items.removed_at never changes again'); END;
+            CREATE TABLE source_item_states (
+                state TEXT NOT NULL CHECK (state IN ('staged', 'refused', 'unreachable')),
+                rule TEXT CHECK (rule IS NULL OR rule <> ''),
+                reason TEXT CHECK (reason IS NULL OR reason <> ''),
+                staged_files INTEGER NOT NULL CHECK (staged_files >= 0),
+                staged_bytes INTEGER NOT NULL CHECK (staged_bytes >= 0),
+                skipped_files INTEGER NOT NULL CHECK (skipped_files >= 0),
+                refused_files INTEGER NOT NULL CHECK (refused_files >= 0),
+                item_id TEXT NOT NULL PRIMARY KEY REFERENCES source_items(id) ON DELETE CASCADE,
+                CHECK ((state = 'refused') = (rule IS NOT NULL)),
+                CHECK ((state = 'unreachable') = (reason IS NOT NULL))
+            ) WITHOUT ROWID;
             CREATE TABLE source_states (
-                channel TEXT NOT NULL CHECK (channel IN ('production', 'development')),
                 staged_bytes INTEGER NOT NULL DEFAULT 0 CHECK (staged_bytes >= 0),
                 profile_pending INTEGER NOT NULL DEFAULT 0 CHECK (profile_pending IN (0, 1)),
-                refused_rule TEXT CHECK (refused_rule IS NULL OR refused_rule <> ''),
-                source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-                PRIMARY KEY (source_id, channel),
-                CHECK (refused_rule IS NULL OR profile_pending = 0)
+                blocked INTEGER NOT NULL DEFAULT 0 CHECK (blocked IN (0, 1)),
+                source_id TEXT NOT NULL PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE
             ) WITHOUT ROWID;
-            CREATE INDEX idx_source_states_pending ON source_states(channel) WHERE profile_pending = 1;
+            CREATE INDEX idx_source_states_pending ON source_states(source_id) WHERE profile_pending = 1;
             CREATE TABLE source_reports (
                 report TEXT NOT NULL CHECK (json_valid(report)),
-                source_id TEXT NOT NULL,
-                channel TEXT NOT NULL,
-                PRIMARY KEY (source_id, channel),
-                FOREIGN KEY (source_id, channel) REFERENCES source_states(source_id, channel) ON DELETE CASCADE
+                source_id TEXT NOT NULL PRIMARY KEY REFERENCES source_states(source_id) ON DELETE CASCADE
             );
-            CREATE TABLE project_sources (
-                attached_at INTEGER NOT NULL,
-                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-                PRIMARY KEY (project_id, source_id)
-            ) WITHOUT ROWID;
-            CREATE INDEX idx_project_sources_source ON project_sources(source_id);
             CREATE TABLE legacy_input_moves (
                 analysis_id TEXT PRIMARY KEY REFERENCES analyses(id) ON DELETE CASCADE
             ) WITHOUT ROWID;
@@ -629,30 +668,76 @@ export const migrations: Migration[] = [
             CREATE TRIGGER trg_analyses_project_update BEFORE UPDATE OF project_id ON analyses WHEN NEW.project_id IS NULL
                 BEGIN SELECT RAISE(ABORT, 'analyses.project_id must not be NULL'); END;
         `,
-        run: moveInputsIntoSources,
+        run: moveInputsIntoItems,
     },
 ];
 
 /** The most skipped inputs that one log line of migration 14 names. The line also gives the count of each one. */
 const SKIPPED_INPUTS_LOGGED = 100;
 
-/** Why the code step of migration 14 made no source of an input: its absolute path is not known. */
-type SkippedInputReason = "anchor_row_gone" | "anchor_path_not_absolute" | "raw_path_not_absolute";
+/** Why the code step of migration 14 made no item of an input: its absolute path is not known, or it is a root. */
+type SkippedInputReason = "anchor_row_gone" | "anchor_path_not_absolute" | "raw_path_not_absolute" | "root_path";
 
 /**
- * The code step of migration 14. Each statement reads or writes through `db`, in the transaction of the
- * migration. The order matters under the immediate foreign keys: a project row comes before the analyses that
- * name it, the projects of the analyses come before the read of the inputs, each source row comes before its
- * links, and `analysis_inputs` goes last. A row that a hand edit left (a dead anchor, a dead project, or a
- * relative path) never fails the step: the file is the property of the person.
+ * The entry trigger: it refuses an insert whose key is a prefix of a key of its source, or has such a key as a prefix, a
+ * tombstone included. Migration 14 makes it after its inserts, with the test of step 6. The first test is a range of
+ * `uq_source_items_entry` (no `LIKE` and no `GLOB`, thus a `%`, `_`, `*`, or `[` of a name is only a character), and the
+ * second reads the one key at or below the new key: the strings that start with a prefix are one range, and the
+ * trigger refused each key between a prefix and a string under it. The clause on the path leaves out only the live row
+ * of the path of a live insert, because a `BEFORE INSERT` trigger runs before the upsert of `addItems` finds that row.
  */
-function moveInputsIntoSources(db: Database): void {
+const ENTRY_TRIGGER = `
+    CREATE TRIGGER trg_source_items_entry_insert BEFORE INSERT ON source_items
+    WHEN (
+      EXISTS (SELECT 1 FROM source_items e
+            WHERE e.source_id = NEW.source_id
+            AND (e.path <> NEW.path OR e.removed_at IS NOT NULL OR NEW.removed_at IS NOT NULL)
+            AND e.entry_key >= NEW.entry_key
+            AND e.entry_key < substr(NEW.entry_key, 1, length(NEW.entry_key) - 1) || '0')
+      OR substr(NEW.entry_key, 1, length((SELECT e.entry_key FROM source_items e
+            WHERE e.source_id = NEW.source_id AND e.entry_key <= NEW.entry_key
+            AND (e.path <> NEW.path OR e.removed_at IS NOT NULL OR NEW.removed_at IS NOT NULL)
+            ORDER BY e.entry_key DESC LIMIT 1)))
+         = (SELECT e.entry_key FROM source_items e
+            WHERE e.source_id = NEW.source_id AND e.entry_key <= NEW.entry_key
+            AND (e.path <> NEW.path OR e.removed_at IS NOT NULL OR NEW.removed_at IS NOT NULL)
+            ORDER BY e.entry_key DESC LIMIT 1))
+    BEGIN SELECT RAISE(ABORT, 'source_items.entry overlaps an entry of its source'); END;
+`;
+
+type FolderHome = { id: string; name: string; anchorId: string | null; home: string };
+
+type InputRow = {
+    path: string;
+    is_dir: number;
+    analysis_id: string;
+    anchor_id: string | null;
+    cached_path: string | null;
+    project_id: string;
+    created_at: number;
+};
+
+/** The entries of the Local files source of one project that the code step makes. */
+type SourceInMemory = { id: string; keys: EntryKeys; mounts: Map<string, string>; paths: Set<string> };
+
+const MIGRATION_ITEM_CHUNK = 1000;
+
+type BackfillItem = { id: string; createdAt: number; path: string; entry: string; key: string; isDir: number; sourceId: string };
+
+/**
+ * The code step of migration 14. Each statement reads or writes through `db`, in the transaction of the migration. The
+ * order matters under the immediate foreign keys: a project row comes before the analyses that name it, the projects
+ * of the analyses come before the read of the inputs, each source row comes before its items, and `analysis_inputs`
+ * goes last. Missing references and unresolved paths from hand edits have recovery paths. If the code cannot
+ * allocate a free mount, the transaction rolls back before the legacy inputs are dropped.
+ */
+function moveInputsIntoItems(db: Database): void {
     const log = getLogger("db");
     const now = Date.now();
 
-    // Steps 1 to 3: a folder project for each anchor of an analysis whose project is NULL or gone. The read is
-    // in the order of the anchor id, which is time-sortable, thus an older folder keeps the name with no suffix.
-    // An anchor whose row is gone gives a project with no home, because a value would fail the foreign key.
+    // Step 1: the folders of the analyses with no project or with a project row that is gone, in the order of the
+    // anchor id, which is time-sortable, thus an older folder keeps its name. An anchor whose row is gone gives a project
+    // with no home, because a value would fail the foreign key.
     const homes = db
         .query<{ anchor_id: string; cached_path: string | null }, []>(
             `SELECT h.anchor_id, n.cached_path
@@ -662,23 +747,38 @@ function moveInputsIntoSources(db: Database): void {
              ORDER BY h.anchor_id`,
         )
         .all();
-    const insertProject = db.prepare("INSERT INTO projects (id, created_at, updated_at, name, description, tags, anchor_id) VALUES (?, ?, ?, ?, NULL, '', ?)");
-    const moveAnalyses = db.prepare(
-        `UPDATE analyses SET project_id = ?
-         WHERE anchor_id = ? AND (project_id IS NULL OR NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = analyses.project_id))`,
-    );
-    for (const home of homes) {
-        const folderName = home.cached_path === null ? "" : posix.basename(home.cached_path);
-        const projectId = randomUUIDv7();
-        insertProject.run(projectId, now, now, uniqueProjectName(db, projectNameFromFolder(folderName)), home.cached_path === null ? null : home.anchor_id);
-        moveAnalyses.run(projectId, home.anchor_id);
-    }
-    insertProject.finalize();
-    moveAnalyses.finalize();
 
-    // Step 4: a home for each project with no home whose analyses are all in one anchor that has a row and no
-    // folder project, when that anchor holds no analysis of another project. Two projects cannot get one
-    // anchor, because each of them would hold each analysis of that anchor.
+    // Steps 2 and 3: the names come from one read of the taken names. The name rule applies to the base name of the
+    // cached path in the form of that path, and to the empty string when the anchor row is gone.
+    const taken = new Set(
+        db
+            .query<{ name: string }, []>("SELECT name FROM projects")
+            .all()
+            .map((row) => row.name),
+    );
+    const made: FolderHome[] = homes.map((home) => {
+        const base = projectNameFromFolder(pathBaseName(home.cached_path ?? ""));
+        let name = base;
+        for (let n = 2; taken.has(name); n += 1) name = `${base} (${n})`;
+        taken.add(name);
+        return { id: randomUUIDv7(), name, anchorId: home.cached_path === null ? null : home.anchor_id, home: home.anchor_id };
+    });
+    if (made.length > 0) {
+        const json = JSON.stringify(made);
+        db.query(
+            `INSERT INTO projects (id, created_at, updated_at, name, description, tags, anchor_id)
+             SELECT r.value ->> 'id', ?1, ?1, r.value ->> 'name', NULL, '', r.value ->> 'anchorId' FROM json_each(?2) r`,
+        ).run(now, json);
+        db.query(
+            `UPDATE analyses SET project_id = h.value ->> 'id' FROM json_each(?1) h
+             WHERE analyses.anchor_id = h.value ->> 'home'
+               AND (analyses.project_id IS NULL OR NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = analyses.project_id))`,
+        ).run(json);
+    }
+
+    // Step 4: a home for each project with no home, when its analyses are all in one anchor that has a row and no folder
+    // project, and that anchor holds no analysis of another project. Two projects cannot get one anchor, because each of
+    // them would hold each analysis of that anchor.
     db.query(
         `UPDATE projects SET updated_at = ?1, anchor_id = h.anchor_id
          FROM (SELECT project_id, MIN(anchor_id) AS anchor_id FROM analyses
@@ -690,23 +790,33 @@ function moveInputsIntoSources(db: Database): void {
            AND NOT EXISTS (SELECT 1 FROM analyses o WHERE o.anchor_id = h.anchor_id AND o.project_id <> h.project_id)`,
     ).run(now);
 
-    // Step 5: a source for each distinct absolute path of an input, and a link from the project of its analysis.
-    // `path.posix.resolve` reads no disk and gives the canonical form of the `CHECK` of `sources.path`. The read
-    // streams, thus the memory holds the map of the distinct paths and not each input.
-    const inputs = db.prepare<
-        { path: string; is_dir: number; analysis_id: string; anchor_id: string | null; cached_path: string | null; project_id: string; created_at: number },
-        []
-    >(
+    // Step 5: the oldest input of a source folder gets first choice of the mount name. Bound each write
+    // batch while keeping the allocated keys, mounts, and paths across batches.
+    const inputs = db.prepare<InputRow, []>(
         `SELECT i.path, i.is_dir, i.analysis_id, i.anchor_id, n.cached_path, a.project_id, a.created_at
          FROM analysis_inputs i JOIN analyses a ON a.id = i.analysis_id LEFT JOIN anchors n ON n.id = i.anchor_id
-         ORDER BY i.rowid`,
+         ORDER BY a.created_at, i.rowid`,
     );
-    const insertSource = db.prepare("INSERT INTO sources (id, created_at, updated_at, path, is_dir) VALUES (?, ?, ?, ?, ?)");
-    const linkSource = db.prepare(
-        `INSERT INTO project_sources (attached_at, project_id, source_id) VALUES (?, ?, ?)
-         ON CONFLICT (project_id, source_id) DO UPDATE SET attached_at = MAX(project_sources.attached_at, excluded.attached_at)`,
+    const insertSources = db.prepare(
+        `INSERT INTO sources (id, created_at, updated_at, kind, project_id)
+         SELECT value ->> 'id', ?1, ?1, 'local', value ->> 'projectId' FROM json_each(?2)`,
     );
-    const sourceIds = new Map<string, string>();
+    const insertItems = db.prepare(
+        `INSERT INTO source_items (id, created_at, updated_at, path, entry, entry_key, is_dir, source_id)
+         SELECT value ->> 'id', value ->> 'createdAt', value ->> 'createdAt', value ->> 'path',
+                value ->> 'entry', value ->> 'key', value ->> 'isDir', value ->> 'sourceId'
+         FROM json_each(?)`,
+    );
+    const sourceBatch: { id: string; projectId: string }[] = [];
+    const itemBatch: BackfillItem[] = [];
+    function flushItems(): void {
+        if (sourceBatch.length > 0) insertSources.run(now, JSON.stringify(sourceBatch));
+        insertItems.run(JSON.stringify(itemBatch));
+        sourceBatch.length = 0;
+        itemBatch.length = 0;
+    }
+    const sources = new Map<string, SourceInMemory>();
+    const fileFolders = new Map<string, ReturnType<typeof folderMount>>();
     const skipped: { analysisId: string; anchorId: string | null; path: string; reason: SkippedInputReason }[] = [];
     let skippedCount = 0;
     for (const input of inputs.iterate()) {
@@ -718,42 +828,51 @@ function moveInputsIntoSources(db: Database): void {
             }
             continue;
         }
-        let sourceId = sourceIds.get(resolved.path);
-        if (sourceId === undefined) {
-            sourceId = randomUUIDv7();
-            insertSource.run(sourceId, now, now, resolved.path, input.is_dir === 1 ? 1 : 0);
-            sourceIds.set(resolved.path, sourceId);
+        let source = sources.get(input.project_id);
+        if (source === undefined) {
+            source = { id: randomUUIDv7(), keys: new EntryKeys(), mounts: new Map(), paths: new Set() };
+            sourceBatch.push({ id: source.id, projectId: input.project_id });
+            sources.set(input.project_id, source);
         }
-        linkSource.run(input.created_at, input.project_id, sourceId);
+        if (source.paths.has(resolved.path)) continue;
+        source.paths.add(resolved.path);
+        const id = randomUUIDv7();
+        const isDir = input.is_dir === 1;
+        const folder = isDir ? resolved.path : parentPathOf(resolved.path);
+        const mount = (isDir ? undefined : fileFolders.get(folder)) ?? folderMount(resolved.path, isDir);
+        if (!isDir) fileFolders.set(folder, mount);
+        const decided = chooseSourceEntry({ id, path: resolved.path, isDir }, mount, source);
+        itemBatch.push({ id, createdAt: input.created_at, path: resolved.path, ...decided, isDir: isDir ? 1 : 0, sourceId: source.id });
+        if (itemBatch.length === MIGRATION_ITEM_CHUNK) flushItems();
     }
     inputs.finalize();
-    insertSource.finalize();
-    linkSource.finalize();
+    if (itemBatch.length > 0) flushItems();
+    insertSources.finalize();
+    insertItems.finalize();
     if (skippedCount > 0) {
-        log.warn({ count: skippedCount, inputs: skipped }, "migration 14 made no source of these inputs, because their absolute path is not known");
+        log.warn({ count: skippedCount, inputs: skipped }, "migration 14 made no item of these inputs, because their absolute path is not known");
     }
 
-    const wide = db
-        .query<{ id: string; name: string; n: number }, []>(
-            `SELECT p.id, p.name, c.n
-             FROM (SELECT project_id, COUNT(*) AS n FROM project_sources GROUP BY project_id HAVING COUNT(*) > ${MAX_MOUNTED_SOURCES}) c
-             JOIN projects p ON p.id = c.project_id`,
+    // Step 6: no key of a source is a prefix of another key of that source. Two keys that are next to each other in the
+    // order of the source show an overlap, by the interval rule. A row is an error of the clash rule in the code, thus the
+    // migration rolls back. The trigger comes after the test, and guards each later insert.
+    const overlap = db
+        .query<{ k: string }, []>(
+            `SELECT k FROM (SELECT entry_key AS k, lead(entry_key) OVER (PARTITION BY source_id ORDER BY entry_key) AS n FROM source_items)
+             WHERE substr(n, 1, length(k)) = k LIMIT 1`,
         )
-        .all();
-    for (const project of wide) {
-        log.warn(
-            { projectId: project.id, projectName: project.name, count: project.n, limit: MAX_MOUNTED_SOURCES },
-            "migration 14 kept each source of a project above the limit; only the newest mount",
-        );
-    }
+        .get();
+    if (overlap !== null) throw new Error(`migration 14 made an entry that is a prefix of another entry: ${overlap.k}`);
+    db.run(ENTRY_TRIGGER);
 
-    // Step 6: no table refers to `analysis_inputs`, thus the drop deletes no other row.
+    // Step 7: no table refers to `analysis_inputs`, thus the drop deletes no other row.
     db.run("DROP TABLE analysis_inputs");
 }
 
 /**
- * The absolute path of an input with no read of the disk: an anchored path against the cached path of its anchor,
- * and a raw path alone. An anchored `.` gives the folder of its anchor.
+ * The absolute path of an input with no read of the disk, in its canonical form: an anchored path against the cached
+ * path of its anchor, and a raw path alone, each in its own form (`path.posix` or `path.win32`). An anchored `.` gives
+ * the folder of its anchor. A root has no base name, thus no entry.
  */
 function resolveInputPath(
     path: string,
@@ -762,11 +881,14 @@ function resolveInputPath(
 ): { type: "resolved"; path: string } | { type: "skipped"; reason: SkippedInputReason } {
     if (anchorId !== null) {
         if (anchorPath === null) return { type: "skipped", reason: "anchor_row_gone" };
-        if (!anchorPath.startsWith("/")) return { type: "skipped", reason: "anchor_path_not_absolute" };
-        return { type: "resolved", path: posix.resolve(anchorPath, path) };
+        if (pathFormOf(anchorPath) === null) return { type: "skipped", reason: "anchor_path_not_absolute" };
+        const resolved = canonicalPath(path, anchorPath);
+        if (resolved === null) return { type: "skipped", reason: "anchor_path_not_absolute" };
+        return isRootPath(resolved) ? { type: "skipped", reason: "root_path" } : { type: "resolved", path: resolved };
     }
-    if (!path.startsWith("/")) return { type: "skipped", reason: "raw_path_not_absolute" };
-    return { type: "resolved", path: posix.resolve(path) };
+    const resolved = canonicalPath(path);
+    if (resolved === null) return { type: "skipped", reason: "raw_path_not_absolute" };
+    return isRootPath(resolved) ? { type: "skipped", reason: "root_path" } : { type: "resolved", path: resolved };
 }
 
 /** The instance lock that the runner holds while it reads the version again, copies the database, and migrates. */

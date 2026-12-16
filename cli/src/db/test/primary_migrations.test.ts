@@ -31,7 +31,8 @@ describe("runMigrations", () => {
             "projects",
             "analyses",
             "sources",
-            "project_sources",
+            "source_items",
+            "source_item_states",
             "source_states",
             "source_reports",
             "legacy_input_moves",
@@ -123,10 +124,13 @@ describe("runMigrations", () => {
             "idx_analyses_anchor",
             "idx_analyses_project_activity",
             "idx_llm_usage_scope",
-            "idx_project_sources_source",
             "idx_ps_flight_subs_flight",
             "idx_recent_files_scope",
             "idx_run_seen_marks_analysis",
+            "idx_source_items_live",
+            "idx_source_items_removed_path",
+            "idx_source_items_tombstones",
+            "idx_source_items_walk",
             "idx_source_states_pending",
             "uq_picker_pins_path",
             "uq_projects_anchor",
@@ -134,6 +138,9 @@ describe("runMigrations", () => {
             "uq_ps_flight_subs_host",
             "uq_recent_files_analysis",
             "uq_recent_files_machine",
+            "uq_source_items_entry",
+            "uq_source_items_path",
+            "uq_sources_project_kind",
         ]);
         // Redundant against the set equality above, but names the chat indexes so a regression that
         // re-created one reads as exactly that rather than as an anonymous set mismatch.
@@ -188,7 +195,7 @@ describe("migration 2: dropping the chat tables", () => {
         const db = v1DbWithChatRows();
         runMigrations(db, migrations)._unsafeUnwrap();
         const tables = tableNames(db);
-        for (const table of ["anchors", "projects", "analyses", "sources", "project_sources"]) {
+        for (const table of ["anchors", "projects", "analyses", "sources", "source_items"]) {
             expect(tables).toContain(table);
             expect(db.query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM ${table}`).get()?.n).toBe(1);
         }
@@ -215,7 +222,7 @@ describe("migration 2: dropping the chat tables", () => {
         for (const table of ["sessions", "messages", "parts"]) {
             expect(tables).not.toContain(table);
         }
-        for (const table of ["anchors", "projects", "analyses", "sources", "project_sources"]) {
+        for (const table of ["anchors", "projects", "analyses", "sources", "source_items"]) {
             expect(tables).toContain(table);
             expect(db.query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM ${table}`).get()?.n).toBe(1);
         }
@@ -520,17 +527,27 @@ describe("migration 14 — the shape of the tables", () => {
             "project_id",
             "last_activity_at",
         ]);
-        expect(columnsOf(db, "sources")).toEqual(["id", "created_at", "updated_at", "path", "is_dir"]);
-        expect(columnsOf(db, "source_states")).toEqual(["channel", "staged_bytes", "profile_pending", "refused_rule", "source_id"]);
-        expect(columnsOf(db, "source_reports")).toEqual(["report", "source_id", "channel"]);
-        expect(columnsOf(db, "project_sources")).toEqual(["attached_at", "project_id", "source_id"]);
+        expect(columnsOf(db, "sources")).toEqual(["id", "created_at", "updated_at", "kind", "project_id"]);
+        expect(columnsOf(db, "source_items")).toEqual(["id", "created_at", "updated_at", "path", "entry", "entry_key", "is_dir", "removed_at", "source_id"]);
+        expect(columnsOf(db, "source_item_states")).toEqual([
+            "state",
+            "rule",
+            "reason",
+            "staged_files",
+            "staged_bytes",
+            "skipped_files",
+            "refused_files",
+            "item_id",
+        ]);
+        expect(columnsOf(db, "source_states")).toEqual(["staged_bytes", "profile_pending", "blocked", "source_id"]);
+        expect(columnsOf(db, "source_reports")).toEqual(["report", "source_id"]);
         expect(columnsOf(db, "legacy_input_moves")).toEqual(["analysis_id"]);
     });
 
-    test("the state, the links, and the marks are WITHOUT ROWID, and the reports keep their rowid", () => {
+    test("the states and the marks are WITHOUT ROWID, and the sources, the items, and the reports keep their rowid", () => {
         const db = migratedMemoryDb();
-        for (const table of ["source_states", "project_sources", "legacy_input_moves"]) expect(isWithoutRowid(db, table)).toBe(true);
-        expect(isWithoutRowid(db, "source_reports")).toBe(false);
+        for (const table of ["source_states", "source_item_states", "legacy_input_moves"]) expect(isWithoutRowid(db, table)).toBe(true);
+        for (const table of ["sources", "source_items", "source_reports"]) expect(isWithoutRowid(db, table)).toBe(false);
     });
 
     test("the foreign keys and their delete actions", () => {
@@ -542,19 +559,32 @@ describe("migration 14 — the shape of the tables", () => {
                 .map((f) => ({ table: f.table, from: f.from, on_delete: f.on_delete }));
         expect(fks("projects")).toEqual([{ table: "anchors", from: "anchor_id", on_delete: "SET NULL" }]);
         expect(fks("analyses")).toContainEqual({ table: "projects", from: "project_id", on_delete: "NO ACTION" });
+        expect(fks("sources")).toEqual([{ table: "projects", from: "project_id", on_delete: "CASCADE" }]);
+        expect(fks("source_items")).toEqual([{ table: "sources", from: "source_id", on_delete: "CASCADE" }]);
+        expect(fks("source_item_states")).toEqual([{ table: "source_items", from: "item_id", on_delete: "CASCADE" }]);
         expect(fks("source_states")).toEqual([{ table: "sources", from: "source_id", on_delete: "CASCADE" }]);
-        expect(fks("source_reports")).toEqual([
-            { table: "source_states", from: "source_id", on_delete: "CASCADE" },
-            { table: "source_states", from: "channel", on_delete: "CASCADE" },
-        ]);
-        expect(fks("project_sources").sort((a, b) => a.from.localeCompare(b.from))).toEqual([
-            { table: "projects", from: "project_id", on_delete: "CASCADE" },
-            { table: "sources", from: "source_id", on_delete: "CASCADE" },
-        ]);
+        expect(fks("source_reports")).toEqual([{ table: "source_states", from: "source_id", on_delete: "CASCADE" }]);
         expect(fks("legacy_input_moves")).toEqual([{ table: "analyses", from: "analysis_id", on_delete: "CASCADE" }]);
     });
 
-    test("the column of the project of an analysis has no NOT NULL, and the two triggers refuse a NULL", () => {
+    test("uq_source_items_path is a unique partial index of the live items that leads with the source", () => {
+        const db = migratedMemoryDb();
+        const columns = db
+            .query<{ name: string }, []>("PRAGMA index_info(uq_source_items_path)")
+            .all()
+            .map((c) => c.name);
+        expect(columns).toEqual(["source_id", "path"]);
+        const listed = db
+            .query<{ name: string; unique: number; partial: number }, []>("PRAGMA index_list(source_items)")
+            .all()
+            .find((i) => i.name === "uq_source_items_path");
+        expect(listed).toMatchObject({ unique: 1, partial: 1 });
+        expect(db.query<{ sql: string }, []>("SELECT sql FROM sqlite_master WHERE name = 'uq_source_items_path'").get()?.sql).toContain(
+            "WHERE removed_at IS NULL",
+        );
+    });
+
+    test("the column of the project of an analysis has no NOT NULL, and the triggers refuse a NULL and guard the items", () => {
         const db = migratedMemoryDb();
         const column = db
             .query<{ name: string; notnull: number }, []>("PRAGMA table_info(analyses)")
@@ -565,6 +595,12 @@ describe("migration 14 — the shape of the tables", () => {
             .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name")
             .all()
             .map((t) => t.name);
-        expect(triggers).toEqual(["trg_analyses_project_insert", "trg_analyses_project_update"]);
+        expect(triggers).toEqual([
+            "trg_analyses_project_insert",
+            "trg_analyses_project_update",
+            "trg_source_items_entry_insert",
+            "trg_source_items_entry_update",
+            "trg_source_items_tombstone",
+        ]);
     });
 });

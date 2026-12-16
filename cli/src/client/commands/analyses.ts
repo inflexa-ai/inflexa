@@ -19,7 +19,7 @@ import {
     updateAnalysis,
     workingDirOf,
 } from "../analyses.ts";
-import { fetchSources, probeNewAnalysisSources } from "../sources.ts";
+import { fetchItems, fetchSources, probeNewAnalysisSources } from "../sources.ts";
 
 // The analysis commands as clients of the local server: the launch resolvers of the chat (bare
 // `inflexa`, `new`, `resume`), and the text commands `ls`, `status`, `open`, and `analysis set-project`. The prompts run here, in the terminal of the client, before a renderer takes it over. Each
@@ -132,7 +132,7 @@ export async function resolveNewTarget(
     console.log(
         `\n  Created analysis "${displayPath(created.name)}" in project "${displayPath(created.project.name)}"${created.projectCreated ? " (new project)" : ""}`,
     );
-    if (created.sources.length > 0) console.log(`  Attached to the project: ${created.sources.map((source) => displayPath(source.path)).join(", ")}`);
+    if (created.items.length > 0) console.log(`  Added to the Local files of the project: ${created.items.map((item) => displayPath(item.path)).join(", ")}`);
     if (created.outputDir !== null) console.log(`  Workspace: ${displayPath(created.outputDir)}\n`);
     if (created.copyWarning !== undefined) console.log(`  Warning: ${created.copyWarning}\n`);
     return openTarget(created.id, opts);
@@ -356,11 +356,13 @@ export async function analysisOpen(ref: IdOrName, opts: ClientOpts = DEFAULT_CLI
         () => undefined,
     );
     console.log(displayPath(path));
-    const sources = (await fetchSources(analysis.projectId, { page: 0, perPage: MAX_PER_PAGE }, opts)).match((v) => v, failClient);
-    if (sources.total === 0) return;
-    console.log(`Sources of the project (${sources.total}):`);
-    for (const source of sources.sources) console.log(`  ${displayPath(source.path)}`);
-    if (sources.hasMore) console.log(`  ... and ${sources.total - sources.sources.length} more. Run \`inflexa source ls\` to see each one.`);
+    const source = (await fetchSources(analysis.projectId, { page: 0, perPage: MAX_PER_PAGE }, opts)).match((v) => v.sources[0] ?? null, failClient);
+    if (source === null) return;
+    const items = (await fetchItems(analysis.projectId, source.id, { page: 0, perPage: MAX_PER_PAGE }, opts)).match((v) => v, failClient);
+    if (items.total === 0) return;
+    console.log(`Local files of the project (${items.total}):`);
+    for (const item of items.items) console.log(`  ${displayPath(item.path)}`);
+    if (items.hasMore) console.log(`  ... and ${items.total - items.items.length} more. Run \`inflexa source ls\` to see each one.`);
 }
 
 /** `inflexa analysis set-project <analysis> <project>` — move an analysis into another project. */

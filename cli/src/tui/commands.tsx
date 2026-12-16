@@ -1,7 +1,7 @@
 import { createSignal, Show, type JSX } from "solid-js";
 import { randomUUIDv7 } from "bun";
 import { sep } from "node:path";
-import { errAsync, okAsync, ResultAsync, type Result } from "neverthrow";
+import { errAsync, okAsync, ResultAsync } from "neverthrow";
 // Type-only — erased at compile time, so it does NOT pull tsprov/verify into the TUI's startup path.
 import type { BuiltinProvFormat } from "@inflexa-ai/tsprov";
 import type { VerifyResult } from "../types/prov.ts";
@@ -65,7 +65,7 @@ import {
     workingDirOf,
 } from "../client/analyses.ts";
 import { createProject, deleteProject, fetchProjects } from "../client/projects.ts";
-import { attachSources, detachSource, fetchSources, probeNewAnalysisSources, probeSources } from "../client/sources.ts";
+import { addItems, fetchItems, fetchSources, probeNewAnalysisSources, probeSources, removeItem } from "../client/sources.ts";
 import {
     describeBusyReason,
     type AnalysisSummary,
@@ -73,7 +73,7 @@ import {
     type DeleteAnalysisResponse,
     type WorkspaceDisposalMode,
 } from "../api/analyses.ts";
-import type { SourceView } from "../api/sources.ts";
+import type { ItemView } from "../api/sources.ts";
 import { displayPath } from "../lib/project_name.ts";
 import { DEFAULT_PER_PAGE, MAX_PER_PAGE } from "../api/common.ts";
 import type { ListedThreadSummary, PurgedThread, ReportPageFate, ReportSessionAccess, ThreadList, ThreadSummary } from "../api/conversation.ts";
@@ -239,7 +239,7 @@ export type SessionOpts = {
     /** Ask the server for a fresh grant on the page of a report session. Real: `POST {A}/report-sessions/{T}/access`. */
     readonly mintReportPageAccess: (analysisId: string, threadId: string) => ResultAsync<ReportSessionAccess, ClientError>;
     /** Open a URL in the default browser of the machine. Real: {@link openUrl}. */
-    readonly openUrl: (url: string) => Result<void, OpenExternalError>;
+    readonly openUrl: (url: string) => ResultAsync<void, OpenExternalError>;
     /** Raise a transient toast. Real: {@link notify}. Injected so refusals and degrades are observable. */
     readonly notify: (notice: Notice) => void;
 };
@@ -1527,7 +1527,7 @@ export async function openReportPage(ctx: Workspace, opts: SessionOpts = DEFAULT
     }
     const minted = await opts.mintReportPageAccess(analysis.id, threadId);
     if (!scopeStillOpen(ctx, analysis, threadId, opts)) return;
-    minted.match(
+    await minted.match(
         (access) =>
             opts.openUrl(access.url).match(
                 () => opts.notify({ kind: "info", text: "Opened the report page in the browser." }),
@@ -1886,40 +1886,55 @@ function SetProjectDialog(props: { projects: ProjectSummary[] }): JSX.Element {
     );
 }
 
+/** The items of the Local files of a project, and the id of its source, which is `null` before the first add. */
+type LocalFiles = { sourceId: string | null; items: ItemView[] };
+
 /**
- * Each source of the project, one bounded page for each request. `null` after an error notice: a picker seeded with a
- * part of the set would detach the rest on its apply.
+ * Each item of the Local files of the project, one bounded page for each request. `null` after an error notice: a
+ * picker seeded with a part of the set would remove the rest on its apply.
  */
-async function fetchAllSources(projectId: string, client: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<SourceView[] | null> {
-    const all: SourceView[] = [];
+async function fetchLocalFiles(projectId: string, client: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<LocalFiles | null> {
+    const sources = await fetchSources(projectId, { page: 0, perPage: MAX_PER_PAGE }, client);
+    if (sources.isErr()) {
+        notify({ kind: "error", text: `Could not read the Local files: ${clientErrorText(sources.error)}` });
+        return null;
+    }
+    const source = sources.value.sources[0];
+    if (source === undefined) return { sourceId: null, items: [] };
+    const all: ItemView[] = [];
     for (let page = 0; ; page++) {
-        const list = await fetchSources(projectId, { page, perPage: MAX_PER_PAGE }, client);
+        const list = await fetchItems(projectId, source.id, { page, perPage: MAX_PER_PAGE }, client);
         if (list.isErr()) {
-            notify({ kind: "error", text: `Could not read the sources: ${clientErrorText(list.error)}` });
+            notify({ kind: "error", text: `Could not read the Local files: ${clientErrorText(list.error)}` });
             return null;
         }
-        all.push(...list.value.sources);
-        if (!list.value.hasMore) return all;
+        all.push(...list.value.items);
+        if (!list.value.hasMore) return { sourceId: source.id, items: all };
     }
 }
 
-/** Detach each source of `sources` from the project, one at a time, and give the count that went and the first error. */
-async function detachEach(projectId: string, sources: readonly SourceView[], client: ClientOpts): Promise<{ detached: number; failure: string | null }> {
-    let detached = 0;
-    for (const source of sources) {
-        const result = await detachSource(projectId, source.id, client);
-        if (result.isErr()) return { detached, failure: `${displayPath(source.path)}: ${clientErrorText(result.error)}` };
-        detached += 1;
+/** Remove each item of `items`, one at a time, and give the count that went and the first error. */
+async function removeEach(
+    projectId: string,
+    sourceId: string,
+    items: readonly ItemView[],
+    client: ClientOpts,
+): Promise<{ removed: number; failure: string | null }> {
+    let removed = 0;
+    for (const item of items) {
+        const result = await removeItem(projectId, sourceId, item.id, client);
+        if (result.isErr()) return { removed, failure: `${displayPath(item.path)}: ${clientErrorText(result.error)}` };
+        removed += 1;
     }
-    return { detached, failure: null };
+    return { removed, failure: null };
 }
 
-function ManageSourcesDialog(props: { projectId: string; sources: SourceView[] }): JSX.Element {
+function ManageSourcesDialog(props: { projectId: string; files: LocalFiles }): JSX.Element {
     const ws = useWorkspace();
     // oxlint-disable-next-line solid/reactivity -- seed-once: the dialog mounts one time with the project and the list that its opener read, and a new read opens a new dialog
-    const { projectId, sources } = props;
-    // The sources in the picker's value space (canonical real paths).
-    const seed = new Set(sources.map((source) => source.path));
+    const { projectId, files } = props;
+    // The items in the picker's value space (canonical real paths).
+    const seed = new Set(files.items.map((item) => item.path));
     return (
         <FilePicker
             rootPath={ws.workingDir}
@@ -1927,23 +1942,24 @@ function ManageSourcesDialog(props: { projectId: string; sources: SourceView[] }
             confirmLabel="Apply"
             onConfirm={(paths) => {
                 ws.closeDialog();
-                // The picker's final set is the diff: the new paths attach, and the sources whose rows came back
-                // unchecked detach. The server refuses a detach while an analysis of the project has work.
+                // The picker's final set is the diff: the new paths are added, and the items whose rows came back
+                // unchecked are removed. The server refuses a remove while an analysis of the project has work.
                 const picked = new Set(paths);
                 const added = paths.filter((path) => !seed.has(path));
-                const removed = sources.filter((source) => !picked.has(source.path));
+                const dropped = files.items.filter((item) => !picked.has(item.path));
                 const apply = async (): Promise<void> => {
                     if (added.length > 0) {
-                        const attached = await attachSources(projectId, added);
-                        if (attached.isErr()) {
-                            notify({ kind: "error", text: `Attach failed (${clientErrorText(attached.error)})` });
+                        const result = await addItems(projectId, added);
+                        if (result.isErr()) {
+                            notify({ kind: "error", text: `Add failed (${clientErrorText(result.error)})` });
                             return;
                         }
                     }
-                    const detach = await detachEach(projectId, removed, DEFAULT_CLIENT_OPTS);
-                    if (detach.failure !== null) notify({ kind: "error", text: `Detach failed (${detach.failure})` });
-                    else if (added.length === 0 && removed.length === 0) notify({ kind: "info", text: "Sources unchanged" });
-                    else notify({ kind: "info", text: `Sources updated: +${added.length} -${detach.detached}` });
+                    const removal =
+                        files.sourceId === null ? { removed: 0, failure: null } : await removeEach(projectId, files.sourceId, dropped, DEFAULT_CLIENT_OPTS);
+                    if (removal.failure !== null) notify({ kind: "error", text: `Remove failed (${removal.failure})` });
+                    else if (added.length === 0 && dropped.length === 0) notify({ kind: "info", text: "Local files unchanged" });
+                    else notify({ kind: "info", text: `Local files updated: +${added.length} -${removal.removed}` });
                     void ws.refreshScope();
                     const current = ws.analysis;
                     if (current !== null) void refreshSidebarData(current.id);
@@ -1963,40 +1979,43 @@ function ManageSourcesDialog(props: { projectId: string; sources: SourceView[] }
 }
 
 /**
- * The flat view of each source of the project, with multi-select detach. It stays apart from "Manage sources",
- * because the picker renders a far-away source only when the user browses to its folder, thus this list is the only
- * place that shows each source at once. Exported for tests.
+ * The flat view of each item of the Local files, with multi-select remove. It stays apart from "Manage Local files",
+ * because the picker renders a far-away item only when the user browses to its folder, thus this list is the only
+ * place that shows each item at once. Exported for tests.
  */
 export async function openDetachSources(ctx: Workspace, client: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
     const a = ctx.analysis;
     if (!a) return;
-    const sources = await fetchAllSources(a.projectId, client);
-    if (sources !== null) ctx.openDialog(() => <DetachSourcesDialog projectId={a.projectId} sources={sources} client={client} />);
+    const files = await fetchLocalFiles(a.projectId, client);
+    const sourceId = files?.sourceId ?? null;
+    if (files !== null && sourceId !== null) {
+        ctx.openDialog(() => <DetachSourcesDialog projectId={a.projectId} sourceId={sourceId} items={files.items} client={client} />);
+    }
 }
 
-function DetachSourcesDialog(props: { projectId: string; sources: SourceView[]; client: ClientOpts }): JSX.Element {
+function DetachSourcesDialog(props: { projectId: string; sourceId: string; items: ItemView[]; client: ClientOpts }): JSX.Element {
     const ws = useWorkspace();
     // oxlint-disable-next-line solid/reactivity -- seed-once: the dialog mounts one time with the list that its opener read, and a new read opens a new dialog
-    const items = props.sources.map((source) => ({
-        value: source,
+    const items = props.items.map((item) => ({
+        value: item,
         // The trailing separator is the type marker the picker rows already use.
-        title: source.isDir ? `${displayPath(source.path)}${sep}` : displayPath(source.path),
-        meta: source.isDir ? "directory" : "file",
+        title: item.isDir ? `${displayPath(item.path)}${sep}` : displayPath(item.path),
+        meta: item.isDir ? "directory" : "file",
     }));
     return (
         <SelectDialog
-            title="Detach sources"
-            placeholder={`Search sources${GLYPHS.ellipsis}`}
+            title="Remove from Local files"
+            placeholder={`Search Local files${GLYPHS.ellipsis}`}
             items={items}
-            emptyText="No sources to detach"
+            emptyText="No Local files to remove"
             mode="multi"
             onCancel={() => ws.closeDialog()}
-            onConfirm={(chosen: SourceView[]) => {
+            onConfirm={(chosen: ItemView[]) => {
                 ws.closeDialog();
                 if (chosen.length === 0) return;
-                void detachEach(props.projectId, chosen, props.client).then(({ detached, failure }) => {
-                    if (failure !== null) notify({ kind: "error", text: `Detach failed (${failure})` });
-                    else notify({ kind: "info", text: `Detached ${detached} source${detached === 1 ? "" : "s"}` });
+                void removeEach(props.projectId, props.sourceId, chosen, props.client).then(({ removed, failure }) => {
+                    if (failure !== null) notify({ kind: "error", text: `Remove failed (${failure})` });
+                    else notify({ kind: "info", text: `Removed ${removed} ${removed === 1 ? "item" : "items"}` });
                     void ws.refreshScope();
                     const current = ws.analysis;
                     if (current !== null) void refreshSidebarData(current.id);
@@ -2723,24 +2742,24 @@ export const commands: Command[] = [
         run: (ctx) => ctx.openDialog(() => <RenameAnalysisDialog />),
     },
     {
-        // The ids stay `add-input` and `remove-input` though the surfaces now act on the sources of the project: each
+        // The ids stay `add-input` and `remove-input` though the surfaces now act on the Local files of the project: each
         // is the key a user's `config.keybinds` entry can already be bound to, and a new id would silently orphan it.
         id: "analysis.add-input",
-        title: "Manage sources",
-        description: "Attach or detach the folders and files that the analyses of this project read",
+        title: "Manage Local files",
+        description: "Add or remove the folders and files that the analyses of this project read",
         category: "Analysis",
         enabled: (ctx) => ctx.analysis !== null,
         run: async (ctx) => {
             const a = ctx.analysis;
             if (!a) return;
-            const sources = await fetchAllSources(a.projectId);
-            if (sources !== null) ctx.openDialog(() => <ManageSourcesDialog projectId={a.projectId} sources={sources} />);
+            const files = await fetchLocalFiles(a.projectId);
+            if (files !== null) ctx.openDialog(() => <ManageSourcesDialog projectId={a.projectId} files={files} />);
         },
     },
     {
         id: "analysis.remove-input",
-        title: "Detach sources",
-        description: "Detach one or more sources from the project of this analysis",
+        title: "Remove from Local files",
+        description: "Remove one or more folders or files from the Local files of the project of this analysis",
         category: "Analysis",
         enabled: (ctx) => ctx.analysis !== null,
         run: (ctx) => openDetachSources(ctx),

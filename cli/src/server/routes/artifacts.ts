@@ -26,6 +26,7 @@ import {
     readSessionOf,
     resolveAgentPath,
     resolveEntryPath,
+    scopedAgentPathOpts,
     type AgentPath,
     type AgentPathOpts,
     type OpenArtifactError,
@@ -73,7 +74,7 @@ const sortQuery = z.enum(["path", "recent"] satisfies ArtifactSort[]);
 export type ArtifactRoutesOpts = {
     /** One page of the artifact ledger of the analysis, and the count of the rows that the filters select. Postgres. */
     readonly listArtifacts: (pool: Querier, analysisId: string, query: ArtifactPageQuery) => ResultAsync<ArtifactPage, DbError>;
-    /** The decision of an agent path: ReadAccess, the previews dir, and the clone. */
+    /** The decision of an agent path: ReadAccess and the previews dir. */
     readonly agentPath: AgentPathOpts;
 };
 
@@ -174,9 +175,10 @@ export function artifactRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts:
         if (body.isErr()) return body.error;
         const analysisId = c.req.param("analysisId") ?? "";
         const session = readSessionOf(analysisId);
+        const scopedOpts = scopedAgentPathOpts(opts.agentPath);
         const queue = new PQueue({ concurrency: RESOLVE_WIDTH });
         const entries = await Promise.all(
-            body.value.entries.map((target) => queue.add(() => resolveArtifact(session, analysisId, target, body.value.materialize, opts.agentPath))),
+            body.value.entries.map((target) => queue.add(() => resolveArtifact(session, analysisId, target, body.value.materialize, scopedOpts))),
         );
         return c.json({ entries } satisfies ResolvedArtifacts);
     });

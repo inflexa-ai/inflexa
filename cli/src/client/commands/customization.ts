@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 
-import type { Result } from "neverthrow";
+import type { Result, ResultAsync } from "neverthrow";
 import { z } from "zod";
 import "../../extensions/json.ext.ts";
 
@@ -679,7 +679,7 @@ export async function mcpRm(names: readonly string[], opts: ClientOpts = DEFAULT
 /** What `inflexa mcp auth` prints, opens, and reads. Tests replace each one. */
 export type McpAuthOpts = ClientOpts & {
     readonly write: (line: string) => void;
-    readonly open: (url: string) => Result<void, OpenExternalError>;
+    readonly open: (url: string) => ResultAsync<void, OpenExternalError>;
     /** `SSH_CONNECTION`, or `null`. */
     readonly sshConnection: string | null;
     /** Where a pasted callback URL comes from. `null`: no terminal to paste into. */
@@ -713,7 +713,7 @@ export async function mcpAuth(name: string, opts: McpAuthOpts = DEFAULT_MCP_AUTH
                     const callback = new URL(frame.callbackUrl);
                     const port = Number(callback.port);
                     opts.write(`Sign in to "${name}" in a browser. The command waits up to 5 minutes for you to finish.\n\n  ${frame.url}\n`);
-                    opts.open(frame.url).match(
+                    await opts.open(frame.url).match(
                         () => undefined,
                         (e) => opts.write(signInOpenHint(e, frame.url)),
                     );

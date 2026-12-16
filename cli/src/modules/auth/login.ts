@@ -23,7 +23,7 @@ export async function login(): Promise<void> {
     console.log(`    ${device.value.verificationUriComplete}\n`);
     console.log(`  and confirm the code: ${device.value.userCode}\n`);
     // Best-effort — the URL is always printed above. A failed open names the browser setting.
-    openUrl(device.value.verificationUriComplete).match(
+    await openUrl(device.value.verificationUriComplete).match(
         () => {},
         (e) => console.log(`  ${signInOpenHint(e, device.value.verificationUriComplete)}\n`),
     );

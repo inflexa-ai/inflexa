@@ -48,8 +48,8 @@ export type RelocatedAnchorView = {
 export type RelocateAnchorResponse = {
     dryRun: boolean;
     relocated: RelocatedAnchorView[];
-    /** The sources at or under the old path that the relocation moved, or would move in a dry run. */
-    sources: number;
+    /** The items at or under the old path that the relocation moved, or would move in a dry run. */
+    items: number;
     /** One folder only: the target holds no marker of the anchor, although the anchor wrote one. */
     markerMissing: boolean;
 };

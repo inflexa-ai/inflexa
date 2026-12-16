@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
 
@@ -72,6 +73,11 @@ async function migrate(db: Database): Promise<z.infer<typeof logLine>[]> {
     return log.lines.map((line) => parsedJson(line, logLine)).filter((line) => line.level === 40);
 }
 
+/** The 8 hex characters of the SHA-256 of a folder key, computed here apart from the code under test. */
+function hash8(folderKey: string): string {
+    return createHash("sha256").update(folderKey).digest("hex").slice(0, 8);
+}
+
 function projectOf(db: Database, analysisId: string): { id: string; name: string; anchor_id: string | null } | null {
     return db
         .query<{ id: string; name: string; anchor_id: string | null }, [string]>(
@@ -80,16 +86,22 @@ function projectOf(db: Database, analysisId: string): { id: string; name: string
         .get(analysisId);
 }
 
-function sources(db: Database): { path: string; is_dir: number }[] {
-    return db.query<{ path: string; is_dir: number }, []>("SELECT path, is_dir FROM sources ORDER BY path").all();
-}
+type ItemRow = { project_id: string; path: string; entry: string; is_dir: number; created_at: number; updated_at: number; removed_at: number | null };
 
-function links(db: Database): { project_id: string; path: string; attached_at: number }[] {
+/** The items of the Local files sources, in the order of the project and the path. */
+function items(db: Database): ItemRow[] {
     return db
-        .query<{ project_id: string; path: string; attached_at: number }, []>(
-            "SELECT ps.project_id, s.path, ps.attached_at FROM project_sources ps JOIN sources s ON s.id = ps.source_id ORDER BY ps.project_id, s.path",
+        .query<ItemRow, []>(
+            `SELECT s.project_id, i.path, i.entry, i.is_dir, i.created_at, i.updated_at, i.removed_at
+             FROM source_items i JOIN sources s ON s.id = i.source_id ORDER BY s.project_id, i.path`,
         )
         .all();
+}
+
+function itemsOf(db: Database, projectId: string): { path: string; entry: string; is_dir: number; created_at: number }[] {
+    return items(db)
+        .filter((item) => item.project_id === projectId)
+        .map(({ path, entry, is_dir, created_at }) => ({ path, entry, is_dir, created_at }));
 }
 
 /**
@@ -101,8 +113,19 @@ function expectInvariants(db: Database, analysesOfDeadAnchors: readonly string[]
     expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM analyses WHERE project_id IS NULL").get()?.n).toBe(0);
     const unmarked = db.query("SELECT id FROM analyses WHERE id NOT IN (SELECT analysis_id FROM legacy_input_moves)").all();
     expect(unmarked).toEqual([]);
-    expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM source_states").get()?.n).toBe(0);
-    expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM source_reports").get()?.n).toBe(0);
+    for (const table of ["source_states", "source_reports", "source_item_states"]) {
+        expect(db.query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM ${table}`).get()?.n).toBe(0);
+    }
+    // Each source is of the kind `local`, with at most one for each project, and each item is live.
+    expect(db.query("SELECT kind FROM sources WHERE kind <> 'local'").all()).toEqual([]);
+    expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM source_items WHERE removed_at IS NOT NULL").get()?.n).toBe(0);
+    // No key of a source is a prefix of another key of that source.
+    const keys = db.query<{ source_id: string; entry_key: string }, []>("SELECT source_id, entry_key FROM source_items ORDER BY source_id, entry_key").all();
+    for (const [i, key] of keys.entries()) {
+        const next = keys[i + 1];
+        if (next?.source_id === key.source_id) expect(next.entry_key.startsWith(key.entry_key)).toBe(false);
+    }
+    expect(db.query("SELECT name FROM sqlite_master WHERE name = 'trg_source_items_entry_insert'").all()).toHaveLength(1);
     expect(db.query("SELECT name FROM sqlite_master WHERE name = 'analysis_inputs'").all()).toEqual([]);
     const violations = db
         .query<{ table: string; rowid: number; parent: string }, []>("PRAGMA foreign_key_check")
@@ -123,7 +146,7 @@ describe("migration 14 — the projects of the analyses", () => {
         expect(await migrate(db)).toEqual([]);
 
         expect(db.query("SELECT id FROM projects").all()).toEqual([]);
-        expect(sources(db)).toEqual([]);
+        expect(items(db)).toEqual([]);
         expectInvariants(db);
     });
 
@@ -225,8 +248,8 @@ describe("migration 14 — the projects of the analyses", () => {
     });
 });
 
-describe("migration 14 — the sources from the inputs", () => {
-    test("duplicate inputs, and nested anchors that give one real path twice, make one source and one link", async () => {
+describe("migration 14 — the items of the Local files source from the inputs", () => {
+    test("duplicate inputs, and nested anchors that give one real path twice, make one item", async () => {
         const db = v13Db();
         anchor(db, "outer", "/data");
         anchor(db, "inner", "/data/trial");
@@ -239,27 +262,42 @@ describe("migration 14 — the sources from the inputs", () => {
 
         await migrate(db);
 
-        expect(sources(db)).toEqual([{ path: "/data/trial/counts.csv", is_dir: 0 }]);
-        expect(links(db)).toEqual([{ project_id: "p", path: "/data/trial/counts.csv", attached_at: 1 }]);
+        expect(itemsOf(db, "p")).toEqual([{ path: "/data/trial/counts.csv", entry: "trial/counts.csv", is_dir: 0, created_at: 1 }]);
+        expect(db.query("SELECT project_id FROM sources").all()).toEqual([{ project_id: "p" }]);
         expectInvariants(db);
     });
 
-    test("two inputs at one path with two kinds make one source with the kind of the first input of the read", async () => {
+    test("two inputs at one path with two kinds make one item with the kind and the creation time of the first input of the read", async () => {
         const db = v13Db();
         project(db, "p", "P");
         anchor(db, "anc", "/data/trial");
-        analysis(db, "a1", "anc", "p");
-        analysis(db, "a2", "anc", "p");
-        input(db, "a1", "/data/reads", null, true);
-        input(db, "a2", "/data/reads", null, false);
+        analysis(db, "a1", "anc", "p", 10);
+        analysis(db, "a2", "anc", "p", 20);
+        input(db, "a1", "/data/reads", null, false);
+        input(db, "a2", "/data/reads", null, true);
 
         await migrate(db);
 
-        expect(sources(db)).toEqual([{ path: "/data/reads", is_dir: 1 }]);
+        expect(itemsOf(db, "p")).toEqual([{ path: "/data/reads", entry: "data/reads", is_dir: 0, created_at: 10 }]);
         expectInvariants(db);
     });
 
-    test("one input in two analyses of two projects makes one source with a link to each project", async () => {
+    test("the first input in the order of the analysis wins, whatever the order of the rows", async () => {
+        const db = v13Db();
+        project(db, "p", "P");
+        anchor(db, "anc", "/data/trial");
+        analysis(db, "newer", "anc", "p", 200);
+        analysis(db, "older", "anc", "p", 100);
+        input(db, "newer", "/data/x", null, true);
+        input(db, "older", "/data/x", null, false);
+
+        await migrate(db);
+
+        expect(itemsOf(db, "p")).toEqual([{ path: "/data/x", entry: "data/x", is_dir: 0, created_at: 100 }]);
+        expectInvariants(db);
+    });
+
+    test("one input in two analyses of two projects makes two sources, each with an item at the path", async () => {
         const db = v13Db();
         anchor(db, "anc", "/data/trial");
         project(db, "p1", "P1");
@@ -271,50 +309,140 @@ describe("migration 14 — the sources from the inputs", () => {
 
         await migrate(db);
 
-        expect(sources(db)).toEqual([{ path: "/data/x", is_dir: 0 }]);
-        expect(links(db)).toEqual([
-            { project_id: "p1", path: "/data/x", attached_at: 10 },
-            { project_id: "p2", path: "/data/x", attached_at: 20 },
-        ]);
+        expect(itemsOf(db, "p1")).toEqual([{ path: "/data/x", entry: "data/x", is_dir: 0, created_at: 10 }]);
+        expect(itemsOf(db, "p2")).toEqual([{ path: "/data/x", entry: "data/x", is_dir: 0, created_at: 20 }]);
+        expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM sources").get()?.n).toBe(2);
         expectInvariants(db);
     });
 
-    test("the newest analysis gives the attach time", async () => {
+    test("a source belongs to its project with a time and a kind, and an item has an id that the code minted", async () => {
         const db = v13Db();
         anchor(db, "anc", "/data/trial");
-        project(db, "p1", "P1");
-        analysis(db, "a2", "anc", "p1", 200);
-        analysis(db, "a1", "anc", "p1", 100);
-        input(db, "a2", "/data/x", null);
+        project(db, "p", "P");
+        analysis(db, "a1", "anc", "p", 10);
         input(db, "a1", "/data/x", null);
-        input(db, "a1", "/data/y", null);
 
         await migrate(db);
 
-        expect(links(db)).toEqual([
-            { project_id: "p1", path: "/data/x", attached_at: 200 },
-            { project_id: "p1", path: "/data/y", attached_at: 100 },
+        const source = db.query<{ id: string; created_at: number; updated_at: number; kind: string; project_id: string }, []>("SELECT * FROM sources").get();
+        expect(source).toMatchObject({ kind: "local", project_id: "p" });
+        expect(source?.created_at).toBe(source?.updated_at);
+        const item = db.query<{ id: string; updated_at: number; created_at: number }, []>("SELECT id, created_at, updated_at FROM source_items").get();
+        // A UUIDv7 has 36 characters, and the version digit 7 is the first character of the third group.
+        expect(item?.id).toHaveLength(36);
+        expect(item?.id.charAt(14)).toBe("7");
+        expect(item).toMatchObject({ created_at: 10, updated_at: 10 });
+        expectInvariants(db);
+    });
+
+    test("the files of the oldest analysis keep the name of their folder, and a folder of the same name gets the hash", async () => {
+        const db = v13Db();
+        anchor(db, "anc", "/data/trial");
+        project(db, "p", "P");
+        analysis(db, "a2", "anc", "p", 200);
+        analysis(db, "a1", "anc", "p", 100);
+        input(db, "a2", "/b/x/counts.csv", null);
+        input(db, "a1", "/a/x/counts.csv", null);
+        input(db, "a2", "/a/x/genes.tsv", null);
+
+        await migrate(db);
+
+        expect(itemsOf(db, "p")).toEqual([
+            { path: "/a/x/counts.csv", entry: "x/counts.csv", is_dir: 0, created_at: 100 },
+            { path: "/a/x/genes.tsv", entry: "x/genes.tsv", is_dir: 0, created_at: 200 },
+            { path: "/b/x/counts.csv", entry: `x-${hash8("files:/b/x")}/counts.csv`, is_dir: 0, created_at: 200 },
         ]);
         expectInvariants(db);
     });
 
-    test("a refused input becomes a source with no state: the home folder, the root, the data root, a dot folder, and the workspace", async () => {
+    test("an added folder and the files of a folder of one name never share a folder, and the fold of the case decides the clash", async () => {
+        const db = v13Db();
+        anchor(db, "anc", "/data/trial");
+        project(db, "p", "P");
+        analysis(db, "a1", "anc", "p", 1);
+        input(db, "a1", "/d/y", null, true);
+        input(db, "a1", "/a/y/counts.csv", null);
+        input(db, "a1", "/b/y/counts.csv", null);
+        input(db, "a1", "/a/Data", null, true);
+        input(db, "a1", "/b/data", null, true);
+
+        await migrate(db);
+
+        expect(Object.fromEntries(itemsOf(db, "p").map((item) => [item.path, item.entry]))).toEqual({
+            "/d/y": "y",
+            "/a/y/counts.csv": `y-${hash8("files:/a/y")}/counts.csv`,
+            "/b/y/counts.csv": `y-${hash8("files:/b/y")}/counts.csv`,
+            "/a/Data": "Data",
+            "/b/data": `data-${hash8("dir:/b/data")}`,
+        });
+        expectInvariants(db);
+    });
+
+    test("the files of one folder share its folder, and a file directly under the root gets the folder root", async () => {
+        const db = v13Db();
+        anchor(db, "anc", "/data/trial");
+        project(db, "p", "P");
+        analysis(db, "a1", "anc", "p", 1);
+        input(db, "a1", "/q/x.csv", null);
+        input(db, "a1", "/z/q/x.csv", null);
+        input(db, "a1", "/q/y.csv", null);
+        input(db, "a1", "/top.csv", null);
+
+        await migrate(db);
+
+        expect(Object.fromEntries(itemsOf(db, "p").map((item) => [item.path, item.entry]))).toEqual({
+            "/q/x.csv": "q/x.csv",
+            "/z/q/x.csv": `q-${hash8("files:/z/q")}/x.csv`,
+            "/q/y.csv": "q/y.csv",
+            "/top.csv": "root/top.csv",
+        });
+        expectInvariants(db);
+    });
+
+    test("the entry trigger guards each later insert", async () => {
+        const db = v13Db();
+        anchor(db, "anc", "/data/trial");
+        project(db, "p", "P");
+        analysis(db, "a1", "anc", "p", 1);
+        input(db, "a1", "/a/x/counts.csv", null);
+        input(db, "a1", "/b/y/counts.csv", null);
+
+        await migrate(db);
+
+        const sourceId = present(db.query<{ id: string }, []>("SELECT id FROM sources").get()).id;
+        const insert = (entry: string, key: string, path: string): void => {
+            db.query("INSERT INTO source_items (id, created_at, updated_at, path, entry, entry_key, is_dir, source_id) VALUES (?, 1, 1, ?, ?, ?, 0, ?)").run(
+                `i-${entry}`,
+                path,
+                entry,
+                key,
+                sourceId,
+            );
+        };
+        expect(() => insert("y", "y/", "/c/y")).toThrow(expect.objectContaining({ code: "SQLITE_CONSTRAINT_TRIGGER" }));
+        expect(() => insert("x/counts.csv/deeper", "x/counts.csv/deeper/", "/c/z")).toThrow(expect.objectContaining({ code: "SQLITE_CONSTRAINT_TRIGGER" }));
+        insert("zz-free", "zz-free/", "/c/free");
+        expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM source_items").get()?.n).toBe(3);
+    });
+
+    test("an input that the source rules refuse becomes an item with no state: the home folder, the root, the data root, a dot folder, and the workspace", async () => {
         const db = v13Db();
         anchor(db, "anc", "/data/trial");
         project(db, "p", "P");
         analysis(db, "qc", "anc", "p");
-        const refused = ["/Users/u", "/", join(env.dataDir, "credentials.json"), "/Users/u/.ssh/id_rsa"];
+        const refused = ["/Users/u", join(env.dataDir, "credentials.json"), "/Users/u/.ssh/id_rsa"];
         for (const path of refused) input(db, "qc", path, null);
+        input(db, "qc", "/", null);
         input(db, "qc", ".inflexa/analyses/qc/runs/out.csv", "anc");
 
-        await migrate(db);
+        const warns = await migrate(db);
 
-        expect(sources(db).map((s) => s.path)).toEqual([...refused, "/data/trial/.inflexa/analyses/qc/runs/out.csv"].sort());
-        expect(links(db)).toHaveLength(5);
+        expect(items(db).map((item) => item.path)).toEqual([...refused, "/data/trial/.inflexa/analyses/qc/runs/out.csv"].sort());
+        expect(warns.find((line) => line.inputs !== undefined)).toMatchObject({ count: 1, inputs: [{ path: "/", reason: "root_path" }] });
         expectInvariants(db);
     });
 
-    test("an anchored dot becomes a source of the folder of its anchor", async () => {
+    test("an anchored dot becomes a folder item of the anchor", async () => {
         const db = v13Db();
         anchor(db, "anc", "/data/trial");
         analysis(db, "a1", "anc", null);
@@ -322,8 +450,8 @@ describe("migration 14 — the sources from the inputs", () => {
 
         await migrate(db);
 
-        expect(sources(db)).toEqual([{ path: "/data/trial", is_dir: 1 }]);
-        expect(links(db)).toEqual([{ project_id: present(projectOf(db, "a1")).id, path: "/data/trial", attached_at: 1 }]);
+        const projectId = present(projectOf(db, "a1")).id;
+        expect(itemsOf(db, projectId)).toEqual([{ path: "/data/trial", entry: "trial", is_dir: 1, created_at: 1 }]);
         expectInvariants(db);
     });
 
@@ -336,34 +464,48 @@ describe("migration 14 — the sources from the inputs", () => {
 
         await migrate(db);
 
-        expect(sources(db)).toEqual([
-            { path: "/data/counts", is_dir: 1 },
-            { path: "/data/shared/x.csv", is_dir: 0 },
+        expect(items(db).map(({ path, entry, is_dir }) => ({ path, entry, is_dir }))).toEqual([
+            { path: "/data/counts", entry: "counts", is_dir: 1 },
+            { path: "/data/shared/x.csv", entry: "shared/x.csv", is_dir: 0 },
         ]);
         expectInvariants(db);
     });
 
-    test("a raw relative dot and an input whose anchor row is gone make no source and go to the log at warn", async () => {
+    test("a raw relative dot, a root, and an input whose anchor row is gone make no item and go to the log at warn", async () => {
         const db = v13Db();
         anchor(db, "anc", "/data/trial");
         analysis(db, "a1", "anc", null);
         input(db, "a1", ".", null, true);
         input(db, "a1", "kept.csv", "anc");
+        input(db, "a1", "/", null, true);
         handEdit(db, () => input(db, "a1", "lost.csv", "dead-anchor"));
 
         const warns = await migrate(db);
 
-        expect(sources(db)).toEqual([{ path: "/data/trial/kept.csv", is_dir: 0 }]);
+        expect(items(db).map((item) => item.path)).toEqual(["/data/trial/kept.csv"]);
         const skipped = warns.find((line) => line.inputs !== undefined);
-        expect(skipped?.count).toBe(2);
+        expect(skipped?.count).toBe(3);
         expect(skipped?.inputs).toEqual([
             { analysisId: "a1", anchorId: null, path: ".", reason: "raw_path_not_absolute" },
+            { analysisId: "a1", anchorId: null, path: "/", reason: "root_path" },
             { analysisId: "a1", anchorId: "dead-anchor", path: "lost.csv", reason: "anchor_row_gone" },
         ]);
+        expectInvariants(db, []);
+    });
+
+    test("a project with no resolved input gets no source", async () => {
+        const db = v13Db();
+        anchor(db, "anc", "/data/trial");
+        analysis(db, "a1", "anc", null);
+        input(db, "a1", ".", null, true);
+
+        await migrate(db);
+
+        expect(db.query("SELECT id FROM sources").all()).toEqual([]);
         expectInvariants(db);
     });
 
-    test("a project above 64 links keeps each link, and the log names it with the count", async () => {
+    test("a project of 70 input files of one folder gets one source of 70 items in one folder, and no log line about a limit", async () => {
         const db = v13Db();
         anchor(db, "anc", "/data/trial");
         project(db, "p1", "Wide");
@@ -372,8 +514,85 @@ describe("migration 14 — the sources from the inputs", () => {
 
         const warns = await migrate(db);
 
-        expect(links(db)).toHaveLength(70);
-        expect(warns.find((line) => line.projectId === "p1")).toMatchObject({ projectName: "Wide", count: 70 });
+        expect(itemsOf(db, "p1")).toHaveLength(70);
+        expect(itemsOf(db, "p1").map((item) => item.entry)).toEqual(Array.from({ length: 70 }, (_, i) => `data/file-${String(i).padStart(2, "0")}.csv`));
+        expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM sources").get()?.n).toBe(1);
+        expect(warns).toEqual([]);
         expectInvariants(db);
+    });
+});
+
+describe("migration 14 — the win32 rows", () => {
+    test("an anchored win32 input and a raw win32 input become items in the win32 form, and the project takes the win32 base name", async () => {
+        const db = v13Db();
+        anchor(db, "anc", "C:\\trial");
+        analysis(db, "a1", "anc", null);
+        input(db, "a1", "data\\x.csv", "anc");
+        input(db, "a1", "D:\\ref\\genes.tsv", null);
+
+        await migrate(db);
+
+        const project = present(projectOf(db, "a1"));
+        expect(project).toMatchObject({ name: "trial", anchor_id: "anc" });
+        expect(itemsOf(db, project.id)).toEqual([
+            { path: "C:\\trial\\data\\x.csv", entry: "data/x.csv", is_dir: 0, created_at: 1 },
+            { path: "D:\\ref\\genes.tsv", entry: "ref/genes.tsv", is_dir: 0, created_at: 1 },
+        ]);
+        expectInvariants(db);
+    });
+
+    test("a UNC input, an anchored dot, a forward-slash input, and a lower-case drive become canonical, and the clash rule reads the win32 parent", async () => {
+        const db = v13Db();
+        anchor(db, "anc", "\\\\srv\\share\\w");
+        analysis(db, "a1", "anc", null);
+        input(db, "a1", ".", "anc", true);
+        input(db, "a1", "c:/Users/u/x.csv", null);
+        input(db, "a1", "D:\\other\\u\\x.csv", null);
+        input(db, "a1", "\\\\srv\\share\\d\\", null, true);
+
+        await migrate(db);
+
+        const projectId = present(projectOf(db, "a1")).id;
+        expect(Object.fromEntries(itemsOf(db, projectId).map((item) => [item.path, item.entry]))).toEqual({
+            "\\\\srv\\share\\w": "w",
+            "C:\\Users\\u\\x.csv": "u/x.csv",
+            "D:\\other\\u\\x.csv": `u-${hash8("files:D:\\other\\u")}/x.csv`,
+            "\\\\srv\\share\\d": "d",
+        });
+        expect(present(projectOf(db, "a1")).name).toBe("w");
+        expectInvariants(db);
+    });
+
+    test("a drive root, a share root, a device path, and a drive-relative input make no item and go to the log", async () => {
+        const db = v13Db();
+        anchor(db, "anc", "C:\\trial");
+        analysis(db, "a1", "anc", null);
+        input(db, "a1", "C:\\", null, true);
+        input(db, "a1", "\\\\srv\\share", null, true);
+        input(db, "a1", "\\\\?\\C:\\x", null);
+        input(db, "a1", "D:x", "anc");
+        input(db, "a1", "ok.csv", "anc");
+
+        const warns = await migrate(db);
+
+        expect(items(db).map((item) => item.path)).toEqual(["C:\\trial\\ok.csv"]);
+        const skipped = warns.find((line) => line.inputs !== undefined);
+        expect(skipped?.inputs?.map((line) => line.reason)).toEqual(["root_path", "root_path", "raw_path_not_absolute", "anchor_path_not_absolute"]);
+        expectInvariants(db);
+    });
+});
+
+describe("migration 14 — the legacy marks and the shape", () => {
+    test("each analysis gets a mark, and an analysis made later gets none", async () => {
+        const db = v13Db();
+        anchor(db, "anc", "/data/trial");
+        project(db, "p", "P");
+        analysis(db, "a1", "anc", "p");
+        analysis(db, "a2", "anc", "p");
+
+        await migrate(db);
+        analysis(db, "a3", "anc", "p");
+
+        expect(db.query("SELECT analysis_id FROM legacy_input_moves ORDER BY analysis_id").all()).toEqual([{ analysis_id: "a1" }, { analysis_id: "a2" }]);
     });
 });

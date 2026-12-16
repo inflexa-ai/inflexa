@@ -13,20 +13,19 @@
  * junk are never enumerated, and it writes nothing.
  */
 
-import { join, sep } from "node:path";
+import { join } from "node:path";
 
 import { defineTool, scopeResource, type Tool, type ToolError } from "@inflexa-ai/harness";
 import { ok, type Result } from "neverthrow";
 import PQueue from "p-queue";
 import { z } from "zod";
 
-import { listSourceRefsOfProject } from "../../db/primary_query.ts";
+import { itemMarksOf } from "../project/project.ts";
 import { resolveAnchor, resolvedPathOrCached } from "../anchor/anchor.ts";
 import { findAnalysis } from "../analysis/analysis.ts";
 import { quarantineReason } from "@inflexa-ai/harness/input-scan/quarantine.js";
 import { STAGING_WALK_FILTER, walkFiles } from "../staging/staging.ts";
 import { statResultAsync } from "../../lib/fs.ts";
-import { SOURCE_MARK_CAP } from "../../types/source.ts";
 
 /** How many `stat` calls the listing keeps in flight for the sizes. A large launch folder must not fill the thread pool of the server. */
 const SIZE_STAT_WIDTH = 16;
@@ -47,26 +46,6 @@ type LaunchDirResult =
     | { readonly status: "no_anchor" }
     | { readonly status: "error"; readonly message: string }
     | { readonly status: "listed"; readonly folder: string; readonly entries: readonly LaunchDirEntry[] };
-
-/**
- * Build the set that decides whether a walked file is already a source: the paths of the file sources of the project,
- * plus the paths of its folder sources (a file under any of those is covered).
- */
-function sourceIndex(projectId: string): { files: Set<string>; dirs: string[] } {
-    const files = new Set<string>();
-    const dirs: string[] = [];
-    // A read failure only costs the source marks, never the listing.
-    for (const source of listSourceRefsOfProject(projectId, SOURCE_MARK_CAP).unwrapOr([])) {
-        if (source.isDir) dirs.push(source.path);
-        else files.add(source.path);
-    }
-    return { files, dirs };
-}
-
-function isSource(abs: string, index: { files: Set<string>; dirs: string[] }): boolean {
-    if (index.files.has(abs)) return true;
-    return index.dirs.some((dir) => abs === dir || abs.startsWith(dir + sep));
-}
 
 /** Build the `list_launch_dir` conversation tool. Read-only; needs no host deps. */
 export function createLaunchDirTool(): Tool<Record<string, never>, LaunchDirResult> {
@@ -105,20 +84,23 @@ export function createLaunchDirTool(): Tool<Record<string, never>, LaunchDirResu
             const walked = await walkFiles(folder, STAGING_WALK_FILTER);
             if (walked.skipped.includes("")) return ok({ status: "error" as const, message: "could not read the launch folder" });
 
-            const index = sourceIndex(found.value.projectId);
+            const listed = walked.files.filter((rel) => quarantineReason(rel) === undefined);
+            const marked = itemMarksOf(
+                found.value.projectId,
+                listed.map((rel) => join(folder, rel)),
+                // A read failure only costs the item marks, never the listing.
+            ).unwrapOr(new Set<string>());
             const queue = new PQueue({ concurrency: SIZE_STAT_WIDTH });
             const entries: LaunchDirEntry[] = await Promise.all(
-                walked.files
-                    .filter((rel) => quarantineReason(rel) === undefined)
-                    .map((rel) =>
-                        queue.add(async (): Promise<LaunchDirEntry> => {
-                            const abs = join(folder, rel);
-                            const size = await statResultAsync(abs, "list_launch_dir:size")
-                                .map((s) => s.size)
-                                .unwrapOr(0);
-                            return { path: rel, size, source: isSource(abs, index) };
-                        }),
-                    ),
+                listed.map((rel) =>
+                    queue.add(async (): Promise<LaunchDirEntry> => {
+                        const abs = join(folder, rel);
+                        const size = await statResultAsync(abs, "list_launch_dir:size")
+                            .map((s) => s.size)
+                            .unwrapOr(0);
+                        return { path: rel, size, source: marked.has(abs) };
+                    }),
+                ),
             );
             entries.sort((a, b) => a.path.localeCompare(b.path));
 

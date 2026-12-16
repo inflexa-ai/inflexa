@@ -12,7 +12,7 @@ import { z } from "zod";
 import type { BusyReason } from "../../../api/analyses.ts";
 import type { ServerBootState } from "../../../api/server.ts";
 import { createProject, insertAnchor, recordAnalysisActivity, upsertLlmUsage } from "../../../db/primary_mutation.ts";
-import { getAnalysis, getAnchor, listAnalyses, listProjectPage } from "../../../db/primary_query.ts";
+import { getAnalysis, getAnchor, listAnalyses } from "../../../db/primary_query.ts";
 import { instanceLockPath, processIdentity } from "../../../lib/lock.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { defaultOutputSubdir, disposeWorkspace, type WorkspaceDisposal, type WorkspaceError } from "../../../modules/analysis/output.ts";
@@ -535,7 +535,7 @@ describe("GET /api/v1/analyses: the summary of each analysis", () => {
 });
 
 describe("POST /api/v1/analyses", () => {
-    test("201 with the new analysis: its anchor, its workspace folder, its new folder project, and its first sources", async () => {
+    test("201 with the new analysis: its anchor, its workspace folder, its new folder project, and its first items", async () => {
         const dir = tmp();
         writeFileSync(join(dir, "a.csv"), "x");
         const response = await appWith(idleBoot()).request(
@@ -545,10 +545,10 @@ describe("POST /api/v1/analyses", () => {
         expect(response.status).toBe(201);
         const body = await jsonBody(response);
         const detail = analysisDetail.parse(body);
-        expect(body).toMatchObject({ name: "Liver RNA", slug: "liver-rna", sourceCount: 1, busy: [], projectCreated: true });
-        expect(body).toMatchObject({ sources: [{ path: join(dir, "a.csv"), isDir: false }] });
-        // The creation queues the pass of each of its sources, as an attach does.
-        expect(queuedPasses.map(([, cause]) => cause)).toEqual(["attach"]);
+        expect(body).toMatchObject({ name: "Liver RNA", slug: "liver-rna", itemCount: 1, busy: [], projectCreated: true });
+        expect(body).toMatchObject({ items: [{ path: join(dir, "a.csv"), entry: `${basename(dir)}/a.csv`, isDir: false }] });
+        // The creation queues the pass of the Local files source, as an add does.
+        expect(queuedPasses.map(([, cause]) => cause)).toEqual(["add"]);
         expect(detail.project).toMatchObject({ name: basename(dir) });
         expect(detail.anchor?.path).toBe(dir);
         expect(detail.outputDir).toBe(join(dir, ".inflexa", "analyses", "liver-rna"));
@@ -578,7 +578,7 @@ describe("POST /api/v1/analyses", () => {
         expect(await errorBody(response)).toMatchObject({ details: { path: join(dir, "gone.csv"), rule: "unresolved" } });
     });
 
-    test("65 file paths are a 409 `too_many_sources` that asks for the folder, and no analysis and no project are made (scenario: A creation with too many paths)", async () => {
+    test("65 file paths make 65 items: a source has no limit of items", async () => {
         const dir = tmp();
         const paths = Array.from({ length: 65 }, (_, index) => {
             const path = join(dir, `s${index}.csv`);
@@ -586,14 +586,8 @@ describe("POST /api/v1/analyses", () => {
             return path;
         });
         const response = await appWith(idleBoot()).request("/api/v1/analyses", json("POST", { name: "qc", folder: dir, sources: paths }));
-        expect(response.status).toBe(409);
-        expect(await errorBody(response)).toMatchObject({
-            error: "too_many_sources",
-            message: stringContaining("Name the folder that holds the files"),
-            details: { current: 0, requested: 65 },
-        });
-        expect(listAnalyses()._unsafeUnwrap()).toEqual([]);
-        expect(listProjectPage({ limit: 10, offset: 0 })._unsafeUnwrap().total).toBe(0);
+        expect(response.status).toBe(201);
+        expect(await jsonBody(response)).toMatchObject({ itemCount: 65 });
     });
 
     test("a source set above the default body limit reaches the route, which bounds the count of its paths (scenario: A large input set)", async () => {
@@ -638,35 +632,35 @@ describe("POST /api/v1/analyses", () => {
     });
 });
 
-describe("POST /api/v1/analyses/clone-probe", () => {
-    const probing = (clones: boolean, devices: Record<string, number>): AnalysisListOpts<PoolRuntime> => ({
+describe("POST /api/v1/analyses/link-probe", () => {
+    const probing = (links: boolean, devices: Record<string, number>): AnalysisListOpts<PoolRuntime> => ({
         ...LIST_DEFAULT,
-        copyProbe: { sourcesDir: "/sources", clones: () => Promise.resolve(clones), deviceOf: (path) => Promise.resolve(devices[path] ?? null) },
+        copyProbe: { sourcesDir: "/sources", links: () => Promise.resolve(links), deviceOf: (path) => Promise.resolve(devices[path] ?? null) },
     });
 
-    test("no warning when the sources dir clones and each path is on its device", async () => {
+    test("no warning when the sources dir links and each path is on its device", async () => {
         const dir = tmp();
         writeFileSync(join(dir, "a.csv"), "x");
         const app = appWith(idleBoot(), IDLE, probing(true, { "/sources": 1, [join(dir, "a.csv")]: 1 }));
-        expect(await jsonBody(app.request("/api/v1/analyses/clone-probe", json("POST", { folder: dir, paths: [join(dir, "a.csv")] })))).toEqual({
+        expect(await jsonBody(app.request("/api/v1/analyses/link-probe", json("POST", { folder: dir, paths: [join(dir, "a.csv")] })))).toEqual({
             copyWarning: null,
         });
     });
 
-    test("a warning for a path on another volume, and for a sources dir that cannot clone", async () => {
+    test("a warning for a path on another volume, and for a sources dir that cannot link", async () => {
         const dir = tmp();
         writeFileSync(join(dir, "a.csv"), "x");
         const other = await jsonBody(
             appWith(idleBoot(), IDLE, probing(true, { "/sources": 1, [join(dir, "a.csv")]: 2 })).request(
-                "/api/v1/analyses/clone-probe",
+                "/api/v1/analyses/link-probe",
                 json("POST", { folder: dir, paths: [join(dir, "a.csv")] }),
             ),
         );
         expect(other).toEqual({ copyWarning: stringContaining("another volume") });
-        const noClone = await jsonBody(
-            appWith(idleBoot(), IDLE, probing(false, {})).request("/api/v1/analyses/clone-probe", json("POST", { folder: dir, paths: [join(dir, "a.csv")] })),
+        const noLink = await jsonBody(
+            appWith(idleBoot(), IDLE, probing(false, {})).request("/api/v1/analyses/link-probe", json("POST", { folder: dir, paths: [join(dir, "a.csv")] })),
         );
-        expect(noClone).toEqual({ copyWarning: stringContaining("cannot clone") });
+        expect(noLink).toEqual({ copyWarning: stringContaining("cannot link") });
     });
 
     test("a refused path gets no probe: 400 `validation_error` (scenario: A refused path gets no probe)", async () => {
@@ -677,7 +671,7 @@ describe("POST /api/v1/analyses/clone-probe", () => {
             ...LIST_DEFAULT,
             copyProbe: {
                 sourcesDir: "/sources",
-                clones: () => Promise.resolve(true),
+                links: () => Promise.resolve(true),
                 deviceOf: (path) => {
                     probed.push(path);
                     return Promise.resolve(1);
@@ -685,7 +679,7 @@ describe("POST /api/v1/analyses/clone-probe", () => {
             },
         };
         const response = await appWith(idleBoot(), IDLE, listOpts).request(
-            "/api/v1/analyses/clone-probe",
+            "/api/v1/analyses/link-probe",
             json("POST", { folder: dir, paths: [join(dir, ".git")] }),
         );
         expect(response.status).toBe(400);
@@ -734,7 +728,7 @@ describe("the analysis guard", () => {
 });
 
 describe("GET {A}", () => {
-    test("the analysis with its anchor, its project, the source count of the project, and the busy reasons of the gate", async () => {
+    test("the analysis with its anchor, its project, the item count of the project, and the busy reasons of the gate", async () => {
         const dir = tmp();
         const a = await seedAnalysis(dir);
         attachTestSource(a.id, join(dir, "in.csv"), false);
@@ -745,7 +739,7 @@ describe("GET {A}", () => {
             id: a.id,
             projectId: a.projectId,
             project: { id: a.projectId },
-            sourceCount: 1,
+            itemCount: 1,
             busy: ["run"],
             anchor: { id: a.anchorId, path: dir, cachedPath: dir, markerWritten: true },
         });

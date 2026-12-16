@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { createHash } from "node:crypto";
 
 import type { Database } from "bun:sqlite";
 
@@ -6,7 +7,7 @@ import { freshDb } from "../../test_support/db.ts";
 import { present } from "../../lib/present.ts";
 import { tryMutation } from "../util.ts";
 import {
-    attachSources,
+    addItems,
     claimStoreFlight,
     createProject,
     deleteAnalysesForAnchor,
@@ -93,8 +94,13 @@ function planOf(sql: string, ...params: (string | number)[]): string[] {
         .map((row) => row.detail);
 }
 
-function paths(n: number): { id: string; path: string; isDir: boolean }[] {
-    return Array.from({ length: n }, (_, i) => ({ id: `src-${i}`, path: `/data/f${i}`, isDir: false }));
+/** The items of an add: `n` files at `/data/f{i}`, and the id of the source that the add makes when the project has none. */
+function itemsOf(...paths: string[]): { refs: { id: string; path: string; isDir: boolean }[]; newSourceId: string } {
+    return { refs: paths.map((path) => ({ id: `item-${path}`, path, isDir: false })), newSourceId: `src-${paths[0] ?? ""}` };
+}
+
+function files(n: number, dir = "data"): string[] {
+    return Array.from({ length: n }, (_, i) => `/${dir}/f${i}`);
 }
 
 describe("a null project is refused", () => {
@@ -204,31 +210,78 @@ describe("insertAnalysis", () => {
         expect(count("SELECT COUNT(*) AS n FROM analyses")).toBe(0);
     });
 
-    test("the sources of a creation get a link from the time of the creation", () => {
-        const outcome = insertAnalysis(analysis("qc", "anc", 7_000), { type: "folder", newProjectId: "prj" }, paths(2))._unsafeUnwrap();
+    test("a creation with source paths makes the source of the new project with the entries of the clash rule", () => {
+        const outcome = insertAnalysis(
+            analysis("qc", "anc", 7_000),
+            { type: "folder", newProjectId: "prj" },
+            itemsOf("/a/x/counts.csv", "/b/x/counts.csv"),
+        )._unsafeUnwrap();
+        const hashed = `x-${createHash("sha256").update("files:/b/x").digest("hex").slice(0, 8)}/counts.csv`;
 
-        expect(outcome).toMatchObject({ type: "inserted" });
-        const links = conn.query("SELECT attached_at, project_id, source_id FROM project_sources ORDER BY source_id").all();
-        expect(links).toEqual([
-            { attached_at: 7_000, project_id: "prj", source_id: "src-0" },
-            { attached_at: 7_000, project_id: "prj", source_id: "src-1" },
+        expect(outcome).toMatchObject({ type: "inserted", sourceId: "src-/a/x/counts.csv", items: [{ entry: "x/counts.csv" }, { entry: hashed }] });
+        expect(conn.query("SELECT id, project_id, kind FROM sources").all()).toEqual([{ id: "src-/a/x/counts.csv", project_id: "prj", kind: "local" }]);
+        expect(conn.query("SELECT path, entry, created_at FROM source_items ORDER BY path").all()).toEqual([
+            { path: "/a/x/counts.csv", entry: "x/counts.csv", created_at: 7_000 },
+            { path: "/b/x/counts.csv", entry: hashed, created_at: 7_000 },
         ]);
     });
 
-    test("a creation above the limit writes no project, no analysis, and no source", () => {
-        const outcome = insertAnalysis(analysis("qc", "anc"), { type: "folder", newProjectId: "prj" }, paths(65))._unsafeUnwrap();
+    test("a creation with no source path makes no source", () => {
+        const outcome = insertAnalysis(analysis("qc", "anc"), { type: "folder", newProjectId: "prj" })._unsafeUnwrap();
 
-        expect(outcome).toEqual({ type: "too_many_sources", current: 0, requested: 65 });
-        expect(count("SELECT COUNT(*) AS n FROM projects")).toBe(0);
-        expect(count("SELECT COUNT(*) AS n FROM analyses")).toBe(0);
+        expect(outcome).toMatchObject({ type: "inserted", sourceId: null, items: [] });
         expect(count("SELECT COUNT(*) AS n FROM sources")).toBe(0);
     });
 
-    test("a creation at the limit attaches each source", () => {
-        const outcome = insertAnalysis(analysis("qc", "anc"), { type: "folder", newProjectId: "prj" }, paths(64))._unsafeUnwrap();
+    test("a creation in a project with a source adds to that source, and keeps its id", () => {
+        const p1 = newProject("P1");
+        const first = addItems(p1.id, itemsOf("/a/x/counts.csv").refs, "src-first")._unsafeUnwrap();
 
-        expect(outcome?.type).toBe("inserted");
-        expect(count("SELECT COUNT(*) AS n FROM project_sources")).toBe(64);
+        const outcome = insertAnalysis(analysis("qc", "anc"), { type: "named", projectId: p1.id }, itemsOf("/b/y/counts.csv"))._unsafeUnwrap();
+
+        expect(first.sourceId).toBe("src-first");
+        expect(outcome).toMatchObject({ type: "inserted", sourceId: "src-first", items: [{ entry: "y/counts.csv" }] });
+        expect(count("SELECT COUNT(*) AS n FROM sources")).toBe(1);
+        expect(count("SELECT COUNT(*) AS n FROM source_items")).toBe(2);
+    });
+
+    test("a creation runs the statements of addItems, and a project with many paths needs no more", () => {
+        anchor("anc-many", "/data/many");
+        anchor("anc-one", "/data/one");
+        const statements = (paths: string[], anchorId: string): number => {
+            const query = spyOn(conn, "query");
+            try {
+                insertAnalysis(analysis(`qc-${anchorId}`, anchorId), { type: "folder", newProjectId: `prj-${anchorId}` }, itemsOf(...paths))._unsafeUnwrap();
+                return query.mock.calls.length;
+            } finally {
+                query.mockRestore();
+            }
+        };
+
+        expect(statements(files(70, "many"), "anc-many")).toBe(statements(files(1, "one"), "anc-one"));
+    });
+
+    test("a failed creation writes no project, no analysis, no source, and no item", () => {
+        const project = newProject("P1");
+
+        const error = insertAnalysis(analysis("qc", "pruned"), { type: "named", projectId: project.id }, itemsOf("/data/x"))._unsafeUnwrapErr();
+
+        expect(error).toMatchObject({ type: "constraint_violation", constraint: "foreign_key" });
+        for (const table of ["analyses", "sources", "source_items"]) expect(count(`SELECT COUNT(*) AS n FROM ${table}`)).toBe(0);
+    });
+
+    test("a failed creation of a folder project writes no project", () => {
+        const error = insertAnalysis(analysis("qc", "pruned"), { type: "folder", newProjectId: "prj" }, itemsOf("/data/x"))._unsafeUnwrapErr();
+
+        expect(error).toMatchObject({ type: "constraint_violation", constraint: "foreign_key" });
+        for (const table of ["projects", "analyses", "sources", "source_items"]) expect(count(`SELECT COUNT(*) AS n FROM ${table}`)).toBe(0);
+    });
+
+    test("a path that is not canonical rolls back the project, the analysis, and the items", () => {
+        const error = insertAnalysis(analysis("qc", "anc"), { type: "folder", newProjectId: "prj" }, itemsOf("/data/ok", "/data/bad/"))._unsafeUnwrapErr();
+
+        expect(error).toMatchObject({ type: "constraint_violation", constraint: "check" });
+        for (const table of ["projects", "analyses", "sources", "source_items"]) expect(count(`SELECT COUNT(*) AS n FROM ${table}`)).toBe(0);
     });
 
     test("a new analysis has no legacy mark", () => {
@@ -267,33 +320,30 @@ describe("deleteProject", () => {
         anchor("anc", "/data/trial");
     });
 
-    test("a project with an analysis gives project_not_empty, and the project and its links stay", () => {
+    test("a project with an analysis gives project_not_empty, and the project, its source, and its items stay", () => {
         const p1 = newProject("P1");
         seed("a1", "anc", p1.id);
-        attachSources(p1.id, paths(2))._unsafeUnwrap();
+        addItems(p1.id, itemsOf(...files(2)).refs, "src-1")._unsafeUnwrap();
 
         expect(deleteProject(p1.id)._unsafeUnwrapErr()).toEqual({ type: "project_not_empty", projectId: p1.id });
 
         expect(count("SELECT COUNT(*) AS n FROM projects")).toBe(1);
-        expect(count("SELECT COUNT(*) AS n FROM project_sources")).toBe(2);
-        expect(count("SELECT COUNT(*) AS n FROM sources")).toBe(2);
+        expect(count("SELECT COUNT(*) AS n FROM sources")).toBe(1);
+        expect(count("SELECT COUNT(*) AS n FROM source_items")).toBe(2);
     });
 
-    test("an empty project goes with its links, and a source goes only with its last link", () => {
+    test("an empty project goes with its source and what hangs on it, and the source of another project stays", () => {
         const p1 = newProject("P1");
         const p2 = newProject("P2");
-        attachSources(p1.id, [
-            { id: "only", path: "/data/only", isDir: false },
-            { id: "shared", path: "/data/shared", isDir: true },
-        ])._unsafeUnwrap();
-        attachSources(p2.id, [{ id: "shared-again", path: "/data/shared", isDir: true }])._unsafeUnwrap();
-        conn.run("INSERT INTO source_states (channel, source_id) VALUES ('production', 'only')");
-        conn.run("INSERT INTO source_reports (report, source_id, channel) VALUES ('{}', 'only', 'production')");
+        addItems(p1.id, itemsOf("/data/only", "/data/shared").refs, "src-1")._unsafeUnwrap();
+        addItems(p2.id, [{ id: "other-item", path: "/data/shared", isDir: true }], "src-2")._unsafeUnwrap();
+        conn.run("INSERT INTO source_states (source_id) VALUES ('src-1')");
+        conn.run("INSERT INTO source_reports (report, source_id) VALUES ('{}', 'src-1')");
 
-        expect(deleteProject(p1.id)._unsafeUnwrap()).toEqual({ deleted: 1, deletedSourceIds: ["only"] });
+        expect(deleteProject(p1.id)._unsafeUnwrap()).toEqual({ deleted: 1, deletedSourceIds: ["src-1"] });
 
-        expect(conn.query("SELECT id FROM sources").all()).toEqual([{ id: "shared" }]);
-        expect(conn.query("SELECT project_id, source_id FROM project_sources").all()).toEqual([{ project_id: p2.id, source_id: "shared" }]);
+        expect(conn.query("SELECT id, project_id FROM sources").all()).toEqual([{ id: "src-2", project_id: p2.id }]);
+        expect(conn.query("SELECT id FROM source_items").all()).toEqual([{ id: "other-item" }]);
         expect(count("SELECT COUNT(*) AS n FROM source_states")).toBe(0);
         expect(count("SELECT COUNT(*) AS n FROM source_reports")).toBe(0);
     });
@@ -306,7 +356,7 @@ describe("deleteProject", () => {
 describe("the home folder of a project", () => {
     test("a pruned anchor leaves its project with no home, and a prune deletes the analyses of the anchor and no source", () => {
         anchor("n1", "/data/trial");
-        const outcome = insertAnalysis(analysis("a1", "n1"), { type: "folder", newProjectId: "prj" }, paths(1))._unsafeUnwrap();
+        const outcome = insertAnalysis(analysis("a1", "n1"), { type: "folder", newProjectId: "prj" }, itemsOf("/data/x"))._unsafeUnwrap();
         insertAnalysis(analysis("a2", "n1"), { type: "folder", newProjectId: "unused" })._unsafeUnwrap();
         expect(outcome?.type).toBe("inserted");
 

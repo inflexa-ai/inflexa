@@ -61,7 +61,6 @@ import { shutdown } from "../../../lib/shutdown.ts";
 import { listViewSources } from "../../../db/primary_query.ts";
 import { claimAnalysisOrFail, resolveSingleAnalysis, type ContextFlags } from "../../analysis/context.ts";
 import { resolveOutputDir } from "../../analysis/output.ts";
-import { SOURCE_CHANNEL } from "../../project/project.ts";
 import { linkPackagesIntoFarm } from "../../libs/composition.ts";
 import { ensureSandboxImage } from "../../libs/pull.ts";
 import { resolveHarnessConfig } from "../config.ts";
@@ -385,10 +384,10 @@ export async function runAnalysis(flags: ContextFlags, planPath: string | undefi
 
     // The run reads the staged sources of the project as they are, and stages nothing (analysis-run-launch). A
     // project with no staged source short-circuits before the boot: a read of SQLite, no write.
-    const staged = listViewSources(analysis.projectId, SOURCE_CHANNEL).match((sources) => sources, dieOn("Failed to read the sources of the project"));
+    const staged = listViewSources(analysis.projectId).match((sources) => sources, dieOn("Failed to read the sources of the project"));
     if (staged.length === 0) {
         fail(
-            `The project of "${analysis.name}" has no staged source. Add a source with \`inflexa source add\`, refresh it, then re-run \`inflexa run --plan <file>\`.`,
+            `The project of "${analysis.name}" has no staged Local files. Add an item with \`inflexa source add\`, refresh the source, then re-run \`inflexa run --plan <file>\`.`,
         );
     }
 
@@ -492,7 +491,7 @@ export async function runAnalysis(flags: ContextFlags, planPath: string | undefi
     // proceed (spec: warns but does not block). A failed read stays distinct from a profile that is absent, because a
     // DbError read as "no profile" would hide an unreachable Postgres behind a data-quality hint. The pool-backed
     // `persistPlan` just below still fails hard when the database is down.
-    const mounted = listViewSources(analysis.projectId, SOURCE_CHANNEL).match(
+    const mounted = listViewSources(analysis.projectId).match(
         (sources) => sources.slice(0, MAX_MOUNTED_SOURCES).map((source) => source.id),
         (e) => fail("Failed to read the sources of the project", e),
     );

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { err, errAsync, ok, okAsync } from "neverthrow";
+import { errAsync, okAsync } from "neverthrow";
 
 import type { ThreadSummary } from "../../api/conversation.ts";
 import type { ClientError } from "../../client/api.ts";
@@ -687,7 +687,7 @@ describe("report session flows", () => {
                 mintReportPageAccess: (analysisId, threadId) => mintReportSessionAccess(analysisId, threadId, client.opts),
                 openUrl: (url) => {
                     urls.push(url);
-                    return openerFails ? err({ type: "open_failed", code: "ENOENT", cause: null }) : ok(undefined);
+                    return openerFails ? errAsync({ type: "open_failed", code: "ENOENT", cause: null }) : okAsync(undefined);
                 },
                 ...over,
             });

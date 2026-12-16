@@ -1,3 +1,4 @@
+import { randomUUIDv7 } from "bun";
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
     chmodSync,
@@ -23,7 +24,7 @@ import { errAsync, okAsync } from "neverthrow";
 import { z } from "zod";
 
 import type { ServerBootState } from "../../../api/server.ts";
-import { attachSources, insertAnchor, writeSourceState } from "../../../db/primary_mutation.ts";
+import { addItems, createProject, insertAnchor, updateAnalysisProject, writeSourceState } from "../../../db/primary_mutation.ts";
 import { env } from "../../../lib/env.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
@@ -73,7 +74,7 @@ const readyBoot: ServerBoot<PoolRuntime> = {
 const startingState: ServerBootState = { ...identity, phase: "starting", boot: { attemptStartedAt: identity.startedAt, step: null, done: [] } };
 const startingBoot: ServerBoot<PoolRuntime> = { state: () => startingState, runtime: () => null, start: () => Promise.resolve() };
 
-/** The previews dir of this file: the real ReadAccess and the real clone, with the copies in a folder of the test. */
+/** The previews dir of this file: the real ReadAccess and a real copy, with the copies in a folder of the test. */
 const PREVIEWS = join(realpathSync(mkdtempSync(join(tmpdir(), "inflexa-previews-"))), "previews");
 
 afterAll(() => {
@@ -281,11 +282,13 @@ describe("POST {A}/artifacts/resolve", () => {
         const [entry] = resolvedBody.parse(
             await jsonBody(resolve("ana-1", [{ kind: "workspace-file", path: "runs/r1/s1/figures/volcano.pdf" }], true)),
         ).entries;
+        const original = statSync(join(figures, "volcano.pdf")).ino;
         rmSync(join(figures, "volcano.pdf"));
         symlinkSync(join(figures, "other.pdf"), join(figures, "volcano.pdf"));
 
         const preview = entry?.path ?? "";
         expect(entry?.action).toBe("open");
+        expect(statSync(preview).ino).not.toBe(original);
         expect(preview).toStartWith(`${PREVIEWS}/`);
         expect(readFileSync(preview, "utf8")).toBe("%PDF decided");
         expect(statSync(preview).mode & 0o777).toBe(0o444);
@@ -313,17 +316,17 @@ describe("POST {A}/artifacts/resolve", () => {
         mkdirSync(data);
         writeFileSync(join(data, "counts.csv"), "edited after the pass");
         writeFileSync(join(data, "notes.md"), "# notes");
-        const outcome = attachSources("p1", [{ id: "0193a2b4-0000-7000-8000-000000000001", path: realpathSync(data), isDir: true }])._unsafeUnwrap();
-        const sourceId = outcome.type === "attached" ? (outcome.sources[0]?.id ?? "") : "";
-        writeSourceState(sourceId, "development", { stagedBytes: 1, reportJson: "{}" })._unsafeUnwrap();
-        writeSourceState(sourceId, "production", { stagedBytes: 1, reportJson: "{}" })._unsafeUnwrap();
-        const staged = join(env.sourcesDir, sourceId, "files");
+        const outcome = addItems("p1", [{ id: "0193a2b4-0000-7000-8000-000000000001", path: realpathSync(data), isDir: true }], randomUUIDv7())._unsafeUnwrap();
+        const sourceId = outcome.sourceId ?? "";
+        writeSourceState(sourceId, { stagedBytes: 1, reportJson: "{}", items: [] })._unsafeUnwrap();
+        // The item `trial-data` stages its tree under its entry.
+        const staged = join(env.sourcesDir, sourceId, "files", "trial-data");
         mkdirSync(staged, { recursive: true });
         writeFileSync(join(staged, "counts.csv"), "staged");
         writeFileSync(join(staged, "notes.md"), "# notes");
 
         const display = resolvedBody.parse(
-            await jsonBody(resolve("ana-1", [{ kind: "workspace-file", path: `/project/${sourceId}/counts.csv` }], false)),
+            await jsonBody(resolve("ana-1", [{ kind: "workspace-file", path: `/project/${sourceId}/trial-data/counts.csv` }], false)),
         ).entries;
         expect(display).toEqual([{ kind: "workspace-file", path: join(realpathSync(data), "counts.csv"), degraded: false }]);
 
@@ -331,7 +334,7 @@ describe("POST {A}/artifacts/resolve", () => {
             await jsonBody(
                 resolve(
                     "ana-1",
-                    ["counts.csv", "notes.md", "gone.csv"].map((name) => ({ kind: "workspace-file", path: `/project/${sourceId}/${name}` })),
+                    ["counts.csv", "notes.md", "gone.csv"].map((name) => ({ kind: "workspace-file", path: `/project/${sourceId}/trial-data/${name}` })),
                     true,
                 ),
             ),
@@ -354,24 +357,50 @@ describe("POST {A}/artifacts/resolve", () => {
         });
     });
 
-    test("the original of a source whose stored path is now a link opens nothing, the same as its next pass", async () => {
+    test("R8: a sibling file reference refuses as out_of_scope once that sibling moves to another project", async () => {
+        await seedAnalysis("ana-1", "p1");
+        const siblingRoot = await seedAnalysis("ana-2", "p1");
+        mkdirSync(join(siblingRoot, "runs", "r1"), { recursive: true });
+        writeFileSync(join(siblingRoot, "runs", "r1", "de.csv"), "gene,lfc\nTP53,2\n");
+
+        const before = resolvedBody.parse(await jsonBody(resolve("ana-1", [{ kind: "workspace-file", path: "/ana-2/runs/r1/de.csv" }], true))).entries;
+        expect(before[0]).toMatchObject({ path: join(siblingRoot, "runs", "r1", "de.csv"), degraded: false, action: "reveal" });
+
+        const p2 = createProject({ name: asStr256("other-project"), description: null, tags: [] })._unsafeUnwrap().id;
+        updateAnalysisProject("ana-2", p2)._unsafeUnwrap();
+
+        const afterDisplay = resolvedBody.parse(await jsonBody(resolve("ana-1", [{ kind: "workspace-file", path: "/ana-2/runs/r1/de.csv" }], false))).entries;
+        expect(afterDisplay[0]).toEqual({ kind: "workspace-file", path: null, degraded: true });
+
+        const afterOpen = resolvedBody.parse(await jsonBody(resolve("ana-1", [{ kind: "workspace-file", path: "/ana-2/runs/r1/de.csv" }], true))).entries;
+        expect(afterOpen[0]).toEqual({
+            kind: "workspace-file",
+            path: null,
+            degraded: true,
+            error: { type: "unavailable", reason: "the path is not inside the analysis or its project" },
+        });
+    });
+
+    test("the original of an item whose stored path is now a link opens nothing, the same as its next pass", async () => {
         const root = await seedAnalysis("ana-1");
         const data = join(root, "..", "..", "..", "trial-data");
         mkdirSync(data);
         writeFileSync(join(data, "counts.csv"), "x");
         const stored = realpathSync(data);
-        const outcome = attachSources("p1", [{ id: "0193a2b4-0000-7000-8000-000000000002", path: stored, isDir: true }])._unsafeUnwrap();
-        const sourceId = outcome.type === "attached" ? (outcome.sources[0]?.id ?? "") : "";
-        writeSourceState(sourceId, "development", { stagedBytes: 1, reportJson: "{}" })._unsafeUnwrap();
-        writeSourceState(sourceId, "production", { stagedBytes: 1, reportJson: "{}" })._unsafeUnwrap();
-        const staged = join(env.sourcesDir, sourceId, "files");
+        const outcome = addItems("p1", [{ id: "0193a2b4-0000-7000-8000-000000000002", path: stored, isDir: true }], randomUUIDv7())._unsafeUnwrap();
+        const sourceId = outcome.sourceId ?? "";
+        writeSourceState(sourceId, { stagedBytes: 1, reportJson: "{}", items: [] })._unsafeUnwrap();
+        // The item `trial-data` stages its tree under its entry.
+        const staged = join(env.sourcesDir, sourceId, "files", "trial-data");
         mkdirSync(staged, { recursive: true });
         writeFileSync(join(staged, "counts.csv"), "x");
         // A person moves the folder and leaves a link at its stored path.
         renameSync(stored, `${stored}-moved`);
         symlinkSync(`${stored}-moved`, stored);
 
-        const { entries } = resolvedBody.parse(await jsonBody(resolve("ana-1", [{ kind: "workspace-file", path: `/project/${sourceId}/counts.csv` }], true)));
+        const { entries } = resolvedBody.parse(
+            await jsonBody(resolve("ana-1", [{ kind: "workspace-file", path: `/project/${sourceId}/trial-data/counts.csv` }], true)),
+        );
 
         expect(entries).toEqual([
             { kind: "workspace-file", path: join(stored, "counts.csv"), degraded: true, error: { type: "missing", path: join(stored, "counts.csv") } },

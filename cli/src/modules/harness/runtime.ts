@@ -841,15 +841,15 @@ export function cliRunAuthorizer(): RunAuthorizer {
 }
 
 /**
- * The id of the package farm of a resource: the analysis id, or `source-{id}` for a source (`source-dev-{id}` in the
- * dev channel). The channels share the package store, and each channel runs its own profile of a source.
+ * The id of the package farm of a resource: the analysis id, or `source-{id}` for a source. The channels share the package
+ * store, but each channel has its own database, thus a source id of one channel never names a source of the other.
  */
 export function farmIdOf(resource: ResourceCoordinates): string {
     switch (resource.resourceType) {
         case "analysis":
             return resource.resourceId;
         case "source":
-            return `${env.isDevelopment ? "source-dev" : "source"}-${resource.resourceId}`;
+            return `source-${resource.resourceId}`;
         default: {
             const exhaustive: never = resource.resourceType;
             throw new Error(`unhandled resource type: ${String(exhaustive)}`);

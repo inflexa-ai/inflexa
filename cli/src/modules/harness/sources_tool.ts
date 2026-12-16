@@ -1,38 +1,40 @@
 /**
- * manage_sources — an IN-PROCESS conversation-agent tool that lists the sources of the project of the analysis, and
- * attaches a path that the person approves (project-sources, "The agent attaches a source only after the approval of
- * the person"). It detaches nothing: a detach changes what each analysis of the project reads, thus only a person
- * detaches, through `inflexa source rm`, the TUI, or Flamme.
+ * manage_sources — an IN-PROCESS conversation-agent tool that lists the items of the Local files of the project of the
+ * analysis, and adds a path that the person approves (project-sources, "The agent adds an item only after the approval
+ * of the person"). It removes nothing: a remove changes what each analysis of the project reads, thus only a person
+ * removes an item, through `inflexa source rm`, the TUI, or Flamme.
  *
- * Each attach asks the person, also for a path in the folder of the analysis, and the request shows the real path and
- * the copy warning. The source rules run before the request, thus the person never approves a path that the rules
- * refuse. They run again in the attach, and the attach takes only the real paths that the request of its call showed.
+ * Each add asks the person, also for a path in the folder of the analysis, and the request shows the real path and the
+ * copy warning. The source rules run before the request, thus the person never approves a path that the rules refuse.
+ * They run again in the add, and the add takes only the real paths that the request of its call showed.
  */
 
 import { realpath } from "node:fs/promises";
 
 import { randomUUIDv7 } from "bun";
 import { defineTool, scopeResource, DETAIL_MAX_LENGTH, type AgentSession, type AskRequest, type Tool, type ToolError } from "@inflexa-ai/harness";
-import { MAX_MOUNTED_SOURCES } from "@inflexa-ai/harness/sandbox/mount-plan.js";
 import { ok, type Result } from "neverthrow";
 import { z } from "zod";
 
-import { attachSources } from "../../db/primary_mutation.ts";
-import { listSourcesOfProject, readSourceCap, refusesSourceCap, type SourceRef } from "../../db/primary_query.ts";
+import { addItems } from "../../db/primary_mutation.ts";
+import { listItems } from "../../db/primary_query.ts";
 import { resolveAnchor, resolvedPathOrCached } from "../anchor/anchor.ts";
 import { findAnalysis } from "../analysis/analysis.ts";
-import { SOURCE_CHANNEL } from "../project/project.ts";
-import { copyWarningOf, DEFAULT_COPY_PROBE_OPTS, type CopyProbeOpts } from "../staging/clone.ts";
+import { copyWarningOf, DEFAULT_COPY_PROBE_OPTS, type CopyProbeOpts } from "../staging/link.ts";
 import { describeSourceRule } from "../../api/sources.ts";
 import { displayPath } from "../../lib/project_name.ts";
 import { checkSourcePaths, type RefusedSource } from "../staging/rules.ts";
 import type { Analysis } from "../../types/analysis.ts";
+import type { ItemRef } from "../../types/source.ts";
 
-/** The most sources that a list gives the agent. `total` still counts each one. */
+/** The most paths of one add: the bound of the add routes, because each path costs a `realpath` and a `stat` of each folder above it. */
+const MAX_ADD_PATHS = 1000;
+
+/** The most items that a list gives the agent. `total` still counts each one. */
 const LIST_CAP = 200;
 
-/** A source of the project as reported to the agent. */
-type SourceEntry = { readonly path: string; readonly isDir: boolean };
+/** An item of the Local files of the project as reported to the agent: its real path, its entry under `/project/{sourceId}/`, and its kind. */
+type ItemEntry = { readonly path: string; readonly entry: string; readonly isDir: boolean };
 
 /**
  * The tool outcome as data on the ok channel. `no_analysis` means there is no analysis to act
@@ -44,25 +46,24 @@ type ManageSourcesResult =
     | { readonly status: "no_analysis" }
     | { readonly status: "no_anchor" }
     | { readonly status: "refused"; readonly path: string; readonly reason: string }
-    | { readonly status: "too_many_sources"; readonly current: number; readonly requested: number }
-    /** The real paths of the attach are not the paths that the person approved for this call: ask again. */
+    /** The real paths of the add are not the paths that the person approved for this call: ask again. */
     | { readonly status: "not_approved" }
-    | { readonly status: "attached"; readonly attached: readonly SourceEntry[] }
-    | { readonly status: "listed"; readonly sources: readonly SourceEntry[]; readonly total: number }
+    | { readonly status: "added"; readonly sourceId: string; readonly items: readonly ItemEntry[] }
+    | { readonly status: "listed"; readonly items: readonly ItemEntry[]; readonly total: number }
     | { readonly status: "error"; readonly message: string };
 
 /** What the `manage_sources` tool reads and starts beyond SQLite. Tests replace each one. */
 export type ManageSourcesToolOpts = {
     readonly copyProbe: CopyProbeOpts;
-    /** Queue the pass of an attached source. A runtime that no server holds has no queue, and the next chat open passes it. */
+    /** Queue the pass of the source of an add. A runtime that no server holds has no queue, and the next chat open passes it. */
     readonly queuePass: (sourceId: string) => void;
 };
 
 /** The production {@link ManageSourcesToolOpts}, with no queue of the passes. */
 export const DEFAULT_MANAGE_SOURCES_TOOL_OPTS: ManageSourcesToolOpts = { copyProbe: DEFAULT_COPY_PROBE_OPTS, queuePass: () => undefined };
 
-/** How many approved attaches the tool keeps for their `execute`. A request that the person denied leaves its entry. */
-const APPROVED_ATTACHES_MAX = 256;
+/** How many approved adds the tool keeps for their `execute`. A request that the person denied leaves its entry. */
+const APPROVED_ADDS_MAX = 256;
 
 /** The analysis of the session and the real path of its folder, or the outcome that ends the call. */
 async function analysisFolder(session: AgentSession): Promise<{ analysis: Analysis; folder: string } | ManageSourcesResult> {
@@ -83,22 +84,14 @@ async function analysisFolder(session: AgentSession): Promise<{ analysis: Analys
     return { analysis: found.value, folder };
 }
 
-/** The checked sources of an attach, with a relative path joined to the real path of the folder of the analysis, or the outcome that ends the call. */
-async function checkedAttach(paths: readonly string[], session: AgentSession): Promise<{ analysis: Analysis; sources: SourceRef[] } | ManageSourcesResult> {
-    if (paths.length === 0) return { status: "error", message: "attach requires at least one path" };
+/** The checked items of an add, with a relative path joined to the real path of the folder of the analysis, or the outcome that ends the call. */
+async function checkedAdd(paths: readonly string[], session: AgentSession): Promise<{ analysis: Analysis; refs: ItemRef[] } | ManageSourcesResult> {
+    if (paths.length === 0) return { status: "error", message: "add requires at least one path" };
     const scope = await analysisFolder(session);
     if ("status" in scope) return scope;
     const checked = await checkSourcePaths(paths, scope.folder);
     if (checked.isErr()) return refusedOf(checked.error);
-    // The limit of the project is read before the request, as the rules are, thus the person never approves an
-    // attach that the transaction refuses. The transaction reads it again.
-    const cap = readSourceCap(
-        scope.analysis.projectId,
-        checked.value.map((source) => source.path),
-    );
-    if (cap.isErr()) return { status: "error", message: `could not read the sources of the project: ${cap.error.type}` };
-    if (refusesSourceCap(cap.value)) return { status: "too_many_sources", current: cap.value.current, requested: cap.value.requested };
-    return { analysis: scope.analysis, sources: checked.value };
+    return { analysis: scope.analysis, refs: checked.value };
 }
 
 function refusedOf(refused: RefusedSource): ManageSourcesResult {
@@ -106,24 +99,24 @@ function refusedOf(refused: RefusedSource): ManageSourcesResult {
 }
 
 /**
- * The approval request of an attach: the real path of each source and the copy warning. The grant key is new for each
- * call, thus an `always` reply records a grant that no later call matches, and each attach asks the person again.
+ * The approval request of an add: the real path of each item and the copy warning. The grant key is new for each
+ * call, thus an `always` reply records a grant that no later call matches, and each add asks the person again.
  */
-async function attachRequest(sources: readonly SourceRef[], opts: ManageSourcesToolOpts): Promise<AskRequest> {
-    const paths = sources.map((source) => source.path);
+async function addRequest(refs: readonly ItemRef[], opts: ManageSourcesToolOpts): Promise<AskRequest> {
+    const paths = refs.map((ref) => ref.path);
     const warning = await copyWarningOf(paths, opts.copyProbe);
     return {
-        title: "Attach sources to the project",
-        command: `attach: ${paths.map(displayPath).join(", ")}`,
-        detail: `Each analysis of the project can read these sources.${warning === null ? "" : ` ${warning}`}` + " The agent asks again for each attach.",
-        grantKey: `manage_sources:attach:${randomUUIDv7()}`,
+        title: "Add to the Local files of the project",
+        command: `add: ${paths.map(displayPath).join(", ")}`,
+        detail: `Each analysis of the project can read these files.${warning === null ? "" : ` ${warning}`}` + " The agent asks again for each add.",
+        grantKey: `manage_sources:add:${randomUUIDv7()}`,
     };
 }
 
 /** Build the in-process `manage_sources` conversation tool. */
 export function createManageSourcesTool(
     opts: ManageSourcesToolOpts = DEFAULT_MANAGE_SOURCES_TOOL_OPTS,
-): Tool<{ action: "attach" | "list"; paths?: string[] | undefined }, ManageSourcesResult> {
+): Tool<{ action: "add" | "list"; paths?: string[] | undefined }, ManageSourcesResult> {
     // The project and the real paths of each request that the person saw, by the id of the call. The loop asks again
     // at a replay, thus a recovery that runs `execute` in a new process finds the entry of its call. The provider
     // mints the id and each session of the process shares this map, thus an entry also names its project.
@@ -131,19 +124,19 @@ export function createManageSourcesTool(
     return defineTool({
         id: "manage_sources",
         description:
-            "List or attach the sources of this analysis's project DURING the chat. A source is a folder or a file that each " +
-            "analysis of the project reads. Use `list` to see the sources; `attach` to add a folder or a file that the user " +
-            "named (discover candidates with list_launch_dir first). A relative path is relative to the folder of the " +
-            "analysis. Each attach asks the user, and shows the real path. A path that goes through a link, a hidden " +
-            `path, the home folder, and the folders of Inflexa are refused, and a project holds at most ${MAX_MOUNTED_SOURCES} sources: ` +
-            "attach the folder that holds many files. This tool cannot detach a source; only the user can.",
+            "List or add the Local files of this analysis's project DURING the chat: the folders and the files that each " +
+            "analysis of the project reads, at `/project/{sourceId}/{entry}`. Use `list` to see the items and their entries; " +
+            "`add` to add a folder or a file that the user named (discover candidates with list_launch_dir first). A relative " +
+            "path is relative to the folder of the analysis. Each add asks the user, and shows the real path. A path that goes " +
+            "through a link, a hidden path, the home folder, and the folders of Inflexa are refused. This tool cannot remove " +
+            "an item; only the user can.",
         inputSchema: z.object({
-            action: z.enum(["attach", "list"]).describe("What to do: attach paths as sources, or list the sources."),
+            action: z.enum(["add", "list"]).describe("What to do: add paths to the Local files, or list the items."),
             paths: z
                 .array(z.string())
-                .max(MAX_MOUNTED_SOURCES)
+                .max(MAX_ADD_PATHS)
                 .optional()
-                .describe("Folders or files to attach (relative to the folder of the analysis, or absolute). Required for attach."),
+                .describe("Folders or files to add (relative to the folder of the analysis, or absolute). Required for add."),
         }),
         view: {
             input: (input) => input,
@@ -160,54 +153,57 @@ export function createManageSourcesTool(
             if (Array.from(listed).length <= DETAIL_MAX_LENGTH) return listed;
             return `${action} ${paths.length} path${paths.length === 1 ? "" : "s"}`;
         },
-        // Each attach asks, with the real paths. A call that the rules refuse asks nothing, and `execute` attaches
-        // nothing for it, also when the disk changed since.
+        // Each add asks, with the real paths. A call that the rules refuse asks nothing, and `execute` adds nothing for
+        // it, also when the disk changed since.
         approval: async (input, ctx): Promise<AskRequest | undefined> => {
             if (input.action === "list") return undefined;
-            const attach = await checkedAttach(input.paths ?? [], ctx.session);
-            if ("status" in attach) return undefined;
-            approved.set(ctx.invocationId, { projectId: attach.analysis.projectId, paths: attach.sources.map((source) => source.path) });
+            const add = await checkedAdd(input.paths ?? [], ctx.session);
+            if ("status" in add) return undefined;
+            approved.set(ctx.invocationId, { projectId: add.analysis.projectId, paths: add.refs.map((ref) => ref.path) });
             for (const oldest of approved.keys()) {
-                if (approved.size <= APPROVED_ATTACHES_MAX) break;
+                if (approved.size <= APPROVED_ADDS_MAX) break;
                 approved.delete(oldest);
             }
-            return attachRequest(attach.sources, opts);
+            return addRequest(add.refs, opts);
         },
         execute: async (input, ctx): Promise<Result<ManageSourcesResult, ToolError>> => {
             if (input.action === "list") {
                 const scope = await analysisFolder(ctx.session);
                 if ("status" in scope) return ok(scope);
-                const page = listSourcesOfProject(scope.analysis.projectId, SOURCE_CHANNEL, { limit: LIST_CAP, offset: 0 });
-                if (page.isErr()) return ok({ status: "error" as const, message: `could not read the sources: ${page.error.type}` });
+                const page = listItems(scope.analysis.projectId, { limit: LIST_CAP, offset: 0 });
+                if (page.isErr()) return ok({ status: "error" as const, message: `could not read the items: ${page.error.type}` });
                 return ok({
                     status: "listed" as const,
-                    sources: page.value.items.map((item) => ({ path: item.source.path, isDir: item.source.isDir })),
+                    items: page.value.items.map((row) => ({ path: row.item.path, entry: row.item.entry, isDir: row.item.isDir })),
                     total: page.value.total,
                 });
             }
 
-            // The rules run again: the disk can change between the approval and the attach. The attach takes only the
-            // real paths of the request that the person approved for this call.
-            const attach = await checkedAttach(input.paths ?? [], ctx.session);
+            // The rules run again: the disk can change between the approval and the add. The add takes only the real
+            // paths of the request that the person approved for this call.
+            const add = await checkedAdd(input.paths ?? [], ctx.session);
             const seen = approved.get(ctx.invocationId);
             approved.delete(ctx.invocationId);
-            if ("status" in attach) return ok(attach);
-            const paths = attach.sources.map((source) => source.path);
+            if ("status" in add) return ok(add);
+            const paths = add.refs.map((ref) => ref.path);
             if (
                 seen === undefined ||
-                seen.projectId !== attach.analysis.projectId ||
+                seen.projectId !== add.analysis.projectId ||
                 seen.paths.length !== paths.length ||
                 seen.paths.some((path, index) => path !== paths[index])
             ) {
                 return ok({ status: "not_approved" as const });
             }
-            const attached = attachSources(attach.analysis.projectId, attach.sources);
-            if (attached.isErr()) return ok({ status: "error" as const, message: `could not attach the sources: ${attached.error.type}` });
-            if (attached.value.type === "too_many_sources") {
-                return ok({ status: "too_many_sources" as const, current: attached.value.current, requested: attached.value.requested });
-            }
-            for (const source of attached.value.sources) opts.queuePass(source.id);
-            return ok({ status: "attached" as const, attached: attached.value.sources.map((source) => ({ path: source.path, isDir: source.isDir })) });
+            const added = addItems(add.analysis.projectId, add.refs, randomUUIDv7());
+            if (added.isErr()) return ok({ status: "error" as const, message: `could not add the items: ${added.error.type}` });
+            const sourceId = added.value.sourceId;
+            if (sourceId === null) return ok({ status: "error" as const, message: "the add wrote no source" });
+            opts.queuePass(sourceId);
+            return ok({
+                status: "added" as const,
+                sourceId,
+                items: added.value.items.map((item) => ({ path: item.path, entry: item.entry, isDir: item.isDir })),
+            });
         },
     });
 }

@@ -26,7 +26,7 @@ import {
     type BusyReason,
     type DeleteAnalysisResponse,
     type DeleteExportOutcome,
-    type CloneProbeResult,
+    type LinkProbeResult,
     type CreateAnalysisResponse,
     type OutputDirView,
     type ResolvedContextView,
@@ -42,7 +42,7 @@ import {
     getAnchor,
     listAnalysesByProject,
     listAnalysisPage,
-    listSourcesOfProject,
+    getProjectSource,
     listUsageTotalsByScope,
 } from "../../db/primary_query.ts";
 import { releaseInstanceLock } from "../../lib/lock.ts";
@@ -56,7 +56,7 @@ import { recoverAnchors, resolveAnchor } from "../../modules/anchor/anchor.ts";
 import { analysisPurgeFor } from "../../modules/harness/purge.ts";
 import type { HarnessRuntime } from "../../modules/harness/runtime.ts";
 import { removeAnalysisFarm } from "../../modules/libs/composition.ts";
-import { DEFAULT_JOIN_CHECK_OPTS, folderOnOtherFileSystem, lockProjectOfAnalysis, SOURCE_CHANNEL, type JoinCheckOpts } from "../../modules/project/project.ts";
+import { DEFAULT_JOIN_CHECK_OPTS, folderOnOtherFileSystem, lockProjectOfAnalysis, type JoinCheckOpts } from "../../modules/project/project.ts";
 import { exportAnalysisProvenance } from "../../modules/prov/export.ts";
 import { flushProvenanceAsync } from "../../modules/prov/prov.ts";
 import { env } from "../../lib/env.ts";
@@ -80,9 +80,9 @@ import {
 } from "../http.ts";
 import { present } from "../../lib/present.ts";
 import { toProjectView } from "./projects.ts";
-import { copyWarningOf, DEFAULT_COPY_PROBE_OPTS, type CopyProbeOpts } from "../../modules/staging/clone.ts";
+import { copyWarningOf, DEFAULT_COPY_PROBE_OPTS, type CopyProbeOpts } from "../../modules/staging/link.ts";
 import { checkSourcePaths } from "../../modules/staging/rules.ts";
-import { MAX_REQUEST_PATHS, sourceRefused, tooManySources } from "./sources.ts";
+import { MAX_REQUEST_PATHS, sourceRefused } from "./sources.ts";
 import { sourceWork, type SourceWork } from "../source_queue.ts";
 
 /** How many existence checks of the anchor folders of a page run at one time. */
@@ -202,7 +202,7 @@ const resolveBody = z.object({
     touch: z.boolean().optional(),
 });
 
-const cloneProbeBody = z.object({ folder: absolutePath, paths: z.array(absolutePath).min(1).max(MAX_REQUEST_PATHS) });
+const linkProbeBody = z.object({ folder: absolutePath, paths: z.array(absolutePath).min(1).max(MAX_REQUEST_PATHS) });
 
 const patchBody = z.object({
     name: z.string().optional(),
@@ -312,9 +312,9 @@ export function analysisCollectionRoutes<R extends PoolRuntime>(boot: ServerBoot
         }
         const created = await createAnalysis({ cwd: body.value.folder, name: name.value, sourcePaths: body.value.sources, projectId }, opts.joinCheck);
         if (created.isErr()) return createRefusal(c, created.error, body.value.project);
-        for (const source of created.value.sources) void opts.work.pass(source.id, "attach");
+        if (created.value.sourceId !== null && created.value.items.length > 0) void opts.work.pass(created.value.sourceId, "add");
         const copyWarning = await copyWarningOf(
-            created.value.sources.map((source) => source.path),
+            created.value.items.map((item) => item.path),
             opts.copyProbe,
         );
         return (await analysisDetail(created.value.analysis, null, DEFAULT_ANALYSIS_ROUTE_OPTS, { touch: false })).match(
@@ -323,7 +323,8 @@ export function analysisCollectionRoutes<R extends PoolRuntime>(boot: ServerBoot
                     {
                         ...detail,
                         projectCreated: created.value.projectCreated,
-                        sources: created.value.sources,
+                        sourceId: created.value.sourceId,
+                        items: created.value.items,
                         copyWarning: copyWarning ?? undefined,
                     } satisfies CreateAnalysisResponse,
                     201,
@@ -334,8 +335,8 @@ export function analysisCollectionRoutes<R extends PoolRuntime>(boot: ServerBoot
 
     // Before a create with sources: will staging copy them? The source rules come first, and the probe reads only the
     // `stat` of each path.
-    routes.post("/clone-probe", async (c) => {
-        const body = await readBody(c, cloneProbeBody, { maxBytes: SOURCE_PATHS_BODY_MAX_BYTES });
+    routes.post("/link-probe", async (c) => {
+        const body = await readBody(c, linkProbeBody, { maxBytes: SOURCE_PATHS_BODY_MAX_BYTES });
         if (body.isErr()) return body.error;
         const checked = await checkSourcePaths(body.value.paths, null);
         if (checked.isErr()) return sourceRefused(c, checked.error.path, checked.error.rule);
@@ -343,7 +344,7 @@ export function analysisCollectionRoutes<R extends PoolRuntime>(boot: ServerBoot
             checked.value.map((source) => source.path),
             opts.copyProbe,
         );
-        return c.json({ copyWarning } satisfies CloneProbeResult);
+        return c.json({ copyWarning } satisfies LinkProbeResult);
     });
 
     return routes;
@@ -682,8 +683,6 @@ function createRefusal(c: Context, e: CreateAnalysisError, projectRef: string | 
             return apiError(c, "validation_error", e.message, { fieldErrors: { folder: [e.message] } });
         case "source_refused":
             return sourceRefused(c, e.path, e.rule);
-        case "too_many_sources":
-            return tooManySources(c, e);
         case "project_gone":
             return apiError(c, "not_found", `No project found matching "${projectRef ?? ""}".`);
         case "other_file_system":
@@ -709,8 +708,8 @@ async function analysisDetail<R extends PoolRuntime>(
     if (project.isErr()) return err(project.error);
     // The foreign key of `analyses.project_id` refuses the delete of a project with an analysis, thus the row exists.
     const projectView = toProjectView(present(project.value, "the project of an analysis"));
-    const sources = listSourcesOfProject(analysis.projectId, SOURCE_CHANNEL, { limit: 0, offset: 0 });
-    if (sources.isErr()) return err(sources.error);
+    const source = getProjectSource(analysis.projectId);
+    if (source.isErr()) return err(source.error);
     const outputDir = await resolveOutputDir(analysis).unwrapOr(null);
     const busy = await opts.busyReasons([analysis.id], runtime);
     const resolved = anchor.value;
@@ -722,7 +721,7 @@ async function analysisDetail<R extends PoolRuntime>(
                 ? null
                 : { id: resolved.anchor.id, path: resolved.path, cachedPath: resolved.anchor.cachedPath, markerWritten: resolved.anchor.markerWritten },
         outputDir,
-        sourceCount: sources.value.total,
+        itemCount: source.value?.itemCount ?? 0,
         busy,
     });
 }

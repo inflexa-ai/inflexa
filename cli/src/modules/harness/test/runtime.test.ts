@@ -1509,8 +1509,8 @@ describe("the source scope of the run authorizer and of the farm", () => {
         expect(analysis.identity).toEqual({ user: "local" });
     });
 
-    test("a source has a farm of its own for each channel, and an analysis keeps its id", () => {
-        expect(farmIdOf({ resourceType: "source", resourceId: "s1" })).toBe(env.isDevelopment ? "source-dev-s1" : "source-s1");
+    test("a source has the farm source-{id} in each channel, and an analysis keeps its id", () => {
+        expect(farmIdOf({ resourceType: "source", resourceId: "s1" })).toBe("source-s1");
         expect(farmIdOf({ resourceType: "analysis", resourceId: "a1" })).toBe("a1");
     });
 });

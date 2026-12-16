@@ -1,4 +1,3 @@
-import { MAX_MOUNTED_SOURCES } from "@inflexa-ai/harness/sandbox/mount-plan.js";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
@@ -87,7 +86,7 @@ import {
     getRunUsageTotals,
     listAnalysisUsageByRun,
     listRunUsageByStep,
-    listSourceRefsOfProject,
+    getProjectSource,
 } from "../../db/primary_query.ts";
 import { recordRunSeen } from "../../db/primary_mutation.ts";
 import { env } from "../../lib/env.ts";
@@ -235,12 +234,12 @@ export const DEFAULT_RUN_ROUTES_OPTS = {
     approvePlan: (runtime: Pick<HarnessRuntime, "approvePlan">, input) => runtime.approvePlan(input),
     moveLegacySiblings: (projectId) => void moveLegacySiblings(projectId),
     passSources: (projectId) => {
-        const sources = listSourceRefsOfProject(projectId, MAX_MOUNTED_SOURCES);
-        if (sources.isErr()) {
-            getLogger("server").warn({ err: sources.error, projectId }, "the sources of a project were not read at the open of a chat");
+        const source = getProjectSource(projectId);
+        if (source.isErr()) {
+            getLogger("server").warn({ err: source.error, projectId }, "the source of a project was not read at the open of a chat");
             return;
         }
-        for (const source of sources.value) void sourceWork.pass(source.id, "chat_open");
+        if (source.value !== null) void sourceWork.pass(source.value.source.id, "chat_open");
     },
 } satisfies RunRoutesOpts;
 

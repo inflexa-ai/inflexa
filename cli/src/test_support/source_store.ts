@@ -4,11 +4,10 @@ import { okAsync } from "neverthrow";
 
 import { getSourceState } from "../db/primary_query.ts";
 import type { SourceStore } from "../server/source_queue.ts";
-import type { SourceChannel } from "../types/source.ts";
 
 /**
  * The records of the staged files of the sources in memory, in the order of `COLLATE "C"`, in place of the Postgres
- * of the channel. It counts its page reads, and it keeps each write and each clear of hashes.
+ * of the server. It counts its page reads, and it keeps each write and each clear of hashes.
  */
 export type MemorySourceStore = SourceStore & {
     /** The records, by `{sourceId}\0{path}`. */
@@ -18,7 +17,7 @@ export type MemorySourceStore = SourceStore & {
     pageReads: number;
     writes: StagedFile[][];
     clears: string[][];
-    /** The pending mark of the channel at each write of records. */
+    /** The pending mark at each write of records. */
     markedAtWrite: boolean[];
 };
 
@@ -26,8 +25,8 @@ function byBytes(a: string, b: string): number {
     return Buffer.compare(Buffer.from(a), Buffer.from(b));
 }
 
-/** A {@link MemorySourceStore} of the channel `channel`. */
-export function memorySourceStore(channel: SourceChannel = "production"): MemorySourceStore {
+/** A {@link MemorySourceStore}. */
+export function memorySourceStore(): MemorySourceStore {
     const rows = new Map<string, SourceFileRecord>();
     const key = (sourceId: string, path: string): string => `${sourceId}\0${path}`;
     const pathsOf = (sourceId: string): string[] =>
@@ -64,7 +63,7 @@ export function memorySourceStore(channel: SourceChannel = "production"): Memory
         },
         write: (sourceId, files) => {
             store.writes.push([...files]);
-            store.markedAtWrite.push(getSourceState(sourceId, channel)._unsafeUnwrap()?.state.profilePending ?? false);
+            store.markedAtWrite.push(getSourceState(sourceId)._unsafeUnwrap()?.state.profilePending ?? false);
             for (const file of files) rows.set(key(sourceId, file.path), { ...file, stagedAt: new Date().toISOString() });
             return okAsync(undefined);
         },

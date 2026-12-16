@@ -1,15 +1,25 @@
 import { realpath } from "node:fs/promises";
 
 import { MAX_PER_PAGE } from "../../api/common.ts";
-import { describePassReason, describeSourceRule, describeUnreachable, PASS_REASONS, type SourceStateView, type SourceView } from "../../api/sources.ts";
+import {
+    describePassReason,
+    describeSourceRule,
+    describeUnreachable,
+    PASS_REASONS,
+    type ItemStateView,
+    type ItemView,
+    type SourceStateView,
+    type SourceView,
+} from "../../api/sources.ts";
 import { confirm, fail } from "../../lib/cli.ts";
 import { expandAndResolve } from "../../lib/paths.ts";
 import { displayPath } from "../../lib/project_name.ts";
+import { foldEntry } from "../../lib/source_entry.ts";
 import { DEFAULT_CLIENT_OPTS, describeClientError, type ClientError, type ClientOpts } from "../api.ts";
 import { fetchProject } from "../projects.ts";
-import { attachSources, detachSource, fetchProjectOfFolder, fetchSources, probeSources, refreshSource } from "../sources.ts";
+import { addItems, fetchItems, fetchProjectOfFolder, fetchSources, probeSources, refreshSource, removeItem } from "../sources.ts";
 
-// The commands of the sources of a project, as clients of the routes under `/api/v1/projects/:projectId/sources`.
+// The commands of the Local files of a project, as clients of the routes under `/api/v1/projects/:projectId/sources`.
 // Without `--project`, a command uses the project of the nearest folder at or above its working folder that has a
 // marker. Each path goes through `displayPath`, thus a control character of a file name cannot reach the terminal.
 
@@ -26,29 +36,28 @@ async function commandProject(ref: string | undefined, opts: ClientOpts): Promis
     );
 }
 
-/** Each source of a project, page by page. */
-async function allSources(projectId: string, opts: ClientOpts): Promise<{ sources: SourceView[]; mountLimit: number }> {
-    const sources: SourceView[] = [];
-    let mountLimit = 0;
-    for (let page = 0; ; page++) {
-        const list = (await fetchSources(projectId, { page, perPage: MAX_PER_PAGE }, opts)).match((v) => v, failClient);
-        sources.push(...list.sources);
-        mountLimit = list.mountLimit;
-        if (!list.hasMore) break;
-    }
-    return { sources, mountLimit };
+/** The Local files source of a project, or `null` before its first add. */
+async function localFiles(projectId: string, opts: ClientOpts): Promise<SourceView | null> {
+    const list = (await fetchSources(projectId, { page: 0, perPage: MAX_PER_PAGE }, opts)).match((v) => v, failClient);
+    return list.sources[0] ?? null;
 }
 
-function describeState(state: SourceStateView): string {
+/** Each item of a source, page by page. */
+async function allItems(projectId: string, sourceId: string, opts: ClientOpts): Promise<ItemView[]> {
+    const items: ItemView[] = [];
+    for (let page = 0; ; page++) {
+        const list = (await fetchItems(projectId, sourceId, { page, perPage: MAX_PER_PAGE }, opts)).match((v) => v, failClient);
+        items.push(...list.items);
+        if (!list.hasMore) return items;
+    }
+}
+
+function describeSourceState(state: SourceStateView): string {
     switch (state.kind) {
         case "staging":
             return state.total === null ? "waits for its first pass" : `staging ${state.done} of ${state.total}`;
         case "ready":
             return "ready";
-        case "unreachable":
-            return `unreachable: ${describeUnreachable(state.reason)}`;
-        case "refused":
-            return `refused: ${describeSourceRule(state.rule)}`;
         default: {
             const exhaustive: never = state;
             throw new Error(`unhandled source state: ${JSON.stringify(exhaustive)}`);
@@ -56,28 +65,47 @@ function describeState(state: SourceStateView): string {
     }
 }
 
-/** `inflexa source ls [--project <p>] [--json]` — list the sources of the project, the newest attach first. */
-export async function sourceLs(flags: { project?: string; json?: boolean }, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
-    const project = await commandProject(flags.project, opts);
-    const { sources, mountLimit } = await allSources(project.id, opts);
-    if (flags.json === true) {
-        console.log(JSON.stringify({ project: project.id, mountLimit, sources }, null, 2));
-        return;
+function describeItemState(state: ItemStateView): string {
+    switch (state.kind) {
+        case "new":
+            return "waits for its first pass";
+        case "ready":
+            return `ready, ${state.stagedFiles} ${state.stagedFiles === 1 ? "file" : "files"}`;
+        case "unreachable":
+            return `unreachable: ${describeUnreachable(state.reason)}`;
+        case "refused":
+            return `refused: ${describeSourceRule(state.rule)}`;
+        default: {
+            const exhaustive: never = state;
+            throw new Error(`unhandled item state: ${JSON.stringify(exhaustive)}`);
+        }
     }
-    if (sources.length === 0) {
-        console.log(`  Project "${displayPath(project.name)}" has no source. Add one with \`inflexa source add <path>\`.`);
-        return;
-    }
-    console.log(`  Sources of project "${displayPath(project.name)}" (${sources.length}):`);
-    for (const source of sources) {
-        console.log(
-            `    ${source.isDir ? "dir " : "file"}  ${displayPath(source.path)}  (${describeState(source.state)}${source.sizeAlert ? ", above 500 GB" : ""})`,
-        );
-    }
-    if (sources.length > mountLimit) console.log(`  Only the ${mountLimit} newest sources mount in a sandbox.`);
 }
 
-/** `inflexa source add <paths...> [--project <p>]` — attach folders or files to the project. */
+/** `inflexa source ls [--project <p>] [--json]` — list the items of the Local files, with the entry and the state of each. */
+export async function sourceLs(flags: { project?: string; json?: boolean }, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
+    const project = await commandProject(flags.project, opts);
+    const source = await localFiles(project.id, opts);
+    const items = source === null ? [] : await allItems(project.id, source.id, opts);
+    if (flags.json === true) {
+        console.log(JSON.stringify({ project: project.id, source, items }, null, 2));
+        return;
+    }
+    if (source === null || items.length === 0) {
+        console.log(`  Project "${displayPath(project.name)}" has no Local files. Add a folder or a file with \`inflexa source add <path>\`.`);
+        return;
+    }
+    const profile = source.profile === undefined || source.profile === null ? "" : `, profile ${source.profile.status}`;
+    console.log(
+        `  ${source.name} of project "${displayPath(project.name)}" (${describeSourceState(source.state)}${profile}${source.sizeAlert ? ", above 500 GB" : ""}):`,
+    );
+    for (const item of items) {
+        console.log(`    ${item.isDir ? "dir " : "file"}  ${displayPath(item.entry)}  ${displayPath(item.path)}  (${describeItemState(item.state)})`);
+    }
+    if (source.copyWarning !== null) console.log(`  Warning: ${source.copyWarning}`);
+}
+
+/** `inflexa source add <paths...> [--project <p>]` — add folders or files to the Local files of the project. */
 export async function sourceAdd(paths: string[], flags: { project?: string }, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
     const project = await commandProject(flags.project, opts);
     const cwd = process.cwd();
@@ -87,47 +115,53 @@ export async function sourceAdd(paths: string[], flags: { project?: string }, op
         console.log("Cancelled.");
         return;
     }
-    const attached = (await attachSources(project.id, absolute, opts)).match((v) => v, failClient);
-    console.log(`  Attached to project "${displayPath(project.name)}": ${attached.attached.map((source) => displayPath(source.path)).join(", ")}`);
+    const added = (await addItems(project.id, absolute, opts)).match((v) => v, failClient);
+    console.log(`  Added to the Local files of project "${displayPath(project.name)}":`);
+    for (const item of added.items) console.log(`    ${displayPath(item.entry)}  ${displayPath(item.path)}`);
 }
 
 /**
- * The source of the project that `path` names: its stored path, or the real path of the argument. Thus a source on a
- * disk that is not connected can be named.
+ * The item of the project that `ref` names: its entry, its stored path, or the real path of the argument. Thus an item
+ * on a disk that is not connected can be named.
  */
-async function matchSource(projectId: string, projectName: string, path: string, opts: ClientOpts): Promise<SourceView> {
-    const absolute = expandAndResolve(process.cwd(), path);
+async function matchItem(projectId: string, projectName: string, ref: string, opts: ClientOpts): Promise<{ sourceId: string; item: ItemView }> {
+    const source = await localFiles(projectId, opts);
+    if (source === null) fail(`Project "${displayPath(projectName)}" has no Local files.`);
+    const items = await allItems(projectId, source.id, opts);
+    const byEntry = items.find((item) => foldEntry(item.entry) === foldEntry(ref));
+    if (byEntry !== undefined) return { sourceId: source.id, item: byEntry };
+    const absolute = expandAndResolve(process.cwd(), ref);
     const real = await realpath(absolute).then(
         (resolved) => resolved,
         () => null,
     );
-    const { sources } = await allSources(projectId, opts);
-    const match = sources.find((source) => source.path === absolute || source.path === real);
-    if (match === undefined) fail(`Project "${displayPath(projectName)}" has no source at ${displayPath(absolute)}.`);
-    return match;
+    const match = items.find((item) => item.path === absolute || item.path === real);
+    if (match === undefined) fail(`Project "${displayPath(projectName)}" has no item ${displayPath(ref)}.`);
+    return { sourceId: source.id, item: match };
 }
 
-/** `inflexa source rm <path> [--project <p>]` — detach a source from the project. */
-export async function sourceRm(path: string, flags: { project?: string }, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
+/** `inflexa source rm <path|entry> [--project <p>]` — remove an item from the Local files of the project. */
+export async function sourceRm(ref: string, flags: { project?: string }, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
     const project = await commandProject(flags.project, opts);
-    const match = await matchSource(project.id, project.name, path, opts);
-    (await detachSource(project.id, match.id, opts)).match(() => undefined, failClient);
-    console.log(`  Detached ${displayPath(match.path)} from project "${displayPath(project.name)}".`);
+    const { sourceId, item } = await matchItem(project.id, project.name, ref, opts);
+    (await removeItem(project.id, sourceId, item.id, opts)).match(() => undefined, failClient);
+    console.log(`  Removed ${displayPath(item.path)} from the Local files of project "${displayPath(project.name)}".`);
 }
 
 /**
- * `inflexa source refresh <path> [--project <p>]` — stage the changes of a source now, and print what the pass did.
- * A refresh also starts again a profile of the source that failed.
+ * `inflexa source refresh [--project <p>]` — stage the changes of the Local files now, and print what the pass did. A
+ * refresh also starts again a profile that failed.
  */
-export async function sourceRefresh(path: string, flags: { project?: string }, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
+export async function sourceRefresh(flags: { project?: string }, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
     const project = await commandProject(flags.project, opts);
-    const match = await matchSource(project.id, project.name, path, opts);
-    const source = (await refreshSource(project.id, match.id, opts)).match((v) => v, failClient);
-    console.log(`  ${displayPath(source.path)}: ${describeState(source.state)}`);
+    const found = await localFiles(project.id, opts);
+    if (found === null) fail(`Project "${displayPath(project.name)}" has no Local files.`);
+    const source = (await refreshSource(project.id, found.id, opts)).match((v) => v, failClient);
+    console.log(`  ${source.name}: ${describeSourceState(source.state)}`);
     const report = source.lastPass;
     if (report === null) return;
-    const { files, staged, unchanged, removed, kept } = report.counts;
-    console.log(`  ${files} files: ${staged} staged, ${unchanged} unchanged, ${removed} removed, ${kept} kept.`);
+    const { files, staged, unchanged, removed, kept, copied } = report.counts;
+    console.log(`  ${files} files: ${staged} staged, ${unchanged} unchanged, ${removed} removed, ${kept} kept, ${copied} copied.`);
     for (const reason of PASS_REASONS) {
         const count = report.counts[reason] ?? 0;
         if (count === 0) continue;

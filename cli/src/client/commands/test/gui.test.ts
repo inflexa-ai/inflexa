@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { err, ok } from "neverthrow";
+import { errAsync, okAsync } from "neverthrow";
 
 import { freshDb } from "../../../test_support/db.ts";
 import { startTestServer, type TestServer } from "../../../test_support/server.ts";
@@ -28,7 +28,7 @@ describe("inflexa gui", () => {
         const opened: string[] = [];
         const { opts, lines } = guiOpts((target) => {
             opened.push(target);
-            return ok(undefined);
+            return okAsync(undefined);
         });
 
         await gui(opts);
@@ -45,7 +45,7 @@ describe("inflexa gui", () => {
     });
 
     test("the printed link signs a browser in once", async () => {
-        const { opts, lines } = guiOpts(() => ok(undefined));
+        const { opts, lines } = guiOpts(() => okAsync(undefined));
         await gui(opts);
         const link = lines[0] ?? "";
 
@@ -57,7 +57,7 @@ describe("inflexa gui", () => {
     });
 
     test("each run makes a new nonce", async () => {
-        const { opts, lines } = guiOpts(() => ok(undefined));
+        const { opts, lines } = guiOpts(() => okAsync(undefined));
         await gui(opts);
         await gui(opts);
         const nonces = lines.filter((line) => line.startsWith("http")).map((line) => new URL(line).searchParams.get("nonce"));
@@ -66,7 +66,7 @@ describe("inflexa gui", () => {
     });
 
     test("when the open fails, it still prints the link and says that the open failed", async () => {
-        const { opts, lines } = guiOpts(() => err({ type: "open_failed", code: "ENOENT", cause: new Error("no opener") }));
+        const { opts, lines } = guiOpts(() => errAsync({ type: "open_failed", code: "ENOENT", cause: new Error("no opener") }));
 
         await gui(opts);
 
@@ -75,7 +75,7 @@ describe("inflexa gui", () => {
     });
 
     test("with the browser setting `never`, it prints the link, opens nothing, and names the setting", async () => {
-        const { opts, lines } = guiOpts(() => err({ type: "no_display", reason: "disabled" }));
+        const { opts, lines } = guiOpts(() => errAsync({ type: "no_display", reason: "disabled" }));
 
         await gui(opts);
 
@@ -84,7 +84,7 @@ describe("inflexa gui", () => {
     });
 
     test("over SSH, it prints the port-forward command for the port of the link", async () => {
-        const { opts, lines } = guiOpts(() => err({ type: "no_display", reason: "ssh" }));
+        const { opts, lines } = guiOpts(() => errAsync({ type: "no_display", reason: "ssh" }));
 
         await gui(opts);
 

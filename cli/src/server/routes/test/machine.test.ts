@@ -1798,7 +1798,7 @@ describe("POST /api/v1/open-directory", () => {
         const { routes, opened } = opener();
         for (const body of [
             { target: "workspace", analysisId: unknownId, path: "runs/r1" },
-            { target: "source", projectId: unknownId, sourceId: unknownId },
+            { target: "item", projectId: unknownId, itemId: unknownId },
         ]) {
             const response = await routes.request("/open-directory", json("POST", body));
             expect(response.status).toBe(404);
@@ -1807,69 +1807,69 @@ describe("POST /api/v1/open-directory", () => {
         expect(opened).toEqual([]);
     });
 
-    test("`source` reveals the folder of a folder source and answers `opened: true` (scenario: A page opens the folder of a source)", async () => {
+    test("`item` reveals the folder of a folder item and answers `opened: true` (scenario: A page opens the folder of an item)", async () => {
         const { id, home } = await seedAnalysis();
         const trial = join(home, "trial");
         mkdirSync(trial);
         const sourceId = attachTestSource(id, trial, true);
         const { routes, opened } = opener();
-        const response = await routes.request("/open-directory", json("POST", { target: "source", projectId: "p1", sourceId }));
+        const response = await routes.request("/open-directory", json("POST", { target: "item", projectId: "p1", itemId: sourceId }));
         expect(response.status).toBe(200);
         expect(await jsonBody(response)).toEqual({ opened: true });
         expect(opened).toEqual([trial]);
     });
 
-    test("`source` reveals the folder that holds a file source", async () => {
+    test("`item` reveals the folder that holds a file item", async () => {
         const { id, home } = await seedAnalysis();
         const counts = join(home, "counts.csv");
         writeFileSync(counts, "a,b\n");
         const sourceId = attachTestSource(id, counts, false);
         const { routes, opened } = opener();
-        const response = await routes.request("/open-directory", json("POST", { target: "source", projectId: "p1", sourceId }));
+        const response = await routes.request("/open-directory", json("POST", { target: "item", projectId: "p1", itemId: sourceId }));
         expect(response.status).toBe(200);
         expect(opened).toEqual([home]);
     });
 
-    test("a source of another project is 404 `not_found`, and opens nothing", async () => {
+    test("an item of another project is 404 `not_found`, and opens nothing", async () => {
         const { id, home } = await seedAnalysis();
         mkdirSync(join(home, "trial"));
         const sourceId = attachTestSource(id, join(home, "trial"), true);
         const { routes, opened } = opener();
-        const response = await routes.request("/open-directory", json("POST", { target: "source", projectId: "other-project", sourceId }));
+        const response = await routes.request("/open-directory", json("POST", { target: "item", projectId: "other-project", itemId: sourceId }));
         expect(response.status).toBe(404);
         expect(await errorBody(response)).toHaveProperty("error", "not_found");
         expect(opened).toEqual([]);
     });
 
-    test("a source that the source rules refuse now is 409 `conflict`, and opens nothing", async () => {
+    test("an item that the source rules refuse now is 409 `conflict`, and opens nothing", async () => {
         const { id, home } = await seedAnalysis();
         const hidden = join(home, ".hidden");
         mkdirSync(hidden);
         // Migration 14 can carry a refused input into a source, thus the row exists although an attach would refuse it.
         const sourceId = attachTestSource(id, hidden, true);
         const { routes, opened } = opener();
-        const response = await routes.request("/open-directory", json("POST", { target: "source", projectId: "p1", sourceId }));
+        const response = await routes.request("/open-directory", json("POST", { target: "item", projectId: "p1", itemId: sourceId }));
         expect(response.status).toBe(409);
         expect(await errorBody(response)).toHaveProperty("error", "conflict");
         expect(opened).toEqual([]);
     });
 
-    test("a folder source that is missing on disk is 404 `not_found`, and opens nothing", async () => {
+    test("a folder item that is missing on disk is 404 `not_found`, and opens nothing", async () => {
         const { id, home } = await seedAnalysis();
         const sourceId = attachTestSource(id, join(home, "gone"), true);
         const { routes, opened } = opener();
-        const response = await routes.request("/open-directory", json("POST", { target: "source", projectId: "p1", sourceId }));
+        const response = await routes.request("/open-directory", json("POST", { target: "item", projectId: "p1", itemId: sourceId }));
         expect(response.status).toBe(404);
         expect(await errorBody(response)).toHaveProperty("error", "not_found");
         expect(opened).toEqual([]);
     });
 
-    test("a folder source whose path holds a file now is 409 `conflict`, and opens nothing", async () => {
+    test("a folder item whose path holds a file now is 409 `conflict`, and opens nothing", async () => {
         const { id, home } = await seedAnalysis();
         writeFileSync(join(home, "data"), "was a folder");
         const sourceId = attachTestSource(id, join(home, "data"), true);
         const { routes, opened } = opener();
-        const response = await routes.request("/open-directory", json("POST", { target: "source", projectId: "p1", sourceId }));
+        const response = await routes.request("/open-directory", json("POST", { target: "item", projectId: "p1", itemId: sourceId }));
         expect(response.status).toBe(409);
         expect(await errorBody(response)).toHaveProperty("error", "conflict");
         expect(opened).toEqual([]);
@@ -1973,7 +1973,7 @@ describe("POST /api/v1/open-directory", () => {
         chmodSync(sealed, 0o000);
         const { routes, opened } = opener();
         try {
-            const response = await routes.request("/open-directory", json("POST", { target: "source", projectId: "p1", sourceId }));
+            const response = await routes.request("/open-directory", json("POST", { target: "item", projectId: "p1", itemId: sourceId }));
             expect(response.status).toBe(500);
             expect(await errorBody(response)).toHaveProperty("error", "internal_error");
         } finally {

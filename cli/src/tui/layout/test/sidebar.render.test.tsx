@@ -115,7 +115,7 @@ afterEach(() => {
 function wsFor(
     analysis: Analysis | null,
     workingDir: string,
-    scope: { anchor?: AnchorView; sourceCount?: number; refreshScope?: () => Promise<void> } = {},
+    scope: { anchor?: AnchorView; itemCount?: number; refreshScope?: () => Promise<void> } = {},
 ): Workspace {
     return {
         analysis,
@@ -123,7 +123,7 @@ function wsFor(
         workingDir,
         project: null,
         anchor: scope.anchor ?? null,
-        sourceCount: scope.sourceCount ?? null,
+        itemCount: scope.itemCount ?? null,
         openDialog: () => {},
         closeDialog: () => {},
         openSession: () => {},
@@ -154,7 +154,7 @@ describe("Sidebar source count follows the workspace store", () => {
         const [ws, setWs] = createStore<Workspace>(
             wsFor(analysisRow("alpha"), dirA, {
                 anchor: anchorAt(dirA),
-                sourceCount: 1,
+                itemCount: 1,
                 refreshScope: () => {
                     refreshes += 1;
                     return Promise.resolve();
@@ -165,11 +165,11 @@ describe("Sidebar source count follows the workspace store", () => {
         const setup = await testRender(sidebarNode(ws), { width: 44, height: 24 });
         try {
             await setup.renderOnce();
-            expect(setup.captureCharFrame()).toContain("1 source");
+            expect(setup.captureCharFrame()).toContain("1 item");
 
-            setWs("sourceCount", 2);
+            setWs("itemCount", 2);
             await setup.renderOnce();
-            expect(setup.captureCharFrame()).toContain("2 sources");
+            expect(setup.captureCharFrame()).toContain("2 items");
 
             // The agent of a turn can attach a source, and the server pushes nothing: the end of the turn
             // is the read edge.
@@ -370,7 +370,7 @@ describe("Sidebar SESSION section", () => {
             workingDir: "/x",
             project: null,
             anchor: null,
-            sourceCount: null,
+            itemCount: null,
             openDialog: () => {},
             closeDialog: () => {},
             openSession: () => {},
@@ -1078,21 +1078,21 @@ describe("Sidebar responsive ANALYSIS badge + path", () => {
         // The head of the resolved path is short enough to land on the first wrapped rail line.
         const pathHead = dirA.slice(0, 20);
 
-        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), sourceCount: 1 })), { width: 119, height: 24 });
+        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), itemCount: 1 })), { width: 119, height: 24 });
         expect(frame).toContain(pathHead); // the path renders below the breakpoint
         expect(lineContaining(frame, pathHead)).toContain(GLYPHS.check); // badge leads the path line
-        expect(lineContaining(frame, "source")).not.toContain(GLYPHS.check); // meta line has no badge
+        expect(lineContaining(frame, "item")).not.toContain(GLYPHS.check); // meta line has no badge
     });
 
     test("wide: the path line disappears and the badge joins the meta line", async () => {
         const a = analysisRow("alpha");
         const pathHead = dirA.slice(0, 20);
 
-        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), sourceCount: 1 })), { width: 121, height: 24 });
+        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), itemCount: 1 })), { width: 121, height: 24 });
         expect(frame).not.toContain(pathHead); // no path line at/above the breakpoint
-        const meta = lineContaining(frame, "source");
+        const meta = lineContaining(frame, "item");
         expect(meta).toContain(`${GLYPHS.check} `); // the badge now prefixes the meta line
-        expect(meta).toContain("1 source");
+        expect(meta).toContain("1 item");
     });
 });
 
@@ -1101,7 +1101,7 @@ describe("Sidebar responsive ANALYSIS badge + path", () => {
 describe("Sidebar Section header merge vs stacked fallback", () => {
     test("a short ASCII value shares its section's label row; a middot-bearing handle merges too", async () => {
         const a = analysisRow("alpha");
-        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), sourceCount: 1 })), { width: 44, height: 24 });
+        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), itemCount: 1 })), { width: 44, height: 24 });
         expect(lineContaining(frame, "ANALYSIS")).toContain("alpha"); // pure-ASCII name is cell-accurate → merges up
         // The SESSION handle is `S·nosu` — its `·` is GLYPHS.middot, a single-cell registry glyph the fit
         // check trusts as width 1, so the whole handle (well within the rail) merges onto the label row.
@@ -1111,7 +1111,7 @@ describe("Sidebar Section header merge vs stacked fallback", () => {
     test("a value too long to fit stacks below the label, rendered in full (never truncated)", async () => {
         const longName = "long-analysis-name-that-will-not-fit";
         const a = analysisRow(longName);
-        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), sourceCount: 1 })), { width: 44, height: 24 });
+        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), itemCount: 1 })), { width: 44, height: 24 });
         expect(lineContaining(frame, "ANALYSIS")).not.toContain(longName); // label row holds only the label
         expect(frame).toContain(longName); // the name renders in full on its own line
     });
@@ -1122,7 +1122,7 @@ describe("Sidebar Section header merge vs stacked fallback", () => {
         // any non-ASCII value instead. The ASCII `proj` tail is the reliable capture probe (wide-glyph
         // capture is not); the workspace has no linked project, so `proj` appears only in the name.
         const a = analysisRow("分析proj");
-        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), sourceCount: 1 })), { width: 44, height: 24 });
+        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), itemCount: 1 })), { width: 44, height: 24 });
         expect(lineContaining(frame, "ANALYSIS")).not.toContain("proj"); // did not merge onto the label row
         expect(frame).toContain("proj"); // stacked on its own full line below the label
     });
@@ -1688,7 +1688,7 @@ describe("Sidebar USAGE section", () => {
             expect(frame).toContain(label);
         }
         // The rail still carries the sections' own content, not just their labels.
-        expect(hasNumberBefore(frame, " source")).toBe(true);
+        expect(hasNumberBefore(frame, " item")).toBe(true);
     });
 
     test("a completed turn advances the figures with no timer elapsing", async () => {

@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { dirname, join } from "node:path";
 
 import {
     EMPTY_PROJECT_VIEW,
@@ -25,19 +25,15 @@ import {
     listMarkedAnalysisIds,
     listProjectSiblings,
     listUnmarkedSiblingIds,
+    listLiveItemPaths,
     listViewSources,
-    type SourceRef,
+    type ViewSource,
 } from "../../db/primary_query.ts";
 import { env } from "../../lib/env.ts";
 import { getLogger } from "../../lib/log.ts";
-import { projectNameFromFolder } from "../../lib/project_name.ts";
 import { withinDeadline } from "../../lib/timer.ts";
 import type { Analysis } from "../../types/analysis.ts";
 import type { Project } from "../../types/project.ts";
-import type { SourceChannel } from "../../types/source.ts";
-
-/** The channel of the sources of this build: each channel keeps its own sources dir and its own state of a source. */
-export const SOURCE_CHANNEL: SourceChannel = env.isDevelopment ? "development" : "production";
 
 /**
  * Resolve an analysis's linked project. A pure read — writes no anchor marker, so it is safe in
@@ -190,17 +186,17 @@ export async function folderOnOtherFileSystem(
     return ok(answer.kind === "settled" ? answer.value : null);
 }
 
-/** What the view reads beyond SQLite: the channel of the source states, and the sources dir that holds each root. */
-export type ProjectViewOpts = { readonly channel: SourceChannel; readonly sourcesDir: string };
+/** What the view reads beyond SQLite: the sources dir that holds each root. */
+export type ProjectViewOpts = { readonly sourcesDir: string };
 
 /** The production {@link ProjectViewOpts}. */
-export const DEFAULT_PROJECT_VIEW_OPTS: ProjectViewOpts = { channel: SOURCE_CHANNEL, sourcesDir: env.sourcesDir };
+export const DEFAULT_PROJECT_VIEW_OPTS: ProjectViewOpts = { sourcesDir: env.sourcesDir };
 
 /** Why the view port rejects a session. A rejection fails the read or the sandbox that asked, and never widens it. */
 export type ViewRefusal =
     /** The analysis of the session is in another project now: the session started before a move. */
     | { type: "project_replaced"; analysisId: string; sessionProjectId: string; projectId: string }
-    /** The source of a source scope is gone, has no pass in the channel, or a source rule refused it. */
+    /** The source of a source scope is gone, or has no pass. */
     | { type: "source_not_viewable"; sourceId: string };
 
 /**
@@ -224,7 +220,7 @@ function describeViewRefusal(e: ViewRefusal | DbError): string {
         case "project_replaced":
             return `the session of analysis ${e.analysisId} names project ${e.sessionProjectId}, and the analysis is in project ${e.projectId}`;
         case "source_not_viewable":
-            return `source ${e.sourceId} is gone, has no pass, or is refused`;
+            return `source ${e.sourceId} is gone, or has no pass`;
         default:
             return `the view could not be read: ${e.type}`;
     }
@@ -246,7 +242,7 @@ export function projectViewOf(
         case "analysis":
             return analysisView(scope, ask?.analysisIds ?? [], opts);
         case "source":
-            return getViewSource(scope.sourceId, opts.channel).andThen((source): Result<ProjectView, ViewRefusal | DbError> =>
+            return getViewSource(scope.sourceId).andThen((source): Result<ProjectView, ViewRefusal | DbError> =>
                 source === null
                     ? err({ type: "source_not_viewable", sourceId: scope.sourceId })
                     : ok({ project: { sources: [viewSourceOf(source, opts.sourcesDir)] }, siblings: [], readable: EMPTY_PROJECT_VIEW.readable }),
@@ -263,7 +259,7 @@ function analysisView(scope: AnalysisScope, asked: readonly string[], opts: Proj
         if (analysis === null) return ok(EMPTY_PROJECT_VIEW);
         const { id, projectId } = analysis;
         if (projectId !== scope.projectId) return err({ type: "project_replaced", analysisId: id, sessionProjectId: scope.projectId, projectId });
-        return listViewSources(projectId, opts.channel).andThen((sources) =>
+        return listViewSources(projectId).andThen((sources) =>
             listProjectSiblings(projectId, id, MAX_LISTED_SIBLINGS).andThen((listed) =>
                 (asked.length === 0 ? ok([]) : listAskedSiblings(projectId, id, asked)).andThen((askedSiblings) =>
                     readableOf(projectId, id).map((readable): ProjectView => ({
@@ -297,6 +293,29 @@ function readableOf(projectId: string, analysisId: string): Result<ReadableSet, 
     });
 }
 
-function viewSourceOf(source: SourceRef, sourcesDir: string): ProjectSource {
-    return { sourceId: source.id, name: projectNameFromFolder(basename(source.path)), root: { hostPath: join(sourcesDir, source.id) } };
+function viewSourceOf(source: ViewSource, sourcesDir: string): ProjectSource {
+    return { sourceId: source.id, name: source.name, root: { hostPath: join(sourcesDir, source.id) } };
+}
+
+/**
+ * The paths of `paths` that are a live item of the Local files of the project, or inside a folder item: one read of the
+ * paths and of each folder above them, thus no item count bounds the marks.
+ */
+export function itemMarksOf(projectId: string, paths: readonly string[]): Result<Set<string>, DbError> {
+    const candidates = new Set<string>();
+    for (const path of paths) for (let current = path; !candidates.has(current); current = dirname(current)) candidates.add(current);
+    return listLiveItemPaths(projectId, [...candidates]).map((items) => {
+        const marked = new Set<string>();
+        for (const path of paths) {
+            for (let current = path; ; current = dirname(current)) {
+                // The path itself counts as an item of either kind, and a folder above it only as a folder item.
+                if (current === path ? items.has(current) : items.get(current) === true) {
+                    marked.add(path);
+                    break;
+                }
+                if (dirname(current) === current) break;
+            }
+        }
+        return marked;
+    });
 }

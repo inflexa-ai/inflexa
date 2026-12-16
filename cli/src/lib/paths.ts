@@ -1,6 +1,6 @@
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, posix, resolve, sep, win32 } from "node:path";
 
 /**
  * Contract the user's home-directory prefix to `~` for a compact display path.
@@ -67,4 +67,112 @@ export function pinnedFolder(path: string, isFolder: boolean): string {
     const stepEnd = rootEnd + 3;
     const inStep = segments[rootEnd] === "runs" && (segments[rootEnd + 1] ?? "") !== "" && (segments[rootEnd + 2] ?? "") !== "";
     return segments.slice(0, inStep ? stepEnd : rootEnd).join("/");
+}
+
+export function parentPathOf(path: string): string {
+    return parentFolder(path, pathFormOf(path));
+}
+
+/** The two forms of a stored path (`source_items.path`). The text of the path gives the form, never `process.platform`. */
+export type PathForm = "posix" | "win32";
+
+function isSeparator(char: string | undefined): boolean {
+    return char === "\\" || char === "/";
+}
+
+/** `X:` at the start: a drive letter and its colon. */
+function startsWithDrive(path: string): boolean {
+    const code = path.charCodeAt(0);
+    return path.charAt(1) === ":" && ((code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a));
+}
+
+/** `X:\` or `X:/` at the start. */
+function isDrivePath(path: string): boolean {
+    return startsWithDrive(path) && isSeparator(path[2]);
+}
+
+/** `\\?\` and `\\.\`: a device path, which neither form holds. */
+function isDevicePath(path: string): boolean {
+    return path.startsWith("\\\\?\\") || path.startsWith("\\\\.\\");
+}
+
+/**
+ * The form of an absolute path from its text: POSIX when it starts with `/`, win32 when it is a drive path (`X:\` or
+ * `X:/`) or a UNC path (`\\server\share`) with no device prefix. `null` when the text is in neither form, for example a
+ * relative path, `\x`, and `\\?\C:\x`.
+ */
+export function pathFormOf(path: string): PathForm | null {
+    if (path.startsWith("/")) return "posix";
+    if (isDevicePath(path)) return null;
+    if (isDrivePath(path)) return "win32";
+    if (path.startsWith("\\\\") && path.length > 2 && !isSeparator(path[2])) return "win32";
+    return null;
+}
+
+/**
+ * The canonical text of a path, which reads no disk, or `null` when the path is in neither form (or, with `base`, when
+ * `base` is in neither form). Without `base`, `path` is absolute and gives its own form. With `base`, `path` resolves
+ * against it in the form of `base`: `path.posix` or `path.win32`.
+ *
+ * - POSIX: absolute, `/` separators, no trailing `/` except the path `/`, no empty, `.`, or `..` segment.
+ * - win32: a drive path `X:\...` with an upper-case drive letter, or a UNC path `\\server\share\...`, with `\` separators,
+ *   no `/`, no trailing `\` except the drive root `X:\`, no empty, `.`, or `..` segment, and no device prefix.
+ */
+export function canonicalPath(path: string, base?: string): string | null {
+    const form = pathFormOf(base ?? path);
+    if (form === null) return null;
+    if (form === "posix") return posix.resolve(...(base === undefined ? [path] : [base, path]));
+    // `win32.resolve` of `D:x` reads the current folder of the host, which has no drive `D:` on a POSIX host.
+    if (base !== undefined && startsWithDrive(path) && !isSeparator(path[2])) return null;
+    const resolved = win32.resolve(...(base === undefined ? [path] : [base, path]));
+    if (pathFormOf(resolved) !== "win32") return null;
+    const upper = startsWithDrive(resolved) ? `${resolved.charAt(0).toUpperCase()}${resolved.slice(1)}` : resolved;
+    // `resolve` keeps the `\` of a share root, which the canonical form of a UNC root does not have.
+    return upper.startsWith("\\\\") && upper.endsWith("\\") ? upper.slice(0, -1) : upper;
+}
+
+/** The separator of the segments of a form. */
+export function pathSeparator(form: PathForm): string {
+    return form === "posix" ? "/" : "\\";
+}
+
+/**
+ * The character after the separator of a form in the binary order. A path under `p` is in `[p, p || bound)`, and the
+ * test of the path boundary then reads the separator.
+ */
+export function pathBound(form: PathForm): string {
+    return form === "posix" ? "0" : "]";
+}
+
+/** The root of a canonical path: `/`, `X:\`, or `\\server\share`. */
+export function pathRoot(path: string): string | null {
+    const form = pathFormOf(path);
+    if (form === null) return null;
+    if (form === "posix") return "/";
+    if (isDrivePath(path)) return path.slice(0, 3);
+    const [server = "", share] = path.slice(2).split("\\");
+    return share === undefined || share === "" ? null : `\\\\${server}\\${share}`;
+}
+
+/** Whether a canonical path is a root: `/`, `X:\`, or `\\server\share`. A root has no base name, thus no entry. */
+export function isRootPath(path: string): boolean {
+    return pathRoot(path) === path;
+}
+
+/** The segments of a canonical path below its root, in the order of the path. A root gives none. */
+export function pathSegments(path: string): string[] {
+    const root = pathRoot(path);
+    if (root === null) return [];
+    return path
+        .slice(root.length)
+        .split(pathSeparator(pathFormOf(path) ?? "posix"))
+        .filter((segment) => segment !== "");
+}
+
+/**
+ * The last segment of a path, with the separator of its form. The empty string for a root. A path in neither form (a
+ * hand edit) gives its POSIX base name, which is the base name of the text before the form rule.
+ */
+export function pathBaseName(path: string): string {
+    return pathFormOf(path) === null ? posix.basename(path) : (pathSegments(path).at(-1) ?? "");
 }

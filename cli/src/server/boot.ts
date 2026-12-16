@@ -249,7 +249,7 @@ async function bootServerRuntime(
     const config = resolveHarnessConfig();
     if (config.configError) return err(fromHarnessBootError({ type: "harness_config_invalid", issues: config.configError.issues }));
 
-    const queueSourcePass = (sourceId: string): void => void sourceWork.pass(sourceId, "attach");
+    const queueSourcePass = (sourceId: string): void => void sourceWork.pass(sourceId, "add");
     return (await bootHarnessRuntime({ config, makeSessionPagePublisher, queueSourcePass })).mapErr(fromHarnessBootError);
 }
 

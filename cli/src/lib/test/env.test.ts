@@ -433,10 +433,11 @@ describe("stackPaths", () => {
             serverLogPath: join(fixed, "logs", "server.log"),
             licenseRecordPath: join(root, "license.json"),
             guiDir: join(root, "gui"),
+            dbPath: join(root, "agent.db"),
         });
     });
 
-    test("dev paths are the sibling variants (cliproxy-dev/, postgres-dev/, sources-dev/, searxng-dev/, docker-compose.dev.yml, license.dev.json, gui-dev/)", () => {
+    test("dev paths are the sibling variants (cliproxy-dev/, postgres-dev/, sources-dev/, searxng-dev/, docker-compose.dev.yml, license.dev.json, gui-dev/, agent.dev.db)", () => {
         expect(stackPaths(root, fixed, undefined)).toEqual({
             cliproxyConfigPath: join(root, "cliproxy-dev", "config.yaml"),
             cliproxyAuthDir: join(root, "cliproxy-dev", "auth"),
@@ -451,6 +452,7 @@ describe("stackPaths", () => {
             serverLogPath: join(fixed, "logs", "server.dev.log"),
             licenseRecordPath: join(root, "license.dev.json"),
             guiDir: join(root, "gui-dev"),
+            dbPath: join(root, "agent.dev.db"),
         });
     });
 
@@ -756,7 +758,7 @@ describe("the base folders of the data and the configuration", () => {
     test.skipIf(process.platform === "win32")("INFLEXA_DATA_DIR moves each data path, and the config stays under the config home", () => {
         const paths = resolvedPaths({ INFLEXA_DATA_DIR: "/scratch/u/inflexa" });
         expect(paths.dataRoot.source).toBe("env");
-        expect(paths.env.dbPath).toBe("/scratch/u/inflexa/agent.db");
+        expect(paths.env.dbPath).toBe("/scratch/u/inflexa/agent.dev.db");
         expect(paths.env.postgresDataDir).toBe("/scratch/u/inflexa/postgres-dev");
         for (const path of dataPaths(paths)) expect(path.startsWith("/scratch/u/inflexa")).toBe(true);
         expect(paths.env.configPath).toBe(join(paths.home, ".config", "inflexa", "config.json"));

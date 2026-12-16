@@ -378,14 +378,14 @@ export function buildProgram(): Command {
         },
     );
 
-    const source = cli.command("source").description("Manage the sources of a project: the folders and files that its analyses read");
+    const source = cli.command("source").description("Manage the Local files of a project: the folders and files that its analyses read");
 
     // Read-only listing of the sources. `--project` only selects WHICH project to list, and `--json` only shapes the
     // output, so both leave the command read-only and are safe-listed.
     registerAction(
         source
             .command("ls")
-            .description("List the sources of the project, the newest attach first")
+            .description("List the items of the Local files of the project, with the entry and the state of each")
             .option("--project <id|name>", "The project (default: the project of the nearest folder with an analysis)")
             .option("--json", "Print the list as JSON"),
         "instance",
@@ -396,18 +396,18 @@ export function buildProgram(): Command {
         },
     );
 
-    // `blocked` for the agent, not `approval`: during a chat the agent attaches with its `manage_sources` tool,
+    // `blocked` for the agent, not `approval`: during a chat the agent adds with its `manage_sources` tool,
     // whose approval shows the real path and the copy warning. This subcommand is the terminal surface of a person.
     registerAction(
         source
             .command("add")
-            .description("Attach folders or files to the project as sources")
-            .argument("<paths...>", "Folders or files to attach")
+            .description("Add folders or files to the Local files of the project")
+            .argument("<paths...>", "Folders or files to add")
             .option("--project <id|name>", "The project (default: the project of the nearest folder with an analysis)"),
         "instance",
         {
             kind: "blocked",
-            reason: "`inflexa source add` is the terminal surface for a person. During a chat, attach a source with the `manage_sources` tool instead.",
+            reason: "`inflexa source add` is the terminal surface for a person. During a chat, add an item with the `manage_sources` tool instead.",
         },
         async (paths: string[], options: { project?: string }) => {
             const { sourceAdd } = await import("../client/commands/sources.ts");
@@ -415,17 +415,17 @@ export function buildProgram(): Command {
         },
     );
 
-    // `blocked`: a detach changes what each analysis of the project reads, thus only a person detaches.
+    // `blocked`: a remove changes what each analysis of the project reads, thus only a person removes an item.
     registerAction(
         source
             .command("rm")
-            .description("Detach a source from the project")
-            .argument("<path>", "The source to detach: its stored path, or a path that resolves to it")
+            .description("Remove an item from the Local files of the project")
+            .argument("<path|entry>", "The item to remove: its entry, its stored path, or a path that resolves to it")
             .option("--project <id|name>", "The project (default: the project of the nearest folder with an analysis)"),
         "instance",
         {
             kind: "blocked",
-            reason: "`inflexa source rm` detaches a source from each analysis of the project. Only the user detaches a source. Ask the user to run it themselves.",
+            reason: "`inflexa source rm` removes an item from each analysis of the project. Only the user removes an item. Ask the user to run it themselves.",
         },
         async (path: string, options: { project?: string }) => {
             const { sourceRm } = await import("../client/commands/sources.ts");
@@ -437,14 +437,13 @@ export function buildProgram(): Command {
     registerAction(
         source
             .command("refresh")
-            .description("Stage the changes of a source now, and start its profile again when it failed")
-            .argument("<path>", "The source to refresh: its stored path, or a path that resolves to it")
+            .description("Stage the changes of the Local files now, and start their profile again when it failed")
             .option("--project <id|name>", "The project (default: the project of the nearest folder with an analysis)"),
         "instance",
         { kind: "approval" },
-        async (path: string, options: { project?: string }) => {
+        async (options: { project?: string }) => {
             const { sourceRefresh } = await import("../client/commands/sources.ts");
-            await sourceRefresh(path, options);
+            await sourceRefresh(options);
         },
     );
 

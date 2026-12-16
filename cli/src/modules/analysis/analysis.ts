@@ -3,10 +3,11 @@ import { join } from "node:path";
 import { err, ok, Result, ResultAsync } from "neverthrow";
 import type { Analysis } from "../../types/analysis.ts";
 import type { Project, ProjectId } from "../../types/project.ts";
+import type { ItemRef } from "../../types/source.ts";
 import type { Str256, IdOrName } from "../../lib/types.ts";
 import type { DbError } from "../../db/errors.ts";
-import { findAnalysesByRef, getProjectOfAnchor, listAnalysesByAnchor, listAnalysesByProject, listAnalyses, type SourceRef } from "../../db/primary_query.ts";
-import { insertAnalysis, type TooManySources } from "../../db/primary_mutation.ts";
+import { findAnalysesByRef, getProjectOfAnchor, listAnalysesByAnchor, listAnalysesByProject, listAnalyses } from "../../db/primary_query.ts";
+import { insertAnalysis, type AddedItem } from "../../db/primary_mutation.ts";
 import { currentUserActor } from "../prov/prov.ts";
 import { analysisFarmPath, describeFarmCompositionError, makeEmptyFarm, removeAnalysisFarm } from "../libs/composition.ts";
 import { Bus } from "../../lib/bus.ts";
@@ -26,25 +27,27 @@ export type CreateAnalysisInput = {
     cwd: string;
     /** Required human label; drives the slug. */
     name: Str256;
-    /** Absolute paths to attach as sources of the project. Omitted or empty attaches nothing: a source is never a default. */
+    /** Absolute paths to add as items of the Local files source of the project. Omitted or empty adds nothing: an item is never a default. */
     sourcePaths?: readonly string[];
     /** The project that the person named. Absent: the project of the folder, else a new project of the folder. */
     projectId?: ProjectId;
 };
 
-/** A new analysis: its project, whether the creation made that project, and the sources that it attached. */
-export type CreatedAnalysis = { analysis: Analysis; project: Project; projectCreated: boolean; sources: SourceRef[] };
+/**
+ * A new analysis: its project, whether the creation made that project, and the items that it added to the Local files
+ * source of the project, which is `null` when the creation added no item to a project with no source.
+ */
+export type CreatedAnalysis = { analysis: Analysis; project: Project; projectCreated: boolean; sourceId: string | null; items: AddedItem[] };
 
 /**
  * Why a creation wrote no analysis, beyond {@link WorkspaceError}:
  *
  * - `source_refused` — a source rule refused a path of `sourcePaths`.
- * - `too_many_sources` — the project would hold more sources than a sandbox mounts.
  * - `project_gone` — the named project was deleted before the write.
  * - `other_file_system` — `folder` holds an analysis of the project on another file system than the new analysis.
  */
 export type CreateAnalysisError =
-    WorkspaceError | ({ type: "source_refused" } & RefusedSource) | TooManySources | { type: "project_gone" } | { type: "other_file_system"; folder: string };
+    WorkspaceError | ({ type: "source_refused" } & RefusedSource) | { type: "project_gone" } | { type: "other_file_system"; folder: string };
 
 const SLUG_CHARS = ASCII_LOWERCASE + ASCII_DIGITS;
 
@@ -95,7 +98,7 @@ export function uniqueSlugForAnchor(anchor: { id: string; path: string | null },
 
 /**
  * Orchestrate analysis creation: writability precondition → source rules → anchor → unique slug → project lock →
- * file-system check → one transaction of the project, the analysis, and the sources. The workspace root is always
+ * file-system check → one transaction of the project, the analysis, and the items. The workspace root is always
  * derived (anchor + slug), never persisted; its *creation* is deferred to first chat / `inflexa open`.
  * Writability is checked BEFORE any row or marker write: the workspace at `<cwd>/.inflexa/analyses/<slug>/` is
  * where everything the analysis touches will live, so a folder that cannot host it must fail creation — there is
@@ -115,7 +118,7 @@ export async function createAnalysis(
             type: "workspace_unavailable",
             message:
                 `${input.cwd} is not writable, so the analysis workspace cannot live there. ` +
-                `Create the analysis in a writable folder (sources can be anywhere).`,
+                `Create the analysis in a writable folder (the added files can be anywhere).`,
         });
     }
     const sources = await checkSourcePaths(input.sourcePaths ?? [], null);
@@ -166,7 +169,7 @@ export async function createAnalysis(
 }
 
 /**
- * Make the empty farm of a new analysis, then insert the analysis, its project, and its sources. The farm comes
+ * Make the empty farm of a new analysis, then insert the analysis, its project, and its items. The farm comes
  * BEFORE the row: the missing farm is the pre-release discriminator of the heal, thus every created analysis must
  * carry one, and an analysis whose farm could not be made would be a broken shell. An insert that writes nothing
  * removes the farm again.
@@ -175,7 +178,7 @@ async function insertWithFarm(
     input: CreateAnalysisInput,
     anchorId: string,
     slug: string,
-    sources: SourceRef[],
+    refs: ItemRef[],
 ): Promise<Result<CreatedAnalysis, CreateAnalysisError>> {
     const now = Date.now();
     const analysis: Omit<Analysis, "projectId"> = { id: randomUUIDv7(), anchorId, name: input.name, slug, createdAt: now, updatedAt: now };
@@ -192,11 +195,10 @@ async function insertWithFarm(
     const inserted = insertAnalysis(
         analysis,
         input.projectId === undefined ? { type: "folder", newProjectId: randomUUIDv7() } : { type: "named", projectId: input.projectId },
-        sources,
+        { refs, newSourceId: randomUUIDv7() },
     ).andThen((outcome): Result<CreatedAnalysis, CreateAnalysisError> => {
         if (outcome === null) return err({ type: "project_gone" });
-        if (outcome.type === "too_many_sources") return err(outcome);
-        return ok({ analysis: outcome.analysis, project: outcome.project, projectCreated: outcome.projectCreated, sources: outcome.sources });
+        return ok({ analysis: outcome.analysis, project: outcome.project, projectCreated: outcome.projectCreated, sourceId: outcome.sourceId, items: outcome.items });
     });
     if (inserted.isErr()) {
         (await removeAnalysisFarm({ storeRoot: env.packageStoreDir, analysisId: analysis.id })).match(

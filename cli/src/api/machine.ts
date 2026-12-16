@@ -212,7 +212,7 @@ export type OpenFolderBody =
     | { target: "data_dir" }
     | { target: "output_dir"; analysisId: string }
     | { target: "workspace"; analysisId: string; path: string }
-    | { target: "source"; projectId: string; sourceId: string }
+    | { target: "item"; projectId: string; itemId: string }
     | { target: "logs_dir" }
     | { target: "reference_store" }
     | { target: "package_store" };

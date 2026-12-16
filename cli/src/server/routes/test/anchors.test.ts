@@ -8,10 +8,10 @@ import type { AnalysisPurgeOutcome, DbError as PgError } from "@inflexa-ai/harne
 import type { BusyReason } from "../../../api/analyses.ts";
 import type { ServerBootState } from "../../../api/server.ts";
 import { insertAnchor } from "../../../db/primary_mutation.ts";
-import { getAnchor, listAnalysesByAnchor, listSourceRefsOfProject } from "../../../db/primary_query.ts";
+import { getAnchor, listAnalysesByAnchor } from "../../../db/primary_query.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { readMarker, writeMarker } from "../../../modules/anchor/marker.ts";
-import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
+import { attachTestSource, freshDb, insertTestAnalysis, itemsOf } from "../../../test_support/db.ts";
 import { hungMarker, releaseHungMarker } from "../../../test_support/hung_marker.ts";
 import { stringContaining } from "../../../test_support/matchers.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
@@ -177,7 +177,7 @@ describe("POST /api/v1/anchors/relocate", () => {
         const routes = anchorRoutes(idleBoot<Handle>(), opts().opts);
 
         const preview = await jsonBody(post(routes, "/relocate", { fromPath: "/old/place", toPath: target, dryRun: true }));
-        expect(preview).toEqual({ dryRun: true, relocated: [{ anchorId: "A1", before: "/old/place", after: target }], sources: 0, markerMissing: true });
+        expect(preview).toEqual({ dryRun: true, relocated: [{ anchorId: "A1", before: "/old/place", after: target }], items: 0, markerMissing: true });
         expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe("/old/place");
 
         await post(routes, "/relocate", { fromPath: "/old/place", toPath: target });
@@ -189,7 +189,7 @@ describe("POST /api/v1/anchors/relocate", () => {
         expect(response.status).toBe(404);
     });
 
-    test("a prefix: each anchor under the tree, and each source under it (scenario: Batch rewrite a moved prefix)", async () => {
+    test("a prefix: each anchor under the tree, and each item under it (scenario: Batch rewrite a moved prefix)", async () => {
         insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: "/old/tree/a", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
         insertAnchor({ id: "A2", createdAt: 1, updatedAt: 1, cachedPath: "/elsewhere", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
         insertTestAnalysis({ id: "X", createdAt: 1, updatedAt: 1, name: asStr256("x"), slug: "x", anchorId: "A2", projectId: "p1" });
@@ -197,29 +197,25 @@ describe("POST /api/v1/anchors/relocate", () => {
         const routes = anchorRoutes(idleBoot<Handle>(), opts().opts);
 
         const preview = await jsonBody(post(routes, "/relocate", { from: "/old/tree", to: "/new/tree", dryRun: true }));
-        expect(preview).toMatchObject({ relocated: [{ anchorId: "A1", before: "/old/tree/a", after: "/new/tree/a" }], sources: 1 });
-        expect(listSourceRefsOfProject("p1", 10)._unsafeUnwrap()).toEqual([{ id: sourceId, path: "/old/tree/raw.csv", isDir: false }]);
+        expect(preview).toMatchObject({ relocated: [{ anchorId: "A1", before: "/old/tree/a", after: "/new/tree/a" }], items: 1 });
+        expect(itemsOf("p1")).toMatchObject([{ id: sourceId, path: "/old/tree/raw.csv", isDir: false }]);
 
         const applied = await jsonBody(post(routes, "/relocate", { from: "/old/tree", to: "/new/tree" }));
-        expect(applied).toHaveProperty("sources", 1);
+        expect(applied).toHaveProperty("items", 1);
         expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe("/new/tree/a");
-        expect(listSourceRefsOfProject("p1", 10)._unsafeUnwrap()).toEqual([{ id: sourceId, path: "/new/tree/raw.csv", isDir: false }]);
+        expect(itemsOf("p1")).toMatchObject([{ id: sourceId, path: "/new/tree/raw.csv", isDir: false }]);
     });
 
-    test("a prefix with no anchor under it moves the sources under it (scenario: A relocate after a passive heal moves the sources)", async () => {
+    test("a prefix with no anchor under it moves the items under it (scenario: A relocate after a passive heal moves the items)", async () => {
         insertAnchor({ id: "A2", createdAt: 1, updatedAt: 1, cachedPath: "/archive/trial", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
         insertTestAnalysis({ id: "X", createdAt: 1, updatedAt: 1, name: asStr256("x"), slug: "x", anchorId: "A2", projectId: "p1" });
         attachTestSource("X", "/data/trial/counts", true);
 
         const applied = await jsonBody(post(anchorRoutes(idleBoot<Handle>(), opts().opts), "/relocate", { from: "/data/trial", to: "/archive/trial" }));
 
-        expect(applied).toMatchObject({ relocated: [], sources: 1 });
+        expect(applied).toMatchObject({ relocated: [], items: 1 });
         expect(getAnchor("A2")._unsafeUnwrap()?.cachedPath).toBe("/archive/trial");
-        expect(
-            listSourceRefsOfProject("p1", 10)
-                ._unsafeUnwrap()
-                .map((source) => source.path),
-        ).toEqual(["/archive/trial/counts"]);
+        expect(itemsOf("p1").map((item) => item.path)).toEqual(["/archive/trial/counts"]);
     });
 
     test("each form refuses the root folder before the dry run, and changes nothing (scenario: The root folder is refused as a prefix)", async () => {
@@ -241,11 +237,7 @@ describe("POST /api/v1/anchors/relocate", () => {
             });
         }
         expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe("/data");
-        expect(
-            listSourceRefsOfProject("p1", 10)
-                ._unsafeUnwrap()
-                .map((source) => source.path),
-        ).toEqual(["/data/counts"]);
+        expect(itemsOf("p1").map((item) => item.path)).toEqual(["/data/counts"]);
     });
 
     test("a prefix that is not canonical is refused with 400, and names the prefix", async () => {
@@ -256,7 +248,26 @@ describe("POST /api/v1/anchors/relocate", () => {
 
     test("a prefix with no anchor and no source relocates nothing (scenario: Empty prefix set is a no-op)", async () => {
         const preview = await jsonBody(post(anchorRoutes(idleBoot<Handle>(), opts().opts), "/relocate", { from: "/nothing", to: "/else", dryRun: true }));
-        expect(preview).toMatchObject({ relocated: [], sources: 0 });
+        expect(preview).toMatchObject({ relocated: [], items: 0 });
+    });
+
+    test("B4-DB3: refuses a live relocate with 409 busy when an affected project has live work, leaving anchors and items untouched", async () => {
+        insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: "/old/tree", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis({ id: "X", createdAt: 1, updatedAt: 1, name: asStr256("x"), slug: "x", anchorId: "A1", projectId: "p1" });
+        attachTestSource("X", "/old/tree/raw.csv", false);
+        const t = opts((id) => (id === "X" ? ["run"] : []));
+        const routes = anchorRoutes(readyBoot, t.opts);
+
+        const refused = await post(routes, "/relocate", { from: "/old/tree", to: "/new/tree" });
+
+        expect(refused.status).toBe(409);
+        expect(await errorBody(refused)).toMatchObject({ error: "busy", details: { reasons: ["run"] } });
+        expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe("/old/tree");
+        expect(itemsOf("p1").map((item) => item.path)).toEqual(["/old/tree/raw.csv"]);
+
+        // Dry run still succeeds without taking the busy refusal.
+        const preview = await post(routes, "/relocate", { from: "/old/tree", to: "/new/tree", dryRun: true });
+        expect(preview.status).toBe(200);
     });
 });
 

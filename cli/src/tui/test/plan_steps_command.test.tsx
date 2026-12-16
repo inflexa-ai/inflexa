@@ -48,7 +48,7 @@ describe("plan.explore-steps", () => {
             workingDir: "/work",
             project: null,
             anchor: null,
-            sourceCount: null,
+            itemCount: null,
             openDialog: (render) => opened.push(render),
             closeDialog: () => closeCount++,
             openSession: () => {},
