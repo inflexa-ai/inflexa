@@ -129,13 +129,19 @@ The DB layer MUST give `listViewSources(projectId, channel)`: the sources of the
 
 ### Requirement: The siblings of an analysis leave out a marked analysis
 
-The DB layer MUST give `listProjectSiblings(projectId, analysisId)`: the other analyses of the project with the cached path of their anchor, newest first by `last_activity_at` and then by `id`, in one statement on `idx_analyses_project_activity` with no temporary B-tree. It MUST leave out each analysis that `legacy_input_moves` holds, and each analysis whose anchor row is gone.
+The DB layer MUST give `listProjectSiblings(projectId, analysisId, limit)`: at most `limit` other analyses of the project with the cached path of their anchor, newest first by `last_activity_at` and then by `id`, in one statement on `idx_analyses_project_activity` with no temporary B-tree. It MUST leave out each analysis that `legacy_input_moves` holds, and each analysis whose anchor row is gone. It MUST give `listAskedSiblings(projectId, analysisId, ids)`: the analyses among `ids` that the same statement with no limit gives, in one statement that searches the primary key of `analyses` for each id and reads no range of the project. It MUST give `listMarkedAnalysisIds(projectId, limit)`: at most `limit` ids of the analyses of the project that `legacy_input_moves` holds, whatever their anchor row. It MUST give `listUnmarkedSiblingIds(projectId, analysisId, limit)`: the ids of `listProjectSiblings` in its order, at most `limit`.
 
 #### Scenario: A marked sibling is left out
 
 - **GIVEN** project `p1` with analyses `a1`, `a2`, and `a3`, and a mark for `a2` only
-- **WHEN** `listProjectSiblings(p1, a1)` runs
+- **WHEN** `listProjectSiblings(p1, a1, 50)` runs
 - **THEN** it gives `a3` only
+
+#### Scenario: An asked id of another project is left out
+
+- **GIVEN** project `p1` with analyses `a1` and `a2`, and analysis `b1` of project `p2`
+- **WHEN** `listAskedSiblings(p1, a1, [a2, b1, a1])` runs
+- **THEN** it gives `a2` only
 
 #### Scenario: The plan has no sort
 

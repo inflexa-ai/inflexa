@@ -193,6 +193,7 @@ function appOver(
                 readiness: () => Promise.reject(new Error("unused")),
                 healFarm: () => Promise.reject(new Error("unused")),
                 approvePlan: () => errAsync({ type: "thread_not_found" }),
+                moveLegacySiblings: () => undefined,
                 ...runOpts,
             }),
         );

@@ -96,6 +96,7 @@ import { noteDataProfileState } from "../../modules/harness/agent_switch.ts";
 import type { HarnessRuntime } from "../../modules/harness/runtime.ts";
 import { buildChatSession } from "../../modules/harness/turn.ts";
 import { lockProjectOfAnalysis } from "../../modules/project/project.ts";
+import { moveLegacySiblings } from "../../modules/project/legacy_inputs.ts";
 import { analysisFarmPath, catalogFarmPath, composeFullFarm, describeFarmCompositionError } from "../../modules/libs/composition.ts";
 import type { Analysis } from "../../types/analysis.ts";
 import type { ServerBoot } from "../boot.ts";
@@ -177,6 +178,8 @@ export type RunRoutesOpts<R extends PoolRuntime = HarnessRuntime> = {
     ) => Promise<RunAskAnswerOutcome>;
     /** The decisions of a run in their order. It rejects on a failure. Real: `CoreRuntime.runs.decisionsOf`. */
     readonly decisionsOf: (runtime: R, runId: string) => Promise<RunDecisionList["decisions"]>;
+    /** Start the legacy move of the marked analyses of a project in the background. Real: `moveLegacySiblings`. */
+    readonly moveLegacySiblings: (projectId: string) => void;
     /** Approve a stored plan and start its run with no model call. Each outcome rides the `Result`. */
     readonly approvePlan: (runtime: R, input: ApprovePlanInput) => ResultAsync<PlanApproval, ApprovePlanRefusal>;
     /** The image, the store, and the farm verdict for a sandbox of the analysis. */
@@ -225,6 +228,7 @@ export const DEFAULT_RUN_ROUTES_OPTS = {
     readiness: readSandboxReadiness,
     healFarm: healAnalysisFarm,
     approvePlan: (runtime: Pick<HarnessRuntime, "approvePlan">, input) => runtime.approvePlan(input),
+    moveLegacySiblings: (projectId) => void moveLegacySiblings(projectId),
 } satisfies RunRoutesOpts;
 
 /** The open ask of each run agent of the analysis, by run id. */
@@ -509,6 +513,8 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         const analysis = loadAnalysis(analysisId);
         if (analysis.isErr()) return internalError(c, analysis.error, "read the analysis");
         if (analysis.value === null) return analysisNotFound(c, analysisId);
+        // A sibling whose disk returned joins the view after its legacy move. The chat does not wait for it.
+        opts.moveLegacySiblings(analysis.value.projectId);
         const view = await loadProfileView(c.get("runtime").pool, analysisId, opts);
         if (view.isErr()) return internalError(c, view.error, "read the data profile");
         const body: ChatContext = { analysisId, agentId: CONVERSATION_AGENT_ID, dataProfile: view.value };

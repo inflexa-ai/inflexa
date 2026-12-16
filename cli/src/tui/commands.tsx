@@ -2748,7 +2748,7 @@ export const commands: Command[] = [
     {
         id: "analysis.set-project",
         title: "Set project",
-        description: "Attach, move, or clear this analysis's project grouping",
+        description: "Move this analysis into another project",
         category: "Analysis",
         enabled: (ctx) => ctx.analysis !== null,
         run: async (ctx) => {
@@ -3097,7 +3097,7 @@ export const commands: Command[] = [
     {
         id: "project.delete",
         title: "Delete project",
-        description: "Delete a project (analyses are ungrouped, not deleted)",
+        description: "Delete a project that holds no analysis",
         category: "Project",
         run: async (ctx) => {
             const projects = await fetchAllProjects();
