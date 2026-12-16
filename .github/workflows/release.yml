@@ -364,12 +364,13 @@ jobs:
 
       # The type check command runs under its Node shebang (its TypeScript 7
       # dependency reads Node child_process internals that Bun's spawn lacks),
-      # so the runner needs Node 22.18 or later. The path resolves against the
-      # repo root like setup-bun's.
+      # so the runner needs Node 22.18 or later. It installs the Node that
+      # .node-version names, the same as the test and lint jobs. The path
+      # resolves against the repo root like setup-bun's.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: steps.gate.outputs.release == 'true'
         with:
-          node-version: "24"
+          node-version-file: .node-version
 
       # The only checks that run against the npm pin. The Lint/Test runs the
       # gate above waited on linked the working-copy harness, so they prove
