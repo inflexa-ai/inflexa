@@ -262,7 +262,7 @@ export function createSandboxAgent(deps: SandboxAgentDeps, spec: SandboxAgentSpe
         // profiler's scratch tree is deleted on completion). An agent that cannot pull
         // it has no fallback but to re-derive organism, dimensions, and format from the
         // raw bytes — so every sandbox agent gets it.
-        createInspectDataProfileTool(deps.pool),
+        createInspectDataProfileTool(deps.pool, deps.workspaceFs.readAccess),
         // Always-on when the seam is bound — an attachment would break an embedder
         // that binds no seam (the harness-sandbox-agents spec).
         ...(deps.extendAnalysisFarm ? [createLinkPackagesTool({ extendAnalysisFarm: deps.extendAnalysisFarm, analysisId: deps.step.analysisId })] : []),

@@ -38,6 +38,7 @@ import { createWriteFileTool } from "../workspace/write-file.js";
 import { Pool } from "pg";
 
 import { makeFakeChatProvider, makeFakeSandboxClient, makeFakeWorkspaceFs } from "../../agents/sandbox/__fixtures__/deps.js";
+import { refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
 import type { CatalogServices } from "../../catalog/equip.js";
 import { createInMemoryCatalog, testCatalogServices, TEST_RUN_MODELS } from "../../catalog/memory.js";
 import { createLocalRunAuthorizer } from "../../auth/local-run-authorizer.js";
@@ -232,7 +233,7 @@ describe("describeCall — conversation roster", () => {
     });
 
     it("inspect_data_profile names the scope, and the page of the file records", () => {
-        const tool = createInspectDataProfileTool(notDrivenQuerier);
+        const tool = createInspectDataProfileTool(notDrivenQuerier, refusingReadAccess);
 
         // Both fields are defaulted inside `execute`, so the call that names none
         // is the common one. A hook without the defaults describes it as nothing.

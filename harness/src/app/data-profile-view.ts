@@ -12,7 +12,7 @@
  * on the row, and consumers that want the resolved structure read it directly.
  */
 
-import type { DataProfileDimension, DataProfileFile, DataProfileGroup, DataProfileResult } from "../contracts/data-profile.js";
+import type { DataProfileDimension, DataProfileFile, DataProfileGroup, DataProfileLifecycleStatus, DataProfileResult } from "../contracts/data-profile.js";
 import { presentFirst } from "../lib/present.js";
 
 /** A group as consumers read it, whether it was authored as a group or as a kind. */
@@ -142,7 +142,11 @@ export function profileFileRecords(result: DataProfileResult): DataProfileFile[]
  * rows fall back to coverage, then to summed kind counts, then to `null`: reporting the
  * described-file count would be a dataset size the row cannot support.
  */
-export function profileDatasetFileCount(result: Pick<DataProfileResult, "partition" | "coverage" | "kinds">): number | null {
+export function profileDatasetFileCount(result: {
+    readonly partition?: { readonly keptFiles: number };
+    readonly coverage?: { readonly total: number };
+    readonly kinds?: readonly { readonly count: number }[];
+}): number | null {
     if (result.partition) return result.partition.keptFiles;
     if (result.coverage) return result.coverage.total;
     if (result.kinds && result.kinds.length > 0) return result.kinds.reduce((sum, kind) => sum + kind.count, 0);
@@ -152,4 +156,20 @@ export function profileDatasetFileCount(result: Pick<DataProfileResult, "partiti
 /** Dataset-wide findings the agent wrote, from whichever field the snapshot carries them in. */
 export function profileCaveats(result: DataProfileResult): string[] {
     return result.caveats ?? result.qualityAssessment?.concerns ?? [];
+}
+
+/**
+ * Each reason that a stored result may not describe the current files, from the ledger row alone: an attempt runs, or
+ * the last attempt failed, over a result that an earlier attempt stored. A changed input set is not a reason, because
+ * the embedder that changes the files starts the next profile.
+ */
+export function profileStaleReasons(row: { readonly status: DataProfileLifecycleStatus; readonly error: string | null }): string[] {
+    const reasons: string[] = [];
+    if (row.status === "running" || row.status === "pending") {
+        reasons.push("a re-profile is in progress — this is the previous profile");
+    }
+    if (row.status === "failed") {
+        reasons.push(`the most recent profiling attempt failed (${row.error ?? "no reason recorded"}) — this is the previous profile`);
+    }
+    return reasons;
 }

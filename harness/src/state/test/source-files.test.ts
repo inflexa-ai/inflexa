@@ -6,6 +6,7 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
+import { z } from "zod";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { insertStepExecution, seedStepExecutions } from "../step-executions.js";
@@ -16,6 +17,7 @@ import {
     readSourceFiles,
     readSourceFilesStagedBefore,
     SOURCE_FILE_PAGE_PATHS,
+    summarizeSourceFiles,
     writeSourceFiles,
     type StagedFile,
 } from "../source-files.js";
@@ -179,6 +181,8 @@ describe("the reads in pages", () => {
     it("gives to the reconcile the records staged before the start of a step, on the database clock", async () => {
         (await writeSourceFiles(pool, "s1", [file("before.csv", 1), file("cleared.csv", 2)]))._unsafeUnwrap();
         (await clearSourceFileHashes(pool, "s1", ["cleared.csv"]))._unsafeUnwrap();
+        // The start of the step is cut to the millisecond, thus a stage in the same millisecond reads as later.
+        await Bun.sleep(2);
         (await insertStepExecution(pool, { runId: "r1", stepId: "s1", analysisId: "a1", wave: 0, agentId: "analyst" }))._unsafeUnwrap();
         // The start of the step has a precision of one millisecond, thus a write in the same millisecond is not later.
         await Bun.sleep(2);
@@ -212,5 +216,29 @@ describe("the reads in pages", () => {
         ]);
         expect((await readSourceFilesStagedBefore(pool, "s1", ["a.csv"], { runId: "r1", stepId: "missing" }))._unsafeUnwrap()).toEqual([]);
         expect((await readSourceFilesStagedBefore(pool, "s1", ["a.csv"], { runId: "r1", stepId: "pending" }))._unsafeUnwrap()).toEqual([]);
+    });
+});
+
+describe("the summary of a source", () => {
+    it("counts the records that name bytes, sums their sizes, and gives a digest that the order of the writes does not change", async () => {
+        (await writeSourceFiles(pool, "s1", [file("a.csv", 1), file("b.csv", 2), file("c.csv", 3)]))._unsafeUnwrap();
+        (await clearSourceFileHashes(pool, "s1", ["c.csv"]))._unsafeUnwrap();
+        (await writeSourceFiles(pool, "s2", [file("b.csv", 2), file("a.csv", 1)]))._unsafeUnwrap();
+        (await writeSourceFiles(pool, "other", [file("z.csv", 9)]))._unsafeUnwrap();
+
+        const first = (await summarizeSourceFiles(pool, "s1"))._unsafeUnwrap();
+
+        expect(first).toMatchObject({ count: 2, totalBytes: 300 });
+        expect(z.hash("sha256").safeParse(first.digest).success).toBe(true);
+        expect((await summarizeSourceFiles(pool, "s2"))._unsafeUnwrap()).toEqual(first);
+    });
+
+    it("gives a new digest for new bytes at a path, and a summary of zero for a source with no record", async () => {
+        (await writeSourceFiles(pool, "s1", [file("a.csv", 1)]))._unsafeUnwrap();
+        const before = (await summarizeSourceFiles(pool, "s1"))._unsafeUnwrap();
+        (await writeSourceFiles(pool, "s1", [{ ...file("a.csv", 1), sha256: hashOf(7) }]))._unsafeUnwrap();
+
+        expect((await summarizeSourceFiles(pool, "s1"))._unsafeUnwrap().digest).not.toBe(before.digest);
+        expect((await summarizeSourceFiles(pool, "none"))._unsafeUnwrap()).toMatchObject({ count: 0, totalBytes: 0 });
     });
 });

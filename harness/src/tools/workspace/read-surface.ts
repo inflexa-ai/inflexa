@@ -26,6 +26,6 @@ export function createReadSurfaceTools(deps: ReadSurfaceDeps): Tool[] {
         createFileStatTool(deps.workspaceFs),
         createGrepTool(deps.workspaceFs),
         ...(deps.embedding ? [createWorkspaceSearchTool(deps.pool, deps.embedding)] : []),
-        createInspectDataProfileTool(deps.pool),
+        createInspectDataProfileTool(deps.pool, deps.workspaceFs.readAccess),
     ];
 }

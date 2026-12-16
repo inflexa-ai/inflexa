@@ -406,15 +406,20 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
                 { name: "lease.spawn" },
             );
 
-        /** Start a machine. A gate refusal with the suspend flag waits in a pause under the work of the consumer. */
+        /**
+         * Start a machine. A gate refusal with the suspend flag waits in a pause under the work of the consumer. A lease of
+         * a source has no person who can resume a pause, thus the refusal ends its spawn.
+         */
         const startMachine = async (machineGeneration: number, grantedAtMs?: number): Promise<SpawnOutcome> => {
             for (;;) {
-                const outcome = await spawn(machineGeneration, grantedAtMs);
-                if (outcome.kind === "suspended") {
-                    await pauseAtGate(pause, outcome.reason);
+                const spawned = await spawn(machineGeneration, grantedAtMs);
+                if (spawned.kind === "suspended" && input.owner.analysisId !== undefined) {
+                    await pauseAtGate(pause, spawned.reason);
                     if (await ownerEnded()) return { kind: "refused", reason: "owner-ended" };
                     continue;
                 }
+                const outcome: Exclude<SpawnOutcome, { readonly kind: "suspended" }> =
+                    spawned.kind === "suspended" ? { kind: "refused", reason: spawned.reason } : spawned;
                 const event: MachineEvent =
                     outcome.kind === "ready" ? outcome : { kind: "failed", detail: outcome.kind === "refused" ? outcome.reason : outcome.detail };
                 await DBOS.setEvent(machineEventKey(machineGeneration), event);

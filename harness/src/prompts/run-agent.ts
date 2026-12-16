@@ -71,6 +71,11 @@ step has no result, and its dependents do not run. A step that fails is the
 same. A summary that a step submitted waits in your context: read it with
 \`read_file\` when a decision needs it.
 
+A step can read the files of the other analyses of the project. Some work
+builds on the result of another analysis, and some work must start fresh.
+When a step asks which, and the plan and the brief do not settle it, the
+question needs a person: ask the user.
+
 When a change is for a step that did not start, send it now with
 \`send_to_agent\`: the step gets the message at its start. The start of a step
 wakes you only when you \`watch\` it.

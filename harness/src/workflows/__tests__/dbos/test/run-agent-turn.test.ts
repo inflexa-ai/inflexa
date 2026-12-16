@@ -42,6 +42,9 @@ import { stepWatchersOf, subscribeThread } from "../../../../state/run-subscript
 import { chatHandleOf } from "../../../../inbox/agent-kinds.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../../../testing.js";
 import { stepSummaryPaths } from "../../../../workspace/paths.js";
+import { refusingReadAccess } from "../../../../workspace/__fixtures__/read-access.js";
+import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../../../workspace/project-view.js";
+import { completeProfileOfSource, sourceProfileResult, viewOfSources } from "../../../../app/__fixtures__/session-profiles.js";
 
 if (DBOS.isInitialized()) {
     await DBOS.shutdown();
@@ -61,6 +64,8 @@ let rig: DbosTestRig;
 let listener: SignalListener;
 let workspaceRoot: string;
 let current = scriptedModel([]);
+/** The view that the port gives the run session. A test of the source profiles sets it, and resets it after. */
+let view: ProjectView = EMPTY_PROJECT_VIEW;
 const woken: string[] = [];
 const kinds = defaultKindRegistry();
 
@@ -99,7 +104,7 @@ const turns = registerRunAgentTurns({
     embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
     model: "claude-test",
     services: testCatalogServices(createInMemoryCatalog()),
-    workspaceFs: makeFakeWorkspaceFs(),
+    workspaceFs: { ...makeFakeWorkspaceFs(), readAccess: { ...refusingReadAccess, view: () => okAsync(view) } },
     resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
     pauseOf: () => pause,
 });
@@ -303,6 +308,25 @@ describe("the wake turn of a run agent", () => {
         expect(promptTextOf(first)).toContain("Latitude: fixed");
         expect(promptTextOf(second)).toContain("Latitude: adapt");
         expect(promptTextOf(second)).toContain(runAgentHandleOf(adapt.runId));
+    });
+
+    it("orients its seed with the profiles of the sources of the view of the run", async () => {
+        const run = await runOf(FIXED);
+        const sourceId = `src-${run.runId}`;
+        await completeProfileOfSource(rig.pool, sourceId, sourceProfileResult(sourceId, 7));
+        await putRunItem(run, "step.failed", { stepId: "T2S1", error: "boom" });
+
+        view = viewOfSources([{ sourceId, name: "Reads" }]);
+        try {
+            await DBOS.retrieveWorkflow(await wakeTurn(run, [reply([text("Seen.")])])).getResult();
+        } finally {
+            view = EMPTY_PROJECT_VIEW;
+        }
+
+        const prompt = promptTextOf(current.calls[0]);
+        expect(prompt).toContain(`Source /project/${sourceId}`);
+        expect(prompt).toContain(`subtype-of-${sourceId}`);
+        expect(prompt).not.toContain("The data profile is not ready.");
     });
 
     it("refuses a departure under fixed, a message to a step that the plan does not have, and an outcome before the steps ended, and records no decision", async () => {

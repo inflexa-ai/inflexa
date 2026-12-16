@@ -8,7 +8,7 @@
  * a persisted data profile, and a working-memory row read through the real store.
  */
 
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,7 +30,16 @@ import { buildCustomTemplateVersion } from "../../catalog/template-files.js";
 import type { AgentCatalogs, CatalogOwner } from "../../catalog/types.js";
 import type { ExecuteAnalysisDeps, ExecuteAnalysisInput } from "../execute-analysis.js";
 import { singleCatalog } from "../../catalog/owner.js";
-import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
+import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../workspace/project-view.js";
+import { withSchema } from "../../__tests__/setup/postgres.js";
+import {
+    completeProfileOfAnalysis,
+    completeProfileOfSource,
+    sourceProfileResult,
+    startSourceProfile,
+    viewOfSources,
+} from "../../app/__fixtures__/session-profiles.js";
+import { DATA_PROFILE_ORIENTATION_MAX_CHARS, MAX_PROJECTED_SOURCES } from "../../app/data-profile-orientation.js";
 
 const ANALYSIS_ID = "an-1";
 const RUN_ID = "run-1";
@@ -1046,5 +1055,71 @@ describe("composeStepSeed with the custom templates of the analysis", () => {
         expect(seed.prompt).toContain("Notes of analysis one.");
         expect(seed.prompt).not.toContain("Notes of analysis two.");
         expect(owners).toEqual([{ kind: "analysis", analysisId: ANALYSIS_ID, runId: RUN_ID }]);
+    });
+});
+
+describe("the seed of a step of a project with profiled sources", () => {
+    let db: Pool;
+    let dropDb: () => Promise<void>;
+
+    beforeAll(async () => {
+        ({ pool: db, drop: dropDb } = await withSchema("step-seed-sources"));
+    });
+
+    afterAll(async () => {
+        await dropDb();
+    });
+
+    /** The deps of the seed over the database of the suite, with a port that gives `view`. */
+    function dbDeps(root: string, view: ProjectView): ExecuteAnalysisDeps {
+        return { ...deps(root), pool: db, workingMemory: createWorkingMemory(db), resolveProjectView: () => Promise.resolve(view) };
+    }
+
+    /** The `## Data orientation` section of a seed, up to the next section. */
+    function orientationOf(prompt: string): string {
+        const start = prompt.indexOf("## Data orientation");
+        if (start === -1) throw new Error("the seed has no data orientation");
+        const next = prompt.indexOf("\n## ", start + 1);
+        return next === -1 ? prompt.slice(start) : prompt.slice(start, next);
+    }
+
+    it("keeps the projections within the one bound, and names each other source by its id and its file count", async () => {
+        const ids = Array.from({ length: MAX_PROJECTED_SOURCES + 3 }, (_, index) => `seed-s${index}`);
+        for (const [index, id] of ids.entries()) await completeProfileOfSource(db, id, sourceProfileResult(id, 100 + index));
+        const view = viewOfSources(ids.map((sourceId) => ({ sourceId, name: `Name of ${sourceId}` })));
+
+        const { prompt } = await composeStepSeed({
+            input: input([planStep("T1S1")]),
+            stepId: "T1S1",
+            runId: RUN_ID,
+            deps: dbDeps(await makeWorkspace(), view),
+        });
+
+        const orientation = orientationOf(prompt);
+        expect(orientation.length).toBeLessThanOrEqual(DATA_PROFILE_ORIENTATION_MAX_CHARS + 200);
+        for (const [index, id] of ids.entries()) {
+            if (index < MAX_PROJECTED_SOURCES) expect(orientation).toContain(`Source /project/${id} "Name of ${id}"`);
+            else {
+                expect(orientation).toContain(`- ${id}: ${100 + index} files`);
+                expect(orientation).not.toContain(`Source /project/${id}`);
+            }
+        }
+        expect(orientation.indexOf("Source /project/seed-s0")).toBeLessThan(orientation.indexOf("Source /project/seed-s1"));
+    });
+
+    it("projects the analysis profile while the first profile of each source of the view runs", async () => {
+        await completeProfileOfAnalysis(db, ANALYSIS_ID, PROFILE);
+        await startSourceProfile(db, "seed-running");
+
+        const { prompt } = await composeStepSeed({
+            input: input([planStep("T1S1")]),
+            stepId: "T1S1",
+            runId: RUN_ID,
+            deps: dbDeps(await makeWorkspace(), viewOfSources([{ sourceId: "seed-running", name: "Running" }])),
+        });
+
+        const orientation = orientationOf(prompt);
+        expect(orientation).toContain("Homo sapiens");
+        expect(orientation).not.toContain("/project/seed-running");
     });
 });

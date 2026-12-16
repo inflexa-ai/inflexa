@@ -52,6 +52,7 @@ BEGIN
               'sandbox-lease',
               'sandbox-reconciler',
               'sandbox-step',
+              'source-profile',
               'sub-agent.analogical-reasoner',
               'sub-agent.planner',
               'sub-agent.runner'

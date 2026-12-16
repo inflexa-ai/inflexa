@@ -5,10 +5,14 @@ import { catalogOf } from "../../../catalog/equip.js";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createNoopLogger } from "../../../lib/console-logger.js";
 import { makeFakeChatProvider, makeFakeWorkspaceFs } from "../../../agents/sandbox/__fixtures__/deps.js";
+import { completeProfileOfSource, sourceProfileResult, viewOfSources } from "../../../app/__fixtures__/session-profiles.js";
+import { refusingReadAccess } from "../../../workspace/__fixtures__/read-access.js";
+import type { ProjectView } from "../../../workspace/project-view.js";
+import type { ReadAccess } from "../../../workspace/read-access.js";
 import { inProcessSubAgent, type SubAgentRegistrar } from "../../../loop/sub-agent.js";
 import { PLAN_ID_RE, PlanClaimViewSchema } from "../../../contracts/schemas/chat-parts.js";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
-import { okAsync } from "neverthrow";
+import { errAsync, okAsync } from "neverthrow";
 import { z } from "zod";
 import { parseUnknownRecord } from "../../../lib/unknown-containers.js";
 import { Pool } from "pg";
@@ -1194,6 +1198,45 @@ describe("generatePlan loop-driving tool", () => {
                 values: [analysisId],
             });
             expect(persisted.rows).toHaveLength(1);
+        });
+
+        /** A read-only workspace whose port gives `view` to each session. */
+        function workspaceOver(view: ProjectView | undefined): GeneratePlanDeps["workspace"] {
+            const viewOf = (): ReturnType<ReadAccess["view"]> =>
+                view === undefined ? errAsync({ kind: "port_failed", cause: new Error("the port is down") }) : okAsync(view);
+            return {
+                workspaceFs: { ...makeFakeWorkspaceFs(), readAccess: { ...refusingReadAccess, view: viewOf } },
+                pool,
+                resolveWorkspaceRoot: () => Promise.resolve("/workspace"),
+            };
+        }
+
+        it("plans with the source profile of a new analysis that has no analysis profile", async () => {
+            const analysisId = "an-new-in-project";
+            await seedAnalysis(pool, analysisId, { dpStatus: null });
+            await completeProfileOfSource(pool, "plan-src1", sourceProfileResult("plan-src1", 12));
+            const model = blockImmediately();
+
+            const view = viewOfSources([{ sourceId: "plan-src1", name: "Reads" }]);
+            await awaitOk(toolFor(model.provider, { workspace: workspaceOver(view) }).execute(INPUT, toolContext(analysisId)));
+
+            const context = dataContextBlock(plannerSeed(model));
+            expect(context).toContain('Source /project/plan-src1 "Reads"');
+            expect(context).toContain("subtype-of-plan-src1");
+            expect(context).toContain("Census: 12 files in 1 groups");
+            expect(context).toContain("/project/plan-src1/raw/s1.fastq");
+        });
+
+        it("plans without dataset facts when the view of the session cannot be resolved, and records why", async () => {
+            const analysisId = "an-view-down";
+            await seedAnalysis(pool, analysisId, { dpStatus: "completed", result: RICH_PROFILE, seed: SEED_FILE_IDS });
+            const model = blockImmediately();
+            const logger = createCapturingLogger();
+
+            await awaitOk(toolFor(model.provider, { workspace: workspaceOver(undefined), logger }).execute(INPUT, toolContext(analysisId)));
+
+            expect(plannerSeed(model)).not.toContain("## Data Context");
+            expect(logger.records.some((record) => record.msg.includes("the view of the session could not be resolved"))).toBe(true);
         });
 
         it("does not re-derive a changed input set as stale — a completed row is served as ready", async () => {

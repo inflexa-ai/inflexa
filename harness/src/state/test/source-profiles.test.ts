@@ -20,6 +20,7 @@ import {
     deleteSourceProfile,
     failSourceProfile,
     readSourceProfiles,
+    reclaimSourceProfile,
     reconcileOrphanedSourceProfiles,
     requestSourceProfile,
     type SourceProfile,
@@ -156,6 +157,36 @@ describe("the ledger of the source profiles", () => {
 
             expect((await failSourceProfile(pool, "s1", "wf-1", "replayed"))._unsafeUnwrap()).toEqual({ stamped: false });
             expect((await read(pool, "s1"))?.status).toBe("completed");
+        });
+
+        it("completes the attempt of a source with no staged file with no result", async () => {
+            (await claimSourceProfile(pool, "s1", "wf-1"))._unsafeUnwrap();
+            (await completeSourceProfile(pool, "s1", "wf-1", RESULT))._unsafeUnwrap();
+            (await claimSourceProfile(pool, "s1", "wf-2"))._unsafeUnwrap();
+
+            expect((await completeSourceProfile(pool, "s1", "wf-2", null))._unsafeUnwrap()).toMatchObject({ stamped: true });
+            expect(await read(pool, "s1")).toMatchObject({ status: "completed", result: null, workflowId: "wf-2" });
+            const { rows } = await pool.query<{ absent: boolean }>("SELECT result IS NULL AS absent FROM cortex_source_profiles WHERE source_id = 's1'");
+            expect(rows).toEqual([{ absent: true }]);
+        });
+    });
+
+    describe("the claim of the next attempt", () => {
+        it("claims a settled row for the next workflow, and keeps the earlier result", async () => {
+            (await claimSourceProfile(pool, "s1", "wf-1"))._unsafeUnwrap();
+            (await completeSourceProfile(pool, "s1", "wf-1", RESULT))._unsafeUnwrap();
+
+            expect((await reclaimSourceProfile(pool, "s1", "wf-2"))._unsafeUnwrap()).toBe(true);
+            expect(await read(pool, "s1")).toMatchObject({ status: "running", workflowId: "wf-2", result: RESULT, requested: false, completedAt: null });
+        });
+
+        it("claims no running row, and makes no row for a source that a removal deleted", async () => {
+            (await claimSourceProfile(pool, "s1", "wf-1"))._unsafeUnwrap();
+
+            expect((await reclaimSourceProfile(pool, "s1", "wf-2"))._unsafeUnwrap()).toBe(false);
+            expect((await reclaimSourceProfile(pool, "gone", "wf-3"))._unsafeUnwrap()).toBe(false);
+            expect(await read(pool, "s1")).toMatchObject({ status: "running", workflowId: "wf-1" });
+            expect(await read(pool, "gone")).toBeUndefined();
         });
     });
 

@@ -36,7 +36,12 @@
  * form to store; but a step agent resolves a relative path against its own working
  * directory, thus the stored form names a file that does not exist there. The absolute
  * form resolves to the same file in every frame, including the conversation agent's, so
- * the projection is unconditional.
+ * the projection is unconditional. A path of the profile of a source is projected into
+ * the `/project/{sourceId}/…` form in the same way.
+ *
+ * The profiles of the sources of a view share the one bound: each source that the bound
+ * holds is projected apart, under its path and its name, and each other source is named by
+ * its id and its file count.
  */
 
 import type { DataProfileDimension, DataProfileGroup, DataProfileGroupSlot } from "../contracts/data-profile.js";
@@ -44,7 +49,17 @@ import { presentFirst } from "../lib/present.js";
 import { collapseWhitespace } from "../lib/text.js";
 import type { DataProfileResult } from "../state/data-profile.js";
 import { toAnalysisRootPath } from "../workspace/paths.js";
-import { profileCaveats, profileDimensions, profileFileRecords, profileGroups, type ProfileDimensionView, type ProfileGroupView } from "./data-profile-view.js";
+import { PROJECT_ROOT, toSourceFilePath } from "../workspace/read-access.js";
+import {
+    profileCaveats,
+    profileDimensions,
+    profileFileRecords,
+    profileGroups,
+    profileStaleReasons,
+    type ProfileDimensionView,
+    type ProfileGroupView,
+} from "./data-profile-view.js";
+import type { ProfiledSource, SessionProfiles } from "./session-profiles.js";
 
 /**
  * The character budget the projection guarantees it will not exceed.
@@ -322,7 +337,13 @@ type BodyDraft = {
  * a verbose design note or a run of long caveats can only ever cost the sections below it,
  * and the prose is the only thing a clamp reaches in any profile whose structure fits.
  */
-function composeBody(result: DataProfileResult, analysisId: string, groups: readonly ProfileGroupView[], budget: number, maxChars: number): BodyDraft {
+function composeBody(
+    result: DataProfileResult,
+    rootPath: (path: string) => string,
+    groups: readonly ProfileGroupView[],
+    budget: number,
+    maxChars: number,
+): BodyDraft {
     const lines: string[] = [];
     let elided = false;
     let used = 0;
@@ -359,7 +380,7 @@ function composeBody(result: DataProfileResult, analysisId: string, groups: read
     if (files.length > 0) {
         const entries = files
             .slice(0, MAX_FILES)
-            .map((file) => `- ${toAnalysisRootPath(analysisId, file.path)} — ${clip(file.description, MAX_FILE_DESCRIPTION_CHARS)}${formatFileFacts(file)}`);
+            .map((file) => `- ${rootPath(file.path)} — ${clip(file.description, MAX_FILE_DESCRIPTION_CHARS)}${formatFileFacts(file)}`);
         const section = listSection(groups.length > 0 ? "Notable files" : "Files", files.length, entries, room());
         push(section.block);
         if (section.dropped > 0) elided = true;
@@ -411,6 +432,11 @@ function composeBody(result: DataProfileResult, analysisId: string, groups: read
  * the tree at.
  */
 export function buildDataProfileOrientation(result: DataProfileResult, analysisId: string, maxChars: number = DATA_PROFILE_ORIENTATION_MAX_CHARS): string {
+    return projectProfile(result, (path) => toAnalysisRootPath(analysisId, path), maxChars);
+}
+
+/** The projection of {@link buildDataProfileOrientation}, with each file path rooted by `rootPath`. */
+function projectProfile(result: DataProfileResult, rootPath: (path: string) => string, maxChars: number): string {
     const groups = profileGroups(result);
     const census = censusLine(result, groups);
 
@@ -423,12 +449,87 @@ export function buildDataProfileOrientation(result: DataProfileResult, analysisI
     const bodyBudget = maxChars - headerText.length - 1;
     if (bodyBudget <= 0) return headerText;
 
-    const draft = composeBody(result, analysisId, groups, bodyBudget, maxChars);
+    const draft = composeBody(result, rootPath, groups, bodyBudget, maxChars);
     if (!draft.elided) return draft.lines.length > 0 ? `${headerText}\n${draft.lines.join("\n")}` : headerText;
 
     // The marker's room is taken out of the budget first and the body re-fitted into what
     // is left, so declaring the elision can never be what overruns the bound.
     if (bodyBudget < ELISION_MARKER.length) return headerText;
-    const trimmed = composeBody(result, analysisId, groups, bodyBudget - ELISION_MARKER.length - 1, maxChars);
+    const trimmed = composeBody(result, rootPath, groups, bodyBudget - ELISION_MARKER.length - 1, maxChars);
     return `${headerText}\n${[...trimmed.lines, ELISION_MARKER].join("\n")}`;
+}
+
+/**
+ * How many sources an orientation projects within its one bound, the first ones of the view that hold a profile. A
+ * reader reads the full result of these sources only.
+ */
+export const MAX_PROJECTED_SOURCES = 4;
+
+/** The share of the bound that the names of the sources past {@link MAX_PROJECTED_SOURCES} can take. */
+const PAST_SOURCES_SHARE = 0.25;
+
+/** The ceiling of the head line of one source: its path, its name, and why its profile can be old. */
+const MAX_SOURCE_HEAD_CHARS = 320;
+
+/** A source whose profile an orientation projects. A source past the bound of the read has no result, only its file count. */
+export type OrientedSource = Pick<ProfiledSource, "sourceId" | "name" | "status" | "error" | "hasResult" | "result" | "fileCount">;
+
+function sourceHead(source: OrientedSource): string {
+    const head = `Source ${PROJECT_ROOT}/${source.sourceId} ${JSON.stringify(source.name)}`;
+    const reasons = profileStaleReasons(source);
+    return clip(reasons.length > 0 ? `${head} — PROVISIONAL: ${reasons.join("; ")}` : head, MAX_SOURCE_HEAD_CHARS);
+}
+
+function fileCountText(count: number | null): string {
+    return count === null ? "file count unknown" : `${count} ${count === 1 ? "file" : "files"}`;
+}
+
+/**
+ * Project the profiles of the sources of a view into one orientation of at most `maxChars` characters, or `undefined`
+ * when no source holds a profile. The first {@link MAX_PROJECTED_SOURCES} sources that hold a result are projected
+ * apart, in the order of the view, each under its path, its name, and the reason that its profile can be old. Each
+ * other profiled source is named by its id and its file count, on a reserved share of the bound.
+ */
+export function buildSourceProfilesOrientation(sources: readonly OrientedSource[], maxChars: number = DATA_PROFILE_ORIENTATION_MAX_CHARS): string | undefined {
+    const profiled = sources.filter((source) => source.hasResult);
+    const projected = profiled.filter((source) => source.result !== null).slice(0, MAX_PROJECTED_SOURCES);
+    const projectedIds = new Set(projected.map((source) => source.sourceId));
+    const past = profiled.filter((source) => !projectedIds.has(source.sourceId));
+    if (profiled.length === 0) return undefined;
+
+    const tail =
+        past.length === 0
+            ? []
+            : listSection(
+                  "Other profiled sources, by id and file count",
+                  past.length,
+                  past.map((source) => `- ${source.sourceId}: ${fileCountText(source.fileCount)}`),
+                  projected.length === 0 ? maxChars : Math.floor(maxChars * PAST_SOURCES_SHARE),
+              ).block;
+    const tailCost = tail.length === 0 ? 0 : costOf(tail) + 2;
+
+    const blocks: string[] = [];
+    let used = 0;
+    for (const [index, source] of projected.entries()) {
+        const separator = blocks.length > 0 ? 2 : 0;
+        const left = projected.length - index;
+        const room = Math.floor((maxChars - tailCost - used - separator - 2 * (left - 1)) / left);
+        const head = clamp(sourceHead(source), room);
+        const bodyRoom = room - head.length - 1;
+        const block =
+            bodyRoom > 0 && source.result !== null
+                ? `${head}\n${projectProfile(source.result, (path) => toSourceFilePath(source.sourceId, path), bodyRoom)}`
+                : head;
+        if (block.length === 0) continue;
+        blocks.push(block);
+        used += separator + block.length;
+    }
+    return [...blocks, ...(tail.length > 0 ? [tail.join("\n")] : [])].join("\n\n");
+}
+
+/** The orientation of the profiles of a session within one bound, or `undefined` when no profile holds a result. */
+export function buildSessionOrientation(profiles: SessionProfiles, maxChars: number = DATA_PROFILE_ORIENTATION_MAX_CHARS): string | undefined {
+    if (profiles.kind === "sources") return buildSourceProfilesOrientation(profiles.sources, maxChars);
+    const result = profiles.status?.result;
+    return result ? buildDataProfileOrientation(result, profiles.analysisId, maxChars) : undefined;
 }

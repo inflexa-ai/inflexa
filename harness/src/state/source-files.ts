@@ -135,6 +135,29 @@ export function readSourceFiles(querier: Querier, sourceId: string, paths: reado
     );
 }
 
+/** The records of a source that name bytes: their count, the sum of their sizes, and a digest of their paths and hashes. */
+export type SourceFilesSummary = { readonly count: number; readonly totalBytes: number; readonly digest: string };
+
+/**
+ * The summary of the records of a source that name bytes, in one statement with one row. The digest sums a 64-bit hash
+ * of each record, thus it needs no order and no memory that grows with the records.
+ */
+export function summarizeSourceFiles(querier: Querier, sourceId: string): ResultAsync<SourceFilesSummary, DbError> {
+    return tryQuery("sourceFiles.summarize", async () => {
+        const { rows } = await querier.query<{ count: string; total_bytes: string; digest: string }>({
+            text: `SELECT s.count::text AS count, s.total_bytes::text AS total_bytes,
+                          encode(sha256(convert_to(s.count::text || ':' || s.hash_sum::text, 'UTF8')), 'hex') AS digest
+                   FROM (SELECT count(*) AS count, coalesce(sum(size_bytes), 0) AS total_bytes,
+                                coalesce(sum(hashtextextended(path || E'\\n' || sha256, 0)::numeric), 0) AS hash_sum
+                         FROM cortex_source_files WHERE source_id = $1 AND sha256 IS NOT NULL) AS s`,
+            values: [sourceId],
+        });
+        const row = rows[0];
+        if (row === undefined) throw new Error("an aggregate gives one row");
+        return { count: Number(row.count), totalBytes: Number(row.total_bytes), digest: row.digest };
+    });
+}
+
 /**
  * The hash and the size of each path whose record has a hash that was staged before the start of a step, for the
  * reconcile of that step. The statement reads the start from the row of the step, thus the compare runs on the

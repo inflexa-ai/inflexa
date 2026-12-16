@@ -32,6 +32,7 @@ export const HARNESS_WORKFLOW_NAMES: readonly string[] = [
     "sandbox-lease",
     "sandbox-reconciler",
     "sandbox-step",
+    "source-profile",
     "sub-agent.analogical-reasoner",
     "sub-agent.planner",
     "sub-agent.runner",

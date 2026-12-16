@@ -25,8 +25,16 @@ import { createNoopLogger } from "../lib/console-logger.js";
 import type { FsError } from "../lib/fs-result.js";
 import type { Logger } from "../lib/logger.js";
 import { listBelow, openBelow, type ConfinedKind, type ListedEntry, type OpenedBelow } from "./confined-open.js";
-import { HARNESS_PRIVATE_DIR, isSafeId, type ResolveWorkspaceRoot } from "./paths.js";
-import { cleanDisplayName, readableHolds, resolveProjectViewOf, type ProjectView, type ResolveProjectView } from "./project-view.js";
+import { HARNESS_PRIVATE_DIR, isSafeId, toRootedPath, type ResolveWorkspaceRoot } from "./paths.js";
+import {
+    cleanDisplayName,
+    readableHolds,
+    resolveProjectViewOf,
+    type ProjectView,
+    type ProjectViewFailure,
+    type ResolveProjectView,
+    type ViewSession,
+} from "./project-view.js";
 
 /** The root of a decided path. */
 export type ReadRoot =
@@ -99,6 +107,8 @@ export type ReadAccess = {
     ): ResultAsync<ReadOutcome<T>, FsError>;
     list(session: AgentSession, path: string, options?: ReadOptions): ResultAsync<ListOutcome, FsError>;
     stat(session: AgentSession, path: string, options?: ReadOptions): ResultAsync<StatOutcome, FsError>;
+    /** The checked view of a session, from the port: what the session reads beyond its own tree. */
+    view(session: ViewSession): ResultAsync<ProjectView, ProjectViewFailure>;
 };
 
 export type ReadAccessDeps = {
@@ -113,6 +123,11 @@ export const SOURCE_FILES_DIR = "files";
 export const SOURCE_PROFILE_DIR = "profile";
 /** The container path of the project files. */
 export const PROJECT_ROOT = "/project";
+
+/** A path of the profile of a source in the canonical `/project/{sourceId}/...` form, which each reader whose view holds the source opens. */
+export function toSourceFilePath(sourceId: string, path: string): string {
+    return toRootedPath(`${PROJECT_ROOT}/${sourceId}`, path);
+}
 
 const OUT_OF_SCOPE = { kind: "out_of_scope" } as const;
 
@@ -409,5 +424,7 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
                 });
             });
         },
+
+        view: (session) => resolveProjectViewOf(deps.resolveProjectView, session, undefined, logger),
     };
 }

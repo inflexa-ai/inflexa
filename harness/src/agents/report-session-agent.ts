@@ -187,7 +187,7 @@ export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgen
         ...(deps.toolOutputStore ? [createReadToolOutputTool(deps.toolOutputStore)] : []),
         createWorkspaceSearchTool(pool, embedding),
         createInspectRunTool(pool),
-        createInspectDataProfileTool(pool),
+        createInspectDataProfileTool(pool, workspaceFs.readAccess),
         // The gate of the draft. The edits of the draft are script tools below.
         authoring.finish_draft,
         // The orientation source of the pinned evidence. It reads the snapshot of the

@@ -123,6 +123,7 @@ export {
     deleteSourceProfile,
     failSourceProfile,
     readSourceProfiles,
+    reclaimSourceProfile,
     reconcileOrphanedSourceProfiles,
     requestSourceProfile,
     SOURCE_PROFILE_CLAIM_GRACE_MS,
@@ -136,9 +137,10 @@ export {
     readSourceFiles,
     readSourceFilesStagedBefore,
     SOURCE_FILE_PAGE_PATHS,
+    summarizeSourceFiles,
     writeSourceFiles,
 } from "./source-files.js";
-export type { SourceFileRecord, StagedBeforeRecord, StagedFile } from "./source-files.js";
+export type { SourceFileRecord, SourceFilesSummary, StagedBeforeRecord, StagedFile } from "./source-files.js";
 
 export {
     queryRunCountsByAnalyses,

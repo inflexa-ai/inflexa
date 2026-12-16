@@ -12,6 +12,7 @@
 
 import { okAsync, type ResultAsync } from "neverthrow";
 
+import { profileDatasetFileCount } from "../app/data-profile-view.js";
 import type { DataProfileResult } from "../contracts/data-profile.js";
 import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
 import type { Querier } from "./db.js";
@@ -151,14 +152,32 @@ function settle(
     });
 }
 
-/** Complete the attempt of `workflowId` with its result. See {@link settle}. */
+/** Complete the attempt of `workflowId` with its result, or with none for a source with no staged file. See {@link settle}. */
 export function completeSourceProfile(
     pool: Querier,
     sourceId: string,
     workflowId: string,
-    result: DataProfileResult,
+    result: DataProfileResult | null,
 ): ResultAsync<SourceProfileTerminalWrite, DbError> {
-    return settle(pool, "sourceProfiles.complete", sourceId, workflowId, "status = 'completed', error = NULL, result = $3::jsonb", [JSON.stringify(result)]);
+    return settle(pool, "sourceProfiles.complete", sourceId, workflowId, "status = 'completed', error = NULL, result = $3::jsonb", [
+        result === null ? null : JSON.stringify(result),
+    ]);
+}
+
+/**
+ * Claim the row of a source for the next attempt that a profile starts at its end: like {@link claimSourceProfile},
+ * but only a row that exists. `ok(false)`: a trigger claimed the row, or a removal deleted it.
+ */
+export function reclaimSourceProfile(pool: Querier, sourceId: string, workflowId: string): ResultAsync<boolean, DbError> {
+    return tryMutation("sourceProfiles.reclaim", async () => {
+        const { rowCount } = await pool.query({
+            text: `UPDATE cortex_source_profiles SET
+                     status = 'running', error = NULL, started_at = clock_timestamp(), completed_at = NULL, workflow_id = $2, requested = false
+                   WHERE source_id = $1 AND status <> 'running'`,
+            values: [sourceId, workflowId],
+        });
+        return (rowCount ?? 0) > 0;
+    });
 }
 
 /** Fail the attempt of `workflowId` with a reason. The earlier result stays. See {@link settle}. */
@@ -194,6 +213,69 @@ export function readSourceProfiles(pool: Querier, sourceIds: readonly string[]):
             values: [[...sourceIds]],
         });
         return rows.map(profileOf);
+    });
+}
+
+/** A row of {@link readBoundedSourceProfiles}. */
+export type BoundedSourceProfile = {
+    readonly sourceId: string;
+    readonly status: SourceProfileLifecycleStatus;
+    readonly error: string | null;
+    /** ISO 8601. */
+    readonly startedAt: string | null;
+    /** ISO 8601. */
+    readonly completedAt: string | null;
+    /** Whether the row holds a result, within the bound of the read or past it. */
+    readonly hasResult: boolean;
+    /** The result of a row within the bound of the read, else `null`. */
+    readonly result: DataProfileResult | null;
+    /** The count of the files of the result, or `null` when the row holds no result or the result does not state it. */
+    readonly fileCount: number | null;
+};
+
+type BoundedRow = Omit<ProfileRow, "workflow_id" | "requested"> & {
+    has_result: boolean;
+    kept_files: number | null;
+    coverage_total: number | null;
+    kind_counts: number[] | null;
+};
+
+/**
+ * The rows of the given sources in one statement, in the order of the ids. A source with no row is absent. Only the
+ * first `fullResults` rows that hold a result give it. Each other row gives only the parts of its result that state
+ * its file count, thus the bytes of the read stay bounded when the ids name many sources.
+ */
+export function readBoundedSourceProfiles(pool: Querier, sourceIds: readonly string[], fullResults: number): ResultAsync<BoundedSourceProfile[], DbError> {
+    if (sourceIds.length === 0) return okAsync([]);
+    return tryQuery("sourceProfiles.readBounded", async () => {
+        const { rows } = await pool.query<BoundedRow>({
+            text: `SELECT p.source_id, p.status, p.error, p.started_at, p.completed_at,
+                          p.result IS NOT NULL AS has_result,
+                          CASE WHEN count(*) FILTER (WHERE p.result IS NOT NULL) OVER (ORDER BY asked.ord) <= $2 THEN p.result END AS result,
+                          p.result -> 'partition' -> 'keptFiles' AS kept_files,
+                          p.result -> 'coverage' -> 'total' AS coverage_total,
+                          jsonb_path_query_array(p.result, '$.kinds[*].count') AS kind_counts
+                   FROM unnest($1::text[]) WITH ORDINALITY AS asked(source_id, ord)
+                   JOIN cortex_source_profiles p ON p.source_id = asked.source_id
+                   ORDER BY asked.ord`,
+            values: [[...sourceIds], fullResults],
+        });
+        return rows.map((row) => ({
+            sourceId: row.source_id,
+            status: row.status,
+            error: row.error,
+            startedAt: row.started_at?.toISOString() ?? null,
+            completedAt: row.completed_at?.toISOString() ?? null,
+            hasResult: row.has_result,
+            result: row.result,
+            fileCount: row.has_result
+                ? profileDatasetFileCount({
+                      partition: row.kept_files === null ? undefined : { keptFiles: row.kept_files },
+                      coverage: row.coverage_total === null ? undefined : { total: row.coverage_total },
+                      kinds: row.kind_counts?.map((count) => ({ count })),
+                  })
+                : null,
+        }));
     });
 }
 

@@ -83,7 +83,13 @@ import { blockerOf, createReportBlockerToolFor, REPORT_TOOL_ID } from "../sandbo
 import { createKnowledgeTools, type KnowledgeClient, type KnowledgeRecommendAnswer, type SkeletonStep } from "../knowledge/index.js";
 import { buildTemplateDiscovery, pinCustomTemplates, validateCustomTemplates } from "./custom-templates.js";
 
-import { DATA_PROFILE_ORIENTATION_MAX_CHARS, buildDataProfileOrientation } from "../../app/data-profile-orientation.js";
+import {
+    DATA_PROFILE_ORIENTATION_MAX_CHARS,
+    MAX_PROJECTED_SOURCES,
+    buildDataProfileOrientation,
+    buildSourceProfilesOrientation,
+} from "../../app/data-profile-orientation.js";
+import { readSessionProfiles, type ProfiledSource, type SessionProfiles } from "../../app/session-profiles.js";
 import { DEFAULT_SANDBOX_MAX_STEPS } from "../../config/resource-limits.js";
 import { plannerSystemPrompt } from "../../prompts/planner.js";
 import { hydratePlanSteps, PlannerPlanSchema, type GeneratePlanOutput, type PlannerPlan, type PlanningAgentOutput } from "../../schemas/plan-schemas.js";
@@ -94,7 +100,7 @@ import { createNoopLogger } from "../../lib/console-logger.js";
 import type { LogFields, Logger } from "../../lib/logger.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { decodeObjectString, hintForZodIssue } from "../../lib/zod-issues.js";
-import { loadDataProfileStatus, loadPlan, upsertPlan, type DataProfileResult, type DataProfileStatus } from "../../state/index.js";
+import { loadPlan, upsertPlan, type DataProfileResult, type DataProfileStatus } from "../../state/index.js";
 
 // ── Tool-level config ──────────────────────────────────────────────
 
@@ -436,6 +442,8 @@ export function formatPriorPlan(parentPlanId: string, plan: unknown): string | n
  * planner told nothing plans on facts it cannot know are rotten.
  */
 export type DataGrounding =
+    /** The profiles of the sources of the view, when a source holds one. Each source carries its own qualification. */
+    | { kind: "sources"; sources: readonly ProfiledSource[] }
     | { kind: "ready"; result: DataProfileResult }
     /** A profile IS available, but may not describe the analysis's current inputs. */
     | { kind: "provisional"; result: DataProfileResult; reasons: readonly string[] }
@@ -482,6 +490,13 @@ function classifyGrounding(status: DataProfileStatus | null): DataGrounding {
     return reasons.length > 0 ? { kind: "provisional", result, reasons } : { kind: "ready", result };
 }
 
+/** The grounding of the profiles that the session reads. A failed read is no profile. */
+function groundingOf(profiles: SessionProfiles | null): DataGrounding {
+    if (profiles === null) return { kind: "absent" };
+    if (profiles.kind === "analysis") return classifyGrounding(profiles.status);
+    return profiles.sources.some((source) => source.hasResult) ? { kind: "sources", sources: profiles.sources } : { kind: "absent" };
+}
+
 /** What a seed says when it has no dataset facts to give the planner. */
 const NO_FACTS_GUIDANCE =
     "Plan from the research question alone, do not invent dataset specifics, and call " + "`ask` if a specific fact about the data is essential to the plan.";
@@ -508,6 +523,17 @@ export function renderDataContext(grounding: DataGrounding, analysisId: string):
     switch (grounding.kind) {
         case "absent":
             return "";
+
+        case "sources":
+            return [
+                "## Data Context",
+                "",
+                "From the persisted data profiles of the sources of the project — the authoritative record of what the " +
+                    "input data is, derived by profiling the files themselves. Nobody typed it; ground your plan in it. " +
+                    "A source marked PROVISIONAL may not describe its current files: plan on it, but keep the plan robust to any fact of it having moved.",
+                "",
+                buildSourceProfilesOrientation(grounding.sources, DATA_PROFILE_ORIENTATION_MAX_CHARS) ?? "",
+            ].join("\n");
 
         case "pending":
             return ["## Data Context", "", `This analysis is still being profiled — no dataset facts are available yet. ${NO_FACTS_GUIDANCE}`].join("\n");
@@ -1620,21 +1646,32 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
                 //
                 // A read failure degrades to "no profile" rather than throwing. Planning
                 // without dataset facts is a real, supported state (see `renderDataContext`),
-                // so a ledger read that fails must cost the planner its grounding — never
+                // so a ledger read or a view that fails must cost the planner its grounding — never
                 // the user their plan.
-                const profileStatus = await loadDataProfileStatus(deps.pool, analysisId).match(
-                    (status) => status,
-                    (error) => {
+                const profiles = await readSessionProfiles(
+                    { pool: deps.pool, viewOf: (session) => deps.workspace.workspaceFs.readAccess.view(session) },
+                    ctx.session,
+                    { fullResults: MAX_PROJECTED_SOURCES },
+                ).match(
+                    (read) => read,
+                    (failure) => {
                         // Degrading to "no profile" is correct behaviour and indistinguishable, from
                         // the outcome, from an analysis that genuinely has none — so the read failure
                         // is reported here or it is never known to have happened.
+                        if (failure.kind === "view") {
+                            logger.warn("the view of the session could not be resolved — planning without dataset facts", {
+                                viewFailure: failure.failure.kind,
+                            });
+                            return null;
+                        }
+                        const error = failure.error;
                         const fields = { dbErrorType: error.type, dbOp: error.op };
                         if ("cause" in error) Object.assign(fields, logger.errorFields(error.cause));
                         logger.warn("data profile read failed — planning without dataset facts", fields);
                         return null;
                     },
                 );
-                const grounding = classifyGrounding(profileStatus);
+                const grounding = groundingOf(profiles);
                 const dataContextBlock = renderDataContext(grounding, analysisId);
 
                 // Reference data and package availability are mandatory grounding,

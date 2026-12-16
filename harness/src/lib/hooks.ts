@@ -72,7 +72,8 @@ export type GateName =
     | "RunCharge.open"
     | "ArtifactRegistry.register"
     | "resolveRequestHeaders"
-    | "resolveSandboxLabels";
+    | "resolveSandboxLabels"
+    | "resolveProjectView";
 
 export type NoticeName =
     | "RunAuthorizer.revoke"

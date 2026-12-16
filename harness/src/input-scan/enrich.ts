@@ -114,7 +114,7 @@ export type ReadHeadersArgs = {
     readonly fs: WorkspaceFilesystem;
     /** Omit the lease to skip the sandbox readouts; every other format still reads. */
     readonly lease?: BoundLease;
-    /** Absolute in-sandbox path of the analysis root (`/{analysisId}`). */
+    /** Absolute in-sandbox path of the analysis root (`/{analysisId}`). An absolute target path is its own sandbox path. */
     readonly mountRoot: string;
     readonly emit: EmitFn;
     readonly signal?: AbortSignal;
@@ -311,7 +311,7 @@ async function decodeContainers(args: ReadHeadersArgs, lease: BoundLease, contai
     }
 
     const byAbsolute = new Map<string, ReadoutTargetSpec>();
-    for (const target of containers) byAbsolute.set(`${args.mountRoot}/${target.path}`, target);
+    for (const target of containers) byAbsolute.set(target.path.startsWith("/") ? target.path : `${args.mountRoot}/${target.path}`, target);
 
     const ran = await runSandboxExec({
         lease,

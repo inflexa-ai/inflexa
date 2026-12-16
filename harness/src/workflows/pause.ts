@@ -92,13 +92,19 @@ export type PauseScope = PauseOwner & {
      * for the renewal at the resume. Absent for a turn, whose credential comes with the person who resumes it.
      */
     readonly run?: { readonly session: RunSession; readonly authorizer: RunAuthorizer };
+    /**
+     * False for work that no person can resume, for example the profile of a source: a cause that needs a person gives
+     * no wait, and only the timer of an outage waits. Absent: true.
+     */
+    readonly resumable?: boolean;
     readonly logger?: Logger;
 };
 
 export type WorkPause = {
     /**
      * Wait out a failure. `attempt` is the count of timer retries of this pause so far. `undefined`: the failure has
-     * no cause, or the code runs where no wait is possible, outside a workflow or inside a step.
+     * no cause, the code runs where no wait is possible, outside a workflow or inside a step, or the cause needs a
+     * person and the work is not resumable.
      */
     readonly afterFailure: (failure: unknown, attempt: number, signal?: AbortSignal) => Promise<PauseEnd | undefined>;
     /** Wait out a cause, for example a gate refusal with the suspend flag. `undefined` where no wait is possible. */
@@ -144,6 +150,7 @@ export function workPause(scope: PauseScope): WorkPause {
         // An outage ends without a person, thus its timer never stops. An empty schedule sends it to `paused` at once.
         const delayMs = cause.kind === "outage" ? (delays[attempt] ?? delays.at(-1)) : undefined;
         const state = delayMs === undefined ? "paused" : "retrying";
+        if (state === "paused" && scope.resumable === false) return undefined;
         const pauseId = await DBOS.randomUUID();
         const pausedAtMs = await DBOS.now();
         const pausedAt = new Date(pausedAtMs).toISOString();

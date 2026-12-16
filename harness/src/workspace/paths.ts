@@ -256,18 +256,28 @@ export function toSandboxPath(workspaceRoot: string, resourceId: string, hostAbs
  * the resolver as `out_of_scope`. A prefix would only make it look canonical.
  */
 export function toAnalysisRootPath(resourceId: string, path: string): string {
-    const trimmed = path.trim();
-    if (trimmed === "") return `/${resourceId}`;
+    return toRootedPath(`/${resourceId}`, path);
+}
 
-    // Already rooted at this analysis: normalize the tail, then attach the root again.
-    const rooted = trimmed.startsWith("/") ? stripAnalysisRoot(trimmed, resourceId) : null;
-    if (rooted !== null) return joinAnalysisRoot(resourceId, normalizeTail(rooted));
+/** The projection of {@link toAnalysisRootPath} under any container root, for example the root of the files of a source. */
+export function toRootedPath(root: string, path: string): string {
+    const trimmed = path.trim();
+    if (trimmed === "") return root;
+
+    // Already rooted: normalize the tail, then attach the root again.
+    const rooted = trimmed === root ? "" : trimmed.startsWith(`${root}/`) ? trimmed.slice(root.length + 1) : null;
+    if (rooted !== null) return joinRoot(root, normalizeTail(rooted));
 
     // A record holds no host path. Thus a leading slash is how a model writes the
     // same root-relative path, and the remainder is the tail.
     const tail = normalizeTail(stripLeadingSlashes(trimmed));
     if (tail === ".." || tail.startsWith("../")) return trimmed;
-    return joinAnalysisRoot(resourceId, tail);
+    return joinRoot(root, tail);
+}
+
+/** A container root plus a tail. An empty tail gives the bare root. */
+function joinRoot(root: string, tail: string): string {
+    return tail === "" ? root : `${root}/${tail}`;
 }
 
 /** `/{resourceId}` plus a tail. An empty tail gives the bare root. */

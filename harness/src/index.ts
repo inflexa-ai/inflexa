@@ -674,6 +674,9 @@ export type {
     DataProfileSettlement,
     NotifyDataProfileSettled,
 } from "./tasks/data-profile.js";
+// The profile of a source (contract H2). An embedder reaches it through `CoreRuntime.triggerSourceProfile`,
+// `CoreRuntime.removeSourceProfile`, and `CoreRuntime.reconcileSourceProfiles`.
+export type { SourceProfileTrigger, SourceProfileTriggerParams, SourceProfileTriggerRefusal, SourceProfileWorkflowInput } from "./tasks/source-profile.js";
 /**
  * The synthetic run id the data-profile workflow stamps onto its own frame — the profile has no run
  * row, so this literal is the only thing that identifies its work as the profile's.

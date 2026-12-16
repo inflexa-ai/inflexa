@@ -418,7 +418,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             createInspectRunTool(pool),
             ...(waitTool === undefined ? [] : [waitTool, createWatchTool(pool)]),
             // The dataset's own record. No file backs it — the DB row is the only copy.
-            createInspectDataProfileTool(pool),
+            createInspectDataProfileTool(pool, workspaceFs.readAccess),
             ...agentTools,
             // The run agent asks the person. The chat helps on request with a suggestion that the person sends.
             ...(deps.instances === undefined ? [] : [createSuggestAnswerTool({ pool })]),

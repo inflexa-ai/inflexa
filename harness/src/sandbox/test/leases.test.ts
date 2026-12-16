@@ -482,6 +482,30 @@ describe("the label gate", () => {
         await until(async () => ((await leaseOf(run.caseId)) === undefined ? true : undefined), "the release of the refused lease");
         expect(run.parts).toEqual([]);
     }, 60_000);
+
+    it("ends the lease of a source at a refusal with the suspend flag, because no person resumes the profile of a source", async () => {
+        const sourceId = rig.nextWorkflowId("src-");
+        const sourceRoot = join(root, "sources", sourceId, "profile");
+        await mkdir(join(root, "sources", sourceId, "files"), { recursive: true });
+        projectView = {
+            project: { sources: [{ sourceId, name: sourceId, root: { hostPath: join(root, "sources", sourceId) } }] },
+            siblings: [],
+            readable: { kind: "all" },
+        };
+        backend.refusals.push({ reason: "account_frozen", suspend: true });
+        const run = start("unused", (lease) => lease.acquire(SMALL), undefined, { sourceId, root: sourceRoot });
+
+        const outcome = await run.result;
+        projectView = EMPTY_PROJECT_VIEW;
+
+        expect(outcome).toEqual({ kind: "refused", reason: "account_frozen" });
+        expect(backend.spawned).toHaveLength(0);
+        expect((await queryPausesOfWork(livePool(), { sourceId }, run.caseId))._unsafeUnwrap()).toEqual([]);
+        await until(
+            async () => ((await readLeasesOfSource(livePool(), sourceId)).every((each) => each.state === "released") ? true : undefined),
+            "the release of the lease",
+        );
+    }, 60_000);
 });
 
 describe("the machine of a lease", () => {

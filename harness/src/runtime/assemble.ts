@@ -51,6 +51,17 @@ import { createNoopLogger } from "../lib/console-logger.js";
 import { dbosClientFor } from "../execution/dbos-workflow-purger.js";
 import { registerSandboxStep, type SandboxStepDeps, type SandboxStepInput, type SandboxStepResult } from "../workflows/sandbox-step.js";
 import { registerDataProfileWorkflow, stopDataProfile, type DataProfileDeps, type DataProfileWorkflowInput } from "../tasks/data-profile.js";
+import {
+    reconcileSourceProfiles,
+    registerSourceProfileWorkflow,
+    removeSourceProfile,
+    triggerSourceProfile,
+    type SourceProfileTrigger,
+    type SourceProfileTriggerParams,
+    type SourceProfileTriggerRefusal,
+    type SourceProfileWorkflowInput,
+} from "../tasks/source-profile.js";
+import type { DbError } from "../lib/db-result.js";
 import { createCitationResolver, type CitationResolverConfig } from "../citations/resolve.js";
 import type { CitationResolver } from "../citations/types.js";
 import type { AgentSession } from "../auth/types.js";
@@ -116,6 +127,7 @@ export type RegisteredWorkflows = {
     readonly executeAnalysis: (input: ExecuteAnalysisInput) => Promise<ExecuteAnalysisResult>;
     readonly sandboxStep: SandboxStepCallable;
     readonly dataProfile: (input: DataProfileWorkflowInput) => Promise<void>;
+    readonly sourceProfile: (input: SourceProfileWorkflowInput) => Promise<void>;
 };
 
 /**
@@ -438,6 +450,19 @@ export type CoreRuntime = {
         }) => Promise<RunAskAnswerOutcome>;
     };
     /**
+     * Trigger the profile of a source after a change of its staged files that a person made (contract H2). `auth` is
+     * the auth of the background work of the embedder for the source. A profile that runs gets one more attempt, and
+     * a source with no staged file completes empty with no workflow.
+     */
+    readonly triggerSourceProfile: (params: SourceProfileTriggerParams) => ResultAsync<SourceProfileTrigger, SourceProfileTriggerRefusal>;
+    /** Remove the profile of a source that the embedder deletes: a running profile is cancelled, and the row goes (contract H2). */
+    readonly removeSourceProfile: (params: { readonly sourceId: string }) => ResultAsync<void, DbError>;
+    /**
+     * Fail each running source profile whose workflow ended, or never started. The embedder runs it at its start, after
+     * the recovery of DBOS. Gives the ids of the sources that it failed.
+     */
+    readonly reconcileSourceProfiles: () => ResultAsync<string[], DbError>;
+    /**
      * Approve a stored plan by its id and start its run with no model call. It runs over the deps that
      * reach the `execute_analysis` tool of the conversation agent, thus the approval and the tool launch
      * a plan the same way.
@@ -613,6 +638,17 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         toolOutputStore,
         pauseRetryDelaysMs,
         profileItems: { pool: conversation.pool, kinds: inboxKinds, wake },
+    });
+    const sourceProfile = registerSourceProfileWorkflow({
+        ...wf.dataProfile,
+        resolveRefStores: deps.resolveRefStores ?? wf.dataProfile.resolveRefStores,
+        leases,
+        services,
+        usageRecorder,
+        toolOutputStore,
+        pauseRetryDelaysMs,
+        resolveProjectView: deps.resolveProjectView,
+        runLauncher: conversation.runLauncher,
     });
 
     // The session runtime binds the per-session state to the thread behind the
@@ -799,7 +835,26 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
             executeAnalysis,
             sandboxStep,
             dataProfile,
+            sourceProfile,
         },
+        triggerSourceProfile: (params) =>
+            triggerSourceProfile(
+                {
+                    pool: conversation.pool,
+                    logger: conversation.logger,
+                    runAuthorizer: conversation.runAuthorizer,
+                    runLauncher: conversation.runLauncher,
+                    resolveProjectView: deps.resolveProjectView,
+                    workflow: sourceProfile,
+                },
+                params,
+            ),
+        removeSourceProfile: (params) =>
+            removeSourceProfile(
+                { pool: conversation.pool, logger: conversation.logger, releaseLeasesOf: (workflowIds) => leases.releaseOwnedBy(workflowIds) },
+                params,
+            ),
+        reconcileSourceProfiles: () => reconcileSourceProfiles(conversation.pool),
         citationResolver,
         runs: {
             decisionsOf: async (runId) => unwrapOrThrow(await decisionsOf(conversation.pool, runId)),

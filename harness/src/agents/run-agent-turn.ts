@@ -46,7 +46,8 @@ import { providerOfModel, type ChatProvider, type EmbeddingProvider } from "../p
 import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { AnalysisStepSchema, RunnerBriefSchema } from "../schemas/workflow-state.js";
 import type { RunSynthesis } from "../schemas/run-synthesis.js";
-import { loadDataProfileStatus } from "../state/data-profile.js";
+import { MAX_PROJECTED_SOURCES } from "../app/data-profile-orientation.js";
+import { readSessionProfiles } from "../app/session-profiles.js";
 import { readInstance, type AgentInstance } from "../state/agent-instances.js";
 import { createVectorStore } from "../state/vector-store.js";
 import type { ScriptRuntime } from "../tools/script/run-script.js";
@@ -312,8 +313,12 @@ export async function runRunAgentTurn(deps: RunAgentDeps, request: TurnRequest):
     }
     const session = forSubAgent(request.session ?? runSession, RUN_AGENT_ID);
     const seed = await durably("run-agent.seed", async () => {
-        const profile = unwrapOrThrow(await loadDataProfileStatus(deps.pool, run.analysisId));
-        return composeRunAgentSeed(run, profile?.result ?? null);
+        const profiles = unwrapOrThrow(
+            await readSessionProfiles({ pool: deps.pool, viewOf: (viewed) => deps.workspaceFs.readAccess.view(viewed) }, runSession, {
+                fullResults: MAX_PROJECTED_SOURCES,
+            }),
+        );
+        return composeRunAgentSeed(run, profiles);
     });
     const opening = turn.openingWith(seed, { keepItems: true });
     const owned = catalogOf(deps.services, ownerOf("run", runSession), runSession);
