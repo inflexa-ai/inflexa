@@ -1,11 +1,12 @@
 import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, normalize, resolve, sep } from "node:path";
+import { dirname, isAbsolute, normalize, resolve } from "node:path";
 import { randomUUIDv7 } from "bun";
 import { err, ok, type Result } from "neverthrow";
 import PQueue from "p-queue";
 
 import { dataRoot, env } from "../../lib/env.ts";
+import { pathFormOf, pathSeparator } from "../../lib/paths.ts";
 import { isRemovedCodePoint } from "../../lib/project_name.ts";
 import { RECORD_KEY_MAX_BYTES } from "../../lib/source_entry.ts";
 import type { ItemRef, SourceRule } from "../../types/source.ts";
@@ -87,9 +88,19 @@ export function breaksPathRule(path: string): boolean {
     return false;
 }
 
+/** The segments of a host path, split with the separator of its form, thus a win32 path splits on each platform. */
+function hostSegments(path: string): string[] {
+    return path.split(pathSeparator(pathFormOf(path) ?? "posix"));
+}
+
+/** The path rule on a host path: the length of the whole path, and the characters of each segment. */
+function breaksHostPathRule(path: string): boolean {
+    return Buffer.byteLength(path) > RECORD_KEY_MAX_BYTES || hostSegments(path).some(breaksPathRule);
+}
+
 /** True when a segment of the absolute `path` starts with a dot. */
 function hasDotSegment(path: string): boolean {
-    return path.split(sep).some((segment) => segment.startsWith("."));
+    return hostSegments(path).some((segment) => segment.startsWith("."));
 }
 
 /** How a path reaches the rules: a person gives an absolute path, and the agent can give a path relative to the folder of its analysis. */
@@ -107,12 +118,12 @@ export async function checkSourcePath(request: SourceRequest, folders: Protected
     if (base === null && !isAbsolute(request.given)) return err("unresolved");
     const normalized = base === null ? normalize(request.given) : resolve(base, request.given);
     if (hasDotSegment(normalized)) return err("dot_segment");
-    if (breaksPathRule(normalized)) return err("path_rule");
+    if (breaksHostPathRule(normalized)) return err("path_rule");
     const realPath = await realpath(normalized).catch(() => null);
     if (realPath === null) return err("unresolved");
     if (base !== null && realPath !== normalized) return err("not_real_path");
     if (hasDotSegment(realPath)) return err("dot_segment");
-    if (breaksPathRule(realPath)) return err("path_rule");
+    if (breaksHostPathRule(realPath)) return err("path_rule");
     const facts = await stat(realPath, { bigint: true }).catch(() => null);
     if (facts === null) return err("unresolved");
     const own = `${facts.dev}:${facts.ino}`;
@@ -130,7 +141,7 @@ export async function checkSourcePath(request: SourceRequest, folders: Protected
  */
 export function stringRuleOf(storedPath: string, folders: Pick<ProtectedFolders, "homeRealPaths" | "cliRealPaths">): SourceRule | null {
     if (hasDotSegment(storedPath)) return "dot_segment";
-    if (breaksPathRule(storedPath)) return "path_rule";
+    if (breaksHostPathRule(storedPath)) return "path_rule";
     if (folders.homeRealPaths.has(storedPath)) return "root_or_home";
     if (folders.cliRealPaths.has(storedPath)) return "protected_folder";
     return null;

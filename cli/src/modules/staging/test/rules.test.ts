@@ -121,4 +121,15 @@ describe("the rules that read no disk", () => {
         expect(stringRuleOf(config, folders)).toBe("protected_folder");
         expect(stringRuleOf(join(top, "data", "a\u0007b"), folders)).toBe("path_rule");
     });
+
+    test("A win32 path splits its segments with its own separator, on each platform", () => {
+        expect(stringRuleOf("C:\\data\\trial\\counts.csv", folders)).toBeNull();
+        expect(stringRuleOf("\\\\lab\\share\\trial", folders)).toBeNull();
+        expect(stringRuleOf("C:\\data\\.git\\x", folders)).toBe("dot_segment");
+        expect(stringRuleOf("C:\\data\\a\u0007b", folders)).toBe("path_rule");
+    });
+
+    test("A backslash inside a POSIX segment breaks the path rule", () => {
+        expect(stringRuleOf("/data/a\\b.csv", folders)).toBe("path_rule");
+    });
 });

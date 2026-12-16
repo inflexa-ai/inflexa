@@ -1,4 +1,6 @@
 import { Database, SQLiteError } from "bun:sqlite";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
 import { type Result, ok, err } from "neverthrow";
 import { PROJECT_REQUIRED_MESSAGE, type ConstraintKind, type DbError } from "./errors.ts";
 import { db } from "./primary.ts";
@@ -108,10 +110,13 @@ export type Migration = {
     run?: (db: Database) => void;
 };
 
+/**
+ * Makes the parent folder of `path`. It does not spawn `mkdir`, which win32 lacks, and `dirname` of `node:path` splits a
+ * path with the separator of its host. A failure is not an error here: the open of the database that follows reports it.
+ */
 export function ensureDir(path: string): void {
-    const dir = path.slice(0, path.lastIndexOf("/"));
     try {
-        Bun.spawnSync(["mkdir", "-p", dir]);
+        mkdirSync(dirname(path), { recursive: true });
     } catch {
         // best effort
     }

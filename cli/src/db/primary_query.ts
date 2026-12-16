@@ -1,4 +1,4 @@
-import { err, ok, type Result } from "neverthrow";
+import type { Result } from "neverthrow";
 // The data profile's synthetic run id, imported so the CLI never writes it: the harness authors the
 // value where it stamps the frame, and a copy here would keep compiling through a rename there —
 // silently returning the profile's rows to the run grouping as an unnamed run, which is the exact
@@ -30,7 +30,7 @@ import {
     type SourceState,
 } from "../types/source.ts";
 import { pathBound, pathFormOf, pathSeparator } from "../lib/paths.ts";
-import { entryKey, foldEntry } from "../lib/source_entry.ts";
+import { entryKey } from "../lib/source_entry.ts";
 import { asStr256, type IdOrName, type Str256 } from "../lib/types.ts";
 import { tryQuery } from "./util.ts";
 
@@ -1415,20 +1415,6 @@ export function listTombstonesOfAllSources(after: AllTombstonesCursor | null, li
 
 type TombstoneAllRow = { source_id: string; id: string; entry: string; removed_at: number };
 
-/** The identity of a live item for a person who typed its path. */
-export type ItemMatch = Pick<SourceItem, "id" | "path" | "entry">;
-
-const ITEM_BY_PATH_SQL = `SELECT i.id, i.path, i.entry FROM source_items i
- WHERE i.path = ?2 AND i.removed_at IS NULL AND i.source_id = (SELECT id FROM sources WHERE project_id = ?1 AND kind = 'local')`;
-
-/**
- * The live item of the Local files source of a project at exactly `path`, in one statement on `uq_source_items_path`,
- * or `null`. The caller resolves the path that a person typed first (decision 10), then removes the item by its id.
- */
-export function getItemByPath(projectId: string, path: string): Result<ItemMatch | null, DbError> {
-    return tryQuery("getItemByPath", (conn) => conn.query<ItemMatch, [string, string]>(ITEM_BY_PATH_SQL).get(projectId, path));
-}
-
 /** A live item with its kind, for a caller that maps a path to the item that holds it. */
 export type LiveItem = Pick<SourceItem, "id" | "path" | "entry" | "isDir">;
 
@@ -1513,59 +1499,6 @@ export function getLiveItem(projectId: string, itemId: string): Result<LiveItem 
     return tryQuery("getLiveItem", (conn) => {
         const row = conn.query<LiveItemRow, [string, string]>(LIVE_ITEM_SQL).get(projectId, itemId);
         return row === null ? null : liveItemFromRow(row);
-    });
-}
-
-/** The live item of the Local files source of a project by the key of its entry. Exported for the plan test. */
-export const LIVE_ITEM_BY_ENTRY_SQL = `SELECT i.id, i.path, i.entry, i.is_dir FROM source_items i
- WHERE i.entry_key = ?2 AND i.removed_at IS NULL AND i.source_id = (SELECT id FROM sources WHERE project_id = ?1 AND kind = 'local')`;
-
-/**
- * The live item whose `entry_key` is the key of `entry` (`entryKey`), in one statement on the entry index of its source,
- * or `null`. The key folds the case, thus `Data` finds the item with the entry `data`, as the clash rule treats them as one name.
- */
-export function getItemByEntry(projectId: string, entry: string): Result<LiveItem | null, DbError> {
-    return tryQuery("getItemByEntry", (conn) => {
-        const row = conn.query<LiveItemRow, [string, string]>(LIVE_ITEM_BY_ENTRY_SQL).get(projectId, entryKey(entry));
-        return row === null ? null : liveItemFromRow(row);
-    });
-}
-
-/** The error of {@link findItemByFoldedPath} when the fold of a typed path matches the fold of more than one stored path. */
-export type AmbiguousPath = { type: "ambiguous_path"; matches: { id: string; path: string }[] };
-
-/**
- * The item for a path that a person typed on win32 when the path does not resolve (an absent disk): the exact match
- * first, in one statement. With no exact match, it compares the fold of the typed path with the fold of each stored path of a
- * live item, in the code, with the fold function of `entry_key`, in keyset pages of {@link PASS_PAGE_SIZE} items. It
- * reads each page and does not stop at the first match: one fold match gives the item, and two or more give the error
- * `ambiguous_path` with their ids and paths, because `straße` and `strasse` fold to one value. `COLLATE NOCASE` is not
- * the compare of win32, because it folds ASCII letters only.
- */
-export function findItemByFoldedPath(projectId: string, typed: string): Result<ItemMatch | null, DbError | AmbiguousPath> {
-    const exact = getItemByPath(projectId, typed);
-    if (exact.isErr() || exact.value !== null) return exact;
-    return tryQuery("findItemByFoldedPath", (conn): ItemMatch[] => {
-        const wanted = foldEntry(typed);
-        const matches: ItemMatch[] = [];
-        let after = "";
-        for (;;) {
-            // The statement selects each column of the row type by name, so the row shape below holds.
-            const page = conn
-                .query<{ id: string; path: string; entry: string; entry_key: string }, [string, string, number]>(
-                    `SELECT id, path, entry, entry_key FROM source_items
-                     WHERE source_id = (SELECT id FROM sources WHERE project_id = ?1 AND kind = 'local') AND removed_at IS NULL AND entry_key > ?2
-                     ORDER BY entry_key LIMIT ?3`,
-                )
-                .all(projectId, after, PASS_PAGE_SIZE);
-            for (const row of page) if (foldEntry(row.path) === wanted) matches.push({ id: row.id, path: row.path, entry: row.entry });
-            const last = page.at(-1);
-            if (last === undefined || page.length < PASS_PAGE_SIZE) return matches;
-            after = last.entry_key;
-        }
-    }).andThen((matches): Result<ItemMatch | null, AmbiguousPath> => {
-        if (matches.length > 1) return err({ type: "ambiguous_path", matches: matches.map((m) => ({ id: m.id, path: m.path })) });
-        return ok(matches[0] ?? null);
     });
 }
 

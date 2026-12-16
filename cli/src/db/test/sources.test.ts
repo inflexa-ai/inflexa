@@ -24,9 +24,6 @@ import {
     writeSourceState,
 } from "../primary_mutation.ts";
 import {
-    findItemByFoldedPath,
-    getItemByEntry,
-    getItemByPath,
     getItemOfRecordPath,
     getLiveItem,
     getProjectSource,
@@ -51,7 +48,6 @@ import {
     LIST_ITEMS_SQL,
     LIST_LIVE_ITEM_IDS_SQL,
     LIST_LIVE_ITEM_PATHS_SQL,
-    LIVE_ITEM_BY_ENTRY_SQL,
     LIVE_ITEM_SQL,
     LIST_PENDING_PROFILES_SQL,
     LIST_TOMBSTONES_SQL,
@@ -969,84 +965,6 @@ describe("removeItem, the tombstones, and deleteTombstones", () => {
     });
 });
 
-describe("the lookup of an item by a typed path", () => {
-    test("a typed path finds the item, and an unknown path gives null", () => {
-        const p1 = newProjectId("P1");
-        const added = add(p1, "/a/x");
-
-        expect(getItemByPath(p1, "/a/x")._unsafeUnwrap()).toEqual({ id: added.items[0]?.id ?? "", path: "/a/x", entry: "x" });
-        expect(getItemByPath(p1, "/a/y")._unsafeUnwrap()).toBeNull();
-        expect(getItemByPath(newProjectId("P2"), "/a/x")._unsafeUnwrap()).toBeNull();
-    });
-
-    test("a tombstone is not found", () => {
-        const p1 = newProjectId("P1");
-        const added = add(p1, "/a/x");
-        removeItem(p1, added.items[0]?.id ?? "", 5)._unsafeUnwrap();
-
-        expect(getItemByPath(p1, "/a/x")._unsafeUnwrap()).toBeNull();
-        expect(findItemByFoldedPath(p1, "/a/x")._unsafeUnwrap()).toBeNull();
-    });
-
-    test("the plan of the exact lookup searches uq_source_items_path", () => {
-        const p1 = newProjectId("P1");
-        add(p1, "/a/x");
-        const plan = planOf(
-            `SELECT i.id, i.path, i.entry FROM source_items i
-             WHERE i.path = ?2 AND i.removed_at IS NULL AND i.source_id = (SELECT id FROM sources WHERE project_id = ?1 AND kind = 'local')`,
-            p1,
-            "/a/x",
-        );
-
-        expect(plan.some((detail) => detail.includes("uq_source_items_path"))).toBe(true);
-    });
-
-    test("a typed win32 path matches with the Unicode fold, which COLLATE NOCASE does not", () => {
-        const p1 = newProjectId("P1");
-        const added = add(p1, "D:\\Donn\u00e9es\\x.csv");
-
-        expect(findItemByFoldedPath(p1, "D:\\DONN\u00c9ES\\x.csv")._unsafeUnwrap()).toEqual({
-            id: added.items[0]?.id ?? "",
-            path: "D:\\Donn\u00e9es\\x.csv",
-            entry: "x.csv",
-        });
-        expect(conn.query("SELECT 1 FROM source_items WHERE path = ? COLLATE NOCASE").all("D:\\DONN\u00c9ES\\x.csv")).toEqual([]);
-        expect(findItemByFoldedPath(p1, "D:\\other\\x.csv")._unsafeUnwrap()).toBeNull();
-    });
-
-    test("two fold matches are an ambiguity, and the exact match still finds its item", () => {
-        const p1 = newProjectId("P1");
-        const added = add(p1, "D:\\stra\u00dfe\\x.csv", "D:\\strasse\\x.csv");
-        const [i1, i2] = added.items;
-
-        const ambiguous = findItemByFoldedPath(p1, "D:\\STRASSE\\x.csv")._unsafeUnwrapErr();
-        const exact = findItemByFoldedPath(p1, "D:\\strasse\\x.csv")._unsafeUnwrap();
-
-        expect(ambiguous.type).toBe("ambiguous_path");
-        const matches = ambiguous.type === "ambiguous_path" ? ambiguous.matches.toSorted((a, b) => a.path.localeCompare(b.path)) : [];
-        expect(matches).toEqual(
-            [
-                { id: i1?.id ?? "", path: "D:\\stra\u00dfe\\x.csv" },
-                { id: i2?.id ?? "", path: "D:\\strasse\\x.csv" },
-            ].toSorted((a, b) => a.path.localeCompare(b.path)),
-        );
-        expect(exact?.id).toBe(i2?.id ?? "");
-    });
-
-    test("the fold compare reads each page: a match after the first page is found, and a second match on a later page is an ambiguity", () => {
-        const p1 = newProjectId("P1");
-        const s1 = sourceRow(p1);
-        conn.transaction(() => {
-            for (let i = 0; i < 2100; i += 1) itemRow(s1, { path: `C:\\fill\\f${String(i).padStart(4, "0")}`, entry: `f${String(i).padStart(4, "0")}` });
-            itemRow(s1, { id: "late-1", path: "C:\\zz\\Late", entry: "zz-late-1" });
-        })();
-
-        expect(findItemByFoldedPath(p1, "C:\\ZZ\\LATE")._unsafeUnwrap()?.id).toBe("late-1");
-        itemRow(s1, { id: "late-2", path: "C:\\ZZ\\late", entry: "zz-late-2" });
-        expect(findItemByFoldedPath(p1, "c:\\zz\\LATE")._unsafeUnwrapErr()).toMatchObject({ type: "ambiguous_path" });
-    });
-});
-
 /** Whether a plan line is a probe of an entry index of one source by its key: the unique index, or the partial index of the live items. */
 function searchesEntryKey(detail: string): boolean {
     return ["uq_source_items_entry", "idx_source_items_live"].some((index) => detail === `SEARCH i USING INDEX ${index} (source_id=? AND entry_key=?)`);
@@ -1222,7 +1140,7 @@ describe("the live items at a list of paths", () => {
     });
 });
 
-describe("the live item by its id and by its entry", () => {
+describe("the live item by its id", () => {
     test("an id gives its live item, and a tombstone, an unknown id, and the item of another project give null", () => {
         const p1 = newProjectId("P1");
         const p2 = newProjectId("P2");
@@ -1245,32 +1163,6 @@ describe("the live item by its id and by its entry", () => {
         const plan = planOf(LIVE_ITEM_SQL, p1, "x");
 
         expect(plan.some((detail) => detail.startsWith("SEARCH i USING INDEX sqlite_autoindex_source_items_1 (id=?)"))).toBe(true);
-        expect(plan.some((detail) => detail.startsWith("SCAN i") || detail.startsWith("SCAN source_items"))).toBe(false);
-    });
-
-    test("an entry gives its live item by the key, which folds the case, and a folder above it, a tombstone, and another project give null", () => {
-        const p1 = newProjectId("P1");
-        const p2 = newProjectId("P2");
-        const added = addItems(p1, [ref("/b/y/counts.csv"), ref("/a/data", true), ref("/a/gone")], randomUUIDv7())._unsafeUnwrap();
-        add(p2, "/c/counts.csv");
-        const [counts, data, gone] = added.items;
-        removeItem(p1, gone?.id ?? "", 5)._unsafeUnwrap();
-
-        expect(getItemByEntry(p1, "counts.csv")._unsafeUnwrap()).toEqual({ id: counts?.id ?? "", path: "/b/y/counts.csv", entry: "counts.csv", isDir: false });
-        expect(getItemByEntry(p1, "DATA")._unsafeUnwrap()).toEqual({ id: data?.id ?? "", path: "/a/data", entry: "data", isDir: true });
-        expect(getItemByEntry(p1, "data/sub")._unsafeUnwrap()).toBeNull();
-        expect(getItemByEntry(p1, "da")._unsafeUnwrap()).toBeNull();
-        expect(getItemByEntry(p1, "gone")._unsafeUnwrap()).toBeNull();
-        expect(getItemByEntry(newProjectId("P3"), "counts.csv")._unsafeUnwrap()).toBeNull();
-        expect(getItemByEntry(p2, "counts.csv")._unsafeUnwrap()?.path).toBe("/c/counts.csv");
-    });
-
-    test("the plan of the entry lookup searches the entry index of its source", () => {
-        const p1 = newProjectId("P1");
-        add(p1, "/a/x");
-        const plan = planOf(LIVE_ITEM_BY_ENTRY_SQL, p1, "x/");
-
-        expect(plan.some(searchesEntryKey)).toBe(true);
         expect(plan.some((detail) => detail.startsWith("SCAN i") || detail.startsWith("SCAN source_items"))).toBe(false);
     });
 });
