@@ -13,7 +13,7 @@ import { z } from "zod";
 import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import type { CheckResponse, KnowledgeClient, KnowledgeRejected, KnowledgeSnapshotMismatch, KnowledgeUnavailable } from "./client.js";
 import type { SnapshotPin } from "./pin.js";
-import { SituationFieldsSchema, toSituation } from "./situation.js";
+import { SituationFieldsSchema, toPreferences, toSituation } from "./situation.js";
 
 export type KnowledgeCheckDeps = {
     readonly client: KnowledgeClient;
@@ -31,9 +31,13 @@ export type KnowledgeCheckOutput = WithToolCallRecord<
 /** The checks one plan generation may run. Two is a draft and one revision; the third is slack. */
 export const CHECK_CALL_LIMIT = 3;
 
+/** The maximum number of drafted steps accepted in one check request, matching the knowledge service limit. */
+export const MAX_DRAFTED_STEPS = 100;
+
 const DraftedStepSchema = z.object({
     step_type: z
         .enum([
+            "signal_normalization",
             "cohort_assembly",
             "qc_sample_structure",
             "normalization_diagnostics",
@@ -74,7 +78,7 @@ const DraftedStepSchema = z.object({
         .regex(/^M-\d{4}$/)
         .optional()
         .describe(
-            "The `method.id` of the step in the `knowledge_recommend` answer (for example `M-0001`), copied when the step uses that method. With it the check matches the method exactly and ignores the wording.",
+            "The catalog method id from the `knowledge_recommend` skeleton (`method.id` or the matching entry in `step_methods`, for example `M-0001`), copied whenever the step uses a recommended method. With it the check matches the method exactly and ignores the wording.",
         ),
     package: z.string().optional().describe("The main package of the step, for example `DESeq2`."),
     parameters: z
@@ -98,7 +102,11 @@ function describeFindings(result: CheckResponse): string {
 }
 
 const KnowledgeCheckInputSchema = SituationFieldsSchema.extend({
-    steps: z.array(DraftedStepSchema).min(1).describe("The drafted method steps, one entry per step type."),
+    steps: z
+        .array(DraftedStepSchema)
+        .min(1)
+        .max(MAX_DRAFTED_STEPS)
+        .describe(`The drafted method steps, one entry per step type (at most ${MAX_DRAFTED_STEPS}).`),
 });
 
 const CHECKED = { checked: true } as const;
@@ -111,8 +119,8 @@ export function createKnowledgeCheckTool(deps: KnowledgeCheckDeps): Tool<z.infer
         description:
             "Check the method steps you drafted for an expression analysis against the rules of the Inflexa knowledge service. " +
             "After a `knowledge_recommend` answer, `submit` takes a plan only when a check of the draft ran. " +
-            "Send the same situation you sent to `knowledge_recommend` and the drafted steps: the step type, the method as the step names it, its package, and its key parameters. " +
-            "The answer lists `violations` (a forbidden method, or an inferential test on a design that a flag limits) and `warnings` (a method outside the set the rules name, a parameter that differs from a sourced default, or a required parameter that the step does not state), each with the rule id and the permitted alternatives. " +
+            "Send the same situation (including `preferred_language`, when set) you sent to `knowledge_recommend` and the drafted steps: the step type, the method as the step names it, `method_id` copied from the skeleton (`method.id` or `step_methods`) whenever available, its package, its key parameters, and `outcome` copied from any flag that removes inference or stops the step (for example `descriptive_only`). " +
+            "The answer lists `violations` (a forbidden method, or an inferential test on a design that a flag limits) and `warnings` (a method outside the set the rules name, a parameter that differs from a sourced default, a required parameter that the step does not state, or a parameter value that a slot of the template script refuses), each with the rule id and the permitted alternatives. " +
             "Revise a violated step once, then submit. A warning is advice: keep the step when the data gives a reason, and state the reason in the step. `ok: true` means no finding on the assessed steps. " +
             "`not_assessed` lists the steps that no rule covers; the check neither passed nor failed them, so submit them as drafted. " +
             "`outside_walk` lists the assessed steps that the `knowledge_recommend` answer of this situation does not hold, thus that answer gave no claim of such a step; the `message` of the entry names the request that adds the step, or says that none does. " +
@@ -138,7 +146,7 @@ export function createKnowledgeCheckTool(deps: KnowledgeCheckDeps): Tool<z.infer
                 );
             }
             const { steps, ...fields } = input;
-            const answer = await deps.client.check(toSituation(fields), steps, deps.pin?.get());
+            const answer = await deps.client.check(toSituation(fields), steps, deps.pin?.get(), toPreferences(fields));
             return ok(withToolCallRecord(answer, CHECKED));
         },
         foldCallRecord: () => deps.onCheck?.(),

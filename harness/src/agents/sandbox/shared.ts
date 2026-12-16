@@ -173,6 +173,8 @@ function buildWorkspaceTools(deps: SandboxAgentDeps, readOnly: boolean, readLine
                       mutator,
                       lease: step.lease,
                       workingDir: sandboxWorkingDir,
+                      workspaceFs,
+                      hostWorkingDir,
                       lineageCollector,
                       mountRoot: `/${step.analysisId}`,
                       farmLockFile: deps.farmLockFile,

@@ -181,7 +181,13 @@ export const SituationFieldsSchema = z.object({
         .enum(["verified", "declared_unverified", "unknown"])
         .optional()
         .describe("Whether the strandedness was verified against the quantification, declared but not verified, or unknown."),
-    interaction: z.boolean().optional().describe("True when the question is the interaction of two factors (for example genotype by treatment)."),
+    interaction: z
+        .boolean()
+        .optional()
+        .describe(
+            "True only when the question is a factorial interaction of two factors (for example genotype by treatment, with `n_groups` >= 4 counting the cells). " +
+                "Do not set true for a time course (which tests condition by time itself) or to request named contrasts among three or more groups of a single factor.",
+        ),
     classifier: z
         .boolean()
         .optional()
@@ -311,6 +317,34 @@ export const SituationFieldsSchema = z.object({
                 "Such a group carries no dose at the time of its sample, thus it lies at no point of the dose-response curve and the fit leaves it out; " +
                 "a recovery sample placed at the dose of its exposure makes the response of that dose lower than the exposure gives. " +
                 "Read it from the time column or the group labels of the sample table. Omit it when the study samples every group during the exposure.",
+        ),
+    n_sample_sets: z
+        .number()
+        .int()
+        .min(1)
+        .optional()
+        .describe(
+            "The count of the sample sets of the study: the tissues, the regions, or the cell types that the samples come from, when each one has its own expression program. " +
+                "A co-expression network then belongs to each set, and the rules select a consensus network when every set meets the sample floor. " +
+                "Send `n_samples_smallest_set` beside it when the study holds two or more sets. Omit when the samples come from one set.",
+        ),
+    n_samples_smallest_set: z
+        .number()
+        .int()
+        .min(1)
+        .optional()
+        .describe(
+            "The sample count of the smallest sample set, when the study holds two or more sample sets (`n_sample_sets` >= 2). " +
+                "A set below the sample floor of a co-expression network carries no network of its own, thus the consensus network gives way to one network of all the samples with the set removed as a covariate. " +
+                "Send it whenever `n_sample_sets` is 2 or more; omit when there is only one set.",
+        ),
+    raw_signal: z
+        .enum(["illumina_summary_with_detection"])
+        .optional()
+        .describe(
+            "The raw signal table of an array study that the walk normalizes itself before QC and downstream steps: `illumina_summary_with_detection` for a non-normalized Illumina BeadChip summary signal table with a detection p-value column per array. " +
+                "Use only with `modality: microarray`, and set `data_state: log_normalized` beside it (the state the normalization step writes and every later step reads). " +
+                "Omit when the delivered matrix is already normalized by the producer.",
         ),
 });
 

@@ -50,9 +50,56 @@ export function localParameters(parameters: readonly TemplateParameter[]): Templ
     return parameters.filter((parameter) => parameter.local === true);
 }
 
-// The class holds whitespace, thus no separate `\s*` after the `~`: the overlap made the match polynomial on long whitespace.
-// oxlint-disable-next-line eslint-js/no-restricted-syntax -- a formula starts with ~ and holds only formula name characters; the shape is the slot contract.
-const FORMULA_PATTERN = /^~[A-Za-z0-9_.+*:()\s-]+$/;
+/**
+ * The functions that a formula can call: the transforms of one column, under their names in R and in patsy, and
+ * under the numpy names that patsy reads. Matches `FORMULA_FUNCTIONS` in the knowledge service renderer.
+ */
+export const FORMULA_FUNCTIONS = [
+    "log",
+    "log2",
+    "log10",
+    "log1p",
+    "sqrt",
+    "exp",
+    "factor",
+    "C",
+    "I",
+    "np.log",
+    "np.log2",
+    "np.log10",
+    "np.log1p",
+    "np.sqrt",
+    "np.exp",
+] as const;
+
+const FORMULA_NAME_CHARACTER = "[A-Za-z0-9_.]";
+
+// One-line formula grammar shared with the knowledge service: safe operators, column names, and only the listed column-transform functions.
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- the formula grammar is part of the slot contract shared with the knowledge service.
+const FORMULA_PATTERN = new RegExp(
+    [
+        "^~(?:",
+        "[*+ \\t(-]",
+        "|:(?!:)",
+        "|\\)(?![ \\t]*\\()",
+        `|(?:${FORMULA_FUNCTIONS.map((name) => name.replaceAll(".", "\\.")).join("|")})\\(`,
+        `|(?!repeat(?!${FORMULA_NAME_CHARACTER}))${FORMULA_NAME_CHARACTER}+(?![ \\t]*[A-Za-z0-9_.(])`,
+        ")+$",
+    ].join(""),
+);
+
+const FORMULA_REASON = `a formula must start with ~ and hold only names, +, :, *, and parentheses, on one line. It can call only these functions: ${FORMULA_FUNCTIONS.join(", ")}. It holds no ::, no name repeat, and no space between two names or between a name and its parenthesis`;
+
+/** Prefix used by the service when combining the formula grammar rule with a slot's declared pattern. */
+const WRAPPED_FORMULA_PREFIX = `^(?=${FORMULA_PATTERN.source.slice(1)})[\\s\\S]*?(?:`;
+
+/** Unwrap the service's combined formula pattern back to the slot's declared pattern for readable error messages. */
+function readableFormulaPattern(pattern: string): string {
+    if (pattern.startsWith(WRAPPED_FORMULA_PREFIX) && pattern.endsWith(")")) {
+        return pattern.slice(WRAPPED_FORMULA_PREFIX.length, -1);
+    }
+    return pattern;
+}
 
 /** Check one caller value against the contract of its slot, as the renderer of the service does. */
 export function validateLocalSlot(parameter: TemplateParameter, value: unknown): LocalSlotIssue | undefined {
@@ -62,11 +109,22 @@ export function validateLocalSlot(parameter: TemplateParameter, value: unknown):
         case "string":
         case "formula": {
             if (typeof value !== "string" || value.length === 0) return { slot, reason: "a non-empty string is required" };
-            if (parameter.type === "formula" && !FORMULA_PATTERN.test(value))
-                return { slot, reason: "a formula must start with ~ and hold only names, +, :, *, and parentheses" };
+            const isServerFormulaPattern =
+                parameter.type === "formula" &&
+                parameter.pattern !== undefined &&
+                (parameter.pattern.startsWith("^~(?:") || parameter.pattern.startsWith("^(?=~(?:"));
+            if (parameter.type === "formula" && !isServerFormulaPattern && !FORMULA_PATTERN.test(value)) {
+                return { slot, reason: FORMULA_REASON };
+            }
             if (permitted && !permitted.includes(value)) return { slot, reason: `the value "${value}" is not permitted`, permitted };
             // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the pattern arrives as contract data from the template author, not from this module.
-            if (parameter.pattern && !new RegExp(parameter.pattern).test(value)) return { slot, reason: `the value must match ${parameter.pattern}` };
+            if (parameter.pattern && !new RegExp(parameter.pattern).test(value)) {
+                if (parameter.type === "formula" && !FORMULA_PATTERN.test(value)) {
+                    return { slot, reason: FORMULA_REASON };
+                }
+                const shown = parameter.type === "formula" ? readableFormulaPattern(parameter.pattern) : parameter.pattern;
+                return { slot, reason: `the value must match ${shown}` };
+            }
             return undefined;
         }
         case "number":

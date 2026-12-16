@@ -156,6 +156,7 @@ export function createKnowledgeRecommendTool(deps: KnowledgeRecommendDeps): Tool
             "Fill the situation from the Data Context (the design, the replicate counts, the batch structure, the data state, the quality concerns); never send a sample name or a file path. " +
             `Example input: ${SITUATION_EXAMPLE}. ` +
             "The answer holds one representation: `plan_skeleton`, the plan steps with the id, the name, the track, the agent, the packages, the dependencies, " +
+            "`template`, `template_label` (when provided, to judge template fit), `method`, `step_methods` (per-step `step_type` and `method_id` for folded steps to pass to `knowledge_check`), " +
             "the caveats, the `alternatives`, the `forbids`, the `disputed` sides, the `environment`, and the `grounding` " +
             "(the status, the snapshot, the claim ids, the template, the `settings`, and the reason) filled. " +
             "`claims` holds the id, the title, the strength, and the severity of each claim the steps cite; `knowledge_claims` gives the statement and the evidence of a claim on demand. " +
@@ -176,7 +177,8 @@ export function createKnowledgeRecommendTool(deps: KnowledgeRecommendDeps): Tool
             "`match: rejected`: a field was invalid; the answer names the field and the permitted values, so correct the call once. " +
             "A step with `disputed` sides: choose one side and state the choice in the step. " +
             "The `alternatives` of a step are also vetted methods; `forbids` names the method ids the rules forbid for the step, and a forbidden method stays forbidden. " +
-            "A caveat is one of: a warn flag; a parameter conflict between two rules (the step omits that parameter, so state the value you choose and both rule ids); " +
+            "A caveat is one of: a warn flag; a parameter conflict between two rules (the step omits that parameter, so state the value you choose and both rule ids — and when marked required, you must state a value); " +
+            "a setting not declared by the template (the manifest holds no slot, binding, or construction entry for it, so do not rely on the template alone to apply it); " +
             "a substitution (the template runs a substitute of the method of record, and the step method, package, and template are the substitute; the plan states it); " +
             "a language limit (the requested language has no template that realizes the method for this design, or its template refuses a value of the rules; the step keeps the named template, and the plan states the limit). " +
             "A step carries `environment` when the host bound the stores. `package.state` is `installed` (the sandbox loads it now, at `version`), " +
