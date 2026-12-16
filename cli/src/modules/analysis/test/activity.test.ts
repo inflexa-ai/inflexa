@@ -6,7 +6,7 @@ import { Bus } from "../../../lib/bus.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import type { BusEvent } from "../../../types/events.ts";
-import type { ProvActor, ProvInputRef } from "../../../types/prov.ts";
+import type { ProvActor } from "../../../types/prov.ts";
 import { noteAnalysisActivity, notifyProfileSettledActivity, watchAnalysisActivity } from "../activity.ts";
 import { present } from "../../../lib/present.ts";
 
@@ -33,8 +33,6 @@ function runStarted(startedAtMs: number, analysisId: string = ANALYSIS): BusEven
 function runCompleted(completedAtMs: number, durationMs: number): BusEvent {
     return { type: "prov.run_completed", analysisId: ANALYSIS, actor: ACTOR, outcome: { runId: "r1", status: "completed", completedAtMs, durationMs } };
 }
-
-const INPUT: ProvInputRef = { path: "a.csv", isDir: false, anchorId: null };
 
 let stop: (() => void) | null = null;
 
@@ -68,20 +66,6 @@ describe("watchAnalysisActivity", () => {
         stop = watchAnalysisActivity();
         Bus.emit("inflexa", runCompleted(8_000, 3_000));
         expect(activityAt()).toBe(8_000);
-    });
-
-    test("an input add takes the time of its delivery", () => {
-        stop = watchAnalysisActivity();
-        const before = Date.now();
-        Bus.emit("inflexa", { type: "prov.input_added", analysisId: ANALYSIS, actor: ACTOR, input: INPUT, derivedFromAnalysisId: null });
-        expect(activityAt()).toBeGreaterThanOrEqual(before);
-    });
-
-    test("an input removal takes the time of its delivery", () => {
-        stop = watchAnalysisActivity();
-        const before = Date.now();
-        Bus.emit("inflexa", { type: "prov.input_removed", analysisId: ANALYSIS, actor: ACTOR, input: INPUT });
-        expect(activityAt()).toBeGreaterThanOrEqual(before);
     });
 
     test("a run event that fires again with the same time changes nothing", () => {

@@ -23,9 +23,8 @@ type ActivityOfEvent = { analysisId: string; atMs: number };
 
 /**
  * The activity that an event reports, or `null` when the event is no activity. A run event carries the time of
- * the durable clock, and it fires again after a recovery with the same time. An input event carries no time,
- * thus the time of its delivery stands for it. `run.observed` is no activity here: it carries no start or end
- * time.
+ * the durable clock, and it fires again after a recovery with the same time. `run.observed` is no activity here: it
+ * carries no start or end time.
  */
 function activityOf(event: StampedEvent): ActivityOfEvent | null {
     switch (event.type) {
@@ -33,17 +32,14 @@ function activityOf(event: StampedEvent): ActivityOfEvent | null {
             return { analysisId: event.analysisId, atMs: event.run.startedAtMs };
         case "prov.run_completed":
             return { analysisId: event.analysisId, atMs: event.outcome.completedAtMs };
-        case "prov.input_added":
-        case "prov.input_removed":
-            return { analysisId: event.analysisId, atMs: Date.now() };
         default:
             return null;
     }
 }
 
 /**
- * Subscribes to the bus and raises the activity time of the analysis of each run start, run end, and input
- * change. Gives the unsubscribe.
+ * Subscribes to the bus and raises the activity time of the analysis of each run start and run end. Gives the
+ * unsubscribe.
  */
 export function watchAnalysisActivity(): () => void {
     const handler = (event: StampedEvent): void => {
