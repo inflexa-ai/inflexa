@@ -1,17 +1,7 @@
 import type { Result, ResultAsync } from "neverthrow";
 import type { ChatPart } from "@inflexa-ai/harness/contracts/index.js";
 
-import type {
-    AnswerRunAskBody,
-    AnswerRunAskResponse,
-    CancelRunResult,
-    ChatContext,
-    DataProfileView,
-    FarmHealResult,
-    RunDecisionList,
-    RunDetail,
-    RunList,
-} from "../api/runs.ts";
+import type { AnswerRunAskBody, AnswerRunAskResponse, CancelRunResult, ChatContext, FarmHealResult, RunDecisionList, RunDetail, RunList } from "../api/runs.ts";
 import { DEFAULT_CLIENT_OPTS, request, streamRequest, type ClientError, type ClientOpts } from "./api.ts";
 
 /** The query of `GET {A}/runs`. Each field is optional: the server pages with its defaults. */
@@ -91,11 +81,6 @@ export function cancelRun(analysisId: string, runId: string, opts: ClientOpts = 
 /** `GET {A}/chat-context`: the agent of the conversation and the profile state, at the open of a chat. */
 export function fetchChatContext(analysisId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<ChatContext, ClientError> {
     return request<ChatContext>("GET", `${analysisPath(analysisId)}/chat-context`, {}, opts);
-}
-
-/** `GET {A}/data-profile`: the profile state, its workflow id, and its usage. A read only. */
-export function fetchDataProfile(analysisId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<DataProfileView, ClientError> {
-    return request<DataProfileView>("GET", `${analysisPath(analysisId)}/data-profile`, {}, opts);
 }
 
 /** `POST {A}/farm/heal`: compose the missing package farm of the analysis from the catalog. */

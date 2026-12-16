@@ -4,7 +4,7 @@ import { okAsync, errAsync, ResultAsync } from "neverthrow";
 import type { StepActivityPart } from "@inflexa-ai/harness/contracts/index.js";
 
 import type { BackgroundItem } from "../../../api/conversation.ts";
-import type { CancelRunResult, DataProfileState, DataProfileView, RunSummary } from "../../../api/runs.ts";
+import type { CancelRunResult, RunSummary } from "../../../api/runs.ts";
 import { describeClientError, type ClientError } from "../../../client/api.ts";
 import type { Workspace } from "../../contexts/workspace.ts";
 import { buildAnalysis, buildWorkspace } from "../../../test_support/builders.ts";
@@ -37,48 +37,14 @@ import {
 // focused subject's activity label. The load-bearing decision under test is that the focused subject is
 // DERIVED from the live active set rather than stored — which is what makes auto-advance fall out
 // with no fix-up effect, and what makes navigation step from the subject actually on screen.
-//
-// A subject is a run OR the analysis's data profile, and every behaviour here is asserted over both:
-// the two kinds differ in what they carry (a profile has no steps and no denominator) and in how their
-// activity stream is addressed (a run's stream is its run id; a profile's is the workflow id its ledger
-// row records), so a behaviour that holds for a run is not thereby proven for a profile.
-
-/**
- * The workflow id a profile's ledger row records — the stream the panel subscribes to for a profile.
- *
- * Deliberately unlike {@link PROFILE_PART_RUN_ID}, the identifier the profile's own parts carry: the
- * two are different values in production, and a fixture that let them coincide could not tell a store
- * that keys activity on the part's field from one that does not.
- */
-const PROFILE_WORKFLOW_ID = "wf-profile-1";
-
-/**
- * A `running` data-profile row — the only shape the refresh publishes as a panel subject. A `pending`
- * row carries no `startedAt` and no workflow id, so it has nothing to show and is deliberately not
- * published (that half of the decision is pinned in `sidebar_live.test.ts`).
- */
-function profileRow(over: Partial<DataProfileState> = {}): DataProfileState {
-    return {
-        status: "running",
-        error: null,
-        startedAt: "2026-07-28T10:00:00.000Z",
-        completedAt: null,
-        result: null,
-        workflowId: PROFILE_WORKFLOW_ID,
-        seedInputCount: 1,
-        ...over,
-    };
-}
 
 /** A client error, for a read that fails. */
 const READ_FAILED: ClientError = { type: "unreachable", reason: "connection_failed", baseUrl: "http://127.0.0.1:0", cause: "boom" };
 
-/** Refresh options over a fixed set of runs (plus an optional profile row); every run reports one running step. */
-function optsFor(runs: RunSummary[], opts: { failRunFor?: Set<string>; profile?: DataProfileState | null } = {}): RefreshOpts {
-    const view: DataProfileView = opts.profile ?? { status: null };
+/** Refresh options over a fixed set of runs; every run reports one running step. */
+function optsFor(runs: RunSummary[], opts: { failRunFor?: Set<string> } = {}): RefreshOpts {
     return {
         ready: () => true,
-        loadProfile: () => okAsync(view),
         loadRuns: () => okAsync(runs),
         loadActiveRuns: () => okAsync(runs),
         loadRun: (_analysisId, runId) => {
@@ -107,29 +73,7 @@ function activityPart(runId: string, activity: string, over: Partial<StepActivit
 }
 
 /**
- * The identifier a data-profile workflow stamps on every part it emits, and the step id of the single
- * synthetic step it reports under.
- *
- * Copied literals rather than imports: the harness keeps both private to the workflow body precisely
- * because nothing downstream may key on them — its contract states that consumers must not — so there
- * is no export to reach for, and a test that invented its own value would stop describing production.
- * `data-profile` is the SAME string for every analysis, which is the whole reason the panel cannot use
- * it to attribute activity.
- */
-const PROFILE_PART_RUN_ID = "data-profile";
-const PROFILE_PART_STEP_ID = "profile";
-
-/** A profile's `data-step-activity` part: the workflow's constant frame, carrying one reported phrase. */
-function profileActivityPart(activity: string, over: Partial<StepActivityPart> = {}): StepActivityPart {
-    return activityPart(PROFILE_PART_RUN_ID, activity, { stepId: PROFILE_PART_STEP_ID, ...over });
-}
-
-/**
- * The focused subject's run, or `null` when nothing is focused OR a profile is.
- *
- * Focus is a subject union, so every assertion that names a run id is also asserting the focus is on a
- * RUN. Folding the kind check in here keeps that half of the claim from being silently dropped at each
- * site: a focus that slid onto the profile reads as `null` rather than passing on the id alone.
+ * The focused subject's run, or `null` when nothing is focused OR a background call is.
  */
 function focusedRunSubject(): ActiveRunProgress | null {
     const subject = focusedSubject();
@@ -312,66 +256,6 @@ describe("activity panel focus", () => {
         // And it recovers on the next good read.
         await refreshSidebarData("analysis-1", optsFor(both));
         expect(focusedRunSubject()?.stale).toBe(false);
-    });
-});
-
-describe("activity panel focus across subject kinds", () => {
-    test("navigation moves between a run and the profile, wrapping past the last", async () => {
-        await refreshSidebarData("analysis-1", optsFor([runRowFixture({ runId: "run-a" })], { profile: profileRow() }));
-        expect(activeSubjectCount()).toBe(2);
-        // The run leads the set by kind, not by recency — a profile can enter without the user having
-        // asked for anything, so it is reachable without ever being the thing on screen.
-        expect(focusedSubject()?.kind).toBe("run");
-        expect(focusedSubjectPosition()).toBe(1);
-
-        focusNextSubject();
-        const subject = focusedSubject();
-        expect(subject?.kind).toBe("profile");
-        // The open analysis's own profile, not an empty shell of the right kind.
-        expect(subject?.kind === "profile" ? subject.profile.analysisId : null).toBe("analysis-1");
-        expect(focusedSubjectPosition()).toBe(2);
-        expect(activeSubjectCount()).toBe(2);
-
-        // Wrap: the set of two is a cycle, exactly as a set of runs is.
-        focusNextSubject();
-        expect(focusedSubject()?.kind).toBe("run");
-        expect(focusedSubjectPosition()).toBe(1);
-    });
-
-    test("the focused profile terminating auto-advances to the run still active", async () => {
-        await refreshSidebarData("analysis-1", optsFor([runRowFixture({ runId: "run-a" })], { profile: profileRow() }));
-        focusNextSubject();
-        expect(focusedSubject()?.kind).toBe("profile");
-
-        // Driven by changing what the STORE PUBLISHES — a row that has left `running` publishes no
-        // profile entry — with no writer and no fix-up effect anywhere. That is the whole point of
-        // focus being derived: the preference simply stops resolving and the memo falls to the
-        // survivor, so auto-advance has no code of its own to get wrong.
-        await refreshSidebarData(
-            "analysis-1",
-            optsFor([runRowFixture({ runId: "run-a" })], { profile: profileRow({ status: "completed", completedAt: "2026-07-28T10:01:00.000Z" }) }),
-        );
-        expect(focusedSubject()?.kind).toBe("run");
-        expect(focusedRunSubject()?.runId).toBe("run-a");
-        expect(activeSubjectCount()).toBe(1);
-        expect(focusedSubjectPosition()).toBe(1);
-        expect(activityPanelVisible()).toBe(true);
-    });
-
-    test("a profile finishing with nothing else active empties the panel", async () => {
-        await refreshSidebarData("analysis-1", optsFor([], { profile: profileRow() }));
-        expect(focusedSubject()?.kind).toBe("profile");
-        expect(activityPanelVisible()).toBe(true);
-
-        await refreshSidebarData(
-            "analysis-1",
-            optsFor([], { profile: profileRow({ status: "failed", completedAt: "2026-07-28T10:01:00.000Z", error: "boom" }) }),
-        );
-        // A failed profile is as terminal as a completed one: the panel takes no rows either way.
-        expect(focusedSubject()).toBeNull();
-        expect(activeSubjectCount()).toBe(0);
-        expect(focusedSubjectPosition()).toBe(0);
-        expect(activityPanelVisible()).toBe(false);
     });
 });
 
@@ -686,76 +570,6 @@ describe("activity panel activity subscription", () => {
     });
 });
 
-describe("activity panel activity for a focused profile", () => {
-    test("the label follows the profiler's work across successive reports", async () => {
-        // A profile's live path end to end, and the one place the two kinds genuinely differ: the
-        // stream is addressed by the workflow id the ledger row records rather than by the subject's
-        // own identity.
-        await withRootAsync(async () => {
-            // No initial part. A profile's first report lands after the panel has subscribed, and
-            // starting from nothing is what makes the two pushes below two OBSERVED changes rather
-            // than one change away from whatever the stream handed over at attach.
-            const panel = panelOpts(null);
-            watchActivityPanel(WS, panel);
-            await refreshSidebarData("analysis-1", optsFor([], { profile: profileRow() }));
-            await Promise.resolve();
-            await Promise.resolve();
-            expect(focusedSubject()?.kind).toBe("profile");
-            expect(panel.subscribed()).toBe(PROFILE_WORKFLOW_ID);
-            expect(focusedSubjectActivity()).toBeNull();
-
-            // The profiler's real opening sequence: the sandbox wait, which precedes its agent
-            // entirely, then a tool call the agent makes. Two DIFFERENT phrases, asserted as two
-            // different values — a store that latched its first report, or that read the stream once
-            // per focused subject, would satisfy a constant-label test while the panel showed a line
-            // frozen minutes ago.
-            panel.push(profileActivityPart("Starting sandbox", { phase: "sandbox-init" }));
-            expect(focusedSubjectActivity()).toBe("Starting sandbox");
-
-            panel.push(profileActivityPart("Reading counts.csv"));
-            expect(focusedSubjectActivity()).toBe("Reading counts.csv");
-        });
-    });
-
-    test("a profile whose row records no workflow id yet opens no stream and shows no activity", async () => {
-        await withRootAsync(async () => {
-            const panel = panelOpts("Starting sandbox");
-            watchActivityPanel(WS, panel);
-            await refreshSidebarData("analysis-1", optsFor([], { profile: profileRow({ workflowId: null }) }));
-            await Promise.resolve();
-            await Promise.resolve();
-            expect(focusedSubject()?.kind).toBe("profile");
-            expect(panel.opened()).toHaveLength(0);
-            expect(focusedSubjectActivity()).toBeNull();
-        });
-    });
-
-    test("a part whose runId is not the focused subject's is surfaced anyway", async () => {
-        // The invariant the DROPPED `part.runId` filter rests on. A profile's parts carry the constant
-        // literal `data-profile` — the same string for every analysis — so a filter comparing that
-        // field against the focused subject would discard every profile activity there has ever been;
-        // and the comparison is redundant besides, because the subscription is scoped to one workflow,
-        // so a delivered part belongs to the focused subject by construction. This test exists so that
-        // re-adding the check fails a test instead of silently breaking profiles.
-        await withRootAsync(async () => {
-            const panel = panelOpts(null);
-            watchActivityPanel(WS, panel);
-            await refreshSidebarData("analysis-1", optsFor([], { profile: profileRow() }));
-            await Promise.resolve();
-            await Promise.resolve();
-            expect(panel.subscribed()).toBe(PROFILE_WORKFLOW_ID);
-
-            // Delivered on the focused subject's OWN subscription, carrying an identifier that matches
-            // neither the stream it arrived on nor the analysis the focus keys on.
-            const part = profileActivityPart("Reading counts.csv");
-            expect(part.runId).not.toBe(PROFILE_WORKFLOW_ID);
-            expect(part.runId).not.toBe("analysis-1");
-            panel.push(part);
-            expect(focusedSubjectActivity()).toBe("Reading counts.csv");
-        });
-    });
-});
-
 // The abort of the focused run. Every edge is injected, so each outcome is driven offline: the tests
 // read the state the recorder collected (who was asked, what was canceled, which notices showed, which
 // analyses were read again), never how many times a function ran.
@@ -1011,16 +825,6 @@ describe("activity panel abort", () => {
 
         expect(record.notices).toEqual([{ kind: "error", text: `Could not abort Differential expression: ${describeClientError(READ_FAILED)}` }]);
         expect(record.refreshed).toEqual(["analysis-1"]);
-    });
-
-    test("a data profile has no abort: no confirmation opens and nothing is sent", async () => {
-        await refreshSidebarData("analysis-1", optsFor([], { profile: profileRow() }));
-        expect(focusedSubject()?.kind).toBe("profile");
-
-        const record = newRecord();
-        await abortFocusedRun("analysis-1", abortOpts(record));
-
-        expect(record).toEqual(newRecord());
     });
 
     test("with no subject, or no open analysis, nothing happens", async () => {

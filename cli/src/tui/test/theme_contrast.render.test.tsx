@@ -25,7 +25,6 @@ import { AnalogyReportBlock } from "../components/analogy_report_block.tsx";
 import { ToolBlock } from "../components/tool_block.tsx";
 import { Welcome } from "../components/welcome.tsx";
 import {
-    galleryProfile,
     galleryRun,
     mockAskPrompts,
     mockAnalogyReports,
@@ -392,25 +391,6 @@ const BLOCKS: BlockCase[] = [
             />
         ),
         until: "unavailable",
-    },
-    {
-        // A separate entry because the profile arm paints spans the run arm never does — its own marker
-        // glyph, in its own role, and a legend naming a different region. A sweep that only ever rendered
-        // a run subject would leave every one of them unmeasured.
-        name: "ActivityPanel (profile)",
-        node: () => (
-            <ActivityPanel
-                subject={{ kind: "profile", profile: galleryProfile() }}
-                activity="tool bash"
-                activeCount={3}
-                position={2}
-                nextKeyLabel="ctrl+n"
-                dismissKeyLabel="ctrl+r"
-                abortKeyLabel="ctrl+x c"
-                onNext={noop}
-            />
-        ),
-        until: "Data profile",
     },
     {
         name: "PresentationBlock",

@@ -51,9 +51,8 @@ export type RunDetailDialogProps = {
 /**
  * Compose a run row's metadata into the detail view's plain lines. Pure (row → string[]) so every
  * state is unit-testable. Durable-record rule: absolute local timestamps plus a `duration` line
- * (completed − started); a still-running run shows its elapsed-at-open age instead — the same
- * vocabulary `profileDetailLines` pins for the profile dialog. The error renders verbatim on
- * failure, one line per source line.
+ * (completed − started); a still-running run shows its elapsed-at-open age instead. The error renders
+ * verbatim on failure, one line per source line.
  *
  * `usage` is one more property of the run, printed in that same vocabulary and in the LONG token form
  * — `label value` like every line around it, in a full-width dialog being read deliberately rather
