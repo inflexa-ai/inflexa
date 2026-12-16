@@ -2,7 +2,7 @@
 
 ## Why
 
-The harness makes the project a runtime boundary (`harness/openspec/changes/project-runtime-boundary`):
+The harness makes the project a runtime boundary (`harness/openspec/changes/archive/2026-12-16-project-runtime-boundary`):
 `Scope` of an analysis requires `projectId`, the embedder realizes `ResolveProjectView`, stages each
 source once, and triggers the profile of a source. The CLI has no such project. `analyses.project_id`
 can be null (`cli/src/db/primary_migrations.ts:40`), a project delete sets it to null

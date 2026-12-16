@@ -48,8 +48,9 @@ The harness SHALL expose `purgeAnalysis(analysisId)` as a host-agnostic operatio
 - the `messages` rows of each thread of the analysis
 - the `cortex_message_ids` rows of each thread of the analysis
 - the `cortex_thread_turns` rows of each thread of the analysis
-- the dynamic pgvector table with the shared `searchIndexName(analysisId)` name
-- the DBOS workflow footprint of the analysis, which includes the lease workflows of its sandboxes
+- the rows of the analysis in `cortex_file_index`, and the record of its project in `cortex_file_index_projects`
+- the table of an old release with the shared `searchIndexName(analysisId)` name, when it still exists
+- the DBOS workflow footprint of the analysis, which includes the lease workflows of its sandboxes and the workflows that move its old index (`file-index-move:{analysisId}:{attempt}`)
 
 The purge reaches the recorded message ids and the turn records through the thread rows, the same as the messages. Thus it MUST delete them before it deletes the thread rows, for the reason that the delete order of the messages gives.
 
@@ -57,9 +58,15 @@ The purge reaches the kept tool outputs by their own `analysis_id`, with no join
 
 Coverage of the workflow footprint is normative, and it is not optional. The DBOS rows carry the sandbox agent transcripts and the run-event stream, and they are the largest share of the stored bytes. Thus a purge that omits them reclaims a small fraction, but it still shows itself as final.
 
+#### Scenario: The index rows of the analysis are deleted
+
+- **GIVEN** an analysis with rows in `cortex_file_index`, and a second analysis of the same project with rows
+- **WHEN** `purgeAnalysis` completes successfully for the first analysis
+- **THEN** no row and no record of the first analysis remains, and the rows and the record of the second analysis stay
+
 #### Scenario: The dynamic vector table is dropped
 
-- **GIVEN** an analysis whose workspace index table exists under the `searchIndexName(analysisId)` name
+- **GIVEN** an analysis whose index table of an old release exists under the `searchIndexName(analysisId)` name
 - **WHEN** `purgeAnalysis` completes successfully
 - **THEN** that table no longer exists
 
