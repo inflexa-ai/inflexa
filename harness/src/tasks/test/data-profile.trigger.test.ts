@@ -155,6 +155,7 @@ describe("triggerDataProfile seed-first guard", () => {
             await triggerDataProfile(tripwireDeps(pool), {
                 auth: makeLocalAuth(),
                 analysisId: "a-noseed",
+                projectId: "p1",
                 inputSummary: summaryOf([stagedInput("file-aaa")]),
             })
         )._unsafeUnwrap();
@@ -178,6 +179,7 @@ describe("triggerDataProfile seed-first guard", () => {
             await triggerDataProfile(tripwireDeps(pool), {
                 auth: makeLocalAuth(),
                 analysisId: "a-emptyseed",
+                projectId: "p1",
                 inputSummary: summaryOf([stagedInput("file-aaa")]),
             })
         )._unsafeUnwrap();
@@ -195,6 +197,7 @@ describe("triggerDataProfile seed-first guard", () => {
             await triggerDataProfile(tripwireDeps(pool), {
                 auth: makeLocalAuth(),
                 analysisId: "a-empty-noseed",
+                projectId: "p1",
                 inputSummary: summaryOf([]),
             })
         )._unsafeUnwrap();
@@ -218,6 +221,7 @@ describe("triggerDataProfile seed-first guard", () => {
             await triggerDataProfile(tripwireDeps(pool), {
                 auth: makeLocalAuth(),
                 analysisId: "a-empty-seeded",
+                projectId: "p1",
                 inputSummary: summaryOf([]),
             })
         )._unsafeUnwrap();
@@ -236,6 +240,7 @@ describe("triggerDataProfile seed-first guard", () => {
             await triggerDataProfile(tripwireDeps(pool), {
                 auth: makeLocalAuth(),
                 analysisId: "a-empty-running",
+                projectId: "p1",
                 inputSummary: summaryOf([]),
             })
         )._unsafeUnwrap();
@@ -249,6 +254,7 @@ describe("triggerDataProfile seed-first guard", () => {
             await triggerDataProfile(tripwireDeps(pool), {
                 auth: makeLocalAuth(),
                 analysisId: "a-empty-norow",
+                projectId: "p1",
                 inputSummary: summaryOf([]),
             })
         )._unsafeUnwrap();
@@ -270,6 +276,7 @@ describe("triggerDataProfile seed-first guard", () => {
             await triggerDataProfile(parkedDispatchDeps(pool), {
                 auth: makeLocalAuth(),
                 analysisId: "a-cleared",
+                projectId: "p1",
                 inputSummary: summaryOf([stagedInput("file-aaa")]),
             })
         )._unsafeUnwrap();
@@ -286,6 +293,7 @@ describe("triggerDataProfile seed-first guard", () => {
             await triggerDataProfile(parkedDispatchDeps(pool), {
                 auth: makeLocalAuth(),
                 analysisId: "a-seeded",
+                projectId: "p1",
                 inputSummary: summaryOf([stagedInput("file-aaa")]),
             })
         )._unsafeUnwrap();
@@ -304,6 +312,7 @@ describe("triggerDataProfile seed-first guard", () => {
             await triggerDataProfile(parkedDispatchDeps(pool), {
                 auth: makeLocalAuth(),
                 analysisId: "a-completed",
+                projectId: "p1",
                 inputSummary: summaryOf([stagedInput("file-aaa")]),
             })
         )._unsafeUnwrap();
@@ -325,6 +334,7 @@ describe("triggerDataProfile seed-first guard", () => {
             await triggerDataProfile(tripwireDeps(pool), {
                 auth: makeLocalAuth(),
                 analysisId: "a-empty-manifest",
+                projectId: "p1",
                 inputSummary: summaryOf([]),
             })
         )._unsafeUnwrap();
@@ -363,6 +373,7 @@ describe("triggerDataProfile seed-first guard", () => {
             await triggerDataProfile(raced, {
                 auth: makeLocalAuth(),
                 analysisId: "a-raced",
+                projectId: "p1",
                 inputSummary: summaryOf([stagedInput("file-aaa")]),
             })
         )._unsafeUnwrap();
@@ -378,7 +389,12 @@ describe("triggerDataProfile seed-first guard", () => {
         };
 
         const failure = (
-            await triggerDataProfile(faulty, { auth: makeLocalAuth(), analysisId: "a-faulty", inputSummary: summaryOf([stagedInput("file-aaa")]) })
+            await triggerDataProfile(faulty, {
+                auth: makeLocalAuth(),
+                analysisId: "a-faulty",
+                projectId: "p1",
+                inputSummary: summaryOf([stagedInput("file-aaa")]),
+            })
         )._unsafeUnwrapErr();
 
         expect(failure.op).toBe("dataProfile.loadSeedInputCount");
@@ -441,6 +457,7 @@ describe("triggerDataProfile — a refused authorization", () => {
                 await triggerDataProfile(refusingDeps(false), {
                     auth: makeLocalAuth(),
                     analysisId: "a-refused",
+                    projectId: "p1",
                     inputSummary: summaryOf([stagedInput("file-aaa")]),
                 })
             )._unsafeUnwrap(),
@@ -461,6 +478,7 @@ describe("triggerDataProfile — a refused authorization", () => {
                 await triggerDataProfile(refusingDeps(true), {
                     auth: makeLocalAuth(),
                     analysisId: "a-refused-suspend",
+                    projectId: "p1",
                     inputSummary: summaryOf([stagedInput("file-aaa")]),
                 })
             )._unsafeUnwrap(),
@@ -527,7 +545,7 @@ describe("triggerDataProfile: the person of the profile", () => {
 
         const result = await triggerDataProfile(
             { pool, runAuthorizer: authorizerOf("u1"), runLauncher: launcher, workflow: async () => {} },
-            { auth: makeLocalAuth(), analysisId: "a-person", inputSummary: summaryOf([stagedInput("file-aaa")]) },
+            { auth: makeLocalAuth(), analysisId: "a-person", projectId: "p1", inputSummary: summaryOf([stagedInput("file-aaa")]) },
         );
 
         expect(result._unsafeUnwrap()).toBe("started");
@@ -552,7 +570,7 @@ describe("triggerDataProfile: the person of the profile", () => {
 
             const result = await triggerDataProfile(
                 { pool: isolated.pool, runAuthorizer: authorizerOf("u1"), runLauncher: launcher, workflow: async () => {} },
-                { auth: makeLocalAuth(), analysisId: "a-person-fails", inputSummary: summaryOf([stagedInput("file-aaa")]) },
+                { auth: makeLocalAuth(), analysisId: "a-person-fails", projectId: "p1", inputSummary: summaryOf([stagedInput("file-aaa")]) },
             );
 
             expect(result._unsafeUnwrap()).toBe("started");
@@ -589,6 +607,7 @@ describe("triggerDataProfile: the person of the profile", () => {
         const result = await triggerDataProfile(refusing, {
             auth: makeLocalAuth(),
             analysisId: "a-person-refused",
+            projectId: "p1",
             inputSummary: summaryOf([stagedInput("file-aaa")]),
         });
 
@@ -660,7 +679,7 @@ describe("runDataProfile — the outcome of the dispatch", () => {
             };
 
             const failure = (
-                await runDataProfile(refusing, { auth: makeLocalAuth(), analysisId, inputSummary: summaryOf([stagedInput("file-aaa")]) })
+                await runDataProfile(refusing, { auth: makeLocalAuth(), analysisId, projectId: "p1", inputSummary: summaryOf([stagedInput("file-aaa")]) })
             )._unsafeUnwrapErr();
 
             expect(failure).toEqual({ type: "refused", reason: "no_funds", suspend });
@@ -682,6 +701,7 @@ describe("runDataProfile — the outcome of the dispatch", () => {
             await runDataProfile(tripwireDeps(pool), {
                 auth: makeLocalAuth(),
                 analysisId: "a-run-start-failed",
+                projectId: "p1",
                 inputSummary: summaryOf([stagedInput("file-aaa")]),
             })
         )._unsafeUnwrapErr();

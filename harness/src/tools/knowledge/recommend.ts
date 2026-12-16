@@ -32,6 +32,7 @@ import type { SnapshotPin } from "./pin.js";
 import { joinEnvironment, type EnvironmentPaths, type RecommendWithEnvironment } from "./environment.js";
 import { SITUATION_EXAMPLE, SituationFieldsSchema, toPreferences, toSituation } from "./situation.js";
 import { buildPlanSkeleton, type SkeletonStep } from "./skeleton.js";
+import { scopeResource } from "../../auth/types.js";
 
 export type KnowledgeRecommendDeps = Omit<EnvironmentPaths, "farmLockFile"> & {
     readonly client: KnowledgeClient;
@@ -194,7 +195,7 @@ export function createKnowledgeRecommendTool(deps: KnowledgeRecommendDeps): Tool
             const answer = await deps.client.recommend(toSituation(input), "concise", toPreferences(input), deps.pin?.get());
             if (answer.match === "unavailable" || answer.match === "rejected" || answer.match === "snapshot_mismatch") return ok(answer);
             deps.pin?.set(answer.snapshot.digest);
-            const farmLockFile = typeof deps.farmLockFile === "function" ? deps.farmLockFile(ctx.session.scope.analysisId) : deps.farmLockFile;
+            const farmLockFile = typeof deps.farmLockFile === "function" ? deps.farmLockFile(scopeResource(ctx.session.scope)) : deps.farmLockFile;
             const joined = await joinEnvironment(answer, {
                 farmLockFile,
                 imagePackagesFile: deps.imagePackagesFile,

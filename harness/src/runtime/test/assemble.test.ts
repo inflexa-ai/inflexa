@@ -41,6 +41,7 @@ import type { AgentDefinition } from "../../loop/types.js";
 import { fixedTurnAgent, type TurnAgent } from "../../agents/turn-agent.js";
 import type { CatalogServices } from "../../catalog/equip.js";
 import type { ThreadStore, ThreadType } from "../../memory/thread-store.js";
+import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 
 const SERVICES: CatalogServices = testCatalogServices(createInMemoryCatalog());
 
@@ -282,7 +283,7 @@ async function look(agent: AgentDefinition, threadId: string): Promise<{ outcome
     const [tool] = found;
     if (tool === undefined) throw new Error("the roster holds no matching tool");
     const { ctx } = makeToolContext();
-    const scope: Scope = { kind: "analysis", analysisId: EYES_ANALYSIS_ID, threadId };
+    const scope: Scope = { kind: "analysis", analysisId: EYES_ANALYSIS_ID, projectId: "p1", threadId };
     const outcome = await tool.execute({}, { ...ctx, session: { ...ctx.session, scope } });
     // The roster types each tool as `Tool<unknown, unknown>`. The id above selects the one factory that
     // makes the eyes tool, thus the ok value is the outcome of that tool and a case reads its arm by name.
@@ -387,6 +388,7 @@ function conversationAgentOver(eyes: AcquireEyes | undefined, chrome: ChromeConf
         registerSubAgent: inProcessSubAgent,
         runModels: TEST_RUN_MODELS,
         pool,
+        resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
         embedding: refuseEmbedding(),
         workspaceFs: makeFakeWorkspaceFs(),
         model: "test/model",
@@ -434,7 +436,7 @@ async function startSession(agent: AgentDefinition, analysisId: string, parentTh
     const [tool] = found;
     if (tool === undefined) throw new Error("the roster holds no matching tool");
     const { ctx } = makeToolContext();
-    const scope: Scope = { kind: "analysis", analysisId, threadId: parentThreadId };
+    const scope: Scope = { kind: "analysis", analysisId, projectId: "p1", threadId: parentThreadId };
     const outcome = await tool.execute(START_BRIEF, { ...ctx, session: { ...ctx.session, scope } });
     // The roster types each tool as `Tool<unknown, unknown>`. The id above selects the one factory that
     // makes the start tool. Thus the ok value is the outcome of that tool.
@@ -527,6 +529,7 @@ describe("the tool output store of the composition", () => {
     function coreDeps(): CoreRuntimeDeps {
         return {
             mcp: { stdio: "allow" },
+            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
             conversation: conversationDeps(),
             workflows: constructionWorkflows(),
             sandbox: constructionSandbox(),
@@ -560,6 +563,7 @@ describe("the catalogs of the composition", () => {
         try {
             const runtime = assembleCoreRuntime({
                 mcp: { stdio: "allow" },
+                resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
                 conversation: conversationDeps(),
                 workflows: constructionWorkflows(),
                 sandbox: constructionSandbox(),
@@ -580,6 +584,7 @@ describe("the chat turns of the composition", () => {
     function chatDeps(): CoreRuntimeDeps {
         return {
             mcp: { stdio: "allow" },
+            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
             conversation: conversationDeps(),
             workflows: constructionWorkflows(),
             sandbox: constructionSandbox(),
@@ -689,7 +694,7 @@ describe("the approval of the composition", () => {
             authorize: () =>
                 okAsync({
                     identity: { user: "u-1" },
-                    scope: { kind: "analysis", analysisId: ANALYSIS_ID },
+                    scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1" },
                     provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
                     runFrame: { runId: "run-assemble" },
                     auth: makeLocalAuth(),
@@ -701,6 +706,7 @@ describe("the approval of the composition", () => {
         };
         const deps: CoreRuntimeDeps = {
             mcp: { stdio: "allow" },
+            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
             conversation: {
                 provider: unusedChatProvider(),
                 observer: { provider: unusedChatProvider(), model: "test/small-model" },
@@ -727,6 +733,7 @@ describe("the approval of the composition", () => {
             const approval = (
                 await runtime.approvePlan({
                     analysisId: ANALYSIS_ID,
+                    projectId: "p1",
                     threadId: THREAD_ID,
                     planId: PLAN_ID,
                     newestRunId: null,
@@ -758,6 +765,7 @@ describe("the ledger of the session files of the composition", () => {
             expect((await createReportSessionRuntime({ pool }).ensureSessionState(threadId)).outcome).toBe("ready");
             const runtime = assembleCoreRuntime({
                 mcp: { stdio: "allow" },
+                resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
                 conversation: { ...conversationDeps(), pool, resolveWorkspaceRoot: () => Promise.resolve(root) },
                 workflows: constructionWorkflows(),
                 sandbox: constructionSandbox(),
@@ -767,7 +775,7 @@ describe("the ledger of the session files of the composition", () => {
             const writeDerived = agent.scriptTools?.find((tool) => tool.id === "write_derived");
             if (writeDerived === undefined) throw new Error("the report agent has no write_derived");
             const { ctx } = makeToolContext();
-            const session = { ...ctx.session, scope: { kind: "analysis" as const, analysisId, threadId } };
+            const session = { ...ctx.session, scope: { kind: "analysis" as const, analysisId, projectId: "p1", threadId } };
 
             const written = await writeDerived.execute(
                 { name: "by_group.csv", rows: [{ group: "a", n: 1 }], inputs: [] },
@@ -797,6 +805,7 @@ describe("the ledger of the session files of the composition", () => {
             const synced: string[] = [];
             const runtime = assembleCoreRuntime({
                 mcp: { stdio: "allow" },
+                resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
                 conversation: { ...conversationDeps(), pool, resolveWorkspaceRoot: () => Promise.resolve(root) },
                 workflows: constructionWorkflows(),
                 sandbox: constructionSandbox(),
@@ -810,7 +819,7 @@ describe("the ledger of the session files of the composition", () => {
             const writeFile = agent.tools.find((tool) => tool.id === "write_file");
             if (writeFile === undefined) throw new Error("the conversation agent has no write_file");
             const { ctx } = makeToolContext();
-            const session = { ...ctx.session, scope: { kind: "analysis" as const, analysisId: "analysis-ledger", threadId: "thread-ledger" } };
+            const session = { ...ctx.session, scope: { kind: "analysis" as const, analysisId: "analysis-ledger", projectId: "p1", threadId: "thread-ledger" } };
 
             const written = await writeFile.execute({ path: "notes/summary.md", content: "# notes\n" }, { ...ctx, session });
 

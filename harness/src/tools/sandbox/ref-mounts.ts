@@ -17,7 +17,6 @@ import type { EnvironmentStorePaths } from "../../config/environment-stores.js";
 import { errnoOf } from "../../lib/fs-result.js";
 import { errorMessageOf } from "../../lib/thrown.js";
 import { refMountContainerPath, REFS_CONTAINER_PATH } from "../../sandbox/mount-plan.js";
-import type { ReadFileResult } from "../../workspace/filesystem.js";
 
 /** The directory of the records of a store: the download sources and the look cache. It is not reference data. */
 export const STORE_METADATA_DIRECTORY = ".inflexa";
@@ -92,12 +91,19 @@ function locate(
 
 const READ_NO_FOLLOW = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW;
 
+/** A read of a file of a reference store: no workspace root, thus no read target. */
+export type RefFileResult =
+    | { readonly kind: "ok"; readonly content: Buffer; readonly truncated: false }
+    | { readonly kind: "truncated"; readonly content: Buffer; readonly totalSize: number }
+    | { readonly kind: "not_found" }
+    | { readonly kind: "out_of_scope" };
+
 /**
  * Read one file of the reference stores by its `/mnt/refs` path, with at most `maxBytes` bytes. A path outside each
  * store, a path into store metadata, and a symlink on the path read as `out_of_scope`. A path that no store holds, and
  * a directory, read as `not_found`. An I/O failure is an error.
  */
-export async function readRefFile(mounts: readonly ActiveRefMount[], path: string, maxBytes: number): Promise<Result<ReadFileResult, string>> {
+export async function readRefFile(mounts: readonly ActiveRefMount[], path: string, maxBytes: number): Promise<Result<RefFileResult, string>> {
     if (!isRefPath(path) || path.includes("\0") || path.includes("\\")) return ok({ kind: "out_of_scope" });
     const segments = path.slice(REFS_CONTAINER_PATH.length + 1).split("/");
     if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) return ok({ kind: "out_of_scope" });

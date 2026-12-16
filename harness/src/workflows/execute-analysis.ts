@@ -141,6 +141,8 @@ import {
     toSandboxPath,
     type ResolveWorkspaceRoot,
 } from "../workspace/paths.js";
+import { readProjectMap } from "../workspace/project-map.js";
+import type { ResolveProjectView } from "../workspace/project-view.js";
 import { type PlanStep, computeTopologicalLevels, scheduleReady, validatePlanDag } from "./execute-analysis-scheduler.js";
 import { pauseAtGate, workPause, type WorkPause } from "./pause.js";
 import type { SandboxStepInput, SandboxStepResult } from "./sandbox-step.js";
@@ -298,6 +300,8 @@ export type ExecuteAnalysisDeps = {
     readonly sandboxStepCallable: SandboxStepCallable;
     /** Workspace-root resolution seam — run dir creation + synthesis disk reads. */
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
+    /** The read view of the session of a run, which gives the project map of each briefing. */
+    readonly resolveProjectView: ResolveProjectView;
     /** The model of the run agent of each run. */
     readonly synthesisModel: string;
     /** Run-level billing-bracket seam (managed: external bracket; OSS: no-op). */
@@ -772,11 +776,13 @@ export async function gatherStepPackage(args: { input: ExecuteAnalysisInput; ste
         custom: pinnedTemplatesOf(deps.catalogs.for(ownerOf("executor", input.runSession), input.runSession).templates, input.setup.templates),
     });
     const contract = isTemplateStep(step) ? await resolveTemplateContract(step, templateSource) : { briefing: {} };
+    const projectMap = await readProjectMap(deps.resolveProjectView, input.runSession, deps.logger ?? createNoopLogger());
 
     return {
         briefing: {
             step,
             workspace,
+            projectMap,
             profile: profile?.result ?? null,
             upstream,
             memory: { goal: memory.goal, constraints: memory.constraints },

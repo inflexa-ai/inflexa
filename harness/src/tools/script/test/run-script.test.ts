@@ -24,6 +24,7 @@ import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { conversationSessionDir } from "../../../workspace/paths.js";
 import { createScriptFileTools } from "../file-tools.js";
 import { createScriptScratch } from "../scratch.js";
+import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 
 const searchGene = defineTool({
     id: "search_gene",
@@ -385,9 +386,9 @@ describe("run_script with a scratch directory", () => {
             sessionDir: conversationSessionDir,
             provenance: { emitSessionEvent: (event) => events.push(event) },
         });
-        const fileTools = createScriptFileTools({ workspaceFs: createWorkspaceFilesystem({ resolveWorkspaceRoot }), resolveWorkspaceRoot, scratch });
+        const fileTools = createScriptFileTools({ workspaceFs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot }), resolveWorkspaceRoot, scratch });
         const { ctx, emitted } = makeToolContext();
-        const session = makeSession({ scope: { kind: "analysis", analysisId: "analysis-001", threadId: THREAD } });
+        const session = makeSession({ scope: { kind: "analysis", analysisId: "analysis-001", projectId: "p1", threadId: THREAD } });
         return { tool: createRunScriptTool([...fileTools, pubmed], {}, { scratch }), ctx: { ...ctx, invocationId: "toolu_1", session }, emitted };
     }
 

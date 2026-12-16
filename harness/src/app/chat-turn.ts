@@ -7,7 +7,8 @@
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import type { LanguageModelMiddleware, ModelMessage, UIMessageStreamWriter } from "ai";
 
-import type { RequestSession } from "../auth/types.js";
+import { scopeRefusal } from "../auth/scope.js";
+import { analysisScopeOf, type RequestSession, type Scope } from "../auth/types.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
 import type { TokenUsageRollup } from "../contracts/usage.js";
 import { type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
@@ -42,6 +43,8 @@ import { assembleMessages, contextRecordsFor, type AssembledMessages } from "./m
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 import { bindSessionEmit, type ProvenanceSeam } from "../provenance/seam.js";
+import { readProjectMap } from "../workspace/project-map.js";
+import type { ResolveProjectView, ViewSession } from "../workspace/project-view.js";
 
 export type PrepareChatTurnDeps = {
     /** Operational logging seam; omitted falls back to no-op. */
@@ -57,6 +60,8 @@ export type PrepareChatTurnDeps = {
      * of a report session.
      */
     readonly provenance?: ProvenanceSeam;
+    /** The read view of a session, which gives the project map of each turn. */
+    readonly resolveProjectView: ResolveProjectView;
 };
 
 export type PrepareChatTurnParams = {
@@ -64,6 +69,13 @@ export type PrepareChatTurnParams = {
     readonly threadId: string;
     readonly userInput: string;
 };
+
+/** Why an open refuses the scope of its session, or `undefined` for a scope that it takes. */
+export function openScopeRefusal(scope: Scope, analysisId: string): string | undefined {
+    if (scope.kind !== "analysis") return "a chat turn runs only in an analysis scope";
+    if (scope.analysisId !== analysisId) return "the scope of the session names another analysis than the open";
+    return scopeRefusal(scope);
+}
 
 /** The person of a turn: the session of the turn names it. A thread that the open makes takes this person as its owner. */
 export type TurnPerson = { readonly identity: { readonly user: string } };
@@ -91,8 +103,8 @@ export type PreparedChatTurn = Extract<PrepareChatTurnResult, { kind: "ok" }> & 
  * analysis status, and assemble the message array. Input sanitization stays
  * inside {@link assembleMessages} (applied once to the new user input only).
  */
-export async function prepareChatTurn(deps: PrepareChatTurnDeps, params: PrepareChatTurnParams, person: TurnPerson): Promise<PrepareChatTurnResult> {
-    const opened = await openThread(deps, params, person);
+export async function prepareChatTurn(deps: PrepareChatTurnDeps, params: PrepareChatTurnParams, session: ChatTurnSession): Promise<PrepareChatTurnResult> {
+    const opened = await openThread(deps, params, session);
     if (opened.kind !== "ok") return opened;
     const { pool } = deps;
     const { analysisId, threadId, userInput } = params;
@@ -101,7 +113,7 @@ export async function prepareChatTurn(deps: PrepareChatTurnDeps, params: Prepare
         threadType: opened.threadType,
         analysisId,
         userInput,
-        ...(await readTurnContext(pool, analysisId, threadId)),
+        ...(await readTurnContext(deps, session, threadId)),
         history: createThreadHistory(pool),
         workingMemory: createWorkingMemory(pool),
         logger: deps.logger,
@@ -191,18 +203,21 @@ export async function openThread(
     return { kind: "ok", threadType: existing.threadType, model: existing.model };
 }
 
-/** The analysis context and the roster of a turn. A failed read gives the fallback of its kind. */
+/** The analysis context, the project map, and the roster of a turn. A failed read gives the fallback of its kind. */
 export async function readTurnContext(
-    pool: Querier,
-    analysisId: string,
+    deps: Pick<PrepareChatTurnDeps, "pool" | "resolveProjectView" | "logger">,
+    session: ViewSession,
     threadId: string,
-): Promise<{ readonly analysisContext: string | null; readonly rosterContext?: string }> {
+): Promise<{ readonly analysisContext: string | null; readonly projectMapContext?: string; readonly rosterContext?: string }> {
+    const { pool } = deps;
+    const { analysisId } = analysisScopeOf(session.scope);
     const analysisState = await loadAnalysisStatus(pool, analysisId).unwrapOr(null);
     // A failed read of the roster keeps the last stored roster record, because a record of a kind comes only with a new text.
     const roster = await instancesOf(pool, threadId).andThen((instances) =>
         runAgentsOfThread(pool, { analysisId, threadId }).map((runAgents) => renderRoster(instances, runAgents)),
     );
-    return { analysisContext: analysisState?.context ?? null, rosterContext: roster.unwrapOr(undefined) };
+    const projectMapContext = await readProjectMap(deps.resolveProjectView, session, deps.logger ?? createNoopLogger());
+    return { analysisContext: analysisState?.context ?? null, projectMapContext, rosterContext: roster.unwrapOr(undefined) };
 }
 
 /** The runtime values of a turn. `assembleCoreRuntime` gives them to the turn workflow. */
@@ -241,7 +256,9 @@ export type ChatTurnRefusal =
     | { readonly kind: "not_thread_owner" }
     | { readonly kind: "agent_unresolved"; readonly threadType: ThreadType }
     /** The message id of the open names a message of a different thread, or a message with a different text. */
-    | { readonly kind: "message_id_in_use" };
+    | { readonly kind: "message_id_in_use" }
+    /** The scope of the session is not an analysis scope of the analysis of the open, or it holds an id that the harness refuses. */
+    | { readonly kind: "scope_refused"; readonly reason: string };
 
 export type ChatTurnRan = {
     readonly kind: "ran";
@@ -430,7 +447,7 @@ export async function runOpenTurn(
     // A turn workflow from before the observation log recorded no pass, thus it runs with no policy.
     const observes = !DBOS.isInWorkflow() || (await DBOS.patch(OBSERVATION_LOG_PATCH));
     const compaction = observes
-        ? compactionPolicy(deps, provider, turn, prepared, agent, {
+        ? compactionPolicy(deps, provider, session, turn, prepared, agent, {
               cold: isColdStart(prepared.lastActivityAt, params.startedAtMs, params.promptCache ?? CONVERSATION_PROMPT_CACHE),
               date: observationDate(params.startedAtMs),
               middleware: transport.passMiddleware,
@@ -569,6 +586,7 @@ function providerOfThread(hostProvider: ChatProvider, model: string | null, thre
 function compactionPolicy(
     deps: RunChatTurnDeps,
     provider: ChatProvider,
+    session: ViewSession,
     { analysisId, threadId }: { readonly analysisId: string; readonly threadId: string },
     { threadType }: { readonly threadType: ThreadType },
     agent: AgentDefinition,
@@ -582,8 +600,7 @@ function compactionPolicy(
         ...turn,
         observer: deps.observer,
         keepFirstTurn: threadType === "report",
-        recordsAfter: async (view) =>
-            contextRecordsFor({ threadType, analysisId, workingMemory, ...(await readTurnContext(deps.pool, analysisId, threadId)) }, view),
+        recordsAfter: async (view) => contextRecordsFor({ threadType, analysisId, workingMemory, ...(await readTurnContext(deps, session, threadId)) }, view),
     };
 }
 

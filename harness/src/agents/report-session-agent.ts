@@ -30,7 +30,7 @@ import { createSkillTools } from "../tools/sandbox/skills.js";
 import type { TurnAgent, TurnScope } from "./turn-agent.js";
 import type { Pool } from "pg";
 
-import type { AuthContext, Identity } from "../auth/types.js";
+import { analysisScopeOf } from "../auth/types.js";
 import type { CompactionRules } from "../loop/compaction.js";
 import type { ToolOutputStore } from "../loop/tool-output.js";
 import type { AgentDefinition } from "../loop/types.js";
@@ -45,7 +45,7 @@ import type { ChromeConfig } from "../lib/chrome.js";
 import type { AcquireEyes } from "../lib/eyes.js";
 import type { Logger } from "../lib/logger.js";
 import type { ThreadStore } from "../memory/thread-store.js";
-import type { ReferenceResolver } from "../report-model/reference-resolver.js";
+import type { ReferenceResolver, ReportResolverScope } from "../report-model/reference-resolver.js";
 import type { ReportVersionStore } from "../state/report-versions.js";
 import type { ReportSessionStateGateway } from "../tools/report-authoring/authoring-tools.js";
 import { createReportAuthoringTools } from "../tools/report-authoring/authoring-tools.js";
@@ -127,7 +127,7 @@ export type ReportSessionAgentDeps = {
      * Reference-resolution factory -- absent until a realization lands; the preview tool and the record tool
      * degrade as data. The factory binds one analysis, thus a tool makes the resolver over the scope of the call.
      */
-    readonly makeResolver?: (scope: { analysisId: string; identity: Identity; auth: AuthContext }) => Promise<ReferenceResolver>;
+    readonly makeResolver?: (scope: ReportResolverScope) => Promise<ReferenceResolver>;
     /**
      * Page-asset lookup -- the preview tool maps the module specifier of a manifest
      * entry onto a file on disk. Omitted falls back to the module resolution of the
@@ -194,11 +194,12 @@ export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgen
         // thread, and it resolves the workspace root per call for the header columns.
         createListPinnedArtifactsTool({
             gateway,
-            resolveWorkspaceRoot,
+            readAccess: workspaceFs.readAccess,
             logger,
         }),
         // The render-and-preview tool. It resolves the page root per call.
         createPreviewReportTool({
+            readAccess: workspaceFs.readAccess,
             gateway,
             resolveWorkspaceRoot,
             threads,
@@ -254,7 +255,10 @@ export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgen
             workspaceFs,
             resolveWorkspaceRoot,
             scratch: scriptScratch,
-            imageScope: (session) => (session.scope.threadId === undefined ? undefined : reportSessionDir(session.scope.threadId)),
+            imageScope: (session) => {
+                const { threadId } = analysisScopeOf(session.scope);
+                return threadId === undefined ? undefined : reportSessionDir(threadId);
+            },
         }),
     ];
 

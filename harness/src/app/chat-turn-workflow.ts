@@ -30,7 +30,7 @@ import { createThreadHistory } from "../memory/thread-history.js";
 import { createThreadStore, type ThreadType } from "../memory/thread-store.js";
 import { createWorkingMemory } from "../memory/working-memory.js";
 import type { PromptCachePolicy } from "../providers/types.js";
-import { closeOpenTurnRecords, releaseThreadOfTurn } from "../state/active-turns.js";
+import { closeOpenTurnRecords, recordThreadProject, releaseThreadOfTurn } from "../state/active-turns.js";
 import {
     claimThreadForUser,
     claimThreadForWake,
@@ -73,6 +73,7 @@ import type { AnswerOutcome } from "../tools/approval/queries.js";
 import { DEFAULT_ASK_WAIT_SECONDS, sendAskAnswer, workflowApproval } from "../tools/approval/workflow-approval.js";
 import { stepUuid } from "../tools/workspace/edit-file.js";
 import {
+    openScopeRefusal,
     openThread,
     readLastActivityAt,
     readTurnContext,
@@ -87,6 +88,7 @@ import {
 import { CHAT_STREAM_KEY, createTurnStreamWriter, readChatTurn, type TurnFrame, type TurnStreamWriter } from "../loop/chat-stream.js";
 import { credentialGuard, liveAuth, turnCredentials, withRootTurn, type CredentialFor } from "../loop/turn-credentials.js";
 import { assembleMessages, loadHistoryView, sanitizedUserMessage } from "./message-assembly.js";
+import { analysisScopeOf } from "../auth/types.js";
 
 /** The name of the turn workflow. */
 export const CHAT_TURN_WORKFLOW = "chat-turn";
@@ -95,6 +97,7 @@ export const CHAT_TURN_WORKFLOW = "chat-turn";
 export type ChatTurnInput = {
     readonly turnId: string;
     readonly analysisId: string;
+    readonly projectId: string;
     readonly threadId: string;
     readonly threadType: ThreadType;
     /** The user text after the sanitization of the opening. */
@@ -468,12 +471,21 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             }
             return;
         }
+        // A wake turn takes its scope from the thread. A thread that no person opened since the project became a part of
+        // the scope has no project, thus its items wait for the next turn of a person.
+        const projectId = thread.value.projectId;
+        if (projectId === null) {
+            logger.warn("the items of a thread with no project wait for the next turn of a person", { threadId, turnId });
+            await releaseThread(deps.pool, threadId, turnId, "always").unwrapOr(undefined);
+            return;
+        }
         // The turn takes its items in the order of the take, thus the first of them names the origin of the turn.
         const opener = await firstItemKind(deps.pool, threadId);
         if (opener.isErr()) logger.warn("the first item of a wake turn could not be read", { threadId, turnId, op: opener.error.op });
         const input: ChatTurnInput = {
             turnId,
             analysisId: thread.value.analysisId,
+            projectId,
             threadId,
             threadType: thread.value.threadType,
             userText: "",
@@ -514,6 +526,9 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             return woken.filter(Boolean).length;
         },
         async open(session, request) {
+            const scopeRefused = openScopeRefusal(session.scope, request.analysisId);
+            if (scopeRefused !== undefined) return { kind: "scope_refused", reason: scopeRefused };
+            const { projectId } = analysisScopeOf(session.scope);
             const startedAtMs = request.startedAtMs ?? Date.now();
             let threadType: ThreadType;
             try {
@@ -525,6 +540,9 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             }
             const agent = deps.agents.forThread(threadType);
             if (agent.isErr()) return { kind: "agent_unresolved", threadType };
+            // A wake turn of the thread builds its scope from the project of the last open of a person.
+            const recorded = await recordThreadProject(deps.pool, request.threadId, projectId);
+            if (recorded.isErr()) return { kind: "prepare_failed", cause: recorded.error };
 
             const itemId = request.messageId;
             const turnId = turnIdOfMessage(request.threadId, itemId);
@@ -577,6 +595,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             const input: ChatTurnInput = {
                 turnId,
                 analysisId: request.analysisId,
+                projectId,
                 threadId: request.threadId,
                 threadType,
                 userText,
@@ -808,7 +827,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
     if (turnAgent.isErr()) throw new Error(`No agent is registered for the thread type "${input.threadType}".`);
     const session: ChatTurnSession = {
         identity: { user: input.userId },
-        scope: { kind: "analysis", analysisId: input.analysisId, threadId: input.threadId },
+        scope: { kind: "analysis", analysisId: input.analysisId, projectId: input.projectId, threadId: input.threadId },
         // The credential comes at each read, also through a copy of the session, thus a call after a resume uses the
         // credential that the resume put. A turn with no credential makes no model call, thus no adapter reads the
         // empty value.
@@ -825,7 +844,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
                 threadType: input.threadType,
                 analysisId: input.analysisId,
                 userInput: input.userText,
-                ...(await readTurnContext(deps.pool, input.analysisId, input.threadId)),
+                ...(await readTurnContext(deps, session, input.threadId)),
                 history,
                 workingMemory: createWorkingMemory(deps.pool),
                 logger: deps.logger,

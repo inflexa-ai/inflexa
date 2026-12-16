@@ -26,7 +26,7 @@ import { unwrapOrThrow } from "../lib/result.js";
 import { isTurnCredentialMissing } from "../loop/turn-credentials.js";
 import { modelFailureOf } from "../providers/errors.js";
 import type { Querier } from "../state/db.js";
-import { clearPause, recordPause } from "../state/paused-work.js";
+import { clearPause, pauseOwnerOf, recordPause, type PauseOwner } from "../state/paused-work.js";
 
 /** The delays of the timer of an outage: 1, 5, 15, and 30 minutes. After that, the timer keeps the last delay with no end. */
 export const DEFAULT_PAUSE_RETRY_DELAYS_MS: readonly number[] = [60_000, 300_000, 900_000, 1_800_000];
@@ -70,14 +70,13 @@ export function pauseCauseOf(failure: unknown): PauseCause | undefined {
 }
 
 /** The work that a pause belongs to, and where the part of the pause goes. */
-export type PauseScope = {
+export type PauseScope = PauseOwner & {
     readonly pool: Querier;
     /** The turn id, the run id, or the id of the profile workflow. A sub-agent names its turn, and a step its run. */
     readonly workId: string;
     readonly workKind: WorkKind;
     /** What waits in this workflow. */
     readonly waiter: PauseWaiter;
-    readonly analysisId: string;
     readonly threadId?: string;
     /**
      * The user id of the person of the work: the user of the turn for a turn and its sub-agents, and the
@@ -157,7 +156,7 @@ export function workPause(scope: PauseScope): WorkPause {
                     await recordPause(scope.pool, {
                         workflowId,
                         ...work,
-                        analysisId: scope.analysisId,
+                        ...pauseOwnerOf(scope),
                         threadId: scope.threadId,
                         userId: scope.userId,
                         state,
@@ -196,7 +195,7 @@ export function workPause(scope: PauseScope): WorkPause {
                             await recordPause(scope.pool, {
                                 workflowId,
                                 ...work,
-                                analysisId: scope.analysisId,
+                                ...pauseOwnerOf(scope),
                                 threadId: scope.threadId,
                                 userId: scope.userId,
                                 state: "paused",

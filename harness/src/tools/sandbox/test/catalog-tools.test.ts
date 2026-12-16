@@ -8,6 +8,7 @@ import { makeSession } from "../../../providers/__fixtures__/session.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { createListAvailablePackagesTool, lockSections, queryPackages, readInventorySections, type Section } from "../list-available-packages.js";
 import type { FarmLock } from "../../../sandbox/farm.js";
+import type { ResourceCoordinates } from "../../../auth/types.js";
 
 // The shape every source is normalized into before `queryPackages` sees it:
 // one section per language track, each holding the canonical package names.
@@ -569,7 +570,7 @@ describe("list_available_packages — reading the inventory", () => {
                         sections: [{ title: "Python (pip)", track: "python", packages: [{ name: "scipy", version: "1.16.3" }] }],
                     } as const),
             },
-            "analysis-001",
+            { resourceType: "analysis", resourceId: "analysis-001" },
         );
         const unreadable = await readInventorySections(
             {
@@ -577,7 +578,7 @@ describe("list_available_packages — reading the inventory", () => {
                 readPoolInventory: () =>
                     Promise.resolve({ kind: "unavailable", reason: "the dependency graph names 1 edge(s) that it does not hold" } as const),
             },
-            "analysis-001",
+            { resourceType: "analysis", resourceId: "analysis-001" },
         );
 
         // The farm lock holds Seurat and scanpy; a bound pool reader wins, thus
@@ -588,7 +589,10 @@ describe("list_available_packages — reading the inventory", () => {
     });
 
     /** A tool context whose session operates on `analysisId`. */
-    const contextFor = (analysisId: string) => ({ ...makeToolContext().ctx, session: makeSession({ scope: { kind: "analysis", analysisId } }) });
+    const contextFor = (analysisId: string) => ({
+        ...makeToolContext().ctx,
+        session: makeSession({ scope: { kind: "analysis", analysisId, projectId: "p1" } }),
+    });
 
     /** The presence answer of `Seurat`, the package that only the full lock holds. */
     async function seuratPresent(deps: Parameters<typeof createListAvailablePackagesTool>[0], analysisId: string): Promise<boolean> {
@@ -603,12 +607,12 @@ describe("list_available_packages — reading the inventory", () => {
         const pythonOnly = join(pythonOnlyDir, "inflexa.lock");
         await writeFile(pythonOnly, JSON.stringify({ ...LOCK, packages: LOCK.packages.filter((entry) => entry.track === "python") }));
         const locks: Record<string, string> = { "analysis-full": full.farmLockFile, "analysis-python": pythonOnly };
-        const farmLockFile = (analysisId: string): string => locks[analysisId] ?? join(pythonOnlyDir, "absent.lock");
+        const farmLockFile = (resource: ResourceCoordinates): string => locks[resource.resourceId] ?? join(pythonOnlyDir, "absent.lock");
 
         expect(await seuratPresent({ farmLockFile }, "analysis-full")).toBe(true);
         expect(await seuratPresent({ farmLockFile }, "analysis-python")).toBe(false);
         // The launch path reads through the same resolution.
-        const launchRead = await readInventorySections({ farmLockFile }, "analysis-python");
+        const launchRead = await readInventorySections({ farmLockFile }, { resourceType: "analysis", resourceId: "analysis-python" });
         expect(launchRead.kind === "sections" ? launchRead.sections.flatMap((section) => section.packages.map((entry) => entry.name)) : []).toEqual(["scanpy"]);
     });
 

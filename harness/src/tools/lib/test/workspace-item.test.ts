@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { readWorkspaceItem } from "../workspace-item.js";
+import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 
-const session = makeSession({ user: "u1", scope: { kind: "analysis", analysisId: "a1", threadId: "t1" } });
+const session = makeSession({ user: "u1", scope: { kind: "analysis", analysisId: "a1", projectId: "p1", threadId: "t1" } });
 const SKILL_MD = "---\nname: qc\ndescription: Read before you check a count table.\n---\n# QC\n";
 
 const roots: string[] = [];
@@ -18,7 +19,7 @@ afterEach(async () => {
 async function workspace() {
     const root = await mkdtemp(join(tmpdir(), "workspace-item-"));
     roots.push(root);
-    return { root, fs: createWorkspaceFilesystem({ resolveWorkspaceRoot: () => Promise.resolve(root) }) };
+    return { root, fs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: () => Promise.resolve(root) }) };
 }
 
 const text = (files: Readonly<Record<string, string | Uint8Array>>) =>

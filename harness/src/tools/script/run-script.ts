@@ -54,6 +54,7 @@ import { viewCode, viewFields, viewJson, viewText, type ViewFields } from "../to
 import { ScriptFileEffectSchema } from "./file-tools.js";
 import { recordScriptRun, type ScriptFailure } from "./metrics.js";
 import type { ScratchFile, ScriptRead, ScriptRunRecord, ScriptScratch } from "./scratch.js";
+import { analysisScopeOf, type AnalysisScope } from "../../auth/types.js";
 
 export const RUN_SCRIPT_TOOL_ID = "run_script";
 
@@ -610,16 +611,16 @@ export function createRunScriptTool(
                     if (card !== null) await ctx.emit({ type: "data-file-reference", source: caller, data: card });
                 }
 
-                const run: ScriptRunRecord = {
-                    analysisId: ctx.session.scope.analysisId,
-                    threadId: ctx.session.scope.threadId,
+                const runOf = (scope: AnalysisScope): ScriptRunRecord => ({
+                    analysisId: scope.analysisId,
+                    threadId: scope.threadId,
                     invocationId: ctx.invocationId,
                     script,
                     reads: state.reads,
                     writes: state.writes,
                     tools: state.calls.map((call) => call.tool),
                     ok: result.ok,
-                };
+                });
                 const files = state.writes.length === 0 ? undefined : state.writes.map((write) => write.path);
                 const outcome: RunScriptOutput = result.ok
                     ? {
@@ -632,7 +633,7 @@ export function createRunScriptTool(
                       }
                     : { ok: false, output, error: `${result.error.kind}: ${result.error.message}`, calls: state.calls, script: script?.path, files };
                 // Only a scratch directory folds the run into provenance, thus a script with none records no run.
-                const record: RunScriptRecord = { run: scratch === undefined ? undefined : run, nested: state.nested };
+                const record: RunScriptRecord = { run: scratch === undefined ? undefined : runOf(analysisScopeOf(ctx.session.scope)), nested: state.nested };
                 return ok(record.run === undefined && record.nested.length === 0 ? outcome : withToolCallRecord(outcome, record));
             } finally {
                 await live.close();

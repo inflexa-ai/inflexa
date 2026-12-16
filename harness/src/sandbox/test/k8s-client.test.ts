@@ -17,14 +17,13 @@ import type { V1Job, V1Pod } from "@kubernetes/client-node";
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { createK8sSandboxOps, waitForPodReady, type BatchJobApi, type CorePodApi, type K8sClientConfig } from "../k8s-client.js";
 import { keyedSandboxIdentity } from "../identity.js";
-import type { FarmSource } from "../types.js";
+import type { FarmSource, SandboxReadMounts } from "../types.js";
 import { splitSpawn, type TestSpawn } from "../__fixtures__/spawn.js";
 import { presentAt, presentFind } from "../../lib/present.js";
 
 /** The conventional managed layout: workspace roots sit directly under the PVC mountpoint. */
 const SESSION_PVC_ROOT = "/sessions";
 const RECORD_TAIL = ".sandbox/exec-records/0123456789abcdef";
-const resolveWorkspaceRoot = (analysisId: string) => Promise.resolve(`${SESSION_PVC_ROOT}/${analysisId}`);
 
 /** True for 32 bytes as lowercase hex: the shape of a minted exec token. */
 function isHexToken(token: string | undefined): boolean {
@@ -116,7 +115,6 @@ async function spawnSandbox(
         namespace: "sandbox",
         farmSource: FIXED_FARM,
         sessionPvcRoot: SESSION_PVC_ROOT,
-        resolveWorkspaceRoot,
         sessionPvc: "cortex-sessions",
         batchApi: stub.batchApi,
         coreApi: stub.coreApi,
@@ -199,14 +197,14 @@ describe("k8s createSandbox", () => {
         expect(envMap.EXEC_RECORD_DIR).toBe("/mnt/exec-records");
     });
 
-    test("session subPaths follow the resolved workspace root, not the analysis id", async () => {
+    test("session subPaths follow the own root of the spawn, not the analysis id", async () => {
         const { stub, result } = await spawnSandbox([{ status: { phase: "Running", podIP: "10.0.0.9" }, metadata: { name: "sbx-nested" } }], {
-            ops: {
+            spawn: {
+                resources: { cpu: 1, memoryGb: 1 },
                 // An embedder whose roots are NOT `{pvcRoot}/{analysisId}`. The pod must mount the
                 // directory the harness pre-creates under this root, not a same-named sibling of it.
-                resolveWorkspaceRoot: (id) => Promise.resolve(`${SESSION_PVC_ROOT}/tenants/acme/${id}`),
+                readMounts: { ownRoot: `${SESSION_PVC_ROOT}/tenants/acme/an-1`, sources: [], siblings: [] },
             },
-            spawn: { resources: { cpu: 1, memoryGb: 1 } },
         });
 
         result._unsafeUnwrap();
@@ -261,10 +259,9 @@ describe("k8s createSandbox", () => {
         // DBOS workflow body, where only a throw records the step as durably failed.
         const attempt = () =>
             spawnSandbox([{ status: { phase: "Running", podIP: "10.0.0.9" }, metadata: { name: "sbx-escape" } }], {
-                ops: { resolveWorkspaceRoot: () => Promise.resolve("/elsewhere/an-1") },
-                spawn: { resources: { cpu: 1, memoryGb: 1 } },
+                spawn: { resources: { cpu: 1, memoryGb: 1 }, readMounts: { ownRoot: "/elsewhere/an-1", sources: [], siblings: [] } },
             });
-        await expect(attempt()).rejects.toThrow("does not live under sessionPvcRoot");
+        await expect(attempt()).rejects.toThrow("k8s sandbox: the workspace root of an-1 does not live under sessionPvcRoot (/sessions)");
     });
 
     test("readOnly omits the rw step volumeMount and pins workingDir to the RO tree", async () => {
@@ -385,6 +382,55 @@ describe("k8s createSandbox", () => {
     });
 });
 
+describe("k8s createSandbox — the sources and the sibling analyses", () => {
+    const RUNNING: V1Pod[] = [{ status: { phase: "Running", podIP: "10.0.0.5" }, metadata: { name: "sbx-project" } }];
+    const OWN_ROOT = `${SESSION_PVC_ROOT}/an-1`;
+    const SOURCE = { sourceId: "src-1", hostPath: `${SESSION_PVC_ROOT}/sources/src-1` };
+    const SIBLING = { analysisId: "an-2", hostPath: `${SESSION_PVC_ROOT}/an-2` };
+
+    async function podSpecOf(readMounts: SandboxReadMounts) {
+        const { stub, result } = await spawnSandbox(RUNNING, { spawn: { readMounts } });
+        result._unsafeUnwrap();
+        const podSpec = presentAt(stub.createdJobs, 0).spec?.template.spec;
+        if (podSpec === undefined) throw new Error("podSpec is absent");
+        return { volumes: podSpec.volumes ?? [], mounts: presentAt(podSpec.containers, 0).volumeMounts ?? [] };
+    }
+
+    test("a source and a sibling mount read-only through the session claim, and an empty read-only volume covers the .sandbox of the sibling", async () => {
+        const { volumes, mounts } = await podSpecOf({ ownRoot: OWN_ROOT, sources: [SOURCE], siblings: [SIBLING] });
+
+        expect(presentFind(mounts, (m) => m.mountPath === "/project/src-1")).toEqual({
+            name: "session",
+            mountPath: "/project/src-1",
+            subPath: "sources/src-1",
+            readOnly: true,
+        });
+        expect(presentFind(mounts, (m) => m.mountPath === "/an-2")).toEqual({ name: "session", mountPath: "/an-2", subPath: "an-2", readOnly: true });
+        expect(presentFind(mounts, (m) => m.mountPath === "/an-2/.sandbox")).toEqual({ name: "shadow", mountPath: "/an-2/.sandbox", readOnly: true });
+        expect(presentFind(volumes, (v) => v.name === "shadow").emptyDir).toEqual({ sizeLimit: "1Ki" });
+        // The session claim takes a write only inside the own tree and at the exec records of the lease.
+        expect(mounts.filter((m) => m.name === "session" && m.readOnly === false).map((m) => ({ mountPath: m.mountPath, subPath: m.subPath }))).toEqual([
+            { mountPath: "/an-1/runs/run-1/step-a/work", subPath: "an-1/runs/run-1/step-a/work" },
+            { mountPath: "/mnt/exec-records", subPath: `an-1/${RECORD_TAIL}` },
+        ]);
+    });
+
+    test("a source outside sessionPvcRoot fails the creation, and the failure names the source", async () => {
+        const attempt = () =>
+            spawnSandbox(RUNNING, {
+                spawn: { readMounts: { ownRoot: OWN_ROOT, sources: [{ sourceId: "src-1", hostPath: "/elsewhere/src-1" }], siblings: [] } },
+            });
+        await expect(attempt()).rejects.toThrow("k8s sandbox: the source src-1 does not live under sessionPvcRoot (/sessions)");
+    });
+
+    test("a spawn with no sibling gets no shadow volume", async () => {
+        const { volumes, mounts } = await podSpecOf({ ownRoot: OWN_ROOT, sources: [SOURCE], siblings: [] });
+
+        expect(volumes.map((v) => v.name)).toEqual(["session"]);
+        expect(mounts.some((m) => m.name === "shadow")).toBe(false);
+    });
+});
+
 describe("k8s host-side lock gate (libStorePvcRoot)", () => {
     // With the root set, the backend proves the `inflexa.lock` of the farm
     // itself — the spec scenario "A host-readable volume root restores the
@@ -397,7 +443,6 @@ describe("k8s host-side lock gate (libStorePvcRoot)", () => {
             namespace: "sandbox",
             farmSource: FIXED_FARM,
             sessionPvcRoot: SESSION_PVC_ROOT,
-            resolveWorkspaceRoot,
             sessionPvc: "cortex-sessions",
             libStorePvc: "cortex-libs",
             libStorePvcRoot: root,
@@ -622,7 +667,6 @@ describe("k8s job ownership labels", () => {
             namespace: "sandbox",
             farmSource: FIXED_FARM,
             sessionPvcRoot: SESSION_PVC_ROOT,
-            resolveWorkspaceRoot,
             sessionPvc: "cortex-sessions",
             batchApi: stub.batchApi,
             coreApi: stub.coreApi,
@@ -647,7 +691,6 @@ describe("k8s label set", () => {
             namespace: "sandbox",
             farmSource: FIXED_FARM,
             sessionPvcRoot: SESSION_PVC_ROOT,
-            resolveWorkspaceRoot,
             sessionPvc: "cortex-sessions",
             batchApi: stub.batchApi,
             coreApi: stub.coreApi,
@@ -749,7 +792,6 @@ describe("k8s teardown", () => {
             namespace: "sandbox",
             farmSource: FIXED_FARM,
             sessionPvcRoot: SESSION_PVC_ROOT,
-            resolveWorkspaceRoot,
             batchApi: stub.batchApi,
             coreApi: stub.coreApi,
         });
@@ -770,7 +812,6 @@ describe("k8s teardown", () => {
             namespace: "sandbox",
             farmSource: FIXED_FARM,
             sessionPvcRoot: SESSION_PVC_ROOT,
-            resolveWorkspaceRoot,
             batchApi: stub.batchApi,
             coreApi: stub.coreApi,
         });
@@ -813,7 +854,6 @@ describe("k8s isAlive", () => {
                 namespace: "sandbox",
                 farmSource: FIXED_FARM,
                 sessionPvcRoot: SESSION_PVC_ROOT,
-                resolveWorkspaceRoot,
                 batchApi: stub.batchApi,
                 coreApi: stub.coreApi,
             });
@@ -854,7 +894,6 @@ describe("k8s isAlive", () => {
             namespace: "sandbox",
             farmSource: FIXED_FARM,
             sessionPvcRoot: SESSION_PVC_ROOT,
-            resolveWorkspaceRoot,
             batchApi: stub.batchApi,
             coreApi: stub.coreApi,
         });
@@ -887,7 +926,6 @@ describe("k8s createSandbox — the farm mounts", () => {
             farmSource,
             toolchainSource,
             sessionPvcRoot: SESSION_PVC_ROOT,
-            resolveWorkspaceRoot,
             sessionPvc: "cortex-sessions",
             libStorePvc: "cortex-libs",
             batchApi: stub.batchApi,
@@ -1040,7 +1078,6 @@ describe("k8s resolveRefStores", () => {
                 namespace: "sandbox",
                 farmSource: FIXED_FARM,
                 sessionPvcRoot: SESSION_PVC_ROOT,
-                resolveWorkspaceRoot,
                 sessionPvc: "cortex-sessions",
                 batchApi,
                 coreApi: baseStub.coreApi,

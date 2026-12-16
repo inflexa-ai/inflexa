@@ -43,7 +43,7 @@ import {
 } from "../state/agent-instances.js";
 import { recordRunDecisionCounted, type Latitude } from "../state/run-decisions.js";
 import type { Querier } from "../state/db.js";
-import { scopeResource } from "../auth/types.js";
+import { analysisScopeOf, type AgentSession } from "../auth/types.js";
 import type { CallLock } from "../loop/call-lock.js";
 import type { LoopInbox } from "../loop/run-loop.js";
 import { defineTool, type Tool, type ToolContext, type ToolError } from "../tools/define-tool.js";
@@ -100,6 +100,7 @@ export type AgentInstances = {
     /** Start a new instance of a kind in a thread. The same start id gives the same instance. */
     start(request: {
         readonly analysisId: string;
+        readonly projectId: string;
         readonly parentThreadId: string;
         readonly kind: StartableKind;
         readonly startId: string;
@@ -750,8 +751,17 @@ export type InstanceRunner<R> = (instance: AgentInstance, ctx: ToolContext) => P
  */
 export async function callInstance<R>(args: {
     readonly order: CallLock;
-    /** The instances and the pool of their threads. Absent: a start runs `direct`, and a send is refused. */
-    readonly target: { readonly instances: AgentInstances; readonly pool: Querier } | undefined;
+    /**
+     * The instances and the pool of their threads. Absent: a start runs `direct`, and a send is refused. `admitToRun`
+     * gives why a message cannot reach a run agent, or `undefined` when it can.
+     */
+    readonly target:
+        | {
+              readonly instances: AgentInstances;
+              readonly pool: Querier;
+              readonly admitToRun?: (session: AgentSession, runId: string) => Promise<string | undefined>;
+          }
+        | undefined;
     readonly ctx: ToolContext;
     readonly address: InstanceAddress;
     readonly text: () => string;
@@ -761,14 +771,15 @@ export async function callInstance<R>(args: {
     const { ctx, target, address } = args;
     const ticket = args.order.reserve();
     const started = await ticket.run(async (): Promise<{ readonly reply: SendReply } | { readonly running: Promise<R> }> => {
-        const threadId = ctx.session.scope.threadId;
+        const threadId = ctx.session.scope.kind === "analysis" ? ctx.session.scope.threadId : undefined;
         const inBody = DBOS.isInWorkflow() && !DBOS.isInStep();
         const withInstances = target !== undefined && threadId !== undefined && (!inBody || (await DBOS.patch(AGENT_INSTANCES_PATCH)));
         if (!withInstances) {
             if ("start" in address) return { running: args.direct() };
             return { reply: { kind: "refused", error: "This conversation has no agents to send to." } };
         }
-        const analysisId = scopeResource(ctx.session.scope).resourceId;
+        // A thread id comes only with the scope of an analysis, thus the scope is the scope of an analysis here.
+        const { analysisId, projectId } = analysisScopeOf(ctx.session.scope);
         const { sent, reply } = await durablyInBody("start" in address ? "agent.start" : "agent.send", async () => {
             // The turn of the instance is the child workflow of the call, whose id the sub-agent derives the same way.
             const turnId = inBody ? `${DBOS.workflowID ?? ""}-${ctx.invocationId}` : ctx.invocationId;
@@ -777,7 +788,7 @@ export async function callInstance<R>(args: {
                 "start" in address
                     ? {
                           kind: "instance",
-                          instance: await target.instances.start({ analysisId, parentThreadId: threadId, kind: address.start, startId: turnId }),
+                          instance: await target.instances.start({ analysisId, projectId, parentThreadId: threadId, kind: address.start, startId: turnId }),
                       }
                     : await target.instances.resolve({ analysisId, parentThreadId: threadId, handle: address.to });
             if (resolved.kind === "not_a_child") {
@@ -797,6 +808,10 @@ export async function callInstance<R>(args: {
                 return { sent: undefined, reply: { kind: "refused" as const, error: `No agent has the handle ${handle}. ${names}` } };
             }
             const { instance } = resolved;
+            if (instance.kind === "run" && instance.runId !== undefined && target.admitToRun !== undefined) {
+                const refused = await target.admitToRun(ctx.session, instance.runId);
+                if (refused !== undefined) return { sent: undefined, reply: { kind: "refused" as const, error: refused } };
+            }
             const outcome = await target.instances.send({ instance, text: args.text(), callId: ctx.invocationId, turnId, fromThread: threadId });
             return { sent: outcome, reply: replyOfSend(outcome) };
         });

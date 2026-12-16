@@ -4,7 +4,6 @@
  */
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
-import { join } from "node:path";
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { context, propagation, trace } from "@opentelemetry/api";
@@ -53,7 +52,6 @@ const deadMachineClient = createSandboxClient({
     env: { backend: "docker", namespace: "" },
     image: "sandbox-base:latest",
     resourceLimits: { maxCpu: 8, maxMemoryGb: 32, maxGpuCount: 0 },
-    resolveWorkspaceRoot: (id: string) => Promise.resolve(join("/sessions", id)),
     farmSource: { kind: "fixed", location: { farmPath: "/store/farms/catalog" } },
     execDeps: {
         fetch: Object.assign(() => Promise.reject(new Error("connection refused")), { preconnect: fetch.preconnect }),

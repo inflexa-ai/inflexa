@@ -1,11 +1,11 @@
 import { describe, expect, it } from "bun:test";
 
 import { makeSession } from "../../providers/__fixtures__/session.js";
-import { forSubAgent, scopeResource, scopeWorkloadId, type Scope } from "../types.js";
+import { analysisScopeOf, forSubAgent, scopeResource, scopeWorkloadId, type Scope } from "../types.js";
 
 describe("scope coordinate derivation", () => {
     it("analysis scope derives the analysis resource + tag", () => {
-        const scope: Scope = { kind: "analysis", analysisId: "analysis-xyz" };
+        const scope: Scope = { kind: "analysis", analysisId: "analysis-xyz", projectId: "p1" };
         expect(scopeResource(scope)).toEqual({
             resourceType: "analysis",
             resourceId: "analysis-xyz",
@@ -14,12 +14,26 @@ describe("scope coordinate derivation", () => {
     });
 
     it("threadId lives only on the analysis variant", () => {
-        const scope: Scope = {
-            kind: "analysis",
-            analysisId: "analysis-xyz",
-            threadId: "thread-1",
-        };
-        expect(scope.threadId).toBe("thread-1");
+        const scope: Scope = { kind: "analysis", analysisId: "analysis-xyz", projectId: "p1", threadId: "thread-1" };
+        expect(analysisScopeOf(scope).threadId).toBe("thread-1");
+    });
+
+    it("an analysis scope names its project", () => {
+        // @ts-expect-error -- an analysis scope without a projectId does not compile.
+        const scope: Scope = { kind: "analysis", analysisId: "analysis-xyz" };
+        expect(scope.kind).toBe("analysis");
+    });
+
+    it("a source scope resolves to a source resource", () => {
+        const scope: Scope = { kind: "source", sourceId: "src1" };
+        expect(scopeResource(scope)).toEqual({ resourceType: "source", resourceId: "src1" });
+        expect(scopeWorkloadId(scope)).toBe("src1");
+    });
+
+    it("analysisScopeOf refuses a source scope", () => {
+        expect(() => analysisScopeOf({ kind: "source", sourceId: "src1" })).toThrow(
+            "this path runs only in an analysis scope, and the scope is the source src1",
+        );
     });
 });
 
@@ -48,6 +62,7 @@ describe("forSubAgent", () => {
             scope: {
                 kind: "analysis",
                 analysisId: "analysis-9",
+                projectId: "p1",
                 threadId: "thread-9",
             },
         });

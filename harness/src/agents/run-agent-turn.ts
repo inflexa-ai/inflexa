@@ -18,6 +18,7 @@ import { DBOS } from "@dbos-inc/dbos-sdk";
 import { closeDurableStream } from "@dbos-inc/vercel-ai";
 import { z } from "zod";
 
+import { ScopeSchema } from "../auth/scope.js";
 import { forSubAgent, type AgentSession, type RunSession } from "../auth/types.js";
 import { runOutside } from "../background/promote.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
@@ -124,7 +125,7 @@ export type RunAgentDeps = RunAgentToolDeps & {
     ) => LoopOptions["pause"];
 };
 
-const RunFrameHolderSchema = z.looseObject({ runFrame: z.looseObject({ runId: z.string() }) });
+const RunFrameHolderSchema = z.looseObject({ scope: ScopeSchema, runFrame: z.looseObject({ runId: z.string() }) });
 
 /** The part of the input of the run workflow that the run agent reads. */
 const RunInputSchema = z.looseObject({

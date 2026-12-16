@@ -1,0 +1,161 @@
+/**
+ * The record of each staged file of a source: the rows of `cortex_source_files` (contract H6). An embedder writes them
+ * in its own transactions, thus each accessor takes the querier of the caller and opens no transaction.
+ *
+ * A record with a hash names exactly the bytes at its path. The embedder clears the hash in a committed write before
+ * it replaces or deletes the bytes, and it writes the new hash after the rename. The staged time comes from the
+ * database clock, thus the reconcile of a step compares it with the start of the step in SQL, on one clock.
+ *
+ * Each accessor that takes a set of paths sends one statement for each page of at most {@link SOURCE_FILE_PAGE_PATHS}
+ * paths, thus no statement grows with the count of the files of a source.
+ */
+
+import { okAsync, type ResultAsync } from "neverthrow";
+
+import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
+import type { Querier } from "./db.js";
+
+export const SOURCE_FILE_PAGE_PATHS = 1000;
+
+/** What a stage writes for one file: the path in the source, the version tag of the storage, the size, and the hash. */
+export type StagedFile = {
+    readonly path: string;
+    readonly versionTag: string;
+    readonly sizeBytes: number;
+    /** The SHA-256 of the bytes, as 64 lowercase hex digits. */
+    readonly sha256: string;
+};
+
+export type SourceFileRecord = {
+    readonly path: string;
+    readonly versionTag: string;
+    readonly sizeBytes: number;
+    /** `null`: the record names no bytes, for example during a replace of the file. */
+    readonly sha256: string | null;
+    /** ISO 8601. `null` exactly when `sha256` is. */
+    readonly stagedAt: string | null;
+};
+
+/** The hash and the size of a file that the reconcile of a step can record. */
+export type StagedBeforeRecord = { readonly path: string; readonly sizeBytes: number; readonly sha256: string };
+
+function pagesOf<T>(items: readonly T[]): T[][] {
+    const pages: T[][] = [];
+    for (let start = 0; start < items.length; start += SOURCE_FILE_PAGE_PATHS) pages.push(items.slice(start, start + SOURCE_FILE_PAGE_PATHS));
+    return pages;
+}
+
+/** Run `run` for each page in order, and stop at the first error. */
+function eachPage<T, R>(items: readonly T[], run: (page: T[]) => ResultAsync<R[], DbError>): ResultAsync<R[], DbError> {
+    return pagesOf(items).reduce<ResultAsync<R[], DbError>>((done, page) => done.andThen((rows) => run(page).map((more) => [...rows, ...more])), okAsync([]));
+}
+
+function uniquePaths(paths: readonly string[]): string[] {
+    return [...new Set(paths)];
+}
+
+/**
+ * Write the records of a batch of staged files of a source: the version tag, the size, the hash, and the staged time
+ * from `clock_timestamp()`. A path that has a record gets the new values. A path that the batch names twice keeps its
+ * last entry, because one statement can change a row only once.
+ */
+export function writeSourceFiles(querier: Querier, sourceId: string, files: readonly StagedFile[]): ResultAsync<void, DbError> {
+    const latest = [...new Map(files.map((file) => [file.path, file] as const)).values()];
+    return eachPage(latest, (page) =>
+        tryMutation("sourceFiles.write", async () => {
+            await querier.query({
+                text: `INSERT INTO cortex_source_files (source_id, path, version_tag, size_bytes, sha256, staged_at)
+                       SELECT $1, f.path, f.version_tag, f.size_bytes, f.sha256, clock_timestamp()
+                       FROM unnest($2::text[], $3::text[], $4::bigint[], $5::text[]) AS f(path, version_tag, size_bytes, sha256)
+                       ON CONFLICT (source_id, path) DO UPDATE SET
+                         version_tag = EXCLUDED.version_tag, size_bytes = EXCLUDED.size_bytes,
+                         sha256 = EXCLUDED.sha256, staged_at = EXCLUDED.staged_at`,
+                values: [
+                    sourceId,
+                    page.map((file) => file.path),
+                    page.map((file) => file.versionTag),
+                    page.map((file) => file.sizeBytes),
+                    page.map((file) => file.sha256),
+                ],
+            });
+            return [];
+        }),
+    ).map(() => undefined);
+}
+
+/** Clear the hash and the staged time of a set of paths of a source: their records then name no bytes. */
+export function clearSourceFileHashes(querier: Querier, sourceId: string, paths: readonly string[]): ResultAsync<void, DbError> {
+    return eachPage(uniquePaths(paths), (page) =>
+        tryMutation("sourceFiles.clearHashes", async () => {
+            await querier.query({
+                text: "UPDATE cortex_source_files SET sha256 = NULL, staged_at = NULL WHERE source_id = $1 AND path = ANY($2::text[])",
+                values: [sourceId, page],
+            });
+            return [];
+        }),
+    ).map(() => undefined);
+}
+
+/** Delete the records of a set of paths of a source. */
+export function deleteSourceFiles(querier: Querier, sourceId: string, paths: readonly string[]): ResultAsync<void, DbError> {
+    return eachPage(uniquePaths(paths), (page) =>
+        tryMutation("sourceFiles.delete", async () => {
+            await querier.query({ text: "DELETE FROM cortex_source_files WHERE source_id = $1 AND path = ANY($2::text[])", values: [sourceId, page] });
+            return [];
+        }),
+    ).map(() => undefined);
+}
+
+/** Delete each record of a source, in one statement, and give the count of the records that it deleted. */
+export function deleteSourceFilesOfSource(querier: Querier, sourceId: string): ResultAsync<number, DbError> {
+    return tryMutation("sourceFiles.deleteSource", async () => {
+        const { rowCount } = await querier.query({ text: "DELETE FROM cortex_source_files WHERE source_id = $1", values: [sourceId] });
+        return rowCount ?? 0;
+    });
+}
+
+type RecordRow = { path: string; version_tag: string; size_bytes: string; sha256: string | null; staged_at: Date | null };
+
+/** The records of a set of paths of a source. A path with no record is absent. */
+export function readSourceFiles(querier: Querier, sourceId: string, paths: readonly string[]): ResultAsync<SourceFileRecord[], DbError> {
+    return eachPage(uniquePaths(paths), (page) =>
+        tryQuery("sourceFiles.read", async () => {
+            const { rows } = await querier.query<RecordRow>({
+                text: "SELECT path, version_tag, size_bytes, sha256, staged_at FROM cortex_source_files WHERE source_id = $1 AND path = ANY($2::text[])",
+                values: [sourceId, page],
+            });
+            return rows.map((row): SourceFileRecord => ({
+                path: row.path,
+                versionTag: row.version_tag,
+                sizeBytes: Number(row.size_bytes),
+                sha256: row.sha256,
+                stagedAt: row.staged_at?.toISOString() ?? null,
+            }));
+        }),
+    );
+}
+
+/**
+ * The hash and the size of each path whose record has a hash that was staged before the start of a step, for the
+ * reconcile of that step. The statement compares the two times on the database clock. A path with no record, with no
+ * hash, or staged at or after the start is absent, and the reconcile drops its edge.
+ *
+ * `stepStartedAt` is the ISO 8601 `started_at` of the step row.
+ */
+export function readSourceFilesStagedBefore(
+    querier: Querier,
+    sourceId: string,
+    paths: readonly string[],
+    stepStartedAt: string,
+): ResultAsync<StagedBeforeRecord[], DbError> {
+    return eachPage(uniquePaths(paths), (page) =>
+        tryQuery("sourceFiles.readStagedBefore", async () => {
+            const { rows } = await querier.query<{ path: string; size_bytes: string; sha256: string }>({
+                text: `SELECT path, size_bytes, sha256 FROM cortex_source_files
+                       WHERE source_id = $1 AND path = ANY($2::text[]) AND sha256 IS NOT NULL AND staged_at < $3::timestamptz`,
+                values: [sourceId, page, stepStartedAt],
+            });
+            return rows.map((row) => ({ path: row.path, sizeBytes: Number(row.size_bytes), sha256: row.sha256 }));
+        }),
+    );
+}

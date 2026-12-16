@@ -10,7 +10,7 @@
 
 import { okAsync, type ResultAsync } from "neverthrow";
 
-import type { AgentSession } from "../auth/types.js";
+import { analysisScopeOf, type AgentSession } from "../auth/types.js";
 import { deliverNotice, type NoticeFailure } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import { upsertSessionArtifact, type SessionFileOwner } from "../state/artifacts.js";
@@ -46,8 +46,9 @@ export function withSessionLedger(pool: Querier, logger: Logger, host: SyncSessi
     const notifyHost = (write: SessionFileWrite): ResultAsync<void, NoticeFailure> => (host === undefined ? okAsync(undefined) : host(write));
     return (write) => {
         if (write.path.startsWith(`${IMPORTS_ROOT}/`)) return notifyHost(write);
+        const { analysisId } = analysisScopeOf(write.session.scope);
         return upsertSessionArtifact(pool, {
-            analysisId: write.session.scope.analysisId,
+            analysisId,
             path: write.path,
             hash: write.hash,
             size: write.size,
@@ -55,7 +56,7 @@ export function withSessionLedger(pool: Querier, logger: Logger, host: SyncSessi
         })
             .orElse((error) => {
                 log.error("the ledger row of a session file did not land", {
-                    analysisId: write.session.scope.analysisId,
+                    analysisId,
                     path: write.path,
                     ...log.errorFields(error.cause),
                 });
@@ -68,5 +69,5 @@ export function withSessionLedger(pool: Querier, logger: Logger, host: SyncSessi
 /** Give one landed write to the hook of the host. An unbound hook does nothing. */
 export async function syncWrittenFile(sync: SyncSessionFile | undefined, logger: Logger, write: SessionFileWrite): Promise<void> {
     if (sync === undefined) return;
-    await deliverNotice(logger.with({ analysisId: write.session.scope.analysisId, path: write.path }), "syncSessionFile", sync(write));
+    await deliverNotice(logger.with({ analysisId: analysisScopeOf(write.session.scope).analysisId, path: write.path }), "syncSessionFile", sync(write));
 }

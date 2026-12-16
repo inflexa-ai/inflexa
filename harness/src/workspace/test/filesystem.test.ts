@@ -6,9 +6,11 @@ import { join } from "node:path";
 
 import { unwrapOrThrow } from "../../lib/result.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
+import { CONFINEMENT_RULE } from "../confined-open.js";
 import { createWorkspaceFilesystem, type PresignedFallback, type WorkspaceFilesystem } from "../filesystem.js";
 import { presentFind } from "../../lib/present.js";
 import { errorOf } from "../../lib/thrown.js";
+import { EMPTY_PROJECT_VIEW } from "../project-view.js";
 
 const ANALYSIS = "analysis-001";
 
@@ -21,11 +23,11 @@ async function makeRoot() {
 describe("createWorkspaceFilesystem", () => {
     let sessions: string;
     let fs: WorkspaceFilesystem;
-    const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS } });
+    const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1" } });
 
     beforeEach(async () => {
         sessions = await makeRoot();
-        fs = createWorkspaceFilesystem({ resolveWorkspaceRoot: (id) => Promise.resolve(join(sessions, id)) });
+        fs = createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: (id) => Promise.resolve(join(sessions, id)) });
     });
 
     afterEach(async () => {
@@ -51,6 +53,7 @@ describe("createWorkspaceFilesystem", () => {
     // seam promises `Result` and its tools run inside live chat turns. The throw must not escape.
     describe("an unresolvable workspace root", () => {
         const unresolvable = createWorkspaceFilesystem({
+            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
             resolveWorkspaceRoot: () => {
                 return Promise.reject(new Error("analysis folder is gone"));
             },
@@ -152,27 +155,29 @@ describe("createWorkspaceFilesystem", () => {
         if (viaHardlink.kind === "ok") expect(viaHardlink.content.toString("utf8")).toContain("hardlinked");
     });
 
-    it("reads through an in-tree symlinked parent directory", async () => {
-        // O_NOFOLLOW guards only the FINAL component; an intermediate symlinked
-        // directory is followed, and `classifyWithinRoot` keeps it allowed as
-        // long as the real target stays under the workspace root.
+    it("reads through an in-tree symlinked parent directory on Linux, and refuses it on macOS", async () => {
+        // Linux proves the real path of the open descriptor, thus a link whose target stays in the root reads. macOS
+        // refuses each symlink on the path, thus the same link reads as out of scope there.
         const realDir = join(sessions, ANALYSIS, "data", "inputs", "actual");
         await mkdir(realDir, { recursive: true });
         await writeFile(join(realDir, "inner.csv"), "gene\nBRCA1\n");
         await symlink(realDir, join(sessions, ANALYSIS, "data", "inputs", "linkdir"));
 
         const viaLink = (await fs.readFile({ session, path: "data/inputs/linkdir/inner.csv" }))._unsafeUnwrap();
+        const stat = (await fs.stat({ session, path: "data/inputs/linkdir/inner.csv" }))._unsafeUnwrap();
+        if (CONFINEMENT_RULE === "darwin") {
+            expect(viaLink.kind).toBe("out_of_scope");
+            expect(stat.kind).toBe("out_of_scope");
+            return;
+        }
         expect(viaLink.kind).toBe("ok");
         if (viaLink.kind === "ok") expect(viaLink.content.toString("utf8")).toContain("BRCA1");
-        expect((await fs.stat({ session, path: "data/inputs/linkdir/inner.csv" }))._unsafeUnwrap().kind).toBe("ok");
+        expect(stat.kind).toBe("ok");
     });
 
-    it("treats a dangling symlink as not_found — the absent-path outcome", async () => {
-        // A symlink to a target that does not exist leaks nothing:
-        // `classifyWithinRoot` verdicts it `absent`, and the caller's ordinary
-        // not-found handling runs, exactly as for a path that was never there.
+    it("treats a dangling symlink as out of scope, the same as each symlink at the end of a path", async () => {
         await symlink(join(sessions, ANALYSIS, "data", "inputs", "gone.csv"), join(sessions, ANALYSIS, "data", "inputs", "dangling.csv"));
-        expect((await fs.readFile({ session, path: "data/inputs/dangling.csv" }))._unsafeUnwrap().kind).toBe("not_found");
+        expect((await fs.readFile({ session, path: "data/inputs/dangling.csv" }))._unsafeUnwrap().kind).toBe("out_of_scope");
     });
 
     it("falls back to presigned fetch when local is missing", async () => {
@@ -183,6 +188,7 @@ describe("createWorkspaceFilesystem", () => {
             },
         };
         const fs2 = createWorkspaceFilesystem({
+            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
             resolveWorkspaceRoot: (id) => Promise.resolve(join(sessions, id)),
             presignedFallback: fallback,
         });
@@ -200,6 +206,7 @@ describe("createWorkspaceFilesystem", () => {
             },
         };
         const fs2 = createWorkspaceFilesystem({
+            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
             resolveWorkspaceRoot: (id) => Promise.resolve(join(sessions, id)),
             presignedFallback: fallback,
         });

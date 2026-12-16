@@ -392,13 +392,16 @@ export type { AgentDefinition, EmitFn, EmitEvent, EventSource } from "./loop/typ
 export type { KeptToolOutput, ToolOutputStore } from "./loop/tool-output.js";
 
 // Session value objects + helpers.
-export { forStep, forSubAgent, scopeResource, scopeWorkloadId } from "./auth/types.js";
+export { analysisScopeOf, forStep, forSubAgent, scopeResource, scopeWorkloadId } from "./auth/types.js";
+export { RESERVED_RESOURCE_ID, ScopeSchema, scopeRefusal } from "./auth/scope.js";
 export type {
     AgentSession,
     RequestSession,
     RunSession,
     Identity,
     Scope,
+    AnalysisScope,
+    SourceScope,
     Credential,
     Provenance,
     RunFrame,
@@ -818,6 +821,17 @@ export type { SignableInput } from "./execution/input-signature.js";
 // resource id to the absolute host directory of its workspace tree (see the
 // workspace-root-resolution spec); every harness path derives from it.
 export type { ResolveWorkspaceRoot } from "./workspace/paths.js";
+// The read view of a session: the port of the embedder, its shape, and the checks of the harness.
+export {
+    EMPTY_PROJECT_VIEW,
+    MAX_ASKED_ANALYSES,
+    MAX_LISTED_SIBLINGS,
+    MAX_READABLE_IDS,
+    readableContains,
+    readableHolds,
+    viewContains,
+} from "./workspace/project-view.js";
+export type { ProjectSibling, ProjectSource, ProjectView, ProjectViewAsk, ReadableSet, ResolveProjectView } from "./workspace/project-view.js";
 export { createSandboxClient } from "./sandbox/create-sandbox.js";
 export type { CreateSandboxClientConfig, SandboxBackendConfig } from "./sandbox/create-sandbox.js";
 export type { ExecutorUser, SandboxExecutor } from "./sandbox/workload-identity.js";

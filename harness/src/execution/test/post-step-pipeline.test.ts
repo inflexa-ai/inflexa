@@ -48,7 +48,7 @@ function uniqueAnalysisId(): string {
 function makeRunSession(analysisId: string): RunSession {
     return {
         identity: { user: "user-vec" },
-        scope: { kind: "analysis", analysisId },
+        scope: { kind: "analysis", analysisId, projectId: "p1" },
         provenance: { agentId: AGENT_ID, callPath: [AGENT_ID] },
         runFrame: { runId: RUN_ID },
         auth: makeLocalAuth(),

@@ -8,6 +8,7 @@ import { conversationDeps, constructionSandbox, constructionWorkflows } from "..
 import { bootHarness, type BootHarnessDeps } from "../boot.js";
 
 import type { Querier } from "../../state/db.js";
+import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 
 /** A pool that fails loudly if boot reaches state-init / the budget guard. The driver object carries `options`; nothing dials the server. */
 function explodingPool(onUse: () => void): Querier & Pick<Pool, "connect" | "end" | "options"> {
@@ -22,6 +23,7 @@ function bootDeps(overrides: Partial<BootHarnessDeps>): BootHarnessDeps {
     return {
         core: {
             mcp: { stdio: "allow" },
+            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
             conversation: conversationDeps(),
             workflows: constructionWorkflows(),
             sandbox: constructionSandbox(),

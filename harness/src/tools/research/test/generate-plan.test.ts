@@ -62,7 +62,7 @@ function toolContext(analysisId = "analysis-001", options: { readonly emitted?: 
     return {
         invocationId: options.invocationId ?? "tool-call-test",
         session: makeSession({
-            scope: { kind: "analysis", analysisId },
+            scope: { kind: "analysis", analysisId, projectId: "p1" },
             agentId: "conversation-agent",
             callPath: ["conversation-agent"],
         }),

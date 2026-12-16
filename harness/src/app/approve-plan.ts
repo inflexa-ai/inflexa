@@ -33,6 +33,7 @@ export type ApprovePlanDeps = LaunchPlanRunDeps & {
 
 export type ApprovePlanInput = {
     analysisId: string;
+    projectId: string;
     threadId: string;
     planId: string;
     /** The newest run of the plan in the view that the person approved, or `null` when that view showed no run. */
@@ -79,7 +80,7 @@ async function checkApprovable(deps: ApprovePlanDeps, input: ApprovePlanInput): 
 
 async function approve(deps: ApprovePlanDeps, input: ApprovePlanInput): Promise<Result<PlanApproval, ApprovePlanRefusal>> {
     const logger = (deps.logger ?? createNoopLogger()).named("approve-plan");
-    const { analysisId, threadId, planId } = input;
+    const { analysisId, projectId, threadId, planId } = input;
 
     const approvable = await checkApprovable(deps, input);
     if (approvable.isErr()) return err(approvable.error);
@@ -90,7 +91,7 @@ async function approve(deps: ApprovePlanDeps, input: ApprovePlanInput): Promise<
     const session: AgentSession = {
         identity: input.identity,
         auth: input.auth,
-        scope: { kind: "analysis", analysisId, threadId },
+        scope: { kind: "analysis", analysisId, projectId, threadId },
         provenance: APPROVAL_PROVENANCE,
     };
     const launched = await launchPlanRun(deps, { session, planId, newestRunId: input.newestRunId });

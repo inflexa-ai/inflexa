@@ -8,6 +8,7 @@ import { okAsync } from "neverthrow";
 
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import type { DataProfileDeps } from "../../data-profile.js";
+import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 
 /** The never-authorizing run authorizer, with the revoke recorder of the suite. */
 export function runAuthorizerOf(revoked: string[]): DataProfileDeps["runAuthorizer"] {
@@ -28,7 +29,7 @@ export function runAuthorizerOf(revoked: string[]): DataProfileDeps["runAuthoriz
 /** The workspace filesystem and root resolver over one temp root. */
 export function workspaceOf(root: string): Pick<DataProfileDeps, "workspaceFs" | "resolveWorkspaceRoot"> {
     return {
-        workspaceFs: createWorkspaceFilesystem({ resolveWorkspaceRoot: (id) => Promise.resolve(join(root, id)) }),
+        workspaceFs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: (id) => Promise.resolve(join(root, id)) }),
         resolveWorkspaceRoot: (id) => Promise.resolve(join(root, id)),
     };
 }

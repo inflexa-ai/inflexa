@@ -15,11 +15,13 @@ import type { Tool } from "../define-tool.js";
 import { createWorkspaceMutator } from "../workspace/mutator.js";
 import { createReadFileTool } from "../workspace/read-file.js";
 import { createWriteFileTool } from "../workspace/write-file.js";
+import { ownTarget, refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
 
 const ANALYSIS = "analysis-001";
 
 const fakeFs: WorkspaceFilesystem = {
-    readFile: () => okAsync({ kind: "ok", content: Buffer.from("hello"), truncated: false }),
+    readAccess: refusingReadAccess,
+    readFile: ({ path }) => okAsync({ kind: "ok", content: Buffer.from("hello"), truncated: false, target: ownTarget(path) }),
     readBytes() {
         throw new Error("not used");
     },

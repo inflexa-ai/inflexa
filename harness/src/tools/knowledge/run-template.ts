@@ -42,6 +42,7 @@ import { runSandboxExec } from "../workspace/run-exec.js";
 import type { KnowledgeRejected, KnowledgeSnapshotMismatch, KnowledgeUnavailable, TemplateContract, TemplateParameter, TemplateSource } from "./client.js";
 import { installedPackages } from "./environment.js";
 import { bindLocalSlots, localParameters, validateLocalSlot, type LocalSlotIssue } from "./local-slots.js";
+import { scopeResource } from "../../auth/types.js";
 
 export const RUN_TEMPLATE_TOOL_ID = "run_template";
 
@@ -336,7 +337,7 @@ export function createRunTemplateTool(deps: RunTemplateDeps): Tool<z.infer<typeo
                 return ok({ match: "rejected", message: "one or more local slot values are not valid for this template", issues: localIssues });
             }
 
-            const farmLockFile = typeof deps.farmLockFile === "function" ? deps.farmLockFile(ctx.session.scope.analysisId) : deps.farmLockFile;
+            const farmLockFile = typeof deps.farmLockFile === "function" ? deps.farmLockFile(scopeResource(ctx.session.scope)) : deps.farmLockFile;
             const installed = installedPackages({ farmLockFile, imagePackagesFile: deps.imagePackagesFile });
             const answer = await deps.source.render(deps.template, remote, installed.packages, {
                 step: binding?.step,

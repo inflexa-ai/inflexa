@@ -17,6 +17,7 @@ import { executionLeft, recoverAtCrashPoint } from "../../__tests__/setup/dbos-c
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import { forSubAgent, type AuthContext } from "../../auth/types.js";
+import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../workspace/project-view.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import type { LlmUsageRecord, UsageRecorder } from "../../billing/usage-recorder.js";
 import type { ChatFrame } from "../../contracts/chat-events.js";
@@ -25,6 +26,7 @@ import type { ChatMessage } from "../../contracts/message.js";
 import { withTransaction, type Connectable } from "../../lib/db-result.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { insertRun } from "../../state/index.js";
+import { recordThreadProject } from "../../state/active-turns.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
 import type { CompactionRules } from "../../loop/compaction.js";
 import { CONTINUE_REQUEST, finalText, runLoop } from "../../loop/run-loop.js";
@@ -343,7 +345,8 @@ const research = defineTool({
     execute: async (input, ctx) => {
         try {
             // A child that a recovery runs in a new process finds no credential in the cache of that process.
-            if (dropCredentialBeforeChild && ctx.session.scope.threadId !== undefined) turnCredentials.drop(ctx.session.scope.threadId);
+            if (dropCredentialBeforeChild && ctx.session.scope.kind === "analysis" && ctx.session.scope.threadId !== undefined)
+                turnCredentials.drop(ctx.session.scope.threadId);
             const report = await researcher(input, ctx);
             researchResultAt = Date.now();
             return ok({ report });
@@ -523,10 +526,14 @@ const agents: ThreadAgentResolver = {
             : err({ type: "unregistered_thread_type", threadType }),
 };
 
+/** The view that the port gives each turn. A test sets it, and the next turn reads it. */
+let projectView: ProjectView = EMPTY_PROJECT_VIEW;
+
 const turns = registerChatTurns({
     get pool() {
         return turnPool();
     },
+    resolveProjectView: () => Promise.resolve(projectView),
     agents,
     get provider() {
         return provider;
@@ -563,7 +570,7 @@ async function askOf(threadId: string): Promise<{ id: string; status: string } |
 function sessionWithSecret(token = SECRET) {
     return {
         identity: { user: "user-1" },
-        scope: { kind: "analysis" as const, analysisId: ANALYSIS },
+        scope: { kind: "analysis" as const, analysisId: ANALYSIS, projectId: "p1" },
         auth: Object.assign(makeLocalAuth(), { token }),
     };
 }
@@ -653,6 +660,38 @@ describe("a chat turn as a workflow", () => {
         expect((await roles(threadId)).filter((role) => role !== "user")).toEqual(["assistant", "tool", "assistant"]);
         const status = await DBOS.getWorkflowStatus(turnId);
         expect(JSON.stringify(status?.input)).not.toContain(SECRET);
+    });
+
+    it("gives the project map in a context record of the turn, and the same system prompt in each project", async () => {
+        const scripted = scriptedModel([reply([text("One.")]), reply([text("Two.")])]);
+        provider = scripted.provider;
+        projectView = {
+            project: { sources: [{ sourceId: "s1", name: "Raw reads", root: { hostPath: "/sources/s1" } }] },
+            siblings: [{ analysisId: "B", name: "Cohort B" }],
+            readable: { kind: "all" },
+        };
+        try {
+            await readAll(await startTurn(`thread-${rig.nextWorkflowId()}`));
+            projectView = EMPTY_PROJECT_VIEW;
+            const other = sessionWithSecret();
+            const opened = await turns.open(
+                { ...other, scope: { ...other.scope, projectId: "p2" } },
+                { analysisId: ANALYSIS, messageId: randomUUID(), threadId: `thread-${rig.nextWorkflowId()}`, userInput: "hello" },
+            );
+            if (opened.kind !== "started") throw new Error(`the turn did not start: ${opened.kind}`);
+            await readAll(opened.turnId);
+        } finally {
+            projectView = EMPTY_PROJECT_VIEW;
+        }
+
+        const [first, second] = scripted.calls;
+        expect(promptTexts(first).find((entry) => entry.startsWith("user:[Project Map]"))).toContain('- /B "Cohort B"');
+        expect(promptTexts(second).find((entry) => entry.startsWith("user:[Project Map]"))).toBe(
+            "user:[Project Map]\nThis analysis reads no project file and no other analysis.",
+        );
+        const system = (call: typeof first) => JSON.stringify(call?.prompt.filter((message) => message.role === "system"));
+        expect(system(first)).toBe(system(second));
+        expect(system(first)).not.toContain("Cohort B");
     });
 
     it("streams and stores no frame of a quiet memory write, and the write lands", async () => {
@@ -1133,7 +1172,7 @@ describe("a chat turn as a workflow", () => {
 
         const paused = await pausedWorkOf(turnId);
         expect(paused).toMatchObject({ kind: "turn", threadId, waiting: [{ workflowId: turnId, state: "paused", cause: { kind: "credential" } }] });
-        const rows = (await queryPausesOfWork(rig.pool, ANALYSIS, turnId))._unsafeUnwrap();
+        const rows = (await queryPausesOfWork(rig.pool, { analysisId: ANALYSIS }, turnId))._unsafeUnwrap();
         expect(rows.map((row) => ({ workflowId: row.workflowId, waiter: row.waiter }))).toEqual([{ workflowId: turnId, waiter: { kind: "turn" } }]);
         expect(scripted.calls).toHaveLength(1);
         expect((await turnRecords(threadId)).map((record) => record.status)).toEqual(["open"]);
@@ -1445,7 +1484,7 @@ describe("a chat turn as a workflow", () => {
         const turnId = await startTurn(threadId);
         await pausedWorkOf(turnId);
 
-        expect((await queryPausesOfWork(rig.pool, ANALYSIS, turnId))._unsafeUnwrap().map((row) => row.userId)).toEqual(["user-1"]);
+        expect((await queryPausesOfWork(rig.pool, { analysisId: ANALYSIS }, turnId))._unsafeUnwrap().map((row) => row.userId)).toEqual(["user-1"]);
         await turns.stop(turnId);
         await DBOS.retrieveWorkflow(turnId).getResult();
     });
@@ -2209,7 +2248,7 @@ describe("the promoted sub-agents of a chat turn workflow", () => {
         expect(done[0]?.payload).toMatchObject({ tool: "research", usage: { inputTokens: 50, outputTokens: 5 } });
         expect((await callRows(threadId)).map((row) => row.state)).toEqual(["done"]);
         // The ledger holds each model call one time: the calls of the turn and the call of the child.
-        const ledger = usageRows.filter((row) => row.scope.threadId === threadId);
+        const ledger = usageRows.filter((row) => row.scope.kind === "analysis" && row.scope.threadId === threadId);
         expect(ledger.reduce((sum, row) => sum + (row.usage.inputTokens ?? 0), 0)).toBe(270);
         await wakeTurnEnded(threadId);
     });
@@ -2253,7 +2292,7 @@ describe("the promoted sub-agents of a chat turn workflow", () => {
         await waitUntilAsync(async () => (await DBOS.getWorkflowStatus(`${turnId}-s1`))?.status === "CANCELLED");
         expect((await itemsOf(threadId, "call.canceled")).map((item) => [item.wake, item.payload.reason])).toEqual([[false, "user"]]);
         expect((await callRows(threadId)).map((row) => row.state)).toEqual(["canceled"]);
-        const childRows = usageRows.filter((row) => row.scope.threadId === threadId && row.agentId === RESEARCHER);
+        const childRows = usageRows.filter((row) => row.scope.kind === "analysis" && row.scope.threadId === threadId && row.agentId === RESEARCHER);
         expect(childRows.map((row) => row.usage.inputTokens)).toEqual([30]);
     }, 30_000);
 
@@ -2367,11 +2406,33 @@ function doneItemOf(threadId: string, callId: string) {
     });
 }
 
+/** A thread that a person opened in the project `p1`, as the open of a turn records it. */
 async function newThreadOf(threadId: string): Promise<void> {
     (await createThreadStore(rig.pool).createThread({ threadId, analysisId: ANALYSIS, title: "A thread", userId: "user-1" }))._unsafeUnwrap();
+    (await recordThreadProject(rig.pool, threadId, "p1"))._unsafeUnwrap();
 }
 
 describe("the wake turns of a chat turn workflow", () => {
+    it("starts no wake turn for a thread that no person opened in a project, and the items wait for the turn of a person", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        const scripted = scriptedModel([reply([text("Both lookups ended.")])]);
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        (await createThreadStore(rig.pool).createThread({ threadId, analysisId: ANALYSIS, title: "A thread", userId: "user-1" }))._unsafeUnwrap();
+        (await putItem(rig.pool, doneItemOf(threadId, "early")))._unsafeUnwrap();
+
+        await turns.background.wake(threadId);
+
+        const { rows } = await rig.pool.query<{ active_turn_id: string | null }>("SELECT active_turn_id FROM cortex_analysis_threads WHERE thread_id = $1", [
+            threadId,
+        ]);
+        expect(rows).toEqual([{ active_turn_id: null }]);
+        expect(scripted.calls).toHaveLength(0);
+        await readAll(await startTurn(threadId, "what ended?"));
+        expect(JSON.stringify(scripted.calls[0]?.prompt)).toContain("result early");
+        expect((await createThreadStore(rig.pool).getThread(threadId))._unsafeUnwrap()?.projectId).toBe("p1");
+    });
+
     it("starts one wake turn for a burst of items, opens it with the items and no user message, and names the origin", async () => {
         credentialAfterRestart = makeLocalAuth();
         const scripted = scriptedModel([reply([text("The lookups ended.")])]);
@@ -2871,7 +2932,7 @@ describe("the sub-agents of a chat turn workflow", () => {
             threadId,
             waiting: [{ workflowId: childId, state: "paused", cause: { kind: "host", reason: "payment_required" } }],
         });
-        const rows = (await queryPausesOfWork(rig.pool, ANALYSIS, turnId))._unsafeUnwrap();
+        const rows = (await queryPausesOfWork(rig.pool, { analysisId: ANALYSIS }, turnId))._unsafeUnwrap();
         expect(rows.map((row) => ({ workflowId: row.workflowId, waiter: row.waiter, userId: row.userId }))).toEqual([
             { workflowId: childId, waiter: { kind: "sub-agent", agentId: PAUSING_RESEARCHER }, userId: "user-1" },
         ]);

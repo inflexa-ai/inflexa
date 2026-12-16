@@ -25,6 +25,7 @@ import type { EnsureSessionStateResult } from "../../app/report-session-runtime.
 import type { WebSearchEngine } from "../../tools/research/web-search.js";
 import { presentFind } from "../../lib/present.js";
 import type { AgentCatalog, AgentEntry, CatalogOwner } from "../../catalog/types.js";
+import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 
 // Composition never calls the engine — a bare stub shapes the deps bag.
 const unusedWebSearchEngine: WebSearchEngine = {
@@ -73,6 +74,7 @@ function makeAgentDeps(
         provider: unusedChatProvider(),
         registerSubAgent: inProcessSubAgent,
         pool: new Pool(),
+        resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
         embedding: unusedEmbedding,
         workspaceFs: makeFakeWorkspaceFs(),
         model: "anthropic/claude-opus-4-7",

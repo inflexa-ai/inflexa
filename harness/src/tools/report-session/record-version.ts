@@ -36,7 +36,6 @@ import { rm } from "node:fs/promises";
 import { resolve as resolvePath, sep } from "node:path";
 import { z } from "zod";
 
-import type { AuthContext, Identity } from "../../auth/types.js";
 import type { ReportDocument } from "../../contracts/report-blocks.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { describeDbError } from "../../lib/db-result.js";
@@ -46,7 +45,7 @@ import type { ThreadStore } from "../../memory/thread-store.js";
 import { referencedPaths, walkBlocks, type ReportWarning } from "../../report-model/block-walk.js";
 import { finishDraft, type FinishGap, type SessionDerivation } from "../../report-model/draft-finish.js";
 import { computeDraftHash } from "../../report-model/draft-hash.js";
-import type { ReferenceResolver } from "../../report-model/reference-resolver.js";
+import type { ReferenceResolver, ReportResolverScope } from "../../report-model/reference-resolver.js";
 import { validateReport, type ResolutionFailure, type SchemaIssue } from "../../report-model/validate.js";
 import { deleteSessionArtifacts } from "../../state/artifacts.js";
 import type { Querier } from "../../state/db.js";
@@ -103,7 +102,7 @@ export type RecordVersionToolDeps = {
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
     /** The artifact ledger, where the prune deletes the row of each derived table that it removes. */
     readonly pool: Querier;
-    readonly makeResolver?: (scope: { analysisId: string; identity: Identity; auth: AuthContext }) => Promise<ReferenceResolver>;
+    readonly makeResolver?: (scope: ReportResolverScope) => Promise<ReferenceResolver>;
     /** The provenance seam; an unbound session emit emits nothing and the record runs the same. */
     readonly provenance?: ProvenanceSeam;
     readonly logger?: Logger;
@@ -267,7 +266,7 @@ export function createRecordVersionTool(deps: RecordVersionToolDeps): Tool<Recor
             // control-flow exception propagates and the unresolvable root does not.
             let resolver: ReferenceResolver;
             try {
-                resolver = await deps.makeResolver({ analysisId, identity: ctx.session.identity, auth: ctx.session.auth });
+                resolver = await deps.makeResolver({ analysisId, identity: ctx.session.identity, auth: ctx.session.auth, session: ctx.session });
             } catch (cause) {
                 logger.warn("the workspace root did not resolve", { threadId, analysisId, ...logger.errorFields(cause) });
                 return ok({ outcome: "root-unresolvable", detail: "the workspace root did not resolve" });

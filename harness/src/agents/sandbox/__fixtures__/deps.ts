@@ -15,6 +15,7 @@ import type { ExecResult, SandboxRef } from "../../../sandbox/types.js";
 import type { WorkspaceFilesystem } from "../../../workspace/filesystem.js";
 
 import type { SandboxAgentDeps } from "../shared.js";
+import { ownTarget, refusingReadAccess } from "../../../workspace/__fixtures__/read-access.js";
 
 export function makeFakeSandboxClient(): SandboxClient {
     const ref: SandboxRef = {
@@ -45,11 +46,12 @@ export function makeFakeSandboxClient(): SandboxClient {
 
 export function makeFakeWorkspaceFs(): WorkspaceFilesystem {
     return {
-        readFile() {
-            return okAsync({ kind: "ok", content: Buffer.alloc(0), truncated: false });
+        readAccess: refusingReadAccess,
+        readFile({ path }) {
+            return okAsync({ kind: "ok", content: Buffer.alloc(0), truncated: false, target: ownTarget(path) });
         },
-        readBytes() {
-            return okAsync({ kind: "ok", bytes: Buffer.alloc(0) });
+        readBytes({ path }) {
+            return okAsync({ kind: "ok", bytes: Buffer.alloc(0), target: ownTarget(path) });
         },
         list() {
             return okAsync({ kind: "ok", entries: [] });

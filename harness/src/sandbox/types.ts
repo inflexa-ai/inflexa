@@ -10,7 +10,7 @@
 import type { ResultAsync } from "neverthrow";
 import { z } from "zod";
 
-import type { RunSession } from "../auth/types.js";
+import type { ResourceCoordinates, RunSession } from "../auth/types.js";
 import type { ResourceSpec } from "../config/resource-limits.js";
 import type { GateFailure } from "../lib/hooks.js";
 import type { PackageQuery } from "./package-identity.js";
@@ -44,7 +44,7 @@ export type FarmLocation = {
 export type FarmResolution = { readonly kind: "available"; readonly location: FarmLocation } | { readonly kind: "unavailable"; readonly reason: string };
 
 /**
- * Resolve the farm of one analysis. A backend calls this at each
+ * Resolve the farm of one resource: an analysis, or the source of a profile. A backend calls this at each
  * `createSandbox`, thus a new farm reaches the next sandbox with no restart.
  *
  * The resolver carries the mount gate when the backend cannot. On a
@@ -53,7 +53,7 @@ export type FarmResolution = { readonly kind: "available"; readonly location: Fa
  * does not parse. A backend with a host-readable path (Docker) proves the
  * lock itself, after the resolution.
  */
-export type ResolveAnalysisFarm = (analysisId: string) => Promise<FarmResolution>;
+export type ResolveAnalysisFarm = (resource: ResourceCoordinates) => Promise<FarmResolution>;
 
 /**
  * Where the farm of an analysis comes from. A required field of each sandbox
@@ -309,6 +309,21 @@ export type SandboxSpec = {
      *  mount, thus a run provisions exactly as before. A tail beside `readOnly` is
      *  a contradiction, and the mount builders refuse it. */
     writableTail?: string;
+    /** The trees of the machine, from the view of its session at its creation. */
+    readMounts: SandboxReadMounts;
+};
+
+/**
+ * The trees of a sandbox: the own tree, read-only with its one write tail, and each tree beyond it, read-only. The
+ * lease module decides them from the view of the session at the creation of each machine.
+ */
+export type SandboxReadMounts = {
+    /** The host root of the own tree: the analysis, or the tree of the profile of a source. */
+    readonly ownRoot: string;
+    /** Each source to mount at `/project/{sourceId}`: the host directory of its staged files, which exists. */
+    readonly sources: readonly { readonly sourceId: string; readonly hostPath: string }[];
+    /** Each other analysis to mount at `/{analysisId}`, with the host root of its tree. */
+    readonly siblings: readonly { readonly analysisId: string; readonly hostPath: string }[];
 };
 
 /** The labels that the host adds to a sandbox. The harness stamps each one as the host gives it. */

@@ -136,6 +136,9 @@ export function resolveForWrite(args: {
 }): WriteResolvedPath {
     const resolved = resolveWorkspacePath(args);
     if (resolved.kind === "out_of_scope") return { kind: "out_of_scope" };
+    // The records of the harness take no write of an agent or a script, whatever the working directory.
+    const relative = resolved.relative.split(sep).join("/");
+    if (relative === HARNESS_PRIVATE_DIR || relative.startsWith(`${HARNESS_PRIVATE_DIR}/`)) return { kind: "out_of_scope" };
 
     const prefix = resolvePath(args.workingDir);
     if (resolved.absolute !== prefix && !resolved.absolute.startsWith(prefix + sep)) {

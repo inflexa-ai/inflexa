@@ -78,7 +78,7 @@ async function stage(files: Record<string, Buffer>): Promise<{ count: number; to
 function runSession(): RunSession {
     return {
         identity: { user: "u-1" },
-        scope: { kind: "analysis", analysisId: ANALYSIS_ID },
+        scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1" },
         provenance: { agentId: "data-profiler", callPath: ["data-profiler"] },
         runFrame: { runId: "data-profile", stepId: "profile" },
         auth: makeLocalAuth(),

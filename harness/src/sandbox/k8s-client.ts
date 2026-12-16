@@ -10,7 +10,7 @@
  * / `/mnt/refs` when their PVCs are set. The farm of the analysis mounts as a
  * read-only `subPath` of the libs PVC, after the store mount. Container paths
  * and lib-store env come from the shared mount plan; the PVC `subPath`s are
- * derived from the same `resolveWorkspaceRoot` seam the harness pre-creates
+ * derived from the host roots of the spec, the same roots the harness pre-creates
  * the step tree under, so both sides address one directory by construction.
  */
 
@@ -36,14 +36,13 @@ import {
 import { ResultAsync, err, ok, type Result } from "neverthrow";
 
 import type { RefStoreMount, ResolveRefStores } from "../config/environment-stores.js";
-import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
 import { type SandboxError, trySandbox } from "./sandbox-error.js";
 import { readFarmLock, resolveFarmSource } from "./farm.js";
 import { harnessLabels, MANAGED_BY_LABEL, MANAGED_BY_VALUE, mergeLabels, OWNER_WORKFLOW_KEY, SANDBOX_ID_LABEL } from "./labels.js";
 import { buildMountPlan, buildSessionSubPaths, mountCoordsOf, refMountContainerPath } from "./mount-plan.js";
 import { EXEC_TOKEN_ENV, mintExecToken, withoutHarnessEnv } from "./identity.js";
 import { threadLimitEnv } from "./thread-env.js";
-import type { SpawnSession } from "../auth/types.js";
+import { scopeResource, type SpawnSession } from "../auth/types.js";
 import type {
     FarmLocation,
     FarmSource,
@@ -65,6 +64,7 @@ function statusOf(e: SandboxError): number | undefined {
 
 const SESSION_VOLUME_NAME = "session";
 const LIBS_VOLUME_NAME = "libs";
+const SHADOW_VOLUME_NAME = "shadow";
 const REFS_VOLUME_NAME = "refs";
 
 const SANDBOX_SERVER_PORT = 8765;
@@ -119,8 +119,6 @@ export type K8sClientConfig = {
      * root the embedder resolves must therefore live under this directory.
      */
     sessionPvcRoot?: string;
-    /** Workspace-root resolution seam; the source of each analysis's PVC `subPath`. */
-    resolveWorkspaceRoot: ResolveWorkspaceRoot;
     /** PVC claim mounted read-only at `/mnt/libs` when set. */
     libStorePvc?: string;
     /**
@@ -204,19 +202,18 @@ function buildKubeApi(): { batchApi: BatchJobApi; coreApi: CorePodApi } {
 }
 
 /**
- * Express an analysis's resolved workspace root as a path relative to the session PVC's root.
- * A root outside the PVC cannot be addressed by `subPath` at all, so the pod would silently
- * mount a directory the harness never wrote to — fail loudly instead. `createSandbox` runs
- * inside a DBOS workflow body, where a throw is the durable failure signal.
+ * Express a host directory of the sandbox (the own tree, a source, another analysis) as a path relative to the root
+ * of the session PVC. A directory outside the PVC cannot be addressed by `subPath` at all, so the pod would silently
+ * mount a directory the harness never wrote to — fail loudly instead. `createSandbox` runs inside a DBOS workflow
+ * body, where a throw is the durable failure signal.
  */
-async function workspaceSubPathFor(config: K8sClientConfig, analysisId: string): Promise<string> {
+function sessionSubPathOf(config: K8sClientConfig, hostPath: string, what: string): string {
     if (!config.sessionPvcRoot) {
         throw new Error("k8s sandbox: sessionPvc is set but sessionPvcRoot is not — the PVC subPath of a workspace root cannot be derived");
     }
-    const rel = relativePath(config.sessionPvcRoot, await config.resolveWorkspaceRoot(analysisId));
-    const posix = rel.split(sep).join("/");
-    if (posix.length === 0 || posix.startsWith("..")) {
-        throw new Error(`k8s sandbox: workspace root for ${analysisId} does not live under sessionPvcRoot (${config.sessionPvcRoot})`);
+    const posix = relativePath(config.sessionPvcRoot, hostPath).split(sep).join("/");
+    if (posix.length === 0 || posix.startsWith("..") || posix.startsWith("/")) {
+        throw new Error(`k8s sandbox: ${what} does not live under sessionPvcRoot (${config.sessionPvcRoot})`);
     }
     return posix;
 }
@@ -234,7 +231,7 @@ function pvcSubPath(value: string, what: string): string {
     return value;
 }
 
-async function buildJobSpec(
+function buildJobSpec(
     session: SpawnSession,
     sandboxSpec: SandboxSpec,
     hostLabels: SandboxLabels,
@@ -244,7 +241,7 @@ async function buildJobSpec(
     libsMounted: boolean,
     refMounts: readonly RefStoreMount[],
     execToken: string,
-): Promise<V1Job> {
+): V1Job {
     const { sandboxId } = identity;
     // The lock gate of the package-store spec: `farmPath` is PVC-relative,
     // thus this host can prove the lock only through `libStorePvcRoot`. The
@@ -252,12 +249,16 @@ async function buildJobSpec(
     // the root, the proof duty stays whole on the farm resolver — see
     // {@link ResolveAnalysisFarm}.
     const coords = mountCoordsOf(session, sandboxSpec);
-    const plan = buildMountPlan(coords, {
-        libs: libsMounted,
-        refs: refMounts.length > 0,
-        toolchainSource: config.toolchainSource,
-        cache: libsMounted && farm?.cachePath !== undefined,
-    });
+    const plan = buildMountPlan(
+        coords,
+        {
+            libs: libsMounted,
+            refs: refMounts.length > 0,
+            toolchainSource: config.toolchainSource,
+            cache: libsMounted && farm?.cachePath !== undefined,
+        },
+        sandboxSpec.readMounts,
+    );
 
     const spec = sandboxSpec.resources;
     // Composed as one record, not as a list of `{name, value}`. A duplicate name
@@ -286,7 +287,7 @@ async function buildJobSpec(
     const volumeMounts: V1VolumeMount[] = [];
 
     if (config.sessionPvc) {
-        const subPaths = buildSessionSubPaths(coords, await workspaceSubPathFor(config, session.scope.analysisId));
+        const subPaths = buildSessionSubPaths(coords, sessionSubPathOf(config, sandboxSpec.readMounts.ownRoot, `the workspace root of ${coords.analysisId}`));
         volumes.push({
             name: SESSION_VOLUME_NAME,
             persistentVolumeClaim: { claimName: config.sessionPvc },
@@ -314,6 +315,25 @@ async function buildJobSpec(
             subPath: subPaths.records,
             readOnly: false,
         });
+        for (const source of plan.sourceMounts) {
+            volumeMounts.push({
+                name: SESSION_VOLUME_NAME,
+                mountPath: source.containerPath,
+                subPath: sessionSubPathOf(config, source.hostPath, `the source ${source.sourceId}`),
+                readOnly: true,
+            });
+        }
+        for (const sibling of plan.siblingMounts) {
+            volumeMounts.push({
+                name: SESSION_VOLUME_NAME,
+                mountPath: sibling.containerPath,
+                subPath: sessionSubPathOf(config, sibling.hostPath, `the analysis ${sibling.analysisId}`),
+                readOnly: true,
+            });
+            // The exec records of another analysis stay hidden under an empty read-only directory.
+            volumeMounts.push({ name: SHADOW_VOLUME_NAME, mountPath: sibling.privatePath, readOnly: true });
+        }
+        if (plan.siblingMounts.length > 0) volumes.push({ name: SHADOW_VOLUME_NAME, emptyDir: { sizeLimit: "1Ki" } });
     }
 
     if (config.libStorePvc && plan.libsPath) {
@@ -664,14 +684,15 @@ export function createK8sSandboxOps(config: K8sClientConfig): {
             return new ResultAsync(
                 (async () => {
                     const { sandboxId } = identity;
-                    const analysisId = session.scope.analysisId;
+                    const resource = scopeResource(session.scope);
+                    const analysisId = resource.resourceId;
 
                     // Farm resolution comes before any cluster work: a resolver
                     // refusal and a resolver throw refuse the whole call, and no
                     // Job is made.
                     let farm: FarmLocation | undefined;
                     if (config.libStorePvc) {
-                        const resolved = await resolveFarmSource(config.farmSource, analysisId, "k8s.createSandbox");
+                        const resolved = await resolveFarmSource(config.farmSource, resource, "k8s.createSandbox");
                         if (resolved.isErr()) return err(resolved.error);
                         farm = resolved.value;
                     }
@@ -747,7 +768,7 @@ export function createK8sSandboxOps(config: K8sClientConfig): {
                     }
 
                     const mintedToken = mintExecToken();
-                    const job = await buildJobSpec(session, spec, hostLabels, config, identity, farm, libsMounted, refMounts, mintedToken);
+                    const job = buildJobSpec(session, spec, hostLabels, config, identity, farm, libsMounted, refMounts, mintedToken);
 
                     const adopted = await createOrAdoptJob(batchApi, coreApi, config.namespace, sandboxId, spec.ownerWorkflowId, job);
                     if (adopted.isErr()) return err(adopted.error);

@@ -21,6 +21,7 @@ import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToo
 import { unwrapOrThrow } from "../../lib/result.js";
 import type { WorkspaceRead, WorkspaceReadLineage, WorkspaceReadRecord } from "../../provenance/workspace-reads.js";
 import type { ListEntry, ReadFileResult, WorkspaceFilesystem } from "../../workspace/filesystem.js";
+import type { FromAnalysis } from "../../workspace/read-access.js";
 
 const DEFAULT_MAX_MATCHES = 50;
 const DEFAULT_MAX_MATCH_BYTES = 512;
@@ -60,8 +61,9 @@ type GrepOutput =
           pattern: string;
           matches: Match[];
           cap: { maxMatches: number; maxBytesPerLine: number };
+          fromAnalysis?: FromAnalysis;
       }
-    | { status: "ok"; path: string; pattern: string; matches: Match[] };
+    | { status: "ok"; path: string; pattern: string; matches: Match[]; fromAnalysis?: FromAnalysis };
 
 type GrepToolOutput = GrepOutput | WithToolCallRecord<GrepOutput, WorkspaceReadRecord>;
 
@@ -154,8 +156,7 @@ export function createGrepTool(
                     }
                 }
                 if (matches.length === before) return;
-                const noted = lineage?.readOf(filePath, read.kind === "ok" ? buf : null);
-                if (noted !== undefined) reads.push(noted);
+                if (lineage !== undefined) reads.push(lineage.readOf(read.target, read.kind === "ok" ? buf : null));
             }
 
             async function walk(dirPath: string, depth: number): Promise<void> {
@@ -197,8 +198,9 @@ export function createGrepTool(
                       pattern,
                       matches,
                       cap: { maxMatches: DEFAULT_MAX_MATCHES, maxBytesPerLine: DEFAULT_MAX_MATCH_BYTES },
+                      fromAnalysis: statResult.target?.fromAnalysis,
                   }
-                : { status: "ok" as const, path, pattern, matches };
+                : { status: "ok" as const, path, pattern, matches, fromAnalysis: statResult.target?.fromAnalysis };
             return ok(reads.length === 0 ? output : withToolCallRecord(output, { reads }));
         },
     });

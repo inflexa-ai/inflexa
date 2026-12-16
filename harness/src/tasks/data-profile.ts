@@ -1083,6 +1083,7 @@ export type DataProfileTriggerDeps = {
 export type DataProfileTriggerParams = {
     readonly auth: AuthContext;
     readonly analysisId: string;
+    readonly projectId: string;
     readonly inputSummary: StagedInputSummary;
     /** The thread that starts the profile. Present: the end of the profile is an item of its inbox. */
     readonly threadId?: string;
@@ -1094,12 +1095,12 @@ export type DataProfileTriggerParams = {
  * opaque auth; this passes that auth straight through and never inspects it.
  */
 export function authorizeDataProfile(deps: DataProfileTriggerDeps, params: DataProfileTriggerParams): ResultAsync<RunSession, GateRefusal> {
-    const { auth, analysisId } = params;
+    const { auth, analysisId, projectId } = params;
     return passGate(
         "RunAuthorizer.authorize",
         deps.runAuthorizer.authorize({
             auth,
-            scope: { kind: "analysis", analysisId },
+            scope: { kind: "analysis", analysisId, projectId },
             provenance: { agentId: DATA_PROFILE_AGENT_ID, callPath: [DATA_PROFILE_AGENT_ID] },
             frame: { runId: DATA_PROFILE_RUN_LITERAL, stepId: DATA_PROFILE_STEP_LITERAL },
         }),

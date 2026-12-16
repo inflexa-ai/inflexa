@@ -30,7 +30,7 @@ import { createExecuteCommandTool } from "../workspace/execute-command.js";
 import { createGrepTool } from "../workspace/grep.js";
 import { createListFilesTool } from "../workspace/list-files.js";
 import { createReadFileTool } from "../workspace/read-file.js";
-import { showFileTool } from "../workspace/show-file.js";
+import { createShowFileTool } from "../workspace/show-file.js";
 import { createShowPlanTool } from "../workspace/show-plan.js";
 import { createReadPlanTool } from "../workspace/read-plan.js";
 import { createWorkspaceSearchTool } from "../workspace/workspace-search.js";
@@ -48,6 +48,8 @@ import type { EmbeddingProvider } from "../../providers/types.js";
 import type { SandboxRef } from "../../sandbox/types.js";
 import type { WorkspaceMutator } from "../workspace/mutator.js";
 import type { Tool } from "../define-tool.js";
+
+const showFileTool = createShowFileTool(makeFakeWorkspaceFs());
 
 /** A dep member describeCall never reaches. */
 function refuse(dep: string): never {

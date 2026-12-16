@@ -65,7 +65,7 @@ function statementPool(): { pool: Querier; statements: Array<{ text: string; val
 function runSession(analysisId = ANALYSIS_ID): RunSession {
     return {
         identity: { user: "u-1" },
-        scope: { kind: "analysis", analysisId },
+        scope: { kind: "analysis", analysisId, projectId: "p1" },
         provenance: { agentId: "data-profiler", callPath: ["data-profiler"] },
         runFrame: { runId: "data-profile", stepId: "profile" },
         auth: makeLocalAuth(),
@@ -170,7 +170,8 @@ describe("the data profile — the keys of its usage records", () => {
             );
         }
 
-        const keysOf = (analysisId: string): string[] => records.filter((record) => record.scope.analysisId === analysisId).map((record) => record.recordKey);
+        const keysOf = (analysisId: string): string[] =>
+            records.filter((record) => record.scope.kind === "analysis" && record.scope.analysisId === analysisId).map((record) => record.recordKey);
         expect(keysOf(ANALYSIS_ID).length).toBeGreaterThan(0);
         expect(keysOf(OTHER_ANALYSIS_ID).length).toBeGreaterThan(0);
         expect(keysOf(OTHER_ANALYSIS_ID).filter((key) => keysOf(ANALYSIS_ID).includes(key))).toEqual([]);

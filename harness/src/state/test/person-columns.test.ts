@@ -144,8 +144,9 @@ describe("the person columns", () => {
             "SELECT data_profile_user_id FROM cortex_analysis_state WHERE analysis_id = 'a1'",
         );
         expect(state.rows[0]?.data_profile_user_id).toBeNull();
-        const pause = await pool.query<{ user_id: string | null }>("SELECT user_id FROM cortex_paused_work WHERE workflow_id = 'w1'");
-        expect(pause.rows[0]?.user_id).toBeNull();
+        // The end of the workflows of the earlier release deletes each paused row.
+        const pause = await pool.query("SELECT user_id FROM cortex_paused_work WHERE workflow_id = 'w1'");
+        expect(pause.rows).toEqual([]);
         const step = await pool.query<{ usage: unknown }>("SELECT usage FROM cortex_step_executions WHERE step_id = 's1'");
         expect(step.rows[0]?.usage).toBeNull();
     });

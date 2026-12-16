@@ -9,7 +9,7 @@ import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { runAgentHandleOf } from "../agents/run-agent.js";
-import { scopeResource } from "../auth/types.js";
+import { analysisScopeOf, scopeResource } from "../auth/types.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import type { Querier } from "../state/db.js";
 import { runsOfName, stepEventPassed, stepStatusOf, subscribeThread, watchStep, type StepWatchEvent } from "../state/run-subscriptions.js";
@@ -43,7 +43,7 @@ export function createWatchTool(pool: Querier): Tool<z.infer<typeof inputSchema>
         view: { input: (input) => input, result: (_input, result) => result },
         describeCall: (input) => (input.step === undefined ? input.run : `${input.run} ${input.step}`),
         execute: async (input, ctx): Promise<Result<WatchOutput, ToolError>> => {
-            const { analysisId, threadId } = ctx.session.scope;
+            const { analysisId, threadId } = analysisScopeOf(ctx.session.scope);
             if (threadId === undefined)
                 throw new Error(`watch runs only in a thread, and the analysis ${scopeResource(ctx.session.scope).resourceId} gave none.`);
             const runs = unwrapOrThrow(await runsOfName(pool, { analysisId, name: input.run.trim() }));

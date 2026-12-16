@@ -6,10 +6,11 @@ import type { FsError } from "../../lib/fs-result.js";
 import type { ListResult, ReadBytesResult, StatResult, ReadFileResult, WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { MAX_SCANNED_FILES, renderInputScanManifest, scanInputTree } from "../scan.js";
 import { presentFind } from "../../lib/present.js";
+import { ownTarget, refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
 
 const SESSION: AgentSession = {
     identity: { user: "scan-test" },
-    scope: { kind: "analysis", analysisId: "a1" },
+    scope: { kind: "analysis", analysisId: "a1", projectId: "p1" },
     provenance: { agentId: "scan-test", callPath: [] },
     auth: {},
 };
@@ -22,8 +23,9 @@ function okAsync<T>(value: T): ResultAsync<T, FsError> {
 function fakeFs(paths: readonly string[], bytesFor: (path: string) => Buffer = () => Buffer.alloc(0)): WorkspaceFilesystem {
     const set = new Set(paths);
     return {
+        readAccess: refusingReadAccess,
         readFile: () => okAsync<ReadFileResult>({ kind: "not_found" }),
-        readBytes: ({ path }) => okAsync<ReadBytesResult>(set.has(path) ? { kind: "ok", bytes: bytesFor(path) } : { kind: "not_found" }),
+        readBytes: ({ path }) => okAsync<ReadBytesResult>(set.has(path) ? { kind: "ok", bytes: bytesFor(path), target: ownTarget(path) } : { kind: "not_found" }),
         stat: () => okAsync<StatResult>({ kind: "not_found" }),
         list: ({ path }) => {
             const prefix = path === "" ? "" : `${path}/`;

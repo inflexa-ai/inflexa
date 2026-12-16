@@ -19,6 +19,7 @@ import type { Tool, ToolContext } from "../../define-tool.js";
 import type { ReportSessionStateGateway, SessionStateLoad } from "../../report-authoring/authoring-tools.js";
 import { createRunScriptTool, type RunScriptOutput } from "../../script/run-script.js";
 import { createReportScriptTools } from "../script-tools.js";
+import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 
 const ANALYSIS = "analysis-001";
 const THREAD = "thread-r1";
@@ -54,7 +55,7 @@ function tools(syncSessionFile?: SyncSessionFile): Tool[] {
     const resolveWorkspaceRoot = (): Promise<string> => Promise.resolve(root);
     return createReportScriptTools({
         gateway: gateway(),
-        workspaceFs: createWorkspaceFilesystem({ resolveWorkspaceRoot }),
+        workspaceFs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot }),
         resolveWorkspaceRoot,
         derivations: {
             appendDerivation(_threadId: string, record: DerivationRecord): ResultAsync<AppendDerivationOutcome, DbError> {
@@ -69,7 +70,11 @@ function tools(syncSessionFile?: SyncSessionFile): Tool[] {
 }
 
 function ctx(invocationId = "toolu_1"): ToolContext {
-    return { ...makeToolContext().ctx, invocationId, session: makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, threadId: THREAD } }) };
+    return {
+        ...makeToolContext().ctx,
+        invocationId,
+        session: makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId: THREAD } }),
+    };
 }
 
 async function run(code: string, invocationId?: string): Promise<RunScriptOutput> {

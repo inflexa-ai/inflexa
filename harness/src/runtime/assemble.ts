@@ -36,6 +36,7 @@ import { createReportSessionRuntime, type ReportSessionRuntime } from "../app/re
 import { createNoopUsageRecorder } from "../billing/noop-usage-recorder.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
 import type { ReferenceDownloadOptions, ResolveRefStores } from "../config/environment-stores.js";
+import type { ResolveProjectView } from "../workspace/project-view.js";
 import type { ResourcePolicy } from "../config/resource-limits.js";
 import { registerSubAgent, type SubAgentPauses, type SubAgentRegistrar } from "../loop/sub-agent.js";
 import { workPause } from "../workflows/pause.js";
@@ -52,12 +53,12 @@ import { registerSandboxStep, type SandboxStepDeps, type SandboxStepInput, type 
 import { registerDataProfileWorkflow, stopDataProfile, type DataProfileDeps, type DataProfileWorkflowInput } from "../tasks/data-profile.js";
 import { createCitationResolver, type CitationResolverConfig } from "../citations/resolve.js";
 import type { CitationResolver } from "../citations/types.js";
-import type { AuthContext, Identity } from "../auth/types.js";
+import type { AgentSession } from "../auth/types.js";
 import { createThreadStore } from "../memory/thread-store.js";
 import { createWorkingMemory } from "../memory/working-memory.js";
-import { createArtifactReadStore, createProductionResolver } from "../report-model/production-resolver.js";
+import { createArtifactReadStore, createProductionResolver, type OpenArtifact } from "../report-model/production-resolver.js";
 import { configureHostWorkers } from "../lib/host-workers.js";
-import type { ReferenceResolver } from "../report-model/reference-resolver.js";
+import type { ReferenceResolver, ReportResolverScope } from "../report-model/reference-resolver.js";
 import { createReportVersionStore } from "../state/report-versions.js";
 import { createToolOutputStore } from "../state/tool-outputs.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
@@ -148,6 +149,7 @@ export type ConversationAssemblyDeps = Omit<
     | "referenceDownloads"
     | "inbox"
     | "instances"
+    | "resolveProjectView"
     | "runModels"
     | "runAgent"
 > & {
@@ -158,20 +160,10 @@ export type ConversationAssemblyDeps = Omit<
 };
 
 /**
- * What binds one reference resolver: the analysis whose pinned artifacts it reads, and the identity and the
- * auth of the tool call that reads them. A resolver serves one analysis, thus the report tools build one for
- * each call.
- */
-export type ReportResolverScope = {
-    readonly analysisId: string;
-    readonly identity: Identity;
-    readonly auth: AuthContext;
-};
-
-/**
  * The factory that gives the reference resolver of one report tool call. The harness wires the production
  * realization, and an embedder can bind its own at its composition root.
  */
+export type { ReportResolverScope } from "../report-model/reference-resolver.js";
 export type MakeReportReferenceResolver = (scope: ReportResolverScope) => Promise<ReferenceResolver>;
 
 export type McpRuntimeOptions = {
@@ -182,6 +174,11 @@ export type McpRuntimeOptions = {
 };
 
 export type CoreRuntimeDeps = {
+    /**
+     * The read view of a session: the sources of its project and the other analyses that its person can read. The
+     * harness ships no realization: each embedder gives the view of its own project model and access control.
+     */
+    readonly resolveProjectView: ResolveProjectView;
     /**
      * The agent catalogs of the host: one catalog for each owner, with the agents, the skills, the templates, the
      * connector settings, the MCP servers, and the credentials of that owner. The harness reads a catalog when it uses
@@ -432,7 +429,13 @@ export type CoreRuntime = {
         readonly openAsksOf: (analysisId: string) => Promise<RunAsk[]>;
         /** The open asks of the run agents of some runs, over the analyses, in one read. */
         readonly openAsksOfRuns: (runIds: readonly string[]) => Promise<RunAsk[]>;
-        readonly answerAsk: (input: { readonly runId: string; readonly askId: string; readonly reply: RunAskReply }) => Promise<RunAskAnswerOutcome>;
+        /** The answer of the launcher of the run, in the session of that person. Another person gets `refused`. */
+        readonly answerAsk: (input: {
+            readonly session: AgentSession;
+            readonly runId: string;
+            readonly askId: string;
+            readonly reply: RunAskReply;
+        }) => Promise<RunAskAnswerOutcome>;
     };
     /**
      * Approve a stored plan by its id and start its run with no model call. It runs over the deps that
@@ -517,6 +520,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         client: deps.sandbox.client,
         resourcePolicy: deps.resourcePolicy,
         resolveWorkspaceRoot: conversation.resolveWorkspaceRoot,
+        resolveProjectView: deps.resolveProjectView,
         runAuthorizer: conversation.runAuthorizer,
         idlePeriodMs: deps.sandbox.idlePeriodMs,
         pauseRetryDelaysMs,
@@ -645,6 +649,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         referenceDownloads,
         inbox: { kinds: inboxKinds, watches: threadWatches },
         instances,
+        resolveProjectView: deps.resolveProjectView,
         runAgent: runAgentDeps,
     });
 
@@ -663,13 +668,25 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     // The reference resolver of the report path, and its production wiring. A resolver reads
     // the pinned artifacts of one analysis, thus the factory binds one analysis and one caller
     // for each tool call. The cap gates the host read, and the resolver defaults it to 16 MiB.
-    const makeProductionReportResolver = async (scope: ReportResolverScope): Promise<ReferenceResolver> => {
-        return createProductionResolver({
-            workspaceRoot: await conversation.resolveWorkspaceRoot(scope.analysisId),
-            analysisId: scope.analysisId,
-            readCache: reportArtifactReads.forAnalysis(scope.analysisId),
-            cap: deps.reportHostReadCapBytes,
-        });
+    const makeProductionReportResolver = (scope: ReportResolverScope): Promise<ReferenceResolver> => {
+        const openArtifact: OpenArtifact = async (path, use) => {
+            const opened = await conversation.workspaceFs.readAccess.open(scope.session, path, { kind: "file" }, ({ handle, stats, target }) =>
+                use({ handle, stats, key: target.canonical }),
+            );
+            if (opened.isErr()) return { kind: "absent" };
+            return opened.value.kind === "ok"
+                ? { kind: "ok", value: opened.value.value }
+                : opened.value.kind === "out_of_scope"
+                  ? { kind: "refused" }
+                  : { kind: "absent" };
+        };
+        return Promise.resolve(
+            createProductionResolver({
+                openArtifact,
+                readCache: reportArtifactReads.forAnalysis(scope.analysisId),
+                cap: deps.reportHostReadCapBytes,
+            }),
+        );
     };
     const makeReportResolver = deps.makeReportReferenceResolver ?? makeProductionReportResolver;
 
@@ -721,6 +738,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         pool: conversation.pool,
         logger: conversation.logger,
         provenance: deps.provenance,
+        resolveProjectView: deps.resolveProjectView,
         agents: agentResolver,
         provider: conversation.provider,
         observer: conversation.observer,

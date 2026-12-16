@@ -25,6 +25,7 @@ import type { SandboxClient } from "../../../sandbox/client.js";
 import type { ExecResult, SandboxRef } from "../../../sandbox/types.js";
 import { EXEC_STREAM_BYTE_CAP } from "../result-bounds.js";
 import { healthySandboxTail } from "../../../agents/sandbox/__fixtures__/deps.js";
+import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 
 const ANALYSIS = "analysis-001";
 const RUN = "run-abc";
@@ -78,7 +79,7 @@ describe("mutate surface — end-to-end", () => {
             runId: RUN,
             stepId: STEP,
         });
-        const fs = createWorkspaceFilesystem({ resolveWorkspaceRoot: (id) => Promise.resolve(join(sessionsBasePath, id)) });
+        const fs = createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: (id) => Promise.resolve(join(sessionsBasePath, id)) });
         return { sandbox, workspaceRoot, workingDir, fs };
     }
 

@@ -36,7 +36,8 @@ type Waiting = {
 
 const waiting = DBOS.registerWorkflow(
     async (spec: Waiting): Promise<string | undefined> => {
-        const pause = workPause({ pool: rig.pool, ...spec, userId: spec.userId ?? null, emit: () => Promise.resolve() });
+        // The person of a run is its launcher, who alone resumes it: the person of `sessionOf` when the spec names none.
+        const pause = workPause({ pool: rig.pool, ...spec, userId: spec.userId ?? "u-1", emit: () => Promise.resolve() });
         return await pause.forCause({ kind: "host", reason: "payment_required" }, 0);
     },
     { name: "work-list-waiting" },
@@ -71,8 +72,8 @@ afterAll(async () => {
     await rig.drop();
 });
 
-function sessionOf(analysisId: string): Parameters<typeof work.resume>[0] {
-    return { identity: { user: "u-1" }, scope: { kind: "analysis", analysisId }, auth: makeLocalAuth() };
+function sessionOf(analysisId: string, user = "u-1"): Parameters<typeof work.resume>[0] {
+    return { identity: { user }, scope: { kind: "analysis", analysisId, projectId: "p1" }, auth: makeLocalAuth() };
 }
 
 async function startWaiting(spec: Waiting): Promise<string> {
@@ -189,7 +190,7 @@ describe("the person of each work, and the active work of a list of analyses", (
     async function startPause(spec: Waiting): Promise<string> {
         const workflowId = await startWaiting(spec);
         cleanups.push(async () => {
-            await work.resume(sessionOf(spec.analysisId), spec.workId);
+            await work.resume(sessionOf(spec.analysisId, spec.userId), spec.workId);
             await DBOS.retrieveWorkflow(workflowId).getResult();
         });
         await waitForPauseRow(workflowId);

@@ -14,6 +14,7 @@ import type { Pool } from "pg";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { makeFakeWorkspaceFs } from "../sandbox/__fixtures__/deps.js";
 import { readTurnContext } from "../../app/chat-turn.js";
+import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import { createThreadWatches, readThread, type ThreadEvent } from "../../app/thread-stream.js";
 import { createInMemoryCatalog, testCatalogServices } from "../../catalog/memory.js";
 import { defaultKindRegistry, renderItems } from "../../inbox/kinds.js";
@@ -33,6 +34,7 @@ import { createAgentTools } from "../../tools/agents.js";
 import { createPlannerRole } from "../../tools/research/generate-plan.js";
 import { createAgentInstances, renderRoster, type AgentInstances } from "../instances.js";
 import { fixedTurnAgent } from "../turn-agent.js";
+import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -80,7 +82,7 @@ function instancesOver(options: { readonly woken?: string[]; readonly stillRuns?
 function contextOf(scope: { analysisId: string; threadId: string }, invocationId: string): ToolContext {
     return {
         invocationId,
-        session: makeSession({ scope: { kind: "analysis", ...scope }, agentId: "conversation-agent", callPath: ["conversation-agent"] }),
+        session: makeSession({ scope: { kind: "analysis", projectId: "p1", ...scope }, agentId: "conversation-agent", callPath: ["conversation-agent"] }),
         signal: new AbortController().signal,
         callLock: createCallLock(),
         emit: () => undefined,
@@ -110,7 +112,7 @@ const plan = (request: string) => ({ role: "planner" as const, brief: `Plan this
 
 /** A planner instance of a thread, started outside a call. */
 const startPlanner = (instances: AgentInstances, scope: { analysisId: string; threadId: string }, startId = "start-1"): Promise<AgentInstance> =>
-    instances.start({ analysisId: scope.analysisId, parentThreadId: scope.threadId, kind: "planner", startId });
+    instances.start({ analysisId: scope.analysisId, projectId: "project-1", parentThreadId: scope.threadId, kind: "planner", startId });
 
 /** Run a tool call to its result. */
 const call = async (tool: Tool, input: unknown, ctx: ToolContext) => (await tool.execute(input, ctx))._unsafeUnwrap();
@@ -275,10 +277,16 @@ describe("the planner instance", () => {
 
     it("gives the roster of the thread as a context record, and no record for a thread with no instance", async () => {
         const scope = await conversation();
-        expect((await readTurnContext(pool, scope.analysisId, scope.threadId)).rosterContext).toBeUndefined();
+        const turnDeps = { pool, resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) };
+        const session = {
+            identity: { user: "u-1" },
+            scope: { kind: "analysis", analysisId: scope.analysisId, projectId: "project-1" },
+            auth: makeLocalAuth(),
+        } as const;
+        expect((await readTurnContext(turnDeps, session, scope.threadId)).rosterContext).toBeUndefined();
         await startPlanner(instancesOver(), scope);
 
-        const { rosterContext } = await readTurnContext(pool, scope.analysisId, scope.threadId);
+        const { rosterContext } = await readTurnContext(turnDeps, session, scope.threadId);
 
         expect(rosterContext).toBe(renderRoster(await instancesOver().instancesOf(scope.threadId)));
         expect(rosterContext).toContain("- planner-1: idle, 0 report(s)");
@@ -574,7 +582,7 @@ describe("the fixes of the review of the agent instances", () => {
         const ctx: ToolContext = {
             ...contextOf(scope, "call-1"),
             session: makeSession({
-                scope: { kind: "analysis", analysisId: scope.analysisId },
+                scope: { kind: "analysis", analysisId: scope.analysisId, projectId: "p1" },
                 agentId: "conversation-agent",
                 callPath: ["conversation-agent"],
             }),

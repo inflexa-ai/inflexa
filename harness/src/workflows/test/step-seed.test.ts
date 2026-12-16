@@ -30,6 +30,7 @@ import { buildCustomTemplateVersion } from "../../catalog/template-files.js";
 import type { AgentCatalogs, CatalogOwner } from "../../catalog/types.js";
 import type { ExecuteAnalysisDeps, ExecuteAnalysisInput } from "../execute-analysis.js";
 import { singleCatalog } from "../../catalog/owner.js";
+import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 
 const ANALYSIS_ID = "an-1";
 const RUN_ID = "run-1";
@@ -114,6 +115,7 @@ function deps(workspaceRoot: string, state: FakeState = {}, knowledge?: Knowledg
             return Promise.reject(new Error("sandboxStepCallable should not be invoked in the seed tests"));
         },
         resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
+        resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
         synthesisModel: "test-synthesis-model",
         runCharge: createNoopRunCharge(),
         runAuthorizer: {
@@ -215,7 +217,7 @@ function input(steps: readonly AnalysisStep[]): ExecuteAnalysisInput {
         agentByStepId: Object.fromEntries(steps.map((s) => [s.id, s.agent ?? "unknown"])),
         runSession: {
             identity: { user: "u-1" },
-            scope: { kind: "analysis", analysisId: ANALYSIS_ID },
+            scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1" },
             provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
             runFrame: { runId: RUN_ID },
             auth: makeLocalAuth(),
@@ -331,6 +333,37 @@ describe("composeStepSeed", () => {
         expect(prompt).toContain("QUESTION_T1S2");
         expect(prompt).not.toContain("Upstream results");
         expect(prompt).not.toContain("T1S1");
+    });
+
+    it("names each other analysis of the project map by its root and its quoted name", async () => {
+        const root = await makeWorkspace();
+        const view = { siblings: [{ analysisId: "B", name: "Cohort B" }], readable: { kind: "all" } } as const;
+
+        const { prompt } = await composeStepSeed({
+            input: input([planStep("T1S1")]),
+            stepId: "T1S1",
+            runId: RUN_ID,
+            deps: { ...deps(root), resolveProjectView: () => Promise.resolve(view) },
+        });
+
+        expect(prompt).toContain("[Project Map]");
+        expect(prompt).toContain('- /B "Cohort B"');
+        expect(prompt).not.toContain("More analyses of the project are readable");
+    });
+
+    it("names 50 other analyses, and states that more are readable, for a project with more analyses", async () => {
+        const root = await makeWorkspace();
+        const siblings = Array.from({ length: 50 }, (_, index) => ({ analysisId: `b${index}`, name: `Analysis ${index}` }));
+
+        const { prompt } = await composeStepSeed({
+            input: input([planStep("T1S1")]),
+            stepId: "T1S1",
+            runId: RUN_ID,
+            deps: { ...deps(root), resolveProjectView: () => Promise.resolve({ siblings, readable: { kind: "all" } }) },
+        });
+
+        expect(prompt.split("\n").filter((line) => line.startsWith("- /b"))).toHaveLength(50);
+        expect(prompt).toContain("More analyses of the project are readable");
     });
 
     it("omits a dependency that produced no summary rather than blocking the dispatch", async () => {
@@ -1000,7 +1033,9 @@ describe("composeStepSeed with the custom templates of the analysis", () => {
             for: (owner) => {
                 owners.push(owner);
                 return createInMemoryCatalog({
-                    templates: createInMemoryTemplateCatalog([myDe(owner.analysisId === ANALYSIS_ID ? "Notes of analysis one." : "Notes of analysis two.")]),
+                    templates: createInMemoryTemplateCatalog([
+                        myDe(owner.kind === "analysis" && owner.analysisId === ANALYSIS_ID ? "Notes of analysis one." : "Notes of analysis two."),
+                    ]),
                 });
             },
         };

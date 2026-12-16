@@ -248,8 +248,8 @@ describe("the reasoning effort of the configuration", () => {
 });
 
 describe("the session key on the wire", () => {
-    const stepSession = { ...makeSession({ scope: { kind: "analysis", analysisId: "a1" } }), runFrame: { runId: "r1", stepId: "s1" } };
-    const chatSession = makeSession({ scope: { kind: "analysis", analysisId: "a1", threadId: "t1" } });
+    const stepSession = { ...makeSession({ scope: { kind: "analysis", analysisId: "a1", projectId: "p1" } }), runFrame: { runId: "r1", stepId: "s1" } };
+    const chatSession = makeSession({ scope: { kind: "analysis", analysisId: "a1", projectId: "p1", threadId: "t1" } });
     const digestOf = (identifier: string): string => createHash("sha256").update(identifier).digest("base64url");
 
     it("sends the key as metadata.user_id on the anthropic arm", async () => {

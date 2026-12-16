@@ -139,7 +139,7 @@ describe("runLoop usage records — one per completed call", () => {
         expect(records[0]).toMatchObject({
             agentId: "test-agent",
             callPath: ["conversation-agent"],
-            scope: { kind: "analysis", analysisId: "analysis-001" },
+            scope: { kind: "analysis", analysisId: "analysis-001", projectId: "p1" },
             runId: "run-1",
             stepId: "step-a",
             // The id of the model that the run asked for, and the id that the response named.

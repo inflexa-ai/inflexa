@@ -122,6 +122,7 @@ export type SubAgentPauses = (work: SubAgentWork, waiter: PauseWaiter, emit: (pa
 
 /** The work of a child, from its input. A data profile runs under one constant frame and starts no child, thus it gives none. */
 function workOf(input: SubAgentInput<unknown>): SubAgentWork | undefined {
+    if (input.scope.kind !== "analysis") return undefined;
     const { analysisId, threadId } = input.scope;
     if (input.rootTurnId !== undefined) return { workId: input.rootTurnId, workKind: "turn", analysisId, threadId, userId: input.identity.user };
     const runFrame = input.runFrame;
@@ -173,7 +174,7 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
     const workflow = DBOS.registerWorkflow(
         async (input: SubAgentInput<P>): Promise<ChildEnd<R>> => {
             // A child of a chat turn reads the credential of its thread, thus a promoted child keeps it after its turn ended.
-            const threadId = input.scope.threadId;
+            const threadId = input.scope.kind === "analysis" ? input.scope.threadId : undefined;
             const key = input.rootTurnId === undefined || threadId === undefined ? undefined : { threadId, turnId: input.rootTurnId };
             // A child that a recovery runs in a new process finds no credential in the cache. An async function of the
             // host fills the cache here, and the sync reads of the child take it there. The read is not durable.

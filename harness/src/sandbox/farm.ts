@@ -24,6 +24,7 @@ import { z } from "zod";
 import { safeParseJsonAs } from "../lib/parse-json.js";
 import type { SandboxError } from "./sandbox-error.js";
 import type { FarmLocation, FarmSource } from "./types.js";
+import type { ResourceCoordinates } from "../auth/types.js";
 
 /** The one metadata file of a farm. */
 export const FARM_LOCK_FILE = "inflexa.lock";
@@ -128,10 +129,11 @@ export function readFarmLockFile(lockPath: string): Result<FarmLock, FarmLockErr
  * embedder — an `unavailable` result and a throw both refuse the call with
  * `farm_unavailable`, and the reason of the embedder rides in the error.
  */
-export async function resolveFarmSource(source: FarmSource, analysisId: string, op: string): Promise<Result<FarmLocation, SandboxError>> {
+export async function resolveFarmSource(source: FarmSource, resource: ResourceCoordinates, op: string): Promise<Result<FarmLocation, SandboxError>> {
     if (source.kind === "fixed") return ok(source.location);
+    const analysisId = resource.resourceId;
     try {
-        const resolution = await source.resolve(analysisId);
+        const resolution = await source.resolve(resource);
         if (resolution.kind === "unavailable") {
             return err({ type: "farm_unavailable", op, analysisId, reason: resolution.reason });
         }

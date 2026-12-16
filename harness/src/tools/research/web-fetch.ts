@@ -691,10 +691,12 @@ async function fetchOneUrl(rawUrl: string, deps: WebFetchToolDeps, ctx: ToolCont
                 output = okResultOf(base, fullText, undefined, shown);
             }
 
-            const analysisId = ctx.session.scope.analysisId;
+            const { scope } = ctx.session;
             // The shrink loop can cut a text that passed the 30,000-character cut, so the store decision reads the final shown length.
+            // The kept texts belong to an analysis, thus the profile of a source keeps none.
             let kept: WebFetchKept | undefined;
-            if (shown.length < fullText.length && deps.toolOutputStore !== undefined) {
+            if (shown.length < fullText.length && deps.toolOutputStore !== undefined && scope.kind === "analysis") {
+                const { analysisId } = scope;
                 const content = keptTextOf(fullText);
                 const ref = toolOutputRef(`${analysisId}:${ctx.invocationId}`);
                 const put = await deps.toolOutputStore.put({
@@ -702,7 +704,7 @@ async function fetchOneUrl(rawUrl: string, deps: WebFetchToolDeps, ctx: ToolCont
                     ref,
                     toolName: "web_fetch",
                     toolCallId: ctx.invocationId,
-                    threadId: ctx.session.scope.threadId,
+                    threadId: scope.threadId,
                     content,
                     totalLength: fullText.length,
                 });

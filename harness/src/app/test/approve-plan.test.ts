@@ -77,7 +77,7 @@ function doubles(over: { launchFails?: boolean } = {}) {
             authorizations.push(input);
             return okAsync({
                 identity: { user: "u-1" },
-                scope: { kind: "analysis", analysisId: ANALYSIS_ID },
+                scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1" },
                 provenance: { agentId: "approvePlan", callPath: ["approvePlan"] },
                 runFrame: { runId: "run-approve" },
                 auth: makeLocalAuth(),
@@ -110,6 +110,7 @@ function depsOf(d: ReturnType<typeof doubles>, over: Partial<ApprovePlanDeps> = 
 const auth = makeLocalAuth();
 const input = ({ newestRunId = null, ...over }: Partial<Parameters<typeof approvePlan>[1]> = {}): Parameters<typeof approvePlan>[1] => ({
     analysisId: ANALYSIS_ID,
+    projectId: "p1",
     threadId: THREAD_ID,
     planId: PLAN_ID,
     newestRunId,
@@ -150,7 +151,7 @@ describe("approvePlan", () => {
 
         expect(d.authorizations).toHaveLength(1);
         expect(presentFirst(d.authorizations).auth).toBe(auth);
-        expect(presentFirst(d.authorizations).scope).toEqual({ kind: "analysis", analysisId: ANALYSIS_ID, threadId: THREAD_ID });
+        expect(presentFirst(d.authorizations).scope).toEqual({ kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1", threadId: THREAD_ID });
         expect(presentFirst(d.authorizations).provenance).toEqual({ agentId: "plan-approval", callPath: ["plan-approval"] });
     });
 

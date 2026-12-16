@@ -104,7 +104,7 @@ async function setup(
         provenance: { emitSessionEvent: (event) => events.push(event) },
         limits: opts.limits,
     });
-    const session = makeSession({ scope: { kind: "analysis", analysisId: "a1", threadId: "t1" } });
+    const session = makeSession({ scope: { kind: "analysis", analysisId: "a1", projectId: "p1", threadId: "t1" } });
     return {
         root,
         api,
@@ -218,7 +218,7 @@ describe("the ledger of a clone copy", () => {
                     return okAsync(undefined);
                 }),
             });
-            const session = makeSession({ scope: { kind: "analysis", analysisId: "a1", threadId: "t1" } });
+            const session = makeSession({ scope: { kind: "analysis", analysisId: "a1", projectId: "p1", threadId: "t1" } });
 
             const result = await tool.execute(
                 { repository: "acme/pipelines", directory: "rnaseq" },

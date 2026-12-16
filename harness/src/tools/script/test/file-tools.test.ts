@@ -24,6 +24,7 @@ import type { RefStoreDeps } from "../../sandbox/ref-mounts.js";
 import { createRunScriptTool } from "../run-script.js";
 import { createScriptScratch, type ScriptScratch } from "../scratch.js";
 import type { SessionFileWrite } from "../../../workspace/session-files.js";
+import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 
 const ANALYSIS = "analysis-001";
 const PARQUET_FIXTURE = fileURLToPath(new URL("../../../report-model/__fixtures__/sample.parquet", import.meta.url));
@@ -36,7 +37,11 @@ let scratch: ScriptScratch;
 let tools: Map<string, Tool>;
 
 function ctx(invocationId = "call-1"): ToolContext {
-    return { ...makeToolContext().ctx, invocationId, session: makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, threadId: THREAD } }) };
+    return {
+        ...makeToolContext().ctx,
+        invocationId,
+        session: makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId: THREAD } }),
+    };
 }
 
 function tool(id: string): Tool {
@@ -56,7 +61,7 @@ beforeEach(() => {
         sessionDir: conversationSessionDir,
         provenance: { emitSessionEvent: (event) => events.push(event) },
     });
-    const list = createScriptFileTools({ workspaceFs: createWorkspaceFilesystem({ resolveWorkspaceRoot }), resolveWorkspaceRoot, scratch });
+    const list = createScriptFileTools({ workspaceFs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot }), resolveWorkspaceRoot, scratch });
     tools = new Map(list.map((t) => [t.id, t]));
 });
 
@@ -99,9 +104,9 @@ describe("read_pdf", () => {
         writeFileSync(join(root, "data/inputs/f1/paper.pdf"), bytes);
         const collector = new ProvenanceCollector({ stepId: "s1", runId: "r1" });
         const resolveWorkspaceRoot = (): Promise<string> => Promise.resolve(root);
-        const lineage = createWorkspaceReadLineage({ collector, workspaceRoot: root, analysisId: ANALYSIS, workingDir: join(root, "runs/r1/s1") });
+        const lineage = createWorkspaceReadLineage({ collector, analysisId: ANALYSIS });
         const script = createRunScriptTool([
-            createReadPdfTool({ workspaceFs: createWorkspaceFilesystem({ resolveWorkspaceRoot }), resolveWorkspaceRoot, lineage }),
+            createReadPdfTool({ workspaceFs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot }), resolveWorkspaceRoot, lineage }),
         ]);
 
         const code = 'return (await tools.read_pdf({ path: "data/inputs/f1/paper.pdf" })).totalPages;';
@@ -274,7 +279,7 @@ describe("a reference file", () => {
 
     function refTool(refStores: RefStoreDeps, id: string): Tool {
         const resolveWorkspaceRoot = (): Promise<string> => Promise.resolve(root);
-        const list = createScriptFileTools({ workspaceFs: createWorkspaceFilesystem({ resolveWorkspaceRoot }), resolveWorkspaceRoot, scratch, refStores });
+        const list = createScriptFileTools({ workspaceFs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot }), resolveWorkspaceRoot, scratch, refStores });
         const found = list.find((t) => t.id === id);
         if (found === undefined) throw new Error(`no tool ${id}`);
         return found;

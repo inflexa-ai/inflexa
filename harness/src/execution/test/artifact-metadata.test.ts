@@ -25,6 +25,7 @@ import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
 
 import { generateFileMetadata, submittedDescriptions, type ArtifactForMetadata, type GenerateFileMetadataOptions } from "../artifact-metadata.js";
 import { presentAt, presentFind } from "../../lib/present.js";
+import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 
 /** A reply that calls `submit_file_metadata` with `files`. */
 function submitCall(id: string, files: unknown[]): ScriptedReply {
@@ -211,7 +212,7 @@ describe("generateFileMetadata", () => {
         const outDir = join(stepDir, "output");
         await mkdir(outDir, { recursive: true });
         await writeFile(join(outDir, "a.csv"), "gene,count\nTP53,42\n");
-        const fs = createWorkspaceFilesystem({ resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)) });
+        const fs = createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)) });
 
         const { provider, calls } = scriptedModel([
             // Inspect the real file before describing.

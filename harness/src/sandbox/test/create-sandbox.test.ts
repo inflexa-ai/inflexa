@@ -57,7 +57,7 @@ describe("precreateStepTree — step-tree access mode", () => {
         analysisId: "an-1",
         recordTail: RECORD_TAIL,
     };
-    const deps = (stepTreeAccess?: "world-writable") => ({ resolveWorkspaceRoot: () => Promise.resolve(root), stepTreeAccess });
+    const deps = (stepTreeAccess?: "world-writable") => ({ ownRoot: root, stepTreeAccess });
     const stepDir = () => join(root, "runs", "run-1", "step-a");
     const workDir = () => join(stepDir(), "work");
     /** POSIX permission bits, with the file-type bits masked off. */
@@ -139,7 +139,7 @@ describe("precreateRecordDir — the records directory of the lease", () => {
     });
 
     const coords: MountPlanCoords = { runId: "run-1", stepId: "step-a", analysisId: "an-1", recordTail: RECORD_TAIL };
-    const deps = (stepTreeAccess?: "world-writable") => ({ resolveWorkspaceRoot: () => Promise.resolve(root), stepTreeAccess });
+    const deps = (stepTreeAccess?: "world-writable") => ({ ownRoot: root, stepTreeAccess });
     const modeOf = async (p: string): Promise<number> => (await stat(p)).mode & 0o777;
 
     test("makes the records directory under the workspace root, also for a read-only sandbox", async () => {
@@ -178,7 +178,6 @@ describe("createSandboxClient — the k8s libs root threading", () => {
                 env: { backend: "k8s", namespace: "sandbox" },
                 image: "sandbox-base:latest",
                 resourceLimits: { maxCpu: 8, maxMemoryGb: 32, maxGpuCount: 0 },
-                resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
                 sessionPvc: "cortex-sessions",
                 sessionPvcRoot: "/sessions",
                 libStorePvc: "cortex-libs",
@@ -205,7 +204,6 @@ describe("createSandboxClient — the required-store fact", () => {
     const base = {
         image: "sandbox-base:latest",
         resourceLimits: { maxCpu: 8, maxMemoryGb: 32, maxGpuCount: 0 },
-        resolveWorkspaceRoot: (id: string) => Promise.resolve(join("/sessions", id)),
     };
 
     test("the fact reaches both backend ops, so each gate can refuse instead of degrade", () => {
@@ -330,7 +328,6 @@ describe("createSandboxClient — a spawn failure is a value", () => {
                 env: { backend: "docker", namespace: "default" },
                 image: "sandbox-base:latest",
                 resourceLimits: { maxCpu: 8, maxMemoryGb: 32, maxGpuCount: 0 },
-                resolveWorkspaceRoot: () => Promise.resolve(root),
                 libStorePath: "/mnt/libs",
                 farmSource: { kind: "fixed", location: { farmPath: "/mnt/libs/farms/catalog" } },
                 packageStore: "required",
@@ -345,6 +342,7 @@ describe("createSandboxClient — a spawn failure is a value", () => {
                         ownerWorkflowId: "sandboxlease:an-1:run-1-0:1",
                         recordTail: RECORD_TAIL,
                         resources: { cpu: 1, memoryGb: 1 },
+                        readMounts: { ownRoot: root, sources: [], siblings: [] },
                     }),
                     keyedSandboxIdentity("run-1", "lease#1"),
                 )
@@ -389,6 +387,7 @@ describe("createSandboxClient — the executor fact", () => {
     const modeOf = async (p: string): Promise<number> => (await stat(p)).mode & 0o777;
 
     let root: string;
+    const ownSpawn = () => ({ ...SPAWN, readMounts: { ownRoot: root, sources: [], siblings: [] } });
     let captured: dockerClient.DockerClientConfig | null;
     let spy: ReturnType<typeof spyOn<typeof dockerClient, "createDockerSandboxOps">>;
     beforeEach(async () => {
@@ -409,11 +408,10 @@ describe("createSandboxClient — the executor fact", () => {
             env: { backend: "docker", namespace: "default" },
             image: "sandbox-base:latest",
             resourceLimits: { maxCpu: 8, maxMemoryGb: 32, maxGpuCount: 0 },
-            resolveWorkspaceRoot: () => Promise.resolve(root),
             farmSource: { kind: "fixed", location: { farmPath: "/mnt/libs/farms/catalog" } },
             executor,
         });
-        (await client.createSandbox(...splitSpawn(SPAWN), keyedSandboxIdentity("run-1", "lease#1")))._unsafeUnwrap();
+        (await client.createSandbox(...splitSpawn(ownSpawn()), keyedSandboxIdentity("run-1", "lease#1")))._unsafeUnwrap();
     };
     const workDir = (): string => join(root, "runs/run-1/step-a/work");
 
@@ -456,6 +454,7 @@ describe("createSandboxClient — the label hook", () => {
     const REF = { sandboxId: "sbx-1", host: "127.0.0.1", port: 8765, backend: "docker" as const };
 
     let root: string;
+    const ownSpawn = () => ({ ...SPAWN, readMounts: { ownRoot: root, sources: [], siblings: [] } });
     let calls: BackendCall[];
     let spy: ReturnType<typeof spyOn<typeof dockerClient, "createDockerSandboxOps">>;
     beforeEach(async () => {
@@ -479,13 +478,12 @@ describe("createSandboxClient — the label hook", () => {
             env: { backend: "docker", namespace: "default" },
             image: "sandbox-base:latest",
             resourceLimits: { maxCpu: 8, maxMemoryGb: 32, maxGpuCount: 0 },
-            resolveWorkspaceRoot: () => Promise.resolve(root),
             farmSource: { kind: "fixed", location: { farmPath: "/mnt/libs/farms/catalog" } },
             resolveSandboxLabels,
         });
 
     test("a client with no hook gives the backend no host labels", async () => {
-        (await clientWith().createSandbox(...splitSpawn(SPAWN), keyedSandboxIdentity("run-1", "lease#1")))._unsafeUnwrap();
+        (await clientWith().createSandbox(...splitSpawn(ownSpawn()), keyedSandboxIdentity("run-1", "lease#1")))._unsafeUnwrap();
         expect(calls).toHaveLength(1);
         expect(presentAt(calls, 0).hostLabels).toEqual({});
         // The spawn makes the records directory of the lease before the backend mounts it.
@@ -499,7 +497,7 @@ describe("createSandboxClient — the label hook", () => {
             return okAsync({ "example.com/tenant": "acme" });
         });
 
-        const [session, spec] = splitSpawn(SPAWN);
+        const [session, spec] = splitSpawn(ownSpawn());
         (await client.createSandbox(session, spec, keyedSandboxIdentity("run-1", "lease#1")))._unsafeUnwrap();
 
         expect(seen).toEqual([session]);
@@ -510,7 +508,7 @@ describe("createSandboxClient — the label hook", () => {
     test("a refused spawn gives labels_refused with the reason and the flag, makes no step tree, and calls no backend", async () => {
         const client = clientWith(() => errAsync({ reason: "no_funds", suspend: true }));
 
-        const refusal = (await client.createSandbox(...splitSpawn(SPAWN), keyedSandboxIdentity("run-1", "lease#1")))._unsafeUnwrapErr();
+        const refusal = (await client.createSandbox(...splitSpawn(ownSpawn()), keyedSandboxIdentity("run-1", "lease#1")))._unsafeUnwrapErr();
 
         expect(refusal).toEqual({ type: "labels_refused", op: "createSandbox", reason: "no_funds", suspend: true });
         expect(calls).toEqual([]);
@@ -539,7 +537,6 @@ describe("createSandboxClient — engine connection threading", () => {
                 image: "sandbox-base:latest",
                 resourceLimits: { maxCpu: 8, maxMemoryGb: 32, maxGpuCount: 0 },
                 farmSource: { kind: "fixed", location: { farmPath: "/tmp/inflexa-test-farm" } },
-                resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
                 engineSocketPath: socketPath,
             });
 
@@ -558,7 +555,6 @@ describe("createSandboxClient — the toolchain and the limits on the client", (
         env: { backend: "docker" as const, namespace: "" },
         image: "sandbox-base:latest",
         resourceLimits: { maxCpu: 8, maxMemoryGb: 32, maxGpuCount: 0 },
-        resolveWorkspaceRoot: (id: string) => Promise.resolve(join("/sessions", id)),
         farmSource: { kind: "fixed", location: { farmPath: "/store/farms/catalog" } } as const,
     };
 

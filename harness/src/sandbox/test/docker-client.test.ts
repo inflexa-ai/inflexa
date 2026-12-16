@@ -19,7 +19,7 @@ function fetchDouble(run: (input: string | URL | Request, init?: RequestInit) =>
 
 import { createDockerSandboxOps, ENGINE_CALL_TIMEOUT_MS, engineConnectionOptions, type DockerEngine } from "../docker-client.js";
 import { keyedSandboxIdentity } from "../identity.js";
-import type { FarmSource } from "../types.js";
+import type { FarmSource, SandboxReadMounts } from "../types.js";
 import { splitSpawn } from "../__fixtures__/spawn.js";
 import { presentAt, presentFind } from "../../lib/present.js";
 
@@ -63,6 +63,7 @@ type CreatedContainer = {
     image?: string;
     env: string[];
     binds: string[];
+    tmpfs?: Record<string, string>;
     labels?: Record<string, string>;
     workingDir?: string;
     platform?: string;
@@ -90,6 +91,7 @@ type CreateOpts = {
     Labels?: Record<string, string>;
     HostConfig?: {
         Binds?: string[];
+        Tmpfs?: Record<string, string>;
         CapDrop?: string[];
         CapAdd?: string[];
         SecurityOpt?: string[];
@@ -186,6 +188,7 @@ function stubDocker(): {
                 image: opts.Image,
                 env: opts.Env,
                 binds: opts.HostConfig?.Binds ?? [],
+                tmpfs: opts.HostConfig?.Tmpfs,
                 labels: opts.Labels,
                 workingDir: opts.WorkingDir,
                 platform: opts.platform,
@@ -230,7 +233,6 @@ describe("docker createSandbox — confinement", () => {
         const { docker, created } = stubDocker();
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             docker,
             fetch: okFetch,
@@ -265,7 +267,6 @@ describe("docker createSandbox — confinement", () => {
         const { docker, created, createdNetworks } = stubDocker();
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             docker,
             fetch: okFetch,
@@ -288,7 +289,6 @@ describe("docker createSandbox — confinement", () => {
         const { docker, created } = stubDocker();
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             libStorePath: libRoot,
             refStorePath: refsRoot,
@@ -324,7 +324,6 @@ describe("docker createSandbox — confinement", () => {
         const { docker, created } = stubDocker();
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             docker,
             fetch: okFetch,
@@ -348,7 +347,6 @@ describe("docker createSandbox — confinement", () => {
         const { docker, created } = stubDocker();
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             docker,
             fetch: okFetch,
@@ -372,7 +370,6 @@ describe("docker createSandbox — confinement", () => {
         const { docker, created } = stubDocker();
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             docker,
             fetch: okFetch,
@@ -393,14 +390,13 @@ describe("docker createSandbox — confinement", () => {
         const hostCpuinfo = [0, 1, 2, 3].map((n) => `processor\t: ${n}\nmodel name\t: Test CPU\n\n`).join("");
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join(wsRoot, id)),
             readHostCpuinfo: () => Promise.resolve(hostCpuinfo),
             farmSource,
             docker,
             fetch: okFetch,
         });
 
-        const ref = (await ops.createSandbox(...splitSpawn(META), keyedSandboxIdentity("run-1", "lease#1"), {}))._unsafeUnwrap();
+        const ref = (await ops.createSandbox(...splitSpawn(META, wsRoot), keyedSandboxIdentity("run-1", "lease#1"), {}))._unsafeUnwrap();
 
         // `parallel::detectCores()` greps /proc/cpuinfo and `os.cpu_count()` reads
         // the online list. Both files describe the host, thus a small file over
@@ -428,7 +424,6 @@ describe("docker createSandbox — confinement", () => {
         const logger = createCapturingLogger();
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join(wsRoot, id)),
             readHostCpuinfo: () => Promise.resolve(undefined),
             farmSource,
             docker,
@@ -436,7 +431,7 @@ describe("docker createSandbox — confinement", () => {
             logger,
         });
 
-        const ref = (await ops.createSandbox(...splitSpawn(META), keyedSandboxIdentity("run-1", "lease#1"), {}))._unsafeUnwrap();
+        const ref = (await ops.createSandbox(...splitSpawn(META, wsRoot), keyedSandboxIdentity("run-1", "lease#1"), {}))._unsafeUnwrap();
 
         const binds = sandboxOfCreated(created).binds;
         expect(binds).toContain(`${join(wsRoot, ".cpu", ref.sandboxId, "online")}:/sys/devices/system/cpu/online:ro`);
@@ -449,7 +444,6 @@ describe("docker createSandbox — confinement", () => {
         const logger = createCapturingLogger();
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join(wsRoot, "absent", id)),
             readHostCpuinfo: () => Promise.resolve("processor\t: 0\n\n"),
             farmSource,
             docker,
@@ -457,7 +451,7 @@ describe("docker createSandbox — confinement", () => {
             logger,
         });
 
-        (await ops.createSandbox(...splitSpawn(META), keyedSandboxIdentity("run-1", "lease#1"), {}))._unsafeUnwrap();
+        (await ops.createSandbox(...splitSpawn(META, join(wsRoot, "absent")), keyedSandboxIdentity("run-1", "lease#1"), {}))._unsafeUnwrap();
 
         // The sandbox still starts: the thread env limits each library, and only
         // the two base calls report the host.
@@ -493,7 +487,6 @@ describe("docker createSandbox — confinement", () => {
 
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             docker,
             fetch: okFetch,
@@ -510,7 +503,6 @@ describe("docker createSandbox — the exec token and the process limit", () => 
     const ops = (docker: DockerEngine) =>
         createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             docker,
             fetch: okFetch,
@@ -553,7 +545,6 @@ describe("docker createSandbox — the workload user from the executor fact", ()
     const opsWith = (docker: DockerEngine, executor: Parameters<typeof createDockerSandboxOps>[0]["executor"]) =>
         createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             executor,
             docker,
@@ -631,7 +622,6 @@ describe("docker createSandbox — the label set", () => {
         const { docker, created } = stubDocker();
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             docker,
             fetch: okFetch,
@@ -680,7 +670,6 @@ describe("docker createSandbox — mounts and platform", () => {
         const { docker, created } = stubDocker();
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             docker,
             fetch: okFetch,
@@ -707,7 +696,6 @@ describe("docker createSandbox — mounts and platform", () => {
         const { docker, created } = stubDocker();
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             platform: "linux/arm64",
             docker,
@@ -724,7 +712,6 @@ describe("docker createSandbox — mounts and platform", () => {
         const { docker, created } = stubDocker();
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             docker,
             fetch: okFetch,
@@ -740,7 +727,6 @@ describe("docker createSandbox — mounts and platform", () => {
         const { docker, created } = stubDocker();
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             libStorePath: libRoot,
             docker,
@@ -778,7 +764,6 @@ describe("docker createSandbox — mounts and platform", () => {
         const { docker, created } = stubDocker();
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             docker,
             fetch: okFetch,
@@ -809,7 +794,6 @@ describe("docker createSandbox — mounts and platform", () => {
         const { docker, created } = stubDocker();
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             docker,
             fetch: okFetch,
@@ -828,7 +812,6 @@ describe("docker createSandbox — mounts and platform", () => {
         const { docker, created } = stubDocker();
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             docker,
             fetch: okFetch,
@@ -845,7 +828,6 @@ describe("docker createSandbox — mounts and platform", () => {
         const { docker, created } = stubDocker();
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             docker,
             fetch: okFetch,
@@ -864,7 +846,6 @@ describe("docker createSandbox — mounts and platform", () => {
 
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             libStorePath: libRoot,
             docker,
@@ -885,7 +866,6 @@ describe("docker createSandbox — mounts and platform", () => {
 
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join(wsRoot, id)),
             farmSource,
             libStorePath: libRoot,
             docker,
@@ -893,7 +873,7 @@ describe("docker createSandbox — mounts and platform", () => {
             logger,
         });
 
-        (await ops.createSandbox(...splitSpawn(META), keyedSandboxIdentity("run-1", "lease#1"), {}))._unsafeUnwrap();
+        (await ops.createSandbox(...splitSpawn(META, wsRoot), keyedSandboxIdentity("run-1", "lease#1"), {}))._unsafeUnwrap();
 
         const warnings = logger.records.filter((r) => r.level === "warn");
         expect(warnings).toHaveLength(1);
@@ -908,7 +888,6 @@ describe("docker createSandbox — mounts and platform", () => {
 
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             libStorePath: libRoot,
             docker,
@@ -926,7 +905,6 @@ describe("docker createSandbox — mounts and platform", () => {
 
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             libStorePath: libRoot,
             docker,
@@ -945,7 +923,6 @@ describe("docker createSandbox — mounts and platform", () => {
 
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             libStorePath: libRoot,
             packageStore: "required",
@@ -978,7 +955,6 @@ describe("docker createSandbox — mounts and platform", () => {
 
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             libStorePath: libRoot,
             packageStore: "required",
@@ -1002,7 +978,6 @@ describe("docker createSandbox — mounts and platform", () => {
 
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             libStorePath: libRoot,
             docker,
@@ -1020,7 +995,6 @@ describe("docker createSandbox — mounts and platform", () => {
 
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource: {
                 kind: "per-analysis",
                 resolve: () => {
@@ -1043,7 +1017,6 @@ describe("docker createSandbox — mounts and platform", () => {
 
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource: { kind: "per-analysis", resolve: () => Promise.resolve({ kind: "unavailable", reason: "the store download is in progress" }) },
             libStorePath: libRoot,
             docker,
@@ -1065,7 +1038,6 @@ describe("docker createSandbox — mounts and platform", () => {
 
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource: {
                 kind: "per-analysis",
                 resolve: () => {
@@ -1090,11 +1062,10 @@ describe("docker createSandbox — mounts and platform", () => {
 
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource: {
                 kind: "per-analysis",
-                resolve: (analysisId) => {
-                    resolvedFor.push(analysisId);
+                resolve: (resource) => {
+                    resolvedFor.push(resource.resourceId);
                     return Promise.resolve({ kind: "available", location: { farmPath: farmDir } });
                 },
             },
@@ -1116,7 +1087,6 @@ describe("docker createSandbox — mounts and platform", () => {
 
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource: { kind: "fixed", location: { farmPath: farmDir, cachePath: cacheDir } },
             toolchainSource: "image",
             libStorePath: libRoot,
@@ -1145,7 +1115,6 @@ describe("docker createSandbox — mounts and platform", () => {
 
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             toolchainSource: "image",
             libStorePath: libRoot,
@@ -1169,6 +1138,40 @@ describe("docker createSandbox — mounts and platform", () => {
     });
 });
 
+describe("docker createSandbox — the sources and the sibling analyses", () => {
+    const SOURCE = { sourceId: "src-1", hostPath: "/staged/src-1" };
+    const SIBLING = { analysisId: "an-2", hostPath: "/sessions/an-2" };
+
+    async function sandboxWith(readMounts: Pick<SandboxReadMounts, "sources" | "siblings">): Promise<CreatedContainer> {
+        const { docker, created } = stubDocker();
+        const ops = createDockerSandboxOps({ image: "sandbox-base:latest", farmSource, docker, fetch: okFetch });
+        const spawn = { ...META, readMounts: { ownRoot: "/sessions/an-1", ...readMounts } };
+        (await ops.createSandbox(...splitSpawn(spawn), keyedSandboxIdentity("run-1", "lease#1"), {}))._unsafeUnwrap();
+        return sandboxOfCreated(created);
+    }
+
+    test("a source and a sibling bind read-only, and an empty read-only tmpfs covers the .sandbox of the sibling", async () => {
+        const sandbox = await sandboxWith({ sources: [SOURCE], siblings: [SIBLING] });
+
+        expect(sandbox.binds).toEqual([
+            "/sessions/an-1:/an-1:ro",
+            "/sessions/an-1/runs/run-1/step-a/work:/an-1/runs/run-1/step-a/work:rw",
+            recordsBind("/sessions/an-1"),
+            "/staged/src-1:/project/src-1:ro",
+            "/sessions/an-2:/an-2:ro",
+        ]);
+        expect(sandbox.tmpfs).toEqual({ "/an-2/.sandbox": "ro,size=4k" });
+        expect(envMapOf(sandbox).PROVENANCE_WATCH_DIRS).toBe("/an-1,/project,/an-2");
+    });
+
+    test("a spawn with no sibling gets no tmpfs", async () => {
+        const sandbox = await sandboxWith({ sources: [SOURCE], siblings: [] });
+
+        expect(sandbox.binds).toContain("/staged/src-1:/project/src-1:ro");
+        expect(sandbox.tmpfs).toBeUndefined();
+    });
+});
+
 describe("docker createSandbox — ref store re-check", () => {
     test("skips the /mnt/refs mount, creates no directory, and logs nothing when the configured store is missing at create time", async () => {
         const { docker, created } = stubDocker();
@@ -1178,7 +1181,6 @@ describe("docker createSandbox — ref store re-check", () => {
 
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join(wsRoot, id)),
             farmSource,
             refStorePath: missing,
             docker,
@@ -1186,7 +1188,7 @@ describe("docker createSandbox — ref store re-check", () => {
             logger,
         });
 
-        (await ops.createSandbox(...splitSpawn(META), keyedSandboxIdentity("run-1", "lease#1"), {}))._unsafeUnwrap();
+        (await ops.createSandbox(...splitSpawn(META, wsRoot), keyedSandboxIdentity("run-1", "lease#1"), {}))._unsafeUnwrap();
 
         expect(sandboxOfCreated(created).binds.some((b) => b.includes("/mnt/refs"))).toBe(false);
         // The harness must never materialize the bind source: a real bind would make Docker
@@ -1203,7 +1205,6 @@ describe("docker createSandbox — ref store re-check", () => {
 
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             refStorePath: installedLater,
             docker,
@@ -1228,7 +1229,6 @@ describe("docker createSandbox — ref store re-check", () => {
 
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             refStorePath: link,
             docker,
@@ -1246,7 +1246,6 @@ describe("docker teardown / isAlive", () => {
         const { docker, removed } = stubDocker();
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             docker,
             fetch: okFetch,
@@ -1261,7 +1260,6 @@ describe("docker teardown / isAlive", () => {
         const { docker } = stubDocker();
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             docker,
         });
@@ -1273,7 +1271,6 @@ describe("docker teardown / isAlive", () => {
         const { docker, running } = stubDocker();
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             docker,
         });
@@ -1301,7 +1298,6 @@ describe("docker teardown / isAlive", () => {
         const { docker, running, oomKilled } = stubDocker();
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             docker,
         });
@@ -1338,7 +1334,6 @@ describe("docker teardown / isAlive", () => {
 
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             docker: erroringDocker,
         });
@@ -1422,7 +1417,6 @@ describe("docker createSandbox — recovery reconciliation", () => {
     const reconcileOps = (docker: DockerEngine) =>
         createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             docker,
             fetch: okFetch,
@@ -1547,7 +1541,6 @@ describe("docker createSandbox — recovery reconciliation", () => {
 
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             docker,
             fetch: unhealthyFetch,
@@ -1585,7 +1578,6 @@ describe("docker createSandbox — an engine that does not answer", () => {
         try {
             const ops = createDockerSandboxOps({
                 image: "sandbox-base:latest",
-                resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
                 farmSource,
                 engineSocketPath: socketPath,
                 engineCallTimeoutMs: 100,
@@ -1607,7 +1599,6 @@ describe("docker createSandbox — engine connection", () => {
         const { docker, created } = stubDocker();
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
-            resolveWorkspaceRoot: (id) => Promise.resolve(join("/sessions", id)),
             farmSource,
             engineSocketPath: "/nonexistent/should-not-be-dialed.sock",
             docker,

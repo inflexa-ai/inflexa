@@ -131,8 +131,11 @@ export type UserOwner = { readonly kind: "user"; readonly userId: string; readon
 /** The catalog of the analysis of the session, and of its run for the work inside a run. */
 export type AnalysisOwner = { readonly kind: "analysis"; readonly analysisId: string; readonly runId?: string };
 
-/** The owner of a catalog: one of the two levels of the customization. `ownerOf` (`catalog/owner.ts`) selects it. */
-export type CatalogOwner = UserOwner | AnalysisOwner;
+/** The catalog of the profile of a source, which belongs to no analysis and to no person. */
+export type SourceOwner = { readonly kind: "source"; readonly sourceId: string };
+
+/** The owner of a catalog: one of the levels of the customization. `ownerOf` (`catalog/owner.ts`) selects it. */
+export type CatalogOwner = UserOwner | AnalysisOwner | SourceOwner;
 
 /** The session of the work that reads a catalog. The owner comes from it, and a host calls its stores under its credential. */
 export type CatalogSession = {

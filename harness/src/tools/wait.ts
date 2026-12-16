@@ -10,7 +10,7 @@ import { ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { runAgentHandleOf } from "../agents/run-agent.js";
-import { scopeResource } from "../auth/types.js";
+import { analysisScopeOf, scopeResource } from "../auth/types.js";
 import type { ThreadWatches } from "../app/thread-stream.js";
 import { readNewWakingItems, type InboxItem } from "../inbox/items.js";
 import type { KindRegistry } from "../inbox/kinds.js";
@@ -63,7 +63,7 @@ export function createWaitTool(deps: WaitToolDeps): Tool<z.infer<typeof inputSch
         view: { input: (input) => input, result: (_input, result) => result },
         describeCall: (input) => `${input.for.join(", ")}, ${input.timeoutSeconds} s`,
         execute: async (input, ctx): Promise<Result<WaitOutput, ToolError>> => {
-            const { threadId } = ctx.session.scope;
+            const { threadId } = analysisScopeOf(ctx.session.scope);
             if (threadId === undefined)
                 throw new Error(`wait runs only in a thread, and the analysis ${scopeResource(ctx.session.scope).resourceId} gave none.`);
             const targets = targetsOf(input.for);

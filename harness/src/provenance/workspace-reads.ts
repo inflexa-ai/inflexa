@@ -9,12 +9,13 @@
 import { createNoopLogger } from "../lib/console-logger.js";
 import { computeSha256 } from "../lib/fs-helpers.js";
 import type { Logger } from "../lib/logger.js";
-import { resolveWorkspacePath } from "../workspace/paths.js";
+import type { ReadTarget } from "../workspace/read-access.js";
 import type { ProvenanceCollector } from "./collector.js";
 
 /**
- * One file whose content a read tool gave to the agent. `path` is analysis-relative. `hash` and `size` are the SHA-256
- * and the byte count of the whole file, or `hash` is `null` when the tool held only a part of it.
+ * One file whose content a read tool gave to the agent. `path` is relative to the own tree, or the canonical path of a
+ * read under another root (`/project/{sourceId}/...`, `/{siblingId}/...`). `hash` and `size` are the SHA-256 and the
+ * byte count of the whole file, or `hash` is `null` when the tool held only a part of it.
  */
 export type WorkspaceRead = { readonly path: string; readonly hash: string; readonly size: number } | { readonly path: string; readonly hash: null };
 
@@ -22,33 +23,29 @@ export type WorkspaceRead = { readonly path: string; readonly hash: string; read
 export type WorkspaceReadRecord = { readonly reads: readonly WorkspaceRead[] };
 
 export type WorkspaceReadLineage = {
-    /** The read of `path`, as the tool gave it to the read seam. `wholeFile` is the bytes of the whole file, or `null` for a part. */
-    readOf(path: string, wholeFile: Buffer | null): WorkspaceRead | undefined;
+    /** The read of a decided target of the read seam. `wholeFile` is the bytes of the whole file, or `null` for a part. */
+    readOf(target: ReadTarget, wholeFile: Buffer | null): WorkspaceRead;
     /** Track the reads of one call in the collector of the step. */
     track(reads: readonly WorkspaceRead[]): void;
 };
 
 export type WorkspaceReadLineageDeps = {
     readonly collector: ProvenanceCollector;
-    readonly workspaceRoot: string;
     readonly analysisId: string;
-    /** The host base of a relative path, the same that the read tools give to the read seam. */
-    readonly workingDir: string;
     readonly logger?: Logger;
 };
 
 export function createWorkspaceReadLineage(deps: WorkspaceReadLineageDeps): WorkspaceReadLineage {
-    const { collector, workspaceRoot, analysisId, workingDir } = deps;
+    const { collector, analysisId } = deps;
     // The mount root of `execute_command`, thus a file that an exec and a read tool read is one input.
     const mountRoot = `/${analysisId}`;
     const logger = (deps.logger ?? createNoopLogger()).named("workspace-reads");
     return {
-        readOf(path, wholeFile) {
-            const resolved = resolveWorkspacePath({ workspaceRoot, analysisId, path, workingDir });
-            if (resolved.kind !== "ok") return undefined;
+        readOf(target, wholeFile) {
+            // The read of another root keeps its canonical path, thus the collector can classify it by its root.
+            const path = target.root.kind === "own" ? target.relative : target.canonical;
             // A hash of a part names no version of the file. Reconcile hashes the file from disk instead.
-            const relative = resolved.relative.split("\\").join("/");
-            return wholeFile === null ? { path: relative, hash: null } : { path: relative, hash: computeSha256(wholeFile), size: wholeFile.byteLength };
+            return wholeFile === null ? { path, hash: null } : { path, hash: computeSha256(wholeFile), size: wholeFile.byteLength };
         },
         track(reads) {
             for (const read of reads) {

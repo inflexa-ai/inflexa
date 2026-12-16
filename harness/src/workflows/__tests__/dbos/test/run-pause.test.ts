@@ -55,6 +55,7 @@ import { queryPausesOfWork, type PauseRecord } from "../../../../state/paused-wo
 import { reply, scriptedModel, text, type ScriptStep } from "../../../../testing.js";
 import { runExecuteAnalysisBody, type ExecuteAnalysisDeps, type ExecuteAnalysisResult } from "../../../execute-analysis.js";
 import { runSandboxStepBody, type SandboxStepDeps, type SandboxStepInput, type SandboxStepResult } from "../../../sandbox-step.js";
+import { EMPTY_PROJECT_VIEW } from "../../../../workspace/project-view.js";
 
 /** The deps of a work surface in this file: a local run authorizer, and the stops that a test does not reach. */
 const WORK_DEPS = {
@@ -165,6 +166,7 @@ function parentDeps(current: RunCase): ExecuteAnalysisDeps {
         embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
         sandboxStepCallable: sandboxStep,
         resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
+        resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
         workingMemory: createWorkingMemory(rig.pool),
         synthesisModel: "test-model",
         runCharge: current.runCharge,
@@ -216,7 +218,7 @@ const parent = DBOS.registerWorkflow(
                 synthesisEnabled: false,
                 runSession: {
                     identity: { user: "u-1" },
-                    scope: { kind: "analysis", analysisId: input.analysisId },
+                    scope: { kind: "analysis", analysisId: input.analysisId, projectId: "p1" },
                     provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
                     runFrame: { runId },
                     auth: makeLocalAuth(),
@@ -313,7 +315,7 @@ async function waitFor<T>(what: string, read: () => Promise<T | undefined>, time
 /** The one row of a pause of the run in the state `paused`. */
 async function waitForPause(current: RunCase, runId: string): Promise<PauseRecord> {
     return waitFor(`the pause of ${runId}`, async () => {
-        const rows = (await queryPausesOfWork(rig.pool, current.analysisId, runId))._unsafeUnwrap();
+        const rows = (await queryPausesOfWork(rig.pool, { analysisId: current.analysisId }, runId))._unsafeUnwrap();
         return rows.find((row) => row.state === "paused");
     });
 }
@@ -324,7 +326,7 @@ async function analysisStatus(analysisId: string): Promise<string | undefined> {
 }
 
 function sessionOf(analysisId: string): Parameters<ReturnType<typeof createWork>["resume"]>[0] {
-    return { identity: { user: "u-1" }, scope: { kind: "analysis", analysisId }, auth: makeLocalAuth() };
+    return { identity: { user: "u-1" }, scope: { kind: "analysis", analysisId, projectId: "p1" }, auth: makeLocalAuth() };
 }
 
 async function resume(current: RunCase, runId: string): Promise<void> {
@@ -358,7 +360,7 @@ describe("the pause of a run", () => {
 
         await expect(handle.getResult()).rejects.toThrow("has been cancelled");
         expect((await queryRun(rig.pool, runId))._unsafeUnwrap()?.status).toBe("canceled");
-        expect((await queryPausesOfWork(rig.pool, current.analysisId, runId))._unsafeUnwrap()).toEqual([]);
+        expect((await queryPausesOfWork(rig.pool, { analysisId: current.analysisId }, runId))._unsafeUnwrap()).toEqual([]);
         expect(await surface.list(current.analysisId)).toEqual([]);
     });
 
@@ -382,6 +384,14 @@ describe("the pause of a run", () => {
         expect((await DBOS.getWorkflowStatus(row.workflowId))?.status).toBe("PENDING");
         expect(current.ends).toEqual([]);
 
+        // Only the launcher resumes a run: a second person is refused, and the step still waits.
+        const other = { ...sessionOf(current.analysisId), identity: { user: "u-2" } };
+        expect(await createWork({ pool: rig.pool, ...WORK_DEPS }).resume(other, runId)).toEqual({
+            kind: "refused",
+            reason: "only the person who launched the run resumes it",
+        });
+        expect((await DBOS.getWorkflowStatus(row.workflowId))?.status).toBe("PENDING");
+
         await resume(current, runId);
         const result = await handle.getResult();
 
@@ -392,7 +402,7 @@ describe("the pause of a run", () => {
         expect(calls).toHaveLength((current.scripts.get("S2")?.calls.length ?? 0) + 1);
         expect(calls[1]?.prompt).toEqual(calls[0]?.prompt);
         expect((await queryRun(rig.pool, runId))._unsafeUnwrap()?.status).toBe("completed");
-        expect((await queryPausesOfWork(rig.pool, current.analysisId, runId))._unsafeUnwrap()).toEqual([]);
+        expect((await queryPausesOfWork(rig.pool, { analysisId: current.analysisId }, runId))._unsafeUnwrap()).toEqual([]);
         expect(current.ends).toEqual(["close:ok", "revoke:workflow-completed"]);
         expect(await analysisStatus(current.analysisId)).toBe("active");
     }, 60_000);
@@ -450,7 +460,7 @@ describe("the pause of a run", () => {
         const handle = await DBOS.startWorkflow(parent, { workflowID: runId })({ analysisId: current.analysisId, planId });
 
         const rows = await waitFor("the pauses of both steps", async () => {
-            const found = (await queryPausesOfWork(rig.pool, current.analysisId, runId))._unsafeUnwrap();
+            const found = (await queryPausesOfWork(rig.pool, { analysisId: current.analysisId }, runId))._unsafeUnwrap();
             return found.length === 2 ? found : undefined;
         });
         expect(rows.map((row) => row.waiter).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))).toEqual([
@@ -461,7 +471,7 @@ describe("the pause of a run", () => {
         expect(await createWork({ pool: rig.pool, ...WORK_DEPS }).resume(sessionOf(current.analysisId), runId)).toEqual({ kind: "resumed", workflows: 2 });
         const result = await handle.getResult();
         expect(result.status).toBe("completed");
-        expect((await queryPausesOfWork(rig.pool, current.analysisId, runId))._unsafeUnwrap()).toEqual([]);
+        expect((await queryPausesOfWork(rig.pool, { analysisId: current.analysisId }, runId))._unsafeUnwrap()).toEqual([]);
 
         for (const stepId of ["S1", "S2"]) {
             const child = (await queryStepsByRun(rig.pool, runId))._unsafeUnwrap().find((step) => step.stepId === stepId)?.childWorkflowId;
@@ -510,7 +520,7 @@ describe("the pause of a run", () => {
         expect(result.status).toBe("completed");
         expect(current.childStarts).toEqual(["S1"]);
         expect(ends).toEqual(["close:ok"]);
-        expect((await queryPausesOfWork(rig.pool, current.analysisId, runId))._unsafeUnwrap()).toEqual([]);
+        expect((await queryPausesOfWork(rig.pool, { analysisId: current.analysisId }, runId))._unsafeUnwrap()).toEqual([]);
     }, 60_000);
 
     it("a refused registration with the suspend flag pauses the step, and the step registers again after the resume", async () => {
@@ -545,7 +555,7 @@ describe("the pause of a run", () => {
 
         expect(result.status).toBe("completed");
         expect(order).toEqual(["register", "sync", "register", "sync"]);
-        expect((await queryPausesOfWork(rig.pool, current.analysisId, runId))._unsafeUnwrap()).toEqual([]);
+        expect((await queryPausesOfWork(rig.pool, { analysisId: current.analysisId }, runId))._unsafeUnwrap()).toEqual([]);
     }, 60_000);
 
     it("the text budget_exceeded in a failed request with the status 400 does not pause: the step fails", async () => {
@@ -559,7 +569,7 @@ describe("the pause of a run", () => {
         expect(result.status).toBe("failed");
         expect(result.failedSteps).toEqual(["S1"]);
         expect((await DBOS.getWorkflowStatus(runId))?.status).toBe("SUCCESS");
-        expect((await queryPausesOfWork(rig.pool, current.analysisId, runId))._unsafeUnwrap()).toEqual([]);
+        expect((await queryPausesOfWork(rig.pool, { analysisId: current.analysisId }, runId))._unsafeUnwrap()).toEqual([]);
         expect((await queryRun(rig.pool, runId))._unsafeUnwrap()?.status).toBe("failed");
         expect(current.ends).toEqual(["close:error", "revoke:workflow-failed"]);
         expect(await analysisStatus(current.analysisId)).toBe("active");

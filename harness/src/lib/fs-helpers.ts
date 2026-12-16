@@ -4,7 +4,7 @@
 
 import { createHash } from "node:crypto";
 import { constants as fsConstants, createReadStream } from "node:fs";
-import { access, mkdir, open, realpath } from "node:fs/promises";
+import { access, mkdir, open, realpath, type FileHandle } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
 import { isAllHex } from "./text.js";
 import { errorOf } from "./thrown.js";
@@ -29,6 +29,16 @@ export async function computeSha256File(filePath: string): Promise<string> {
         stream.on("end", () => resolve(`sha256:${hash.digest("hex")}`));
         stream.on("error", reject);
     });
+}
+
+/** {@link computeSha256File} over an open handle, from its first byte. The caller keeps the handle and closes it. */
+export async function computeSha256Handle(handle: FileHandle): Promise<string> {
+    const hash = createHash("sha256");
+    for await (const chunk of handle.createReadStream({ autoClose: false, start: 0 })) {
+        if (!(chunk instanceof Uint8Array)) throw new Error("a file stream with no encoding gave a chunk that is not bytes");
+        hash.update(chunk);
+    }
+    return `sha256:${hash.digest("hex")}`;
 }
 
 /**

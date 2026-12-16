@@ -44,6 +44,7 @@ import { capCodePoints, DETAIL_NEEDLE_MAX_LENGTH } from "../../loop/tool-detail.
 import { LIBS_CONTAINER_PATH } from "../../sandbox/mount-plan.js";
 import { readFarmLockFile, type FarmLock } from "../../sandbox/farm.js";
 import { IMAGE_PACKAGES_FILE, readImagePackagesFile, type ImagePackages } from "../../sandbox/image-packages.js";
+import { scopeResource, type ResourceCoordinates } from "../../auth/types.js";
 
 /**
  * Where the lock lives when the host mounts the farm at the same path the
@@ -531,7 +532,7 @@ export type InventoryRead = { readonly kind: "sections"; readonly sections: read
  * here, thus the census a model sees and the check a launch runs never
  * disagree about what the source holds.
  */
-export async function readInventorySections(deps: ListAvailablePackagesDeps, analysisId: string): Promise<InventoryRead> {
+export async function readInventorySections(deps: ListAvailablePackagesDeps, resource: ResourceCoordinates): Promise<InventoryRead> {
     // The image record merges in when the host can read a valid one. An absent
     // record and an invalid record both merge nothing, and neither is an
     // error: the record is an enrichment, and the farm or pool inventory stays
@@ -552,7 +553,7 @@ export async function readInventorySections(deps: ListAvailablePackagesDeps, ana
     }
     // Both farm container paths are tried when the host injects none, because
     // the path keys on the declared toolchain and this read carries none.
-    const farmLockFile = typeof deps.farmLockFile === "function" ? deps.farmLockFile(analysisId) : deps.farmLockFile;
+    const farmLockFile = typeof deps.farmLockFile === "function" ? deps.farmLockFile(resource) : deps.farmLockFile;
     let lock: FarmLock | null = null;
     for (const candidate of farmLockFile ? [farmLockFile] : DEFAULT_FARM_LOCK_FILES) {
         lock = readFarmLockFile(candidate).unwrapOr(null);
@@ -639,7 +640,7 @@ export function createListAvailablePackagesTool(deps: ListAvailablePackagesDeps 
             return "full package list";
         },
         execute: async (input, ctx): Promise<Result<PackagesResult, ToolError>> => {
-            const read = await readInventorySections(deps, ctx.session.scope.analysisId);
+            const read = await readInventorySections(deps, scopeResource(ctx.session.scope));
             // An unreadable inventory is an expected environment state — model it as an
             // `available: false` data variant telling the caller the set is UNKNOWN,
             // WITH the reason: without it, a structural fault (a damaged dependency

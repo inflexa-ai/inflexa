@@ -7,9 +7,24 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
 import type { PauseWaiter } from "../../contracts/chat-parts.js";
+import { Kysely, PostgresDialect } from "kysely";
+import type { Migration } from "kysely/migration";
+
 import { forgetMigrations, withSchema } from "../../__tests__/setup/postgres.js";
 import { initCortexState } from "../init.js";
-import { clearPause, clearPauses, clearPausesOfWork, queryPauses, queryPausesOfWork, recordPause, type PauseRecord } from "../paused-work.js";
+import { endTheSuspendedRuns } from "../migrations/20261028120100_end_the_suspended_runs.js";
+import { recordThePausedWork } from "../migrations/20261028120000_record_the_paused_work.js";
+import { recordTheWaiterOfAPause } from "../migrations/20261102120000_record_the_waiter_of_a_pause.js";
+import {
+    clearPause,
+    clearPauses,
+    clearPausesOfWork,
+    queryPauses,
+    queryPausesOfWork,
+    recordPause,
+    type AnalysisPauseRecord,
+    type PauseRecord,
+} from "../paused-work.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -22,7 +37,22 @@ afterEach(async () => {
     await drop();
 });
 
-function pause(overrides: Partial<PauseRecord> & Pick<PauseRecord, "workflowId">): PauseRecord {
+/**
+ * Run one migration over the schema of the test. The whole chain ends the work of an earlier release, and it deletes
+ * each paused row, thus a test of what one migration keeps runs that migration alone.
+ */
+async function runAlone(migration: Migration): Promise<void> {
+    const db = new Kysely<unknown>({
+        dialect: new PostgresDialect({ pool: { connect: () => pool.connect(), end: () => Promise.resolve(), options: pool.options } }),
+    });
+    try {
+        await migration.up(db);
+    } finally {
+        await db.destroy();
+    }
+}
+
+function pause(overrides: Partial<AnalysisPauseRecord> & Pick<PauseRecord, "workflowId">): AnalysisPauseRecord {
     return {
         workId: "run-1",
         workKind: "run",
@@ -42,7 +72,7 @@ async function record(...records: PauseRecord[]): Promise<void> {
 }
 
 async function workflowsOf(workId: string, analysisId = "a1"): Promise<string[]> {
-    return (await queryPausesOfWork(pool, analysisId, workId))._unsafeUnwrap().map((row) => row.workflowId);
+    return (await queryPausesOfWork(pool, { analysisId }, workId))._unsafeUnwrap().map((row) => row.workflowId);
 }
 
 describe("the rows of the paused work", () => {
@@ -62,23 +92,23 @@ describe("the rows of the paused work", () => {
         const host = pause({ workflowId: "wf-step" });
         await record(retrying, credential, host);
 
-        expect((await queryPausesOfWork(pool, "a1", "turn-1"))._unsafeUnwrap()).toEqual([retrying]);
-        expect((await queryPausesOfWork(pool, "a1", "profile-1"))._unsafeUnwrap()).toEqual([credential]);
-        expect((await queryPausesOfWork(pool, "a1", "run-1"))._unsafeUnwrap()).toEqual([host]);
+        expect((await queryPausesOfWork(pool, { analysisId: "a1" }, "turn-1"))._unsafeUnwrap()).toEqual([retrying]);
+        expect((await queryPausesOfWork(pool, { analysisId: "a1" }, "profile-1"))._unsafeUnwrap()).toEqual([credential]);
+        expect((await queryPausesOfWork(pool, { analysisId: "a1" }, "run-1"))._unsafeUnwrap()).toEqual([host]);
     });
 
     it("reads back the user of each row, and null for a row with no person", async () => {
         await record(pause({ workflowId: "wf-person", workId: "work-person", userId: "u1" }), pause({ workflowId: "wf-nobody", workId: "work-nobody" }));
 
-        expect((await queryPausesOfWork(pool, "a1", "work-person"))._unsafeUnwrap().map((row) => row.userId)).toEqual(["u1"]);
-        expect((await queryPausesOfWork(pool, "a1", "work-nobody"))._unsafeUnwrap().map((row) => row.userId)).toEqual([null]);
+        expect((await queryPausesOfWork(pool, { analysisId: "a1" }, "work-person"))._unsafeUnwrap().map((row) => row.userId)).toEqual(["u1"]);
+        expect((await queryPausesOfWork(pool, { analysisId: "a1" }, "work-nobody"))._unsafeUnwrap().map((row) => row.userId)).toEqual([null]);
     });
 
     it("replaces the user of a row that a new pause of the workflow rewrites", async () => {
         await record(pause({ workflowId: "wf-1", userId: "u1" }));
         await record(pause({ workflowId: "wf-1", userId: "u2" }));
 
-        expect((await queryPausesOfWork(pool, "a1", "run-1"))._unsafeUnwrap().map((row) => row.userId)).toEqual(["u2"]);
+        expect((await queryPausesOfWork(pool, { analysisId: "a1" }, "run-1"))._unsafeUnwrap().map((row) => row.userId)).toEqual(["u2"]);
     });
 
     it("reads back each kind of waiter", async () => {
@@ -104,7 +134,7 @@ describe("the rows of the paused work", () => {
 
         await record(again);
 
-        expect((await queryPausesOfWork(pool, "a1", "run-1"))._unsafeUnwrap()).toEqual([again]);
+        expect((await queryPausesOfWork(pool, { analysisId: "a1" }, "run-1"))._unsafeUnwrap()).toEqual([again]);
     });
 
     it("reads a row with a NULL waiter as a row with no waiter", async () => {
@@ -113,7 +143,7 @@ describe("the rows of the paused work", () => {
              VALUES ('wf-old', 'run-1', 'run', 'a1', 'paused', '{"kind":"outage"}', 0, 'pause:wf-old', NOW())`,
         );
 
-        const [row] = (await queryPausesOfWork(pool, "a1", "run-1"))._unsafeUnwrap();
+        const [row] = (await queryPausesOfWork(pool, { analysisId: "a1" }, "run-1"))._unsafeUnwrap();
 
         expect(row?.workflowId).toBe("wf-old");
         expect(row?.waiter).toBeUndefined();
@@ -122,7 +152,7 @@ describe("the rows of the paused work", () => {
     it("reads back the run session of the pause of a run, with the opaque auth of the host", async () => {
         const runSession = {
             identity: { user: "u-1" },
-            scope: { kind: "analysis", analysisId: "a1" },
+            scope: { kind: "analysis", analysisId: "a1", projectId: "p1" },
             provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
             runFrame: { runId: "run-1", stepId: "step-a" },
             auth: { credential: { kind: "mandate", mandateId: "m-1" }, orgId: "o-1" },
@@ -134,7 +164,7 @@ describe("the rows of the paused work", () => {
             [JSON.stringify(runSession)],
         );
 
-        const [row] = (await queryPausesOfWork(pool, "a1", "run-1"))._unsafeUnwrap();
+        const [row] = (await queryPausesOfWork(pool, { analysisId: "a1" }, "run-1"))._unsafeUnwrap();
         const stored: unknown = row?.runSession;
         expect(stored).toEqual(runSession);
     });
@@ -145,7 +175,7 @@ describe("the rows of the paused work", () => {
 
         await record(again);
 
-        expect((await queryPausesOfWork(pool, "a1", "run-1"))._unsafeUnwrap()).toEqual([again]);
+        expect((await queryPausesOfWork(pool, { analysisId: "a1" }, "run-1"))._unsafeUnwrap()).toEqual([again]);
     });
 
     it("lists the rows of one analysis, the oldest pause first", async () => {
@@ -213,6 +243,44 @@ describe("the rows of the paused work", () => {
     });
 });
 
+describe("the paused work of a source", () => {
+    it("stores and reads the pause of the profile of a source, and no list of the work of an analysis holds it", async () => {
+        const sourcePause: PauseRecord = {
+            ...pause({ workflowId: "wf-source", workId: "profile-src", workKind: "profile" }),
+            analysisId: undefined,
+            sourceId: "src-1",
+        };
+        await record(sourcePause, pause({ workflowId: "wf-analysis" }));
+
+        expect((await queryPausesOfWork(pool, { sourceId: "src-1" }, "profile-src"))._unsafeUnwrap()).toEqual([sourcePause]);
+        expect((await queryPausesOfWork(pool, { analysisId: "a1" }, "profile-src"))._unsafeUnwrap()).toEqual([]);
+        expect((await queryPauses(pool))._unsafeUnwrap().map((row) => row.workflowId)).toEqual(["wf-analysis"]);
+    });
+
+    it("refuses a row with no owner, a row with two owners, and a reserved source id", async () => {
+        const insert = (owner: string): Promise<unknown> =>
+            pool.query(
+                `INSERT INTO cortex_paused_work (workflow_id, work_id, work_kind, analysis_id, source_id, state, cause, attempt, topic, paused_at)
+                 VALUES ('wf-x', 'w', 'profile', ${owner}, 'paused', '{"kind":"credential"}', 0, 't', now())`,
+            );
+        await expect(insert("NULL, NULL")).rejects.toMatchObject({ constraint: "cortex_paused_work_owner_check" });
+        await expect(insert("'a1', 'src-1'")).rejects.toMatchObject({ constraint: "cortex_paused_work_owner_check" });
+        await expect(insert("NULL, 'project'")).rejects.toMatchObject({ constraint: "cortex_paused_work_source_id_check" });
+        await expect(insert("NULL, '..'")).rejects.toMatchObject({ constraint: "cortex_paused_work_source_id_check" });
+    });
+
+    it("keeps each row of an earlier release valid: the row of an analysis satisfies each check", async () => {
+        await pool.query(
+            `INSERT INTO cortex_paused_work (workflow_id, work_id, work_kind, analysis_id, state, cause, attempt, topic, paused_at)
+             VALUES ('wf-old', 'run-1', 'run', 'a1', 'paused', '{"kind":"credential"}', 0, 't', now())`,
+        );
+
+        await pool.query("ALTER TABLE cortex_paused_work VALIDATE CONSTRAINT cortex_paused_work_owner_check");
+        await pool.query("ALTER TABLE cortex_paused_work VALIDATE CONSTRAINT cortex_paused_work_source_id_check");
+        expect(await workflowsOf("run-1")).toEqual(["wf-old"]);
+    });
+});
+
 describe("the migration of the paused work", () => {
     it("makes the table and its indexes on a database that has none", async () => {
         await pool.query("DROP TABLE cortex_paused_work");
@@ -226,6 +294,7 @@ describe("the migration of the paused work", () => {
         expect(rows.map((row) => row.indexname)).toEqual([
             "cortex_paused_work_pkey",
             "idx_cortex_paused_work_analysis",
+            "idx_cortex_paused_work_source",
             "idx_cortex_paused_work_thread",
             "idx_cortex_paused_work_work",
         ]);
@@ -237,8 +306,7 @@ describe("the migration of the paused work", () => {
         await record(pause({ workflowId: "wf-1" }));
         await pool.query("ALTER TABLE cortex_paused_work DROP COLUMN waiter");
 
-        await forgetMigrations(pool);
-        await initCortexState(pool);
+        await runAlone(recordTheWaiterOfAPause);
 
         const { rows } = await pool.query<{ workflow_id: string; waiter: unknown }>("SELECT workflow_id, waiter FROM cortex_paused_work");
         expect(rows).toEqual([{ workflow_id: "wf-1", waiter: null }]);
@@ -247,8 +315,7 @@ describe("the migration of the paused work", () => {
     it("keeps the rows of a table that exists", async () => {
         await record(pause({ workflowId: "wf-1" }));
 
-        await forgetMigrations(pool);
-        await initCortexState(pool);
+        await runAlone(recordThePausedWork);
 
         expect(await workflowsOf("run-1")).toEqual(["wf-1"]);
     });
@@ -268,8 +335,7 @@ describe("the migration that ends the suspended runs", () => {
                ('run-canceled', 'a-suspended', 'executeAnalysis', 'canceled', '2026-10-03T00:00:00.000Z', '2026-10-03T01:00:00.000Z', 'external_cancel')`,
         );
 
-        await forgetMigrations(pool);
-        await initCortexState(pool);
+        await runAlone(endTheSuspendedRuns);
 
         const runs = await pool.query<{ run_id: string; status: string; completed_at: string | null; error: string | null }>(
             "SELECT run_id, status, completed_at, error FROM cortex_runs ORDER BY run_id",

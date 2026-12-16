@@ -629,6 +629,8 @@ export type StepBriefing = {
      * service does not hold the template. Read only when `template` is absent.
      */
     readonly templateNotRetrieved?: string;
+    /** The project map of the session of the run. Absent when the view could not be resolved at dispatch. */
+    readonly projectMap?: string;
 };
 
 /**
@@ -646,6 +648,7 @@ export function composeStepBriefing(briefing: StepBriefing): string {
         renderTemplateContract(briefing.template),
         renderMemory(briefing.memory),
         renderWorkspace(briefing.workspace),
+        briefing.projectMap,
         renderSandbox(),
         renderOrientation(briefing.profile, briefing.workspace.analysisId),
         renderUpstream(briefing.upstream),

@@ -984,7 +984,9 @@ export function plannerOfInvocation(
     // The census is read once for each call, at the first submit, from the same source as the census of the seed.
     let census: Promise<PackageResolver | undefined> | undefined;
     const readPackages = (analysisId: string): Promise<PackageResolver | undefined> => {
-        census ??= readInventorySections(deps, analysisId).then((read) => (read.kind === "sections" ? censusResolver(read.sections) : undefined));
+        census ??= readInventorySections(deps, { resourceType: "analysis", resourceId: analysisId }).then((read) =>
+            read.kind === "sections" ? censusResolver(read.sections) : undefined,
+        );
         return census;
     };
     const { terminal } = buildInnerTools(logger, memory, executorIdsOf(setup), readPackages, setup.templates);

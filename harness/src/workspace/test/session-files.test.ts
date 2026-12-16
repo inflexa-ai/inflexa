@@ -68,7 +68,7 @@ function scratchWith(syncSessionFile: SyncSessionFile) {
 }
 
 async function writeFile(syncSessionFile: SyncSessionFile, path: string, content: string): Promise<void> {
-    const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, threadId: THREAD } });
+    const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId: THREAD } });
     const mutator = mutatorWith(syncSessionFile);
     const result = await mutator.writeFile({ path, content, toolName: "write_file", invocationId: "inv-1", session });
     expect(result.status).toBe("ok");
@@ -78,7 +78,7 @@ async function writeFile(syncSessionFile: SyncSessionFile, path: string, content
 describe("each session file has a ledger row", () => {
     it("records a script and its derived file with no bound notice, owned by the thread of the scratch directory", async () => {
         const scratch = scratchWith(withSessionLedger(pool, createCapturingLogger(), undefined));
-        const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, threadId: THREAD } });
+        const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId: THREAD } });
 
         await scratch.saveScript({ session, invocationId: "call-9", code: "return 1;" });
         const written = await scratch.writeDerived({ session, invocationId: "call-9", name: "top.csv", content: "gene\nTP53\n" });
@@ -125,7 +125,7 @@ describe("each session file has a ledger row", () => {
 
     it("updates the hash, the size, and the owner of a write again, and keeps the first time", async () => {
         const sync = withSessionLedger(pool, createCapturingLogger(), undefined);
-        const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, threadId: THREAD } });
+        const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId: THREAD } });
         expect((await scratchWith(sync).writeDerived({ session, invocationId: "call-1", name: "top.csv", content: "a" })).status).toBe("written");
         const [first] = await ledger();
         const path = `${conversationSessionDir(THREAD)}/derived/top.csv`;
@@ -150,7 +150,7 @@ describe("each session file has a ledger row", () => {
     it("records a derived file again when the same bytes are already on disk", async () => {
         const sync = withSessionLedger(pool, createCapturingLogger(), undefined);
         const scratch = scratchWith(sync);
-        const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, threadId: THREAD } });
+        const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId: THREAD } });
         expect((await scratch.writeDerived({ session, invocationId: "call-1", name: "top.csv", content: "a" })).status).toBe("written");
         // The state after a crash between the landed file and its ledger write.
         await pool.query("DELETE FROM cortex_artifacts WHERE analysis_id = $1", [ANALYSIS]);

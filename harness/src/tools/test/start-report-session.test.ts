@@ -61,7 +61,7 @@ async function seedConversation(threadId: string, title: string | null): Promise
 /** A tool context whose scope names one conversation thread of the analysis. */
 function ctxForThread(threadId: string): ToolContext {
     const { ctx } = makeToolContext();
-    const scope: Scope = { kind: "analysis", analysisId: ANALYSIS, threadId };
+    const scope: Scope = { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId };
     return { ...ctx, session: { ...ctx.session, scope } };
 }
 
@@ -148,7 +148,7 @@ describe("the started part", () => {
     /** A tool context for one conversation thread, plus the record of its emitted events. */
     function watchedCtxForThread(threadId: string): { ctx: ToolContext; emitted: unknown[] } {
         const { ctx, emitted } = makeToolContext();
-        const scope: Scope = { kind: "analysis", analysisId: ANALYSIS, threadId };
+        const scope: Scope = { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId };
         return { ctx: { ...ctx, session: { ...ctx.session, scope } }, emitted };
     }
 
@@ -190,7 +190,7 @@ describe("a rerun of the call in a durable step", () => {
     /** A tool context for one conversation thread, plus the record of its emitted events. */
     function watchedCtxForThread(threadId: string): { ctx: ToolContext; emitted: unknown[] } {
         const { ctx, emitted } = makeToolContext();
-        const scope: Scope = { kind: "analysis", analysisId: ANALYSIS, threadId };
+        const scope: Scope = { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId };
         return { ctx: { ...ctx, session: { ...ctx.session, scope } }, emitted };
     }
 
@@ -235,7 +235,7 @@ describe("the refused arm", () => {
         await seedConversation("p1", "Parent");
         const { ctx } = makeToolContext();
 
-        const result = await run(INPUT, { ...ctx, session: { ...ctx.session, scope: { kind: "analysis", analysisId: ANALYSIS } } });
+        const result = await run(INPUT, { ...ctx, session: { ...ctx.session, scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1" } } });
 
         expect(result.outcome).toBe("refused");
         if (result.outcome !== "refused") return;

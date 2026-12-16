@@ -22,7 +22,15 @@ describe("the exports of the plan approval", () => {
     });
 
     it("types the input, the results, the refusals, and the part from the package root", () => {
-        const input: ApprovePlanInput = { analysisId: "a1", threadId: "t1", planId: "pln-0000000a", newestRunId: null, identity: { user: "u1" }, auth: {} };
+        const input: ApprovePlanInput = {
+            analysisId: "a1",
+            projectId: "p1",
+            threadId: "t1",
+            planId: "pln-0000000a",
+            newestRunId: null,
+            identity: { user: "u1" },
+            auth: {},
+        };
         const launch: PlanLaunch = { runId: "r1", started: true };
         const result: PlanApproval = { planId: input.planId, runId: launch.runId, started: launch.started, message: null };
         const launchRefusal: LaunchPlanRunRefusal = { type: "plan_not_found", planId: input.planId };

@@ -1,0 +1,232 @@
+/**
+ * The data profile of each source: the rows of `cortex_source_profiles`. A source profile belongs to no analysis and
+ * to no project, thus its row is keyed by the source alone.
+ *
+ * A trigger repeats two writes until one of them changes the row: {@link requestSourceProfile} sets the request flag
+ * of a `running` row, else {@link claimSourceProfile} claims the row and writes the id of the new workflow. The
+ * terminal write changes the row only when the row names its own workflow, and it gives back the flag that it
+ * cleared, thus a change during a profile starts one more attempt. Each write is one statement on one row.
+ *
+ * The times are `TIMESTAMPTZ` from the database clock, and each accessor gives them as ISO 8601 text.
+ */
+
+import { okAsync, type ResultAsync } from "neverthrow";
+
+import type { DataProfileResult } from "../contracts/data-profile.js";
+import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
+import type { Querier } from "./db.js";
+
+export type SourceProfileLifecycleStatus = "pending" | "running" | "completed" | "failed";
+
+export type SourceProfile = {
+    readonly sourceId: string;
+    readonly status: SourceProfileLifecycleStatus;
+    readonly error: string | null;
+    /** ISO 8601. */
+    readonly startedAt: string | null;
+    /** ISO 8601. */
+    readonly completedAt: string | null;
+    readonly result: DataProfileResult | null;
+    /** The DBOS workflow of the attempt that holds the row. */
+    readonly workflowId: string | null;
+    /** A change of the source came while the attempt ran, thus the attempt covers less than the source holds. */
+    readonly requested: boolean;
+};
+
+/**
+ * Outcome of a terminal write. `stamped: false` when the row does not name the workflow, or is not `running`.
+ * `requested` is the flag that the write cleared: when it is set, the workflow starts the next attempt.
+ */
+export type SourceProfileTerminalWrite =
+    | { readonly stamped: false }
+    | { readonly stamped: true; readonly requested: boolean; readonly startedAt: string; readonly completedAt: string };
+
+/**
+ * A claim commits before its workflow starts. Thus the orphan reconcile fails a claim whose workflow does not exist
+ * only past this age, and it never fails the claim of another trigger between its commit and its start.
+ */
+export const SOURCE_PROFILE_CLAIM_GRACE_MS = 60_000;
+
+const ORPHAN_ERROR = "The workflow of the profile ended, or it never started; the next trigger profiles the source again";
+
+/**
+ * The statuses of a DBOS workflow that still runs. The reconcile reads the row of `dbos.workflow_status` by its key,
+ * never by a pattern: a safe id can hold `_`, which `LIKE` reads as a wildcard.
+ */
+const ACTIVE_WORKFLOW_STATUSES = ["PENDING", "ENQUEUED", "DELAYED"] as const;
+
+/** The CHECKs of the table type the status, and only the harness writes the result, from a `DataProfileResult`. */
+type ProfileRow = {
+    source_id: string;
+    status: SourceProfileLifecycleStatus;
+    error: string | null;
+    started_at: Date | null;
+    completed_at: Date | null;
+    result: DataProfileResult | null;
+    workflow_id: string | null;
+    requested: boolean;
+};
+
+const COLUMNS = "source_id, status, error, started_at, completed_at, result, workflow_id, requested";
+
+function profileOf(row: ProfileRow): SourceProfile {
+    return {
+        sourceId: row.source_id,
+        status: row.status,
+        error: row.error,
+        startedAt: row.started_at?.toISOString() ?? null,
+        completedAt: row.completed_at?.toISOString() ?? null,
+        result: row.result,
+        workflowId: row.workflow_id,
+        requested: row.requested,
+    };
+}
+
+/** Set the request flag of a `running` row. `ok(false)`: the source has no `running` row, and the trigger claims it. */
+export function requestSourceProfile(pool: Querier, sourceId: string): ResultAsync<boolean, DbError> {
+    return tryMutation("sourceProfiles.request", async () => {
+        const { rowCount } = await pool.query({
+            text: "UPDATE cortex_source_profiles SET requested = true WHERE source_id = $1 AND status = 'running'",
+            values: [sourceId],
+        });
+        return (rowCount ?? 0) > 0;
+    });
+}
+
+/**
+ * Claim the row of a source for a new attempt: insert it, or move it from each state but `running` to `running`, and
+ * write the id of the workflow that the trigger starts next. The earlier result stays until the attempt replaces it.
+ * `ok(false)`: a `running` row holds the source, and the trigger sets its flag.
+ */
+export function claimSourceProfile(pool: Querier, sourceId: string, workflowId: string): ResultAsync<boolean, DbError> {
+    return tryMutation("sourceProfiles.claim", async () => {
+        const { rowCount } = await pool.query({
+            text: `INSERT INTO cortex_source_profiles AS p (source_id, status, started_at, workflow_id)
+                   VALUES ($1, 'running', clock_timestamp(), $2)
+                   ON CONFLICT (source_id) DO UPDATE SET
+                     status = 'running', error = NULL, started_at = EXCLUDED.started_at, completed_at = NULL,
+                     workflow_id = EXCLUDED.workflow_id, requested = false
+                   WHERE p.status <> 'running'`,
+            values: [sourceId, workflowId],
+        });
+        return (rowCount ?? 0) > 0;
+    });
+}
+
+type TerminalRow = { requested: boolean; started_at: Date; completed_at: Date };
+
+function terminalWriteOf(rows: readonly TerminalRow[]): SourceProfileTerminalWrite {
+    const row = rows[0];
+    return row === undefined
+        ? { stamped: false }
+        : { stamped: true, requested: row.requested, startedAt: row.started_at.toISOString(), completedAt: row.completed_at.toISOString() };
+}
+
+/**
+ * The terminal write of the workflow `workflowId`: it changes a `running` row that names this workflow, clears the
+ * request flag, and gives back the flag that it cleared. The lock of the read makes a trigger that sets the flag
+ * either come before the write, and the write gives the flag, or after it, and the trigger finds no `running` row.
+ */
+function settle(
+    pool: Querier,
+    op: string,
+    sourceId: string,
+    workflowId: string,
+    set: string,
+    values: readonly unknown[],
+): ResultAsync<SourceProfileTerminalWrite, DbError> {
+    return tryMutation(op, async () => {
+        const { rows } = await pool.query<TerminalRow>({
+            text: `WITH old AS (
+                       SELECT source_id, requested FROM cortex_source_profiles
+                       WHERE source_id = $1 AND workflow_id = $2 AND status = 'running'
+                       FOR UPDATE
+                   )
+                   UPDATE cortex_source_profiles AS p SET ${set}, completed_at = clock_timestamp(), requested = false
+                   FROM old WHERE p.source_id = old.source_id
+                   RETURNING old.requested, p.started_at, p.completed_at`,
+            values: [sourceId, workflowId, ...values],
+        });
+        return terminalWriteOf(rows);
+    });
+}
+
+/** Complete the attempt of `workflowId` with its result. See {@link settle}. */
+export function completeSourceProfile(
+    pool: Querier,
+    sourceId: string,
+    workflowId: string,
+    result: DataProfileResult,
+): ResultAsync<SourceProfileTerminalWrite, DbError> {
+    return settle(pool, "sourceProfiles.complete", sourceId, workflowId, "status = 'completed', error = NULL, result = $3::jsonb", [JSON.stringify(result)]);
+}
+
+/** Fail the attempt of `workflowId` with a reason. The earlier result stays. See {@link settle}. */
+export function failSourceProfile(pool: Querier, sourceId: string, workflowId: string, error: string): ResultAsync<SourceProfileTerminalWrite, DbError> {
+    return settle(pool, "sourceProfiles.fail", sourceId, workflowId, "status = 'failed', error = $3", [error]);
+}
+
+/**
+ * Complete the profile of a source with no staged file, with no workflow and no result. A `running` row keeps its
+ * attempt: `ok(false)`, and the trigger sets its flag instead.
+ */
+export function completeEmptySourceProfile(pool: Querier, sourceId: string): ResultAsync<boolean, DbError> {
+    return tryMutation("sourceProfiles.completeEmpty", async () => {
+        const { rowCount } = await pool.query({
+            text: `INSERT INTO cortex_source_profiles AS p (source_id, status, started_at, completed_at)
+                   VALUES ($1, 'completed', clock_timestamp(), clock_timestamp())
+                   ON CONFLICT (source_id) DO UPDATE SET
+                     status = 'completed', error = NULL, started_at = EXCLUDED.started_at, completed_at = EXCLUDED.completed_at,
+                     result = NULL, workflow_id = NULL, requested = false
+                   WHERE p.status <> 'running'`,
+            values: [sourceId],
+        });
+        return (rowCount ?? 0) > 0;
+    });
+}
+
+/** The rows of the given sources, in one statement, in the order of the source id. A source with no row is absent. */
+export function readSourceProfiles(pool: Querier, sourceIds: readonly string[]): ResultAsync<SourceProfile[], DbError> {
+    if (sourceIds.length === 0) return okAsync([]);
+    return tryQuery("sourceProfiles.read", async () => {
+        const { rows } = await pool.query<ProfileRow>({
+            text: `SELECT ${COLUMNS} FROM cortex_source_profiles WHERE source_id = ANY($1::text[]) ORDER BY source_id`,
+            values: [[...sourceIds]],
+        });
+        return rows.map(profileOf);
+    });
+}
+
+/** Delete the row of a source. `ok(false)`: the source has no row. */
+export function deleteSourceProfile(pool: Querier, sourceId: string): ResultAsync<boolean, DbError> {
+    return tryMutation("sourceProfiles.delete", async () => {
+        const { rowCount } = await pool.query({ text: "DELETE FROM cortex_source_profiles WHERE source_id = $1", values: [sourceId] });
+        return (rowCount ?? 0) > 0;
+    });
+}
+
+/**
+ * Fail each `running` row whose workflow ended, or whose workflow does not exist and whose claim is older than the
+ * grace, of one source, or of each source when `sourceId` is absent. Gives the ids of the sources that it failed.
+ * An embedder runs it after the recovery of DBOS, and the trigger runs it for its source before it sets the flag.
+ * A late terminal write of the failed workflow then changes nothing, because the next claim names another workflow.
+ */
+export function reconcileOrphanedSourceProfiles(
+    pool: Querier,
+    sourceId?: string,
+    graceMs: number = SOURCE_PROFILE_CLAIM_GRACE_MS,
+): ResultAsync<string[], DbError> {
+    return tryMutation("sourceProfiles.reconcileOrphaned", async () => {
+        const { rows } = await pool.query<{ source_id: string }>({
+            text: `UPDATE cortex_source_profiles AS p
+                   SET status = 'failed', error = $3, completed_at = clock_timestamp(), requested = false
+                   WHERE p.status = 'running' AND ($1::text IS NULL OR p.source_id = $1)
+                     AND COALESCE(
+                         (SELECT w.status <> ALL($4::text[]) FROM dbos.workflow_status w WHERE w.workflow_uuid = p.workflow_id),
+                         p.started_at < clock_timestamp() - make_interval(secs => $2::double precision / 1000))
+                   RETURNING p.source_id`,
+            values: [sourceId ?? null, graceMs, ORPHAN_ERROR, [...ACTIVE_WORKFLOW_STATUSES]],
+        });
+        return rows.map((row) => row.source_id).sort();
+    });
+}

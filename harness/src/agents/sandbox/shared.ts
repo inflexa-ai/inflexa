@@ -248,15 +248,8 @@ export function createSandboxAgent(deps: SandboxAgentDeps, spec: SandboxAgentSpe
     const systemPrompt = composeSystemPrompt(agentBody);
 
     const skillTools = Object.values(createSkillTools({ store: equipment.skillStore, skills: equipment.skills }));
-    // The working directory is the one of the read tools, thus a relative path resolves to the same file.
     const readLineage = deps.lineageCollector
-        ? createWorkspaceReadLineage({
-              collector: deps.lineageCollector,
-              workspaceRoot: deps.step.workspaceRoot,
-              analysisId: deps.step.analysisId,
-              workingDir: deps.step.allowedWritePrefix,
-              logger: deps.logger,
-          })
+        ? createWorkspaceReadLineage({ collector: deps.lineageCollector, analysisId: deps.step.analysisId, logger: deps.logger })
         : undefined;
     const workspaceTools = buildWorkspaceTools(deps, opts.readOnly ?? false, readLineage);
     // The profiler describes the input data, and it never needs a reference, thus only a step agent downloads.

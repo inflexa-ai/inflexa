@@ -32,7 +32,7 @@ import { unwrapOrThrow } from "../lib/result.js";
 import { errorMessageOf } from "../lib/thrown.js";
 import { textOf } from "../lib/unknown-text.js";
 import type { Querier } from "../state/db.js";
-import { queryPausesOfWork, type PauseRecord } from "../state/paused-work.js";
+import { pauseOwnerOf, queryPausesOfWork, type PauseRecord } from "../state/paused-work.js";
 import {
     activeLease,
     clearIdleMachine,
@@ -47,17 +47,20 @@ import {
     touchLease,
     tryGrant,
     wakeIdleLease,
+    type LeaseOwner,
     type LeaseRecord,
 } from "../state/sandbox-leases.js";
 import type { PersistedSandboxRef } from "../state/schema.js";
 import { pauseAtGate, workPause } from "../workflows/pause.js";
-import { tailWritePrefix, type ResolveWorkspaceRoot } from "../workspace/paths.js";
+import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
+import type { ResolveProjectView } from "../workspace/project-view.js";
 import type { SandboxClient } from "./client.js";
 import { noteExecOutcome, summarizeExec } from "./exec-outcome.js";
 import { saltedStepExecId } from "./exec.js";
 import { keyedSandboxIdentity } from "./identity.js";
-import { leaseRecordTail, leaseWorkflowIdOf } from "./lease-names.js";
-import { registerSandboxReconciler } from "./reconciler.js";
+import { LEASE_WORKFLOW_PREFIX, leaseRecordTail, leaseWorkflowIdOf } from "./lease-names.js";
+import { readMountsOf } from "./read-mounts.js";
+import { leaseRecordsDirOf, registerSandboxReconciler } from "./reconciler.js";
 import { SandboxFailure } from "./sandbox-error.js";
 import type { ExecEmit, ExecRequest, ExecResult, SandboxRef, ToolchainSource } from "./types.js";
 
@@ -107,6 +110,12 @@ export type LeaseBinding = {
     readonly leaseKey: string;
     /** The spawn session of a run step or of a data profile. It goes into the input of the lease workflow. */
     readonly session: SpawnSession;
+    /**
+     * The host root of the profile tree of the source of a source scope, `{root of the source}/profile`. The lease row
+     * records it, because the module and the reconciler remove the exec records of the lease from it with no session.
+     * A lease of an analysis scope resolves the root of its analysis, and it gives none.
+     */
+    readonly sourceRoot?: string;
     /** The work of the consumer. A pause of the lease workflow belongs to it. */
     readonly work: { readonly kind: WorkKind; readonly id: string };
     readonly spawn?: LeaseSpawnSpec;
@@ -164,6 +173,8 @@ export type SandboxLeasesConfig = {
     /** The budget of the grant. Absent: each lease gets its grant at once. */
     readonly resourcePolicy?: ResourcePolicy;
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
+    /** The view of the session of a lease, which decides the sources and the other analyses that a machine mounts. */
+    readonly resolveProjectView: ResolveProjectView;
     readonly runAuthorizer: RunAuthorizer;
     /** Default {@link DEFAULT_IDLE_PERIOD_MS}. */
     readonly idlePeriodMs?: number;
@@ -180,7 +191,7 @@ export type SandboxLeasesConfig = {
 type LeaseWorkflowInput = {
     readonly leaseWorkflowId: string;
     readonly leaseKey: string;
-    readonly analysisId: string;
+    readonly owner: LeaseOwner;
     readonly ownerWorkflowId: string;
     readonly work: { readonly kind: WorkKind; readonly id: string };
     readonly session: SpawnSession;
@@ -212,6 +223,30 @@ function machineEventKey(generation: number): string {
 
 function sameSize(a: ResourceSpec, b: ResourceSpec): boolean {
     return a.cpu === b.cpu && a.memoryGb === b.memoryGb && (a.gpu?.count ?? 0) === (b.gpu?.count ?? 0);
+}
+
+/** The owner of the lease of a binding: the analysis of its scope, or the source of its scope with the root of the source. */
+function leaseOwnerOf(binding: LeaseBinding): LeaseOwner {
+    const scope = binding.session.scope;
+    if (scope.kind === "analysis") return { analysisId: scope.analysisId };
+    if (binding.sourceRoot === undefined) throw new Error(`a lease of the source ${scope.sourceId} needs the root of the profile tree of the source`);
+    return { sourceId: scope.sourceId, rootPath: binding.sourceRoot };
+}
+
+/** The owner fields of a lease record, with no other field. */
+function ownerOfLease(lease: LeaseRecord): LeaseOwner {
+    return lease.analysisId !== undefined ? { analysisId: lease.analysisId } : { sourceId: lease.sourceId, rootPath: lease.rootPath };
+}
+
+/**
+ * The id of the lease workflow of one generation. A lease of a source has a prefix of its own, thus the purge of an
+ * analysis, which finds the lease workflows of the analysis by the prefix of its id, never finds a lease of a source
+ * whose id is the same text.
+ */
+function leaseWorkflowIdOfOwner(owner: LeaseOwner, leaseKey: string, generation: number): string {
+    return owner.analysisId !== undefined
+        ? leaseWorkflowIdOf(owner.analysisId, leaseKey, generation)
+        : `${LEASE_WORKFLOW_PREFIX}-source:${owner.sourceId}:${leaseKey}:${generation}`;
 }
 
 /** Run `fn` as a step when the caller is a workflow body, and inline when the caller is a step or no workflow. */
@@ -252,9 +287,8 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
         logger: config.logger,
     });
 
-    const removeRecords = async (analysisId: string, leaseKey: string): Promise<void> => {
-        const dir = tailWritePrefix({ workspaceRoot: await config.resolveWorkspaceRoot(analysisId), tail: leaseRecordTail(leaseKey) });
-        await rm(dir, { recursive: true, force: true });
+    const removeRecords = async (owner: LeaseOwner, leaseKey: string): Promise<void> => {
+        await rm(await leaseRecordsDirOf({ ...owner, leaseKey }, config.resolveWorkspaceRoot), { recursive: true, force: true });
     };
 
     const teardownQuietly = async (ref: SandboxRef, cause: MachineReplacementCause): Promise<void> => {
@@ -295,7 +329,7 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
             workId: input.work.id,
             workKind: input.work.kind,
             waiter: waiterOfLease(input),
-            analysisId: input.analysisId,
+            ...pauseOwnerOf(input.owner),
             userId: input.session.identity.user,
             // A host reads the streams of the work, not of the lease workflow. The wait of the consumer mirrors the pause.
             emit: () => Promise.resolve(),
@@ -323,7 +357,7 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
                 async () => {
                     const released = unwrapOrThrow(await releaseLease(pool, id, reason));
                     if (released?.machine !== undefined) await teardownQuietly(released.machine, "release");
-                    await removeRecords(input.analysisId, input.leaseKey);
+                    await removeRecords(input.owner, input.leaseKey);
                 },
                 { name: "lease.release" },
             );
@@ -337,6 +371,12 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
                 async (): Promise<SpawnOutcome> => {
                     const identity = keyedSandboxIdentity(input.session.runFrame.runId, `${id}#${machineGeneration}`);
                     const startedAt = Date.now();
+                    const ownRoot = input.owner.analysisId !== undefined ? await config.resolveWorkspaceRoot(input.owner.analysisId) : input.owner.rootPath;
+                    const readMounts = await readMountsOf(config, input.session, ownRoot);
+                    if (readMounts.isErr()) {
+                        log.warn("the view of the session could not be resolved for a machine", { failure: readMounts.error.kind });
+                        return { kind: "failed", detail: "the view of the project of the session could not be resolved" };
+                    }
                     const created = await client.createSandbox(
                         input.session,
                         {
@@ -347,6 +387,7 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
                             extraEnv: input.spawn.extraEnv === undefined ? undefined : { ...input.spawn.extraEnv },
                             readOnly: input.spawn.readOnly,
                             writableTail: input.spawn.writableTail,
+                            readMounts: readMounts.value,
                         },
                         identity,
                     );
@@ -583,7 +624,7 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
         mirror: NonNullable<LeaseBinding["emit"]>,
         mirrored: PauseRecord | undefined,
     ): Promise<PauseRecord | undefined> => {
-        const pauses = unwrapOrThrow(await queryPausesOfWork(pool, lease.analysisId, lease.workId));
+        const pauses = unwrapOrThrow(await queryPausesOfWork(pool, pauseOwnerOf(lease), lease.workId));
         const pause = pauses.find((row) => row.workflowId === lease.leaseWorkflowId);
         if (pause === undefined) {
             if (mirrored !== undefined) await mirrorEnd(lease, mirror, mirrored);
@@ -611,7 +652,7 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
         const input: LeaseWorkflowInput = {
             leaseWorkflowId: lease.leaseWorkflowId,
             leaseKey: lease.leaseKey,
-            analysisId: lease.analysisId,
+            owner: ownerOfLease(lease),
             ownerWorkflowId: lease.ownerWorkflowId,
             work: binding.work,
             session: binding.session,
@@ -629,13 +670,13 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
     /** Tell the lease workflow to end. A lease workflow in a pause reads no message, thus this ends it here. */
     const stopLease = async (lease: LeaseRecord): Promise<"ended" | "told"> => {
         const dbos = await engine();
-        const pauses = unwrapOrThrow(await queryPausesOfWork(pool, lease.analysisId, lease.workId));
+        const pauses = unwrapOrThrow(await queryPausesOfWork(pool, pauseOwnerOf(lease), lease.workId));
         if (pauses.some((row) => row.workflowId === lease.leaseWorkflowId)) {
             // A lease workflow that waits in a pause holds no machine, and it reads no message of the lease until a
             // resume. Thus the release ends it here.
             await dbos.cancelWorkflow(lease.leaseWorkflowId);
             unwrapOrThrow(await releaseLease(pool, lease.leaseWorkflowId, "released"));
-            await removeRecords(lease.analysisId, lease.leaseKey);
+            await removeRecords(ownerOfLease(lease), lease.leaseKey);
             const next = unwrapOrThrow(await oldestWaiting(pool));
             if (next !== undefined) await dbos.send(next, { kind: "capacity" } satisfies LeaseMessage, LEASE_TOPIC);
             return "ended";
@@ -671,12 +712,13 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
             }
             if (lease === undefined) {
                 const generation = unwrapOrThrow(await latestGeneration(pool, binding.leaseKey)) + 1;
+                const owner = leaseOwnerOf(binding);
                 unwrapOrThrow(
                     await requestLease(pool, {
-                        leaseWorkflowId: leaseWorkflowIdOf(binding.session.scope.analysisId, binding.leaseKey, generation),
+                        ...owner,
+                        leaseWorkflowId: leaseWorkflowIdOfOwner(owner, binding.leaseKey, generation),
                         leaseKey: binding.leaseKey,
                         generation,
-                        analysisId: binding.session.scope.analysisId,
                         ownerWorkflowId,
                         workKind: binding.work.kind,
                         workId: binding.work.id,

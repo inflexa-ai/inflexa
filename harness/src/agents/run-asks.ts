@@ -14,7 +14,7 @@ import type { KindRegistry } from "../inbox/kinds.js";
 import { putItemWith, type ItemPayload } from "../inbox/items.js";
 import { signalThreads } from "../inbox/thread-events.js";
 import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError } from "../lib/db-result.js";
-import { scopeResource } from "../auth/types.js";
+import { scopeResource, type AgentSession } from "../auth/types.js";
 import type { Querier } from "../state/db.js";
 import { defineTool, type Tool } from "../tools/define-tool.js";
 import { terminalTextSchema } from "../tools/terminal-text.js";
@@ -50,7 +50,9 @@ export type RunAskAnswerOutcome =
     | { readonly kind: "applied"; readonly text: string }
     | { readonly kind: "not_found" }
     | { readonly kind: "already_answered" }
-    | { readonly kind: "invalid"; readonly error: string };
+    | { readonly kind: "invalid"; readonly error: string }
+    /** The person of the answer did not launch the run. Only the launcher of a run answers its asks. */
+    | { readonly kind: "refused" };
 
 const OpenAskRowSchema = z.object({
     run_id: z.string(),
@@ -120,16 +122,19 @@ const AnsweredRowSchema = z.object({
     instance_generation: z.number(),
     pending_ask_id: z.string().nullable(),
     pending_ask_detail: RunAskDetailSchema.nullable(),
+    launcher: z.string().nullable(),
 });
 
 /**
- * Answer the open ask of the run agent of a run, as the person. The first answer wins: the answer item and the clear of
- * the ask commit together under the lock of the thread, thus a second answer finds no open ask.
+ * Answer the open ask of the run agent of a run, as the person of the session. Only the launcher of the run answers. The
+ * first answer wins: the answer item and the clear of the ask commit together under the lock of the thread, thus a
+ * second answer finds no open ask.
  */
 export function answerRunAsk(
     pool: Connectable,
     kinds: KindRegistry,
     input: {
+        readonly session: AgentSession;
         readonly runId: string;
         readonly askId: string;
         readonly reply: RunAskReply;
@@ -138,13 +143,15 @@ export function answerRunAsk(
     return withTransaction(pool, "runAsks.answer", (client) =>
         tryQuery("runAsks.answer.lock", async () => {
             const { rows } = await client.query(
-                `SELECT thread_id, instance_key, instance_generation, pending_ask_id, pending_ask_detail FROM cortex_analysis_threads
-                  WHERE thread_type = 'run' AND run_id = $1 FOR UPDATE`,
+                `SELECT t.thread_id, t.instance_key, t.instance_generation, t.pending_ask_id, t.pending_ask_detail, r.user_id AS launcher
+                   FROM cortex_analysis_threads t JOIN cortex_runs r ON r.run_id = t.run_id
+                  WHERE t.thread_type = 'run' AND t.run_id = $1 FOR UPDATE OF t`,
                 [input.runId],
             );
             return rows[0] === undefined ? null : AnsweredRowSchema.parse(rows[0]);
         }).andThen((row): ResultAsync<RunAskAnswerOutcome, DbError> => {
             if (row === null) return okAsync({ kind: "not_found" });
+            if (row.launcher !== input.session.identity.user) return okAsync({ kind: "refused" });
             if (row.pending_ask_id !== input.askId || row.pending_ask_detail === null) return okAsync({ kind: "already_answered" });
             const resolved = textOfReply(row.pending_ask_detail, input.reply);
             if ("error" in resolved) return okAsync({ kind: "invalid", error: resolved.error });

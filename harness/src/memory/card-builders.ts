@@ -223,6 +223,7 @@ export type FileReferenceEntryData = {
     path: string;
     runId?: string;
     caption?: string;
+    fromAnalysis?: { analysisId: string; name: string };
 };
 
 /** The `data-file-reference` payload: a group of referenced analysis artifacts. */
@@ -269,18 +270,18 @@ export function buildFileReferenceCardData(input: Record<string, unknown>): File
         if (file === undefined) return null;
         const path = typeof file.path === "string" ? file.path : "";
         if (validatePath(path) !== null) return null;
-        const runId = deriveRunId(path);
-        const caption = typeof file.caption === "string" ? file.caption : undefined;
-        files.push({
-            path,
-            runId,
-            caption,
-        });
+        files.push({ path, caption: typeof file.caption === "string" ? file.caption : undefined });
     }
+    return fileReferenceCard(title, files);
+}
 
-    const id = `pres-${fileGroupHash(
-        files.map((f) => f.path),
-        title,
-    )}`;
-    return { id, title, files };
+/**
+ * The `data-file-reference` payload of entries whose paths are decided: each path is in the analysis that made the file,
+ * and an entry of another analysis carries its marker. The id hashes the analysis of such an entry with its path, thus
+ * one path of two analyses gives two cards.
+ */
+export function fileReferenceCard(title: string | undefined, entries: readonly Omit<FileReferenceEntryData, "runId">[]): FileReferenceCardData {
+    const files = entries.map((entry): FileReferenceEntryData => ({ ...entry, runId: deriveRunId(entry.path) }));
+    const keys = files.map((file) => (file.fromAnalysis === undefined ? file.path : `/${file.fromAnalysis.analysisId}/${file.path}`));
+    return { id: `pres-${fileGroupHash(keys, title)}`, title, files };
 }

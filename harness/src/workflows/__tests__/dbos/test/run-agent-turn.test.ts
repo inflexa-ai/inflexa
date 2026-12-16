@@ -54,6 +54,8 @@ const runWorkflow = DBOS.registerWorkflow(async (_input: unknown): Promise<unkno
 
 /** The wait of an ask with a fallback in this file, short, thus a test sees the fallback apply. */
 const FALLBACK_SECONDS = 1;
+/** The session of the person who launched each run of these tests. */
+const LAUNCHER = makeSession({ user: "u-1" });
 
 let rig: DbosTestRig;
 let listener: SignalListener;
@@ -130,7 +132,7 @@ async function runOf(brief: RunnerBrief, options: { readonly synthesisEnabled?: 
     const chat = `chat-${runId}`;
     unwrapOrThrow(await upsertAnalysis(rig.pool, analysisId, null));
     await rig.pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id, user_id) VALUES ($1, $2, 'u-1')", [chat, analysisId]);
-    unwrapOrThrow(await insertRun(rig.pool, { runId, analysisId, planId: null, workflowName: "executeAnalysis" }));
+    unwrapOrThrow(await insertRun(rig.pool, { runId, analysisId, planId: null, workflowName: "executeAnalysis", userId: "u-1" }));
     unwrapOrThrow(await withTransaction(rig.pool, "test.runAgent", (client) => insertRunAgent(client, { runId, analysisId, userId: "u-1" })));
     unwrapOrThrow(await subscribeThread(rig.pool, { runId, threadId: chat, mode: "wake" }));
     const step = {
@@ -156,7 +158,7 @@ async function runOf(brief: RunnerBrief, options: { readonly synthesisEnabled?: 
         synthesisEnabled: options.synthesisEnabled ?? true,
         runSession: {
             identity: { user: "u-1" },
-            scope: { kind: "analysis", analysisId, threadId: chat },
+            scope: { kind: "analysis", analysisId, projectId: "p1", threadId: chat },
             provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
             runFrame: { runId },
             auth: makeLocalAuth(),
@@ -441,12 +443,20 @@ describe("the ask of a run agent", () => {
         expect((await DBOS.getWorkflowStatus(turnId))?.status).toBe("PENDING");
         expect(await decisionKinds(run.runId)).toEqual(["run_ask_hard"]);
 
-        const answered = unwrapOrThrow(await answerRunAsk(rig.pool, kinds, { runId: run.runId, askId, reply: { kind: "answer", text: "Mouse." } }));
-        const later = unwrapOrThrow(await answerRunAsk(rig.pool, kinds, { runId: run.runId, askId, reply: { kind: "answer", text: "Human." } }));
+        const answered = unwrapOrThrow(
+            await answerRunAsk(rig.pool, kinds, { session: LAUNCHER, runId: run.runId, askId, reply: { kind: "answer", text: "Mouse." } }),
+        );
+        const later = unwrapOrThrow(
+            await answerRunAsk(rig.pool, kinds, { session: LAUNCHER, runId: run.runId, askId, reply: { kind: "answer", text: "Human." } }),
+        );
         await DBOS.retrieveWorkflow(turnId).getResult();
 
         expect(answered).toEqual({ kind: "applied", text: "Mouse." });
         expect(later).toEqual({ kind: "already_answered" });
+        const other = makeSession({ user: "u-2" });
+        expect(
+            unwrapOrThrow(await answerRunAsk(rig.pool, kinds, { session: other, runId: run.runId, askId, reply: { kind: "answer", text: "Rat." } })),
+        ).toEqual({ kind: "refused" });
         expect(toolResultsOf(current.calls[1]).a1).toContain("Mouse.");
         expect(await decisionKinds(run.runId)).toEqual(["run_ask_hard", "answered_by_person"]);
     }, 20_000);
@@ -479,9 +489,11 @@ describe("the ask of a run agent", () => {
             fallbackOption: "a",
         });
 
-        const wrong = unwrapOrThrow(await answerRunAsk(rig.pool, kinds, { runId: run.runId, askId: ask.askId, reply: { kind: "option", id: "z" } }));
+        const wrong = unwrapOrThrow(
+            await answerRunAsk(rig.pool, kinds, { session: LAUNCHER, runId: run.runId, askId: ask.askId, reply: { kind: "option", id: "z" } }),
+        );
         expect(wrong).toEqual({ kind: "invalid", error: "The ask has no option z." });
-        unwrapOrThrow(await answerRunAsk(rig.pool, kinds, { runId: run.runId, askId: ask.askId, reply: { kind: "fallback" } }));
+        unwrapOrThrow(await answerRunAsk(rig.pool, kinds, { session: LAUNCHER, runId: run.runId, askId: ask.askId, reply: { kind: "fallback" } }));
         await DBOS.retrieveWorkflow(turnId).getResult();
 
         expect(toolResultsOf(current.calls[1]).a1).toContain("The user accepted the fallback.");
@@ -677,7 +689,7 @@ describe("the ask of a step instance", () => {
             {
                 invocationId: "q1",
                 session: makeSession({
-                    scope: { kind: "analysis", analysisId: run.analysisId, threadId: stepThread },
+                    scope: { kind: "analysis", analysisId: run.analysisId, projectId: "p1", threadId: stepThread },
                     agentId: "analyst",
                     callPath: ["analyst"],
                 }),

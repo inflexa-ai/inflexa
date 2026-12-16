@@ -15,6 +15,7 @@ import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { stepWritePrefix } from "../../../workspace/paths.js";
 import { presentAt } from "../../../lib/present.js";
 import { awaitOk } from "../../../lib/test/result-assert.js";
+import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 
 const ANALYSIS = "analysis-001";
 const RUN = "run-abc";
@@ -53,7 +54,7 @@ describe("write_file tool", () => {
         const out = (await tool.execute({ path: `/${ANALYSIS}/runs/${RUN}/${STEP}/work/output/result.csv`, content: "id,value\n1,42\n" }, ctx))._unsafeUnwrap();
         expect(out.status).toBe("ok");
 
-        const fs = createWorkspaceFilesystem({ resolveWorkspaceRoot: (id) => Promise.resolve(join(sessionsBasePath, id)) });
+        const fs = createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: (id) => Promise.resolve(join(sessionsBasePath, id)) });
         const readTool = createReadFileTool(fs);
         const read = (await readTool.execute({ path: `runs/${RUN}/${STEP}/work/output/result.csv` }, ctx))._unsafeUnwrap();
         expect(read.status).toBe("ok");
@@ -158,7 +159,7 @@ describe("write_file tool", () => {
         const { ctx } = makeToolContext();
         const content = "α,β,γ\n1,2,3\n";
         await awaitOk(tool.execute({ path: `/${ANALYSIS}/runs/${RUN}/${STEP}/work/output/u.csv`, content }, ctx));
-        const fs = createWorkspaceFilesystem({ resolveWorkspaceRoot: (id) => Promise.resolve(join(sessionsBasePath, id)) });
+        const fs = createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: (id) => Promise.resolve(join(sessionsBasePath, id)) });
         const readTool = createReadFileTool(fs);
         const read = (await readTool.execute({ path: `runs/${RUN}/${STEP}/work/output/u.csv` }, ctx))._unsafeUnwrap();
         expect(read.status).toBe("ok");

@@ -40,7 +40,7 @@ afterEach(async () => {
 
 const ctx: ToolContext = {
     invocationId: "call-1",
-    session: makeSession({ scope: { kind: "analysis", analysisId: "a1", threadId: "t2" } }),
+    session: makeSession({ scope: { kind: "analysis", analysisId: "a1", projectId: "p1", threadId: "t2" } }),
     signal: new AbortController().signal,
     callLock: createCallLock(),
     emit: () => undefined,
@@ -66,7 +66,7 @@ describe("watch", () => {
     });
 
     it("refuses a run of a different analysis", async () => {
-        const other = { ...ctx, session: makeSession({ scope: { kind: "analysis", analysisId: "a2", threadId: "t2" } }) };
+        const other = { ...ctx, session: makeSession({ scope: { kind: "analysis", analysisId: "a2", projectId: "p1", threadId: "t2" } }) };
         const result = await createWatchTool(pool).execute({ run: RUN_ID }, other);
         expect(result._unsafeUnwrapErr().error).toContain("No run of this analysis");
     });

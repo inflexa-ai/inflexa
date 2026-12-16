@@ -6,12 +6,22 @@ import { okAsync } from "neverthrow";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import type { ReadFileResult, WorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { createReadFileTool } from "../read-file.js";
-import { awaitOk } from "../../../lib/test/result-assert.js";
 
-function fakeFs(behavior: (path: string) => ReadFileResult): WorkspaceFilesystem {
+/** What a fake seam gives for a path: the read, with no target, which the fake adds. */
+type FileWindow =
+    | { kind: "ok"; content: Buffer; truncated: false }
+    | { kind: "truncated"; content: Buffer; totalSize: number }
+    | { kind: "not_found" }
+    | { kind: "out_of_scope" };
+import { awaitOk } from "../../../lib/test/result-assert.js";
+import { ownTarget, refusingReadAccess } from "../../../workspace/__fixtures__/read-access.js";
+
+function fakeFs(behavior: (path: string) => FileWindow): WorkspaceFilesystem {
     return {
+        readAccess: refusingReadAccess,
         readFile({ path }) {
-            return okAsync(behavior(path));
+            const window = behavior(path);
+            return okAsync<ReadFileResult>(window.kind === "ok" || window.kind === "truncated" ? { ...window, target: ownTarget(path) } : window);
         },
         readBytes() {
             throw new Error("not used");
@@ -100,6 +110,7 @@ describe("createReadFileTool", () => {
 
     it("throws when the seam throws (loop wraps as is_error)", async () => {
         const tool = createReadFileTool({
+            readAccess: refusingReadAccess,
             readFile() {
                 throw new Error("upstream 502");
             },
@@ -135,10 +146,11 @@ describe("createReadFileTool", () => {
         let seenHead: number | undefined;
         let seenTail: number | undefined;
         const tool = createReadFileTool({
+            readAccess: refusingReadAccess,
             readFile({ headLines, tailLines }) {
                 seenHead = headLines;
                 seenTail = tailLines;
-                return okAsync({ kind: "ok", content: Buffer.from("a\nb\nc"), truncated: false });
+                return okAsync({ kind: "ok", content: Buffer.from("a\nb\nc"), truncated: false, target: ownTarget("x.txt") });
             },
             readBytes() {
                 throw new Error("not used");
@@ -161,9 +173,10 @@ describe("createReadFileTool", () => {
     it("forwards tailLines to the seam and tags the response mode", async () => {
         let seenTail: number | undefined;
         const tool = createReadFileTool({
+            readAccess: refusingReadAccess,
             readFile({ tailLines }) {
                 seenTail = tailLines;
-                return okAsync({ kind: "ok", content: Buffer.from("y\nz"), truncated: false });
+                return okAsync({ kind: "ok", content: Buffer.from("y\nz"), truncated: false, target: ownTarget("x.txt") });
             },
             readBytes() {
                 throw new Error("not used");
@@ -184,6 +197,7 @@ describe("createReadFileTool", () => {
     it("rejects headLines + tailLines together as invalid_input — no I/O", async () => {
         let called = false;
         const tool = createReadFileTool({
+            readAccess: refusingReadAccess,
             readFile() {
                 called = true;
                 return okAsync({ kind: "not_found" });
