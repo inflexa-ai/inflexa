@@ -24,12 +24,16 @@ use the model of the harness, in the same release.
   CLI, or an analysis output. The per-analysis input list, its staging into `data/inputs/`, the
   analysis profile drives, and `inflexa profile` are removed. The existing `data/inputs/` trees move
   out of each workspace root, and no byte is deleted.
-- The CLI stages each source once, under the sources dir of its channel, by a copy-on-write clone of
-  an open descriptor (macOS `fclonefileat`, Linux `FICLONE`, through `bun:ffi`) or a copy from that
-  descriptor, never by a hardlink. A check
-  of the change time of the source before and after the copy refuses a file that changed during its
-  copy. Each staged file has its record in `cortex_source_files`, and a pass reads the records in
-  pages.
+- The CLI stages each source once, under the sources dir of its channel, as hard links to the files
+  of the person: it copies no file that it can link (a decision of the user). A file on another file
+  system, or one that cannot be linked, is copied from its open descriptor, and the person sees a
+  warning first. A check of the change time of the source before and after the hash refuses a file
+  that changed during its stage. An edit in place of a linked file changes what an analysis reads
+  until the next pass, the same as the inputs before. Each staged file has its record in
+  `cortex_source_files`, and a pass reads the records in pages.
+- The CLI works on native Windows and on WSL: a stored path has a POSIX form or a win32 form, the
+  source rules, migration 14, and the relocate read each form, and the opener of win32 calls
+  `ShellExecuteW` with no shell.
 - The CLI triggers the profile of a source after each change of its staged files, keeps a pending
   trigger across a stop, and removes the profile when it deletes a source.
 - The CLI realizes the ports and obligations of the harness: `projectId` in each `Scope`,

@@ -164,27 +164,39 @@ The root of a source MUST be `{sources dir}/{sourceId}`, with `files/`, `profile
 - **WHEN** that user opens `{sources dir}/s1/files/counts.csv`
 - **THEN** the open fails with a permission error
 
-### Requirement: Staging clones or copies from the descriptor, and never links
+### Requirement: Staging links each file, and copies only a file that cannot be linked
 
-A pass MUST stage a file by a copy-on-write clone of the open descriptor into the open descriptor of `.staging/` (`fclonefileat` on macOS, `FICLONE` on Linux). When the clone fails, or the symbol does not load, it MUST copy the bytes from the same descriptor. The server MUST probe the clone once for each process, by a clone of a probe file inside the sources dir; when the probe does not clone, each stage MUST copy with no clone call. It MUST NOT clone a path. It MUST never stage a file by a hardlink or a symbolic link. It MUST write the bytes into `.staging/` of the root, then rename them to `files/{path}`. At its start, after the source rules pass, a pass MUST make `files/` when it is absent and MUST empty `.staging/`. The add routes and the probe routes MUST give `copyWarning`, and the approval request of `manage_sources` MUST show it, when the sources dir cannot clone or the source is on another device than the sources dir. They MUST decide it after the source rules pass, from the `stat` of the source and a probe clone inside the sources dir that the server makes once at its start.
+A pass MUST stage a file as a hard link to the file of the person: it MUST link the path of the file that the confinement rule opened into `.staging/` of the root, and MUST compare the `(dev, ino)` of the new link with the `fstat` of the open descriptor as `bigint`. When they differ, it MUST remove the link and try the file again at the end of the pass. When the link fails with `EXDEV`, `EPERM`, `EACCES`, `EMLINK`, `ENOTSUP`, or `EOPNOTSUPP`, it MUST copy the bytes from the open descriptor. It MUST never clone a file and MUST never stage a file by a symbolic link or a junction. It MUST hash the bytes from the open descriptor. It MUST rename the entry from `.staging/` to `files/{path}`. It MUST set no mode on a linked file, and MUST give a copied file the mode `0444`. A removal of a staged file MUST only unlink its name under the root. At its start, after the source rules pass, a pass MUST make `files/` when it is absent and MUST empty `.staging/`. The server MUST probe a link once for each process, by a link of a probe file inside the sources dir. The add routes and the probe routes MUST give `copyWarning`, and the approval request of `manage_sources` MUST show it, when the sources dir cannot link or the source is on another device than the sources dir. They MUST decide it after the source rules pass, from the `stat` of the source and the probe. The report of a pass MUST count the files that it copied and their bytes (`copied`, `copiedBytes`), and the view of a source MUST give the copy warning when the last pass copied a file.
 
-#### Scenario: An edit in place does not change the staged bytes
+#### Scenario: A linked file is the file of the person
 
-- **GIVEN** a staged file `counts.csv` with its hash
+- **GIVEN** a source `/data/trial` on the device of the sources dir, with the file `counts.csv`
+- **WHEN** a pass stages the source
+- **THEN** `files/counts.csv` has the inode of `/data/trial/counts.csv`, the disk holds no second copy, and the mode of `/data/trial/counts.csv` is unchanged
+
+#### Scenario: An edit in place changes the staged bytes until the next pass
+
+- **GIVEN** a linked file `counts.csv` with its hash
 - **WHEN** the person writes into the source file in place
-- **THEN** the bytes under `files/counts.csv` and the hash of the record stay the same until the next pass
+- **THEN** the bytes under `files/counts.csv` are the new bytes, the record keeps the old hash until the next pass, and the next pass writes the new hash and marks the profile pending
 
-#### Scenario: A file system that cannot clone is probed once
+#### Scenario: A replace by a rename keeps the old bytes until the next pass
 
-- **GIVEN** a sources dir on a file system that cannot clone
-- **WHEN** passes stage three files
-- **THEN** the server tried one clone, the probe, and each file is a copy with its hash
+- **GIVEN** a linked file `counts.csv` with its hash
+- **WHEN** an editor writes a new `counts.csv` and renames it over the old one
+- **THEN** `files/counts.csv` keeps the old bytes and the old hash, and the next pass links the new file and marks the profile pending
 
-#### Scenario: A swapped parent folder does not change the clone
+#### Scenario: A swapped parent folder does not change the link
 
 - **GIVEN** a source file that a pass opened, and a writer that swaps its parent folder for a symbolic link to another tree after the open
-- **WHEN** the pass clones the file
-- **THEN** the staged bytes are the bytes of the opened file
+- **WHEN** the pass links the path of the file
+- **THEN** the inode of the link is not the inode of the open descriptor, the pass removes the link, and no file of the other tree is staged
+
+#### Scenario: A file that cannot be linked is copied and reported
+
+- **GIVEN** a folder source with a file that another user owns and that the person cannot write, on Linux with `protected_hardlinks`
+- **WHEN** a pass stages the source
+- **THEN** the file is a copy with the mode `0444`, the report counts it in `copied`, and the view of the source gives the copy warning
 
 #### Scenario: A source on another volume is copied with a warning
 
@@ -196,13 +208,13 @@ A pass MUST stage a file by a copy-on-write clone of the open descriptor into th
 - **WHEN** a client sends a probe for the home folder
 - **THEN** the server answers 400 `validation_error`, and opens no file of the home folder
 
-### Requirement: A file that changes during its copy keeps no hash
+### Requirement: A file that changes during its stage keeps no hash
 
-A pass MUST read the `fstat` of the open source file before its clone or copy, and the `fstat` of the descriptor and the `lstat` of the path after it. When `dev`, `ino`, `size`, `mtimeNs`, or `ctimeNs` changed, it MUST remove the temporary file, keep the record with no hash, and try the file again at the end of the pass, at most two more times. A file that changes on each try MUST keep no hash, and the source MUST report it.
+A pass MUST read the `fstat` of the open source file before its link or copy, and the `fstat` of the descriptor and the `lstat` of the path after it. When `dev`, `ino`, `size`, `mtimeNs`, or `ctimeNs` changed, it MUST remove the temporary file, keep the record with no hash, and try the file again at the end of the pass, at most two more times. A file that changes on each try MUST keep no hash, and the source MUST report it.
 
-#### Scenario: A write during the copy is not paired with a hash
+#### Scenario: A write during the stage is not paired with a hash
 
-- **GIVEN** a source file that a program writes during each copy
+- **GIVEN** a source file that a program writes during each stage
 - **WHEN** a pass stages the source
 - **THEN** the record of the file has no hash, and the source reports the file
 
@@ -380,7 +392,7 @@ A pass MUST NOT fail for the size of a source. It MUST keep the staged bytes of 
 
 ### Requirement: The routes and the commands of the sources
 
-The server MUST give `GET`, `POST`, and `DELETE` under `/api/v1/projects/:projectId/sources`, `GET /api/v1/projects/:projectId/sources/:sourceId` (the view of one source with the whole report of its last pass), `POST /api/v1/projects/:projectId/sources/:sourceId/refresh`, and `POST /api/v1/projects/:projectId/sources/clone-probe`. A source view MUST carry the id, the path, the kind, `state` (`staging` with `{ done, total }`, `ready`, `unreachable`, or `refused` with its rule), the staged count, `stagedBytes`, `sizeAlert`, the report of the last pass, the state of the profile, and the model cost of the profile from the usage rows of the source. A view of the list MUST carry `lastPassCounts`, the counts of the report only, thus its size does not grow with the paths of a report. The view of one source MUST carry `lastPass`, the whole report, with at most 100 paths of each reason. `total` MUST be the file count of the last pass of the channel, or `null` before the first pass, because a walk that streams knows no count until it ends. Each client MUST show each path of a source view and of a report with each control character, line or paragraph separator, and bidi format character written as `\u{hex}`, and each other character as it is, with no quotes: the TUI and the commands through one function in `src/lib/` beside the name rule, and Flamme with the same rule. Thus `données` shows as it is, and a bidi mark cannot reorder the path. The commands `inflexa source ls|add|rm|refresh [--project <p>]` MUST be clients of these routes. Without `--project`, a command MUST use the project of the nearest folder at or above its working folder that has a marker, and MUST refuse with a message that asks for `--project` when that folder has no project or no such folder exists. `source rm` MUST match a source by its stored path or by the real path of its argument. The routes under `{A}/inputs` and the commands `inflexa inputs` and `inflexa profile` MUST be absent.
+The server MUST give `GET`, `POST`, and `DELETE` under `/api/v1/projects/:projectId/sources`, `GET /api/v1/projects/:projectId/sources/:sourceId` (the view of one source with the whole report of its last pass), `POST /api/v1/projects/:projectId/sources/:sourceId/refresh`, and `POST /api/v1/projects/:projectId/sources/link-probe`. A source view MUST carry the id, the path, the kind, `state` (`staging` with `{ done, total }`, `ready`, `unreachable`, or `refused` with its rule), the staged count, `stagedBytes`, `sizeAlert`, the report of the last pass, the state of the profile, and the model cost of the profile from the usage rows of the source. A view of the list MUST carry `lastPassCounts`, the counts of the report only, thus its size does not grow with the paths of a report. The view of one source MUST carry `lastPass`, the whole report, with at most 100 paths of each reason. `total` MUST be the file count of the last pass of the channel, or `null` before the first pass, because a walk that streams knows no count until it ends. Each client MUST show each path of a source view and of a report with each control character, line or paragraph separator, and bidi format character written as `\u{hex}`, and each other character as it is, with no quotes: the TUI and the commands through one function in `src/lib/` beside the name rule, and Flamme with the same rule. Thus `données` shows as it is, and a bidi mark cannot reorder the path. The commands `inflexa source ls|add|rm|refresh [--project <p>]` MUST be clients of these routes. Without `--project`, a command MUST use the project of the nearest folder at or above its working folder that has a marker, and MUST refuse with a message that asks for `--project` when that folder has no project or no such folder exists. `source rm` MUST match a source by its stored path or by the real path of its argument. The routes under `{A}/inputs` and the commands `inflexa inputs` and `inflexa profile` MUST be absent.
 
 #### Scenario: Add a source to the project of the folder
 
@@ -468,3 +480,30 @@ The conversation agent MUST have `manage_sources` in place of `manage_inputs`. I
 
 - **WHEN** the agent runs `inflexa analysis set-project p2` through `run_inflexa`
 - **THEN** the policy refuses the command, and the project of the analysis stays
+
+### Requirement: The sources work on native Windows
+
+On win32 the server MUST store the real path of a source in the canonical win32 form of `sources.path`, as `realpath` gives it (the case of the disk, with each junction, link, and 8.3 name resolved, and the UNC form of a mapped network drive). The CLI MUST read the form of a stored path from its text, never from the platform of the process. The source rules MUST refuse each drive root and each UNC share root with the rule `root_or_home`, and MUST compare identities as `(dev, ino)` of a `bigint` `stat` on each platform. For an attach of the agent on win32, the server MUST compare the real path with the joined path with no regard to case, and MUST refuse each other difference with `not_real_path`. A lookup of a source by a path that the person gives MUST resolve the path first, and on win32 MUST compare an unresolved path with the stored paths with no regard to case. On win32 a pass MUST use the `realpath` rule of the confinement of the harness, MUST count a junction as a link, MUST match the ignored folder names with no regard to case, MUST link each file with `CreateHardLinkW` (through `fs.link`) and make no symbolic link and no junction, MUST set no mode on the sources dir, a root, a folder, or a file, and MUST count a file whose open or rename fails with `EBUSY` or `EPERM` as a file that could not stage, with its record kept with no hash.
+
+#### Scenario: A win32 source keeps the case of the disk
+
+- **GIVEN** the folder `C:\Data\Trial` on NTFS
+- **WHEN** a client attaches `c:\data\trial`
+- **THEN** the source has the path `C:\Data\Trial`, and a second attach of `C:\DATA\TRIAL` gives the same source
+
+#### Scenario: A drive root is refused
+
+- **WHEN** a client on win32 attaches `D:\` or `\\srv\share`
+- **THEN** the server answers 400 `validation_error` with the rule `root_or_home`, and the project has no new source
+
+#### Scenario: A staged file in use is tried again
+
+- **GIVEN** a staged file of a source that another process holds open on win32, and a change of its source file
+- **WHEN** a pass stages the file and the rename fails with `EBUSY`
+- **THEN** the record keeps no hash, the report counts the file, and the next pass stages it when the file is free
+
+#### Scenario: The record keys keep the slash on win32
+
+- **GIVEN** a folder source `C:\trial` with the file `C:\trial\raw\a.csv`
+- **WHEN** a pass stages it
+- **THEN** the record has the path `raw/a.csv`, and the staged file is `{root}\files\raw\a.csv`
