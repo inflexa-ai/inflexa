@@ -65,6 +65,9 @@ export const DEFAULT_SUSPEND_ON: SuspendOn = { 402: "payment_required" };
  *
  * A `suspend` error carries the `reason` of the host. It carries no `status`
  * when the request headers hook refused the call with the suspend flag.
+ *
+ * A `provider` error carries the HTTP status of the response, when there is one. The record of a failed DBOS step
+ * keeps this field, but it can lose the status deep in the `cause` chain, thus a replay reads the field.
  */
 export type ProviderError =
     | { readonly type: "auth"; readonly retryable: false; readonly message: string; readonly cause?: unknown }
@@ -76,7 +79,7 @@ export type ProviderError =
           readonly message: string;
           readonly cause?: unknown;
       }
-    | { readonly type: "provider"; readonly retryable: boolean; readonly message: string; readonly cause?: unknown };
+    | { readonly type: "provider"; readonly retryable: boolean; readonly status?: number; readonly message: string; readonly cause?: unknown };
 
 /**
  * Structural guard for an already-constructed `ProviderError` value. A
@@ -247,7 +250,7 @@ export function toProviderError(e: unknown, workload: string, suspendOn: Suspend
     if (classified.kind === "suspend") {
         return { type: "suspend", retryable: false, reason: classified.reason, status: classified.status, message, cause: e };
     }
-    return { type: "provider", retryable: classified.retryable, message, cause: e };
+    return { type: "provider", retryable: classified.retryable, status, message, cause: e };
 }
 
 /**

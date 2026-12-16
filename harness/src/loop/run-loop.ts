@@ -62,7 +62,7 @@ import type { AskRequest } from "../tools/approval/contract.js";
 import { accountingMiddleware, rollupMiddleware } from "./accounting.js";
 import { createCallPolicy, type CallPolicy, type CallPolicyState, type ToolMask } from "./call-policy.js";
 import { createRunScriptTool } from "../tools/script/run-script.js";
-import { LOG_MAX_TOKENS, OBSERVE_MIN_TOKENS, REFLECT_AT_TOKENS, type CompactionPolicy } from "./compaction.js";
+import { LOG_MAX_TOKENS, OBSERVE_MIN_TOKENS, REFLECT_AT_TOKENS, type CompactionPolicy, type ObserverModel } from "./compaction.js";
 import { observerRequest, reflectorRequest } from "../prompts/observation.js";
 import { appendObservations, boundLog, observationChunks, observationTokens, passAgent } from "./observation.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
@@ -309,6 +309,9 @@ function partialReplyText(partial: readonly LoopMessage[]): string {
     return reply.content.map((part) => (part.type === "text" ? part.text : "")).join("");
 }
 
+/** The change of the body after which a pass request that the endpoint answers with 404 goes again to the chat model. */
+const OBSERVER_CHAT_FALLBACK_PATCH = "observer-chat-fallback";
+
 /** The change of the body after which a sub-agent call waits for the message of its child. */
 export const SUB_AGENT_REPLY_PATCH = "sub-agent-reply";
 
@@ -504,7 +507,7 @@ type RequestSeries = {
 type PassReply =
     | { readonly kind: "text"; readonly text: string }
     | { readonly kind: "aborted" }
-    | { readonly kind: "none"; readonly reason: string; readonly refusal?: RequestRefusal; readonly error?: LogFields };
+    | { readonly kind: "none"; readonly reason: string; readonly refusal?: RequestRefusal; readonly error?: LogFields; readonly status?: number };
 
 /** A series whose request failed, with the reply that the failed request streamed before the failure. */
 type SeriesFailure = { readonly kind: "failed"; readonly failure: unknown; readonly partial: LoopMessage[] };
@@ -628,6 +631,7 @@ function openConversation(
     let observedLast = false;
 
     let runProvider = provider;
+    let passesOnChat = false;
     const route: ModelRoute = {
         current: () => runProvider,
         providerFor: (modelId) => {
@@ -744,8 +748,24 @@ function openConversation(
         capWhen: opts.capWhen,
     });
 
-    /** One request of a pass on the observer model: its text, or why it gave none. */
-    const passRequest = async (active: CompactionPolicy, definition: AgentDefinition, text: string): Promise<PassReply> => {
+    const passRequest = async (active: CompactionPolicy, kind: "observer" | "reflector", text: string): Promise<PassReply> => {
+        const chat = (): ObserverModel => ({ provider: runProvider, model: runProvider.bind({ session, live: false }).model.modelId });
+        if (passesOnChat) return passRequestOn(active, chat(), kind, text);
+        const reply = await passRequestOn(active, active.observer, kind, text);
+        if (reply.kind !== "none" || reply.status !== 404 || active.observer.provider === runProvider) return reply;
+        // A turn that recorded a pass before the fallback existed replays no request to the chat model.
+        if (DBOS.isInWorkflow() && !DBOS.isInStep() && !(await DBOS.patch(OBSERVER_CHAT_FALLBACK_PATCH))) return reply;
+        passesOnChat = true;
+        const onChat = chat();
+        log.warn("the endpoint does not serve the observer model, thus the passes of the run use the chat model", {
+            observerModel: active.observer.model,
+            chatModel: onChat.model,
+        });
+        return passRequestOn(active, onChat, kind, text);
+    };
+
+    const passRequestOn = async (active: CompactionPolicy, observer: ObserverModel, kind: "observer" | "reflector", text: string): Promise<PassReply> => {
+        const definition = passAgent(agent.id, kind, observer.model);
         let result: FollowUpResult;
         try {
             result = await continueLoop(
@@ -754,7 +774,7 @@ function openConversation(
                 { text, mask: "none", maxRequests: 1, accountingAgentId: definition.id, endOnRequestRefusal: true },
                 session,
                 {
-                    provider: active.observer.provider,
+                    provider: observer.provider,
                     signal: opts.signal,
                     emit: () => undefined,
                     logger: opts.logger,
@@ -770,8 +790,14 @@ function openConversation(
             if (opts.signal.aborted && !isWorkflowCancellation(err)) return { kind: "aborted" };
             // Only a failure of the provider that does not pause ends the pass and not the turn, for example a model
             // that the endpoint does not serve. Each other error, a failure of DBOS included, leaves the run.
-            if (findProviderError(err) === undefined) throw err;
-            return { kind: "none", reason: "the request failed", error: log.errorFields(err) };
+            const failure = findProviderError(err);
+            if (failure === undefined) throw err;
+            return {
+                kind: "none",
+                reason: "the request failed",
+                error: log.errorFields(err),
+                status: failure.type === "provider" ? failure.status : undefined,
+            };
         }
         if (result.finish.reason === "aborted" || opts.signal.aborted) return { kind: "aborted" };
         const reply = result.finish.reason === "stop" ? finalText(result.messages).trim() : "";
@@ -791,7 +817,7 @@ function openConversation(
         let current = front === undefined ? undefined : bounded(front);
         let observed = false;
         for (const chunk of observationChunks(body)) {
-            const reply = await passRequest(active, passAgent(agent.id, "observer", active.observer.model), observerRequest(current, chunk));
+            const reply = await passRequest(active, "observer", observerRequest(current, chunk));
             if (reply.kind !== "text") return reply;
             // The bound holds before each request, thus the log and the next chunk fit the window of the observer.
             current = bounded(appendObservations(current, active.date, reply.text));
@@ -799,7 +825,7 @@ function openConversation(
         }
         if (current === undefined || !observed) return { kind: "none", reason: "nothing to observe" };
         if (countTokens(current) > REFLECT_AT_TOKENS) {
-            const reply = await passRequest(active, passAgent(agent.id, "reflector", active.observer.model), reflectorRequest(current));
+            const reply = await passRequest(active, "reflector", reflectorRequest(current));
             if (reply.kind === "aborted") return reply;
             // A reflection that is not shorter is no condensed log.
             if (reply.kind === "text" && countTokens(reply.text) < countTokens(current)) current = reply.text;
@@ -976,7 +1002,8 @@ const REFUSAL_STATUSES: ReadonlySet<number> = new Set([400, 413]);
 function requestRefusalOf(failure: unknown): RequestRefusal | undefined {
     const error = findProviderError(failure);
     if (error?.type !== "provider") return undefined;
-    const status = extractStatus(error);
+    // A failed step that an older harness recorded has no `status` field, thus its status is on the cause.
+    const status = error.status ?? extractStatus(error);
     return status !== undefined && REFUSAL_STATUSES.has(status) ? { status, message: error.message } : undefined;
 }
 

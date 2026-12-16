@@ -1,4 +1,5 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
+import { DBOS } from "@dbos-inc/dbos-sdk";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { APICallError } from "@ai-sdk/provider";
 import { ok } from "neverthrow";
@@ -14,6 +15,7 @@ import { countTokens } from "../../memory/count-tokens.js";
 import { LOG_MAX_TOKENS, rulesForContextWindow, type CompactionPolicy } from "../compaction.js";
 import { continueLoop, runLoop, type LoopOptions } from "../run-loop.js";
 import { credentialGuard, TurnCredentialMissingError } from "../turn-credentials.js";
+import type { ChatProvider } from "../../providers/types.js";
 import type { AgentDefinition, EmitFn, LoopMessage } from "../types.js";
 
 describe("rulesForContextWindow", () => {
@@ -44,6 +46,9 @@ const DATE = "2026-12-15";
 
 const user = (content: string): LoopMessage => ({ role: "user", content });
 
+const providerFailure = (statusCode: number, message: string): APICallError =>
+    new APICallError({ message, url: "https://model.test", requestBodyValues: {}, statusCode, isRetryable: false });
+
 /** A text of about `tokens` tokens. */
 const words = (tokens: number): string => "word ".repeat(tokens);
 
@@ -69,6 +74,7 @@ function compactionParts(events: readonly Emitted[]): z.infer<typeof CompactionD
 type Setup = {
     readonly chat: readonly ScriptStep[];
     readonly observer: readonly ScriptStep[];
+    readonly chatModelId?: string;
     readonly hardCap?: number;
     readonly cold?: boolean;
     readonly middleware?: CompactionPolicy["middleware"];
@@ -76,7 +82,7 @@ type Setup = {
 };
 
 function loopOptions(setup: Setup) {
-    const chat = scriptedModel(setup.chat);
+    const chat = scriptedModel(setup.chat, { modelId: setup.chatModelId });
     const observer = scriptedModel(setup.observer, { modelId: "small-model" });
     const events: Emitted[] = [];
     const policy: CompactionPolicy = {
@@ -442,17 +448,11 @@ describe("runLoop — the log", () => {
         const logger = createCapturingLogger();
         const big = `- [low] ${words(41_000)}`;
         const marker = observationMarkerMessage(big, { kind: "observation", id: "o1", tokensBefore: 1, durationMs: 1 });
-        const notServed = new APICallError({
-            message: "model not found",
-            url: "https://model.test",
-            requestBodyValues: {},
-            statusCode: 404,
-            isRetryable: false,
-        });
+        const unprocessable = providerFailure(422, "unprocessable request");
         const { opts, chatCalls } = loopOptions({
             ...cold,
             chat: [reply([text("answer")])],
-            observer: [reply([text("- [high] NEW")]), { fail: notServed }],
+            observer: [reply([text("- [high] NEW")]), { fail: unprocessable }],
             extra: { ...cold.extra, logger },
         });
 
@@ -467,7 +467,7 @@ describe("runLoop — the log", () => {
         const warned = logger.records.find((record) => record.msg.includes("reflection gave no shorter log"));
         expect(warned?.fields).toMatchObject({ reason: "the request failed" });
         const errText = warned?.fields["err"];
-        expect(typeof errText === "string" ? errText : "").toContain("model not found");
+        expect(typeof errText === "string" ? errText : "").toContain("unprocessable request");
     });
 
     it("gives the first observer request a log within the bound when the stored log passes it", async () => {
@@ -516,17 +516,11 @@ describe("runLoop — the log", () => {
 
     it("ends the pass and not the turn when an observer request fails with no pause", async () => {
         const logger = createCapturingLogger();
-        const notServed = new APICallError({
-            message: "model not found",
-            url: "https://model.test",
-            requestBodyValues: {},
-            statusCode: 404,
-            isRetryable: false,
-        });
+        const unprocessable = providerFailure(422, "unprocessable request");
         const { opts, chatCalls } = loopOptions({
             ...cold,
             chat: [reply([text("answer")])],
-            observer: [{ fail: notServed }],
+            observer: [{ fail: unprocessable }],
             extra: { ...cold.extra, logger },
         });
 
@@ -544,7 +538,7 @@ describe("runLoop — the log", () => {
         expect(passRecords).toHaveLength(1);
         expect(passRecords[0]).toMatchObject({ level: "error", fields: { reason: "the request failed" } });
         const errText = passRecords[0]?.fields["err"];
-        expect(typeof errText === "string" ? errText : "").toContain("model not found");
+        expect(typeof errText === "string" ? errText : "").toContain("unprocessable request");
     });
 
     it("fails the turn when an observer request fails with an error that is not of the provider", async () => {
@@ -568,5 +562,196 @@ describe("runLoop — the log", () => {
         await runLoop(agent, [user(`later ${words(35_000)}`), withRequestInputTokens({ role: "assistant", content: "ok" }, 40_000)], makeSession(), opts);
 
         expect(observerCalls).toHaveLength(1);
+    });
+});
+
+describe("runLoop — an observer model that the endpoint does not serve", () => {
+    const notServed = { fail: providerFailure(404, "model not found") };
+    const overCap = (id: string, inputTokens: number) => ({ ...callTools(toolCall(id, "echo", { text: id })), usage: { inputTokens, outputTokens: 10 } });
+    const fallbackRecords = (logger: ReturnType<typeof createCapturingLogger>) =>
+        logger.records.filter((record) => record.level === "warn" && record.msg.includes("chat model"));
+
+    it("sends the pass to the chat model, logs the fallback one time, and compacts on the chat model at the next pass", async () => {
+        const logger = createCapturingLogger();
+        const { opts, chatCalls, observerCalls, events } = loopOptions({
+            chat: [
+                overCap("c1", 900),
+                reply([text("- [high] FIRST")]),
+                overCap("c2", 100),
+                overCap("c3", 900),
+                reply([text("- [high] SECOND")]),
+                reply([text("done")]),
+            ],
+            observer: [notServed],
+            chatModelId: "pinned-chat",
+            extra: { logger },
+        });
+
+        const result = await runLoop(agent, [user("go")], makeSession(), opts);
+
+        expect(result.finish.reason).toBe("stop");
+        expect(observerCalls).toHaveLength(1);
+        expect(systemOf(chatCalls[1])).toContain("# Observer");
+        expect(systemOf(chatCalls[4])).toContain("# Observer");
+        expect(textsOf(chatCalls[5])[0]).toContain("- [high] SECOND");
+        expect(compactionParts(events).map((part) => part.status)).toEqual(["running", "done", "running", "done"]);
+        expect(fallbackRecords(logger)).toHaveLength(1);
+        expect(fallbackRecords(logger)[0]?.fields).toMatchObject({ observerModel: "small-model", chatModel: "pinned-chat" });
+    });
+
+    it("sends the pass to the chat model when the provider error wraps the 404", async () => {
+        const wrapped = new Error("outer", { cause: new Error("middle", { cause: new Error("inner", { cause: providerFailure(404, "model not found") }) }) });
+        const { opts, chatCalls, observerCalls, events } = loopOptions({
+            chat: [overCap("c1", 900), reply([text("- [high] FIRST")]), reply([text("done")])],
+            observer: [{ fail: wrapped }],
+        });
+
+        await runLoop(agent, [user("go")], makeSession(), opts);
+
+        expect(observerCalls).toHaveLength(1);
+        expect(systemOf(chatCalls[1])).toContain("# Observer");
+        expect(compactionParts(events).map((part) => part.status)).toEqual(["running", "done"]);
+    });
+
+    it("sends a reflector request that the endpoint does not serve to the chat model", async () => {
+        const big = `- [low] ${words(41_000)}`;
+        const marker = observationMarkerMessage(big, { kind: "observation", id: "o1", tokensBefore: 1, durationMs: 1 });
+        const { opts, chatCalls, observerCalls } = loopOptions({
+            hardCap: 180_000,
+            cold: true,
+            chat: [reply([text("- [high] CONDENSED")]), reply([text("answer")])],
+            observer: [reply([text("- [high] NEW")]), notServed],
+            extra: { turnInput: [user("new question")] },
+        });
+
+        await runLoop(
+            agent,
+            [marker, user(`later ${words(35_000)}`), withRequestInputTokens({ role: "assistant", content: "ok" }, 50_000)],
+            makeSession(),
+            opts,
+        );
+
+        expect(observerCalls).toHaveLength(2);
+        expect(systemOf(chatCalls[0])).toContain("# Reflector");
+        expect(textsOf(chatCalls[1])[0]).toBe("[Observation Log]\n- [high] CONDENSED");
+    });
+
+    it("fails the pass and stops the compaction of the run when the chat model fails the request too", async () => {
+        const { opts, chatCalls, observerCalls, events } = loopOptions({
+            chat: [overCap("c1", 900), { fail: providerFailure(422, "unprocessable request") }, overCap("c2", 900), reply([text("done")])],
+            observer: [notServed],
+        });
+
+        const result = await runLoop(agent, [user("go")], makeSession(), opts);
+
+        expect(result.finish.reason).toBe("stop");
+        expect(observerCalls).toHaveLength(1);
+        expect(chatCalls).toHaveLength(4);
+        expect(compactionParts(events).map((part) => part.status)).toEqual(["running", "failed"]);
+    });
+
+    it("keeps the stop of a pass for a failure that is not a 404", async () => {
+        const { opts, chatCalls, observerCalls, events } = loopOptions({
+            chat: [overCap("c1", 900), overCap("c2", 900), reply([text("done")])],
+            observer: [{ fail: providerFailure(422, "unprocessable request") }],
+        });
+
+        const result = await runLoop(agent, [user("go")], makeSession(), opts);
+
+        expect(result.finish.reason).toBe("stop");
+        expect(observerCalls).toHaveLength(1);
+        expect(chatCalls).toHaveLength(3);
+        expect(compactionParts(events).map((part) => part.status)).toEqual(["running", "failed"]);
+    });
+
+    it("keeps the refusal of a recorded 413 that an older harness wrote with no status field", async () => {
+        const logger = createCapturingLogger();
+        // The value of a failed step that an older harness recorded: the status is only on the cause.
+        const recorded = { type: "provider", retryable: false, message: "Provider call failed (HTTP 413)", cause: { statusCode: 413 } };
+        const { opts, chatCalls, observerCalls } = loopOptions({
+            chat: [overCap("c1", 900), reply([text("done")])],
+            observer: [{ fail: recorded }],
+            extra: { logger },
+        });
+
+        const result = await runLoop(agent, [user("go")], makeSession(), opts);
+
+        expect(result.finish.reason).toBe("stop");
+        expect(observerCalls).toHaveLength(1);
+        expect(chatCalls).toHaveLength(2);
+        const passRecords = logger.records.filter((record) => record.level === "error" && record.msg.includes("pass"));
+        expect(passRecords).toHaveLength(1);
+        expect(passRecords[0]?.fields).toMatchObject({ status: 413 });
+    });
+
+    it("fails the pass on a 404 when the observer is the chat provider", async () => {
+        const { opts, chatCalls, events } = loopOptions({ chat: [overCap("c1", 900), notServed, reply([text("done")])], observer: [] });
+        const policy = opts.compaction;
+        if (policy === undefined) throw new Error("the setup gives a policy");
+
+        const result = await runLoop(agent, [user("go")], makeSession(), {
+            ...opts,
+            compaction: { ...policy, observer: { provider: opts.provider, model: "scripted-model" } },
+        });
+
+        expect(result.finish.reason).toBe("stop");
+        expect(chatCalls).toHaveLength(3);
+        expect(compactionParts(events).map((part) => part.status)).toEqual(["running", "failed"]);
+    });
+
+    it("sends the fallback to the model that serves the chat after a move of the route", async () => {
+        const hop = {
+            anthropic: {
+                iterations: [
+                    { type: "message", model: "large-1" },
+                    { type: "fallback_message", model: "large-2" },
+                ],
+            },
+        };
+        const first = scriptedModel([{ ...overCap("c1", 900), providerMetadata: hop }], { modelId: "large-1" });
+        const second = scriptedModel([reply([text("- [high] ON LARGE-2")]), reply([text("done")])], { modelId: "large-2" });
+        const withModel = (modelId: string): ChatProvider => (modelId === "large-2" ? second.provider : first.provider);
+        const logger = createCapturingLogger();
+        const { opts, observerCalls } = loopOptions({ chat: [], observer: [notServed], extra: { logger } });
+
+        const result = await runLoop(agent, [user("go")], makeSession(), { ...opts, provider: { ...first.provider, withModel } });
+
+        expect(result.finish.reason).toBe("stop");
+        expect(observerCalls).toHaveLength(1);
+        expect(first.calls).toHaveLength(1);
+        expect(systemOf(second.calls[0])).toContain("# Observer");
+        expect(textsOf(second.calls[1])[0]).toContain("- [high] ON LARGE-2");
+        expect(fallbackRecords(logger)[0]?.fields).toMatchObject({ chatModel: "large-2" });
+    });
+
+    describe("in a turn that started before the fallback", () => {
+        const original = {
+            isInWorkflow: DBOS.isInWorkflow.bind(DBOS),
+            isInStep: DBOS.isInStep.bind(DBOS),
+            patch: DBOS.patch.bind(DBOS),
+            randomUUID: DBOS.randomUUID.bind(DBOS),
+            runStep: DBOS.runStep.bind(DBOS),
+        };
+
+        afterEach(() => {
+            for (const [name, fn] of Object.entries(original)) Reflect.set(DBOS, name, fn);
+        });
+
+        it("fails the pass on a 404, as the recorded operations of its first run did", async () => {
+            // The body runs as a workflow body whose record holds no patch of the fallback, and each step runs inline.
+            Reflect.set(DBOS, "isInWorkflow", () => true);
+            Reflect.set(DBOS, "isInStep", () => false);
+            Reflect.set(DBOS, "randomUUID", () => Promise.resolve("pass-1"));
+            Reflect.set(DBOS, "runStep", (fn: () => Promise<unknown>) => fn());
+            Reflect.set(DBOS, "patch", (name: string) => Promise.resolve(name !== "observer-chat-fallback"));
+            const { opts, chatCalls, observerCalls, events } = loopOptions({ chat: [overCap("c1", 900), reply([text("done")])], observer: [notServed] });
+
+            const result = await runLoop(agent, [user("go")], makeSession(), opts);
+
+            expect(result.finish.reason).toBe("stop");
+            expect(observerCalls).toHaveLength(1);
+            expect(chatCalls).toHaveLength(2);
+            expect(compactionParts(events).map((part) => part.status)).toEqual(["running", "failed"]);
+        });
     });
 });
