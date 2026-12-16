@@ -45,7 +45,6 @@ import {
     type WorkSurface,
     type RunLauncher,
     type ThreadAgentResolver,
-    type ResolveProjectView,
     type ResourceCoordinates,
 } from "@inflexa-ai/harness";
 
@@ -66,9 +65,9 @@ import { harnessLogger } from "../../lib/log.ts";
 import { onShutdown } from "../../lib/shutdown.ts";
 import { withinDeadline } from "../../lib/timer.ts";
 import { notifyProfileSettledActivity } from "../analysis/activity.ts";
-import { workspaceRootForAnalysisId } from "../analysis/output.ts";
+import { resolveWorkspaceRootPort } from "../analysis/output.ts";
 import { analysisFarmPath, linkPackagesIntoFarm, resolveAnalysisFarm } from "../libs/composition.ts";
-import { describeViewRefusal, projectViewOf } from "../project/project.ts";
+import { resolveProjectViewPort } from "../project/project.ts";
 import { readPoolInventorySections } from "../libs/packages.ts";
 import { classifyPoolMiss } from "../libs/store_flight.ts";
 import { resolveEmbedder, type EmbeddingResolveError } from "../embedding/resolve.ts";
@@ -1062,33 +1061,8 @@ async function bootHarnessRuntimeOnce(
             sslMode: "disable",
         });
 
-        // The workspace-root seam realization (workspace-root-resolution spec):
-        // analysis id → `<anchorPath>/.inflexa/analyses/<slug>`, derived from DB
-        // state on every call so a DBOS-recovered workflow in a fresh process (or
-        // after a reconciled anchor move) resolves the current location. Injective
-        // via `UNIQUE (anchor_id, slug)`. REJECTS on failure — the seam contract
-        // requires resolution failures to cross DBOS step boundaries as rejections (a
-        // resolved err would be durably cached as step success); this is a
-        // sanctioned boundary throw, the same bridge role as the harness's own
-        // `unwrapOrThrow`. The disk reads of the derivation run off the event loop.
-        const resolveWorkspaceRoot = (analysisId: string): Promise<string> =>
-            workspaceRootForAnalysisId(analysisId).match(
-                (root) => root,
-                (e) => {
-                    throw new Error(e.type === "workspace_unavailable" ? e.message : `workspace root for ${analysisId}: ${e.type}`);
-                },
-            );
-        // The view port (project-view): SQLite only, and a rejection for each refusal, because the harness fails the
-        // read or the sandbox that asked, and never falls back to a wider view. The same sanctioned boundary throw.
-        const resolveProjectView: ResolveProjectView = (session, ask) =>
-            Promise.resolve(
-                projectViewOf(session, ask).match(
-                    (view) => view,
-                    (e) => {
-                        throw new Error(describeViewRefusal(e));
-                    },
-                ),
-            );
+        const resolveWorkspaceRoot = resolveWorkspaceRootPort;
+        const resolveProjectView = resolveProjectViewPort;
 
         // Shared backends built ONCE so the profile workflow, the sandbox-step
         // child, the execute-analysis parent, and the conversation agent all close

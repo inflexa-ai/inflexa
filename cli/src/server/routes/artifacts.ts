@@ -1,4 +1,4 @@
-import { queryArtifactPage, type ArtifactPage, type ArtifactPageQuery, type DbError } from "@inflexa-ai/harness";
+import { queryArtifactPage, type AgentSession, type ArtifactPage, type ArtifactPageQuery, type DbError } from "@inflexa-ai/harness";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import { Hono } from "hono";
 import { join } from "node:path";
@@ -20,11 +20,14 @@ import { getLogger } from "../../lib/log.ts";
 import { locateWorkspaceReadRoot } from "../../modules/analysis/boundary.ts";
 import { fileKindOf, languageOf } from "../../modules/fs/file_kind.ts";
 import {
-    entryDegraded,
+    DEFAULT_AGENT_PATH_OPTS,
     materializeTarget,
     openActionOf,
+    readSessionOf,
+    resolveAgentPath,
     resolveEntryPath,
-    workspaceFileResolvable,
+    type AgentPath,
+    type AgentPathOpts,
     type OpenArtifactError,
 } from "../../modules/harness/artifact_open.ts";
 import type { OpenTarget } from "../../types/session.ts";
@@ -48,21 +51,34 @@ const openTarget = z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("unavailable"), reason: z.string() }),
 ]);
 
-const resolveBody = z.object({
-    entries: z.array(openTarget).max(1000),
-    materialize: z.boolean(),
-});
+/**
+ * The most entries of one resolve that writes files: a chart file, or a private copy of an agent document. A client
+ * opens one entry, and the REPL of the dev channel links one card.
+ */
+const MAX_MATERIALIZED_ENTRIES = 64;
+
+const resolveBody = z
+    .object({
+        entries: z.array(openTarget).max(1000),
+        materialize: z.boolean(),
+    })
+    .refine((body) => !body.materialize || body.entries.length <= MAX_MATERIALIZED_ENTRIES, {
+        message: `A resolve that writes files takes at most ${MAX_MATERIALIZED_ENTRIES} entries.`,
+        path: ["entries"],
+    });
 
 const sortQuery = z.enum(["path", "recent"] satisfies ArtifactSort[]);
 
-/** The harness read that the list route calls. A test replaces it, because it needs Postgres. */
+/** The reads of the routes beyond SQLite. A test replaces each one. */
 export type ArtifactRoutesOpts = {
-    /** One page of the artifact ledger of the analysis, and the count of the rows that the filters select. */
+    /** One page of the artifact ledger of the analysis, and the count of the rows that the filters select. Postgres. */
     readonly listArtifacts: (pool: Querier, analysisId: string, query: ArtifactPageQuery) => ResultAsync<ArtifactPage, DbError>;
+    /** The decision of an agent path: ReadAccess, the previews dir, and the clone. */
+    readonly agentPath: AgentPathOpts;
 };
 
 /** The production {@link ArtifactRoutesOpts}. */
-export const DEFAULT_ARTIFACT_ROUTES_OPTS: ArtifactRoutesOpts = { listArtifacts: queryArtifactPage };
+export const DEFAULT_ARTIFACT_ROUTES_OPTS: ArtifactRoutesOpts = { listArtifacts: queryArtifactPage, agentPath: DEFAULT_AGENT_PATH_OPTS };
 
 /**
  * The members of the `extension` query value: a list with a comma between the members. The harness compares
@@ -91,9 +107,11 @@ const RESOLVE_WIDTH = 8;
  * request, joined with its relative `path`. It is `null` for each entry when the folder cannot be located.
  *
  * `POST /resolve` (draft 2.5) gives the path on disk and the degraded mark of each openable entry of a card.
- * With `materialize`, it first writes the echart or svg file of each entry into the `presentations/` folder
- * of the workspace. The client opens the path, because the desktop opener runs on the machine of the client.
- * It reads SQLite and the disk only, thus it needs no runtime.
+ * It decides each agent path through ReadAccess of the harness, with the session of the local person
+ * (project-view). With `materialize`, it first writes the echart or svg file of each entry into the
+ * `presentations/` folder of the workspace, and gives the action of each ready path. The client opens or reveals
+ * the path, because the desktop opener runs on the machine of the client. It reads SQLite and the disk only,
+ * thus it needs no runtime.
  */
 export function artifactRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: ArtifactRoutesOpts = DEFAULT_ARTIFACT_ROUTES_OPTS): Hono<ServerEnv<R>> {
     const routes = new Hono<ServerEnv<R>>();
@@ -155,31 +173,64 @@ export function artifactRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts:
         const body = await readBody(c, resolveBody);
         if (body.isErr()) return body.error;
         const analysisId = c.req.param("analysisId") ?? "";
+        const session = readSessionOf(analysisId);
         const queue = new PQueue({ concurrency: RESOLVE_WIDTH });
-        const entries = await Promise.all(body.value.entries.map((target) => queue.add(() => resolveArtifact(analysisId, target, body.value.materialize))));
+        const entries = await Promise.all(
+            body.value.entries.map((target) => queue.add(() => resolveArtifact(session, analysisId, target, body.value.materialize, opts.agentPath))),
+        );
         return c.json({ entries } satisfies ResolvedArtifacts);
     });
 
     return routes;
 }
 
-async function resolveArtifact(analysisId: string, target: OpenTarget, materialize: boolean): Promise<ResolvedArtifact> {
-    // A card reference is analysis-rooted. A stored part that reloads from a persisted tool call skips the
-    // validation of the live tool, thus a path that leaves the workspace, also through a symbolic link, degrades here and resolves nowhere.
-    if (target.kind === "workspace-file" && !(await workspaceFileResolvable(analysisId, target.path))) {
-        return {
-            kind: target.kind,
-            path: null,
-            degraded: true,
-            error: materialize ? { type: "unavailable", reason: "the path is not inside the analysis" } : undefined,
-        };
+async function resolveArtifact(
+    session: AgentSession | null,
+    analysisId: string,
+    target: OpenTarget,
+    materialize: boolean,
+    opts: AgentPathOpts,
+): Promise<ResolvedArtifact> {
+    if (target.kind === "workspace-file") {
+        const decided: AgentPath =
+            session === null ? { type: "degraded", path: null, reason: "unresolved" } : await resolveAgentPath(session, target.path, materialize, opts);
+        return agentPathView(decided, materialize);
     }
     const path = await resolveEntryPath(analysisId, target);
-    const degraded = await entryDegraded(analysisId, target);
+    // An echart or svg file is made on open, thus its absence is no fault.
+    const degraded = target.kind === "unavailable";
     if (!materialize) return { kind: target.kind, path, degraded };
     const materialized = await materializeTarget(analysisId, target);
     if (materialized.isErr()) return { kind: target.kind, path, degraded, error: toArtifactError(materialized.error) };
-    return { kind: target.kind, path: materialized.value, degraded, ...(await openActionOf(materialized.value)) };
+    // The server wrote the file, an `html` or `svg` shell, thus its action follows from its name alone.
+    return { kind: target.kind, path: materialized.value, degraded, ...openActionOf(materialized.value, { isFile: true, isFolder: false }) };
+}
+
+/** The wire form of a decided agent path. With `materialize`, a ready path carries its action, and a degraded path names why. */
+function agentPathView(decided: AgentPath, materialize: boolean): ResolvedArtifact {
+    const kind = "workspace-file";
+    if (decided.type === "ready")
+        return materialize && decided.open !== null
+            ? { kind, path: decided.path, degraded: false, ...decided.open }
+            : { kind, path: decided.path, degraded: false };
+    if (!materialize) return { kind, path: decided.path, degraded: true };
+    switch (decided.reason) {
+        case "out_of_scope":
+            return { kind, path: null, degraded: true, error: { type: "unavailable", reason: "the path is not inside the analysis or its project" } };
+        case "not_found":
+            return {
+                kind,
+                path: decided.path,
+                degraded: true,
+                error: decided.path === null ? { type: "unresolved" } : { type: "missing", path: decided.path },
+            };
+        case "unresolved":
+            return { kind, path: null, degraded: true, error: { type: "unresolved" } };
+        default: {
+            const exhaustive: never = decided.reason;
+            throw new Error(`unhandled degraded reason: ${String(exhaustive)}`);
+        }
+    }
 }
 
 function toArtifactError(e: OpenArtifactError): ArtifactError {

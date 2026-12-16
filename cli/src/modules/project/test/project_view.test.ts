@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 
 import { createNoopLogger, EMPTY_PROJECT_VIEW, MAX_LISTED_SIBLINGS, MAX_READABLE_IDS, type ProjectView } from "@inflexa-ai/harness";
 import { checkProjectView, type ViewSession } from "@inflexa-ai/harness/workspace/project-view.js";
+import { z } from "zod";
 
 import { db } from "../../../db/primary.ts";
 import {
@@ -15,6 +16,8 @@ import {
 } from "../../../db/primary_mutation.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
+import { parsedJson } from "../../../test_support/json.ts";
+import { captureLog } from "../../../test_support/log_capture.ts";
 import { projectViewOf, type ProjectViewOpts } from "../project.ts";
 
 // The view port of the CLI (project-view, "The CLI realizes ResolveProjectView from SQLite") over a real database.
@@ -160,7 +163,7 @@ describe("the view of an analysis", () => {
         expect(asked.siblings.map((sibling) => sibling.analysisId)).not.toContain(marked);
     });
 
-    test("past the bound of marks, the readable set names the newest unmarked analyses", () => {
+    test("past the bound of marks, the readable set names the newest unmarked analyses, and the server logs the narrowing", async () => {
         const p1 = project("trial");
         const own = analysis(p1, 0);
         const unmarked = [analysis(p1, 50), analysis(p1, 60)];
@@ -174,8 +177,17 @@ describe("the view of an analysis", () => {
             return id;
         });
         mark(marked);
+        const log = captureLog();
 
         expect(viewOf(session(own, p1)).readable).toEqual({ kind: "only", analysisIds: unmarked.toReversed() });
+        await log.stop();
+        const lines = log.lines.map((text) => parsedJson(text, z.looseObject({ level: z.number(), msg: z.string() })));
+        expect(lines.find((entry) => entry.msg.startsWith("the readable set"))).toMatchObject({
+            level: 40,
+            projectId: p1,
+            readableIds: 2,
+            bound: MAX_READABLE_IDS,
+        });
     });
 });
 
