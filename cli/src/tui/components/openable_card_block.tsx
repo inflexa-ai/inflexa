@@ -14,6 +14,8 @@ export type OpenableRowView = {
     path: string | null;
     /** True → render the degraded state (missing file, or nothing to open). */
     degraded: boolean;
+    /** The name of the analysis of the project that made the file, when it is not the open analysis. */
+    from?: string;
 };
 
 /** Props for {@link OpenableCardBlock}. Purely presentational — the caller wires resolution + the opener. */
@@ -69,6 +71,7 @@ export function OpenableCardBlock(props: OpenableCardBlockProps): JSX.Element {
                             <text>
                                 <Fg role={row.degraded ? "error" : "accent"}>{`${row.degraded ? GLYPHS.cross : GLYPHS.arrowUpRight} `}</Fg>
                                 <Fg role={row.degraded ? "fgMuted" : "fg"}>{row.name}</Fg>
+                                <Show when={row.from}>{(from) => <Fg role="fgMuted">{` from ${from()}`}</Fg>}</Show>
                                 <Show when={row.caption}>{(caption) => <Fg role="fgMuted">{` ${GLYPHS.middot} ${caption()}`}</Fg>}</Show>
                             </text>
                             <text paddingLeft={space.md}>

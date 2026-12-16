@@ -823,6 +823,11 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                         onOpen={noop}
                     />
                     <OpenableCardBlock
+                        title="A file of another analysis of the project"
+                        rows={[{ name: "de-summary.csv", path: "~/proj/.inflexa/analyses/qc/runs/run-abc/output/de-summary.csv", degraded: false, from: "qc" }]}
+                        onOpen={noop}
+                    />
+                    <OpenableCardBlock
                         rows={[{ name: "Report preview v2 failed", caption: "render timed out after 60s", path: null, degraded: true }]}
                         onOpen={noop}
                     />

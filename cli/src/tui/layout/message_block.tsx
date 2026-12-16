@@ -643,7 +643,7 @@ export function ReportSessionEntry(props: { threadId: string }): JSX.Element {
 function OpenableCard(props: { title?: string; entries: OpenableEntry[]; folderPath?: string }): JSX.Element {
     const ws = useWorkspace();
     const analysisId = (): string => ws.analysis?.id ?? "";
-    const [resolved, setResolved] = createSignal<readonly ResolvedArtifact[] | null>(null);
+    const [resolved, setResolved] = createSignal<readonly (ResolvedArtifact | null | undefined)[] | null>(null);
     createEffect(() => {
         const id = analysisId();
         setResolved(null);
@@ -653,12 +653,10 @@ function OpenableCard(props: { title?: string; entries: OpenableEntry[]; folderP
         onCleanup(() => {
             current = false;
         });
-        void resolveArtifacts(id, {
-            entries: props.entries.map((entry) => entry.target),
-            materialize: false,
-        }).match(
-            ({ entries }) => {
-                if (current) setResolved(entries);
+        const cardEntries = props.entries;
+        void resolveArtifacts(id, { entries: cardEntries.map((entry) => entry.target), materialize: false }).match(
+            (answer) => {
+                if (current) setResolved(answer.entries);
             },
             () => undefined,
         );
@@ -671,6 +669,7 @@ function OpenableCard(props: { title?: string; entries: OpenableEntry[]; folderP
                 caption: entry.caption,
                 path: r?.path ?? null,
                 degraded: r?.degraded ?? entry.target.kind === "unavailable",
+                from: entry.fromAnalysis?.name,
             };
         });
     function openFolder(): void {

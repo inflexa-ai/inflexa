@@ -267,10 +267,15 @@ export function readFileReference(part: FileReferencePart): FileReferenceReadout
     const entries: OpenableEntry[] = part.files.map((file) => ({
         name: basename(file.path) || file.path,
         caption: file.caption,
-        target: { kind: "workspace-file", path: file.path },
+        // The harness path of a file of another analysis: the open analysis resolves it through ReadAccess, thus the
+        // current project of the open analysis decides each open, also after the other analysis left the project.
+        target: { kind: "workspace-file", path: file.fromAnalysis === undefined ? file.path : `/${file.fromAnalysis.analysisId}/${file.path}` },
+        fromAnalysis: file.fromAnalysis,
     }));
-    const firstPath = part.files[0]?.path ?? "";
+    const firstFile = part.files[0];
+    const firstPath = firstFile?.path ?? "";
     const dir = firstPath ? dirname(firstPath) : "";
-    const folderPath = entries.length > 1 && dir && dir !== "." ? dir : undefined;
+    const folderPath =
+        entries.length > 1 && dir && dir !== "." ? (firstFile?.fromAnalysis === undefined ? dir : `/${firstFile.fromAnalysis.analysisId}/${dir}`) : undefined;
     return { title: part.title, entries, folderPath };
 }

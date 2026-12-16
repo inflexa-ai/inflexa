@@ -87,3 +87,22 @@ describe("OpenableCardBlock layout", () => {
         expect(frame).toContain(`${GLYPHS.arrowUpRight} Open containing folder`);
     });
 });
+
+describe("a file of another analysis", () => {
+    test("shows the name of the analysis that made it, and a file of the own analysis shows none", async () => {
+        const frame = await renderFrame(
+            () => (
+                <OpenableCardBlock
+                    rows={[
+                        { name: "DE table", path: "/data/trial/.inflexa/analyses/qc/runs/r/de.csv", degraded: false, from: "qc" },
+                        { name: "Own table", path: "/data/trial/.inflexa/analyses/main/own.csv", degraded: false },
+                    ]}
+                    onOpen={() => undefined}
+                />
+            ),
+            { width: 100, height: 10 },
+        );
+        expect(lineWith(frame, "DE table")).toContain("from qc");
+        expect(lineWith(frame, "Own table")).not.toContain("from");
+    });
+});

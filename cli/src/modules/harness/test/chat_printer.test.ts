@@ -358,6 +358,15 @@ describe("readFileReference", () => {
         expect(out.folderPath).toBe("runs/r/figures");
     });
 
+    test("a file of another analysis keeps the analysis that made it", () => {
+        const out = readFileReference({
+            type: "data-file-reference",
+            id: "g",
+            files: [{ path: "runs/r/out.csv", fromAnalysis: { analysisId: "a2", name: "qc" } }, { path: "runs/r/own.csv" }],
+        });
+        expect(out.entries.map((e) => e.fromAnalysis)).toEqual([{ analysisId: "a2", name: "qc" }, undefined]);
+    });
+
     test("a single-file reference carries no folder affordance", () => {
         const out = readFileReference({ type: "data-file-reference", id: "g", files: [{ path: "runs/r/out.csv" }] });
         expect(out.entries[0]?.name).toBe("out.csv");
