@@ -899,9 +899,12 @@ describe("docker createSandbox — mounts and platform", () => {
         expect((await ops.createSandbox(...splitSpawn(META), keyedSandboxIdentity("run-1", "lease#1"), {})).isOk()).toBe(true);
     });
 
-    test("skips the /mnt/libs mounts when the inflexa.lock does not parse", async () => {
+    test.each([
+        ["does not parse", "not json"],
+        ["has an unknown schema version", JSON.stringify({ schema: 99, arch: "arm64", packages: [], languages: {} })],
+    ])("skips the /mnt/libs mounts when the inflexa.lock %s", async (_case, lock) => {
         const { docker, created } = stubDocker();
-        await writeFile(join(farmDir, "inflexa.lock"), "not json");
+        await writeFile(join(farmDir, "inflexa.lock"), lock);
 
         const ops = createDockerSandboxOps({
             image: "sandbox-base:latest",
@@ -970,23 +973,6 @@ describe("docker createSandbox — mounts and platform", () => {
             expect(result.error.lockPath).toBe(join(farmDir, "inflexa.lock"));
         }
         expect(created).toHaveLength(0);
-    });
-
-    test("skips the /mnt/libs mounts when the inflexa.lock schema version is unknown", async () => {
-        const { docker, created } = stubDocker();
-        await writeFile(join(farmDir, "inflexa.lock"), JSON.stringify({ schema: 99, arch: "arm64", packages: [], languages: {} }));
-
-        const ops = createDockerSandboxOps({
-            image: "sandbox-base:latest",
-            farmSource,
-            libStorePath: libRoot,
-            docker,
-            fetch: okFetch,
-        });
-
-        (await ops.createSandbox(...splitSpawn(META), keyedSandboxIdentity("run-1", "lease#1"), {}))._unsafeUnwrap();
-
-        expect(sandboxOfCreated(created).binds.some((b) => b.includes("/mnt/libs"))).toBe(false);
     });
 
     test("no configured store means the farm source is not called", async () => {

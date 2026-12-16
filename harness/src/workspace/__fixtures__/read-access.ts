@@ -3,7 +3,12 @@
 import { okAsync } from "neverthrow";
 
 import { EMPTY_PROJECT_VIEW } from "../project-view.js";
-import type { ReadAccess, ReadTarget } from "../read-access.js";
+import { createReadAccess, type ReadAccess, type ReadTarget } from "../read-access.js";
+
+/** The read access of a session whose own tree is `root`, and whose view holds nothing more. */
+export function readAccessOver(root: string): ReadAccess {
+    return createReadAccess({ resolveWorkspaceRoot: () => Promise.resolve(root), resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) });
+}
 
 /** The target of a path of the own tree of `analysisId`, as a fake read seam gives it. */
 export function ownTarget(path: string, analysisId = "analysis-001"): ReadTarget {

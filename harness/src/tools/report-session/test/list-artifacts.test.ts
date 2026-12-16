@@ -26,13 +26,9 @@ import type {
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import type { ToolContext } from "../../define-tool.js";
 import { createListPinnedArtifactsTool, type ListPinnedArtifactsResult, type PinnedArtifact } from "../list-artifacts.js";
-import { createReadAccess, type ReadAccess } from "../../../workspace/read-access.js";
+import { readAccessOver } from "../../../workspace/__fixtures__/read-access.js";
+import { createReadAccess } from "../../../workspace/read-access.js";
 import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
-
-/** The read access of a session whose own tree is `root`. */
-function readAccessOver(root: string): ReadAccess {
-    return createReadAccess({ resolveWorkspaceRoot: () => Promise.resolve(root), resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) });
-}
 
 /** Each root that a test made. The cleanup removes them after the suite. */
 const roots: string[] = [];
