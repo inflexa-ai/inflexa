@@ -229,7 +229,7 @@ A pass MUST read the records of its source in keyset pages of at most 1000 paths
 
 - **GIVEN** a source of 5000 files with records of equal tags
 - **WHEN** a pass runs
-- **THEN** the pass reads 5 pages of records and writes no record
+- **THEN** the pass reads the 5 pages that hold its records, and one more page that holds none, and writes no record
 
 ### Requirement: A pass mirrors the source and keeps an unreachable source
 
@@ -423,12 +423,18 @@ The harness mounts at most 64 sources in a sandbox, the first in the order of th
 
 ### Requirement: The agent attaches a source only after the approval of the person
 
-The conversation agent MUST have `manage_sources` in place of `manage_inputs`. It MUST list and attach the sources of the project of the analysis, and MUST detach none. It MUST ask the person before each attach, also of a path in the folder of the analysis, MUST show the real path and the copy warning of the path in the request, and MUST offer no standing grant. It MUST have no `allowCopy` parameter, because the approval of the person covers the copy. The agent policy MUST be `auto` for `source ls` with `--project` and `--json` in `safeFlags`, `blocked` for `source add` and `source rm`, `approval` for `source refresh`, `blocked` for `analysis set-project`, and `blocked` for `relocate`, because a relocate rewrites the path of a source and thus what each analysis of its project reads.
+The conversation agent MUST have `manage_sources` in place of `manage_inputs`. It MUST list and attach the sources of the project of the analysis, and MUST detach none. It MUST ask the person before each attach, also of a path in the folder of the analysis, MUST show the real path and the copy warning of the path in the request, and MUST offer no standing grant. It MUST read the limit of 64 sources before the request. The attach MUST take only the real paths of the request that the person approved for that call and its project: a call whose check refused at the request, and whose path the disk then gives, attaches nothing. An attach MUST queue the pass of each attached source, the same as the attach route. A runtime that no server holds has no queue: its attach queues nothing, and the next chat open through the server queues the pass. It MUST have no `allowCopy` parameter, because the approval of the person covers the copy. The agent policy MUST be `auto` for `source ls` with `--project` and `--json` in `safeFlags`, `blocked` for `source add` and `source rm`, `approval` for `source refresh`, `blocked` for `analysis set-project`, and `blocked` for `relocate`, because a relocate rewrites the path of a source and thus what each analysis of its project reads.
 
 #### Scenario: An attach in the folder of the analysis waits for the person
 
 - **WHEN** the agent calls `manage_sources` to attach the folder of the analysis
 - **THEN** the person sees the approval request, and the project has no new source until the person approves
+
+#### Scenario: A path that appears after the check attaches nothing
+
+- **GIVEN** the agent calls `manage_sources` to attach `later`, which does not exist, thus the tool asks nothing
+- **WHEN** the folder `later` appears before the attach runs
+- **THEN** the tool attaches nothing, and the project has no new source
 
 #### Scenario: No standing grant
 
