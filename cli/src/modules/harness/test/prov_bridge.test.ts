@@ -393,6 +393,59 @@ describe("createBusArtifactRegistry — register", () => {
         expect(fileQName(inputEvent.input)).toBe(fileQName({ path: "runs/run-001/step-de/output/results.csv", hash: "sha256:same" }));
     });
 
+    test("two analyses that read one project file key one entity, under its canonical path", async () => {
+        const registry = createBusArtifactRegistry(modelId);
+        const read = { path: "/project/src-1/counts.csv", hash: "sha256:pc", source: "project" as const };
+        for (const resourceId of ["an-1", "an-2"]) {
+            const input: ArtifactRegistrationInput = {
+                resourceId,
+                runId: "run-001",
+                stepId: "de-analysis",
+                artifacts: [entry("output/out.csv", "sha256:o1", 3)],
+                collector: fakeCollector(
+                    [{ outputPath: "output/out.csv", producer: { type: "command", command: "Rscript", exitCode: 0, timestamp: "t" }, inputs: [read] }],
+                    [read],
+                ),
+            };
+            (await registry.register(input, noSession))._unsafeUnwrap();
+        }
+
+        const used = inputEvents();
+        expect(used.map((event) => [event.analysisId, event.input])).toEqual([
+            ["an-1", { path: "/project/src-1/counts.csv", hash: "sha256:pc", source: "project" }],
+            ["an-2", { path: "/project/src-1/counts.csv", hash: "sha256:pc", source: "project" }],
+        ]);
+        expect(new Set(used.map((event) => fileQName(event.input))).size).toBe(1);
+        expect(commandEvents().map((event) => event.command.inputs)).toEqual([
+            [{ path: "/project/src-1/counts.csv", hash: "sha256:pc", source: "project" }],
+            [{ path: "/project/src-1/counts.csv", hash: "sha256:pc", source: "project" }],
+        ]);
+    });
+
+    test("a read of a file of another analysis keys the entity of its producer, and names that analysis", async () => {
+        const registry = createBusArtifactRegistry(modelId);
+        const read = { path: "/an-2/runs/run-009/step-x/output/x.csv", hash: "sha256:x", source: "artifact" as const, analysisId: "an-2" };
+        const input: ArtifactRegistrationInput = {
+            resourceId: "an-1",
+            runId: "run-001",
+            stepId: "de-analysis",
+            artifacts: [entry("output/out.csv", "sha256:o1", 3)],
+            collector: fakeCollector(
+                [{ outputPath: "output/out.csv", producer: { type: "command", command: "Rscript", exitCode: 0, timestamp: "t" }, inputs: [read] }],
+                [read],
+            ),
+        };
+
+        (await registry.register(input, noSession))._unsafeUnwrap();
+
+        const [used] = inputEvents();
+        expect(used?.analysisId).toBe("an-1");
+        expect(used?.input).toEqual({ path: "runs/run-009/step-x/output/x.csv", hash: "sha256:x", source: "artifact", analysisId: "an-2" });
+        // The producing analysis recorded the file under the same path relative to its own root.
+        expect(fileQName(present(used).input)).toBe(fileQName({ path: "runs/run-009/step-x/output/x.csv", hash: "sha256:x" }));
+        expect(commandEvents()[0]?.command.inputs).toEqual([{ path: "runs/run-009/step-x/output/x.csv", hash: "sha256:x", source: "artifact" }]);
+    });
+
     test("a hash-less entry fails registration without emitting, while its siblings still emit", async () => {
         const registry = createBusArtifactRegistry(modelId);
         const input: ArtifactRegistrationInput = {

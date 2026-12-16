@@ -1,7 +1,6 @@
 import type { AnalysisId } from "./analysis.ts";
 import type {
     ProvActor,
-    ProvInputRef,
     ProvModelId,
     ProvRunRef,
     ProvRunOutcome,
@@ -78,15 +77,6 @@ export type BusEvent =
           snapshot: RunObservedSnapshot;
       }
     | { type: "prov.analysis_created"; analysisId: AnalysisId; actor: ProvActor }
-    | {
-          type: "prov.input_added";
-          analysisId: AnalysisId;
-          actor: ProvActor;
-          input: ProvInputRef;
-          /** Set when the input is itself another analysis's output — links the two PROV subjects. */
-          derivedFromAnalysisId: string | null;
-      }
-    | { type: "prov.input_removed"; analysisId: AnalysisId; actor: ProvActor; input: ProvInputRef }
     | { type: "prov.run_started"; analysisId: AnalysisId; actor: ProvActor; run: ProvRunRef }
     | { type: "prov.run_completed"; analysisId: AnalysisId; actor: ProvActor; outcome: ProvRunOutcome }
     | { type: "prov.plan_approved"; analysisId: AnalysisId; actor: ProvActor; approval: ProvPlanApprovalRef }
