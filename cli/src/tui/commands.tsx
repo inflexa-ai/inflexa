@@ -1873,17 +1873,24 @@ function SetProjectDialog(props: { projects: ProjectSummary[] }): JSX.Element {
             onCancel={() => ws.closeDialog()}
             onSelect={(projectId: string) => {
                 ws.closeDialog();
-                if (!a) return;
-                void updateAnalysis(a.id, { project: projectId }).match(
-                    (detail) => {
-                        notify({ kind: "info", text: `Project: ${detail.project.name}` });
-                        // An in-place swap reads the project again, thus the sidebar shows the new one.
-                        if (ws.analysis?.id === a.id) ws.openSession(ws.sessionId, ws.workingDir, toAnalysis(detail));
-                    },
-                    (e) => notify({ kind: "error", text: clientErrorText(e) }),
-                );
+                if (a) void moveToProject(ws, a.id, projectId);
             }}
         />
+    );
+}
+
+/**
+ * Move the analysis into the project, and tell the outcome. A refusal of the server (409 `busy`, `other_file_system`)
+ * shows its line, which names the cause and the remedy.
+ */
+export async function moveToProject(ws: Workspace, analysisId: string, projectId: string, client: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
+    await updateAnalysis(analysisId, { project: projectId }, client).match(
+        (detail) => {
+            notify({ kind: "info", text: `Project: ${detail.project.name}` });
+            // An in-place swap reads the project again, thus the sidebar shows the new one.
+            if (ws.analysis?.id === analysisId) ws.openSession(ws.sessionId, ws.workingDir, toAnalysis(detail));
+        },
+        (e) => notify({ kind: "error", text: clientErrorText(e) }),
     );
 }
 
@@ -1945,6 +1952,14 @@ export async function refreshLocalFiles(ctx: Workspace, client: ClientOpts = DEF
                 kind: "error",
                 text: e.type === "http" && e.status === 409 ? `Could not start: ${e.body.message}` : `Could not refresh the Local files: ${clientErrorText(e)}`,
             }),
+    );
+}
+
+/** Delete the project, and tell the outcome. A project with analyses gives the 409 line of the server, which counts them. */
+export async function removeProject(p: Pick<ProjectSummary, "id" | "name">, client: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
+    await deleteProject(p.id, client).match(
+        () => notify({ kind: "info", text: `Deleted project "${p.name}"` }),
+        (e) => notify(e.type === "http" && e.status === 404 ? { kind: "warn", text: "Project not found." } : { kind: "error", text: clientErrorText(e) }),
     );
 }
 
@@ -3175,23 +3190,7 @@ export const commands: Command[] = [
                     onCancel={() => ctx.closeDialog()}
                     onSelect={(p: ProjectSummary) => {
                         ctx.closeDialog();
-                        ctx.openDialog(() => (
-                            <ConfirmDeleteDialog
-                                entityLabel="project"
-                                entityName={p.name}
-                                onConfirm={() => {
-                                    void deleteProject(p.id).match(
-                                        () => notify({ kind: "info", text: `Deleted project "${p.name}"` }),
-                                        (e) =>
-                                            notify(
-                                                e.type === "http" && e.status === 404
-                                                    ? { kind: "warn", text: "Project not found." }
-                                                    : { kind: "error", text: clientErrorText(e) },
-                                            ),
-                                    );
-                                }}
-                            />
-                        ));
+                        ctx.openDialog(() => <ConfirmDeleteDialog entityLabel="project" entityName={p.name} onConfirm={() => void removeProject(p)} />);
                     }}
                 />
             ));
