@@ -14,7 +14,9 @@ import type { ToolCallOutput } from "../../../loop/tool-adapter.js";
 import { ProvenanceCollector } from "../../../provenance/collector.js";
 import { leaseOverClient } from "../../../sandbox/__fixtures__/leases.js";
 import type { ExecRequest, ExecResult, SandboxRef } from "../../../sandbox/types.js";
+import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { stepWritePrefix } from "../../../workspace/paths.js";
+import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 import { readToolCallRecord } from "../../define-tool.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { createWorkspaceMutator } from "../../workspace/mutator.js";
@@ -70,6 +72,10 @@ describe("run_template", () => {
             },
             REF,
         );
+        const workspaceFs = createWorkspaceFilesystem({
+            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+            resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
+        });
         const tool = createRunTemplateTool({
             source: fake.client,
             template: opts.template ?? TEMPLATE,
@@ -77,6 +83,8 @@ describe("run_template", () => {
             mutator,
             lease,
             workingDir: WORK_DIR,
+            workspaceFs,
+            hostWorkingDir: workingDir,
             lineageCollector: collector,
             mountRoot: `/${ANALYSIS}`,
         });
@@ -109,6 +117,25 @@ describe("run_template", () => {
         expect(out).toMatchObject({ status: "ran", script_path: `${WORK_DIR}/de/fit.R` });
         expect(await Bun.file(join(workingDir, "de", "fit.R")).exists()).toBe(true);
         expect(execs[0]?.cwd).toBe(`${WORK_DIR}/de`);
+    });
+
+    it("refuses a non-existent, non-directory, or out-of-scope cwd before spawning a sandbox exec", async () => {
+        const { tool, execs } = build({ binding: binding() });
+        const { ctx } = makeToolContext();
+
+        const missing = await tool.execute({ slots: { counts_path: COUNTS }, cwd: "does-not-exist" }, ctx);
+        expect(missing.isErr()).toBe(true);
+        if (missing.isErr()) expect(missing.error.error).toContain("does not exist");
+
+        const fileCwd = await tool.execute({ slots: { counts_path: COUNTS }, cwd: "tpl-deseq2-two-group.R" }, ctx);
+        expect(fileCwd.isErr()).toBe(true);
+        if (fileCwd.isErr()) expect(fileCwd.error.error).toContain("not a directory");
+
+        const escaped = await tool.execute({ slots: { counts_path: COUNTS }, cwd: "/other-analysis/work" }, ctx);
+        expect(escaped.isErr()).toBe(true);
+        if (escaped.isErr()) expect(escaped.error.error).toContain("outside the analysis workspace");
+
+        expect(execs).toHaveLength(0);
     });
 
     it("gives a failed run as data with its exit code", async () => {

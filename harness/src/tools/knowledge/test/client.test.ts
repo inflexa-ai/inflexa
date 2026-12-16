@@ -334,4 +334,45 @@ describe("createHttpKnowledgeClient", () => {
         expect(CheckResponseSchema.parse({ ...outsideWalkCheckAnswer(), outside_walk: [noRequest] }).outside_walk).toEqual([noRequest]);
         expect(CheckResponseSchema.safeParse({ ...outsideWalkCheckAnswer(), outside_walk: [{ step_type: "enrichment" }] }).success).toBe(false);
     });
+
+    it("sends preferences on POST /v1/check when provided and omits them when absent", async () => {
+        await client().check(SITUATION, [{ step_type: "differential_expression", method: "DESeq2" }], SNAPSHOT.digest, { language: "python" });
+        expect(served.at(-1)?.body?.preferences).toEqual({ language: "python" });
+        expect(served.at(-1)?.body?.expected_snapshot).toBe(SNAPSHOT.digest);
+        await client().check(SITUATION, [{ step_type: "differential_expression", method: "DESeq2" }]);
+        expect(served.at(-1)?.body?.preferences).toBeUndefined();
+    });
+
+    it("parses template_label, settings_not_declared_by_template, and required conflicts on a recommend response", () => {
+        const base = recommendAnswer();
+        const procedure = base.procedure.map((step) =>
+            step.step === "differential_expression"
+                ? {
+                      ...step,
+                      template_label: "Two-group DESeq2 Wald test",
+                      settings_not_declared_by_template: ["contrast_plan"],
+                  }
+                : step.step === "multiple_testing"
+                  ? {
+                        ...step,
+                        conflicts: [
+                            {
+                                parameter: "independent_filtering",
+                                entries: [
+                                    { rule: "R-0010@2b3c", value: true },
+                                    { rule: "R-0166@4d5e", value: false },
+                                ],
+                                required: true,
+                            },
+                        ],
+                    }
+                  : step,
+        );
+        const parsed = RecommendResponseSchema.parse({ ...base, procedure });
+        const de = presentFind(parsed.procedure, (step) => step.step === "differential_expression");
+        expect(de.template_label).toBe("Two-group DESeq2 Wald test");
+        expect(de.settings_not_declared_by_template).toEqual(["contrast_plan"]);
+        const mt = presentFind(parsed.procedure, (step) => step.step === "multiple_testing");
+        expect(mt.conflicts?.[0]?.required).toBe(true);
+    });
 });

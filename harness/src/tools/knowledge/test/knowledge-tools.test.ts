@@ -23,7 +23,7 @@ import {
     SNAPSHOT,
     substitutionAnswer,
 } from "../__fixtures__/fake-client.js";
-import { CHECK_CALL_LIMIT, createKnowledgeCheckTool } from "../check.js";
+import { CHECK_CALL_LIMIT, createKnowledgeCheckTool, MAX_DRAFTED_STEPS } from "../check.js";
 import { createClaimShelf, createKnowledgeClaimsTool } from "../claims.js";
 import { joinEnvironment } from "../environment.js";
 import { createKnowledgeTools, knowledgeToolDefinitionHash } from "../index.js";
@@ -523,6 +523,120 @@ describe("knowledge_recommend — the environment and the skeleton", () => {
         expect(group.grounding.template).toBe("tpl-edger-ql-sensitivity@1.0.0");
         expect(group.grounding.settings.map((setting) => setting.name)).toEqual(["primary_fit_selected_from_the_comparison"]);
     });
+
+    it("folds signal_normalization before cohort assembly and QC, absorbing filter_low_counts when both share the same template", () => {
+        const base = recommendAnswer();
+        const signalNorm = {
+            step: "signal_normalization",
+            method: { id: "M-0091", label: "Illumina BeadChip neqc normalization" },
+            package: { name: "limma", track: "bioconductor" },
+            template: "tpl-illumina-neqc@1.2.1",
+            template_label: "Raw Illumina BeadChip signal to log values with limma neqc and detection filter",
+            rules: ["R-0598@aa11"],
+            parameters: [{ name: "offset", value: 16, default_source: "guide:limma/3.68.5#neqc" }],
+        };
+        const filterSameTemplate = {
+            step: "filter_low_counts",
+            method: { id: "M-0092", label: "Detection p-value probe filter" },
+            template: "tpl-illumina-neqc@1.2.1",
+            rules: ["R-0599@bb22"],
+            parameters: [
+                { name: "detection_filter", value: true, default_source: "rule:R-0599" },
+                { name: "detection_p_threshold", value: 0.05, default_source: "guide:limma/2026-05-19#normalization-and-filtering" },
+            ],
+        };
+        const cohort = {
+            step: "cohort_assembly",
+            method: { id: "M-0065", label: "Cohort assembly" },
+            template: "tpl-cohort-assembly@1.0.0",
+            rules: ["R-0194@aa11"],
+        };
+        const skeleton = buildPlanSkeleton({ ...base, procedure: [signalNorm, cohort, filterSameTemplate, ...base.procedure] });
+        expect(skeleton.map((step) => step.id)).toEqual(["T0S2", "T0S1", "T1S1", "T1S2", "T2S1"]);
+        const norm = presentAt(skeleton, 0);
+        expect(norm.depends_on).toEqual([]);
+        expect(norm.template).toBe("tpl-illumina-neqc@1.2.1");
+        expect(norm.template_label).toBe("Raw Illumina BeadChip signal to log values with limma neqc and detection filter");
+        expect(norm.step_methods).toEqual([
+            { step_type: "signal_normalization", method_id: "M-0091", label: "Illumina BeadChip neqc normalization" },
+            { step_type: "filter_low_counts", method_id: "M-0092", label: "Detection p-value probe filter" },
+        ]);
+        expect(norm.grounding.settings.map((setting) => setting.name)).toEqual(["offset", "detection_filter", "detection_p_threshold"]);
+        expect(presentAt(skeleton, 1).depends_on).toEqual(["T0S2"]);
+        expect(presentAt(skeleton, 2).depends_on).toEqual(["T0S1", "T0S2"]);
+        // Downstream T1S2 does not inherit filter_low_counts settings already absorbed into T0S2.
+        const de = presentFind(skeleton, (step) => step.id === "T1S2");
+        expect(de.grounding.settings.some((setting) => setting.name === "detection_filter")).toBe(false);
+
+        // When filter_low_counts uses a different template, it remains in T1S2 instead of T0S2.
+        const filterOtherTemplate = { ...filterSameTemplate, template: "tpl-limma-trend-logvalues@1.16.0" };
+        const splitSkeleton = buildPlanSkeleton({ ...base, procedure: [signalNorm, filterOtherTemplate, ...base.procedure] });
+        expect(splitSkeleton.map((step) => step.id)).toEqual(["T0S2", "T1S1", "T1S2", "T2S1"]);
+        expect(presentAt(splitSkeleton, 0).grounding.settings.map((setting) => setting.name)).toEqual(["offset"]);
+        expect(presentAt(splitSkeleton, 1).depends_on).toEqual(["T0S2"]);
+        expect(presentFind(splitSkeleton, (step) => step.id === "T1S2").grounding.settings.map((setting) => setting.name)).toContain("detection_filter");
+    });
+
+    it("surfaces settings_not_declared_by_template, required conflicts, template_label, and folded step_methods", () => {
+        const base = recommendAnswer();
+        const procedure = [
+            {
+                step: "filter_low_counts",
+                method: { id: "M-0023", label: "Low-count filter" },
+                rules: ["R-0029@f001"],
+            },
+            {
+                step: "model_design",
+                method: { id: "M-0025", label: "Design matrix" },
+                template: "tpl-deseq2-two-group@1.0.0",
+                settings_not_declared_by_template: ["contrast_plan"],
+                rules: ["R-0059@f002"],
+            },
+            ...base.procedure.map((step) =>
+                step.step === "differential_expression"
+                    ? { ...step, template_label: "Two-group DESeq2 Wald test with apeglm shrinkage" }
+                    : step.step === "multiple_testing"
+                      ? {
+                            ...step,
+                            conflicts: [
+                                {
+                                    parameter: "independent_filtering",
+                                    entries: [
+                                        { rule: "R-0010@2b3c", value: true },
+                                        { rule: "R-0166@4d5e", value: false },
+                                    ],
+                                    required: true,
+                                },
+                            ],
+                        }
+                      : step,
+            ),
+        ];
+        const skeleton = buildPlanSkeleton({ ...base, procedure });
+        const de = presentFind(skeleton, (step) => step.id === "T1S2");
+        expect(de.template_label).toBe("Two-group DESeq2 Wald test with apeglm shrinkage");
+        expect(de.step_methods).toEqual([
+            { step_type: "filter_low_counts", method_id: "M-0023", label: "Low-count filter" },
+            { step_type: "model_design", method_id: "M-0025", label: "Design matrix" },
+            { step_type: "differential_expression", method_id: "M-0001", label: "Count-model Wald test with effect shrinkage" },
+            { step_type: "multiple_testing", method_id: "M-0012", label: "Step-up adjustment of the p-values" },
+        ]);
+        // Central step rule is cited in reason rather than the first folded filter step rule.
+        expect(de.grounding.reason).toBe("Count-model Wald test with effect shrinkage per R-0001@e7d0");
+        expect(de.caveats.some((caveat) => caveat.includes("model_design") && caveat.includes("contrast_plan") && caveat.includes("does not declare"))).toBe(
+            true,
+        );
+        expect(
+            de.caveats.some(
+                (caveat) =>
+                    caveat.includes("independent_filtering") &&
+                    caveat.includes("required") &&
+                    caveat.includes("choose and state") &&
+                    caveat.includes("R-0010@2b3c") &&
+                    caveat.includes("R-0166@4d5e"),
+            ),
+        ).toBe(true);
+    });
 });
 
 describe("the release pin of one plan", () => {
@@ -762,6 +876,29 @@ describe("knowledge_check", () => {
         expect(calls.check).toHaveLength(CHECK_CALL_LIMIT);
         expect(tool.describeResult?.(input, refused)).toBe("rejected");
     });
+
+    it("forwards preferred_language as preferences on check and strips it from situation", async () => {
+        const { client, calls } = fakeKnowledgeClient();
+        const tool = createKnowledgeCheckTool({ client });
+        const { ctx } = makeToolContext();
+        const input = tool.inputSchema.parse({
+            ...SITUATION,
+            preferred_language: "python",
+            steps: [{ step_type: "signal_normalization", method: "Illumina neqc", method_id: "M-0091" }],
+        });
+        await awaitOk(tool.execute(input, ctx));
+        expect(calls.check[0]?.preferences).toEqual({ language: "python" });
+        expect(Object.keys(presentAt(calls.check, 0).situation)).not.toContain("preferred_language");
+        expect(calls.check[0]?.steps[0]?.step_type).toBe("signal_normalization");
+    });
+
+    it("enforces MAX_DRAFTED_STEPS at the check input schema", () => {
+        const { client } = fakeKnowledgeClient();
+        const tool = createKnowledgeCheckTool({ client });
+        const step = { step_type: "differential_expression" as const, method: "DESeq2" };
+        expect(tool.inputSchema.safeParse({ ...SITUATION, steps: Array.from({ length: MAX_DRAFTED_STEPS }, () => step) }).success).toBe(true);
+        expect(tool.inputSchema.safeParse({ ...SITUATION, steps: Array.from({ length: MAX_DRAFTED_STEPS + 1 }, () => step) }).success).toBe(false);
+    });
 });
 
 describe("the situation of knowledge_recommend", () => {
@@ -788,6 +925,20 @@ describe("the situation of knowledge_recommend", () => {
             }).toEqual({ tool: id, enrichment: true, derived_score: true });
             expect(takes({ covariates: ["purity_estimate"] })).toBe(false);
             expect(takes({ extra_analyses: ["gene_set_test"] })).toBe(false);
+        }
+    });
+
+    it("accepts n_sample_sets, n_samples_smallest_set, and raw_signal on both planner tools and rejects invalid values", () => {
+        const tools = createKnowledgeTools({ client: fakeKnowledgeClient().client });
+        for (const id of ["knowledge_recommend", "knowledge_check"]) {
+            const tool = presentFind(tools, (candidate) => candidate.id === id);
+            const takes = (fields: Record<string, unknown>): boolean =>
+                tool.inputSchema.safeParse({ ...SITUATION, steps: [{ step_type: "signal_normalization", method: "neqc" }], ...fields }).success;
+            expect(takes({ n_sample_sets: 4, n_samples_smallest_set: 12 })).toBe(true);
+            expect(takes({ modality: "microarray", data_state: "log_normalized", raw_signal: "illumina_summary_with_detection" })).toBe(true);
+            expect(takes({ n_sample_sets: 0 })).toBe(false);
+            expect(takes({ n_samples_smallest_set: 0 })).toBe(false);
+            expect(takes({ raw_signal: "cel_files" })).toBe(false);
         }
     });
 });

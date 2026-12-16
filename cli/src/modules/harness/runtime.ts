@@ -1367,7 +1367,20 @@ async function bootHarnessRuntimeOnce(
             createManageSourcesTool(
                 queueSourcePass === undefined ? DEFAULT_MANAGE_SOURCES_TOOL_OPTS : { ...DEFAULT_MANAGE_SOURCES_TOOL_OPTS, queuePass: queueSourcePass },
             ),
-            ...(knowledge ? [createKnowledgeRecommendTool({ client: knowledge })] : []),
+            // Conversation-scoped orientation tool: no claim shelf (conversation agent has no `knowledge_claims`,
+            // per spec) and no snapshot pin (hostTools spans multiple analyses/turns), while binding the store paths
+            // so package and reference availability join cleanly per analysis.
+            ...(knowledge
+                ? [
+                      createKnowledgeRecommendTool({
+                          client: knowledge,
+                          farmLockFile,
+                          imagePackagesFile,
+                          refStorePath: refsDir,
+                          readPoolInventory: () => readPoolInventorySections(env.packageStoreDir),
+                      }),
+                  ]
+                : []),
         ];
         const conversation: ConversationAssemblyDeps = {
             // Reaches every conversation tool that takes a logger — the planner of `start_agent` above all,

@@ -34,6 +34,7 @@ import { feedExecFrame } from "../../provenance/exec-frame.js";
 import type { TemplateRender } from "../../provenance/types.js";
 import type { BoundLease } from "../../sandbox/leases.js";
 import type { ProvenanceFrame } from "../../sandbox/types.js";
+import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import { execNote } from "../workspace/execute-command.js";
 import type { WorkspaceMutator, WriteRecord } from "../workspace/mutator.js";
@@ -105,6 +106,10 @@ export type RunTemplateDeps = {
     readonly lease: BoundLease;
     /** In-sandbox absolute path of the working directory: the default directory of the script and of the run. */
     readonly workingDir: string;
+    /** Host workspace read seam used to verify that an explicit `cwd` exists before spawning a sandbox exec. */
+    readonly workspaceFs?: WorkspaceFilesystem;
+    /** Absolute host path corresponding to `workingDir`, for resolving a relative `cwd` against `workspaceFs`. */
+    readonly hostWorkingDir?: string;
     /** Step-scoped lineage collector: the exec frame of the run goes here, as for `execute_command`. */
     readonly lineageCollector?: ProvenanceCollector;
     /** Analysis resource mount root (`/{resourceId}`). */
@@ -265,9 +270,10 @@ const RunTemplateInputSchema = z.object({
         ),
     cwd: z
         .string()
+        .min(1)
         .optional()
         .describe(
-            "The directory the script runs in, relative to your working directory or an absolute '/<analysisId>/...' path. The relative output paths of the template land here. Defaults to your working directory.",
+            "The directory the script runs in, relative to your working directory or an absolute '/<analysisId>/...' path. The directory must already exist (or be created by `script_path`). The relative output paths of the template land here. Defaults to your working directory.",
         ),
     timeoutSeconds: z.number().int().positive().optional().describe("The timeout of the run in seconds. Default 3600."),
 });
@@ -418,6 +424,38 @@ export function createRunTemplateTool(deps: RunTemplateDeps): Tool<z.infer<typeo
             }
 
             const runDir = cwd === undefined ? deps.workingDir : cwd.startsWith("/") ? cwd : posixPath.join(deps.workingDir, cwd);
+            if (cwd !== undefined && deps.workspaceFs !== undefined) {
+                const statted = await deps.workspaceFs.stat({ session: ctx.session, path: cwd, workingDir: deps.hostWorkingDir });
+                if (statted.isErr()) {
+                    logger.info("run_template failed to stat cwd", { template: render.template, cwd: runDir, error: statted.error.type });
+                    return err({
+                        error: `Could not verify working directory "${runDir}" (${statted.error.type}). Omit cwd to run in ${deps.workingDir}.`,
+                        retryable: false,
+                    });
+                }
+                const stat = statted.value;
+                if (stat.kind === "not_found") {
+                    logger.info("run_template refused non-existent cwd", { template: render.template, cwd: runDir });
+                    return err({
+                        error: `Working directory "${runDir}" does not exist. Create the directory first or omit cwd to run in ${deps.workingDir}.`,
+                        retryable: true,
+                    });
+                }
+                if (stat.kind === "out_of_scope") {
+                    logger.info("run_template refused out-of-scope cwd", { template: render.template, cwd: runDir });
+                    return err({
+                        error: `Working directory "${runDir}" is outside the analysis workspace. Use a directory inside the analysis tree or omit cwd to run in ${deps.workingDir}.`,
+                        retryable: true,
+                    });
+                }
+                if (stat.type !== "directory") {
+                    logger.info("run_template refused non-directory cwd", { template: render.template, cwd: runDir, type: stat.type });
+                    return err({
+                        error: `Working directory "${runDir}" is a ${stat.type}, not a directory. Pass an existing directory or omit cwd to run in ${deps.workingDir}.`,
+                        retryable: true,
+                    });
+                }
+            }
             const command = [language === "R" ? "Rscript" : "python3", written.path];
             const ran = await runSandboxExec({ lease: deps.lease, command, cwd: runDir, timeoutSeconds, emit: ctx.emit, invocationId: ctx.invocationId });
             if (ran.isErr()) return err(ran.error);

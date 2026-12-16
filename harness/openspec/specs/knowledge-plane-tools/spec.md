@@ -8,7 +8,7 @@ The tools that ground a plan on the knowledge service: the optional knowledge cl
 
 ### Requirement: The knowledge client is an optional interface
 
-The harness MUST declare a `KnowledgeClient` interface with four operations: `recommend(situation)`, `check(situation, steps)`, `render(template, slots, farm?)`, and `contract(template)`. The `contract` operation MUST read `GET /v1/templates/{id}` of the service, and it MUST answer `{ match: "rejected" }` with the field `template` on a 404. The harness MUST ship `createHttpKnowledgeClient({ baseUrl, apiKey })` as the realization over HTTPS with the retry and timeout policy of the other external tools. The harness MUST declare `TemplateSource`, the `contract` and `render` operations of the client, as the source that a template step renders from. The knowledge client is one realization of it. An embedder MUST bind a client at its composition root, or none. The harness MUST NOT read a license, a key, or an endpoint from the environment.
+The harness MUST declare a `KnowledgeClient` interface with four operations: `recommend(situation, responseFormat?, preferences?, expectedSnapshot?)`, `check(situation, steps, expectedSnapshot?, preferences?)`, `render(template, slots, farm?, options?)`, and `contract(template)`. The `contract` operation MUST read `GET /v1/templates/{id}` of the service, and it MUST answer `{ match: "rejected" }` with the field `template` on a 404. The harness MUST ship `createHttpKnowledgeClient({ baseUrl, apiKey })` as the realization over HTTPS with the retry and timeout policy of the other external tools. The harness MUST declare `TemplateSource`, the `contract` and `render` operations of the client, as the source that a template step renders from. The knowledge client is one realization of it. An embedder MUST bind a client at its composition root, or none. The harness MUST NOT read a license, a key, or an endpoint from the environment.
 
 #### Scenario: No client is bound
 
@@ -40,7 +40,12 @@ Each operation of the client MUST answer a typed value and MUST NOT throw on a s
 
 ### Requirement: The check is bounded and a stated outcome satisfies a flag
 
-`knowledge_check` MUST count its calls inside one plan generation and MUST answer `{ match: "rejected" }` without a call to the service past `CHECK_CALL_LIMIT` calls. A drafted step MUST accept an optional `outcome` field, and the service MUST NOT report a violation for a flag that removes inference when the drafted step states that outcome, in the field or in its method text.
+`knowledge_check` MUST count its calls inside one plan generation and MUST answer `{ match: "rejected" }` without a call to the service past `CHECK_CALL_LIMIT` calls. Its input schema MUST enforce at least 1 and at most `MAX_DRAFTED_STEPS` (100) drafted steps, matching the service limit. When `preferred_language` is set on the input, `knowledge_check` MUST strip it from `situation` and send it as `preferences` beside `situation` to `POST /v1/check`, so the check evaluates drafted steps against the same walk and language-selected scripts as `knowledge_recommend`. A drafted step MUST accept an optional `outcome` field, and the service MUST NOT report a violation for a flag that removes inference when the drafted step states that outcome, in the field or in its method text.
+
+The check response schema MUST parse optional `not_assessed` and `outside_walk` lists alongside `violations` and `warnings`:
+
+- `not_assessed`: drafted steps that no rule covers in the situation, each carrying `step_type`, `reason`, and `message`. They are neither passed nor failed, do not affect `ok`, and the planner submits them as drafted.
+- `outside_walk`: assessed drafted steps that the walk of the question does not hold, each carrying `step_type`, `message` (naming the request that adds the step, or stating that none does), and optional `extra_analysis`. An entry is not a finding and does not affect `ok`; the plan cannot cite a claim for such a step until a `knowledge_recommend` call with the named request returns its claims and script.
 
 #### Scenario: A planner rephrases a step it cannot satisfy
 
@@ -53,6 +58,24 @@ Each operation of the client MUST answer a typed value and MUST NOT throw on a s
 - **GIVEN** a situation with one sample in a group
 - **WHEN** the planner drafts a differential expression step with `outcome: "descriptive_only"`, or with a method text that says the step is descriptive
 - **THEN** the check reports no violation for that step
+
+#### Scenario: Language preference rides with the check
+
+- **GIVEN** a situation input with `preferred_language: "python"`
+- **WHEN** the planner calls `knowledge_check`
+- **THEN** `POST /v1/check` receives `preferences: { language: "python" }` beside `situation`, and `situation` carries no `preferred_language` key
+
+#### Scenario: Drafted step with no covering rule
+
+- **GIVEN** a check answer whose `not_assessed` list holds `{ step_type: "shrink_lfc", reason: "no_rule", message }` and `ok: true`
+- **WHEN** `knowledge_check` returns the answer
+- **THEN** `not_assessed` reaches the planner intact, `ok` remains `true`, and `describeResult` reports the not-assessed count beside the outcome
+
+#### Scenario: Drafted step outside the walk of the question
+
+- **GIVEN** a check answer whose `outside_walk` list holds `{ step_type: "enrichment", extra_analysis: "enrichment", message }` and `ok: true`
+- **WHEN** `knowledge_check` returns the answer
+- **THEN** `outside_walk` reaches the planner intact, `ok` remains `true`, and `describeResult` reports the outside-walk count beside the outcome
 
 ### Requirement: A plan after a recommend answer waits for a check
 
@@ -90,14 +113,15 @@ The pool lookup MUST resolve a name the same way as `list_available_packages`, i
 
 When the host binds no pool inventory, or the inventory cannot answer, a package that no record of the sandbox names MUST get no state. The farm of an analysis links only the packages of its launched plans, thus the farm alone cannot show that a package is absent. With no path of the image record, the join MUST read the record at the container mountpoint of the store, as `list_available_packages` does. `environment_source` MUST name the source of each fact: the farm lock, the image record, the pool inventory, and the reference store.
 
-The tool MUST give the planner one representation: `plan_skeleton` and `claims`. The model-facing answer MUST NOT carry the `procedure` of the service. `plan_skeleton` MUST be the procedure folded into plan steps. When the procedure holds a `cohort_assembly` step, the fold MUST put it in one step before the QC step, and the QC step MUST depend on it. Each skeleton step MUST carry these fields, filled from the procedure:
+The tool MUST give the planner one representation: `plan_skeleton` and `claims`. The model-facing answer MUST NOT carry the `procedure` of the service. `plan_skeleton` MUST be the procedure folded into plan steps. When the procedure holds a `signal_normalization` step, the fold MUST place it before cohort assembly and QC (and fold `filter_low_counts` into it when both share the same template), and cohort assembly and QC MUST depend on it. When the procedure holds a `cohort_assembly` step, the fold MUST put it in one step before the QC step, and the QC step MUST depend on it. Each skeleton step MUST carry these fields, filled from the procedure:
 
 - the id, the name, the track, the agent, the packages, and the dependencies
-- the constraints and the caveats
+- the caveats (including warn flags, parameter conflicts — telling the planner to state the parameter when `required: true` — settings listed in `settings_not_declared_by_template`, substitutions, language limits, and unrealized template gaps)
 - the `alternatives` of the central step, the `disputed` sides, and the `forbids` list
+- `method` of the central step and `step_methods` listing `{ step_type, method_id, label }` for each folded procedure step that carries a method
 - the `environment` of the central step
 - the grounding, with `settings` filled
-- `kind: template` when the central step names a template
+- `kind: template`, `template`, and `template_label` (when provided by the service) when the central step names a template
 
 Each entry of `settings` is one parameter of a procedure step of the group. The entry MUST name the procedure step, the name, the value, and the source. When the service names the rule that gives the value of the parameter, the entry MUST also carry the claim id of that rule as `rule`.
 
@@ -156,7 +180,7 @@ The call record of the tool MUST keep the full view of each claim, and the `know
 
 ### Requirement: A language preference selects among the templates that honor the design
 
-The recommend tool MUST accept an optional `preferred_language` of `R` or `python`. The client MUST send it beside the situation as a preference, never as a situation field. A preference MUST NOT change a rule. The service MUST select among the templates of the method that hold and honor the design requirements of the situation. In that set, the service MUST select the first template in the preferred language.
+The recommend and check tools MUST accept an optional `preferred_language` of `R` or `python`. The client MUST send it beside the situation as a preference on both `/v1/recommend` and `/v1/check`, never as a situation field. A preference MUST NOT change a rule. The service MUST select among the templates of the method that hold and honor the design requirements of the situation. In that set, the service MUST select the first template in the preferred language.
 
 When that template is a declared substitute, the answer MUST name the substitute as the method of the step. The step MUST carry the package and the template of the substitute, and `substitution.for` MUST name the method of record. When no template of the preferred language holds, the answer MUST keep the first template that holds. That step MUST report `limit` with the requested language and each skipped template with the requirement it lacks, or with `refused` when a slot of the template refuses a value that the rules give. The plan skeleton MUST render a substitution and a limit as a caveat of the step, never as a constraint. The caveat of a limit MUST name the refusal when one is given, because a refused value is not a fact of the design.
 
@@ -180,7 +204,7 @@ When that template is a declared substitute, the answer MUST name the substitute
 
 ### Requirement: The situation is typed and carries no data
 
-The input of `knowledge_recommend` and `knowledge_check` MUST be the flat situation schema: enumerated fields for the question, the modality, the data state, the count source, the organism, the batch structure, the library type, the strandedness, and the quality flags, plus the group and replicate counts, the pairing, the blocking factor, the covariates, the time points, and the interaction flag. The tool MUST NOT accept a sample identifier, a file path, or free text. The blocking factor, each covariate, and the continuous predictor MUST be a role from an enum, never a column name, because the situation leaves the machine.
+The input of `knowledge_recommend` and `knowledge_check` MUST be the flat situation schema: enumerated fields for the question, the modality, the data state, the count source, the organism, the batch structure, the library type, the strandedness, the raw signal table (`raw_signal`), and the quality flags, plus the group, sample-set (`n_sample_sets`, `n_samples_smallest_set`), and replicate counts, the pairing, the blocking factor, the covariates, the time points, and the interaction flag. The tool MUST NOT accept a sample identifier, a file path, or free text. The blocking factor, each covariate, and the continuous predictor MUST be a role from an enum, never a column name, because the situation leaves the machine.
 
 #### Scenario: An absent optional field is omitted
 
@@ -211,7 +235,7 @@ The input of `knowledge_recommend` and `knowledge_check` MUST be the flat situat
 
 ### Requirement: run_template renders and runs the template of a template step
 
-`run_template` MUST attach only to the agent of a template step. It MUST also attach only when the embedder binds a template source and the agent holds a mutator. The agent of an open step and a read-only agent MUST NOT get it. The tool MUST render only the template that the plan step names. It MUST send the slot values and the package versions of the farm lock and the image record. The tool MUST write the rendered script through the `WorkspaceMutator` of the step, with the tool name `run_template`. The path of the script is the path that the agent gives, relative to its working directory. With no path, the script MUST go to `<template id>.R` or `<template id>.py`, by the language of the template. The tool MUST then run the script with `Rscript` or `python3`, in the cwd that the agent gives, or in the working directory.
+`run_template` MUST attach only to the agent of a template step. It MUST also attach only when the embedder binds a template source and the agent holds a mutator. The agent of an open step and a read-only agent MUST NOT get it. The tool MUST render only the template that the plan step names. It MUST send the slot values and the package versions of the farm lock and the image record. The tool MUST write the rendered script through the `WorkspaceMutator` of the step, with the tool name `run_template`. The path of the script is the path that the agent gives, relative to its working directory. With no path, the script MUST go to `<template id>.R` or `<template id>.py`, by the language of the template. When an explicit `cwd` is supplied and a `WorkspaceFilesystem` is bound, the tool MUST check that `cwd` resolves to an existing directory inside the analysis workspace before spawning the sandbox command, returning an actionable error instead of running a command that fails to chdir. The tool MUST then run the script with `Rscript` or `python3`, in the cwd that the agent gives, or in the working directory.
 
 The result MUST carry the script path, the template with its method, the environment match, and the expected outputs of the template. It MUST also carry the exit code and the bounded streams. A run with a non-zero exit code is data, as for `execute_command`. A write that the mutator refuses MUST give the data variant `write_refused` with the path and the reason, and no run. A slot name that is not an adaptable slot of the template MUST be refused before the render. Without a binding from the host, the tool MUST read the contract to find the local and the adaptable slots. The call MUST run as one durable step. Thus a replay returns the recorded result, and it renders, writes, and runs nothing again. The exec frame of the run MUST feed the lineage collector of the step, as for `execute_command`.
 

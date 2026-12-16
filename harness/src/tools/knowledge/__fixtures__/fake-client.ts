@@ -295,7 +295,12 @@ export function contractAnswer(): TemplateContract {
 
 export type FakeCalls = {
     readonly recommend: { situation: KnowledgeSituation; preferences?: KnowledgePreferences; expected_snapshot?: string }[];
-    readonly check: { situation: KnowledgeSituation; steps: readonly DraftedStep[]; expected_snapshot?: string }[];
+    readonly check: {
+        situation: KnowledgeSituation;
+        steps: readonly DraftedStep[];
+        preferences?: KnowledgePreferences;
+        expected_snapshot?: string;
+    }[];
     readonly render: { template: string; slots: Readonly<Record<string, unknown>>; farm?: readonly FarmPackage[]; options?: RenderCallOptions }[];
     readonly contract: { template: string }[];
 };
@@ -315,8 +320,8 @@ export function fakeKnowledgeClient(
             calls.recommend.push({ situation, preferences, expected_snapshot: expectedSnapshot });
             return Promise.resolve(answers.recommend ?? recommendAnswer());
         },
-        check(situation, steps, expectedSnapshot) {
-            calls.check.push({ situation, steps, expected_snapshot: expectedSnapshot });
+        check(situation, steps, expectedSnapshot, preferences) {
+            calls.check.push({ situation, steps, preferences, expected_snapshot: expectedSnapshot });
             return Promise.resolve(answers.check ?? checkAnswer);
         },
         render(template, slots, farm, options) {

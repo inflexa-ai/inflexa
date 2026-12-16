@@ -34,6 +34,8 @@ export type BlockingRole = "individual" | "cell_line" | "litter" | "site" | "pai
 export type CovariateRole = "sex" | "age" | "clinical" | "technical" | "derived_score" | "other";
 /** The role of the numeric variable of interest when the question is a trend, not a comparison of groups. */
 export type PredictorRole = "dose" | "time" | "age" | "score" | "other";
+/** The raw signal table of an array study that the walk normalizes before each other step. */
+export type RawSignal = "illumina_summary_with_detection";
 
 /** The typed description of one analysis situation. Never a sample row, never an identifier, and never a column name. */
 export type KnowledgeSituation = z.infer<typeof SituationFieldsSchema>;
@@ -49,6 +51,7 @@ const MethodRefSchema = z.looseObject({ id: z.string(), label: z.string() });
 const ProcedureConflictSchema = z.looseObject({
     parameter: z.string(),
     entries: z.array(z.looseObject({ rule: z.string(), value: z.json() })),
+    required: z.boolean().optional(),
 });
 
 /** The step method is a declared substitute: `for` names the method of record it stands in for. */
@@ -74,6 +77,10 @@ const ProcedureStepSchema = z.looseObject({
     step: z.string(),
     method: MethodRefSchema.optional(),
     template: z.string().optional(),
+    /** Human-readable description of what the named template does, when the service provides it. */
+    template_label: z.string().optional(),
+    /** Parameters of the step that the named template's manifest does not declare (no slot, binding, or construction entry). */
+    settings_not_declared_by_template: z.array(z.string()).optional(),
     rules: z.array(z.string()),
     flags: z.array(z.looseObject({ rule: z.string(), severity: z.string(), message: z.string(), outcome: z.string().optional() })).optional(),
     alternatives: z.array(z.looseObject({ method: z.string(), label: z.string(), when: z.string(), rules: z.array(z.string()) })).optional(),
@@ -380,6 +387,7 @@ export type KnowledgeClient = {
         situation: KnowledgeSituation,
         steps: readonly DraftedStep[],
         expectedSnapshot?: string,
+        preferences?: KnowledgePreferences,
     ): Promise<CheckResponse | KnowledgeUnavailable | KnowledgeRejected | KnowledgeSnapshotMismatch>;
     /** `slots` never holds a local slot: the host binds those after the render, on the machine. */
     render(
@@ -521,8 +529,8 @@ export function createHttpKnowledgeClient(config: HttpKnowledgeClientConfig): Kn
                 },
                 RecommendResponseSchema,
             ),
-        check: (situation, steps, expectedSnapshot) =>
-            call("POST", "/v1/check", { situation, steps, expected_snapshot: expectedSnapshot }, CheckResponseSchema),
+        check: (situation, steps, expectedSnapshot, preferences) =>
+            call("POST", "/v1/check", { situation, steps, preferences, expected_snapshot: expectedSnapshot }, CheckResponseSchema),
         render: (template, slots, farm, options) =>
             call(
                 "POST",

@@ -172,7 +172,8 @@ export const AnalysisStepSchema = z.object({
         .optional()
         .describe(
             "`template` when the agent of the step renders and runs the template that `template` names, and the step is done only after a run of it that succeeds. " +
-                "Absent or `open` when the agent writes its own scripts, and then no template runs. A skeleton step of `knowledge_recommend` that names a template is a template step: set `open` on it only when its template does not fit the step.",
+                "Absent or `open` when the agent writes its own scripts, and then no template runs. " +
+                "A skeleton step of `knowledge_recommend` that names a template is a template step: judge template fit from `template_label` and any caveats on the skeleton step, and set `open` on it only when the template does not fit the step.",
         ),
     template: z
         .string()

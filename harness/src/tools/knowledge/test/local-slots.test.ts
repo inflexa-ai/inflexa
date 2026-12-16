@@ -8,7 +8,7 @@ import { describe, expect, it } from "bun:test";
 
 import { TemplateContractSchema, type TemplateParameter } from "../client.js";
 import { contractAnswer } from "../__fixtures__/fake-client.js";
-import { bindLocalSlots, validateLocalSlot } from "../local-slots.js";
+import { bindLocalSlots, FORMULA_FUNCTIONS, validateLocalSlot } from "../local-slots.js";
 
 const PARAMETERS: TemplateParameter[] = [
     { name: "design", type: "formula", description: "d", adaptable: true, local: true },
@@ -111,5 +111,30 @@ describe("bindLocalSlots", () => {
         const required = bindLocalSlots({ language: "R", parameters: contract.parameters }, script, {});
         expect(required.ok).toBe(false);
         if (!required.ok) expect(required.issues).toEqual([{ slot: "counts_path", reason: "the local slot is required and has no value" }]);
+    });
+
+    it("validates formula slots against Athena's transform list and emits a readable reason instead of raw regex", () => {
+        const formulaSlot: TemplateParameter = { name: "design", type: "formula", description: "d", adaptable: true, local: true };
+        expect(validateLocalSlot(formulaSlot, "~ log2(age) + factor(batch) + condition")).toBeUndefined();
+        expect(validateLocalSlot(formulaSlot, "~ np.log1p(dose) + condition")).toBeUndefined();
+
+        for (const bad of ["~ q() + condition", "~ batch + condition\nsystem(1)", "~ pkg::log(age) + condition", "~ repeat + condition"]) {
+            const issue = validateLocalSlot(formulaSlot, bad);
+            expect(issue?.slot).toBe("design");
+            expect(issue?.reason).toContain("on one line");
+            for (const fn of FORMULA_FUNCTIONS) expect(issue?.reason).toContain(fn);
+        }
+
+        // Combined server formula pattern: disallowed call gets the readable formula reason; slot-pattern failure unwraps to the declared pattern.
+        const serverRule = `^~(?:[*+ \\t(-]|:(?!:)|\\)(?![ \\t]*\\()|(?:${FORMULA_FUNCTIONS.map((name) => name.replaceAll(".", "\\.")).join("|")})\\(|(?!repeat(?![A-Za-z0-9_.]))[A-Za-z0-9_.]+(?![ \\t]*[A-Za-z0-9_.(]))+$`;
+        const wrappedSlot: TemplateParameter = {
+            ...formulaSlot,
+            pattern: `^(?=${serverRule.slice(1)})[\\s\\S]*?(?:condition\\s*$)`,
+        };
+        expect(validateLocalSlot(wrappedSlot, "~ log2(age) + condition")).toBeUndefined();
+        const badCall = validateLocalSlot(wrappedSlot, "~ exit() + condition");
+        expect(badCall?.reason).toContain("It can call only these functions:");
+        const wrongTail = validateLocalSlot(wrappedSlot, "~ squamous + response");
+        expect(wrongTail?.reason).toBe("the value must match condition\\s*$");
     });
 });
