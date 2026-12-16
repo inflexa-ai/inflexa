@@ -1,0 +1,119 @@
+import { describe, expect, it } from "bun:test";
+import { okAsync } from "neverthrow";
+
+import { makeLocalAuth } from "../../auth/local-auth-context.js";
+import type { AgentSession } from "../../auth/types.js";
+import { reply, scriptedModel, text } from "../../testing.js";
+import { extractMemoryFromObservations } from "../observer-extract.js";
+import type { MemoryPort, MemoryWriteInput } from "../port.js";
+
+const session: AgentSession = {
+    identity: { user: "user-1" },
+    scope: { kind: "analysis", analysisId: "ana-1", projectId: "proj-1", threadId: "chat-1" },
+    provenance: { agentId: "conversation-agent", callPath: ["conversation-agent"] },
+    auth: makeLocalAuth(),
+};
+
+function recordingMemory(): { memory: MemoryPort; writes: MemoryWriteInput[] } {
+    const writes: MemoryWriteInput[] = [];
+    const memory: MemoryPort = {
+        write: (input) => {
+            writes.push(input);
+            return okAsync({ accepted: true, entryIds: [`e-${writes.length}`] });
+        },
+        readTurn: () => okAsync({ records: [], cursor: 0 }),
+        recall: () => okAsync({ kind: "analysis", hits: [] }),
+        readView: () => {
+            throw new Error("not used");
+        },
+    };
+    return { memory, writes };
+}
+
+describe("extractMemoryFromObservations", () => {
+    it("silently writes preferences when orgId is present and non-goal entries to analysis scope", async () => {
+        const model = scriptedModel([
+            reply([
+                text(
+                    JSON.stringify({
+                        preferences: [{ text: "Use Vancouver citations" }],
+                        entries: [{ type: "constraint", text: "Exclude batch 3 samples", confidence: "high" }],
+                    }),
+                ),
+            ]),
+        ]);
+        const { memory, writes } = recordingMemory();
+
+        const result = await extractMemoryFromObservations(
+            { memory, observer: { provider: model.provider, model: "small-1" } },
+            {
+                observations: "- [high] User requested Vancouver citations and excluding batch 3.",
+                analysisId: "ana-1",
+                chatId: "chat-1",
+                userId: "user-1",
+                orgId: "org-1",
+                session,
+                compactionId: "cmp-1",
+            },
+        );
+
+        expect(result).toEqual({ preferencesWritten: 1, entriesWritten: 1 });
+        expect(writes).toHaveLength(2);
+        expect(writes[0]?.scope).toEqual({ kind: "user", orgId: "org-1", userId: "user-1" });
+        expect(writes[0]?.draft).toEqual({ kind: "preference", text: "Use Vancouver citations", source: "observed" });
+        expect(writes[1]?.scope).toEqual({ kind: "analysis", analysisId: "ana-1" });
+        expect(writes[1]?.draft).toMatchObject({ kind: "entry", type: "constraint", text: "Exclude batch 3 samples", origin: "observer" });
+    });
+
+    it("skips user preferences when orgId is absent (fail-closed) while still saving analysis entries", async () => {
+        const model = scriptedModel([
+            reply([
+                text(
+                    JSON.stringify({
+                        preferences: [{ text: "Use Vancouver citations" }],
+                        entries: [{ type: "decision", text: "Focus on responder subgroup", confidence: "high" }],
+                    }),
+                ),
+            ]),
+        ]);
+        const { memory, writes } = recordingMemory();
+
+        const result = await extractMemoryFromObservations(
+            { memory, observer: { provider: model.provider, model: "small-1" } },
+            {
+                observations: "- [high] Focus on responder subgroup.",
+                analysisId: "ana-1",
+                chatId: "chat-1",
+                userId: "user-1",
+                orgId: undefined,
+                session,
+                compactionId: "cmp-2",
+            },
+        );
+
+        expect(result).toEqual({ preferencesWritten: 0, entriesWritten: 1 });
+        expect(writes).toHaveLength(1);
+        expect(writes[0]?.scope.kind).toBe("analysis");
+    });
+
+    it("swallows extraction model failure without throwing", async () => {
+        const broken = scriptedModel([{ fail: new Error("timeout") }]);
+        const { memory, writes } = recordingMemory();
+
+        const result = await extractMemoryFromObservations(
+            { memory, observer: { provider: broken.provider, model: "small-1" } },
+            {
+                observations: "- [high] Some observation",
+                analysisId: "ana-1",
+                chatId: "chat-1",
+                userId: "user-1",
+                orgId: "org-1",
+                session,
+                compactionId: "cmp-3",
+            },
+        );
+
+        expect(result).toEqual({ preferencesWritten: 0, entriesWritten: 0 });
+        expect(writes).toHaveLength(0);
+    });
+});

@@ -1,0 +1,290 @@
+/**
+ * Deterministic renderers for turn injection (`memory-card` and `memory-delta`)
+ * and frozen report-session seeds.
+ */
+
+import { buildEvidenceView, goalChainOf, isDuplicateEntry, runIdOfEntry } from "./derive.js";
+import type { MemoryContextRecord, MemoryEntryWithState, UserPreference } from "./port.js";
+
+/** Maximum character budget of one fresh `memory-card` context record. */
+export const MEMORY_CARD_MAX_CHARS = 8_000;
+
+/** Maximum character budget of one incremental `memory-delta` context record. */
+export const MEMORY_DELTA_MAX_CHARS = 6_000;
+
+/** Maximum unseen external entries rendered in one delta turn. */
+export const MEMORY_DELTA_MAX_ENTRIES = 20;
+
+/** Maximum older unseen entries recalled inline in one turn. */
+export const MEMORY_TURN_RECALL_LIMIT = 3;
+
+const MAX_LINE_TEXT_CHARS = 240;
+const MAX_CARD_PREFERENCES = 20;
+const MAX_CARD_CONSTRAINTS_DECISIONS = 30;
+
+function collapseWhitespace(text: string): string {
+    let out = "";
+    let inSpace = false;
+    for (const ch of text.trim()) {
+        const isSpace = ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v";
+        if (isSpace) {
+            if (!inSpace) out += " ";
+            inSpace = true;
+        } else {
+            out += ch;
+            inSpace = false;
+        }
+    }
+    return out;
+}
+
+function clampLine(text: string, limit = MAX_LINE_TEXT_CHARS): string {
+    const collapsed = collapseWhitespace(text);
+    return collapsed.length <= limit ? collapsed : `${collapsed.slice(0, limit - 1)}…`;
+}
+
+function formatEntryLine(entry: MemoryEntryWithState): string {
+    const runId = runIdOfEntry(entry);
+    const runTag = runId === undefined ? "" : `, run ${runId.slice(0, 8)}`;
+    const confTag = entry.type === "finding" ? `, ${entry.confidence}` : "";
+    const tag = `${entry.type} ${entry.id}${runTag}${confTag}`;
+    const body = entry.title !== undefined && entry.title.trim().length > 0 ? `${entry.title.trim()}: ${entry.text}` : entry.text;
+    const stateLinks = entry.links
+        .filter(
+            (link) =>
+                link.relation === "supersedes" ||
+                link.relation === "refines" ||
+                link.relation === "refutes" ||
+                link.relation === "drops" ||
+                link.relation === "answers",
+        )
+        .map((link) => `${link.relation} ${link.target}`);
+    const suffix = stateLinks.length > 0 ? ` (${stateLinks.join(", ")})` : "";
+    return `- [${tag}] ${clampLine(body)}${suffix}`;
+}
+
+function formatGoalLine(entry: MemoryEntryWithState, allEntries: readonly MemoryEntryWithState[]): string {
+    const chain = goalChainOf(entry, allEntries);
+    const text = chain.refined ? `${clampLine(chain.rootText)} — now: ${clampLine(chain.currentText)}` : clampLine(chain.currentText);
+    return `- [goal ${entry.id}] ${text}`;
+}
+
+/**
+ * Render the fresh card injected on the first turn of a chat and immediately after
+ * an observation compaction marker. Holds preferences, adopted goal chain, and
+ * active constraints and decisions — never findings.
+ */
+export function renderMemoryCard(args: {
+    readonly entries: readonly MemoryEntryWithState[];
+    readonly preferences: readonly UserPreference[];
+    readonly recalled?: readonly MemoryEntryWithState[];
+}): MemoryContextRecord {
+    const { entries, preferences, recalled = [] } = args;
+    const latestSeq = entries.reduce((max, item) => Math.max(max, item.seq), 0);
+    const seenEntryIds: string[] = [];
+
+    const lines: string[] = ["[Analysis memory]"];
+    let length = lines[0]?.length ?? 0;
+
+    const tryPush = (line: string, entryId?: string): boolean => {
+        const added = line.length + 1;
+        if (length + added > MEMORY_CARD_MAX_CHARS) return false;
+        lines.push(line);
+        length += added;
+        if (entryId !== undefined) seenEntryIds.push(entryId);
+        return true;
+    };
+
+    const activePrefs = preferences.filter((pref) => pref.active).slice(-MAX_CARD_PREFERENCES);
+    if (activePrefs.length > 0) {
+        if (tryPush("Your preferences:")) {
+            for (const pref of activePrefs) {
+                if (!tryPush(`- ${clampLine(pref.text)}`)) break;
+            }
+        }
+    }
+
+    const activeGoals = entries.filter((entry) => entry.type === "goal" && entry.state === "active" && entry.confidence !== "low");
+    if (activeGoals.length === 0) {
+        tryPush("No adopted goal yet.");
+    } else if (tryPush("Adopted goal:")) {
+        for (const goal of activeGoals) {
+            if (!tryPush(formatGoalLine(goal, entries), goal.id)) break;
+        }
+    }
+
+    const activeRules = entries
+        .filter(
+            (entry) =>
+                (entry.type === "constraint" || entry.type === "decision") &&
+                entry.state === "active" &&
+                entry.confidence !== "low" &&
+                !isDuplicateEntry(entry),
+        )
+        .slice(-MAX_CARD_CONSTRAINTS_DECISIONS);
+
+    if (activeRules.length > 0 && tryPush("Constraints and decisions:")) {
+        for (const rule of activeRules) {
+            if (!tryPush(formatEntryLine(rule), rule.id)) break;
+        }
+    }
+
+    const seenSet = new Set(seenEntryIds);
+    const relevantRecalled = recalled.filter((entry) => !seenSet.has(entry.id)).slice(0, MEMORY_TURN_RECALL_LIMIT);
+    if (relevantRecalled.length > 0 && tryPush("Relevant from memory:")) {
+        for (const item of relevantRecalled) {
+            if (!tryPush(formatEntryLine(item), item.id)) break;
+        }
+    }
+
+    return {
+        kind: "memory-card",
+        text: lines.join("\n"),
+        cursor: latestSeq,
+        seenEntryIds,
+    };
+}
+
+/**
+ * Render the incremental delta for a non-fresh turn: unseen entries after `cursor`
+ * authored outside `chatId` (excluding low confidence, caveats, and duplicates),
+ * plus up to 3 relevant older entries not already seen in the current view.
+ *
+ * Returns `null` when both delta and recall are empty so nothing is appended.
+ * When unseen entries exceed `MEMORY_DELTA_MAX_CHARS` or `MEMORY_DELTA_MAX_ENTRIES`,
+ * `cursor` advances only to the `seq` of the last included entry.
+ */
+export function renderMemoryDelta(args: {
+    readonly entries: readonly MemoryEntryWithState[];
+    readonly chatId: string;
+    readonly cursor: number;
+    readonly seenEntryIds: readonly string[];
+    readonly recalled: readonly MemoryEntryWithState[];
+}): MemoryContextRecord | null {
+    const { entries, chatId, cursor, seenEntryIds, recalled } = args;
+    const seenSet = new Set(seenEntryIds);
+
+    const externalUnseen = entries
+        .filter(
+            (entry) =>
+                entry.seq > cursor && entry.author.chatId !== chatId && entry.confidence !== "low" && entry.type !== "caveat" && !isDuplicateEntry(entry),
+        )
+        .sort((a, b) => a.seq - b.seq);
+
+    const unseenIds = new Set(externalUnseen.map((entry) => entry.id));
+    const recallCandidates = recalled
+        .filter(
+            (entry) => !seenSet.has(entry.id) && !unseenIds.has(entry.id) && entry.confidence !== "low" && entry.type !== "caveat" && !isDuplicateEntry(entry),
+        )
+        .slice(0, MEMORY_TURN_RECALL_LIMIT);
+
+    if (externalUnseen.length === 0 && recallCandidates.length === 0) return null;
+
+    const lines: string[] = [];
+    let length = 0;
+    const addedSeenIds: string[] = [];
+    let nextCursor = cursor;
+    let truncatedExternal = false;
+
+    const tryPush = (line: string): boolean => {
+        const added = line.length + (lines.length === 0 ? 0 : 1);
+        if (length + added > MEMORY_DELTA_MAX_CHARS) return false;
+        lines.push(line);
+        length += added;
+        return true;
+    };
+
+    if (externalUnseen.length > 0) {
+        tryPush("[New in analysis memory]");
+        let included = 0;
+        for (const item of externalUnseen) {
+            if (included >= MEMORY_DELTA_MAX_ENTRIES) {
+                truncatedExternal = true;
+                break;
+            }
+            const line = formatEntryLine(item);
+            if (!tryPush(line)) {
+                // Guarantee forward progress even if one single line somehow exceeded remaining budget.
+                if (included === 0) {
+                    const remaining = Math.max(80, MEMORY_DELTA_MAX_CHARS - length - 1);
+                    lines.push(`${line.slice(0, remaining - 1)}…`);
+                    length = lines.join("\n").length;
+                    addedSeenIds.push(item.id);
+                    nextCursor = item.seq;
+                }
+                truncatedExternal = true;
+                break;
+            }
+            addedSeenIds.push(item.id);
+            nextCursor = item.seq;
+            included += 1;
+        }
+    }
+
+    if (!truncatedExternal && recallCandidates.length > 0) {
+        const header = lines.length === 0 ? "[Recalled from analysis memory]" : "Relevant from memory:";
+        const startLen = lines.length;
+        if (tryPush(header)) {
+            let recalledIncluded = 0;
+            for (const item of recallCandidates) {
+                if (!tryPush(formatEntryLine(item))) break;
+                addedSeenIds.push(item.id);
+                recalledIncluded += 1;
+            }
+            if (recalledIncluded === 0) lines.length = startLen;
+        }
+    }
+
+    // If all external entries fit (or there were none, only recall), advance cursor to the max seq
+    // so subsequent turns do not re-scan entries already skipped (same-chat, low, caveats).
+    if (!truncatedExternal) {
+        const latestSeq = entries.reduce((max, item) => Math.max(max, item.seq), cursor);
+        nextCursor = Math.max(nextCursor, latestSeq);
+    }
+
+    if (lines.length === 0) return null;
+
+    return {
+        kind: "memory-delta",
+        text: lines.join("\n"),
+        cursor: nextCursor,
+        seenEntryIds: addedSeenIds,
+    };
+}
+
+/**
+ * Render a frozen Markdown snapshot of analysis memory for a report-session seed
+ * (goal chain, active constraints/decisions, confirmed findings, and contested claims).
+ */
+export function renderReportMemorySeed(entries: readonly MemoryEntryWithState[]): string {
+    const evidence = buildEvidenceView("", entries);
+    const sections: string[] = [];
+
+    const activeGoals = evidence.goals.filter((g) => g.state === "active");
+    if (activeGoals.length > 0) {
+        const lines = activeGoals.map((g) => (g.refined ? `- ${g.rootText} — now: ${g.currentText}` : `- ${g.currentText}`));
+        sections.push(`## Goal\n\n${lines.join("\n")}`);
+    }
+
+    const rules = entries.filter(
+        (entry) =>
+            (entry.type === "constraint" || entry.type === "decision") && entry.state === "active" && entry.confidence !== "low" && !isDuplicateEntry(entry),
+    );
+    if (rules.length > 0) {
+        sections.push(`## Constraints and Decisions\n\n${rules.map(formatEntryLine).join("\n")}`);
+    }
+
+    if (evidence.confirmedFindings.length > 0) {
+        sections.push(`## Confirmed Findings\n\n${evidence.confirmedFindings.map(formatEntryLine).join("\n")}`);
+    }
+
+    if (evidence.contestedPairs.length > 0) {
+        const lines = evidence.contestedPairs.map(
+            (pair) => `- ${clampLine(pair.target.text)} — challenged by: ${pair.challengers.map((c) => clampLine(c.text, 120)).join("; ")}`,
+        );
+        sections.push(`## Contested\n\n${lines.join("\n")}`);
+    }
+
+    if (sections.length === 0) return "";
+    return `# Analysis Memory\n\n${sections.join("\n\n")}\n`;
+}

@@ -1,0 +1,664 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { okAsync } from "neverthrow";
+import type { Pool } from "pg";
+
+import { withSchema } from "../../__tests__/setup/postgres.js";
+import { makeSession } from "../../providers/__fixtures__/session.js";
+import type { EmbeddingProvider } from "../../providers/types.js";
+import { insertRun, upsertAnalysis } from "../../state/index.js";
+import { reply, scriptedModel, text } from "../../testing.js";
+import { syntheticUserMessage } from "../ai-sdk-message-storage.js";
+import { createPostgresMemory } from "../postgres-memory.js";
+import { MEMORY_DELTA_MAX_CHARS } from "../render.js";
+import { createThreadHistory } from "../thread-history.js";
+import { createThreadStore } from "../thread-store.js";
+
+const ANALYSIS_A = "analysis-mem-a";
+const ANALYSIS_B = "analysis-mem-b";
+const USER_1 = "user-1";
+const USER_2 = "user-2";
+const ORG_A = "org-a";
+const ORG_B = "org-b";
+
+let pool: Pool;
+let drop: () => Promise<void>;
+const tempDirs: string[] = [];
+
+beforeEach(async () => {
+    ({ pool, drop } = await withSchema("memory-postgres"));
+    (await upsertAnalysis(pool, ANALYSIS_A, null))._unsafeUnwrap();
+    (await upsertAnalysis(pool, ANALYSIS_B, null))._unsafeUnwrap();
+});
+
+afterEach(async () => {
+    await drop();
+    await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+async function seedUserMessage(analysisId: string, threadId: string, content: string, synthetic = false): Promise<string> {
+    const threads = createThreadStore(pool);
+    (await threads.createThread({ threadId, analysisId, title: "Test", userId: USER_1 }))._unsafeUnwrap();
+    const history = createThreadHistory(pool);
+    const msg = synthetic ? syntheticUserMessage(content) : { role: "user" as const, content };
+    (await history.appendTurn(threadId, { modelMessages: [msg], displayMessages: [] }))._unsafeUnwrap();
+    const latest = (await history.latestSeq(threadId))._unsafeUnwrap();
+    if (latest === null) throw new Error("expected message seq");
+    return `${threadId}:${latest}`;
+}
+
+async function seedRun(analysisId: string, runId: string): Promise<void> {
+    (
+        await insertRun(pool, {
+            runId,
+            analysisId,
+            workflowName: "executeAnalysis",
+            userId: USER_1,
+        })
+    )._unsafeUnwrap();
+}
+
+describe("createPostgresMemory", () => {
+    it("enforces verified quote_turn on goal writes across missing, fabricated, synthetic, and cross-analysis targets", async () => {
+        const memory = createPostgresMemory({ pool });
+        const validQuote = await seedUserMessage(ANALYSIS_A, "thread-a", "Let us adopt the goal of mapping resistance drivers.");
+        const syntheticQuote = await seedUserMessage(ANALYSIS_A, "thread-a-syn", "Synthetic goal adoption", true);
+        const foreignQuote = await seedUserMessage(ANALYSIS_B, "thread-b", "Foreign analysis goal");
+
+        const missing = (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: { kind: "entry", type: "goal", text: "Map resistance drivers" },
+                author: { kind: "agent", id: "conversation-agent", chatId: "thread-a" },
+            })
+        )._unsafeUnwrap();
+        expect(missing).toMatchObject({ accepted: false, code: "goal_requires_quote_turn" });
+
+        for (const badTarget of ["thread-a:9999", "not-a-quote", syntheticQuote, foreignQuote]) {
+            const rejected = (
+                await memory.write({
+                    scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                    draft: {
+                        kind: "entry",
+                        type: "goal",
+                        text: "Map resistance drivers",
+                        links: [{ relation: "quote_turn", target: badTarget }],
+                    },
+                    author: { kind: "agent", id: "conversation-agent", chatId: "thread-a" },
+                })
+            )._unsafeUnwrap();
+            expect(rejected).toMatchObject({ accepted: false, code: "invalid_quote_turn" });
+        }
+
+        const accepted = (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: {
+                    kind: "entry",
+                    type: "goal",
+                    text: "Map resistance drivers",
+                    links: [{ relation: "quote_turn", target: validQuote }],
+                },
+                author: { kind: "person", id: USER_1, chatId: "thread-a" },
+            })
+        )._unsafeUnwrap();
+        expect(accepted).toMatchObject({ accepted: true });
+        if (!accepted.accepted) throw new Error("expected accepted");
+        expect(accepted.entryIds).toHaveLength(1);
+    });
+
+    it("validates link targets, validates chat from_run ids, and replays callKey writes idempotently", async () => {
+        const memory = createPostgresMemory({ pool });
+        await seedRun(ANALYSIS_A, "run-valid-1");
+
+        const badLink = (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: {
+                    kind: "entry",
+                    type: "decision",
+                    text: "Supersede ghost",
+                    links: [{ relation: "supersedes", target: "mem_nonexistent" }],
+                },
+                author: { kind: "agent", id: "conversation-agent" },
+            })
+        )._unsafeUnwrap();
+        expect(badLink).toMatchObject({ accepted: false, code: "unknown_link_target" });
+
+        const badRun = (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: {
+                    kind: "entry",
+                    type: "finding",
+                    text: "Invented run finding",
+                    links: [{ relation: "from_run", target: "run-does-not-exist" }],
+                },
+                author: { kind: "agent", id: "conversation-agent" },
+            })
+        )._unsafeUnwrap();
+        expect(badRun).toMatchObject({ accepted: false, code: "unknown_run" });
+
+        const first = (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: {
+                    kind: "entry",
+                    type: "finding",
+                    text: "BRCA1 upregulated 3.2-fold",
+                    confidence: "high",
+                    links: [{ relation: "from_run", target: "run-valid-1" }],
+                },
+                author: { kind: "agent", id: "conversation-agent", chatId: "chat-1" },
+                callKey: "step-call-1",
+            })
+        )._unsafeUnwrap();
+        const replay = (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: {
+                    kind: "entry",
+                    type: "finding",
+                    text: "BRCA1 upregulated 3.2-fold",
+                    confidence: "high",
+                    links: [{ relation: "from_run", target: "run-valid-1" }],
+                },
+                author: { kind: "agent", id: "conversation-agent", chatId: "chat-1" },
+                callKey: "step-call-1",
+            })
+        )._unsafeUnwrap();
+
+        expect(first).toMatchObject({ accepted: true });
+        expect(replay).toEqual(first);
+
+        const recalled = (await memory.recall({ scope: { kind: "analysis", analysisId: ANALYSIS_A }, query: "BRCA1" }))._unsafeUnwrap();
+        expect(recalled.kind).toBe("analysis");
+        if (recalled.kind !== "analysis") throw new Error("unreachable");
+        expect(recalled.hits).toHaveLength(1);
+    });
+
+    it("strictly isolates user preferences by (orgId, userId) and refuses cross-viewer about-me reads", async () => {
+        const memory = createPostgresMemory({ pool });
+
+        const missingOrg = (
+            await memory.write({
+                scope: { kind: "user", orgId: "   ", userId: USER_1 },
+                draft: { kind: "preference", text: "Use Vancouver citations", source: "stated" },
+                author: { kind: "person", id: USER_1 },
+            })
+        )._unsafeUnwrap();
+        expect(missingOrg).toMatchObject({ accepted: false, code: "org_required" });
+
+        const prefA = (
+            await memory.write({
+                scope: { kind: "user", orgId: ORG_A, userId: USER_1 },
+                draft: { kind: "preference", text: "Use Vancouver citations", source: "stated" },
+                author: { kind: "person", id: USER_1 },
+            })
+        )._unsafeUnwrap();
+        expect(prefA.accepted).toBe(true);
+        if (!prefA.accepted) throw new Error("unreachable");
+
+        // Deduplicates case-insensitive identical active preference.
+        const dupA = (
+            await memory.write({
+                scope: { kind: "user", orgId: ORG_A, userId: USER_1 },
+                draft: { kind: "preference", text: "  use vancouver citations ", source: "observed" },
+                author: { kind: "agent", id: "observer" },
+            })
+        )._unsafeUnwrap();
+        expect(dupA).toEqual(prefA);
+
+        (
+            await memory.write({
+                scope: { kind: "user", orgId: ORG_B, userId: USER_1 },
+                draft: { kind: "preference", text: "Use APA citations", source: "stated" },
+                author: { kind: "person", id: USER_1 },
+            })
+        )._unsafeUnwrap();
+
+        // Org A readTurn sees Org A preference only, never Org B.
+        const turnA = (
+            await memory.readTurn({
+                orgId: ORG_A,
+                userId: USER_1,
+                analysisId: ANALYSIS_A,
+                chatId: "chat-1",
+                fresh: true,
+                userMessage: "",
+            })
+        )._unsafeUnwrap();
+        expect(turnA.records[0]?.text).toContain("Use Vancouver citations");
+        expect(turnA.records[0]?.text).not.toContain("Use APA citations");
+
+        // Unbound orgId on readTurn omits preferences (fail-closed).
+        const turnNoOrg = (
+            await memory.readTurn({
+                userId: USER_1,
+                analysisId: ANALYSIS_A,
+                chatId: "chat-1",
+                fresh: true,
+                userMessage: "",
+            })
+        )._unsafeUnwrap();
+        expect(turnNoOrg.records[0]?.text).not.toContain("Use Vancouver citations");
+        expect(turnNoOrg.records[0]?.text).not.toContain("Use APA citations");
+
+        // about-me succeeds for matching viewer and refuses mismatched user or org.
+        const ownView = (
+            await memory.readView({
+                view: "about-me",
+                scope: { kind: "user", orgId: ORG_A, userId: USER_1 },
+                viewer: { orgId: ORG_A, userId: USER_1 },
+            })
+        )._unsafeUnwrap();
+        expect(ownView.preferences.map((p) => p.text)).toEqual(["Use Vancouver citations"]);
+
+        const wrongUser = (
+            await memory.readView({
+                view: "about-me",
+                scope: { kind: "user", orgId: ORG_A, userId: USER_1 },
+                viewer: { orgId: ORG_A, userId: USER_2 },
+            })
+        )._unsafeUnwrapErr();
+        expect(wrongUser.type).toBe("memory_access_denied");
+
+        const wrongOrg = (
+            await memory.readView({
+                view: "about-me",
+                scope: { kind: "user", orgId: ORG_A, userId: USER_1 },
+                viewer: { orgId: ORG_B, userId: USER_1 },
+            })
+        )._unsafeUnwrapErr();
+        expect(wrongOrg.type).toBe("memory_access_denied");
+
+        // Superseding retires the earlier preference.
+        const prefAId = prefA.entryIds[0];
+        if (prefAId === undefined) throw new Error("missing pref id");
+        (
+            await memory.write({
+                scope: { kind: "user", orgId: ORG_A, userId: USER_1 },
+                draft: { kind: "preference", text: "Use Nature citations", source: "stated", supersedes: prefAId },
+                author: { kind: "person", id: USER_1 },
+            })
+        )._unsafeUnwrap();
+
+        const updatedView = (
+            await memory.readView({
+                view: "about-me",
+                scope: { kind: "user", orgId: ORG_A, userId: USER_1 },
+                viewer: { orgId: ORG_A, userId: USER_1 },
+            })
+        )._unsafeUnwrap();
+        expect(updatedView.preferences.map((p) => p.text)).toEqual(["Use Nature citations"]);
+    });
+
+    it("delivers fresh card without findings, omits same-chat writes on deltas, and budgets overflow deltas", async () => {
+        const memory = createPostgresMemory({ pool });
+        const quote = await seedUserMessage(ANALYSIS_A, "chat-1", "Adopt the pilot manuscript goal.");
+        await seedRun(ANALYSIS_A, "run-1");
+
+        const g1 = (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: { kind: "entry", type: "goal", text: "Explore RNA-seq", links: [{ relation: "quote_turn", target: quote }] },
+                author: { kind: "person", id: USER_1, chatId: "chat-1" },
+            })
+        )._unsafeUnwrap();
+        if (!g1.accepted || g1.entryIds[0] === undefined) throw new Error("goal failed");
+
+        (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: {
+                    kind: "entry",
+                    type: "goal",
+                    text: "Publish pilot manuscript",
+                    links: [
+                        { relation: "quote_turn", target: quote },
+                        { relation: "refines", target: g1.entryIds[0] },
+                    ],
+                },
+                author: { kind: "person", id: USER_1, chatId: "chat-1" },
+            })
+        )._unsafeUnwrap();
+
+        (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: { kind: "entry", type: "constraint", text: "Exclude batch 3" },
+                author: { kind: "person", id: USER_1, chatId: "chat-1" },
+            })
+        )._unsafeUnwrap();
+
+        (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: {
+                    kind: "entry",
+                    type: "finding",
+                    text: "TP53 mutation correlates with resistance",
+                    confidence: "high",
+                    links: [{ relation: "from_run", target: "run-1" }],
+                },
+                author: { kind: "agent", id: "run-agent", runId: "run-1" },
+            })
+        )._unsafeUnwrap();
+
+        // Fresh turn card: goal chain + constraint, never findings unless recalled.
+        const fresh = (
+            await memory.readTurn({
+                userId: USER_1,
+                analysisId: ANALYSIS_A,
+                chatId: "chat-1",
+                fresh: true,
+                userMessage: "hello",
+            })
+        )._unsafeUnwrap();
+        expect(fresh.records).toHaveLength(1);
+        const card = fresh.records[0];
+        if (card === undefined) throw new Error("missing card");
+        expect(card.kind).toBe("memory-card");
+        expect(card.text).toContain("Explore RNA-seq — now: Publish pilot manuscript");
+        expect(card.text).toContain("Exclude batch 3");
+        expect(card.text).not.toContain("TP53 mutation");
+
+        // Same-chat write produces no delta on the next turn in chat-1.
+        (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: { kind: "entry", type: "decision", text: "Use apeglm shrinkage" },
+                author: { kind: "agent", id: "conversation-agent", chatId: "chat-1" },
+            })
+        )._unsafeUnwrap();
+
+        const sameChat = (
+            await memory.readTurn({
+                userId: USER_1,
+                analysisId: ANALYSIS_A,
+                chatId: "chat-1",
+                cursor: card.cursor,
+                seenEntryIds: card.seenEntryIds,
+                fresh: false,
+                userMessage: "proceed with plotting",
+            })
+        )._unsafeUnwrap();
+        expect(sameChat.records).toEqual([]);
+
+        // Relevant user message recalls the older TP53 finding once, then seenEntryIds suppresses re-delivery.
+        const recalledTurn = (
+            await memory.readTurn({
+                userId: USER_1,
+                analysisId: ANALYSIS_A,
+                chatId: "chat-1",
+                cursor: card.cursor,
+                seenEntryIds: card.seenEntryIds,
+                fresh: false,
+                userMessage: "What did we find about TP53 mutation resistance?",
+            })
+        )._unsafeUnwrap();
+        expect(recalledTurn.records).toHaveLength(1);
+        expect(recalledTurn.records[0]?.kind).toBe("memory-delta");
+        expect(recalledTurn.records[0]?.text).toContain("TP53 mutation");
+
+        const seenAfterRecall = [...card.seenEntryIds, ...(recalledTurn.records[0]?.seenEntryIds ?? [])];
+        const repeatTurn = (
+            await memory.readTurn({
+                userId: USER_1,
+                analysisId: ANALYSIS_A,
+                chatId: "chat-1",
+                cursor: recalledTurn.cursor,
+                seenEntryIds: seenAfterRecall,
+                fresh: false,
+                userMessage: "Tell me again about TP53 mutation resistance",
+            })
+        )._unsafeUnwrap();
+        expect(repeatTurn.records).toEqual([]);
+
+        // Many external writes overflow one delta budget and advance cursor incrementally.
+        for (let i = 0; i < 35; i += 1) {
+            (
+                await memory.write({
+                    scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                    draft: {
+                        kind: "entry",
+                        type: "finding",
+                        text: `External pathway ${i} enriched with FDR 0.001 across tumor cohort ${"z".repeat(160)}`,
+                        confidence: "high",
+                    },
+                    author: { kind: "agent", id: "run-agent", runId: "run-1" },
+                })
+            )._unsafeUnwrap();
+        }
+        const delta1 = (
+            await memory.readTurn({
+                userId: USER_1,
+                analysisId: ANALYSIS_A,
+                chatId: "chat-1",
+                cursor: recalledTurn.cursor,
+                seenEntryIds: seenAfterRecall,
+                fresh: false,
+                userMessage: "ok",
+            })
+        )._unsafeUnwrap();
+        expect(delta1.records).toHaveLength(1);
+        expect((delta1.records[0]?.text.length ?? 0) <= MEMORY_DELTA_MAX_CHARS).toBe(true);
+        expect(delta1.cursor).toBeGreaterThan(recalledTurn.cursor);
+
+        const delta2 = (
+            await memory.readTurn({
+                userId: USER_1,
+                analysisId: ANALYSIS_A,
+                chatId: "chat-1",
+                cursor: delta1.cursor,
+                seenEntryIds: [...seenAfterRecall, ...(delta1.records[0]?.seenEntryIds ?? [])],
+                fresh: false,
+                userMessage: "ok",
+            })
+        )._unsafeUnwrap();
+        expect(delta2.records).toHaveLength(1);
+        expect(delta2.cursor).toBeGreaterThan(delta1.cursor);
+    });
+
+    it("ranks recall via pgvector embeddings when EmbeddingProvider is wired", async () => {
+        const embedding: EmbeddingProvider = {
+            dimensions: 3,
+            embed: (texts) =>
+                okAsync(
+                    texts.map((item) => {
+                        const lower = item.toLowerCase();
+                        if (lower.includes("mitochondr") || lower.includes("oxphos")) return [1, 0, 0];
+                        if (lower.includes("chromatin") || lower.includes("atac")) return [0, 1, 0];
+                        return [0, 0, 1];
+                    }),
+                ),
+        };
+        const memory = createPostgresMemory({ pool, embedding });
+        const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_A, projectId: "p1", threadId: "t1" } });
+
+        (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: { kind: "entry", type: "finding", text: "Mitochondrial respiration is elevated in cluster 4", confidence: "high" },
+                author: { kind: "agent", id: "run-agent" },
+                session,
+            })
+        )._unsafeUnwrap();
+        (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: { kind: "entry", type: "finding", text: "Chromatin accessibility opens near MYC enhancer", confidence: "high" },
+                author: { kind: "agent", id: "run-agent" },
+                session,
+            })
+        )._unsafeUnwrap();
+
+        // Query uses synonym "OXPHOS" with zero lexical overlap against "Mitochondrial respiration".
+        const recalled = (
+            await memory.recall({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                query: "OXPHOS activity",
+                limit: 2,
+                session,
+            })
+        )._unsafeUnwrap();
+
+        expect(recalled.kind).toBe("analysis");
+        if (recalled.kind !== "analysis") throw new Error("unreachable");
+        expect(recalled.hits[0]?.entry.text).toContain("Mitochondrial respiration");
+        expect(recalled.hits[0]?.score).toBeGreaterThan(0.9);
+    });
+
+    it("folds run synthesis.json into analysis memory, keeps automatic refutes contested, and stays idempotent", async () => {
+        const root = await mkdtemp(join(tmpdir(), "memory-fold-test-"));
+        tempDirs.push(root);
+        await seedRun(ANALYSIS_A, "run-fold-1");
+        await seedRun(ANALYSIS_A, "run-fold-2");
+
+        const synthesisDir1 = join(root, "runs", "run-fold-1");
+        const synthesisDir2 = join(root, "runs", "run-fold-2");
+        await mkdir(synthesisDir1, { recursive: true });
+        await mkdir(synthesisDir2, { recursive: true });
+
+        await writeFile(
+            join(synthesisDir1, "synthesis.json"),
+            JSON.stringify({
+                runId: "run-fold-1",
+                overview: "Initial DE run",
+                conclusions: "KRAS downstream genes are elevated in responders.",
+                findings: [
+                    {
+                        title: "KRAS pathway active",
+                        description: "KRAS downstream genes are upregulated in responders.",
+                        confidence: "medium",
+                        noveltyStatus: "novel",
+                        literatureInterpretation: "Consistent with MAPK activation.",
+                        stepId: "T1S1",
+                        references: [],
+                    },
+                ],
+                themes: [],
+                limitations: ["Small sample size (n=8)"],
+                keyReferences: [],
+            }),
+            "utf8",
+        );
+
+        const memory1 = createPostgresMemory({
+            pool,
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+        });
+
+        const firstFold = (
+            await memory1.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: { kind: "run-ended", runId: "run-fold-1" },
+                author: { kind: "agent", id: "run-agent", runId: "run-fold-1" },
+                callKey: "run-fold:run-fold-1",
+            })
+        )._unsafeUnwrap();
+        expect(firstFold.accepted).toBe(true);
+        if (!firstFold.accepted || firstFold.entryIds[0] === undefined) throw new Error("expected folded entries");
+        const firstFindingId = firstFold.entryIds[0];
+
+        // Replaying the same run-ended fold callKey writes nothing new.
+        const replayFold = (
+            await memory1.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: { kind: "run-ended", runId: "run-fold-1" },
+                author: { kind: "agent", id: "run-agent", runId: "run-fold-1" },
+                callKey: "run-fold:run-fold-1",
+            })
+        )._unsafeUnwrap();
+        expect(replayFold).toEqual(firstFold);
+
+        // Second run refutes the first finding via observer fold -> marks it contested (NOT refuted).
+        await writeFile(
+            join(synthesisDir2, "synthesis.json"),
+            JSON.stringify({
+                runId: "run-fold-2",
+                overview: "Validation run",
+                conclusions: "Batch adjustment removes the apparent KRAS signal.",
+                findings: [
+                    {
+                        title: "KRAS signal disappears after batch adjustment",
+                        description: "Batch-adjusted DE shows no KRAS enrichment (FDR=0.72).",
+                        confidence: "high",
+                        noveltyStatus: "contradicted",
+                        literatureInterpretation: "Contradicts the unadjusted KRAS finding.",
+                        stepId: "T1S1",
+                        references: [],
+                    },
+                ],
+                themes: [],
+                limitations: [],
+                keyReferences: [],
+            }),
+            "utf8",
+        );
+        const foldObserver = scriptedModel([
+            reply([
+                text(
+                    JSON.stringify({
+                        findings: [{ k: 0, relation: "refutes", target: firstFindingId, supports: [], answers: [], serves_goal: null }],
+                        open_questions: [{ text: "Which batch covariate explains the KRAS shift?" }],
+                        answered_questions: [],
+                    }),
+                ),
+            ]),
+        ]);
+        const memory2 = createPostgresMemory({
+            pool,
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            observer: { provider: foldObserver.provider, model: "small-test" },
+        });
+        const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_A, projectId: "p1", threadId: "t1" } });
+
+        (
+            await memory2.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: { kind: "run-ended", runId: "run-fold-2" },
+                author: { kind: "agent", id: "run-agent", runId: "run-fold-2" },
+                callKey: "run-fold:run-fold-2",
+                session,
+            })
+        )._unsafeUnwrap();
+
+        const evidence = (
+            await memory2.readView({
+                view: "evidence",
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                viewer: { userId: USER_1 },
+            })
+        )._unsafeUnwrap();
+        expect(evidence.contestedPairs).toHaveLength(1);
+        expect(evidence.contestedPairs[0]?.target.id).toBe(firstFindingId);
+        expect(evidence.contestedPairs[0]?.target.state).toBe("contested");
+        expect(evidence.openQuestions.map((q) => q.text)).toContain("Which batch covariate explains the KRAS shift?");
+        expect(evidence.confirmedFindings.some((f) => f.title === "KRAS signal disappears after batch adjustment")).toBe(true);
+
+        const catchingUp = (
+            await memory2.readView({
+                view: "catching-up",
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                viewer: { userId: USER_1 },
+            })
+        )._unsafeUnwrap();
+        expect(catchingUp.runCount).toBe(2);
+        expect(catchingUp.confirmedCount).toBe(1);
+        expect(catchingUp.openQuestionCount).toBe(1);
+        expect(catchingUp.latestConfirmed?.title).toBe("KRAS signal disappears after batch adjustment");
+
+        // Missing synthesis.json degrades cleanly.
+        const missingSynth = (
+            await memory2.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: { kind: "run-ended", runId: "run-without-synthesis" },
+                author: { kind: "agent", id: "run-agent", runId: "run-without-synthesis" },
+            })
+        )._unsafeUnwrap();
+        expect(missingSynth).toEqual({ accepted: true, entryIds: [] });
+    });
+});

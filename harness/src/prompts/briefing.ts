@@ -24,7 +24,6 @@
 
 import { DATA_PROFILE_ORIENTATION_MAX_CHARS, buildSessionOrientation } from "../app/data-profile-orientation.js";
 import type { SessionProfiles } from "../app/session-profiles.js";
-import { WORKING_MEMORY_LIMITS, type WorkingMemory } from "../memory/working-memory.js";
 import type { ResourceSpec } from "../config/resource-limits.js";
 import { renderDeparture } from "../execution/step-methods.js";
 import { isTemplateStep, stepTemplateOf, type AnalysisStep, type ClaimView } from "../schemas/workflow-state.js";
@@ -241,12 +240,22 @@ function renderClaims(ids: readonly string[], views: readonly ClaimView[]): stri
 /** The heading of the analysis-memory section. */
 export const ANALYSIS_MEMORY_HEADING = "Analysis memory (read only)";
 
+/** Bounds on the read-only analysis memory snapshot rendered in a sandbox step seed. */
+export const STEP_MEMORY_LIMITS = {
+    goalChars: 500,
+    entryChars: 300,
+    constraints: 20,
+} as const;
+
 /**
- * The part of the working memory a step agent sees: the goal and the
+ * The part of the analysis memory a step agent sees: the goal and the
  * constraints. Hypotheses and findings stay out — they are the interpretive
  * state of the conversation, not a rule for a step.
  */
-export type StepMemory = Pick<WorkingMemory, "goal" | "constraints">;
+export type StepMemory = {
+    readonly goal: string;
+    readonly constraints: readonly { readonly text: string; readonly origin: "user" | "agent" }[];
+};
 
 /** A memory with no goal and no constraints — the section renders nothing. */
 export function emptyStepMemory(): StepMemory {
@@ -258,24 +267,23 @@ export function emptyStepMemory(): StepMemory {
  * differs from the "Constraints" section of {@link renderTask}: those are the
  * requirements of this plan step, these are the rules of the whole analysis.
  *
- * Bounded to `WORKING_MEMORY_LIMITS` the same way the chat render is: a row
- * written before the caps existed degrades to its newest constraints, and each
- * text is clamped. No id is rendered, because the step agent cannot address an
- * entry — it has no memory tool.
+ * Bounded to `STEP_MEMORY_LIMITS`: keeps the newest constraints and clamps each
+ * text. No id is rendered, because the step agent cannot address an entry — it
+ * has no memory tool.
  */
 export function renderMemory(memory: StepMemory): string {
-    const goal = clamp(memory.goal.trim(), WORKING_MEMORY_LIMITS.goalChars);
+    const goal = clamp(memory.goal.trim(), STEP_MEMORY_LIMITS.goalChars);
     const all = memory.constraints.filter((c) => c.text.trim().length > 0);
-    const shown = all.slice(Math.max(0, all.length - WORKING_MEMORY_LIMITS.constraints));
+    const shown = all.slice(Math.max(0, all.length - STEP_MEMORY_LIMITS.constraints));
     if (goal.length === 0 && shown.length === 0) return "";
 
     const parts = [
-        "These entries come from the working memory of the analysis, read when this step was dispatched. " +
+        "These entries come from the memory of the analysis, read when this step was dispatched. " +
             "A constraint from the user is binding. A constraint from the agent is context.",
     ];
     if (goal.length > 0) parts.push(`Goal: ${goal}`);
     if (shown.length > 0) {
-        const lines = shown.map((c) => `(${c.origin}) ${clamp(c.text.trim(), WORKING_MEMORY_LIMITS.entryChars)}`);
+        const lines = shown.map((c) => `(${c.origin}) ${clamp(c.text.trim(), STEP_MEMORY_LIMITS.entryChars)}`);
         const omitted = all.length - shown.length;
         if (omitted > 0) lines.push(`(+${omitted} older ${omitted === 1 ? "constraint" : "constraints"} not shown)`);
         parts.push(`Constraints:\n${bullets(lines)}`);

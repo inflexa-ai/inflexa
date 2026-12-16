@@ -1,0 +1,182 @@
+/**
+ * Silent extraction of user-in-organization preferences and durable non-goal
+ * analysis facts from newly produced observation-log lines after a compaction pass.
+ *
+ * Keeps `OBSERVER_PROMPT` and the observation log format untouched while writing
+ * extracted items through `MemoryPort.write` on a best-effort basis.
+ */
+
+import { z } from "zod";
+
+import type { AgentSession } from "../auth/types.js";
+import type { UsageRecorder } from "../billing/usage-recorder.js";
+import { createNoopLogger } from "../lib/console-logger.js";
+import type { Logger } from "../lib/logger.js";
+import type { ObserverModel } from "../loop/compaction.js";
+import { continueLoop, finalText } from "../loop/run-loop.js";
+import type { AgentDefinition } from "../loop/types.js";
+import { parseJsonObject } from "./fold.js";
+import type { MemoryPort } from "./port.js";
+
+const EXTRACT_SYSTEM_PROMPT = `You extract durable memory items from new observation lines of a bioinformatics analysis chat.
+Output ONE valid JSON object only, with no markdown fences and no prose.
+
+Extract ONLY:
+1. "preferences": durable personal preferences of the user that transcend one analysis (for example citation style, preferred deliverable format, preferred plotting or statistical conventions). Skip one-off requests. Max 5 items.
+2. "entries": durable analysis-level facts not already implied to be transient chat chatter: "constraint", "decision", "question", "deliverable". NEVER extract "goal" (goals require an explicit quoted user turn). Max 5 items.
+
+If nothing warrants extraction, return {"preferences":[],"entries":[]}.
+
+Exact JSON shape:
+{"preferences":[{"text":"Use Vancouver citations"}],"entries":[{"type":"constraint","text":"Exclude batch 3 samples due to low RIN","confidence":"high"}]}`;
+
+const ExtractedPreferenceSchema = z.object({
+    text: z.string().min(1).max(500),
+});
+
+const ExtractedAnalysisEntrySchema = z.object({
+    type: z.enum(["decision", "constraint", "question", "deliverable"]),
+    text: z.string().min(1).max(1000),
+    confidence: z.enum(["high", "medium"]).optional(),
+});
+
+const ExtractionResponseSchema = z.object({
+    preferences: z.array(ExtractedPreferenceSchema).optional().default([]),
+    entries: z.array(ExtractedAnalysisEntrySchema).optional().default([]),
+});
+
+const MAX_PREFS_PER_PASS = 5;
+const MAX_ENTRIES_PER_PASS = 5;
+
+function extractAgent(model: string): AgentDefinition {
+    return {
+        id: "memory-observer-extract",
+        systemPrompt: EXTRACT_SYSTEM_PROMPT,
+        model,
+        tools: [],
+        maxIterations: 1,
+    };
+}
+
+export type ObserverExtractDeps = {
+    readonly memory: MemoryPort;
+    readonly observer: ObserverModel;
+    readonly usageRecorder?: UsageRecorder;
+    readonly logger?: Logger;
+};
+
+export type ObserverExtractResult = {
+    readonly preferencesWritten: number;
+    readonly entriesWritten: number;
+};
+
+/**
+ * Extract user preferences (only when `orgId` is present) and durable non-goal
+ * analysis entries from new observation lines, writing them via `MemoryPort.write`.
+ * Never throws: any model or store error is logged as a warning so compaction continues.
+ */
+export async function extractMemoryFromObservations(
+    deps: ObserverExtractDeps,
+    args: {
+        readonly observations: string;
+        readonly analysisId: string;
+        readonly chatId: string;
+        readonly userId: string;
+        readonly orgId?: string;
+        readonly session: AgentSession;
+        readonly compactionId: string;
+    },
+): Promise<ObserverExtractResult> {
+    const trimmed = args.observations.trim();
+    if (trimmed.length === 0) return { preferencesWritten: 0, entriesWritten: 0 };
+
+    const logger = (deps.logger ?? createNoopLogger()).named("memory.observer-extract").with({
+        analysisId: args.analysisId,
+        threadId: args.chatId,
+        compactionId: args.compactionId,
+    });
+
+    let extracted: z.infer<typeof ExtractionResponseSchema>;
+    try {
+        const result = await continueLoop(
+            extractAgent(deps.observer.model),
+            [],
+            {
+                text: `<observations>\n${trimmed.replaceAll("<", "\\u003c")}\n</observations>\n\nExtract durable preferences and analysis entries as JSON.`,
+                mask: "none",
+                maxRequests: 1,
+                accountingAgentId: "memory-observer-extract",
+                endOnRequestRefusal: true,
+            },
+            args.session,
+            {
+                provider: deps.observer.provider,
+                signal: new AbortController().signal,
+                emit: () => undefined,
+                logger: deps.logger,
+                usageRecorder: deps.usageRecorder,
+                promptCache: "off",
+            },
+        );
+        const text = finalText(result.messages).trim();
+        if (result.finish.reason !== "stop" || text.length === 0) {
+            logger.warn("observer memory extraction returned no usable text", { finishReason: result.finish.reason });
+            return { preferencesWritten: 0, entriesWritten: 0 };
+        }
+        const parsed = parseJsonObject(text, ExtractionResponseSchema);
+        if (!parsed.success) {
+            logger.warn("observer memory extraction failed schema validation", {
+                issues: parsed.error.issues.map((issue) => issue.message),
+            });
+            return { preferencesWritten: 0, entriesWritten: 0 };
+        }
+        extracted = parsed.data;
+    } catch (cause) {
+        logger.warn("observer memory extraction failed", logger.errorFields(cause));
+        return { preferencesWritten: 0, entriesWritten: 0 };
+    }
+
+    const author = { kind: "agent" as const, id: "conversation-agent-observer", chatId: args.chatId };
+    let preferencesWritten = 0;
+    let entriesWritten = 0;
+
+    if (args.orgId !== undefined && args.orgId.trim().length > 0) {
+        const prefs = extracted.preferences.slice(0, MAX_PREFS_PER_PASS);
+        for (let i = 0; i < prefs.length; i++) {
+            const pref = prefs[i];
+            if (pref === undefined) continue;
+            const written = await deps.memory.write({
+                scope: { kind: "user", orgId: args.orgId, userId: args.userId },
+                draft: { kind: "preference", text: pref.text, source: "observed" },
+                author,
+                callKey: `obs-pref:${args.compactionId}:${i}`,
+                session: args.session,
+            });
+            if (written.isOk() && written.value.accepted) preferencesWritten += 1;
+            else if (written.isErr()) logger.warn("observer preference write failed", { reason: written.error.type });
+        }
+    }
+
+    const entries = extracted.entries.slice(0, MAX_ENTRIES_PER_PASS);
+    for (let i = 0; i < entries.length; i++) {
+        const item = entries[i];
+        if (item === undefined) continue;
+        const written = await deps.memory.write({
+            scope: { kind: "analysis", analysisId: args.analysisId },
+            draft: {
+                kind: "entry",
+                type: item.type,
+                text: item.text,
+                confidence: item.confidence ?? (item.type === "constraint" || item.type === "decision" ? "high" : "medium"),
+                origin: "observer",
+            },
+            author,
+            callKey: `obs-entry:${args.compactionId}:${i}`,
+            session: args.session,
+        });
+        if (written.isOk() && written.value.accepted) entriesWritten += 1;
+        else if (written.isErr()) logger.warn("observer entry write failed", { reason: written.error.type });
+    }
+
+    return { preferencesWritten, entriesWritten };
+}
