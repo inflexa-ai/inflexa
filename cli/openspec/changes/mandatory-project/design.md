@@ -2,7 +2,7 @@
 
 Evidence pins: this repository at `e7b5ec2f5`. Paths are relative to the root of the repository. See
 proposal.md for the motivation. The harness side is the change
-`harness/openspec/changes/project-runtime-boundary` ("the harness design" below), with its decisions
+`harness/openspec/changes/archive/2026-12-16-project-runtime-boundary` ("the harness design" below), with its decisions
 1 to 11 and its contracts H1 to H8 and P1.
 
 ## Context

@@ -10,7 +10,9 @@ managed deployment: the session PVC); the harness owns the layout *inside*
 the root (workspace-layout). Registered once per process — the DBOS
 register-once constraint binds the closed-over *function*, whose *result*
 varies per resource — which is what makes per-resource roots possible at all.
+
 ## Requirements
+
 ### Requirement: The workspace root is resolved through an embedder-supplied seam
 
 The harness SHALL derive every host-side workspace path through a single construction-time dependency, `resolveWorkspaceRoot(resourceId) → Promise<absolute path>`, supplied by the embedder at the composition root and closed over once at workflow registration. The seam is async. Thus a realization can read durable host state, for example a marker file on a network mount, and the event loop of the host does not stop while the read waits. The returned path IS the analysis workspace tree root: the harness joins its own interior layout (`data/`, `runs/{runId}/{stepId}/…`, `reports/`, `report-sessions/`) directly onto it, with no `{resourceId}` path segment on the host. No harness module SHALL accept or derive a global session base (`sessionsBasePath` / `sessionPath` / `SESSION_PATH`).
@@ -61,7 +63,7 @@ Resolution failures SHALL be signalled by a rejection of the returned promise. A
 
 ### Requirement: Container-side paths are independent of the resolved root
 
-Sandbox containers SHALL continue to mount the analysis tree at `/{resourceId}` (read-only) with the step's writable root nested at `/{resourceId}/runs/{runId}/{stepId}/work` (read-write), regardless of where the resolver placed the tree on the host. Host↔container path mapping SHALL be `containerPath = "/" + resourceId + "/" + relative(workspaceRoot, hostPath)` and its inverse — the shared formula in `workspace/paths.ts` (`toSandboxPath` and the resolve direction).
+Sandbox containers of an analysis scope SHALL continue to mount the analysis tree at `/{resourceId}` (read-only) with the step's writable root nested at `/{resourceId}/runs/{runId}/{stepId}/work` (read-write), regardless of where the resolver placed the tree on the host. A sandbox of a source scope SHALL mount the tree of the profile of its source at `/{sourceId}` (read-only), with its declared tail read-write, and SHALL mount no analysis tree. The host root of a source scope SHALL come from the project part of the view, never from the resolver, because the resolver gives one root for each analysis. Host↔container path mapping SHALL be `containerPath = "/" + resourceId + "/" + relative(workspaceRoot, hostPath)` and its inverse — the shared formula in `workspace/paths.ts` (`toSandboxPath` and the resolve direction).
 
 #### Scenario: Host location does not leak into the container
 
@@ -69,3 +71,13 @@ Sandbox containers SHALL continue to mount the analysis tree at `/{resourceId}` 
 - **WHEN** a sandbox for step `s1` of run `r1` is created
 - **THEN** the container sees `/A` (RO) and `/A/runs/r1/s1/work` (RW), and a file written to `/A/runs/r1/s1/work/x.csv` lands at `/home/u/proj/.inflexa/analyses/slug-a/runs/r1/s1/work/x.csv` on the host
 
+#### Scenario: A moved analysis keeps its container paths
+
+- **GIVEN** analysis `A` whose root the embedder moved from `{base}/A` to `{base}/P/analyses/A`
+- **WHEN** a sandbox for step `s1` of run `r1` is created
+- **THEN** the container sees `/A` (RO) and `/A/runs/r1/s1/work` (RW), the same as before the move
+
+#### Scenario: A source-scope sandbox has no analysis tree
+
+- **WHEN** the harness creates the sandbox of the profile of the source `src1`
+- **THEN** the container sees `/src1` from the tree of the profile of `src1`, `/project/src1`, and no analysis tree
