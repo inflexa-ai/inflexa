@@ -90,10 +90,15 @@ const [runs, setRuns] = createSignal<RunsSnapshot>({ kind: "not_ready" });
 // A fresh Map object per publish: Solid's default equality is referential, so mutating one in place
 // would update no consumer.
 const [activeRun, setActiveRun] = createSignal<ActiveRunProgressMap>(new Map());
+const [localFilesWork, setLocalFilesWorkSignal] = createSignal(false);
 /** The runs snapshot — read in a tracking scope to repaint on refresh. */
 export const runsSnapshot = runs;
 /** Every active run's progress keyed by run id (empty when nothing is active) — read in a tracking scope. */
 export const activeRunProgress = activeRun;
+/** Record whether the Local files source of the open project is staging or has queued work. */
+export function setLocalFilesWork(active: boolean): void {
+    setLocalFilesWorkSignal(active);
+}
 /**
  * The live subjects the activity panel can show: every active run, then each background call of the open thread that
  * runs. DERIVED, not written: it holds no state of its own and introduces no second writer, so the refresh remains
@@ -379,6 +384,7 @@ function resetSnapshots(): void {
     refreshGeneration += 1;
     setRuns({ kind: "not_ready" });
     setActiveRun(new Map());
+    setLocalFilesWorkSignal(false);
 }
 
 /**
@@ -662,7 +668,7 @@ export function watchSidebarData(workspace: Workspace, seams: WatchSeams = realW
         }
     };
     const pollAnalysisId = createMemo<string | null>(() => workspace.analysis?.id ?? null);
-    const pollMs = createMemo<number>(() => (hasActiveWork(runsSnapshot()) ? POLL_INTERVAL_MS : IDLE_POLL_INTERVAL_MS));
+    const pollMs = createMemo<number>(() => (hasActiveWork(runsSnapshot()) || localFilesWork() ? POLL_INTERVAL_MS : IDLE_POLL_INTERVAL_MS));
     // A tick fired while the previous refresh is still awaiting the server is DROPPED, not queued.
     // `refreshSidebarData` claims the generation token at entry, so a newer refresh CANCELS an older
     // one — without this guard, reads slower than the interval would leave every tick superseded by

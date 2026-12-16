@@ -40,6 +40,7 @@ import { modelRetryText } from "../hooks/status.ts";
 import { describePauseCause, nextRetryOf } from "../../lib/pause_words.ts";
 import { MessageBlock } from "./message_block.tsx";
 import { AgentRow } from "./sidebar.tsx";
+import { LocalFilesRows } from "./local_files.tsx";
 import { AgentConversation } from "./agent_conversation.tsx";
 import { ChatBar } from "./chat_bar.tsx";
 import { ActivityPanel } from "./activity_panel.tsx";
@@ -55,6 +56,7 @@ import { UsageDialog, type SessionUsageSnapshot } from "../components/dialog/usa
 import type { ClientError } from "../../client/api.ts";
 import { absTime, absTimeShort, idTail, shortRunName, type ActiveRunProgress, type PanelSubject } from "../hooks/sidebar_live.ts";
 import {
+    mockLocalFiles,
     mockUserText,
     mockAssistantText,
     mockThinking,
@@ -1232,6 +1234,11 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                     <box height={14}>
                         <AgentConversation agent={mockAgentInstances.asking} entries={mockAgentViewEntries} closeKeyLabel="esc" />
                     </box>
+                </State>
+                <State n="32" label="Local files — the item states, the progress of a pass, the size alert, and the copy warning">
+                    <LocalFilesRows view={mockLocalFiles.ready} />
+                    <LocalFilesRows view={mockLocalFiles.staging} />
+                    <LocalFilesRows view={{ source: null, items: [], total: 0 }} />
                 </State>
             </ScrollPane>
         </DialogPanel>

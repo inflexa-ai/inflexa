@@ -10,7 +10,8 @@ import { parseColor, rgbToHex, type RGBA, type TextareaRenderable } from "@opent
 import { createMockMouse } from "@opentui/core/testing";
 
 import { respondWith } from "../../../test_support/fake_fetch.ts";
-import { renderFrame, spanFg } from "../../../test_support/tui.ts";
+import { renderFrame, renderUntilPainted, spanFg } from "../../../test_support/tui.ts";
+import { fakeClient } from "../../../test_support/fake_client.ts";
 import { clearAgentInstances, setAgentInstances } from "../../hooks/agents.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { DEFAULT_THEME_ID, GLYPHS, size, space, themes } from "../../../lib/design_system.ts";
@@ -2133,6 +2134,152 @@ describe("a click on a rail section that opens a dialog", () => {
 
             expect(dialogIsOpen()).toBe(false);
             expect(composer.focused).toBe(true);
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+});
+
+describe("Sidebar shows the Local files of the project", () => {
+    test("reads the source and the first page of its items, and shows each item with its state", async () => {
+        const client = fakeClient((req) => {
+            if (req.path.startsWith("/api/v1/projects/p1/sources/s1/items")) {
+                const items = [{ id: "i1", entry: "counts", path: "/data/counts", isDir: true, state: { kind: "unreachable", reason: "absent" } }];
+                return { status: 200, body: { items, total: 1, page: 0, perPage: 8, hasMore: false } };
+            }
+            if (req.path.startsWith("/api/v1/projects/p1/sources")) {
+                const source = {
+                    id: "s1",
+                    kind: "local",
+                    name: "Local files",
+                    state: { kind: "ready" },
+                    itemCount: 1,
+                    stagedFiles: 3,
+                    stagedBytes: 10,
+                    sizeAlert: false,
+                    copyWarning: null,
+                    lastPassCounts: null,
+                    workPending: false,
+                };
+                return { status: 200, body: { sources: [source], total: 1, page: 0, perPage: 1, hasMore: false } };
+            }
+            return { status: 404, body: { error: "not_found", message: "none" } };
+        });
+        const project = { id: "p1", createdAt: "", updatedAt: "", name: "trial", description: null, tags: [], anchorId: null };
+        const ws: Workspace = { ...wsFor(analysisRow("alpha"), dirA, { anchor: anchorAt(dirA), itemCount: 1 }), project };
+        const node = () => (
+            <WorkspaceContext.Provider value={ws}>
+                <box width="100%" height="100%">
+                    <Sidebar messageCount={() => 0} clientOpts={client.opts} />
+                </box>
+            </WorkspaceContext.Provider>
+        );
+        const { setup, rendered } = await renderUntilPainted(node, "counts/", { width: 60, height: 40 }, 2000);
+        try {
+            const frame = setup.captureCharFrame();
+            expect(rendered).toBe(true);
+            expect(frame).toContain("Local files");
+            expect(frame).toContain(`${GLYPHS.warning} counts/ absent`);
+            expect(client.requests.map((r) => r.path)).toContain("/api/v1/projects/p1/sources/s1/items?page=0&perPage=8");
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test("R6: a poll tick during a slow Local files fetch does not cancel the in-flight read", async () => {
+        let releaseFetch!: () => void;
+        const gate = new Promise<void>((r) => {
+            releaseFetch = r;
+        });
+        let sourceFetches = 0;
+        const base = fakeClient((req) => {
+            if (req.path.startsWith("/api/v1/projects/p1/sources/s1/items")) {
+                const items = [
+                    {
+                        id: "i1",
+                        entry: "counts",
+                        path: "/data/counts",
+                        isDir: true,
+                        state: { kind: "ready", stagedFiles: 2, stagedBytes: 10, skippedFiles: 0, refusedFiles: 0 },
+                    },
+                ];
+                return { status: 200, body: { items, total: 1, page: 0, perPage: 8, hasMore: false } };
+            }
+            if (req.path.startsWith("/api/v1/projects/p1/sources")) {
+                const source = {
+                    id: "s1",
+                    kind: "local",
+                    name: "Local files",
+                    state: { kind: "ready" },
+                    itemCount: 1,
+                    stagedFiles: 2,
+                    stagedBytes: 10,
+                    sizeAlert: false,
+                    copyWarning: null,
+                    lastPassCounts: null,
+                    workPending: false,
+                };
+                return { status: 200, body: { sources: [source], total: 1, page: 0, perPage: 1, hasMore: false } };
+            }
+            return { status: 404, body: { error: "not_found", message: "none" } };
+        });
+        const slowOpts: ClientOpts = {
+            ...base.opts,
+            fetch: async (url, init) => {
+                if (url.includes("/api/v1/projects/p1/sources?")) {
+                    sourceFetches += 1;
+                    await gate;
+                }
+                return base.opts.fetch(url, init);
+            },
+        };
+        const project = { id: "p1", createdAt: "", updatedAt: "", name: "trial", description: null, tags: [], anchorId: null };
+        const ws: Workspace = { ...wsFor(analysisRow("alpha"), dirA, { anchor: anchorAt(dirA), itemCount: 1 }), project };
+        const node = () => (
+            <WorkspaceContext.Provider value={ws}>
+                <box width="100%" height="100%">
+                    <Sidebar messageCount={() => 0} clientOpts={slowOpts} />
+                </box>
+            </WorkspaceContext.Provider>
+        );
+        const setup = await testRender(node, { width: 60, height: 40 });
+        try {
+            await setup.renderOnce();
+            await Promise.sleep(10);
+            expect(sourceFetches).toBe(1);
+
+            // Simulate a poll tick firing while the first fetch is still pending.
+            const ticks: (() => void)[] = [];
+            const dispose = createRoot((d) => {
+                watchSidebarData(ws, {
+                    refresh: async () => {},
+                    checkServer: () => Promise.resolve(true),
+                    pollThread: async () => {},
+                    pollPaused: async () => {},
+                    pollAsks: async () => {},
+                    arm: (fn) => {
+                        ticks.push(fn);
+                        return () => {};
+                    },
+                });
+                return d;
+            });
+            try {
+                for (const tick of ticks) tick();
+                await Promise.sleep(10);
+                // The poll tick skipped because the first fetch is still in flight.
+                expect(sourceFetches).toBe(1);
+
+                releaseFetch();
+                const deadline = Date.now() + 2000;
+                while (Date.now() < deadline && !setup.captureCharFrame().includes("counts/")) {
+                    await setup.renderOnce();
+                    await Promise.sleep(10);
+                }
+                expect(setup.captureCharFrame()).toContain("counts/");
+            } finally {
+                dispose();
+            }
         } finally {
             setup.renderer.destroy();
         }

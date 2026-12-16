@@ -19,6 +19,7 @@ import {
     shortSessionId,
     pollTicks,
     RUN_STATUS_TERMINAL,
+    setLocalFilesWork,
 } from "../hooks/sidebar_live.ts";
 import type { ActiveRunProgress } from "../hooks/sidebar_live.ts";
 import { pausedRunOf, pauseWordOf } from "../hooks/pauses.ts";
@@ -36,7 +37,10 @@ import type { AgentEffort, AgentName, AgentSelection } from "../../api/machine.t
 import type { ServerConnection } from "../../api/server.ts";
 import type { UsageTotals } from "../../api/usage.ts";
 import { fetchUsage } from "../../client/usage.ts";
-import type { ClientOpts } from "../../client/api.ts";
+import { fetchItems, fetchSources } from "../../client/sources.ts";
+import { okAsync } from "neverthrow";
+import { localFilesChanges, LocalFilesRows, type LocalFilesView } from "./local_files.tsx";
+import type { ClientError, ClientOpts } from "../../client/api.ts";
 import { formatTokenFigure, tokenFigureDetail } from "../../lib/usage_format.ts";
 import type { TokenQuantities } from "../../lib/usage_format.ts";
 import { TokenFigure } from "../components/token_figure.tsx";
@@ -357,6 +361,9 @@ function ConnectionLine(): JSX.Element {
  */
 const TERMINAL_RUN_ROWS = 3;
 
+/** The items of the Local files that the rail shows. A row past them counts the rest. */
+const RAIL_ITEMS = 8;
+
 const RAIL_BORDER_COLS = 1;
 
 /**
@@ -605,8 +612,8 @@ export function AgentRow(props: { agent: AgentInstance; onOpen?: (agent: AgentIn
  * turn's calls were recorded, and past the store's message cap the push-and-shift leaves the length
  * unchanged and the memo never fires again.
  *
- * The anchor and the input count come from the workspace store, which reads `GET {A}` at each swap, after
- * an input change of this client, and at the end of each turn (the agent can change the inputs).
+ * The anchor comes from the workspace store, which reads `GET {A}` at each swap, after a change of this client, and
+ * at the end of each turn. The Local files of the project read again on each tick of the poll and at each turn end.
  */
 export function Sidebar(props: SidebarProps): JSX.Element {
     const ws = useWorkspace();
@@ -689,6 +696,71 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     });
 
     const itemCount = (): number => ws.itemCount ?? 0;
+
+    // The Local files of the project: the source and the first page of its items. Lifecycle edges (project swap,
+    // turn end, explicit poke) supersede an earlier read; poll ticks skip while a read for the same project is in
+    // flight within the 15s bound so slow server responses never get cancelled every 5s tick.
+    const [localFiles, setLocalFiles] = createSignal<LocalFilesView | null>(null);
+    let localFilesGen = 0;
+    let localFilesInFlight: { readonly projectId: string; readonly startedAt: number; readonly gen: number } | null = null;
+    const LOCAL_FILES_BOUND_MS = 15_000;
+    const loadLocalFiles = (projectId: string | undefined, fromPoll: boolean): void => {
+        if (projectId === undefined) {
+            localFilesGen += 1;
+            localFilesInFlight = null;
+            setLocalFilesWork(false);
+            setLocalFiles(null);
+            return;
+        }
+        const now = Date.now();
+        if (
+            fromPoll &&
+            localFilesInFlight !== null &&
+            localFilesInFlight.projectId === projectId &&
+            now - localFilesInFlight.startedAt < LOCAL_FILES_BOUND_MS
+        ) {
+            return;
+        }
+        const gen = (localFilesGen += 1);
+        const claim = { projectId, startedAt: now, gen };
+        localFilesInFlight = claim;
+        const opts = props.clientOpts;
+        void fetchSources(projectId, { page: 0, perPage: 1 }, opts)
+            .andThen((list) => {
+                const source = list.sources[0];
+                if (source === undefined) return okAsync<LocalFilesView, ClientError>({ source: null, items: [], total: 0 });
+                return fetchItems(projectId, source.id, { page: 0, perPage: RAIL_ITEMS }, opts).map((items) => ({
+                    source,
+                    items: items.items,
+                    total: items.total,
+                }));
+            })
+            .match(
+                (view) => {
+                    if (localFilesInFlight === claim) localFilesInFlight = null;
+                    if (gen !== localFilesGen) return;
+                    setLocalFiles(view);
+                    setLocalFilesWork(view.source !== null && (view.source.state.kind === "staging" || view.source.workPending));
+                },
+                () => {
+                    if (localFilesInFlight === claim) localFilesInFlight = null;
+                },
+            );
+    };
+    createEffect(() => {
+        usageVersion();
+        localFilesChanges();
+        loadLocalFiles(ws.project?.id, false);
+    });
+    createEffect(() => {
+        const tick = pollTicks();
+        if (tick === 0) return;
+        loadLocalFiles(ws.project?.id, true);
+    });
+    onCleanup(() => {
+        localFilesGen += 1;
+        localFilesInFlight = null;
+    });
 
     // The open session's cumulative spend — the conversation's own calls AND every run it launched —
     // read from the usage ledger of the server (`GET {A}/usage?threadId=`), which needs no poll of its own.
@@ -884,6 +956,9 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                         {itemCount()} item{itemCount() === 1 ? "" : "s"}
                         {ws.project ? ` ${GLYPHS.middot} proj: ${ws.project.name}` : ""}
                     </text>
+                    <Show when={localFiles()} keyed>
+                        {(view: LocalFilesView) => <LocalFilesRows view={view} />}
+                    </Show>
                 </Section>
 
                 {/* TRANSFERS: one row per live or terminal machine download, each
