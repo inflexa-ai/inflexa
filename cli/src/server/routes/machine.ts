@@ -261,8 +261,17 @@ export function machineRoutes(
             const message = "A direct connection has no Auto. Select a model of the endpoint.";
             return apiError(c, "validation_error", message, { formErrors: [], fieldErrors: { model: [message] } });
         }
-        // Auto of the observer is the small model of the provider, else the model that the chat runs now.
-        const observerAuto = conventionalSmallModel(connection.provider) ?? currentAgentModels().conversation;
+        const observerAuto = async (): Promise<string> => {
+            const small = conventionalSmallModel(connection.provider);
+            const chatModel = currentAgentModels().conversation;
+            if (small === null) return chatModel;
+            if ((await opts.validateModel(small)) !== "not_found") return small;
+            getLogger("server").warn(
+                { observerModel: small, chatModel },
+                "the proxy does not serve the small model of the provider, thus the observer runs the chat model",
+            );
+            return chatModel;
+        };
         // A runtime keeps the connection of its boot. After a change of the connection, the choice waits for the next boot.
         const applies = (): boolean => {
             const live = liveModelConnection();
@@ -273,7 +282,7 @@ export function machineRoutes(
         if (model === null && applies()) {
             const elected =
                 role === "observer"
-                    ? ok(observerAuto)
+                    ? ok(await observerAuto())
                     : (await opts.electModel()).mapErr((error) => `The proxy gives no model for Auto. ${describeBootError(error)}`);
             if (elected.isErr()) return apiError(c, "unavailable", elected.error);
             model = elected.value;
@@ -544,8 +553,8 @@ async function ensureStoreFolder(c: Context<ServerEnv>, dir: string): Promise<Re
 }
 
 /**
- * The saved choice of the observer: its own model, else its default (the small model of the provider, else the chat
- * model). A proxy connection shows the default as Auto. A direct connection has no Auto, thus it shows the model.
+ * The saved choice of the observer: its own model, else its default. A proxy connection shows the default as Auto. A
+ * direct connection has no Auto, thus it shows the default, which is the choice of the chat agent.
  */
 function observerSaved(connection: ResolvedModelConnection, harnessModel: string | null): AgentView["saved"] {
     const own = connection.agents.observer;

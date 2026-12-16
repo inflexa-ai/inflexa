@@ -4,7 +4,16 @@ import { z } from "zod";
 import { env, modelApiKeyRefusalReason, resolveModelApiKey, type ModelApiKeyRefusal } from "../../lib/env.ts";
 import { trimTrailing, withoutSuffix } from "../../lib/text.ts";
 import { createCredentialSource, type Credential, type CredentialError } from "../../lib/credential.ts";
-import { readApiKey, checkModelAccess, byRecencyThenId, isListableModelId, releaseTimeOf, type ChatSetupError, type ModelAccess } from "../proxy/models.ts";
+import {
+    readApiKey,
+    checkModelAccess,
+    byRecencyThenId,
+    isListableModelId,
+    releaseTimeOf,
+    COUNT_TOKENS_ERROR_MAX_BYTES,
+    type ChatSetupError,
+    type ModelAccess,
+} from "../proxy/models.ts";
 import { AGENT_EFFORTS, type ModelAuthConfig } from "../../lib/config.ts";
 import { modelKeySourceOpts } from "../customization/credentials.ts";
 import { resolveModelConnection, type AgentEffort, type DirectEndpoint, type ModelWireProtocol, type ResolvedModelConnection } from "./config.ts";
@@ -415,12 +424,6 @@ const VALIDATE_TIMEOUT_MS = 10_000;
  * malformed body never throws.
  */
 const countTokensErrorSchema = z.object({ error: z.object({ type: z.string() }) });
-
-/**
- * The most of the 404 body of `count_tokens` that the check reads. An Anthropic error body is some hundred bytes. A
- * longer body is inconclusive.
- */
-export const COUNT_TOKENS_ERROR_MAX_BYTES = 64 * 1024;
 
 /**
  * The effectful seams for {@link validateModelSelection}, injectable so the per-mode commit validation is
