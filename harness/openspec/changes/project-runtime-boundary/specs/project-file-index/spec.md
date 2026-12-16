@@ -114,13 +114,19 @@ A file hit SHALL give the canonical path (`/{analysisId}/...` or `/project/{sour
 
 ### Requirement: The rows of an analysis follow its project
 
-Where the harness takes a scope from a host, it SHALL move the rows of the analysis to the project of the scope when they name another project.
+Where the harness takes a scope from a host, it SHALL move the rows of the analysis to the project of the scope when they name another project. An embedder that moves an analysis to another project outside a turn SHALL call `moveFileIndexToProject({ analysisId, projectId })`, which moves the rows at once.
 
 #### Scenario: A moved analysis is searched in its new project
 
 - **GIVEN** analysis `A` with rows under project `P`, which the embedder moved to project `Q`
 - **WHEN** a host opens a turn of `A` with a scope of `Q`
 - **THEN** the rows of `A` name `Q`, and a search of an analysis of `Q` can give them
+
+#### Scenario: An embedder moves the rows when it moves the analysis
+
+- **GIVEN** analysis `A` with rows under project `P`
+- **WHEN** the embedder moves `A` to project `Q` and calls `moveFileIndexToProject`
+- **THEN** a search of `Q` can give the rows of `A`, and a search of `P` gives none
 
 ### Requirement: The rows of an old release move into the index of the project
 
