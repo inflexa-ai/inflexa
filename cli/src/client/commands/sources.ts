@@ -12,7 +12,7 @@ import {
     type SourceView,
 } from "../../api/sources.ts";
 import { confirm, fail } from "../../lib/cli.ts";
-import { expandAndResolve } from "../../lib/paths.ts";
+import { expandAndResolve, pathFormOf } from "../../lib/paths.ts";
 import { displayPath } from "../../lib/project_name.ts";
 import { foldEntry } from "../../lib/source_entry.ts";
 import { DEFAULT_CLIENT_OPTS, describeClientError, type ClientError, type ClientOpts } from "../api.ts";
@@ -121,22 +121,35 @@ export async function sourceAdd(paths: string[], flags: { project?: string }, op
 }
 
 /**
- * The item of the project that `ref` names: its entry, its stored path, or the real path of the argument. Thus an item
- * on a disk that is not connected can be named.
+ * The items that a typed `ref` names: the item of the entry, else the item at the stored path `absolute` (the argument
+ * resolved against the working folder) or at its real path `real`. A win32 path that does not resolve (an absent disk)
+ * compares with no regard to case, because the disk of the path decides its case. The fold can join two stored paths
+ * (`straße` and `strasse`), thus the result can hold more than one item.
  */
+export function matchTypedRef(items: readonly ItemView[], ref: string, absolute: string, real: string | null): ItemView[] {
+    const byEntry = items.filter((item) => foldEntry(item.entry) === foldEntry(ref));
+    if (byEntry.length > 0) return byEntry;
+    const exact = items.filter((item) => item.path === absolute || item.path === real);
+    if (exact.length > 0 || real !== null || pathFormOf(absolute) !== "win32") return exact;
+    return items.filter((item) => foldEntry(item.path) === foldEntry(absolute));
+}
+
+/** The item of the project that `ref` names. An item on a disk that is not connected can be named. */
 async function matchItem(projectId: string, projectName: string, ref: string, opts: ClientOpts): Promise<{ sourceId: string; item: ItemView }> {
     const source = await localFiles(projectId, opts);
     if (source === null) fail(`Project "${displayPath(projectName)}" has no Local files.`);
     const items = await allItems(projectId, source.id, opts);
-    const byEntry = items.find((item) => foldEntry(item.entry) === foldEntry(ref));
-    if (byEntry !== undefined) return { sourceId: source.id, item: byEntry };
     const absolute = expandAndResolve(process.cwd(), ref);
     const real = await realpath(absolute).then(
         (resolved) => resolved,
         () => null,
     );
-    const match = items.find((item) => item.path === absolute || item.path === real);
+    const [match, ...others] = matchTypedRef(items, ref, absolute, real);
     if (match === undefined) fail(`Project "${displayPath(projectName)}" has no item ${displayPath(ref)}.`);
+    if (others.length > 0) {
+        const paths = [match, ...others].map((item) => displayPath(item.path)).join(", ");
+        fail(`${displayPath(ref)} names more than one item: ${paths}. Name the item by its entry.`);
+    }
     return { sourceId: source.id, item: match };
 }
 

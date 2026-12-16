@@ -30,6 +30,15 @@ describe("pinnedFolder", () => {
         expect(pinnedFolder(`${root}/runs/r1/s1/work/.inflexa/analyses/z/runs/a/b/x`, false)).toBe(`${root}/runs/r1/s1`);
     });
 
+    test("a win32 path pins in its own form, on each platform", () => {
+        const win = "C:\\data\\trial\\.inflexa\\analyses\\qc";
+        expect(pinnedFolder(`${win}\\runs\\r1\\s1\\work\\x.csv`, false)).toBe(`${win}\\runs\\r1\\s1`);
+        expect(pinnedFolder(`${win}\\x.url`, false)).toBe(win);
+        expect(pinnedFolder("C:\\data\\trial\\counts.csv", false)).toBe("C:\\data\\trial");
+        expect(pinnedFolder("\\\\lab\\share\\counts.csv", false)).toBe("\\\\lab\\share");
+        expect(pinnedFolder("C:\\counts.csv", false)).toBe("C:\\");
+    });
+
     test("a folder whose name only resembles the layout is no workspace", () => {
         expect(pinnedFolder("/data/inflexa/analyses/qc/x.csv", false)).toBe("/data/inflexa/analyses/qc");
     });
@@ -42,11 +51,11 @@ describe("pathFormOf", () => {
         expect(pathFormOf("C:\\data")).toBe("win32");
         expect(pathFormOf("c:/data")).toBe("win32");
         expect(pathFormOf("\\\\srv\\share\\x")).toBe("win32");
-        expect(pathFormOf("\\\\srv")).toBe("win32");
     });
 
-    test("a relative path, a root-relative path, a drive-relative path, and a device path have no form", () => {
-        for (const path of ["", ".", "data/x", "\\x", "C:x", "C:", "\\\\?\\C:\\x", "\\\\.\\C:\\x", "\\\\\\x"]) expect(pathFormOf(path)).toBeNull();
+    test("a relative path, a root-relative path, a drive-relative path, a device path, and a server with no share have no form", () => {
+        for (const path of ["", ".", "data/x", "\\x", "C:x", "C:", "\\\\srv", "\\\\srv\\", "\\\\?\\C:\\x", "\\\\.\\C:\\x", "\\\\\\x"])
+            expect(pathFormOf(path)).toBeNull();
     });
 });
 

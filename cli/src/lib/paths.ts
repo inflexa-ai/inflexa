@@ -1,6 +1,6 @@
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, posix, resolve, sep, win32 } from "node:path";
+import { join, posix, resolve, sep, win32 } from "node:path";
 
 /**
  * Contract the user's home-directory prefix to `~` for a compact display path.
@@ -58,15 +58,24 @@ export function markerPath(dir: string): string {
  * this one, thus a folder that an agent swaps for a link cannot move the reveal to another item.
  */
 export function pinnedFolder(path: string, isFolder: boolean): string {
-    const segments = path.split("/");
+    const form = pathFormOf(path);
+    const separator = pathSeparator(form ?? "posix");
+    const segments = path.split(separator);
     // The outermost `.inflexa/analyses/<slug>` is the workspace root (`defaultOutputSubdir` of
     // `modules/analysis/output.ts`, which this layer cannot import); an agent can make the same names below it.
     const at = segments.findIndex((segment, i) => segment === ".inflexa" && segments[i + 1] === "analyses" && (segments[i + 2] ?? "") !== "");
-    if (at === -1) return isFolder ? path : dirname(path);
+    if (at === -1) return isFolder ? path : parentFolder(path, form);
     const rootEnd = at + 3;
     const stepEnd = rootEnd + 3;
     const inStep = segments[rootEnd] === "runs" && (segments[rootEnd + 1] ?? "") !== "" && (segments[rootEnd + 2] ?? "") !== "";
-    return segments.slice(0, inStep ? stepEnd : rootEnd).join("/");
+    return segments.slice(0, inStep ? stepEnd : rootEnd).join(separator);
+}
+
+/** The folder that holds `path`, in the form of the path. A win32 share root keeps no trailing `\\`. */
+function parentFolder(path: string, form: PathForm | null): string {
+    if (form !== "win32") return posix.dirname(path);
+    const parent = win32.dirname(path);
+    return canonicalPath(parent) ?? parent;
 }
 
 export function parentPathOf(path: string): string {
@@ -105,7 +114,12 @@ export function pathFormOf(path: string): PathForm | null {
     if (path.startsWith("/")) return "posix";
     if (isDevicePath(path)) return null;
     if (isDrivePath(path)) return "win32";
-    if (path.startsWith("\\\\") && path.length > 2 && !isSeparator(path[2])) return "win32";
+    if (path.startsWith("\\\\") && !isSeparator(path[2])) {
+        // A share needs its server and its share name. `win32.resolve` of `\\srv` alone reads the drive of the current
+        // folder on a win32 host, thus the text has no form.
+        const [server = "", share = ""] = path.slice(2).replaceAll("/", "\\").split("\\");
+        return server !== "" && share !== "" ? "win32" : null;
+    }
     return null;
 }
 
