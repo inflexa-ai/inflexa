@@ -30,7 +30,7 @@ import { queryPausesOfWork, type PauseRecord } from "../../state/paused-work.js"
 import { activeLease, openLeases, readLease, type LeaseRecord } from "../../state/sandbox-leases.js";
 import { presentAt } from "../../lib/present.js";
 import { tailWritePrefix } from "../../workspace/paths.js";
-import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
+import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../workspace/project-view.js";
 import type { SandboxClient } from "../client.js";
 import { leaseRecordTail } from "../lease-names.js";
 import { createSandboxLeases, type BoundLease, type LeaseBinding } from "../leases.js";
@@ -103,12 +103,15 @@ const client: SandboxClient = {
 /** The records of the module, thus a test reads what an operator sees. */
 const logs = createCapturingLogger();
 
+/** The view that the port gives each machine. A test sets it, and the next machine reads it. */
+let projectView: ProjectView = EMPTY_PROJECT_VIEW;
+
 const leases = createSandboxLeases({
     pool: lazyPool,
     client,
     resourcePolicy: { perStep: { maxCpu: 4, maxMemoryGb: 8, maxGpuCount: 0 }, budget: { cpu: 4, memoryGb: 8 } },
     resolveWorkspaceRoot: (id) => Promise.resolve(join(root, id)),
-    resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+    resolveProjectView: () => Promise.resolve(projectView),
     runAuthorizer: createLocalRunAuthorizer(),
     idlePeriodMs: 1_000,
     tickSeconds: 1,
@@ -278,6 +281,20 @@ describe("a lease", () => {
     it("writes a lease of a source scope with its source and its root, and a release removes its records from that root", async () => {
         const sourceId = rig.nextWorkflowId("src-");
         const sourceRoot = join(root, "sources", sourceId, "profile");
+        const otherRoot = join(root, "sources", "other");
+        await mkdir(join(root, "sources", sourceId, "files"), { recursive: true });
+        await mkdir(join(otherRoot, "files"), { recursive: true });
+        // The port of a profile gives its own source; the harness keeps that source only, and no other analysis.
+        projectView = {
+            project: {
+                sources: [
+                    { sourceId: "other", name: "other", root: { hostPath: otherRoot } },
+                    { sourceId, name: sourceId, root: { hostPath: join(root, "sources", sourceId) } },
+                ],
+            },
+            siblings: [{ analysisId: "B", name: "Cohort B" }],
+            readable: { kind: "all" },
+        };
         // The root that the analysis resolver would give for the id: the lease of a source never uses it.
         const decoy = tailWritePrefix({ workspaceRoot: join(root, sourceId), tail: leaseRecordTail("decoy") });
         await mkdir(decoy, { recursive: true });
@@ -305,7 +322,13 @@ describe("a lease", () => {
             granted: { kind: "granted", size: SMALL },
             row: { sourceId, rootPath: sourceRoot, workKind: "profile", workId: run.caseId },
         });
+        projectView = EMPTY_PROJECT_VIEW;
         expect(presentAt(backend.spawned, 0).session.scope).toEqual({ kind: "source", sourceId });
+        expect(presentAt(backend.spawned, 0).spec.readMounts).toEqual({
+            ownRoot: sourceRoot,
+            sources: [{ sourceId, hostPath: join(root, "sources", sourceId, "files") }],
+            siblings: [],
+        });
         expect(
             await stat(records).then(
                 () => "present",

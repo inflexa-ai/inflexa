@@ -21,6 +21,7 @@ import type { LoopMessage } from "../loop/types.js";
 import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
 import { STEP_SUMMARY_FILE, STEP_WORK_DIR, stepSummaryPaths, type ResolveWorkspaceRoot } from "../workspace/paths.js";
 import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
+import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import type { StepSummary } from "../schemas/step-summary.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import { createNoopLogger } from "../lib/console-logger.js";
@@ -57,6 +58,8 @@ export type PostStepPipelineDeps = {
     readonly artifactRegistry: ArtifactRegistry;
     /** Workspace-root resolution seam (see workspace/paths.ts). */
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
+    /** The read access of the step, which attests a read of a file of another analysis. */
+    readonly workspaceFs: Pick<WorkspaceFilesystem, "readAccess">;
 };
 
 /** A manifest path is relative to the step directory, and the read tools of the step agent resolve a relative path against its working directory. */
@@ -195,6 +198,7 @@ export async function reconcileAndRegisterStepArtifacts(
         agentId: input.agentId,
         manifest: [...manifest],
         collector: lineageCollector,
+        beyond: { pool: deps.pool, readAccess: deps.workspaceFs.readAccess, session, startedAtFsMs: postCtx.startedAtFsMs },
         logger: deps.logger,
     });
 

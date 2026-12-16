@@ -205,3 +205,50 @@ func TestRecordOp_CanonicalizesInTreePath(t *testing.T) {
 		t.Fatalf("both layers must be attributed; got %v", layers)
 	}
 }
+
+func TestRecordOp_KeepsReadsUnderEachWatchedRootOfTheProjectView(t *testing.T) {
+	// The harness watches the own tree, /project, and each mounted analysis of the
+	// project, comma-separated. A read under each of them reaches the frame, and a
+	// read under a directory that no entry names does not.
+	base := t.TempDir()
+	own := filepath.Join(base, "an-1")
+	project := filepath.Join(base, "project")
+	sibling := filepath.Join(base, "an-2")
+	other := filepath.Join(base, "an-10")
+	files := []string{
+		filepath.Join(own, "data", "counts.csv"),
+		filepath.Join(project, "src1", "raw", "a.fastq"),
+		filepath.Join(sibling, "runs", "r1", "de", "work", "output", "de.csv"),
+		filepath.Join(other, "notes.txt"),
+	}
+	for _, path := range files {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("make fixture dir: %v", err)
+		}
+		if err := os.WriteFile(path, []byte("x\n"), 0o644); err != nil {
+			t.Fatalf("write fixture: %v", err)
+		}
+	}
+	t.Setenv("PROVENANCE_WATCH_DIRS", own+","+project+","+sibling)
+
+	pt := &ProvenanceTracker{
+		watchDirs: provenanceWatchDirs(),
+		ops:       make(map[string]map[string]map[string]bool),
+	}
+	for _, path := range files {
+		pt.recordOp("read", path, "python")
+	}
+
+	got := map[string]bool{}
+	for _, path := range recordedPaths(pt, "read") {
+		got[path] = true
+	}
+	for _, want := range files[:3] {
+		if !got[want] {
+			t.Fatalf("a read under a watched root must reach the frame: %s; got %v", want, got)
+		}
+	}
+	if got[files[3]] {
+		t.Fatalf("a read under %s must not reach the frame: the prefix of %s must not match it", other, sibling)
+	}
+}

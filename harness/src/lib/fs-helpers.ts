@@ -2,10 +2,10 @@
  * Shared filesystem helpers — deduplicated SHA-256 hashing and file existence checks.
  */
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants, createReadStream } from "node:fs";
-import { access, mkdir, open, realpath, type FileHandle } from "node:fs/promises";
-import { dirname, resolve, sep } from "node:path";
+import { access, mkdir, open, realpath, rm, type FileHandle } from "node:fs/promises";
+import { dirname, join, resolve, sep } from "node:path";
 import { isAllHex } from "./text.js";
 import { errorOf } from "./thrown.js";
 
@@ -174,5 +174,22 @@ export async function writeFileWithinRoot(workspaceRoot: string, absPath: string
         await fh.writeFile(data);
     } finally {
         await fh.close();
+    }
+}
+
+/**
+ * The time of the clock of the file system of `dir`, in epoch milliseconds: the change time of a probe file of a random
+ * name, made directly in `dir` with an exclusive create that follows no symlink, and removed after the read. The caller
+ * gives a directory that no agent writes, thus no agent can place the probe.
+ */
+export async function fileSystemNowMs(dir: string): Promise<number> {
+    await mkdir(dir, { recursive: true });
+    const probe = join(dir, `clock-${randomUUID()}`);
+    const handle = await open(probe, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW, 0o600);
+    try {
+        return (await handle.stat()).ctimeMs;
+    } finally {
+        await handle.close();
+        await rm(probe, { force: true });
     }
 }

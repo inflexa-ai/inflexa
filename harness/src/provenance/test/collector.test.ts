@@ -85,6 +85,20 @@ describe("classifyReadPath", () => {
         expect(contextOf(classifyReadPath("imports/github/acme/pipelines@0a1b2c/rnaseq/de.R", OWN_STEP, OWN_RUN, DEPS))).toEqual({ source: "artifact" });
     });
 
+    test("a read of a project file classifies as project, with no step, no run, and no analysis", () => {
+        expect(contextOf(classifyReadPath("/project/src1/raw/a.fastq", OWN_STEP, OWN_RUN, DEPS))).toEqual({ source: "project" });
+    });
+
+    test("a read of another analysis names the analysis, and its run and its step under runs/", () => {
+        expect(contextOf(classifyReadPath("/B/runs/r1/qc/work/output/qc.csv", OWN_STEP, OWN_RUN, DEPS))).toEqual({
+            source: "artifact",
+            analysisId: "B",
+            runId: "r1",
+            stepId: "qc",
+        });
+        expect(contextOf(classifyReadPath("/B/conversation-sessions/t1/table.csv", OWN_STEP, OWN_RUN, DEPS))).toEqual({ source: "artifact", analysisId: "B" });
+    });
+
     test("data and dataprofile reads classify as input with no step or run", () => {
         expect(contextOf(classifyReadPath("data/inputs/Lab/counts.csv", OWN_STEP, OWN_RUN, DEPS))).toEqual({ source: "input" });
         expect(contextOf(classifyReadPath("dataprofile/summary.json", OWN_STEP, OWN_RUN, DEPS))).toEqual({ source: "input" });

@@ -363,7 +363,15 @@ export function recordArtifactReconcileDropped(args: { readonly agentId: string 
     getInstruments().artifactReconcileDropped.add(1, { agent_id: args.agentId });
 }
 
-export type LineageInputDropReason = "container-prefix" | "workspace-root" | "symlink-escape" | "missing" | "directory";
+export type LineageInputDropReason =
+    | "container-prefix"
+    | "workspace-root"
+    | "symlink-escape"
+    | "missing"
+    | "directory"
+    | "project-record"
+    | "other-analysis-unread"
+    | "other-analysis-changed";
 
 /** Record one tracked input read dropped from lineage at reconcile. */
 export function recordLineageInputDropped(args: { readonly agentId: string; readonly reason: LineageInputDropReason }): void {

@@ -137,23 +137,23 @@ export function readSourceFiles(querier: Querier, sourceId: string, paths: reado
 
 /**
  * The hash and the size of each path whose record has a hash that was staged before the start of a step, for the
- * reconcile of that step. The statement compares the two times on the database clock. A path with no record, with no
- * hash, or staged at or after the start is absent, and the reconcile drops its edge.
- *
- * `stepStartedAt` is the ISO 8601 `started_at` of the step row.
+ * reconcile of that step. The statement reads the start from the row of the step, thus the compare runs on the
+ * database clock and no time passes through the host. A path with no record, with no hash, or staged at or after the
+ * start is absent, and the reconcile drops its edge. A step with no row, or with no start, gives no record.
  */
 export function readSourceFilesStagedBefore(
     querier: Querier,
     sourceId: string,
     paths: readonly string[],
-    stepStartedAt: string,
+    step: { readonly runId: string; readonly stepId: string },
 ): ResultAsync<StagedBeforeRecord[], DbError> {
     return eachPage(uniquePaths(paths), (page) =>
         tryQuery("sourceFiles.readStagedBefore", async () => {
             const { rows } = await querier.query<{ path: string; size_bytes: string; sha256: string }>({
                 text: `SELECT path, size_bytes, sha256 FROM cortex_source_files
-                       WHERE source_id = $1 AND path = ANY($2::text[]) AND sha256 IS NOT NULL AND staged_at < $3::timestamptz`,
-                values: [sourceId, page, stepStartedAt],
+                       WHERE source_id = $1 AND path = ANY($2::text[]) AND sha256 IS NOT NULL
+                         AND staged_at < (SELECT started_at::timestamptz FROM cortex_step_executions WHERE run_id = $3 AND step_id = $4)`,
+                values: [sourceId, page, step.runId, step.stepId],
             });
             return rows.map((row) => ({ path: row.path, sizeBytes: Number(row.size_bytes), sha256: row.sha256 }));
         }),

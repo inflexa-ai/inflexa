@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
-import { insertStepExecution } from "../step-executions.js";
+import { insertStepExecution, seedStepExecutions } from "../step-executions.js";
 import {
     clearSourceFileHashes,
     deleteSourceFiles,
@@ -101,15 +101,6 @@ describe("the checks of the records", () => {
     });
 });
 
-/** The start of a step as its row holds it. */
-async function stepStartOf(runId: string, stepId: string): Promise<string> {
-    const { rows } = await pool.query<{ started_at: string }>("SELECT started_at FROM cortex_step_executions WHERE run_id = $1 AND step_id = $2", [
-        runId,
-        stepId,
-    ]);
-    return rows[0]?.started_at ?? "";
-}
-
 describe("the writes of an embedder", () => {
     it("writes a record with its staged time, and a second write of the path replaces its values", async () => {
         (await writeSourceFiles(pool, "s1", [file("a.csv", 1)]))._unsafeUnwrap();
@@ -189,13 +180,12 @@ describe("the reads in pages", () => {
         (await writeSourceFiles(pool, "s1", [file("before.csv", 1), file("cleared.csv", 2)]))._unsafeUnwrap();
         (await clearSourceFileHashes(pool, "s1", ["cleared.csv"]))._unsafeUnwrap();
         (await insertStepExecution(pool, { runId: "r1", stepId: "s1", analysisId: "a1", wave: 0, agentId: "analyst" }))._unsafeUnwrap();
-        const stepStartedAt = await stepStartOf("r1", "s1");
         // The start of the step has a precision of one millisecond, thus a write in the same millisecond is not later.
         await Bun.sleep(2);
         (await writeSourceFiles(pool, "s1", [file("after.csv", 3)]))._unsafeUnwrap();
 
         const records = (
-            await readSourceFilesStagedBefore(pool, "s1", ["before.csv", "cleared.csv", "after.csv", "missing.csv"], stepStartedAt)
+            await readSourceFilesStagedBefore(pool, "s1", ["before.csv", "cleared.csv", "after.csv", "missing.csv"], { runId: "r1", stepId: "s1" })
         )._unsafeUnwrap();
 
         expect(records).toEqual([{ path: "before.csv", sizeBytes: 100, sha256: hashOf(1) }]);
@@ -204,11 +194,23 @@ describe("the reads in pages", () => {
     it("drops a record that was staged again after the start of a step", async () => {
         (await writeSourceFiles(pool, "s1", [file("a.csv", 1)]))._unsafeUnwrap();
         (await insertStepExecution(pool, { runId: "r1", stepId: "s1", analysisId: "a1", wave: 0, agentId: "analyst" }))._unsafeUnwrap();
-        const stepStartedAt = await stepStartOf("r1", "s1");
         await Bun.sleep(2);
         (await clearSourceFileHashes(pool, "s1", ["a.csv"]))._unsafeUnwrap();
         (await writeSourceFiles(pool, "s1", [file("a.csv", 2)]))._unsafeUnwrap();
 
-        expect((await readSourceFilesStagedBefore(pool, "s1", ["a.csv"], stepStartedAt))._unsafeUnwrap()).toEqual([]);
+        expect((await readSourceFilesStagedBefore(pool, "s1", ["a.csv"], { runId: "r1", stepId: "s1" }))._unsafeUnwrap()).toEqual([]);
+    });
+
+    it("gives no record for a step with no row, or with a row that has no start", async () => {
+        (await writeSourceFiles(pool, "s1", [file("a.csv", 1)]))._unsafeUnwrap();
+        await Bun.sleep(2);
+        (await seedStepExecutions(pool, [{ runId: "r1", stepId: "pending", analysisId: "a1", wave: 0, agentId: "analyst" }]))._unsafeUnwrap();
+        (await insertStepExecution(pool, { runId: "r1", stepId: "started", analysisId: "a1", wave: 0, agentId: "analyst" }))._unsafeUnwrap();
+
+        expect((await readSourceFilesStagedBefore(pool, "s1", ["a.csv"], { runId: "r1", stepId: "started" }))._unsafeUnwrap()).toEqual([
+            { path: "a.csv", sizeBytes: 100, sha256: hashOf(1) },
+        ]);
+        expect((await readSourceFilesStagedBefore(pool, "s1", ["a.csv"], { runId: "r1", stepId: "missing" }))._unsafeUnwrap()).toEqual([]);
+        expect((await readSourceFilesStagedBefore(pool, "s1", ["a.csv"], { runId: "r1", stepId: "pending" }))._unsafeUnwrap()).toEqual([]);
     });
 });

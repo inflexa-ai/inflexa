@@ -75,7 +75,8 @@ import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 import type { StepSummary } from "../schemas/step-summary.js";
 import type { SandboxLeases } from "../sandbox/leases.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
-import { STEP_SUMMARY_FILE, STEP_WORK_DIR, type ResolveWorkspaceRoot } from "../workspace/paths.js";
+import { HARNESS_PRIVATE_DIR, STEP_SUMMARY_FILE, STEP_WORK_DIR, type ResolveWorkspaceRoot } from "../workspace/paths.js";
+import { fileSystemNowMs } from "../lib/fs-helpers.js";
 import { renderTurnBudget } from "../prompts/briefing.js";
 import type { ArtifactRegistry } from "../execution/artifact-registry.js";
 import { walkStepArtifacts } from "../execution/post-step.js";
@@ -335,6 +336,8 @@ export type PostStepContext = {
     readonly stepDir: string;
     /** Same step-scoped collector the agent loop fed each exec frame into. */
     readonly lineageCollector: ProvenanceCollector;
+    /** The start of the step on the clock of the file system of the analysis trees, in epoch milliseconds. */
+    readonly startedAtFsMs: number;
 };
 
 // ── Helpers ───────────────────────────────────────────────────────────
@@ -426,8 +429,10 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
     const startedAt = await DBOS.now();
 
     // (1) mark-running — also persists the level (cortex_step_executions.wave)
-    // and child_workflow_id (cortex_step_executions.child_workflow_id).
-    await DBOS.runStep(
+    // and child_workflow_id (cortex_step_executions.child_workflow_id). Its output is the start of the step on the clock
+    // of the file system of the analysis trees, which the reconcile compares with the change time of a file of another
+    // analysis. The step output holds it, thus no agent can move it.
+    const startedAtFsMs = await DBOS.runStep(
         async () => {
             const { identity } = input.setup;
             unwrapOrThrow(
@@ -442,6 +447,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
                     promptHash: identity.promptHash,
                 }),
             );
+            return fileSystemNowMs(join(await deps.resolveWorkspaceRoot(input.analysisId), HARNESS_PRIVATE_DIR));
         },
         { name: "mark-running" },
     );
@@ -868,6 +874,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         fileMetadata,
         stepDir,
         lineageCollector,
+        startedAtFsMs,
     };
 
     await emitActivity("generating-metadata", "Describing output files");

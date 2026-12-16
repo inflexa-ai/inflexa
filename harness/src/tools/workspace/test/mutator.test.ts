@@ -241,6 +241,47 @@ describe("the atomic landing of a confined write", () => {
     });
 });
 
+describe("the writes of the profile of a source", () => {
+    let basePath: string;
+
+    beforeEach(() => {
+        basePath = mkdtempSync(join(tmpdir(), "mutator-source-test-"));
+    });
+    afterEach(() => {
+        rmSync(basePath, { recursive: true, force: true });
+    });
+
+    /** The mutator of the profiler of a source: its tree is the profile tree of the source, at `/{sourceId}`. */
+    const profilerOf = (sourceId: string) => {
+        const workspaceRoot = join(basePath, "sources", sourceId, "profile");
+        const workingDir = stepWritePrefix({ workspaceRoot, runId: "data-profile", stepId: STEP });
+        return { workingDir, mutator: createWorkspaceMutator({ workspaceRoot, analysisId: sourceId, workingDir }) };
+    };
+    const profileSession = (sourceId: string) => makeSession({ scope: { kind: "source", sourceId } });
+
+    test("refuses a write into the staged files of the source and into another tree, and writes nothing", async () => {
+        mkdirSync(join(basePath, "sources", "s1", "files"), { recursive: true });
+        const { mutator } = profilerOf("s1");
+        for (const path of ["/project/s1/new.csv", "/s2/runs/data-profile/x.csv", `/s1/../files/new.csv`]) {
+            const result = await mutator.writeFile({ path, content: "x", toolName: "write_file", invocationId: `inv-${path}`, session: profileSession("s1") });
+            expect(result.status).toBe("out_of_scope");
+        }
+        expect(readdirSync(join(basePath, "sources", "s1", "files"))).toEqual([]);
+    });
+
+    test("keeps the scratch of two source profiles apart", async () => {
+        const first = profilerOf("s1");
+        const second = profilerOf("s2");
+
+        await first.mutator.writeFile({ path: "notes.txt", content: "one", toolName: "write_file", invocationId: "inv-1", session: profileSession("s1") });
+        await second.mutator.writeFile({ path: "notes.txt", content: "two", toolName: "write_file", invocationId: "inv-2", session: profileSession("s2") });
+
+        expect(readFileSync(join(first.workingDir, "notes.txt"), "utf8")).toBe("one");
+        expect(readFileSync(join(second.workingDir, "notes.txt"), "utf8")).toBe("two");
+        expect(first.workingDir.startsWith(join(basePath, "sources", "s1", "profile"))).toBe(true);
+    });
+});
+
 // The conversation agent's write path: coordinates resolve per call from the
 // session's analysis scope, the write prefix is the analysis root, and each
 // successful write emits one `write-file` provenance session event.
@@ -300,7 +341,13 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
     test("refuses a write into the records of the harness, into the project files, and into another analysis, and writes nothing", async () => {
         const { mutator, events } = buildSessionMutator();
         mkdirSync(join(basePath, ANALYSIS, ".sandbox", "exec-records"), { recursive: true });
-        for (const path of [`/${ANALYSIS}/.sandbox/exec-records/x.json`, ".sandbox/exec-records/x.json", ".sandbox", "/project/src1/new.csv", "/B/runs/r1/de/work/output/x.csv"]) {
+        for (const path of [
+            `/${ANALYSIS}/.sandbox/exec-records/x.json`,
+            ".sandbox/exec-records/x.json",
+            ".sandbox",
+            "/project/src1/new.csv",
+            "/B/runs/r1/de/work/output/x.csv",
+        ]) {
             const result = await writeAndRecord(mutator, { path, content: "{}", toolName: "write_file", invocationId: `inv-${path}`, session: chatSession });
             expect(result.status).toBe("out_of_scope");
         }
@@ -313,7 +360,13 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
         mkdirSync(join(basePath, ANALYSIS, ".sandbox", "exec-records"), { recursive: true });
         symlinkSync(join(basePath, ANALYSIS, ".sandbox"), join(basePath, ANALYSIS, "notes"));
 
-        const result = await writeAndRecord(mutator, { path: "notes/exec-records/x.json", content: "{}", toolName: "write_file", invocationId: "inv-link", session: chatSession });
+        const result = await writeAndRecord(mutator, {
+            path: "notes/exec-records/x.json",
+            content: "{}",
+            toolName: "write_file",
+            invocationId: "inv-link",
+            session: chatSession,
+        });
 
         expect(result.status).toBe("out_of_scope");
         expect(readdirSync(join(basePath, ANALYSIS, ".sandbox", "exec-records"))).toEqual([]);
@@ -499,7 +552,10 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
         const inputDir = join(basePath, ANALYSIS, "data", "inputs", "f1");
         await mkdir(inputDir, { recursive: true });
         writeFileSync(join(inputDir, "counts.csv"), "gene,count\n");
-        const fs = createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: (id) => Promise.resolve(join(basePath, id)) });
+        const fs = createWorkspaceFilesystem({
+            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+            resolveWorkspaceRoot: (id) => Promise.resolve(join(basePath, id)),
+        });
         const editTool = createEditFileTool({
             mutator,
             workspaceFilesystem: fs,
@@ -532,7 +588,10 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
     test("write_file and edit_file through the real tool path land and emit in a chat ToolContext", async () => {
         const { mutator, events } = buildSessionMutator();
         const writeTool = createWriteFileTool({ mutator });
-        const fs = createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: (id) => Promise.resolve(join(basePath, id)) });
+        const fs = createWorkspaceFilesystem({
+            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+            resolveWorkspaceRoot: (id) => Promise.resolve(join(basePath, id)),
+        });
         // No workingDir: the read seam defaults to the analysis root, matching
         // the session-scoped mutator's write prefix.
         const editTool = createEditFileTool({

@@ -32,6 +32,7 @@ import { generateStepFileMetadata, vectorIndexStepOutputs, type PostStepPipeline
 import type { PostStepArtifacts, PostStepContext, SandboxStepInput } from "../../workflows/sandbox-step.js";
 import { presentAt } from "../../lib/present.js";
 import { testStepSetup } from "../../catalog/memory.js";
+import { refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
 
 const RUN_ID = "run-vec";
 const STEP_ID = "T1S1";
@@ -77,6 +78,7 @@ function makePostCtx(analysisId: string): PostStepContext {
         fileMetadata: createFileMetadataCell(),
         stepDir: "/unused",
         lineageCollector: new ProvenanceCollector({ stepId: STEP_ID, runId: RUN_ID }),
+        startedAtFsMs: 0,
     };
 }
 
@@ -100,6 +102,7 @@ function makeDeps(pool: Pool, embedding: EmbeddingProvider, logger: Logger): Pos
         provider: unusedChatProvider(),
         artifactRegistry: refusingRegistry,
         resolveWorkspaceRoot: (id) => Promise.resolve(id),
+        workspaceFs: { readAccess: refusingReadAccess },
     };
 }
 

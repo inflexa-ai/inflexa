@@ -64,15 +64,19 @@ export type Producer = z.infer<typeof ProducerSchema>;
 // ── InputRef ────────────────────────────────────────────────────────
 
 /**
- * What a read file is to the step that read it: an analysis input, an artifact that another step,
- * another run, or a clone made, or an earlier output of the step itself.
+ * What a read file is to the step that read it: an analysis input, a staged file of the project, an artifact that
+ * another step, another run, another analysis, or a clone made, or an earlier output of the step itself.
  */
-export const InputSourceSchema = z.enum(["input", "artifact", "own"]);
+export const InputSourceSchema = z.enum(["input", "project", "artifact", "own"]);
 export type InputSource = z.infer<typeof InputSourceSchema>;
 
 /** A single input reference in a lineage chain. */
 export const InputRefSchema = z.object({
-    /** The container path of the read, under the mount of the analysis: /{resourceId}/data/inputs/..., /{resourceId}/runs/{runId}/{stepId}/... */
+    /**
+     * The container path of the read: under the mount of the analysis (/{resourceId}/data/inputs/...,
+     * /{resourceId}/runs/{runId}/{stepId}/...), or the canonical path of a project file (/project/{sourceId}/...) or of a
+     * file of another analysis (/{analysisId}/...).
+     */
     path: z.string(),
     /** SHA-256 hash at read time. */
     hash: z.string(),
@@ -85,6 +89,8 @@ export const InputRefSchema = z.object({
     runId: z.string().optional(),
     /** S3 file identity of an analysis input (source: "input"). */
     fileId: z.string().optional(),
+    /** The other analysis that produced an artifact. Absent for each read of the own analysis. */
+    analysisId: z.string().optional(),
 });
 export type InputRef = z.infer<typeof InputRefSchema>;
 
