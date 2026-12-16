@@ -6,6 +6,7 @@ import { domainCases } from "./domain.js";
 import { drugCases } from "./drug.js";
 import { mdvCases } from "./mdv.js";
 import { plannerCases } from "./planner.js";
+import { projectFileCases } from "./project-files.js";
 import { reportCases } from "./report.js";
 import { ladderCases, latitudeCases, replyCases } from "./runner.js";
 import { sandboxCases } from "./sandbox.js";
@@ -15,6 +16,7 @@ import { synthesisCases } from "./synthesis.js";
 export const allCases: readonly EvalCase[] = [
     ...conversationCases,
     ...cliHostToolCases,
+    ...projectFileCases,
     ...plannerCases,
     ...reportCases,
     ...analogyCases,

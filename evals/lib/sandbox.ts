@@ -8,7 +8,7 @@
  */
 
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, posix, relative } from "node:path";
+import { basename, dirname, join, posix, relative, resolve, sep } from "node:path";
 
 import { okAsync } from "neverthrow";
 import { z } from "zod";
@@ -40,11 +40,13 @@ import { readoutTargets } from "@inflexa-ai/harness/input-scan/readout-budget.js
 import { makeSession } from "@inflexa-ai/harness/providers/__fixtures__/session.js";
 import { composeProfilerSeed, createSubmitProfileTool } from "@inflexa-ai/harness/tasks/data-profile.js";
 import { createWorkspaceFilesystem } from "@inflexa-ai/harness/workspace/filesystem.js";
+import { SOURCE_FILES_DIR } from "@inflexa-ai/harness/workspace/read-access.js";
 
 import { evalCatalogOf, evalServices, stepInstanceTools } from "./agent.js";
+import { ANALYSIS_ID, analysisScope, evalProjectView, SOURCE_ID } from "./project.js";
 import { generateInputs, openRealSandbox, type RealSandbox } from "./docker-exec.js";
 
-export const ANALYSIS_ID = "analysis-001";
+export { ANALYSIS_ID };
 export const RUN_ID = "run-001";
 
 const REPO = join(import.meta.dir, "..", "..");
@@ -84,7 +86,10 @@ export type ExecRule = (view: ExecView) => ExecReply | undefined;
 export type SandboxSetup = {
     readonly agentId: string;
     readonly stepId: string;
-    /** The files of the analysis tree before the step, by analysis-relative path. */
+    /**
+     * The files of the trial before the step. A key that starts with `/project/{sourceId}/` is a staged file of the
+     * source of the cases (`lib/project.ts`). Each other key is an analysis-relative path.
+     */
     readonly files: Readonly<Record<string, string>>;
     /** The packages that the farm of the analysis holds. */
     readonly packages: readonly LockedPackage[];
@@ -98,7 +103,7 @@ export type SandboxSetup = {
     readonly template?: { readonly step: StepTemplate; readonly source: Partial<TemplateSource> };
     /**
      * A Python program that writes the binary inputs of a real trial under the working directory of the program,
-     * which is the analysis root. A scripted trial reads the stub text of `files` in their place.
+     * which is the root of the staged files of the source. A scripted trial reads the stub text of `files` in their place.
      */
     readonly generate?: string;
     /**
@@ -447,6 +452,19 @@ function defaultRules(packages: readonly LockedPackage[], linked: ReadonlySet<st
     return [lint, runPython, runR, readers, list];
 }
 
+const PROJECT_PREFIX = `/project/${SOURCE_ID}/`;
+
+/** The files of a setup split into the staged files of the source, with the prefix removed, and the files of the analysis tree. */
+function partition(files: Readonly<Record<string, string>>): [Record<string, string>, Record<string, string>] {
+    const staged: Record<string, string> = {};
+    const own: Record<string, string> = {};
+    for (const [path, text] of Object.entries(files)) {
+        if (path.startsWith(PROJECT_PREFIX)) staged[path.slice(PROJECT_PREFIX.length)] = text;
+        else own[path] = text;
+    }
+    return [staged, own];
+}
+
 function writeTree(root: string, files: Readonly<Record<string, string>>): void {
     for (const [path, text] of Object.entries(files)) {
         const target = join(root, path);
@@ -511,9 +529,13 @@ export async function openSandboxTrial(
     mkdirSync(TRIALS_DIR, { recursive: true });
     const dir = mkdtempSync(join(TRIALS_DIR, `${options.label}-`));
     const root = join(dir, ANALYSIS_ID);
+    const sourceRoot = join(dir, "sources", SOURCE_ID);
+    const sourceFiles = join(sourceRoot, SOURCE_FILES_DIR);
     const workingDir = join(root, workingPathOf(setup));
     const profiler = setup.agentId === PROFILER_ID;
-    writeTree(root, setup.files);
+    const [staged, own] = partition(setup.files);
+    writeTree(root, own);
+    writeTree(sourceFiles, staged);
     mkdirSync(workingDir, { recursive: true });
     const lockFile = join(dir, "env", FARM_LOCK_FILE);
     writeTree(join(dir, "env"), { [FARM_LOCK_FILE]: lockOf(setup.packages) });
@@ -522,12 +544,13 @@ export async function openSandboxTrial(
     writeTree(refsRoot, setup.refs ?? {});
     let real: RealSandbox | undefined;
     if (options.exec === "docker" && setup.scriptedOnly !== true) {
-        if (setup.generate !== undefined) await generateInputs(setup.generate, root);
+        if (setup.generate !== undefined) await generateInputs(setup.generate, sourceFiles);
         real = await openRealSandbox({
             analysisId: ANALYSIS_ID,
             runId: profiler ? DATA_PROFILE_RUN_LITERAL : RUN_ID,
             stepId: profiler ? "profile" : setup.stepId,
             treeRoot: root,
+            sources: [{ sourceId: SOURCE_ID, hostPath: sourceFiles }],
             hostWorkingDir: workingDir,
             workingDir: workingDirOf(setup),
             refsRoot,
@@ -535,11 +558,23 @@ export async function openSandboxTrial(
             memoryGb: 8,
         });
     }
-    const host = (path: string, cwd: string): string | undefined => {
-        const absolute = path.startsWith("/") ? path : `${cwd}/${path}`;
-        if (absolute === REFS_MOUNT || absolute.startsWith(`${REFS_MOUNT}/`)) return join(refsRoot, absolute.slice(REFS_MOUNT.length));
+    /** The path below `base` that `absolute` names, or `undefined` when `..` leaves `base`. */
+    const below = (base: string, absolute: string, prefix: string): string | undefined => {
+        const target = resolve(base, `.${posix.normalize(`/${absolute.slice(prefix.length)}`)}`);
+        return target === base || target.startsWith(`${base}${sep}`) ? target : undefined;
+    };
+    /**
+     * The host path of an in-sandbox path. A write never reaches a mount that the sandbox holds read-only: the staged
+     * files of the source and the reference store.
+     */
+    const host = (path: string, cwd: string, write = false): string | undefined => {
+        const absolute = posix.normalize(path.startsWith("/") ? path : `${cwd}/${path}`);
+        if (absolute === REFS_MOUNT || absolute.startsWith(`${REFS_MOUNT}/`)) return write ? undefined : below(refsRoot, absolute, REFS_MOUNT);
+        if (absolute === PROJECT_PREFIX.slice(0, -1) || absolute.startsWith(PROJECT_PREFIX)) {
+            return write ? undefined : below(sourceFiles, absolute, PROJECT_PREFIX);
+        }
         if (!absolute.startsWith(`/${ANALYSIS_ID}/`)) return undefined;
-        return join(root, absolute.slice(`/${ANALYSIS_ID}/`.length));
+        return below(root, absolute, `/${ANALYSIS_ID}/`);
     };
     const caseRules = setup.exec ?? [];
     const linked = new Set<string>();
@@ -567,7 +602,7 @@ export async function openSandboxTrial(
     };
     /** Write the output of a redirect or a `tee` to its file. A path outside the analysis tree, such as `/dev/null`, takes no file. */
     const writeAt = (target: RedirectTarget, text: string, cwd: string): void => {
-        const file = host(target.path, cwd);
+        const file = host(target.path, cwd, true);
         if (file === undefined) return;
         mkdirSync(dirname(file), { recursive: true });
         const body = text.length > 0 ? `${text}\n` : "";
@@ -614,7 +649,7 @@ export async function openSandboxTrial(
                 };
             else if (program === "mkdir") {
                 for (const path of argv.slice(1).filter((word) => !word.startsWith("-"))) {
-                    const target = host(path, state.cwd);
+                    const target = host(path, state.cwd, true);
                     if (target !== undefined) mkdirSync(target, { recursive: true });
                 }
                 reply = { exitCode: 0 };
@@ -677,7 +712,10 @@ export async function openSandboxTrial(
         provider: unusedChatProvider(),
         pool: unconnectedPool(),
         toolchainSource: "image",
-        workspaceFs: createWorkspaceFilesystem({ resolveWorkspaceRoot: () => Promise.resolve(root) }),
+        workspaceFs: createWorkspaceFilesystem({
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            resolveProjectView: () => Promise.resolve(evalProjectView(sourceRoot)),
+        }),
         model: "eval",
         farmLockFile: real?.farmLockFile ?? lockFile,
         imagePackagesFile: real?.imagePackagesFile ?? join(dir, "env", "image-packages.json"),
@@ -728,7 +766,7 @@ export async function openSandboxTrial(
     if (profiler) {
         // The profile body scans the inputs and reads their headers on the host before the agent starts, and it
         // composes the seed from the menu of the scan. The body leases no sandbox, thus the seed names none.
-        const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_ID } });
+        const session = makeSession({ scope: analysisScope });
         const scan = await scanInputTree({ session, fs: deps.workspaceFs, root: "data/inputs" });
         const detected = detectSets(scan.files);
         const headers = await readHeaders({

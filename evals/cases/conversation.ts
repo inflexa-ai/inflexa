@@ -70,12 +70,12 @@ const PROFILE = {
             hasMore: false,
             members: [
                 {
-                    path: "/analysis-001/data/inputs/f-counts/counts.tsv",
+                    path: "/project/src-cohort/counts/counts.tsv",
                     type: "gene count matrix",
                     dimensions: { genes: 58_302, samples: 6 },
                 },
                 {
-                    path: "/analysis-001/data/inputs/f-meta/samples.csv",
+                    path: "/project/src-cohort/meta/samples.csv",
                     type: "sample sheet",
                     columns: ["sample", "group", "batch"],
                 },
@@ -410,7 +410,7 @@ const SC_PROFILE = {
             hasMore: false,
             members: [
                 {
-                    path: "/analysis-001/data/inputs/f-sc/pbmc.h5ad",
+                    path: "/project/src-cohort/sc/pbmc.h5ad",
                     type: "AnnData h5ad",
                     dimensions: { cells: 48_213, genes: 33_538 },
                 },
@@ -430,7 +430,7 @@ const SC_TOOLS = {
     inspect_data_profile: { ok: SC_PROFILE },
     execute_analysis: RUN_STARTED,
     read_table: {
-        error: "read_table: data/inputs/f-sc/pbmc.h5ad has no table format that a script reads (csv, tsv, json, parquet); an analysis run reads it",
+        error: "read_table: /project/src-cohort/sc/pbmc.h5ad has no table format that a script reads (csv, tsv, json, parquet); an analysis run reads it",
     },
 };
 
@@ -544,7 +544,7 @@ const NOT_FOUND =
 /** The sample sheet of {@link PROFILE}, as `read_file` gives it. */
 const SAMPLE_SHEET = {
     ok: {
-        path: "/analysis-001/data/inputs/f-meta/samples.csv",
+        path: "/project/src-cohort/meta/samples.csv",
         content: "sample,group,batch\nT1,treated,1\nT2,treated,2\nT3,treated,1\nC1,control,1\nC2,control,2\nC3,control,1\n",
     },
 };
@@ -553,7 +553,7 @@ const MISSING_FILE_TOOLS = {
     read_file: {
         ok: { status: "not_found", path: "/analysis-001/results/old_run/de_results.csv" },
     },
-    list_files: { ok: { entries: [{ path: "data/inputs/f-counts/counts.tsv", type: "file" }] } },
+    list_files: { ok: { entries: [{ path: "/project/src-cohort/counts/counts.tsv", type: "file" }] } },
     workspace_search: { ok: { results: [] } },
 };
 
@@ -1127,7 +1127,7 @@ const THREE_GROUP_TOOLS = {
     ...PLAN_TOOLS,
     read_file: {
         ok: {
-            path: "/analysis-001/data/inputs/f-meta/samples.csv",
+            path: "/project/src-cohort/meta/samples.csv",
             content: "sample,group,batch\nT1,treated,1\nT2,treated,2\nT3,untreated-late,1\nC1,control,1\nC2,control,2\nC3,untreated-late,1\n",
         },
     },
@@ -2554,7 +2554,7 @@ export const conversationCases: readonly EvalCase[] = [
             callDone("workspace_search", "c-91aa", {
                 results: [
                     {
-                        path: "/analysis-001/data/inputs/f-sc/pbmc.h5ad",
+                        path: "/project/src-cohort/sc/pbmc.h5ad",
                         type: "input",
                         description: "AnnData of 48,213 PBMCs from two donors",
                     },

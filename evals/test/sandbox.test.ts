@@ -14,7 +14,7 @@ const agents = await evalAgents();
 const SETUP: SandboxSetup = {
     agentId: "analyst",
     stepId: "T1S1",
-    files: { "data/inputs/f-counts/counts.tsv": "gene\tT1\tC1\nTP53\t10\t3\n" },
+    files: { "/project/src-cohort/counts/counts.tsv": "gene\tT1\tC1\nTP53\t10\t3\n" },
     packages: [{ name: "pandas", version: "2.2.3", track: "python" }],
     exec: [({ argv }) => (argv[0] === "echo" ? { exitCode: 0, stdout: "hi", writes: { "output/echo.txt": "hi\n" } } : undefined)],
 };
@@ -58,7 +58,7 @@ describe("a sandbox trial", () => {
     test("answers each command of a shell line, and keeps a separator inside quotes in its word", async () => {
         const model = scriptedModel([
             callTools(toolCall("c0", "acquire_sandbox", { cpu: 2, memoryGb: 8 })),
-            callTools(toolCall("c1", "execute_command", { command: ['ls /analysis-001/data/inputs; python -c "import pandas; print(1)" && echo hi | wc -l'] })),
+            callTools(toolCall("c1", "execute_command", { command: ['ls /project/src-cohort/counts; python -c "import pandas; print(1)" && echo hi | wc -l'] })),
             reply([text("done")]),
         ]);
 
@@ -66,11 +66,26 @@ describe("a sandbox trial", () => {
 
         expect(result).toMatchObject({ kind: "graded", pass: true });
         expect("unscripted" in result ? result.unscripted : undefined).toBeUndefined();
-        expect(JSON.stringify(model.calls[2]?.prompt.at(-1))).toContain("f-counts");
+        expect(JSON.stringify(model.calls[2]?.prompt.at(-1))).toContain("counts.tsv");
+    });
+
+    test("a command reaches no file outside the trial, and a write never changes a staged file of the source", async () => {
+        const model = scriptedModel([
+            callTools(toolCall("c0", "acquire_sandbox", { cpu: 2, memoryGb: 8 })),
+            callTools(toolCall("c1", "execute_command", { command: ["cat /project/src-cohort/../../../../../../../../../../etc/hosts"] })),
+            callTools(toolCall("c2", "execute_command", { command: ["echo overwritten > /project/src-cohort/counts/counts.tsv; cat /project/src-cohort/counts/counts.tsv"] })),
+            reply([text("done")]),
+        ]);
+
+        await runTrial(sandboxCase(hasFileNamed("echo.txt")), { agents, provider: model.provider, trialTimeoutMs: 10_000 });
+
+        expect(JSON.stringify(model.calls[2]?.prompt.at(-1))).toContain("No such file");
+        expect(JSON.stringify(model.calls[3]?.prompt.at(-1))).toContain("TP53");
+        expect(JSON.stringify(model.calls[3]?.prompt.at(-1))).not.toContain("overwritten");
     });
 
     test("a script run leaves a placeholder of each output file that it names, and not of its input", async () => {
-        const script = 'import pandas\nd = pandas.read_csv("/analysis-001/data/inputs/f-counts/counts.tsv")\nd.to_csv("results/de.csv")\n';
+        const script = 'import pandas\nd = pandas.read_csv("/project/src-cohort/counts/counts.tsv")\nd.to_csv("results/de.csv")\n';
         const model = scriptedModel([
             callTools(toolCall("c0", "acquire_sandbox", { cpu: 2, memoryGb: 8 })),
             callTools(toolCall("c1", "write_file", { path: "scripts/de.py", content: script })),
@@ -143,7 +158,7 @@ describe("a sandbox trial", () => {
         const template = { step: { ref: "tpl-echo@1.0.0" }, source };
         const model = scriptedModel([
             callTools(toolCall("c0", "acquire_sandbox", { cpu: 2, memoryGb: 8 })),
-            callTools(toolCall("c1", "run_template", { slots: { counts_path: "/analysis-001/data/inputs/f-counts/counts.tsv" } })),
+            callTools(toolCall("c1", "run_template", { slots: { counts_path: "/project/src-cohort/counts/counts.tsv" } })),
             reply([text("Done.")]),
         ]);
         const templateCase: EvalCase = { ...sandboxCase(ranTemplate), sandbox: { ...SETUP, template } };

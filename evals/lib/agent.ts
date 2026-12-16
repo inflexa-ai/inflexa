@@ -68,8 +68,9 @@ import type { WebSearchEngine } from "@inflexa-ai/harness/tools/research/web-sea
 import type { KnowledgeClient } from "@inflexa-ai/harness/tools/knowledge/client.js";
 import type { PoolInventorySection } from "@inflexa-ai/harness/config/environment-stores.js";
 
+import { analysisScope, evalProjectView } from "./project.js";
 import { createRunInflexaTool } from "../../cli/src/modules/harness/inflexa_tool.ts";
-import { createManageInputsTool } from "../../cli/src/modules/harness/inputs_tool.ts";
+import { createManageSourcesTool } from "../../cli/src/modules/harness/sources_tool.ts";
 import { createLaunchDirTool } from "../../cli/src/modules/harness/launch_dir_tool.ts";
 
 /** What a scripted tool gives: an ok value, or an error that the model reads. */
@@ -136,7 +137,7 @@ function cliHostTools(): Tool[] {
     return [
         createRunInflexaTool(),
         createLaunchDirTool(),
-        createManageInputsTool(),
+        createManageSourcesTool(),
     ] as unknown as Tool[];
 }
 
@@ -183,7 +184,7 @@ const EVAL_ANALYSIS_ID = "analysis-001";
 const EVAL_USER_ID = "eval-user";
 const EVAL_SESSION: CatalogSession = {
     identity: { user: EVAL_USER_ID },
-    scope: { kind: "analysis", analysisId: EVAL_ANALYSIS_ID },
+    scope: analysisScope,
     auth: {},
 };
 const EVAL_TURN: TurnScope = { analysisId: EVAL_ANALYSIS_ID, session: EVAL_SESSION };
@@ -208,6 +209,7 @@ export function conversationAgent(): Promise<AgentDefinition> {
         pool: unconnectedPool(),
         embedding: unusedEmbedding,
         workspaceFs: makeFakeWorkspaceFs(),
+        resolveProjectView: () => Promise.resolve(evalProjectView()),
         model: "eval",
         executeAnalysisWorkflow: (): Promise<ExecuteAnalysisResult> => refuse(),
         anchorReportSession: (): Promise<EnsureSessionStateResult> => refuse(),
@@ -499,15 +501,15 @@ export async function evalAgents(): Promise<Readonly<Record<StaticAgentKind, Age
 }
 
 /**
- * The approval of a tool whose real hook reads the state of the CLI. The hook of `manage_inputs` reads
- * the inputs of the analysis from the database of the user, thus the eval asks for each add and each
- * remove, which is what the real hook does for a change.
+ * The approval of a tool whose real hook reads the state of the CLI. The hook of `manage_sources` reads
+ * the analysis from the database of the user, thus the eval asks for each attach, which is what the real
+ * hook does for a call that the rules accept.
  */
 const SCRIPTED_APPROVALS: Readonly<Record<string, (input: unknown) => AskRequest | undefined>> = {
-    manage_inputs: (input) => {
+    manage_sources: (input) => {
         const record = parseUnknownRecord(input);
         if (record === undefined || record.action === "list") return undefined;
-        return { title: "Change the inputs", command: JSON.stringify(record) };
+        return { title: "Attach sources to the project", command: JSON.stringify(record) };
     },
 };
 
