@@ -2,9 +2,9 @@
 
 ### Requirement: List candidate input files in the analysis's launch folder
 
-The system SHALL provide a read-only conversation-agent tool, injected by the CLI into the harness through the existing `hostTools` option (alongside `run_inflexa`), that enumerates candidate input files under the analysis's resolved anchor/launch folder — the directory the user launched `inflexa` in. For each file it SHALL return the path relative to the anchor and the file size. It SHALL reuse the noise-directory exclusions of the walk of a folder source (`project-sources`), so `.git`, `.inflexa`, `node_modules`, `__pycache__`, and the other ignored names are never enumerated. The tool SHALL be read-only: it SHALL create, modify, or delete nothing and SHALL attach no source. The walk and the size reads SHALL run off the event loop, with a fixed count of reads in flight, so a large or hung launch folder neither stops the other requests of the local server nor fills its thread pool.
+The system SHALL provide a read-only conversation-agent tool, injected by the CLI into the harness through the existing `hostTools` option (alongside `run_inflexa`), that enumerates candidate input files under the analysis's resolved anchor/launch folder — the directory the user launched `inflexa` in. For each file it SHALL return the path relative to the anchor and the file size. It SHALL reuse the noise-directory exclusions of the walk of a folder item (`project-sources`), so `.git`, `.inflexa`, `node_modules`, `__pycache__`, and the other ignored names are never enumerated. The tool SHALL be read-only: it SHALL create, modify, or delete nothing and SHALL add no item. The walk and the size reads SHALL run off the event loop, with a fixed count of reads in flight, so a large or hung launch folder neither stops the other requests of the local server nor fills its thread pool.
 
-The tool SHALL indicate, per returned file, whether it is already in a source of the project of the analysis (the file is a file source, or it is under a folder source, by real path), so the agent can distinguish files that still need attaching through `manage_sources` from files already in a source and avoid re-offering them.
+The tool SHALL indicate, per returned file, whether it is already in the Local files of the project of the analysis (the file is a file item, or it is under a folder item, by real path), so the agent can distinguish files that still need an add through `manage_sources` from files already in the source and avoid re-offering them.
 
 #### Scenario: Lists data files under the anchor folder
 
@@ -19,7 +19,7 @@ The tool SHALL indicate, per returned file, whether it is already in a source of
 
 #### Scenario: Unstaged files are surfaced and marked
 
-- **GIVEN** an anchor folder holding a file that is in no source of the project and another that is in a folder source of the project
+- **GIVEN** an anchor folder holding a file that is in no item of the project and another that is in a folder item of the project
 - **WHEN** the tool runs
 - **THEN** both files are returned
 - **AND** each is marked with whether it is already in a source of the project
@@ -27,4 +27,4 @@ The tool SHALL indicate, per returned file, whether it is already in a source of
 #### Scenario: The tool mutates nothing
 
 - **WHEN** the tool runs for any analysis
-- **THEN** no file is created, modified, or deleted and no `sources` or `project_sources` row is written
+- **THEN** no file is created, modified, or deleted and no `sources` or `source_items` row is written

@@ -18,7 +18,7 @@ A rename of an analysis SHALL change only its `name`, in one targeted `UPDATE`. 
 
 ### Requirement: Create an analysis in a project
 
-The system SHALL provide `createAnalysis(opts)` returning `Result<Analysis, WorkspaceError>` (the `DbError` union widened by the actionable `workspace_unavailable` variant) in `src/modules/analysis/analysis.ts` that: ensures `opts.cwd` is a tracked anchor; requires the anchor folder to be writable — a non-writable folder SHALL fail creation with an actionable error before any row is inserted; generates a slug from `opts.name` (kebab-case, lowercased) or a generated handle, unique within the anchor, where a slug is also taken when its workspace folder exists on disk with no row; refuses a folder that is a copy of a tracked folder with `workspace_unavailable` and a message that tells the user to give the copy a new identity; selects the project by the rule of `projects`, "The project of a folder"; checks each path of `opts.sourcePaths` against the source rules (`project-sources`) before any row is written; and, in one `IMMEDIATE` transaction, makes a new folder project when the selection needs one, mints and inserts the `Analysis` with `id = randomUUIDv7()` (inline), `anchorId` = the anchor id, `projectId` = the selected project, `name` the validated `Str256`, and `createdAt`/`updatedAt` timestamps, and attaches the paths of `opts.sourcePaths` as sources of that project, or refuses with `too_many_sources` and rolls back when the project would hold more than 64 sources (`project-sources`). The anchor and its marker are made before that transaction. It SHALL NOT attach a source by default: an omitted or empty `opts.sourcePaths` attaches nothing. There SHALL be no output override and no persisted output path — the workspace root is always derived from anchor + slug. The `Analysis` SHALL carry no `goals`, `syncedAnalysisId`, or `archivedAt` field.
+The system SHALL provide `createAnalysis(opts)` returning `Result<Analysis, WorkspaceError>` (the `DbError` union widened by the actionable `workspace_unavailable` variant) in `src/modules/analysis/analysis.ts` that: ensures `opts.cwd` is a tracked anchor; requires the anchor folder to be writable — a non-writable folder SHALL fail creation with an actionable error before any row is inserted; generates a slug from `opts.name` (kebab-case, lowercased) or a generated handle, unique within the anchor, where a slug is also taken when its workspace folder exists on disk with no row; refuses a folder that is a copy of a tracked folder with `workspace_unavailable` and a message that tells the user to give the copy a new identity; selects the project by the rule of `projects`, "The project of a folder"; checks each path of `opts.sourcePaths` against the source rules (`project-sources`) before any row is written; and, in one `IMMEDIATE` transaction, makes a new folder project when the selection needs one, mints and inserts the `Analysis` with `id = randomUUIDv7()` (inline), `anchorId` = the anchor id, `projectId` = the selected project, `name` the validated `Str256`, and `createdAt`/`updatedAt` timestamps, and adds the paths of `opts.sourcePaths` as items of the Local files source of that project, which it makes at the first add (`project-sources`). The anchor and its marker are made before that transaction. It SHALL NOT add an item by default: an omitted or empty `opts.sourcePaths` adds nothing. There SHALL be no output override and no persisted output path — the workspace root is always derived from anchor + slug. The `Analysis` SHALL carry no `goals`, `syncedAnalysisId`, or `archivedAt` field.
 
 #### Scenario: Create with a name yields a kebab slug, an anchor, and a project
 
@@ -49,10 +49,10 @@ The system SHALL provide `createAnalysis(opts)` returning `Result<Analysis, Work
 - **THEN** it returns an err whose message names the folder and suggests choosing a writable one
 - **AND** no analysis row, project row, marker, or directory was created
 
-#### Scenario: Paths become sources of the project
+#### Scenario: Paths become items of the Local files of the project
 
 - **WHEN** `createAnalysis({ cwd, name: "QC", sourcePaths: ["counts.csv"] })` runs
-- **THEN** the project of the analysis has the source `counts.csv`, and the analysis has no input list of its own
+- **THEN** the Local files source of the project of the analysis has the item `counts.csv`, and the analysis has no input list of its own
 
 ## REMOVED Requirements
 
@@ -60,7 +60,7 @@ The system SHALL provide `createAnalysis(opts)` returning `Result<Analysis, Work
 
 **Reason**: The data that a person names belongs to the project (`project-sources`).
 
-**Migration**: SQLite migration 14 moves each input into a source of the project of its analysis.
+**Migration**: SQLite migration 14 moves each input into an item of the Local files source of the project of its analysis.
 
 ### Requirement: Rename moves the analysis workspace
 

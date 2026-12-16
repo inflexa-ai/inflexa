@@ -1,121 +1,155 @@
 ## ADDED Requirements
 
-### Requirement: Source read and write functions
+### Requirement: Item read and write functions
 
-The DB layer MUST give `getProjectOfAnchor`, `getSource`, `attachSources`, `detachSource`, `deleteSourcesWithNoProject`, and `listSourceIds`. `attachSources` MUST write the sources and links in one `IMMEDIATE` transaction with a fixed count of statements, whatever the count of paths, and an existing path MUST keep its id. A new link MUST get the time of the attach as `attached_at`, and an existing link MUST keep its `attached_at`. An attach MUST write the kind of each path at that attach into `is_dir`, also for a path that is a source already. No other function MUST write `is_dir`. `detachSource` MUST delete the link and, in the same transaction, the source when no link remains, with the guard in the statement, and MUST return the id of a deleted source. `deleteSourcesWithNoProject` MUST delete each source with no link in one statement with the same guard, and MUST return the ids of the deleted sources. A read-then-write transaction MUST be `IMMEDIATE`.
+The DB layer MUST give `getProjectOfAnchor`, `getSource`, `addItems(projectId, refs)`, `removeItem(projectId, itemId, at)`, `listTombstones(sourceId, after, limit)`, `deleteTombstones(itemIds)`, `markSourceBlocked(sourceId)`, and `listSourceIds`. Each read and each write of an item MUST read live items only (`removed_at IS NULL`), except the clash rule and the functions of a tombstone. `addItems` MUST run in one `IMMEDIATE` transaction with three statements, whatever the count of refs. It MUST make the Local files source of the project at its first add, with an upsert that gives the source id, and MUST write the time of the add into `updated_at` of the source. A failed add MUST write nothing. It MUST decide the entry of each new ref by source folder (C40), against the keys of the items of the source, each tombstone included, and of the earlier refs of the request. The key of an entry is its fold and then `/`:
 
-#### Scenario: The last detach deletes the row
+- An added folder (`is_dir = 1`) takes its own path as its mount folder (`dir:<path>`) and its base name as its folder name; its entry is `<mountDir>`.
+- An added file (`is_dir = 0`) takes its parent folder as its mount folder (`files:<parent>`) and the base name of its parent folder (or `root` when the parent is a root) as its folder name; its entry is `<mountDir>/<fileName>`. All live files from the same parent folder share one `<mountDir>`. A folder item and file items NEVER share one `<mountDir>`.
+- When the folded folder name is free in the source, `<mountDir>` is that folder name (cut to 255 UTF-8 bytes if needed). When two distinct folders share a folded name (or a tombstone holds it), `<mountDir>` takes a short deterministic 8-hex SHA-256 suffix of its folder key (`{cut}-{hash8}`, at most 255 bytes). If even that clashes (for example an in-flight tombstone of the same folder or a case-clash between two files in one folder on Linux), the item takes a 12-hex suffix from its minted UUIDv7 id (`{cut}-{id12}`, at most 255 bytes).
 
-- **GIVEN** source `s1` with one link to project `p1`
-- **WHEN** `detachSource(p1, s1)` runs
-- **THEN** the link and the row of `s1` are gone, and the function returns `s1`
+The caller MUST mint an id for each ref. A ref whose path is a tombstone of the source MUST get a new row, with a new id and a new entry by the folder rule, because the tombstone keeps its entry while a pass removes its staged files. A ref whose path is a live item of the source already MUST keep its id, its entry, and its `created_at`, and MUST get the kind of this add in `is_dir`. `addItems` MUST give the id and the entry of each item. No other function MUST write `is_dir`. `removeItem` MUST set `removed_at` of the live item with that id in one statement when it belongs to a source of the project, and MUST give its id, its path, and its entry, or `null` when no live item matches. It MUST keep the row as a tombstone only until a pass removes its staged files and records. The source MUST stay. `listTombstones` MUST give at most `limit` tombstones of the source after the cursor `(removed_at, id)`, oldest remove first, in one statement on `idx_source_items_tombstones`. `deleteTombstones` MUST delete a page of tombstones in one statement, with the ids in `json_each`, only while the profile of their source is pending. Thus a pass deletes a page after it deleted the records of its entries and after `markProfilePending`. A read-then-write transaction MUST be `IMMEDIATE`.
 
-#### Scenario: A shared source stays
+#### Scenario: The first add makes the source
 
-- **GIVEN** source `s1` with links to `p1` and `p2`
-- **WHEN** `detachSource(p1, s1)` runs
-- **THEN** the link to `p2` and the row of `s1` stay, and the function returns no id
+- **GIVEN** project `p1` with no source
+- **WHEN** `addItems(p1, ["/a/x/counts.csv"])` runs (file)
+- **THEN** `p1` has one source of the kind `local`, with one item `/a/x/counts.csv` and the entry `x/counts.csv`
 
-#### Scenario: A failed attach writes nothing
+#### Scenario: Files of one folder share one mount folder
+
+- **GIVEN** project `p1` with no source
+- **WHEN** `addItems(p1, ["/a/study/f1.csv", "/a/study/f2.csv"])` runs (files), and later `addItems(p1, ["/a/study/f3.csv"])` runs
+- **THEN** the entries are `study/f1.csv`, `study/f2.csv`, and `study/f3.csv`, and the source stays one row
+
+#### Scenario: Two folders with the same name get a short suffix
+
+- **GIVEN** the source of `p1` with the folder item `/a/Data` and the entry `Data`
+- **WHEN** `addItems(p1, ["/b/data"])` runs (folder)
+- **THEN** the new item has the entry `data-<8hex>`, and `/a/Data` keeps `Data`
+
+#### Scenario: A folder item and file items of that folder do not overlap
+
+- **GIVEN** the source of `p1` with the folder item `/a/raw` (entry `raw`)
+- **WHEN** `addItems(p1, ["/a/raw/counts.csv"])` runs (file)
+- **THEN** the file item gets `raw-<8hex>/counts.csv`, and no entry is under `raw`
+
+#### Scenario: Two file folders with the same name from different places get a short suffix
+
+- **GIVEN** project `p1` with no source
+- **WHEN** `addItems(p1, ["/a/x/counts.csv", "/b/x/counts.csv"])` runs (files)
+- **THEN** the items have the entries `x/counts.csv` and `x-<8hex>/counts.csv`, in the order of the request
+
+#### Scenario: A long folder name with a suffix stays within 255 bytes
+
+- **GIVEN** two folders whose base names are 255 UTF-8 bytes with multi-byte characters and the same fold
+- **WHEN** both folders are added
+- **THEN** the second entry cuts the base name at a UTF-8 boundary to fit `-<8hex>` within 255 bytes
+
+#### Scenario: A re-add after a remove makes a new item
+
+- **GIVEN** the source `s1` of `p1` with the folder item `i1` at `/a/x` with the entry `x`, which `removeItem` made a tombstone
+- **WHEN** `addItems(p1, ["/a/x"])` runs
+- **THEN** a new live item with a new id and a suffixed entry `x-<8hex>` exists, and the tombstone `i1` stays with the entry `x`
+
+#### Scenario: A repeated add keeps the id and the entry, and writes the kind
+
+- **GIVEN** the source of `p1` with the item `i1` at `/a/x` that has `is_dir` 0, the entry `a/x`, and `created_at` `T`, and a folder now at `/a/x`
+- **WHEN** `addItems(p1, ["/a/x"])` runs later with the kind folder and a new minted id
+- **THEN** the item keeps the id `i1`, the entry `a/x`, and `created_at` `T`, and has `is_dir` 1
+
+#### Scenario: A failed add writes nothing
 
 - **GIVEN** no project row `p9`
-- **WHEN** `attachSources(p9, ["/data/new"])` runs
-- **THEN** it gives a `constraint_violation` of kind `foreign_key`, and no source `/data/new` exists
+- **WHEN** `addItems(p9, ["/data/new"])` runs
+- **THEN** it gives a `constraint_violation` of kind `foreign_key`, and no source and no item exists for `p9`
 
-#### Scenario: A repeated attach keeps the attach time
+#### Scenario: The count of statements is fixed
 
-- **GIVEN** source `s1` with a link to `p1` from the time `T`
-- **WHEN** `attachSources(p1, [path of s1])` runs later
-- **THEN** the link keeps `attached_at` `T`, and `s1` keeps its id
+- **GIVEN** the source of `p1` with 1,000 items
+- **WHEN** `addItems(p1, refs)` runs with 1 ref, and then with 64 refs whose base names clash
+- **THEN** each run sends three statements in its transaction
 
-#### Scenario: A new attach writes the kind of the path
+#### Scenario: A remove keeps a tombstone
 
-- **GIVEN** source `s1` with `is_dir` 0, a link to `p1`, and a folder now at its path
-- **WHEN** `attachSources(p1, [path of s1])` runs with the kind folder
-- **THEN** `s1` keeps its id and has `is_dir` 1
+- **GIVEN** the source `s1` of `p1` with the one item `i1` at `/a/x`, and project `p2`
+- **WHEN** `removeItem(p2, i1, T)` runs, then `removeItem(p1, i1, T)`, then `removeItem(p1, i1, T)` again
+- **THEN** the first gives `null`, the second gives `i1`, `/a/x`, and the entry `x`, the third gives `null`, and `i1` stays with `removed_at` `T`
+- **AND** `listItems` gives no item, and `listTombstones(s1, (0, ''), 1000)` gives `i1`
 
-### Requirement: An attach holds a project at 64 sources or less
+#### Scenario: A tombstone goes only after the mark
 
-The body of `attachSources` MUST read in one statement, inside the `IMMEDIATE` transaction of its caller and before its writes, the count of the links of the project (`current`) and the count of the distinct paths of the request that the project does not hold (`requested`). `insertAnalysis` with source paths MUST call that body inside its own transaction, and MUST hold no second copy of its statements. When `requested` is above 0 and `current + requested` is above 64, the function MUST write nothing and MUST give `{ type: "too_many_sources", current, requested }` on the ok channel. A path that the project holds MUST NOT count. A project above 64 links MUST accept an attach of the paths that it holds.
+- **GIVEN** the tombstone `i1` of source `s1`, whose row of `source_states` has no pending mark
+- **WHEN** `deleteTombstones([i1])` runs, then `markProfilePending(s1)`, then `deleteTombstones([i1])` again
+- **THEN** the first deletes no row, and the second deletes `i1` and its state row
 
-#### Scenario: The 65th source is refused
+#### Scenario: The tombstones come in pages
 
-- **GIVEN** project `p1` with 60 links
-- **WHEN** `attachSources(p1, paths)` runs with 6 paths, one of them a source of `p1`
-- **THEN** it gives `{ type: "too_many_sources", current: 60, requested: 5 }`, and no source and no link of the request is new
+- **GIVEN** source `s1` with 2,500 tombstones
+- **WHEN** a pass reads `listTombstones(s1, cursor, 1000)` from the cursor `(0, '')`, and gives the last row of each page as the next cursor
+- **THEN** it reads 3 pages and then an empty page, with each tombstone once, the oldest remove first
+- **AND** `EXPLAIN QUERY PLAN` of the statement searches `idx_source_items_tombstones` and has no `USE TEMP B-TREE`
 
-#### Scenario: A source that the project holds does not count
+### Requirement: The state of a source is read and written
 
-- **GIVEN** project `p1` with 64 links
-- **WHEN** `attachSources(p1, paths)` runs with one path of a source of `p1`, given two times
-- **THEN** it gives ok, and `p1` keeps 64 links
-
-#### Scenario: A project of 70 links accepts an attach of a path that it holds
-
-- **GIVEN** project `p1` with 70 links, which the migration made
-- **WHEN** `attachSources(p1, [path of a source of p1])` runs
-- **THEN** it gives ok with `current` 70 and `requested` 0, and `p1` keeps 70 links
-
-### Requirement: The state of a source is read and written for one channel
-
-`getSourceState(sourceId, channel)`, `markProfilePending(sourceId, channel)`, `writeSourceState(sourceId, channel, state)`, `writeSourceRefused(sourceId, channel, rule)`, `clearProfilePending(sourceId, channel)`, and `listPendingProfiles(channel)` MUST touch the `source_states` and `source_reports` rows of that channel only. `getSourceState` MUST give the state and the report in one statement, and `null` when the channel has no row of the source. `getSourceReport(sourceId, channel)` MUST give the whole report of the channel, or `null`, for the detail of one source. `markProfilePending` MUST be one upsert that sets the pending mark and clears `refused_rule`. `writeSourceState` MUST write in one transaction an upsert of the state row that writes the staged bytes and clears `refused_rule`, then an upsert of the report row, and MUST leave the pending mark as it is. `writeSourceRefused` MUST be one upsert that writes the rule, clears the pending mark, and keeps the staged bytes and the report. Each of the three functions MUST make the state row when the channel has none, and MUST give 0 changes and write no row when the source row is gone. `listPendingProfiles` MUST read the partial index `idx_source_states_pending`, thus its cost follows the count of the marks, not the count of the sources.
-
-#### Scenario: A pending profile belongs to one channel
-
-- **GIVEN** source `s1` with a pending profile in its `production` row
-- **WHEN** `listPendingProfiles("development")` runs
-- **THEN** it gives no id, and `listPendingProfiles("production")` gives `s1`
+`getSourceState(sourceId)`, `markProfilePending(sourceId)`, `markSourceBlocked(sourceId)`, `writeSourceState(sourceId, state)`, `clearProfilePending(sourceId)`, and `listPendingProfiles()` MUST read and write the `source_states`, `source_reports`, and `source_item_states` rows of the database of the server. No function MUST take a channel, because the dev build has its own `agent.dev.db`. `getSourceState` MUST give the state, the report, and `blocked` in one statement, and `null` when the source has no state row. `getSourceReport(sourceId)` MUST give the whole report, or `null`, for the detail of one source. `markProfilePending` MUST be one upsert that sets the pending mark, and `markSourceBlocked` MUST be one upsert that sets `blocked = 1` without changing `profile_pending`. `writeSourceState` MUST write in one transaction an upsert of the state row that writes the staged bytes and `blocked` (clearing `blocked = 0` when omitted or `false`, and preserving `blocked = 1` when `true`), an upsert of the report row, and the outcome of each live item of the pass into `source_item_states`: its state, its rule, its reason, and its counts of staged files, staged bytes, skipped files, and refused files. It MUST write the items in chunks of at most 1000, one upsert statement for each chunk, and MUST write no row whose outcome did not change. It MUST drop the outcome of an item that is gone or a tombstone, with no error. It MUST leave the pending mark as it is. Each of the two functions MUST make the state row when the source has none, and MUST give 0 changes and write no row when the source row is gone. `listPendingProfiles` MUST read the partial index `idx_source_states_pending`, thus its cost follows the count of the marks, not the count of the sources.
 
 #### Scenario: The last write of a pass keeps a pending profile
 
-- **GIVEN** source `s1` with a pending profile in its `production` row
-- **WHEN** `writeSourceState(s1, "production", state)` runs
+- **GIVEN** source `s1` with a pending profile in its state row
+- **WHEN** `writeSourceState(s1, state)` runs
 - **THEN** the row keeps its pending profile, and takes the staged bytes and the report of `state`
-
-#### Scenario: A refused pass clears the mark
-
-- **GIVEN** source `s1` with a pending profile and 42 staged bytes in its `production` row
-- **WHEN** `writeSourceRefused(s1, "production", rule)` runs
-- **THEN** the row has the rule, no pending profile, and 42 staged bytes, and `listPendingProfiles("production")` gives no `s1`
-
-#### Scenario: A pass after a refusal clears the rule
-
-- **GIVEN** source `s1` whose `production` row has a rule
-- **WHEN** `markProfilePending(s1, "production")` runs
-- **THEN** the row has no rule and a pending profile
 
 #### Scenario: A state write for a deleted source
 
 - **GIVEN** no source row `s9`
-- **WHEN** `markProfilePending`, `writeSourceState`, and `writeSourceRefused` run for `s9` and `"production"`
+- **WHEN** `markProfilePending` and `writeSourceState` run for `s9`
 - **THEN** each gives 0 changes, and no row exists
 
 #### Scenario: The detail of one source reads the whole report
 
-- **GIVEN** source `s1` with a `production` report that holds its counts and 100 skipped paths, and no `development` report
-- **WHEN** `getSourceReport(s1, "production")` and `getSourceReport(s1, "development")` run
+- **GIVEN** source `s1` with a report that holds its counts and 100 skipped paths, and source `s2` with no report
+- **WHEN** `getSourceReport(s1)` and `getSourceReport(s2)` run
 - **THEN** the first gives the whole report, with the 100 paths, and the second gives `null`
+
+#### Scenario: A pass writes the outcome of each item
+
+- **GIVEN** source `s1` with the items `i1`, `i2`, and `i3`, where a remove made `i3` a tombstone during the pass
+- **WHEN** `writeSourceState(s1, state)` runs with `i1` staged (3 files, 90 bytes, 1 skipped), `i2` refused with a rule, and `i3` staged
+- **THEN** `source_item_states` holds `i1` with its counts and `i2` with its rule, holds no new row of `i3`, and the function succeeds
+
+#### Scenario: An unchanged pass writes no item row
+
+- **GIVEN** source `s1` whose 2,000 item rows hold the outcome of the last pass
+- **WHEN** `writeSourceState` runs again with the same outcomes
+- **THEN** it sends two upserts of the items, and changes no row of `source_item_states`
 
 #### Scenario: The read of the pending marks uses the partial index
 
 - **WHEN** `EXPLAIN QUERY PLAN` runs on the statement of `listPendingProfiles`
-- **THEN** the plan searches `idx_source_states_pending`, and has no scan of `source_states`
+- **THEN** the plan reads the covering `idx_source_states_pending` only, and reads no other row of `source_states`
 
-### Requirement: The view reads the mounted sources of a project
+### Requirement: The view reads the staged sources of a project
 
-The DB layer MUST give `listViewSources(projectId, channel)`: the sources of the project that have a `source_states` row of the channel with no `refused_rule`, newest first by `attached_at` and then by the source id, each of them with no limit, in one statement on the primary key of `project_sources`, because the read tools of the harness resolve each source of the view. It MUST give `getViewSource(sourceId, channel)`: the source when it has such a row, else `null`. Neither function MUST read the file system.
+The DB layer MUST give `listViewSources(projectId)`: each source of the project that has a `source_states` row with `blocked = 0` and holds no tombstone (`source_items.removed_at IS NOT NULL`), in the order of the source id, in one statement on `uq_sources_project_kind` and `idx_source_items_tombstones`. It MUST give `getViewSource(sourceId)`: the source when it has such a row with `blocked = 0` and holds no tombstone, else `null`. Neither function MUST read the file system. The name of each source MUST come from its kind: `Local files` for `local`.
 
-#### Scenario: A source with no pass and a refused source are not in the view
+#### Scenario: A source with no pass is not in the view
 
-- **GIVEN** project `p1` with source `s1` that has a `production` row, `s2` with no `production` row, and `s3` whose `production` row has a rule
-- **WHEN** `listViewSources(p1, "production")` runs
-- **THEN** it gives `s1` only, and `getViewSource(s3, "production")` gives `null`
+- **GIVEN** project `p1` with source `s1` that has no `source_states` row
+- **WHEN** `listViewSources(p1)` runs
+- **THEN** it gives no source, and `getViewSource(s1)` gives `null`
 
-#### Scenario: The newest attach first
+#### Scenario: A source that holds a tombstone or is blocked is not in the view
 
-- **GIVEN** project `p1` with 70 sources, each with a `production` row and a different `attached_at`
-- **WHEN** `listViewSources(p1, "production")` runs
-- **THEN** it gives the 70 sources, the greatest `attached_at` first
+- **GIVEN** project `p1` with source `s1` that has a `source_states` row and either a tombstone item or `blocked = 1`
+- **WHEN** `listViewSources(p1)` and `getViewSource(s1)` run
+- **THEN** `listViewSources(p1)` gives no source, `getViewSource(s1)` gives `null`, and after the tombstone is deleted and `writeSourceState` clears `blocked = 0` both return `s1` again
+
+#### Scenario: The view names the Local files source
+
+- **GIVEN** project `p1` with source `s1` of the kind `local` and a `source_states` row, and project `p2` with its own source
+- **WHEN** `listViewSources(p1)` runs
+- **THEN** it gives `s1` only, with the name `Local files`
 
 ### Requirement: The folders of a project
 
@@ -176,71 +210,107 @@ The DB layer MUST give `listUsageTotalsByScope(scopeKind, ids)`, one statement o
 
 ### Requirement: A refused project delete maps to a typed error
 
-`deleteProject` MUST delete the links of the project, the project, and the sources that lose their last link in one transaction, with one statement for the orphan sources and no read before the write. A foreign-key refusal of the delete MUST map to the error `project_not_empty`. `constraintOf` MUST map `SQLITE_CONSTRAINT_TRIGGER` with the message `analyses.project_id must not be NULL` to `project_required`, and each other trigger refusal to `mutation_failed`.
+`deleteProject` MUST delete the sources of the project and then the project in one transaction, with no read before the write. It MUST give the ids of the deleted sources. The items, the state rows, and the reports MUST go by the cascade. A foreign-key refusal of the delete MUST map to the error `project_not_empty`, and MUST roll back the delete of the sources. `constraintOf` MUST map `SQLITE_CONSTRAINT_TRIGGER` with the message `analyses.project_id must not be NULL` to `project_required`, and each other trigger refusal to `mutation_failed`.
 
 #### Scenario: A project with an analysis
 
-- **GIVEN** project `p1` with one analysis
+- **GIVEN** project `p1` with one analysis, and its source `s1` with an item
 - **WHEN** `deleteProject(p1)` runs
-- **THEN** it gives `project_not_empty`, and the project and its links stay
+- **THEN** it gives `project_not_empty`, and the project, `s1`, and its item stay
 
-### Requirement: A relocate moves the sources, and a heal does not
+#### Scenario: An empty project goes with its source
 
-`updateAnchorCachedPath(id, path)` MUST write only the anchor row. `relocateAnchors(relocations, fromPrefix, toPrefix)` MUST, in one `IMMEDIATE` transaction with a fixed count of statements, write the anchor rows and rewrite the path of each source at or under the old prefix on true path boundaries, with the separator of the form of the prefix (`/` or `\`). It MUST refuse a root as the old or the new prefix before its transaction, with the ok value `{ type: "root_prefix" }`, and write nothing: `/`, a drive root `X:\`, and a UNC share root `\\server\share`. It MUST refuse each other prefix that is not in a canonical form of `sources.path` before its transaction, with the ok value `{ type: "non_canonical_prefix", prefix }`, and write nothing. It MUST first move these sources to the temporary prefix `/.inflexa-relocate-{UUIDv7}`. Then it MUST merge each moved source whose target path is a source that did not move: copy its links to that source, keep the earlier `attached_at` for a project that held both, and delete its row, with its links and its `source_states` rows by the cascade. Then it MUST rewrite the temporary prefix to the new prefix. It MUST queue no cleanup. The start sweep removes the leftovers of each deleted row.
+- **GIVEN** project `p1` with no analysis, and its source `s1` with an item and a `production` state
+- **WHEN** `deleteProject(p1)` runs
+- **THEN** it gives the id `s1`, and no row of `p1` or of `s1` stays
 
-#### Scenario: A heal moves no source
+### Requirement: A relocate moves the items, and a heal does not
 
-- **GIVEN** the source `/data/trial/counts`, and an anchor at `/data/trial`
+`updateAnchorCachedPath(id, path)` MUST write only the anchor row. `relocateAnchors(relocations, fromPrefix, toPrefix)` MUST, in one `IMMEDIATE` transaction, write the anchor rows and rewrite the path of each live item at or under the old prefix on true path boundaries, with the separator of the form of the prefix (`/` or `\`). When a moved item can keep its mount (a whole parent folder moves keeping its folder name and no other parent folder shares its mount, or a folder item keeps its name and it is free), its id and entry MUST stay. When a relocate changes an item's parent folder or splits a parent folder so a mount would otherwise hold two distinct parents, it MUST tombstone the old row (keeping its old entry) and insert a new live row under the mount of the new parent folder in the same transaction (`trg_source_items_entry_update` stays intact). Before its transaction, with no write, it MUST refuse on the ok channel:
+
+- a root as the old or the new prefix (`/`, a drive root `X:\`, or a UNC share root `\\server\share`), with `{ type: "root_prefix" }`
+- each other prefix that is not canonical in its form, with `{ type: "non_canonical_prefix", prefix }`
+- two prefixes of two forms, with `{ type: "mixed_prefix_forms" }`
+
+It MUST first move these items to a temporary prefix in the form of the old prefix: `/.inflexa-relocate-{UUIDv7}` for a POSIX prefix, and `{root}.inflexa-relocate-{UUIDv7}` under the root of a win32 prefix. Then it MUST make a tombstone, at its target path, of each moved item whose target path is a live item of the same source that did not move, and give its id, its source id, and its entry in `merged`. Then it MUST rewrite surviving items (updating paths in place when the mount stays, or tombstoning and inserting replacements when the mount changes). An item of another source at the target path MUST stay apart. It MUST queue no cleanup: the pass of each channel revokes the tombstones.
+
+#### Scenario: A heal moves no item
+
+- **GIVEN** the item `/data/trial/counts`, and an anchor at `/data/trial`
 - **WHEN** `updateAnchorCachedPath(anchor, "/data/trial-v1")` runs
-- **THEN** the source keeps the path `/data/trial/counts`
+- **THEN** the item keeps the path `/data/trial/counts`
 
-#### Scenario: A relocate onto an existing source merges
+#### Scenario: A whole-folder relocate keeping its folder name keeps the entry
 
-- **GIVEN** the source `/a/b/x` of project `p1`, the source `/a/c/x` of project `p2`, and the anchor at `/a/b`
+- **GIVEN** the file item `/data/trial/counts` with the entry `trial/counts`
+- **WHEN** `relocateAnchors` moves the prefix `/data/trial` to `/archive/trial`
+- **THEN** the item has the path `/archive/trial/counts`, the same id, and the entry `trial/counts`
+
+#### Scenario: A partial relocate moves an item to the mount of its new parent
+
+- **GIVEN** `/a/study/f1.csv` (`study/f1.csv`) and `/a/study/f2.csv` (`study/f2.csv`) in source `s1`
+- **WHEN** `relocateAnchors` moves `/a/study/f1.csv` to `/b/other/f1.csv`
+- **THEN** the old row of `f1.csv` becomes a tombstone with `study/f1.csv`, a new live row `/b/other/f1.csv` gets `other/f1.csv`, and `/a/study/f2.csv` keeps `study/f2.csv`
+
+#### Scenario: A relocate onto an item of the same source makes a tombstone
+
+- **GIVEN** the items `/a/b/x` (entry `x`) and `/a/c/x` (entry `c/x`) of source `s1`, and the anchor at `/a/b`
 - **WHEN** `relocateAnchors` moves the anchor and the prefix `/a/b` to `/a/c`
-- **THEN** one source `/a/c/x` exists with links to `p1` and `p2`, the row and the `source_states` rows of the other source are gone, and the function queues no cleanup
+- **THEN** one live item `/a/c/x` with the entry `c/x` stays in `s1`, the moved item is a tombstone at `/a/c/x` with the entry `x`, the function gives its id, `s1`, and the entry `x`, and it queues no cleanup
+
+#### Scenario: An item of another source does not merge
+
+- **GIVEN** the item `/a/b/x` of source `s1`, and the item `/a/c/x` of source `s2`
+- **WHEN** `relocateAnchors` moves the prefix `/a/b` to `/a/c`
+- **THEN** `s1` and `s2` each hold an item `/a/c/x`, with their entries
 
 #### Scenario: A relocate respects the path boundary
 
-- **GIVEN** the sources `/a/b/x` and `/a/bc/y`
+- **GIVEN** the items `/a/b/x` and `/a/bc/y`
 - **WHEN** `relocateAnchors` moves the prefix `/a/b` to `/a/c`
 - **THEN** `/a/b/x` becomes `/a/c/x`, and `/a/bc/y` stays as it is
 
 #### Scenario: A relocate of a win32 prefix respects the path boundary
 
-- **GIVEN** the sources `C:\a\b\x`, `C:\a\bc\y`, and `C:\a\b]z`
+- **GIVEN** the items `C:\a\b\x`, `C:\a\bc\y`, and `C:\a\b]z`
 - **WHEN** `relocateAnchors` moves the prefix `C:\a\b` to `D:\c`
 - **THEN** `C:\a\b\x` becomes `D:\c\x`, and `C:\a\bc\y` and `C:\a\b]z` stay as they are
 
+#### Scenario: A win32 relocate strands no item
+
+- **GIVEN** the items `C:\a\b\x`, `C:\a\b\b\x`, and `C:\a\x` of one source
+- **WHEN** `relocateAnchors` moves the prefix `C:\a\b` to `C:\a`
+- **THEN** the moved row of `C:\a\b\x` is a tombstone, `C:\a\x` keeps its entry, `C:\a\b\b\x` becomes `C:\a\b\x`, and no path starts with `C:\.inflexa-relocate-`
+
 #### Scenario: A relocate to the parent folder
 
-- **GIVEN** the sources `/a/b/x` and `/a/b/b/x` of project `p1`, and the source `/a/x` of project `p2`
+- **GIVEN** the items `/a/b/x`, `/a/b/b/x`, and `/a/x` of one source
 - **WHEN** `relocateAnchors` moves the prefix `/a/b` to `/a`
-- **THEN** `/a/x` has links to `p1` and `p2`, and the source that was `/a/b/b/x` keeps its id at the path `/a/b/x` with its link to `p1`
+- **THEN** the moved row of `/a/b/x` is a tombstone, `/a/x` keeps its entry, and the item that was `/a/b/b/x` keeps its entry at the path `/a/b/x`
 
 #### Scenario: A relocate into a subfolder
 
-- **GIVEN** the source `/a/x` of project `p1`, and the source `/a/b/x` of project `p2`
+- **GIVEN** the items `/a/x` and `/a/b/x` of one source
 - **WHEN** `relocateAnchors` moves the prefix `/a` to `/a/b`
-- **THEN** the two sources keep their ids at `/a/b/x` and `/a/b/b/x`, and no source merges
-
-#### Scenario: A merge keeps the earlier attach
-
-- **GIVEN** project `p1` with a link to `/m/old/x` from the time 100 and to `/m/new/x` from the time 50
-- **WHEN** `relocateAnchors` moves the prefix `/m/old` to `/m/new`
-- **THEN** the link of `p1` to `/m/new/x` has `attached_at` 50
+- **THEN** the two items keep their entries at `/a/b/x` and `/a/b/b/x`, and no item becomes a tombstone
 
 #### Scenario: A relocate refuses the root
 
-- **GIVEN** the sources `/` and `/data/x`
+- **GIVEN** the items `/data/x` and `C:\data\x`
 - **WHEN** `relocateAnchors` runs with the prefix `/` to `/data`, with the prefix `/data` to `/`, with the prefix `C:\` to `D:\x`, and with the prefix `\\srv\share` to `D:\x`
-- **THEN** each gives `{ type: "root_prefix" }`, and no anchor row and no source changes
+- **THEN** each gives `{ type: "root_prefix" }`, and no anchor row and no item changes
 
 #### Scenario: A relocate refuses a prefix that is not canonical
 
-- **GIVEN** the sources `/data` and `/data/x`
+- **GIVEN** the item `/data/x`
 - **WHEN** `relocateAnchors` runs with the prefix `/data/` to `/archive`, and with the prefix `/data` to `/archive/`
-- **THEN** each gives `{ type: "non_canonical_prefix" }` with the refused prefix, and no anchor row and no source changes
+- **THEN** each gives `{ type: "non_canonical_prefix" }` with the refused prefix, and no anchor row and no item changes
+
+#### Scenario: A relocate refuses two forms
+
+- **GIVEN** the item `/data/x`
+- **WHEN** `relocateAnchors` runs with the prefix `/data` to `D:\data`
+- **THEN** it gives `{ type: "mixed_prefix_forms" }`, and no anchor row and no item changes
 
 ### Requirement: Bulk helpers for the prune
 
@@ -250,13 +320,13 @@ The system MUST give `deleteAnalysesForAnchor(anchorId)`, which `prune` uses. It
 
 - **GIVEN** a dead anchor that homes two analyses
 - **WHEN** `deleteAnalysesForAnchor(anchorId)` runs
-- **THEN** it returns 2, and no source changes
+- **THEN** it returns 2, and no source and no item changes
 
 ## MODIFIED Requirements
 
 ### Requirement: Entity insert functions do not mint ids
 
-`insertAnchor` and `insertAnalysis` SHALL persist the fully-formed entity passed by the caller and return it, minting no ids in this layer (the caller mints inline with `randomUUIDv7()`). The caller SHALL also mint the id of the folder project that `insertAnalysis` can make, and the id of each new source that `attachSources` can insert.
+`insertAnchor` and `insertAnalysis` SHALL persist the fully-formed entity passed by the caller and return it, minting no ids in this layer (the caller mints inline with `randomUUIDv7()`). The caller SHALL also mint the id of the folder project that `insertAnalysis` can make, the id of the source that `addItems` can insert, and the id of each new item.
 
 #### Scenario: Insert persists the caller-supplied id
 
@@ -266,7 +336,7 @@ The system MUST give `deleteAnalysesForAnchor(anchorId)`, which `prune` uses. It
 
 ### Requirement: Analysis read and write functions
 
-The system MUST give `listAnalyses()`, `listAnalysesByAnchor(anchorId)`, `listAnalysesByProject(projectId)`, `getAnalysis(id)`, `insertAnalysis(analysis)`, `renameAnalysis(id, name)`, `updateAnalysisProject(id, projectId)`, `recordAnalysisActivity(id, atMs)`, and `deleteAnalysis(id)`, all returning `Result<…, DbError>`. `projectId` MUST be a string in `insertAnalysis` and `updateAnalysisProject`. Each of the two MUST run in one `IMMEDIATE` transaction that reads the row of the named project before it writes, and MUST give `null` on the ok channel when that row is gone. `insertAnalysis` with source paths MUST call the body of `attachSources` inside its own transaction (requirement "An attach holds a project at 64 sources or less"), and on a refusal of the cap MUST roll back, thus write no project, no analysis, and no source. A foreign-key refusal that remains (the anchor) MUST stay a `constraint_violation` of kind `foreign_key`, and MUST NOT read as a missing project. The three list functions MUST order by `created_at` descending. There MUST be no `archiveAnalysis` (no archive feature). `getAnalysis` MUST match the exact id only, never a name or a slug, and MUST give `null` when no row has the id: the local server reads it for an id that a route path carries, where a name hit would be wrong. A reference that a person types still goes through the id-or-name resolver.
+The system MUST give `listAnalyses()`, `listAnalysesByAnchor(anchorId)`, `listAnalysesByProject(projectId)`, `getAnalysis(id)`, `insertAnalysis(analysis)`, `renameAnalysis(id, name)`, `updateAnalysisProject(id, projectId)`, `recordAnalysisActivity(id, atMs)`, and `deleteAnalysis(id)`, all returning `Result<…, DbError>`. `projectId` MUST be a string in `insertAnalysis` and `updateAnalysisProject`. Each of the two MUST run in one `IMMEDIATE` transaction that reads the row of the named project before it writes, and MUST give `null` on the ok channel when that row is gone. `insertAnalysis` with source paths MUST call the body of `addItems` inside its own transaction, and MUST hold no second copy of its statements. A failure of the transaction MUST write no project, no analysis, no source, and no item. A foreign-key refusal that remains (the anchor) MUST stay a `constraint_violation` of kind `foreign_key`, and MUST NOT read as a missing project. The three list functions MUST order by `created_at` descending. There MUST be no `archiveAnalysis` (no archive feature). `getAnalysis` MUST match the exact id only, never a name or a slug, and MUST give `null` when no row has the id: the local server reads it for an id that a route path carries, where a name hit would be wrong. A reference that a person types still goes through the id-or-name resolver.
 
 The `last_activity_at` column of an analysis MUST never be lower than its `updated_at`. `insertAnalysis` MUST write `last_activity_at` equal to `created_at`. Each write that sets `updated_at` of an analysis row MUST raise `last_activity_at` to at least that time in the same statement: `renameAnalysis` and `updateAnalysisProject`. `recordAnalysisActivity(id, atMs)` MUST be one `UPDATE … SET last_activity_at = MAX(last_activity_at, ?) WHERE id = ?`. It MUST leave `updated_at` as it is, and it MUST return the rows-changed count (`0` when no such analysis exists).
 
@@ -298,11 +368,17 @@ The `last_activity_at` column of an analysis MUST never be lower than its `updat
 - **WHEN** `insertAnalysis` runs with the project `p1` and that anchor
 - **THEN** it gives a `constraint_violation` of kind `foreign_key`, not `null`
 
-#### Scenario: A creation above the limit writes nothing
+#### Scenario: A creation with source paths makes the source
 
 - **GIVEN** an anchor with no folder project
-- **WHEN** `insertAnalysis` runs with no named project and 65 distinct source paths
-- **THEN** it gives `{ type: "too_many_sources", current: 0, requested: 65 }` on the ok channel, and no project, no analysis, and no source is new
+- **WHEN** `insertAnalysis` runs with no named project and the source paths `/a/x/counts.csv` and `/b/y/counts.csv`
+- **THEN** the new project has one source with the entries `counts.csv` and `y/counts.csv`
+
+#### Scenario: A failed creation writes no item
+
+- **GIVEN** project `p1`, and an anchor row that a prune deleted
+- **WHEN** `insertAnalysis` runs with the project `p1`, that anchor, and the source path `/data/x`
+- **THEN** it gives a `constraint_violation` of kind `foreign_key`, and no source and no item of `p1` is new
 
 #### Scenario: An id lookup never matches a name
 
@@ -317,7 +393,9 @@ The `last_activity_at` column of an analysis MUST never be lower than its `updat
 
 ### Requirement: Paged reads serve the lists of the local server
 
-The system MUST give one paged read for each list that the local server gives: `listAnalysisPage({ projectId, sort, limit, offset })`, `listProjectPage({ limit, offset })`, `listSourcesOfProject(projectId, channel, { limit, offset })`, and `listPins({ limit, offset })`, each returning one page and the count of all rows of the filter. `listAnalysisPage` MUST give each analysis with the cached path of its anchor and its `last_activity_at`. It MUST keep an analysis whose anchor row is gone, with a `null` path. `listProjectPage` MUST give each project with its analysis count in the same statement, never one count query for each project. The project page, and the analysis page with the sort `created`, MUST order newest first by `created_at`. The analysis page with the sort `activity` MUST order newest first by `last_activity_at`, through the index of that column. The pin page MUST order oldest first by `created_at`. Each order MUST break a tie with `id`, so two pages never overlap. `listSourcesOfProject` MUST order newest first by `attached_at` and then by the source id, MUST give each source with its `attached_at`, the `source_states` row, and the counts of the report of the channel (`json_extract(report, '$.counts')`), and no path of the report, and MUST keep a source with no row of the channel, with no state. It MUST sort and page the links of the project before it joins a source, a state, or a report, thus it reads the reports of the page only.
+The system MUST give one paged read for each list that the local server gives: `listAnalysisPage({ projectId, sort, limit, offset })`, `listProjectPage({ limit, offset })`, `listItems(projectId, { limit, offset })`, and `listPins({ limit, offset })`, each returning one page and the count of all rows of the filter. `listAnalysisPage` MUST give each analysis with the cached path of its anchor and its `last_activity_at`. It MUST keep an analysis whose anchor row is gone, with a `null` path. `listProjectPage` MUST give each project with its analysis count in the same statement, never one count query for each project. The project page, and the analysis page with the sort `created`, MUST order newest first by `created_at`. The analysis page with the sort `activity` MUST order newest first by `last_activity_at`, through the index of that column. The pin page MUST order oldest first by `created_at`. Each order MUST break a tie with `id`, so two pages never overlap. `listItems` MUST give at most 200 items of the Local files source of the project, in the order of `entry_key`. It MUST sort and skip the offset on the partial `idx_source_items_live`, thus a tombstone costs a page nothing,, with no temporary B-tree, before it joins the rows of the page. It MUST give each live item with its id, its `created_at`, its path, its entry, its kind, and its row of `source_item_states`: the state, the rule, the reason, and the counts. It MUST read no report. The state MUST be NULL for an item with no pass. A project with no source MUST give no item and a total of 0.
+
+The system MUST give `getProjectSource(projectId)`: the Local files source of the project with its count of live items, its `source_states` row, and the counts of its report (`json_extract(report, '$.counts')`), and no path of the report, in one statement. It MUST give `null` when the project has no source, and MUST give a source with no state row with no state.
 
 The system MUST give `getProjectWithCount(id)`. It gives the project with exactly this id and its analysis count in one statement, or `null` when no row has the id. A name MUST NOT match.
 
@@ -351,28 +429,33 @@ The system MUST give `getProjectWithCount(id)`. It gives the project with exactl
 - **WHEN** `listPins({ limit: 1, offset: 0 })` runs
 - **THEN** it returns the pin of `/b` and a total of 2
 
-#### Scenario: A source page reads the state of one channel
+#### Scenario: An item page reads the state of each item
 
-- **GIVEN** project `p1` with sources `s1` and `s2`, a `production` row for `s1` only, and a `development` row for `s2` only
-- **WHEN** `listSourcesOfProject(p1, "production", { limit: 10, offset: 0 })` runs
-- **THEN** it returns `s1` with its state and `s2` with no state, and a total of 2
+- **GIVEN** the source of `p1` with the items of the entries `a`, `b`, and `c`, a row of `a` with the state `refused`, a row of `b` with the state `unreachable` and its reason, no row of `c`, and a tombstone of the entry `d`
+- **WHEN** `listItems(p1, { limit: 10, offset: 0 })` runs
+- **THEN** it returns `a` with its rule, `b` with its reason, and `c` with no state, and a total of 3
 
-#### Scenario: A source page gives the newest attach first
+#### Scenario: An item page follows the key
 
-- **GIVEN** project `p1` with source `s1` attached at `T`, and source `s2` attached at `T + 1`
-- **WHEN** `listSourcesOfProject(p1, "production", { limit: 10, offset: 0 })` runs
-- **THEN** it returns `s2`, then `s1`
+- **GIVEN** the source of `p1` with the items of the entries `b`, `A`, and `c`
+- **WHEN** `listItems(p1, { limit: 2, offset: 0 })` runs
+- **THEN** it returns `A`, then `b`, and a total of 3
 
-#### Scenario: A source page gives the counts of the report only
+#### Scenario: An item page has a bound
 
-- **GIVEN** project `p1` with source `s1`, whose `production` report holds its counts and 100 skipped paths
-- **WHEN** `listSourcesOfProject(p1, "production", { limit: 10, offset: 0 })` runs
-- **THEN** the row of `s1` holds the counts of the report and no path of it
+- **WHEN** `listItems(p1, { limit: 500, offset: 0 })` runs on a source of 1,000 items
+- **THEN** it returns 200 items
 
-#### Scenario: A source page sorts only the links
+#### Scenario: An item page needs no sort and reads no report
 
-- **WHEN** `EXPLAIN QUERY PLAN` runs on the page statement of `listSourcesOfProject`
-- **THEN** its one `USE TEMP B-TREE FOR ORDER BY` is in the subquery of `project_sources`, and the searches of `source_states` and `source_reports` come after that subquery
+- **WHEN** `EXPLAIN QUERY PLAN` runs on the page statement of `listItems`
+- **THEN** the plan searches `idx_source_items_live` in a co-routine, has no `USE TEMP B-TREE`, and reads no `source_reports`
+
+#### Scenario: The source of a project
+
+- **GIVEN** project `p1` with no source, and project `p2` with a source of 3 live items, 1 tombstone, and no state row
+- **WHEN** `getProjectSource(p1)` and `getProjectSource(p2)` run
+- **THEN** the first gives `null`, and the second gives the source with the item count 3 and no state
 
 ## REMOVED Requirements
 
@@ -380,10 +463,10 @@ The system MUST give `getProjectWithCount(id)`. It gives the project with exactl
 
 **Reason**: Migration 14 drops `analysis_inputs`.
 
-**Migration**: Requirement "Source read and write functions".
+**Migration**: Requirement "Item read and write functions".
 
 ### Requirement: Bulk helpers for recovery
 
-**Reason**: `relocateRawInputPrefix` goes with `analysis_inputs`. Requirement "A relocate moves the sources, and a heal does not" replaces it, and requirement "Bulk helpers for the prune" keeps `deleteAnalysesForAnchor`.
+**Reason**: `relocateRawInputPrefix` goes with `analysis_inputs`. Requirement "A relocate moves the items, and a heal does not" replaces it, and requirement "Bulk helpers for the prune" keeps `deleteAnalysesForAnchor`.
 
 **Migration**: None.
