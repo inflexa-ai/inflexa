@@ -49,4 +49,6 @@ export type CompactionPolicy = CompactionRules & {
     readonly keepFirstTurn: boolean;
     /** The context records that come after a new marker, for the view that starts at the marker. */
     readonly recordsAfter: (view: readonly LoopMessage[]) => Promise<readonly LoopMessage[]>;
+    /** Optional best-effort hook invoked with the newly produced observations of a pass (for silent memory extraction). */
+    readonly onObserved?: (args: { readonly observations: string; readonly compactionId: string }) => Promise<void>;
 };

@@ -376,6 +376,7 @@ function workflowInput(
         threadId: string | null;
         runSession: ExecuteAnalysisInput["runSession"];
         synthesisEnabled: boolean;
+        runMode: "plan" | "adhoc";
         setup: RunSetupSnapshot;
     },
 ): ExecuteAnalysisInput {
@@ -392,10 +393,11 @@ function workflowInput(
         setup: args.setup,
         runSession: args.runSession,
         synthesisEnabled: args.synthesisEnabled,
+        runMode: args.runMode,
         // A stored plan with no brief, and an ad hoc plan, give the run agent the request with no latitude to change a step.
         runnerBrief:
             plan.runner_brief ??
-            defaultRunnerBrief(plan.request ?? (args.synthesisEnabled ? plan.analytical_narrative : (plan.steps[0]?.question ?? plan.analytical_narrative))),
+            defaultRunnerBrief(plan.request ?? (args.runMode === "plan" ? plan.analytical_narrative : (plan.steps[0]?.question ?? plan.analytical_narrative))),
     };
 }
 
@@ -635,7 +637,8 @@ async function launchReservedRun(deps: LaunchPlanRunDeps, args: LaunchTailArgs):
         analysisId,
         threadId,
         runSession,
-        synthesisEnabled: args.mode === "plan",
+        synthesisEnabled: true,
+        runMode: args.mode,
         setup: setup.value,
     });
     try {

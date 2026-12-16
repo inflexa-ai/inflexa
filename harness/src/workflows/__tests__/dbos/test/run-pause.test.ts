@@ -44,7 +44,7 @@ import { withTransaction } from "../../../../lib/db-result.js";
 import type { GateFailure } from "../../../../lib/hooks.js";
 import { unwrapOrThrow } from "../../../../lib/result.js";
 import { insertRunAgent, runAgentThreadIdOf, stepThreadIdOf } from "../../../../state/agent-instances.js";
-import { createWorkingMemory } from "../../../../memory/working-memory.js";
+import { createPostgresMemory } from "../../../../memory/postgres-memory.js";
 import { unusedChatProvider } from "../../../../providers/__fixtures__/chat-provider.js";
 import type { SandboxClient } from "../../../../sandbox/client.js";
 import { fakeLeases, leaseOverClient } from "../../../../sandbox/__fixtures__/leases.js";
@@ -167,7 +167,7 @@ function parentDeps(current: RunCase): ExecuteAnalysisDeps {
         sandboxStepCallable: sandboxStep,
         resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
         resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-        workingMemory: createWorkingMemory(rig.pool),
+        memory: createPostgresMemory({ pool: rig.pool, resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot) }),
         synthesisModel: "test-model",
         runCharge: current.runCharge,
         runAuthorizer: {

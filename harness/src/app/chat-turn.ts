@@ -29,7 +29,9 @@ import { deriveThreadTitle } from "../memory/derive-thread-title.js";
 import { conversationRecordTurn, createThreadHistory, type ConversationTurn, type TurnClose, type TurnItems } from "../memory/thread-history.js";
 import { createThreadStore, type ThreadType } from "../memory/thread-store.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
-import { createWorkingMemory } from "../memory/working-memory.js";
+import { extractMemoryFromObservations } from "../memory/observer-extract.js";
+import { resolveOrgIdOf, type MemoryPort, type ResolveOrgId } from "../memory/port.js";
+import { createPostgresMemory } from "../memory/postgres-memory.js";
 import { findProviderError, modelFailureOf } from "../providers/errors.js";
 import { CONVERSATION_PROMPT_CACHE } from "../providers/prompt-cache.js";
 import type { ChatProvider, PromptCachePolicy } from "../providers/types.js";
@@ -62,6 +64,10 @@ export type PrepareChatTurnDeps = {
     readonly provenance?: ProvenanceSeam;
     /** The read view of a session, which gives the project map of each turn. */
     readonly resolveProjectView: ResolveProjectView;
+    /** Optional memory port. Omitted falls back to the Postgres realization over `pool`. */
+    readonly memory?: MemoryPort;
+    /** Optional organization id resolver for user-in-organization preference memory. Unbound fails closed. */
+    readonly resolveOrgId?: ResolveOrgId;
 };
 
 export type PrepareChatTurnParams = {
@@ -108,14 +114,18 @@ export async function prepareChatTurn(deps: PrepareChatTurnDeps, params: Prepare
     if (opened.kind !== "ok") return opened;
     const { pool } = deps;
     const { analysisId, threadId, userInput } = params;
+    const memory = deps.memory ?? createPostgresMemory({ pool, logger: deps.logger });
+    const orgId = await resolveOrgIdOf(deps.resolveOrgId, session);
     const assembled = await assembleMessages({
         threadId,
         threadType: opened.threadType,
         analysisId,
+        userId: session.identity.user,
+        orgId,
         userInput,
         ...(await readTurnContext(deps, session, threadId)),
         history: createThreadHistory(pool),
-        workingMemory: createWorkingMemory(pool),
+        memory,
         logger: deps.logger,
     });
 
@@ -446,11 +456,13 @@ export async function runOpenTurn(
     };
     // A turn workflow from before the observation log recorded no pass, thus it runs with no policy.
     const observes = !DBOS.isInWorkflow() || (await DBOS.patch(OBSERVATION_LOG_PATCH));
+    const extractsMemory = observes && (!DBOS.isInWorkflow() || (await DBOS.patch(MEMORY_OBSERVER_EXTRACT_PATCH)));
     const compaction = observes
         ? compactionPolicy(deps, provider, session, turn, prepared, agent, {
               cold: isColdStart(prepared.lastActivityAt, params.startedAtMs, params.promptCache ?? CONVERSATION_PROMPT_CACHE),
               date: observationDate(params.startedAtMs),
               middleware: transport.passMiddleware,
+              extractsMemory,
           })
         : undefined;
     let outcome: ChatTurnOutcome;
@@ -556,6 +568,9 @@ export function userTextOf(message: ModelMessage): string {
 /** The patch of the passes of the observation log in the body of a turn workflow. */
 const OBSERVATION_LOG_PATCH = "observation-log";
 
+/** The patch of post-observation silent memory extraction in the body of a turn workflow. */
+const MEMORY_OBSERVER_EXTRACT_PATCH = "memory-observer-extract";
+
 const PROMPT_CACHE_TTL_MS = { "5m": 5 * 60_000, "1h": 3_600_000 } as const;
 
 /** A start after the prompt cache of the thread expired. A thread with no row has no cache to expire. */
@@ -586,21 +601,63 @@ function providerOfThread(hostProvider: ChatProvider, model: string | null, thre
 function compactionPolicy(
     deps: RunChatTurnDeps,
     provider: ChatProvider,
-    session: ViewSession,
+    session: RequestSession,
     { analysisId, threadId }: { readonly analysisId: string; readonly threadId: string },
     { threadType }: { readonly threadType: ThreadType },
     agent: AgentDefinition,
-    turn: Pick<CompactionPolicy, "cold" | "date" | "middleware">,
+    turn: Pick<CompactionPolicy, "cold" | "date" | "middleware"> & { readonly extractsMemory: boolean },
 ): CompactionPolicy | undefined {
     if (agent.compaction === undefined) return undefined;
-    const workingMemory = createWorkingMemory(deps.pool);
+    const { extractsMemory, ...turnPass } = turn;
+    const memory =
+        deps.memory ??
+        createPostgresMemory({
+            pool: deps.pool,
+            observer: deps.observer,
+            usageRecorder: deps.usageRecorder,
+            logger: deps.logger,
+        });
     return {
         // The capabilities are read for each turn, because a host can switch the model of the conversation between turns.
         ...rulesForContextWindow(agent.compaction, provider.capabilities.contextWindow),
-        ...turn,
+        ...turnPass,
         observer: deps.observer,
         keepFirstTurn: threadType === "report",
-        recordsAfter: async (view) => contextRecordsFor({ threadType, analysisId, workingMemory, ...(await readTurnContext(deps, session, threadId)) }, view),
+        recordsAfter: async (view) => {
+            const orgId = await resolveOrgIdOf(deps.resolveOrgId, session);
+            return contextRecordsFor(
+                {
+                    threadId,
+                    threadType,
+                    analysisId,
+                    userId: session.identity.user,
+                    orgId,
+                    session,
+                    userInput: "",
+                    memory,
+                    ...(await readTurnContext(deps, session, threadId)),
+                },
+                view,
+            );
+        },
+        onObserved:
+            threadType === "report" || !extractsMemory
+                ? undefined
+                : async ({ observations, compactionId }) => {
+                      const orgId = await resolveOrgIdOf(deps.resolveOrgId, session);
+                      await extractMemoryFromObservations(
+                          { memory, observer: deps.observer, usageRecorder: deps.usageRecorder, logger: deps.logger },
+                          {
+                              observations,
+                              analysisId,
+                              chatId: threadId,
+                              userId: session.identity.user,
+                              orgId,
+                              session,
+                              compactionId,
+                          },
+                      );
+                  },
     };
 }
 

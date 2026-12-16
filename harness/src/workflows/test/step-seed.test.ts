@@ -13,11 +13,12 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Pool } from "pg";
-import { okAsync } from "neverthrow";
+import { errAsync, okAsync } from "neverthrow";
 
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import { createNoopRunCharge } from "../../billing/noop-run-charge.js";
-import { createWorkingMemory, type WorkingMemory } from "../../memory/working-memory.js";
+import type { MemoryEntryWithState, MemoryPort } from "../../memory/port.js";
+import { createPostgresMemory } from "../../memory/postgres-memory.js";
 import { unusedChatProvider } from "../../providers/__fixtures__/chat-provider.js";
 import { ANALYSIS_MEMORY_HEADING } from "../../prompts/briefing.js";
 import type { DataProfileResult } from "../../state/data-profile.js";
@@ -63,16 +64,38 @@ async function writeStepSummary(workspaceRoot: string, stepId: string, markdown:
     await writeFile(join(dir, "summary.md"), markdown, "utf8");
 }
 
+type FakeMemoryEntries = readonly MemoryEntryWithState[];
+
 type FakeState = {
     /** `cortex_analysis_state.data_profile_result` for this analysis. */
     readonly profile?: DataProfileResult;
     /** `cortex_artifacts` step-output rows, keyed by step id. */
     readonly artifactsByStep?: Record<string, Array<{ path: string; file_type: string | null }>>;
-    /** `cortex_working_memory.data` for this analysis. A mutable holder, thus a test can edit it between two dispatches. */
-    readonly memory?: { current: WorkingMemory | undefined };
-    /** Make the working-memory read fail at the driver. */
+    /** Analysis memory entries. A mutable holder, thus a test can edit it between two dispatches. */
+    readonly memory?: { current: FakeMemoryEntries | undefined };
+    /** Make the memory read fail at the driver. */
     readonly memoryReadFails?: boolean;
 };
+
+function fakeMemoryPort(state: FakeState): MemoryPort {
+    const unused = (): never => {
+        throw new Error("not exercised in step-seed tests");
+    };
+    return {
+        write: unused,
+        readTurn: unused,
+        readView: unused,
+        recall: (input) => {
+            if (state.memoryReadFails) {
+                return errAsync({ type: "query_failed", op: "memory.loadAnalysisEntries", cause: new Error("connection refused") });
+            }
+            const entries = state.memory?.current ?? [];
+            const typeFilter = input.types === undefined ? undefined : new Set(input.types);
+            const hits = entries.filter((entry) => typeFilter === undefined || typeFilter.has(entry.type)).map((entry) => ({ entry, score: 1 }));
+            return okAsync({ kind: "analysis", hits });
+        },
+    };
+}
 
 function fakePool(state: FakeState): Pool {
     // The state queries pass a config object; the working-memory store passes the text and the values apart.
@@ -140,22 +163,37 @@ function deps(workspaceRoot: string, state: FakeState = {}, knowledge?: Knowledg
             suspend: () => okAsync(undefined),
             renew: () => okAsync(undefined),
         },
-        workingMemory: createWorkingMemory(pool),
+        memory: fakeMemoryPort(state),
         templateSource: knowledge,
     };
 }
 
-function memoryRow(overrides: Partial<WorkingMemory> = {}): WorkingMemory {
+function memoryEntry(overrides: Partial<MemoryEntryWithState> & Pick<MemoryEntryWithState, "id" | "type" | "text">): MemoryEntryWithState {
     return {
-        goal: "MEMORY_GOAL",
-        constraints: [
-            { id: "c1", text: "USER_RULE", origin: "user" },
-            { id: "c2", text: "AGENT_RULE", origin: "agent" },
-        ],
-        hypotheses: [{ id: "h1", text: "HYPOTHESIS_TEXT" }],
-        findings: { "run-0": [{ id: "f1", text: "FINDING_TEXT" }] },
+        seq: 1,
+        author: { kind: "person", id: "user-1" },
+        at: "2026-12-17T00:00:00.000Z",
+        confidence: "high",
+        links: [],
+        origin: "chat",
+        state: "active",
+        confirmed: false,
         ...overrides,
     };
+}
+
+function memoryEntries(overrides?: { readonly goal?: string; readonly constraints?: readonly MemoryEntryWithState[] }): FakeMemoryEntries {
+    const goal = overrides?.goal ?? "MEMORY_GOAL";
+    const constraints = overrides?.constraints ?? [
+        memoryEntry({ id: "c1", seq: 2, type: "constraint", text: "USER_RULE", author: { kind: "person", id: "user-1" } }),
+        memoryEntry({ id: "c2", seq: 3, type: "constraint", text: "AGENT_RULE", author: { kind: "agent", id: "conversation-agent" } }),
+    ];
+    return [
+        ...(goal.length > 0 ? [memoryEntry({ id: "g1", seq: 1, type: "goal", text: goal })] : []),
+        ...constraints,
+        memoryEntry({ id: "h1", seq: 4, type: "hypothesis", text: "HYPOTHESIS_TEXT" }),
+        memoryEntry({ id: "f1", seq: 5, type: "finding", text: "FINDING_TEXT", links: [{ relation: "from_run", target: "run-0" }] }),
+    ];
 }
 
 function planStep(id: string, dependsOn: readonly string[] = [], grounding?: AnalysisStep["grounding"]): AnalysisStep {
@@ -425,7 +463,7 @@ describe("composeStepSeed", () => {
             input: input([planStep("T1S1")]),
             stepId: "T1S1",
             runId: RUN_ID,
-            deps: deps(root, { memory: { current: memoryRow() } }),
+            deps: deps(root, { memory: { current: memoryEntries() } }),
         });
 
         expect(seed).toContain("## Analysis memory (read only)");
@@ -446,12 +484,14 @@ describe("composeStepSeed", () => {
 
     it("reads the memory at each dispatch, thus a later step sees an edit made during the run", async () => {
         const root = await makeWorkspace();
-        const memory = { current: memoryRow() };
+        const memory = { current: memoryEntries() };
         const stepDeps = deps(root, { memory });
         const runInput = input([planStep("T1S1"), planStep("T1S2")]);
 
         const { prompt: first } = await composeStepSeed({ input: runInput, stepId: "T1S1", runId: RUN_ID, deps: stepDeps });
-        memory.current = memoryRow({ constraints: [{ id: "c3", text: "EDITED_RULE", origin: "user" }] });
+        memory.current = memoryEntries({
+            constraints: [memoryEntry({ id: "c3", seq: 6, type: "constraint", text: "EDITED_RULE", author: { kind: "person", id: "user-1" } })],
+        });
         const { prompt: second } = await composeStepSeed({ input: runInput, stepId: "T1S2", runId: RUN_ID, deps: stepDeps });
 
         expect(first).toContain("USER_RULE");
@@ -482,7 +522,7 @@ describe("composeStepSeed", () => {
             deps: deps(root, {
                 profile: PROFILE,
                 artifactsByStep: { T1S1: [{ path: "runs/run-1/T1S1/output/de.csv", file_type: "output" }] },
-                memory: { current: memoryRow() },
+                memory: { current: memoryEntries() },
             }),
         };
 
@@ -1072,7 +1112,7 @@ describe("the seed of a step of a project with profiled sources", () => {
 
     /** The deps of the seed over the database of the suite, with a port that gives `view`. */
     function dbDeps(root: string, view: ProjectView): ExecuteAnalysisDeps {
-        return { ...deps(root), pool: db, workingMemory: createWorkingMemory(db), resolveProjectView: () => Promise.resolve(view) };
+        return { ...deps(root), pool: db, memory: createPostgresMemory({ pool: db }), resolveProjectView: () => Promise.resolve(view) };
     }
 
     /** The `## Data orientation` section of a seed, up to the next section. */

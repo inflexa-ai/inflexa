@@ -1,0 +1,226 @@
+/**
+ * `remember` — the conversation agent's quiet, append-only write interface over `MemoryPort.write`.
+ *
+ * Replaces `update_working_memory`. Supports writing typed entries into the shared
+ * analysis memory log (`scope: "analysis"`) and user preferences into the user's
+ * organization scope (`scope: "user"`).
+ *
+ * When the model writes a `goal` (or cites a user turn via `quote`), the tool resolves
+ * `quote` against genuine non-synthetic `user` messages in the current thread and attaches
+ * a verifiable `quote_turn` link (`<threadId>:<seq>`) so an agent cannot adopt a goal
+ * without a person turn stating or accepting it.
+ */
+
+import { err, ok, type Result, type ResultAsync } from "neverthrow";
+import { z } from "zod";
+
+import { analysisScopeOf } from "../../auth/types.js";
+import type { DbError } from "../../lib/db-result.js";
+import { toThrowable } from "../../lib/result.js";
+import {
+    MEMORY_CONFIDENCES,
+    MEMORY_ENTRY_TYPES,
+    MEMORY_LINK_RELATIONS,
+    resolveOrgIdOf,
+    type MemoryLink,
+    type MemoryPort,
+    type ResolveOrgId,
+} from "../../memory/port.js";
+import { defineTool, type Tool, type ToolError } from "../define-tool.js";
+import { durableStepKey } from "../workspace/edit-file.js";
+
+export const MAX_MEMORY_ENTRY_CHARS = 4_000;
+
+const LinkSchema = z.object({
+    relation: z.enum(MEMORY_LINK_RELATIONS),
+    target: z.string().min(1),
+});
+
+const inputSchema = z
+    .object({
+        scope: z
+            .enum(["analysis", "user"])
+            .optional()
+            .default("analysis")
+            .describe(
+                "`analysis` appends a typed entry to the shared analysis memory log (default). " +
+                    "`user` saves a durable personal preference of the user in their organization.",
+            ),
+        type: z
+            .enum(MEMORY_ENTRY_TYPES)
+            .optional()
+            .describe(
+                "Required for scope='analysis': `goal`, `decision`, `constraint`, `hypothesis`, `question`, `finding`, `caveat`, or `deliverable`. Omit for scope='user'.",
+            ),
+        title: z.string().min(1).max(240).optional().describe("Optional short title (useful for findings and deliverables)."),
+        text: z.string().min(1).max(MAX_MEMORY_ENTRY_CHARS).describe("Concise, self-contained text to remember."),
+        confidence: z
+            .enum(MEMORY_CONFIDENCES)
+            .optional()
+            .describe("Confidence level: `high`, `medium`, or `low`. Defaults to `high` for goal/decision/constraint, `medium` otherwise."),
+        origin: z
+            .enum(["user", "agent"])
+            .optional()
+            .describe("Whether the person directly stated this (`user`) or you derived it (`agent`). Defaults to `agent`."),
+        quote: z
+            .string()
+            .min(1)
+            .max(500)
+            .optional()
+            .describe(
+                "REQUIRED when type='goal' (and used when refuting a claim on the user's explicit instruction): " +
+                    "a verbatim excerpt from the user's message in this chat that stated or accepted it. Verified against actual user messages.",
+            ),
+        links: z
+            .array(LinkSchema)
+            .optional()
+            .describe(
+                "Optional typed links to existing entry ids (`supports`, `supersedes`, `refutes`, `answers`, `serves_goal`, `refines`, `drops`, `duplicates`) or a run (`from_run` with runId). " +
+                    "Never invent an entry id or runId.",
+            ),
+        supersedes: z.string().min(1).optional().describe("For scope='user': optional preference id that this preference replaces."),
+        drops: z.string().min(1).optional().describe("For scope='user': optional preference id to retire."),
+    })
+    .refine((d) => d.scope !== "analysis" || d.type !== undefined, {
+        message: "type is required when scope is 'analysis'",
+        path: ["type"],
+    });
+
+type Input = z.infer<typeof inputSchema>;
+
+export type RememberOutput = {
+    readonly ok: true;
+    readonly scope: "analysis" | "user";
+    readonly entryIds: readonly string[];
+};
+
+export type FindQuotedUserTurn = (args: {
+    readonly analysisId: string;
+    readonly threadId: string;
+    readonly quote: string;
+}) => ResultAsync<string | null, DbError>;
+
+export type RememberToolDeps = {
+    readonly memory: MemoryPort;
+    readonly resolveOrgId?: ResolveOrgId;
+    readonly findQuotedUserTurn?: FindQuotedUserTurn;
+    readonly stepKey?: () => string | undefined;
+};
+
+export function createRememberTool(deps: RememberToolDeps): Tool<Input, RememberOutput> {
+    const stepKey = deps.stepKey ?? durableStepKey;
+
+    return defineTool({
+        id: "remember",
+        inline: true,
+        quiet: true,
+        description:
+            "Record a durable item in memory without telling the user. Memory is append-only: never overwrite or delete earlier facts — " +
+            "link a new entry with `supersedes`, `refines`, `drops`, `answers`, `supports`, or `refutes`.\n\n" +
+            '- `scope: "analysis"` (default): shared across all threads of this analysis. Types:\n' +
+            "  - `goal`: the adopted research goal. MUST include `quote` (a verbatim excerpt from the user's message that stated or accepted it); " +
+            "never adopt a goal unilaterally during open-ended exploration.\n" +
+            "  - `constraint`: a binding rule (user-stated or derived).\n" +
+            "  - `decision`: a methodological or analytical choice.\n" +
+            "  - `hypothesis`: an active testable hypothesis.\n" +
+            "  - `question`: an open scientific question.\n" +
+            "  - `finding`: a conclusion (run syntheses are folded automatically; add chat findings only when not already in a run synthesis, and link `from_run` when citing a run).\n" +
+            "  - `caveat`: a limitation or confound.\n" +
+            "  - `deliverable`: a produced artifact status (report, manuscript, table).\n" +
+            '- `scope: "user"`: a durable personal preference of the user in this organization (citation style, preferred format, conventions).',
+        inputSchema,
+        view: {
+            input: (input) => input,
+            result: (_input, result) => result,
+            error: true,
+        },
+        describeCall: (input) => (input.scope === "user" ? "remember user preference" : `remember ${input.type ?? "entry"}`),
+        execute: async (input, ctx): Promise<Result<RememberOutput, ToolError>> => {
+            const scope = analysisScopeOf(ctx.session.scope);
+            const author =
+                input.origin === "user"
+                    ? { kind: "person" as const, id: ctx.session.identity.user, chatId: scope.threadId }
+                    : { kind: "agent" as const, id: ctx.session.provenance.agentId, chatId: scope.threadId };
+
+            if (input.scope === "user") {
+                const orgId = await resolveOrgIdOf(deps.resolveOrgId, ctx.session);
+                if (orgId === undefined) {
+                    return err({
+                        error: "user-level preference memory is unavailable because this runtime has no organization scope configured.",
+                        retryable: false,
+                    });
+                }
+                const written = await deps.memory.write({
+                    scope: { kind: "user", orgId, userId: ctx.session.identity.user },
+                    draft: {
+                        kind: "preference",
+                        text: input.text,
+                        source: input.origin === "user" ? "stated" : "observed",
+                        supersedes: input.supersedes,
+                        drops: input.drops,
+                    },
+                    author,
+                    callKey: stepKey(),
+                    session: ctx.session,
+                });
+                if (written.isErr()) {
+                    if (written.error.type === "memory_access_denied") return err({ error: written.error.reason, retryable: false });
+                    throw toThrowable(written.error);
+                }
+                if (!written.value.accepted) return err({ error: written.value.reason, retryable: true });
+                return ok({ ok: true, scope: "user", entryIds: written.value.entryIds });
+            }
+
+            const entryType = input.type;
+            if (entryType === undefined) return err({ error: "type is required when scope is 'analysis'", retryable: true });
+
+            const links: MemoryLink[] = [...(input.links ?? [])];
+            if (input.quote !== undefined) {
+                if (scope.threadId === undefined || deps.findQuotedUserTurn === undefined) {
+                    return err({
+                        error: "cannot verify `quote` without an active conversation thread.",
+                        retryable: false,
+                    });
+                }
+                const found = await deps.findQuotedUserTurn({
+                    analysisId: scope.analysisId,
+                    threadId: scope.threadId,
+                    quote: input.quote,
+                });
+                if (found.isErr()) throw toThrowable(found.error);
+                if (found.value === null) {
+                    return err({
+                        error: "No genuine user message in this thread contains that quote. Quote the user's exact words that stated or accepted the goal/decision, and do not adopt a goal on your own.",
+                        retryable: true,
+                    });
+                }
+                if (!links.some((link) => link.relation === "quote_turn" && link.target === found.value)) {
+                    links.push({ relation: "quote_turn", target: found.value });
+                }
+            }
+
+            const defaultConfidence = entryType === "goal" || entryType === "decision" || entryType === "constraint" ? "high" : "medium";
+            const written = await deps.memory.write({
+                scope: { kind: "analysis", analysisId: scope.analysisId },
+                draft: {
+                    kind: "entry",
+                    type: entryType,
+                    title: input.title,
+                    text: input.text,
+                    confidence: input.confidence ?? defaultConfidence,
+                    links,
+                    origin: "chat",
+                },
+                author,
+                callKey: stepKey(),
+                session: ctx.session,
+            });
+            if (written.isErr()) {
+                if (written.error.type === "memory_access_denied") return err({ error: written.error.reason, retryable: false });
+                throw toThrowable(written.error);
+            }
+            if (!written.value.accepted) return err({ error: written.value.reason, retryable: true });
+            return ok({ ok: true, scope: "analysis", entryIds: written.value.entryIds });
+        },
+    });
+}

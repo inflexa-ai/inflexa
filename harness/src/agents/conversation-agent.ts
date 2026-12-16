@@ -39,7 +39,9 @@ import { createReadToolOutputTool } from "../tools/read-tool-output.js";
 import type { ExtendAnalysisFarm } from "../sandbox/types.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
-import { createWorkingMemory } from "../memory/working-memory.js";
+import type { MemoryPort, ResolveOrgId } from "../memory/port.js";
+import { createPostgresMemory } from "../memory/postgres-memory.js";
+import { findQuotedUserTurn } from "../memory/postgres-store.js";
 import { createEditIntentStore } from "../state/edit-intents.js";
 import { composeSystemPrompt } from "./system-prompt.js";
 import { renderTurnCap } from "../prompts/briefing.js";
@@ -74,7 +76,7 @@ import {
     createShowFileTool,
 } from "../tools/workspace/index.js";
 import { showUserTool } from "../tools/display/index.js";
-import { createUpdateWorkingMemoryTool } from "../tools/memory/index.js";
+import { createRecallMemoryTool, createRememberTool } from "../tools/memory/index.js";
 import type { EnvironmentStorePaths } from "../config/environment-stores.js";
 import { createListAvailablePackagesTool } from "../tools/sandbox/list-available-packages.js";
 import { createListAvailableRefsTool } from "../tools/sandbox/list-available-refs.js";
@@ -239,6 +241,10 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
     readonly resolveProjectView: ResolveProjectView;
     /** The run agents of the runs, which `send_to_agent` reaches after their run. The assembly gives them. Absent: no message reaches a run agent after its run. */
     readonly runAgent?: RunAgentDeps;
+    /** Optional memory port shared with turns and runs. Defaults to the Postgres realization over `pool`. */
+    readonly memory?: MemoryPort;
+    /** Optional organization id resolver for user-in-organization preference memory. Unbound fails closed. */
+    readonly resolveOrgId?: ResolveOrgId;
 };
 
 /**
@@ -271,7 +277,15 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
         toolOutputStore,
         services,
     } = deps;
-    const workingMemory = createWorkingMemory(pool);
+    const memory =
+        deps.memory ??
+        createPostgresMemory({
+            pool,
+            embedding,
+            resolveWorkspaceRoot: deps.resolveWorkspaceRoot,
+            usageRecorder,
+            logger: deps.logger,
+        });
     // The write path of this agent: coordinates resolve per call from the
     // session's analysis scope, the write prefix is the analysis root, and
     // every successful write emits a `write-file` provenance session event.
@@ -432,6 +446,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
                 anchorSession: deps.anchorReportSession,
                 eyes: deps.eyes,
                 provenance: deps.provenance,
+                memory,
                 logger: deps.logger,
             }),
             // Display.
@@ -455,8 +470,16 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             // writes host-side, exactly as it does for a sandbox agent.
             writeFileTool,
             createEditFileTool({ mutator, workspaceFilesystem: workspaceFs, intents: createEditIntentStore(pool) }),
-            // Working memory.
-            createUpdateWorkingMemoryTool(workingMemory, pool),
+            // Memory.
+            createRememberTool({
+                memory,
+                resolveOrgId: deps.resolveOrgId,
+                findQuotedUserTurn: (args) => findQuotedUserTurn(pool, args),
+            }),
+            createRecallMemoryTool({
+                memory,
+                resolveOrgId: deps.resolveOrgId,
+            }),
             ...Object.values(createSkillTools({ store: equipment.skillStore, skills: equipment.skills })),
             ...equipment.mcp.direct,
             // Host-contributed tools ride the same context and dispatch path as the

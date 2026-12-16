@@ -787,12 +787,18 @@ function openConversation(
     };
 
     /** The new log of a pass over `body`: the observations of each chunk, then a reflection over its budget. */
-    const runPass = async (active: CompactionPolicy, front: string | undefined, body: readonly LoopMessage[]): Promise<PassReply> => {
+    const runPass = async (
+        active: CompactionPolicy,
+        front: string | undefined,
+        body: readonly LoopMessage[],
+    ): Promise<PassReply & { readonly newObservations?: string }> => {
         let current = front === undefined ? undefined : bounded(front);
         let observed = false;
+        const addedChunks: string[] = [];
         for (const chunk of observationChunks(body)) {
             const reply = await passRequest(active, passAgent(agent.id, "observer", active.observer.model), observerRequest(current, chunk));
             if (reply.kind !== "text") return reply;
+            addedChunks.push(reply.text);
             // The bound holds before each request, thus the log and the next chunk fit the window of the observer.
             current = bounded(appendObservations(current, active.date, reply.text));
             observed = true;
@@ -809,7 +815,7 @@ function openConversation(
                 log.warn("the reflection gave no shorter log, thus the pass keeps the log that it got", fields);
             }
         }
-        return { kind: "text", text: current };
+        return { kind: "text", text: current, newObservations: addedChunks.join("\n\n") };
     };
 
     /** The result of the run when an abort ends the pass, or `undefined` when the run continues. */
@@ -842,6 +848,13 @@ function openConversation(
                 });
                 passesStopped = true;
                 return undefined;
+            }
+            if (active.onObserved !== undefined && passed.newObservations !== undefined && passed.newObservations.trim().length > 0) {
+                try {
+                    await active.onObserved({ observations: passed.newObservations, compactionId: id });
+                } catch (cause) {
+                    log.warn("post-observation memory extraction failed", { compactionId: id, ...log.errorFields(cause) });
+                }
             }
             const markerOf = (durationMs: number): LoopMessage =>
                 observationMarkerMessage(passed.text, { kind: "observation", id, tokensBefore, durationMs, trigger });

@@ -23,7 +23,7 @@ import { decisionsOf } from "../../../../state/run-decisions.js";
 import { defaultKindRegistry, renderItems } from "../../../../inbox/kinds.js";
 import { putItem, takeItems } from "../../../../inbox/items.js";
 import { unwrapOrThrow } from "../../../../lib/result.js";
-import { createWorkingMemory } from "../../../../memory/working-memory.js";
+import { createPostgresMemory } from "../../../../memory/postgres-memory.js";
 import { unusedChatProvider } from "../../../../providers/__fixtures__/chat-provider.js";
 import type { AnalysisStep } from "../../../../schemas/workflow-state.js";
 import { insertRun, upsertAnalysis } from "../../../../state/index.js";
@@ -93,7 +93,7 @@ function parentDeps(current: RunCase): ExecuteAnalysisDeps {
         sandboxStepCallable: sandboxStep,
         resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
         resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-        workingMemory: createWorkingMemory(rig.pool),
+        memory: createPostgresMemory({ pool: rig.pool, resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot) }),
         synthesisModel: "test-model",
         runCharge: { open: () => okAsync(undefined), close: () => okAsync(undefined) },
         runAuthorizer: {

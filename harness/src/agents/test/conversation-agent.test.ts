@@ -171,7 +171,7 @@ describe("createConversationAgent", () => {
         expect(prompt).toContain(
             "In your reply, do not write a run id, a plan id, or another id of the platform, and do not list the steps of a plan or a run",
         );
-        expect(prompt).toContain("Do not tell the user that you wrote the working memory, that the conversation was compacted, or that the data was profiled");
+        expect(prompt).toContain("Do not tell the user that you wrote the analysis memory, that the conversation was compacted, or that the data was profiled");
         expect(prompt).toContain("a title of 3 to 8 words that names the task");
     });
 
@@ -200,7 +200,8 @@ describe("createConversationAgent", () => {
             "render_template",
             "write_file",
             "edit_file",
-            "update_working_memory",
+            "remember",
+            "recall_memory",
             "inspect_run",
             "inspect_data_profile",
             "execute_analysis",

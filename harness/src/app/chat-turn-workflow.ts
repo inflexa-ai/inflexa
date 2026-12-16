@@ -28,7 +28,8 @@ import { unwrapOrThrow } from "../lib/result.js";
 import { createConversationDisplayRecorder } from "../memory/conversation-display-recorder.js";
 import { createThreadHistory } from "../memory/thread-history.js";
 import { createThreadStore, type ThreadType } from "../memory/thread-store.js";
-import { createWorkingMemory } from "../memory/working-memory.js";
+import { resolveOrgIdOf } from "../memory/port.js";
+import { createPostgresMemory } from "../memory/postgres-memory.js";
 import type { PromptCachePolicy } from "../providers/types.js";
 import { closeOpenTurnRecords, recordThreadProject, releaseThreadOfTurn } from "../state/active-turns.js";
 import {
@@ -88,7 +89,7 @@ import {
 import { CHAT_STREAM_KEY, createTurnStreamWriter, readChatTurn, type TurnFrame, type TurnStreamWriter } from "../loop/chat-stream.js";
 import { credentialGuard, liveAuth, turnCredentials, withRootTurn, type CredentialFor } from "../loop/turn-credentials.js";
 import { assembleMessages, loadHistoryView, sanitizedUserMessage } from "./message-assembly.js";
-import { analysisScopeOf } from "../auth/types.js";
+import { analysisScopeOf, type RequestSession } from "../auth/types.js";
 import type { MoveFileIndexToScope } from "../tasks/file-index-move.js";
 
 /** The name of the turn workflow. */
@@ -843,14 +844,27 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
     const opening = await DBOS.runStep(
         async () => {
             const endSeq = unwrapOrThrow(await history.latestSeq(input.threadId)) ?? -1;
+            const memory =
+                deps.memory ??
+                createPostgresMemory({
+                    pool: deps.pool,
+                    observer: deps.observer,
+                    usageRecorder: deps.usageRecorder,
+                    logger: deps.logger,
+                });
+            const agentSession: RequestSession = { ...session, provenance: rootSource };
+            const orgId = await resolveOrgIdOf(deps.resolveOrgId, agentSession);
             const assembled = await assembleMessages({
                 threadId: input.threadId,
                 threadType: input.threadType,
                 analysisId: input.analysisId,
+                userId: input.userId,
+                orgId,
+                session: agentSession,
                 userInput: input.userText,
                 ...(await readTurnContext(deps, session, input.threadId)),
                 history,
-                workingMemory: createWorkingMemory(deps.pool),
+                memory,
                 logger: deps.logger,
                 throughSeq: endSeq,
             });

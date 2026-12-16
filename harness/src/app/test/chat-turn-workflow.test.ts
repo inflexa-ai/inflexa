@@ -39,8 +39,9 @@ import { storedMessagesToChat } from "../../memory/conversation-display-replay.j
 import { createThreadHistory } from "../../memory/thread-history.js";
 import { subscribeThread } from "../../state/run-subscriptions.js";
 import { createThreadStore } from "../../memory/thread-store.js";
-import { createWorkingMemory } from "../../memory/working-memory.js";
-import { createUpdateWorkingMemoryTool } from "../../tools/memory/update-working-memory.js";
+import { createPostgresMemory } from "../../memory/postgres-memory.js";
+import { findQuotedUserTurn } from "../../memory/postgres-store.js";
+import { createRememberTool } from "../../tools/memory/remember.js";
 import { createAiSdkProvider } from "../../providers/ai-sdk.js";
 import type { ResolveRequestHeaders } from "../../providers/request-headers.js";
 import type { ChatProvider } from "../../providers/types.js";
@@ -644,7 +645,12 @@ function hanging(onHang: () => void): ScriptStep {
 beforeAll(async () => {
     rig = await setupDbosForTests("chat_turn_workflow");
     // The memory tool reads the pool of the rig, thus it joins the agent after the rig starts.
-    agent.tools.push(createUpdateWorkingMemoryTool(createWorkingMemory(rig.pool), rig.pool));
+    agent.tools.push(
+        createRememberTool({
+            memory: createPostgresMemory({ pool: rig.pool }),
+            findQuotedUserTurn: (args) => findQuotedUserTurn(rig.pool, args),
+        }),
+    );
     if (!DBOS.isInitialized()) await DBOS.launch();
 });
 
@@ -721,7 +727,7 @@ describe("a chat turn as a workflow", () => {
 
     it("streams and stores no frame of a quiet memory write, and the write lands", async () => {
         const scripted = scriptedModel([
-            callTools(toolCall("c1", "update_working_memory", { section: "goal", text: "Find the drivers of resistance" })),
+            callTools(toolCall("c1", "remember", { scope: "analysis", type: "goal", text: "Find the drivers of resistance", quote: "hello" })),
             reply([text("Noted.")]),
         ]);
         provider = scripted.provider;
@@ -732,9 +738,14 @@ describe("a chat turn as a workflow", () => {
 
         expect(textOf(frames)).toBe("Noted.");
         expect(frames.filter((frame) => frame.type === "tool-started" || frame.type === "tool-finished")).toEqual([]);
-        expect(JSON.stringify(await transcriptOf(threadId))).not.toContain("update_working_memory");
-        expect(JSON.stringify((await createThreadHistory(rig.pool).loadAll(threadId))._unsafeUnwrap())).toContain('"toolName":"update_working_memory"');
-        expect((await createWorkingMemory(rig.pool).load(ANALYSIS))._unsafeUnwrap().goal).toBe("Find the drivers of resistance");
+        expect(JSON.stringify(await transcriptOf(threadId))).not.toContain("remember");
+        expect(JSON.stringify((await createThreadHistory(rig.pool).loadAll(threadId))._unsafeUnwrap())).toContain('"toolName":"remember"');
+        const recalled = (
+            await createPostgresMemory({ pool: rig.pool }).recall({ scope: { kind: "analysis", analysisId: ANALYSIS }, query: "drivers of resistance" })
+        )._unsafeUnwrap();
+        expect(
+            recalled.kind === "analysis" && recalled.hits.some((hit) => hit.entry.type === "goal" && hit.entry.text === "Find the drivers of resistance"),
+        ).toBe(true);
     });
 
     it("continues a crash after a tool step from the checkpoints, and the display of the round keeps the tool part", async () => {
@@ -763,7 +774,7 @@ describe("a chat turn as a workflow", () => {
         parkedWrite = false;
         credentialAfterRestart = makeLocalAuth();
         compactionRules = { hardCap: 1_000 };
-        const observerModel = scriptedModel([reply([text("- [high] The user said hello.")])]);
+        const observerModel = scriptedModel([reply([text("- [high] The user said hello.")]), reply([text('{"preferences":[],"entries":[]}')])]);
         observer = observerModel.provider;
         const scripted = scriptedModel([
             reply([toolCall("c1", "echo", { text: "a" })], "tool-calls", { inputTokens: 5_000 }),
@@ -784,7 +795,7 @@ describe("a chat turn as a workflow", () => {
             observer = scriptedModel([]).provider;
         }
 
-        expect(observerModel.calls).toHaveLength(1);
+        expect(observerModel.calls).toHaveLength(2);
         expect(scripted.calls).toHaveLength(3);
         expect(await turnRecords(threadId)).toEqual([{ status: "done", reason: null }]);
         const rows = (await createThreadHistory(rig.pool).loadAll(threadId))._unsafeUnwrap().flat();
@@ -802,7 +813,7 @@ describe("a chat turn as a workflow", () => {
         parkedWrite = false;
         credentialAfterRestart = makeLocalAuth();
         compactionRules = { hardCap: 1_000 };
-        const observerModel = scriptedModel([reply([text("- [high] The user asked an earlier question.")])]);
+        const observerModel = scriptedModel([reply([text("- [high] The user asked an earlier question.")]), reply([text('{"preferences":[],"entries":[]}')])]);
         observer = observerModel.provider;
         const scripted = scriptedModel([callTools(toolCall("c1", "crash_after", {})), reply([text("Done after the crash.")])]);
         provider = scripted.provider;
@@ -826,7 +837,7 @@ describe("a chat turn as a workflow", () => {
             observer = scriptedModel([]).provider;
         }
 
-        expect(observerModel.calls).toHaveLength(1);
+        expect(observerModel.calls).toHaveLength(2);
         expect(await turnRecords(threadId)).toEqual([{ status: "done", reason: null }]);
         const rows = (await createThreadHistory(rig.pool).loadAll(threadId))._unsafeUnwrap().flat();
         expect(rows.filter((row) => compactionMarkerOf(row.message)?.kind === "observation")).toHaveLength(1);
@@ -835,7 +846,10 @@ describe("a chat turn as a workflow", () => {
 
     it("scenario: a failed observer request pauses the turn — the retry gives the log, and the turn continues", async () => {
         compactionRules = { hardCap: 1_000 };
-        const observerModel = scriptedModel([{ fail: unavailable() }, reply([text("- [high] The user said hello.")])], { maxRetries: 0 });
+        const observerModel = scriptedModel(
+            [{ fail: unavailable() }, reply([text("- [high] The user said hello.")]), reply([text('{"preferences":[],"entries":[]}')])],
+            { maxRetries: 0 },
+        );
         observer = observerModel.provider;
         provider = scriptedModel([reply([toolCall("c1", "echo", { text: "a" })], "tool-calls", { inputTokens: 5_000 }), reply([text("Done.")])]).provider;
         const threadId = `thread-${rig.nextWorkflowId()}`;
@@ -851,7 +865,7 @@ describe("a chat turn as a workflow", () => {
             observer = scriptedModel([]).provider;
         }
 
-        expect(observerModel.calls).toHaveLength(2);
+        expect(observerModel.calls).toHaveLength(3);
         expect(await turnRecords(threadId)).toEqual([{ status: "done", reason: null }]);
         const rows = (await createThreadHistory(rig.pool).loadAll(threadId))._unsafeUnwrap().flat();
         expect(rows.filter((row) => compactionMarkerOf(row.message)?.kind === "observation")).toHaveLength(1);

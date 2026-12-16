@@ -2,16 +2,15 @@ import { describe, test, expect } from "bun:test";
 import type { ModelMessage } from "ai";
 import { okAsync } from "neverthrow";
 
-import { assembleMessages, type AssembleMessagesArgs } from "../message-assembly.js";
+import { assembleMessages, memoryViewStateOf, type AssembleMessagesArgs } from "../message-assembly.js";
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { presentAt, presentFirst, presentLast } from "../../lib/present.js";
 import { contextRecordOf, isSyntheticUserMessage } from "../../memory/ai-sdk-message-storage.js";
+import type { MemoryContextRecord, MemoryPort, MemoryReadTurnInput } from "../../memory/port.js";
 import type { ThreadHistory } from "../../memory/thread-history.js";
 import { NOT_RUN_TOOL_RESULT } from "../../memory/tool-call-integrity.js";
-import type { WorkingMemoryStore } from "../../memory/working-memory.js";
-import { emptyWorkingMemory } from "../../memory/working-memory.js";
 
-const WM_RENDER = "# Working Memory\n\n## Goal\n\n_none yet_\n";
+const CARD_TEXT = "[Analysis memory]\nNo adopted goal yet.";
 const ROSTER = "[Agent Roster]\nThe agents of this conversation. Each one keeps its context between your messages.\n- planner-1: idle, 1 report(s)";
 
 function stubHistory(window: ModelMessage[]): ThreadHistory {
@@ -54,11 +53,38 @@ function seedKeepingHistory(): ThreadHistory {
     };
 }
 
-function stubWorkingMemory(render = WM_RENDER): WorkingMemoryStore {
+function stubMemory(
+    opts: {
+        readonly cardText?: string;
+        readonly cardCursor?: number;
+        readonly cardSeen?: readonly string[];
+        readonly delta?: MemoryContextRecord | null;
+        readonly onReadTurn?: (input: MemoryReadTurnInput) => void;
+    } = {},
+): MemoryPort {
+    const unreachable = (): never => {
+        throw new Error("this memory stub serves readTurn only");
+    };
+    const cardText = opts.cardText ?? CARD_TEXT;
+    const cardCursor = opts.cardCursor ?? 0;
+    const cardSeen = opts.cardSeen ?? [];
     return {
-        load: () => okAsync(emptyWorkingMemory()),
-        updateSection: () => okAsync(undefined),
-        render: () => okAsync(render),
+        write: unreachable,
+        recall: unreachable,
+        readView: unreachable,
+        readTurn: (input) => {
+            opts.onReadTurn?.(input);
+            if (input.fresh) {
+                return okAsync({
+                    records: [{ kind: "memory-card", text: cardText, cursor: cardCursor, seenEntryIds: cardSeen }],
+                    cursor: cardCursor,
+                });
+            }
+            if (opts.delta !== undefined && opts.delta !== null) {
+                return okAsync({ records: [opts.delta], cursor: opts.delta.cursor });
+            }
+            return okAsync({ records: [], cursor: input.cursor ?? 0 });
+        },
     };
 }
 
@@ -67,7 +93,7 @@ function contentText(m: ModelMessage): string {
 }
 
 describe("assembleMessages", () => {
-    test("gives the view as the history, the user input, and then the analysis context, the run activity, and the working memory", async () => {
+    test("gives the view as the history, the user input, and then the analysis context, the agent roster, and the memory card", async () => {
         const window: ModelMessage[] = [
             { role: "user", content: "earlier question" },
             { role: "assistant", content: "earlier answer" },
@@ -76,16 +102,17 @@ describe("assembleMessages", () => {
             threadId: "thread-1",
             threadType: "conversation",
             analysisId: "analysis-1",
+            userId: "user-1",
             userInput: "what is BRCA1?",
             analysisContext: "RNA-seq of tumor vs normal.",
             rosterContext: ROSTER,
             history: stubHistory(window),
-            workingMemory: stubWorkingMemory(),
+            memory: stubMemory(),
         });
 
         expect(history).toEqual(window);
         expect(userMessage.content).toBe("what is BRCA1?");
-        expect(contextRecords.map(contentText)).toEqual(["[Analysis Context]\nRNA-seq of tumor vs normal.", ROSTER, `[Working Memory]\n${WM_RENDER}`]);
+        expect(contextRecords.map(contentText)).toEqual(["[Analysis Context]\nRNA-seq of tumor vs normal.", ROSTER, CARD_TEXT]);
     });
 
     test("the assembled sequence is a valid Anthropic message sequence", async () => {
@@ -93,11 +120,12 @@ describe("assembleMessages", () => {
             threadId: "thread-1",
             threadType: "conversation",
             analysisId: "analysis-1",
+            userId: "user-1",
             userInput: "hello",
             analysisContext: null,
             rosterContext: ROSTER,
             history: stubHistory([]),
-            workingMemory: stubWorkingMemory(),
+            memory: stubMemory(),
         });
         const messages = [...history, userMessage, ...contextRecords];
         expect(presentFirst(messages).role).toBe("user");
@@ -111,11 +139,12 @@ describe("assembleMessages", () => {
             threadId: "t",
             threadType: "conversation",
             analysisId: "a",
+            userId: "user-1",
             userInput: "my key is AKIAIOSFODNN7EXAMPLE keep it safe",
             analysisContext: null,
             rosterContext: ROSTER,
             history: stubHistory([]),
-            workingMemory: stubWorkingMemory(),
+            memory: stubMemory(),
         });
         expect(userMessage.content).toContain("[REDACTED: AWS Access Key]");
         expect(userMessage.content).not.toContain("AKIAIOSFODNN7EXAMPLE");
@@ -128,25 +157,27 @@ describe("assembleMessages", () => {
             threadId: "t",
             threadType: "conversation",
             analysisId: "a",
+            userId: "user-1",
             userInput: `align this sequence ${fortyMer} please`,
             analysisContext: null,
             rosterContext: ROSTER,
             history: stubHistory([]),
-            workingMemory: stubWorkingMemory(),
+            memory: stubMemory(),
         });
         expect(userMessage.content).toContain(fortyMer);
     });
 
-    test("a report thread gets no working-memory record and keeps the other two", async () => {
+    test("a report thread gets no memory record and keeps the other two", async () => {
         const { contextRecords } = await assembleMessages({
             threadId: "thread-report",
             threadType: "report",
             analysisId: "analysis-1",
+            userId: "user-1",
             userInput: "draft the summary",
             analysisContext: "RNA-seq of tumor vs normal.",
             rosterContext: ROSTER,
             history: stubHistory([]),
-            workingMemory: stubWorkingMemory(),
+            memory: stubMemory(),
         });
 
         expect(contextRecords.length).toBe(2);
@@ -159,11 +190,12 @@ describe("assembleMessages", () => {
             threadId: "thread-report",
             threadType: "report",
             analysisId: "analysis-1",
+            userId: "user-1",
             userInput: "draft the summary",
             analysisContext: null,
             rosterContext: ROSTER,
             history: seedKeepingHistory(),
-            workingMemory: stubWorkingMemory(),
+            memory: stubMemory(),
         });
 
         expect(contentText(presentFirst(history))).toBe(SEED);
@@ -174,30 +206,33 @@ describe("assembleMessages", () => {
             threadId: "thread-conversation",
             threadType: "conversation",
             analysisId: "analysis-1",
+            userId: "user-1",
             userInput: "draft the summary",
             analysisContext: null,
             rosterContext: ROSTER,
             history: seedKeepingHistory(),
-            workingMemory: stubWorkingMemory(),
+            memory: stubMemory(),
         });
 
         expect(history.map(contentText)).not.toContain(SEED);
     });
 
-    test("a conversation thread gets a working-memory record", async () => {
+    test("a conversation thread gets a memory-card record on a fresh view", async () => {
         const { contextRecords } = await assembleMessages({
             threadId: "thread-conversation",
             threadType: "conversation",
             analysisId: "analysis-1",
+            userId: "user-1",
             userInput: "draft the summary",
             analysisContext: "RNA-seq of tumor vs normal.",
             rosterContext: ROSTER,
             history: stubHistory([]),
-            workingMemory: stubWorkingMemory(),
+            memory: stubMemory(),
         });
 
         expect(contextRecords.length).toBe(3);
-        expect(contextRecords.map(contentText)).toContain(`[Working Memory]\n${WM_RENDER}`);
+        expect(contextRecords.map(contentText)).toContain(CARD_TEXT);
+        expect(contextRecordOf(presentLast(contextRecords))?.kind).toBe("memory-card");
     });
 
     test("sanitization is not applied to history or analysis context", async () => {
@@ -207,11 +242,12 @@ describe("assembleMessages", () => {
             threadId: "t",
             threadType: "conversation",
             analysisId: "a",
+            userId: "user-1",
             userInput: "continue",
             analysisContext: `context references ${secret}`,
             rosterContext: ROSTER,
             history: stubHistory(window),
-            workingMemory: stubWorkingMemory(),
+            memory: stubMemory(),
         });
         expect(contentText(presentFirst(history))).toContain(secret);
         expect(contentText(presentFirst(contextRecords))).toContain(secret);
@@ -233,7 +269,7 @@ describe("assembleMessages", () => {
                 role: "assistant",
                 content: [
                     { type: "text", text: "on it" },
-                    { type: "tool-call", toolCallId: "tu-x", toolName: "update_working_memory", input: {} },
+                    { type: "tool-call", toolCallId: "tu-x", toolName: "remember", input: {} },
                 ],
             },
             { role: "user", content: "and then?" },
@@ -245,11 +281,12 @@ describe("assembleMessages", () => {
             threadId: "thread-1",
             threadType: "conversation",
             analysisId: "analysis-1",
+            userId: "user-1",
             userInput: "what happened?",
             analysisContext: null,
             rosterContext: ROSTER,
             history: { ...stubHistory([]), loadRecent: () => okAsync(danglingWindow()) },
-            workingMemory: stubWorkingMemory(),
+            memory: stubMemory(),
             logger,
         });
     }
@@ -266,7 +303,7 @@ describe("assembleMessages", () => {
                 {
                     type: "tool-result",
                     toolCallId: "tu-x",
-                    toolName: "update_working_memory",
+                    toolName: "remember",
                     output: { type: "error-text", value: NOT_RUN_TOOL_RESULT },
                 },
             ],
@@ -274,7 +311,7 @@ describe("assembleMessages", () => {
         expect(history[3]).toEqual({ role: "user", content: "and then?" });
         const warn = logger.records.find((r) => r.level === "warn");
         expect(warn?.msg).toContain("unanswered tool calls answered in thread history");
-        expect(warn?.fields).toMatchObject({ threadId: "thread-1", toolCallIds: ["tu-x"], tools: ["update_working_memory"] });
+        expect(warn?.fields).toMatchObject({ threadId: "thread-1", toolCallIds: ["tu-x"], tools: ["remember"] });
     });
 
     test("two assemblies of one window send byte-identical messages", async () => {
@@ -296,11 +333,12 @@ describe("assembleMessages", () => {
             threadId: "thread-1",
             threadType: "conversation",
             analysisId: "analysis-1",
+            userId: "user-1",
             userInput: "continue",
             analysisContext: null,
             rosterContext: ROSTER,
             history: modelHistory(window),
-            workingMemory: stubWorkingMemory(),
+            memory: stubMemory(),
             logger,
         });
 
@@ -315,11 +353,13 @@ describe("assembleMessages — context records", () => {
             threadId: "thread-1",
             threadType: "conversation",
             analysisId: "analysis-1",
+            userId: "user-1",
+            orgId: "org-1",
             userInput: "next question",
             analysisContext: "RNA-seq of tumor vs normal.",
             rosterContext: ROSTER,
             history: { ...stubHistory([]), loadRecent: () => okAsync([...window]) },
-            workingMemory: stubWorkingMemory(),
+            memory: stubMemory(),
             ...overrides,
         };
     }
@@ -335,54 +375,63 @@ describe("assembleMessages — context records", () => {
     test("gives each kind after the user message, in order, when the window holds no record", async () => {
         const { history, contextRecords } = await assembleMessages(argsOver([]));
 
-        expect(kindsOf(contextRecords)).toEqual(["analysis-context", "agent-roster", "working-memory"]);
+        expect(kindsOf(contextRecords)).toEqual(["analysis-context", "agent-roster", "memory-card"]);
         expect(history).toEqual([]);
         expect(contextRecords.every((record) => isSyntheticUserMessage(record))).toBe(true);
     });
 
-    test("gives no record when the window holds the same records", async () => {
-        const window = await storedTurn();
+    test("gives no record on a subsequent turn when nothing changed and readTurn returns empty", async () => {
+        const seenInputs: MemoryReadTurnInput[] = [];
+        const memory = stubMemory({
+            cardCursor: 4,
+            cardSeen: ["mem_1", "mem_2"],
+            onReadTurn: (input) => seenInputs.push(input),
+        });
+        const window = await storedTurn({ memory });
 
-        const { history, contextRecords } = await assembleMessages(argsOver(window));
+        const { history, contextRecords } = await assembleMessages(argsOver(window, { memory }));
 
         expect(contextRecords).toEqual([]);
         expect(history).toEqual(window);
+        expect(seenInputs[0]?.fresh).toBe(true);
+        expect(seenInputs[1]?.fresh).toBe(false);
+        expect(seenInputs[1]?.cursor).toBe(4);
+        expect(seenInputs[1]?.seenEntryIds).toEqual(["mem_1", "mem_2"]);
     });
 
-    test("gives one working-memory record when the memory changed", async () => {
-        const window = await storedTurn();
+    test("appends a memory-delta record and accumulates cursor and seenEntryIds across turns", async () => {
+        const turn1Memory = stubMemory({ cardCursor: 3, cardSeen: ["mem_1"] });
+        const window1 = await storedTurn({ memory: turn1Memory });
 
-        const { contextRecords } = await assembleMessages(argsOver(window, { workingMemory: stubWorkingMemory("# Working Memory\n\n## Goal\n\nmap BRCA1\n") }));
+        const turn2Memory = stubMemory({
+            delta: {
+                kind: "memory-delta",
+                text: "[New in analysis memory]\n- [finding mem_4, run run12345, high] BRCA1 upregulated",
+                cursor: 5,
+                seenEntryIds: ["mem_4"],
+            },
+        });
+        const turn2 = await assembleMessages(argsOver(window1, { memory: turn2Memory }));
+        expect(kindsOf(turn2.contextRecords)).toEqual(["memory-delta"]);
+        expect(presentFirst(turn2.contextRecords).content).toContain("BRCA1 upregulated");
 
-        expect(kindsOf(contextRecords)).toEqual(["working-memory"]);
-        expect(presentFirst(contextRecords).content).toContain("map BRCA1");
+        const window2 = [...window1, turn2.userMessage, ...turn2.contextRecords, { role: "assistant" as const, content: "noted" }];
+        expect(memoryViewStateOf(window2)).toEqual({
+            hasCard: true,
+            cursor: 5,
+            seenEntryIds: ["mem_1", "mem_4"],
+        });
     });
 
-    test("compares with the latest record of a kind only", async () => {
-        const changed = stubWorkingMemory("# Working Memory\n\n## Goal\n\nmap BRCA1\n");
-        const window = [...(await storedTurn()), ...(await storedTurn({ workingMemory: changed }))];
-
-        const { contextRecords } = await assembleMessages(argsOver(window));
-
-        expect(kindsOf(contextRecords)).toEqual(["working-memory"]);
-        expect(presentFirst(contextRecords).content).toBe(`[Working Memory]\n${WM_RENDER}`);
-    });
-
-    test("gives no working-memory record on a report thread", async () => {
+    test("gives no memory record on a report thread", async () => {
         const { contextRecords } = await assembleMessages(argsOver([], { threadType: "report" }));
 
         expect(kindsOf(contextRecords)).toEqual(["analysis-context", "agent-roster"]);
     });
 
-    test("gives the empty-state text for an empty working memory", async () => {
-        const { contextRecords } = await assembleMessages(argsOver([], { workingMemory: stubWorkingMemory("") }));
-
-        expect(presentLast(contextRecords).content).toBe("[Working Memory]\nThe working memory is empty.");
-    });
-
     test("gives no analysis-context record for a null context", async () => {
         const { contextRecords } = await assembleMessages(argsOver([], { analysisContext: null }));
 
-        expect(kindsOf(contextRecords)).toEqual(["agent-roster", "working-memory"]);
+        expect(kindsOf(contextRecords)).toEqual(["agent-roster", "memory-card"]);
     });
 });
