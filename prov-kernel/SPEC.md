@@ -90,8 +90,12 @@ the entity that the write generated.
 A written file carries `prov:type` `inflexa:File`, `inflexa:path`,
 `inflexa:hash`, `inflexa:size`, and `inflexa:producer` (`command`,
 `file_tool`, `script`, or `clone`). A read input carries `inflexa:path`, `inflexa:hash`,
-`inflexa:source` (`input` or `artifact`), and optional
-`inflexa:fileId`, with no `prov:type`.
+`inflexa:source` (`input`, `project`, or `artifact`), optional
+`inflexa:fileId`, and optional `inflexa:analysisId`, with no `prov:type`. The
+path of a `project` input is its canonical `/project/{sourceId}/{path in source}`,
+thus two analyses that read one project file key one entity. The path of an
+input of another analysis is relative to that analysis, and `inflexa:analysisId`
+names it, thus the read keys the entity that the producing analysis generated.
 
 ### Activities
 
@@ -217,7 +221,7 @@ PROV-JSON attribute values encode per JSON type of the supplied value:
 
 | Value type | Encoding | Dialect attributes |
 |-|-|-|
-| string | plain JSON string | `inflexa:path`, `inflexa:hash`, `inflexa:name`, `inflexa:slug`, `inflexa:command`, `inflexa:args`, `inflexa:tool`, `inflexa:source`, `inflexa:fileId`, `inflexa:status`, `inflexa:runId`, `inflexa:stepId`, `inflexa:planSummary`, `inflexa:unresolvedScript`, `inflexa:invocationId`, `inflexa:email`, `inflexa:version`, `inflexa:commit`, `inflexa:model`, `inflexa:threadId`, `inflexa:parentThreadId`, `inflexa:sessionKind`, `inflexa:blockId`, `inflexa:blockKind`, `inflexa:title`, `inflexa:outputPath`, `inflexa:outputHash`, `inflexa:scriptHash`, `inflexa:pagePath`, `inflexa:documentHash`, `inflexa:versionId`, `prov:label`, `prov:type` (the type name is a plain string) |
+| string | plain JSON string | `inflexa:path`, `inflexa:hash`, `inflexa:name`, `inflexa:slug`, `inflexa:command`, `inflexa:args`, `inflexa:tool`, `inflexa:source`, `inflexa:fileId`, `inflexa:analysisId`, `inflexa:status`, `inflexa:runId`, `inflexa:stepId`, `inflexa:planSummary`, `inflexa:unresolvedScript`, `inflexa:invocationId`, `inflexa:email`, `inflexa:version`, `inflexa:commit`, `inflexa:model`, `inflexa:threadId`, `inflexa:parentThreadId`, `inflexa:sessionKind`, `inflexa:blockId`, `inflexa:blockKind`, `inflexa:title`, `inflexa:outputPath`, `inflexa:outputHash`, `inflexa:scriptHash`, `inflexa:pagePath`, `inflexa:documentHash`, `inflexa:versionId`, `prov:label`, `prov:type` (the type name is a plain string) |
 | boolean | plain JSON boolean | `inflexa:isDir`, `inflexa:replaced`, `inflexa:ok` |
 | integral number | `{"$": n, "type": "xsd:int"}` | `inflexa:size`, `inflexa:exitCode`, `inflexa:durationMs` |
 | non-integral number | `{"$": n, "type": "xsd:double"}` | none in the dialect |
@@ -469,8 +473,8 @@ exists per file entity. The model id enters the document only through the
 Payload: the step ref and the used-input ref.
 
 1. the read-input file entity `inflexa:file-{fileDigest}`, `inflexa:path`,
-   `inflexa:hash`, `inflexa:source`, optional `inflexa:fileId`, no
-   `prov:type`
+   `inflexa:hash`, `inflexa:source`, optional `inflexa:fileId`, optional
+   `inflexa:analysisId`, no `prov:type`
 2. `used(step, file)`, id `inflexa:used-input-{runId}-{stepId}-{fileDigest}`
 
 The event declares the actor agent too, although its own statements carry no

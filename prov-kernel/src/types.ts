@@ -159,14 +159,21 @@ export type ProvStepOutcome = {
  * (cross-run lineage merges for free under `unified()`).
  */
 export type ProvUsedInputRef = {
-    /** Analysis-relative path (container mount prefix stripped); with `hash`, seeds the shared file QName. */
+    /**
+     * Analysis-relative path (container mount prefix stripped); with `hash`, seeds the shared file QName. The path of a
+     * project input is its canonical `/project/{sourceId}/{path in source}`, thus two analyses that read one project file
+     * record one entity. The path of an input of another analysis is relative to that analysis, thus the read keys the
+     * entity that the producer recorded.
+     */
     path: string;
     /** Content hash attested from disk — the other half of the deterministic file QName. */
     hash: string;
     /** The read-classification, minus the step's own `"own"` outputs. */
-    source: "input" | "artifact";
+    source: "input" | "project" | "artifact";
     /** The staged-input file id, when one was resolved. */
     fileId?: string;
+    /** The analysis that produced an artifact of another analysis. Absent for each read of the own analysis. */
+    analysisId?: string;
 };
 
 /**
@@ -204,7 +211,7 @@ export type ProvCommandInputRef = {
     /** Content hash attested from disk. */
     hash: string;
     /** The read classification, plus `"own"` for a resolved intra-step self-read. */
-    source: "input" | "artifact" | "own";
+    source: "input" | "project" | "artifact" | "own";
     /** The staged-input file id, when one was resolved. */
     fileId?: string;
 };
