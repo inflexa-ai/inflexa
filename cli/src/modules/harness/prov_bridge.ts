@@ -90,6 +90,16 @@ function stripContainerPrefix(path: string, resourceId: string): string {
 }
 
 /**
+ * The path of a read in the file-QName space of the analysis that produced the file: a read of the own analysis and
+ * a read of another analysis (`/{analysisId}/runs/...`) drop the mount of that analysis, thus the read keys the entity
+ * that the producer recorded. A project read keeps its canonical `/project/{sourceId}/...`, thus two analyses that
+ * read one project file key one entity.
+ */
+function readPath(ref: CollectorInputRef, resourceId: string): string {
+    return stripContainerPrefix(ref.path, ref.analysisId ?? resourceId);
+}
+
+/**
  * Scope a collector-recorded script path into the analysis-scoped file-QName space the group's outputs
  * live in, so the document builder can resolve it against an already-registered output/input entity.
  * `inferScriptPath` (harness collector) records whatever token the command line carried — a
@@ -143,7 +153,7 @@ function toCommandInputs(
     const seen = new Set<string>();
     const inputs: ProvCommandInputRef[] = [];
     for (const ref of reads) {
-        const path = stripContainerPrefix(ref.path, resourceId);
+        const path = readPath(ref, resourceId);
         if (ref.source === "own") {
             // A read of an earlier version that a file tool wrote keys on that version: the collector gave the read
             // the hash of the version on disk when the command ran. Each other self-read keys on the entity THIS
@@ -375,7 +385,7 @@ export function createBusArtifactRegistry(model: ProvModelId): ArtifactRegistry 
             const source = ref.source;
             if (source === "own") continue;
 
-            const path = stripContainerPrefix(ref.path, input.resourceId);
+            const path = readPath(ref, input.resourceId);
 
             // `fillInputHashesFromDisk` fails the step on an unattestable input, so a hash-less ref
             // here is an upstream defect — fail registration rather than record a non-attested read.
@@ -388,6 +398,7 @@ export function createBusArtifactRegistry(model: ProvModelId): ArtifactRegistry 
             }
 
             const usedInput: ProvUsedInputRef = inputRef(path, ref.hash, source, ref.fileId);
+            if (ref.analysisId !== undefined) usedInput.analysisId = ref.analysisId;
             Bus.emit("inflexa", { type: "prov.input_used", analysisId: input.resourceId, actor, step, input: usedInput });
         }
 

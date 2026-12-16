@@ -6,7 +6,7 @@ type TemplateRender = Extract<ReturnType<ProvenanceCollector["getRecords"]>[numb
  * The input and record shapes that the adapters read off the collector: the subset of the `InputRef` and
  * `ProvenanceRecord` of the harness that they touch. The barrel exports neither, thus these structural mirrors stand in.
  */
-export type FakeInputRef = { path: string; hash: string; source: "input" | "artifact" | "own"; fileId?: string };
+export type FakeInputRef = { path: string; hash: string; source: "input" | "project" | "artifact" | "own"; fileId?: string; analysisId?: string };
 export type FakeProducer =
     | { type: "command"; command: string; args?: string[]; exitCode: number; durationMs?: number; timestamp: string }
     | { type: "file_tool"; tool: string; invocationId: string; template?: TemplateRender };

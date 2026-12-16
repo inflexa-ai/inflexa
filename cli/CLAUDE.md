@@ -815,7 +815,7 @@ more buses.
   event that an interior field discriminates, with nullable companions. That
   defeats the narrowing of TypeScript, and it forces a consumer to guard against an
   impossible state. For example, provenance has `prov.analysis_created`,
-  `prov.input_added`, and `prov.input_removed`. It does not have one
+  `prov.input_used`, and `prov.file_written`. It does not have one
   `prov.recorded` with a nullable `input`.
 - **The event types are in `src/types/events.ts`.** The `BusEvent` discriminated
   union is the contract. Each member today is analysis-scoped provenance (`prov.*`,

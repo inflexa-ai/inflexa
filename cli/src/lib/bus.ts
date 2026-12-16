@@ -38,10 +38,6 @@ function eventFields(event: StampedEvent): Record<string, unknown> {
     switch (event.type) {
         case "prov.analysis_created":
             return { analysisId: event.analysisId, actorKind: event.actor.kind };
-        case "prov.input_added":
-            return { analysisId: event.analysisId, actorKind: event.actor.kind, inputPath: event.input.path };
-        case "prov.input_removed":
-            return { analysisId: event.analysisId, actorKind: event.actor.kind, inputPath: event.input.path };
         case "prov.run_started":
             return { analysisId: event.analysisId, actorKind: event.actor.kind, runId: event.run.runId };
         case "prov.run_completed":

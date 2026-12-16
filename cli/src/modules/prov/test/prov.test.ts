@@ -694,11 +694,11 @@ describe("provenance recorder (bus → in-memory doc → column)", () => {
 
         Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: "a1", actor: system });
         Bus.emit("inflexa", {
-            type: "prov.input_added",
+            type: "prov.input_used",
             analysisId: "a1",
             actor: user,
-            input: { path: "data.csv", isDir: false, anchorId: "anchor1" },
-            derivedFromAnalysisId: null,
+            step: { runId: "r1", stepId: "s1" },
+            input: { path: "/project/s1/data.csv", hash: "sha256:data", source: "project" },
         });
         await flushProvenanceAsync();
 
@@ -711,7 +711,7 @@ describe("provenance recorder (bus → in-memory doc → column)", () => {
         expect(provn).toContain("agent(inflexa:agent-user-alice_example_org");
 
         const exported = serializeProvenance(analysis, "provn")._unsafeUnwrap();
-        expect(exported).toContain("used(inflexa:action-");
+        expect(exported).toContain("inflexa:step-r1-s1, inflexa:file-");
 
         resetSigningForTests(null);
         rmSync(tmpDir, { recursive: true, force: true });
@@ -737,11 +737,11 @@ describe("provenance recorder (bus → in-memory doc → column)", () => {
         resetProvenanceRecorderForTests();
 
         Bus.emit("inflexa", {
-            type: "prov.input_added",
+            type: "prov.input_used",
             analysisId: "a1",
             actor: user,
-            input: { path: "later.csv", isDir: false, anchorId: "anchor1" },
-            derivedFromAnalysisId: null,
+            step: { runId: "r1", stepId: "s1" },
+            input: { path: "/project/s1/later.csv", hash: "sha256:later", source: "project" },
         });
         await flushProvenanceAsync();
 
@@ -810,13 +810,13 @@ describe("provenance recorder (bus → in-memory doc → column)", () => {
         const first = getAnalysisIntegrity("a1")._unsafeUnwrap();
         expect(present(first).chainHash).not.toBeNull();
 
-        // Second flush: an input-added event appends to the same document.
+        // Second flush: a read of a project file appends to the same document.
         Bus.emit("inflexa", {
-            type: "prov.input_added",
+            type: "prov.input_used",
             analysisId: "a1",
             actor: user,
-            input: { path: "extra.csv", isDir: false, anchorId: "anchor1" },
-            derivedFromAnalysisId: null,
+            step: { runId: "r1", stepId: "s1" },
+            input: { path: "/project/s1/extra.csv", hash: "sha256:extra", source: "project" },
         });
         await flushProvenanceAsync();
         const second = getAnalysisIntegrity("a1")._unsafeUnwrap();
