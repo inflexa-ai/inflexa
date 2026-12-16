@@ -103,6 +103,15 @@ describe("createUsageRecorder — scope maps totally", () => {
         expect(entries[0]).toMatchObject({ scopeKind: "analysis", scopeId: "ana-7" });
         expect(Object.hasOwn(entries[0] ?? {}, "threadId")).toBe(false);
     });
+
+    test("the profile of a source writes the source scope, which the source list reads for the model cost", async () => {
+        const { upsert, entries } = capturingUpsert();
+
+        expect((await createUsageRecorder({ upsert }).record(record({ scope: { kind: "source", sourceId: "src-3" } }))).isOk()).toBe(true);
+
+        expect(entries[0]).toMatchObject({ scopeKind: "source", scopeId: "src-3" });
+        expect(Object.hasOwn(entries[0] ?? {}, "threadId")).toBe(false);
+    });
 });
 
 describe("createUsageRecorder — the row it builds", () => {

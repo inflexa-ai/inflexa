@@ -21,9 +21,10 @@ import { intro, log, outro, spinner } from "@clack/prompts";
 import { ok, err, ResultAsync, type Result } from "neverthrow";
 import { resolveCatalog } from "@inflexa-ai/harness/catalog/resolve.js";
 import { snapshotOfRun, type RunSetupSnapshot } from "@inflexa-ai/harness/catalog/snapshot.js";
+import { MAX_MOUNTED_SOURCES } from "@inflexa-ai/harness/sandbox/mount-plan.js";
+import { readBoundedSourceProfiles } from "@inflexa-ai/harness/state/source-profiles.js";
 import {
     insertRun,
-    loadDataProfileStatus,
     makeLocalAuth,
     parseQuery,
     queryActiveRun,
@@ -487,23 +488,25 @@ export async function runAnalysis(flags: ContextFlags, planPath: string | undefi
         (e) => fail("Failed to seed the harness analysis state", e),
     );
 
-    // TODO(extend): read the profile of each source of the project (analysis-run-launch), when the source scope of
-    // the harness lands (task 4.3). Until then the warning reads the profile row of the analysis.
-    // Agents orient on `dataprofile/profile-summary.md`, but nothing hard-fails
-    // without it — warn and proceed (spec: warns but does not block). Keep a read
-    // failure distinct from a legitimately absent/incomplete profile: collapsing a
-    // DbError to `null` here would print "No completed data profile" for an
-    // unreachable Postgres, masking the real fault behind a data-quality hint. This
-    // branch is purely about an honest message — the pool-backed `persistPlan` just
-    // below still hard-fails if the DB is genuinely down.
-    (await loadDataProfileStatus(runtime.pool, analysis.id)).match(
-        (status) => {
-            if (status?.status !== "completed") {
-                log.warn("No completed data profile — agents orient on `dataprofile/profile-summary.md`, so steps get less context.");
-            }
+    // Agents orient on the profile of each source that the run mounts, but nothing hard-fails without one: warn and
+    // proceed (spec: warns but does not block). A failed read stays distinct from a profile that is absent, because a
+    // DbError read as "no profile" would hide an unreachable Postgres behind a data-quality hint. The pool-backed
+    // `persistPlan` just below still fails hard when the database is down.
+    const mounted = listViewSources(analysis.projectId, SOURCE_CHANNEL).match(
+        (sources) => sources.slice(0, MAX_MOUNTED_SOURCES).map((source) => source.id),
+        (e) => fail("Failed to read the sources of the project", e),
+    );
+    (await readBoundedSourceProfiles(runtime.pool, mounted, 0)).match(
+        (profiles) => {
+            const completed = new Set(profiles.filter((profile) => profile.status === "completed").map((profile) => profile.sourceId));
+            const missing = mounted.filter((sourceId) => !completed.has(sourceId)).length;
+            if (mounted.length === 0) log.warn("The project has no staged source, so steps read no data of the project.");
+            else if (missing > 0) log.warn(`${missing} of ${mounted.length} sources of the project have no completed data profile, so steps get less context.`);
         },
         (e) => {
-            log.warn(`Could not read the data profile status (${e.type}) — proceeding without it, so steps may get less context. Is Postgres reachable?`);
+            log.warn(
+                `Could not read the data profiles of the sources (${e.type}) — proceeding without them, so steps may get less context. Is Postgres reachable?`,
+            );
         },
     );
 
