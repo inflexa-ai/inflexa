@@ -2,7 +2,7 @@
 
 ### Requirement: The project of a folder
 
-A project MUST have an optional home folder, `projects.anchor_id`, and at most one project MUST have a given folder. The creation of an analysis with no named project MUST join the project of its folder. When the folder has no project, the creation MUST make one with that folder as its home. Its name MUST come from the base name of the folder with each control character, line or paragraph separator, and bidi format character removed, cut to 248 code points, and then trimmed, or `Project` when nothing is left, with the suffix ` (2)`, ` (3)`, and so on when a project has that name. The creation MUST check its source paths before it writes, and MUST make the project, the analysis, and the sources in one transaction. The response of the creation and `inflexa new` MUST name the project and MUST tell when it is new. A prune of an anchor MUST leave its project, with no home folder.
+A project MUST have an optional home folder, `projects.anchor_id`, and at most one project MUST have a given folder. The creation of an analysis with no named project MUST join the project of its folder. When the folder has no project, the creation MUST make one with that folder as its home. Its name MUST come from the base name of the folder with each control character, line or paragraph separator, and bidi format character removed, cut to 248 code points, and then trimmed, or `Project` when nothing is left, with the suffix ` (2)`, ` (3)`, and so on when a project has that name. The creation MUST check its item paths before it writes, and MUST make the project, the analysis, the Local files source, and its items in one transaction. The response of the creation and `inflexa new` MUST name the project and MUST tell when it is new. A prune of an anchor MUST leave its project, with no home folder.
 
 #### Scenario: The first analysis in a folder makes its project
 
@@ -29,7 +29,7 @@ A project MUST have an optional home folder, `projects.anchor_id`, and at most o
 - **WHEN** the first analysis is made there
 - **THEN** the new project is named `a[31mb`
 
-#### Scenario: A refused source path makes no project
+#### Scenario: A refused item path makes no project
 
 - **GIVEN** the folder `/data/trial` with no project
 - **WHEN** `inflexa new "QC" ~/.ssh` runs in `/data/trial`
@@ -68,7 +68,7 @@ Each analysis MUST have a project. `analyses.project_id` MUST refuse null at eac
 
 ### Requirement: A project with analyses cannot be deleted
 
-`DELETE /api/v1/projects/:projectId` MUST refuse with 409 `conflict` and `details.analysisCount` while the project holds an analysis. The guard MUST be the foreign key of `analyses.project_id` in the delete statement, not a read before the write. The delete of an empty project MUST detach each of its sources (`project-sources`) in the same transaction. The TUI and Flamme MUST show the refusal and MUST offer no other action in its place.
+`DELETE /api/v1/projects/:projectId` MUST refuse with 409 `conflict` and `details.analysisCount` while the project holds an analysis. The guard MUST be the foreign key of `analyses.project_id` in the delete statement, not a read before the write. The delete of an empty project MUST delete each of its sources and their items (`project-sources`) in the same transaction. The TUI and Flamme MUST show the refusal and MUST offer no other action in its place.
 
 #### Scenario: A project with two analyses
 
@@ -78,7 +78,7 @@ Each analysis MUST have a project. `analyses.project_id` MUST refuse null at eac
 
 #### Scenario: An empty project
 
-- **GIVEN** project `p1` with no analysis and one source that no other project has
+- **GIVEN** project `p1` with no analysis and its Local files source with one item
 - **WHEN** a client sends `DELETE /api/v1/projects/p1`
 - **THEN** `p1` is gone, and its source is deleted
 

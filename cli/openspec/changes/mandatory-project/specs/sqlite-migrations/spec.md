@@ -112,7 +112,17 @@ When a migration is pending, the runner MUST hold the instance lock `db-migrate`
 
 ### Requirement: Migration 14 moves the analyses and the inputs
 
-Migration 14 MUST move each analysis whose project is NULL or gone into the project of its folder. It MUST give a home to a project with no home only when its analyses are all in one anchor that has a row and no folder project, and that holds no analysis of another project. It MUST resolve the path of each input with no read of the disk: an anchored path against `cached_path` of its anchor, and a path with no anchor alone, both to the canonical form of `sources.path`. Each resolved input MUST become a source of its project, also an input that the source rules refuse, because the migration applies no source rule. The `is_dir` of a source MUST be the `is_dir` of the first input at its path in the order of the read. An input whose anchor row is gone, and an input with no anchor whose path is not absolute, MUST become no source, and MUST go to the log at `warn`. The `attached_at` of each link MUST be the greatest `created_at` of the analyses of that project with an input at that path. Migration 14 MUST keep each link of a project above 64 links, and MUST log each such project at `warn` with its count. It MUST make no row of `source_states` or of `source_reports`. A hand edit MUST NOT fail the migration.
+Migration 14 MUST move each analysis whose project is NULL or gone into the project of its folder. It MUST read the taken project names once, MUST insert the folder projects in one statement, and MUST move their analyses in one statement. It MUST give a home to a project with no home only when its analyses are all in one anchor that has a row and no folder project, and that holds no analysis of another project.
+
+It MUST read the inputs in the order of the `created_at` of their analysis and then of their rowid. It MUST resolve the path of each input with no read of the disk, to the canonical form of `source_items.path`: an anchored path against `cached_path` of its anchor, and a path with no anchor alone. A path in the win32 form MUST resolve with `path.win32`. Each resolved input MUST become an item of the Local files source of the project of its analysis, also an input that the source rules refuse, because the migration applies no source rule. A project MUST get its source at its first resolved input, and a project with no resolved input MUST get no source. Each distinct path of a project MUST give one item, with an id that the code mints. Its `is_dir` and its `created_at` MUST come from the first input at that path in the order of the read: the kind of that input, and the `created_at` of its analysis. The entries MUST obey the clash rule in the order of the read.
+
+These inputs MUST become no item, and MUST go to the log at `warn`:
+
+- an anchored input whose anchor row is gone, or whose cached path is in neither form
+- an input with no anchor whose path is in neither form
+- an input that resolves to a root
+
+It MUST make no row of `source_states`, of `source_reports`, or of `source_item_states`. Each item that it makes MUST be live. After its last insert of an item, it MUST test in one statement that no key of a source is a prefix of another key of that source, and MUST then make `trg_source_items_entry_insert`. A failed test MUST roll back the migration, because it is an error of the clash rule in the code. A hand edit MUST NOT fail the migration.
 
 #### Scenario: A project in a folder with no anchor row gets no home
 
@@ -120,50 +130,74 @@ Migration 14 MUST move each analysis whose project is NULL or gone into the proj
 - **WHEN** migration 14 runs
 - **THEN** the migration succeeds, and the project keeps a NULL `anchor_id`
 
-#### Scenario: A refused input becomes a source
+#### Scenario: A refused input becomes an item
 
 - **GIVEN** an analysis with the input `/Users/u/.ssh/id_rsa`
 - **WHEN** migration 14 runs
-- **THEN** a source with that path exists, linked to the project of the analysis, with no row in `source_states` or `source_reports`
+- **THEN** the Local files source of the project of the analysis has the item `/Users/u/.ssh/id_rsa` with the entry `id_rsa`, and no row in `source_states` or `source_reports`
 
 #### Scenario: An input with no anchor row is skipped
 
 - **GIVEN** an anchored input whose anchor row is gone
 - **WHEN** migration 14 runs
-- **THEN** no source is made for it, the log names it at the level `warn`, and the migration succeeds
+- **THEN** no item is made for it, the log names it at the level `warn`, and the migration succeeds
 
-#### Scenario: An anchored dot becomes a source of the folder
+#### Scenario: An anchored dot becomes an item of the folder
 
 - **GIVEN** an analysis in the anchor at `/data/trial` with the anchored input `.`
 - **WHEN** migration 14 runs
-- **THEN** the source `/data/trial` exists, linked to the project of the analysis
+- **THEN** the source of the project of the analysis has the folder item `/data/trial` with the entry `trial`
 
 #### Scenario: A raw relative dot is skipped
 
 - **GIVEN** an analysis with the input `.` and no anchor (a hand edit)
 - **WHEN** migration 14 runs
-- **THEN** no source is made for it, the log names it at the level `warn`, and the migration succeeds
+- **THEN** no item is made for it, the log names it at the level `warn`, and the migration succeeds
 
-#### Scenario: A win32 input becomes a source in the win32 form
+#### Scenario: A root input is skipped
+
+- **GIVEN** an analysis with the input `/` and no anchor
+- **WHEN** migration 14 runs
+- **THEN** no item is made for it, the log names it at the level `warn`, and the migration succeeds
+
+#### Scenario: A win32 input becomes an item in the win32 form
 
 - **GIVEN** an analysis in the anchor with the cached path `C:\trial`, with the anchored input `data\x.csv`, and the raw input `D:\ref\genes.tsv`
 - **WHEN** migration 14 runs
-- **THEN** the sources `C:\trial\data\x.csv` and `D:\ref\genes.tsv` exist, linked to the project of the analysis, and the project of the folder has the name `trial`
+- **THEN** the source of the project of the analysis has the items `C:\trial\data\x.csv` (entry `data/x.csv`) and `D:\ref\genes.tsv` (entry `ref/genes.tsv`), and the project of the folder has the name `trial`
 
 #### Scenario: A path with a trailing slash becomes canonical
 
 - **GIVEN** an analysis with the input `/data/counts/` and no anchor
 - **WHEN** migration 14 runs
-- **THEN** the source `/data/counts` exists
+- **THEN** the item `/data/counts` exists, with the entry `counts`
 
-#### Scenario: The newest analysis gives the attach time
+#### Scenario: The oldest analysis keeps the plain folder name
 
-- **GIVEN** analyses `a1` and `a2` of project `p1`, where `a2` was made later, both with the input `/data/x`, and `a1` alone with the input `/data/y`
+- **GIVEN** analyses `a1` and `a2` of project `p1`, where `a2` was made later, with the inputs `/b/x/counts.csv` of `a2` and `/a/x/counts.csv` of `a1`
 - **WHEN** migration 14 runs
-- **THEN** the link of `p1` to `/data/x` has the `created_at` of `a2` as `attached_at`, and the link to `/data/y` has the `created_at` of `a1`
+- **THEN** the item `/a/x/counts.csv` has the entry `x/counts.csv` and the `created_at` of `a1` as its `created_at`, and the item `/b/x/counts.csv` has the entry `x-<8hex>/counts.csv`
 
-#### Scenario: A project above 64 links keeps each link
+#### Scenario: One path of one project gives one item
+
+- **GIVEN** analyses `a1` and `a2` of project `p1`, both with the input `/data/x`, `a1` with the kind file and `a2` with the kind folder, and `a1` made first
+- **WHEN** migration 14 runs
+- **THEN** the source of `p1` has one item `/data/x`, with `is_dir` 0 and the `created_at` of `a1` as its `created_at`
+
+#### Scenario: Two projects with one path get two sources
+
+- **GIVEN** project `p1` and project `p2`, each with an analysis with the input `/data/x`
+- **WHEN** migration 14 runs
+- **THEN** `p1` and `p2` each have one source, and each source has an item `/data/x`
+
+#### Scenario: The entry trigger guards each later insert
+
+- **GIVEN** a database at version 13 with the inputs `/a/x/counts.csv` and `/b/y/counts.csv` of one project
+- **WHEN** migration 14 runs, and a client then inserts an item of that source with the entry `y`
+- **THEN** the migration succeeds, and the insert fails with `SQLITE_CONSTRAINT_TRIGGER`
+
+#### Scenario: A project of many paths gets one source
 
 - **GIVEN** project `p1` whose analyses hold 70 distinct input paths
 - **WHEN** migration 14 runs
-- **THEN** `p1` has 70 links, and the log names `p1` at the level `warn` with the count 70
+- **THEN** `p1` has one source with 70 items, each with a different entry

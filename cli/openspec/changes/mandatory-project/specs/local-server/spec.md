@@ -8,7 +8,7 @@ The server MUST keep these items, because the harness does not enforce them and 
 - A pending profile of a source arms its trigger in the server (`project-sources`, "A pending profile survives a stop").
 - The oldest pending package add starts the flush after 10 s, also with no client.
 
-A source with a pending profile in the channel MUST arm a 500 ms timer. When the timer fires before the runtime is ready, it MUST arm again, thus the trigger runs at the first fire after the ready edge. When the sandbox gate refuses, the timer MUST arm again after 30 s, because no event tells the server that a download ended. The source view MUST give `workPending: true` while the server holds work of the source that the ledger of the harness does not show yet: a timer that waits, or a pass that is queued or runs. While a pass runs, the source view MUST give `state: "staging"` with `{ done, total }`, where `total` is the file count of the last pass or `null` (`project-sources`), and the TUI MUST show it on the line of the source.
+A source with a pending profile MUST arm a 500 ms timer. When the timer fires before the runtime is ready, it MUST arm again, thus the trigger runs at the first fire after the ready edge. When the sandbox gate refuses, the timer MUST arm again after 30 s, because no event tells the server that a download ended. The source view MUST give `workPending: true` while the server holds work of the source that the ledger of the harness does not show yet: a timer that waits, or a pass that is queued or runs. While a pass runs, the source view MUST give `state: "staging"` with `{ done, total }`, where `total` is the file count of the last pass or `null` (`project-sources`), and the TUI MUST show it on the line of the source.
 
 The server MUST NOT keep a write queue for each thread, because the harness locks each write of a thread. It MUST NOT write a run outcome into the transcript, because no harness code writes that record.
 
@@ -26,7 +26,7 @@ The server MUST NOT keep a write queue for each thread, because the harness lock
 
 ### Requirement: Each profile trigger of a source asks the sandbox gate first
 
-Before each trigger of the profile of a source, the server MUST ask why a sandbox of that source cannot start now. The drives are the chat open (`GET {A}/chat-context`, for each source of the project of the analysis), the refresh of a source (`POST /api/v1/projects/:projectId/sources/:sourceId/refresh`), and the timer that a pass arms after a change (`local-server`, "The server keeps the coordination of the sources that one process needs"). The gate MUST give one line for a person with the command that repairs the machine, or nothing:
+Before each trigger of the profile of a source, the server MUST ask why a sandbox of that source cannot start now. The drives are the chat open (`GET {A}/chat-context`, for the source of the project of the analysis), the refresh of a source (`POST /api/v1/projects/:projectId/sources/:sourceId/refresh`), and the timer that a pass arms after a change (`local-server`, "The server keeps the coordination of the sources that one process needs"). The gate MUST give one line for a person with the command that repairs the machine, or nothing:
 
 - A catalog transfer in its `unpacking` phase MUST refuse, and name `inflexa sandbox status`. That phase merges into the store root.
 - A live image transfer over an absent image MUST refuse, and name `inflexa sandbox status`. A live catalog transfer over an absent or incomplete store MUST refuse in the same way. Each other live transfer MUST NOT refuse.
@@ -158,7 +158,7 @@ The body MUST name the folder by a target, never by a path or a URL that the ser
 - `{ "target": "logs_dir" }`: the log folder of the server
 - `{ "target": "reference_store" }`: the folder of the reference datasets
 - `{ "target": "package_store" }`: the folder of the packages
-- `{ "target": "source", "projectId": "<id>", "sourceId": "<id>" }`: the stored path of a folder source of the project, or the parent folder of a file source. A source that the source rules refuse MUST give 409 `conflict`, and a source that is not a source of the project MUST give 404 `not_found`.
+- `{ "target": "item", "projectId": "<id>", "itemId": "<id>" }`: the stored path of a folder item of the Local files source of the project, or the parent folder of a file item. An item that the source rules refuse MUST give 409 `conflict`, and an item that is not an item of the source of the project MUST give 404 `not_found`.
 
 The server MUST NOT open a path or a URL that the body names outside these jails. A `workspace` path names a location only inside the workspace of the analysis the page already views. Thus a page cannot make the server open a folder that the viewed analysis does not already name in its workspace.
 
@@ -233,16 +233,16 @@ The answer MUST be 200 `{ "opened": boolean }`. `opened` is true when the server
 - **WHEN** a page sends `POST /api/v1/open-directory` with `{ "target": "workspace", "analysisId": "a1", "path": "../elsewhere" }`
 - **THEN** the server answers 400 `validation_error`, and it opens nothing
 
-#### Scenario: A page opens the folder of a source
+#### Scenario: A page opens the folder of an item
 
-- **GIVEN** the folder source `s1` at `/data/trial` of project `p1`
-- **WHEN** a page sends `POST /api/v1/open-directory` with `{ "target": "source", "projectId": "p1", "sourceId": "s1" }`
+- **GIVEN** the folder item `i1` at `/data/trial` of the Local files source of project `p1`
+- **WHEN** a page sends `POST /api/v1/open-directory` with `{ "target": "item", "projectId": "p1", "itemId": "i1" }`
 - **THEN** the server reveals `/data/trial` in the file manager
 
-#### Scenario: A package folder of a source is revealed, never launched
+#### Scenario: A package folder of an item is revealed, never launched
 
-- **GIVEN** a macOS server, and the folder source `s2` at `/Users/me/Downloads/Tool.app` of project `p1`
-- **WHEN** a page sends `POST /api/v1/open-directory` with `{ "target": "source", "projectId": "p1", "sourceId": "s2" }`
+- **GIVEN** a macOS server, and the folder item `i2` at `/Users/me/Downloads/Tool.app` of the Local files source of project `p1`
+- **WHEN** a page sends `POST /api/v1/open-directory` with `{ "target": "item", "projectId": "p1", "itemId": "i2" }`
 - **THEN** the server runs `open -R` on the folder, and no program of `Tool.app` starts
 
 #### Scenario: A workspace path that escapes through a symbolic link
@@ -342,9 +342,9 @@ The server MUST read the source paths and the anchor markers off the event loop,
 
 ### Requirement: An add tells when staging will copy the inputs
 
-`POST /api/v1/analyses/link-probe` takes `{ folder, paths }` for a new analysis, and `POST /api/v1/projects/:projectId/sources/link-probe` takes `{ paths }` for a project. Each MUST apply the source rules first, and MUST answer 400 `validation_error` for a refused path. A request of a probe, of an attach, and of a creation MUST name at most 1000 paths, and the probe of a project MUST answer 404 for a project that does not exist. Each MUST answer `{ copyWarning }`: a warning when the sources dir cannot link or the path is on another device than the sources dir (`project-sources`, "Staging links each file, and copies only a file that cannot be linked"), or `null`. A probe MUST read only the `stat` of each path, and MUST open no file of it. A probe changes no source and no row.
+`POST /api/v1/analyses/link-probe` takes `{ folder, paths }` for a new analysis, and `POST /api/v1/projects/:projectId/sources/link-probe` takes `{ paths }` for a project. Each MUST apply the source rules first, and MUST answer 400 `validation_error` for a refused path. A request of a probe, of an add, and of a creation MUST name at most 1000 paths, and the probe of a project MUST answer 404 for a project that does not exist. Each MUST answer `{ copyWarning }`: a warning when the sources dir cannot link or the path is on another device than the sources dir (`project-sources`, "Staging links each file, and copies only a file that cannot be linked"), or `null`. A probe MUST read only the `stat` of each path, and MUST open no file of it. A probe changes no source, no item, and no row.
 
-`POST /api/v1/analyses` with paths and `POST /api/v1/projects/:projectId/sources` MUST attach the sources, and MUST give `copyWarning` in the response when the probe of the attached paths warns. The TUI MUST probe before it creates an analysis with paths or attaches a source, and it MUST ask "Continue?" with the warning before the attach. The approval request of the `manage_sources` tool MUST show the warning, thus the one approval of the person covers the copy.
+`POST /api/v1/analyses` with paths and `POST /api/v1/projects/:projectId/sources` MUST add the items to the Local files source of the project (`project-sources`), and MUST give `copyWarning` in the response when the probe of the added paths warns. The TUI MUST probe before it creates an analysis with paths or adds an item, and it MUST ask "Continue?" with the warning before the add. A file that a pass copies for a reason that the probe cannot see shows the warning only after that pass, in the source view. The approval request of the `manage_sources` tool MUST show the warning, thus the one approval of the person covers the copy.
 
 #### Scenario: A source on a different volume warns
 
@@ -354,8 +354,8 @@ The server MUST read the source paths and the anchor markers off the event loop,
 
 #### Scenario: The tool asks before a copy
 
-- **WHEN** the agent attaches a source that staging must copy
-- **THEN** the approval request shows the warning, and the project has no new source until the person approves
+- **WHEN** the agent adds an item that staging must copy
+- **THEN** the approval request shows the warning, and the source has no new item until the person approves
 
 ### Requirement: The routes group by domain and keep the Cortex path tail
 
@@ -366,7 +366,7 @@ The routes MUST be under `/api/v1`, in these groups:
 - the setup of the model connection (`/api/v1/setup/connection`): the write of a direct connection, the models of a direct connection that is not saved, the provider sign-in, and the delivery of a pasted callback
 - the desktop of the machine (`/api/v1/sandbox` and `/api/v1/open-directory`): the sandbox readiness of the machine, and the folder open
 - the projects (with the project of a folder), the anchors (repair, relocate, prune), and the analyses (resolve, list, make)
-- the sources of a project (`/api/v1/projects/:projectId/sources`): the list, the attach, the detach, the refresh of one source, and the link probe
+- the sources of a project (`/api/v1/projects/:projectId/sources`): the list, a page of the items of a source, the add of items, the remove of an item, the view and the refresh of one source, and the link probe
 - the attention read (`/api/v1/attention`): the work that waits for the person, over each analysis
 - the paused work (`/api/v1/paused-work`): the paused work of each analysis
 - one analysis `{A}` (`/api/v1/analyses/:analysisId`): the analysis itself and its output folder
@@ -439,10 +439,10 @@ A client can call a route with no request body. If such a route can work for lon
 The `analysis` section MUST give these items, in this order:
 
 - the `workspace` item, when the workspace folder of the analysis exists. Its `label` is the name of the analysis.
-- the `sources` item. `count` is the count of the sources of the project of the analysis. The server reads the first 200 sources, in the order of the source list. `entries` holds a list entry for each of them that exists. Each entry has `isSource` true.
+- the `sources` item. `count` is the count of the items of the Local files source of the project of the analysis. The server reads the first 200 items, in the order of their entries. `entries` holds a list entry for each of them that exists. Each entry has `isSource` true.
 - a `run` item for each of the newest 10 runs, from one ledger read, newest start first, whose folder `runs/<runId>` exists. A `step` item for each folder in the run folder whose name does not start with a dot comes after its run, in name order, at most 50. The `label` is the run id or the folder name.
 
-Before the runtime boot is ready, and after a failed ledger read, the section MUST give no run item, and the route MUST still answer. A failed read of the sources or of the workspace folder in the database of the server MUST give 500 `internal_error`.
+Before the runtime boot is ready, and after a failed ledger read, the section MUST give no run item, and the route MUST still answer. A failed read of the items or of the workspace folder in the database of the server MUST give 500 `internal_error`.
 
 #### Scenario: A run with its step
 
@@ -452,7 +452,7 @@ Before the runtime boot is ready, and after a failed ledger read, the section MU
 
 #### Scenario: The inputs of the analysis
 
-- **GIVEN** analysis `a1` whose project has the sources `/data/a.csv` and `/data/gone.csv`, and `/data/gone.csv` does not exist
+- **GIVEN** analysis `a1` whose project has the items `/data/a.csv` and `/data/gone.csv`, and `/data/gone.csv` does not exist
 - **WHEN** a client reads the places with `analysisId=a1`
 - **THEN** the `sources` item has `count` 2 and one entry `/data/a.csv`, with `isSource` true and the `kind` `table`
 
@@ -484,7 +484,7 @@ Each entry MUST give these fields:
 - `readable` and `writable`: the verdict of the mode bits and the owner ids for the server user
 - `hidden`: true when the name starts with `.`
 - `itemCount`: for a folder and for a link whose `targetKind` is `folder`, the count of the names in that folder. The count obeys the `hidden` value of the request. Thus it is equal to the `total` of a list of that folder with the same value. It is `null` for each other entry, and for a folder that the server cannot read.
-- `isSource`: true when the entry is a source of the project of the analysis of `analysisId`, or is inside a folder source. The server compares the path of the entry with the stored path of each source. A file source marks only its own path. A folder source marks its own path and each path inside it, with a boundary-safe test: `/a/bc` is not inside `/a/b`.
+- `isSource`: true when the entry is an item of the Local files source of the project of the analysis of `analysisId`, or is inside a folder item. The server compares the path of the entry with the stored path of each item, with the separator of its form. A file item marks only its own path. A folder item marks its own path and each path inside it, with a boundary-safe test: `/a/bc` is not inside `/a/b`.
 - `origin`: `{runId, stepId}` of the step that wrote the file, from the artifact ledger of the analysis of `analysisId`. It is `null` when the ledger has no row for the path, or when its row has no run or no step. It is also `null` for a path outside the workspace folder of the analysis.
 
 Without `analysisId`, each `isSource` MUST be false and each `origin` MUST be `null`. Thus one route serves the picker of an analysis and the folder browser of a new analysis.
@@ -577,13 +577,13 @@ The server MUST run each read of the list off the event loop. A folder on a hung
 
 #### Scenario: No analysis
 
-- **GIVEN** a folder that is a source of the project of analysis `a1`, with a file that a step of `a1` wrote
+- **GIVEN** a folder that is an item of the source of the project of analysis `a1`, with a file that a step of `a1` wrote
 - **WHEN** a client lists the folder with no `analysisId`
 - **THEN** each entry has `isSource` false and `origin` `null`
 
 #### Scenario: A declared input folder
 
-- **GIVEN** analysis `a1` whose project has the folder source `/data/study`
+- **GIVEN** analysis `a1` whose project has the folder item `/data/study`
 - **WHEN** a client lists `/data` with `analysisId=a1`
 - **THEN** the entry `study` has `isSource` true, and the entry `study-old` has `isSource` false
 - **AND** a list of `/data/study` with `analysisId=a1` gives `isSource` true for each entry
@@ -618,7 +618,7 @@ The server MUST run each read of the list off the event loop. A folder on a hung
 A route that reads a JSON body MUST refuse a body above its byte limit with 413 `body_too_large` before it parses the body, and the route MUST make no change. The server MUST stop the read at the limit, also for a body with no `Content-Length`. The limit of each route is 1 MiB. A route that must take more states its own limit:
 
 - A customization route that writes the content of a file takes six times the largest file of the store, and 1 MiB more.
-- A route that takes a list of source paths takes 16 MiB, because the sources of a project have no count limit.
+- A route that takes a list of item paths takes 16 MiB, because the items of a source have no count limit.
 
 #### Scenario: A body above the limit
 
@@ -651,7 +651,7 @@ The server MUST NOT give a notification stream for each analysis. The bus MUST s
 
 The TUI MUST keep one poll interval while an analysis is open. The interval is 5 s while work is active, and 15 s otherwise. Each tick MUST do these reads:
 
-- the runs of the analysis, and the sources of its project with the state of the profile of each, per `sidebar-live`
+- the runs of the analysis, and the Local files of its project with the state of the source and of each item, per `sidebar-live`
 - a read of each run that the TUI observed non-terminal and that the runs read of the analysis does not hold, per `run-completion-notice`. The read is `GET {A}/run/:runId`. A run with an open read gets no second read, and at most 4 reads are open at one time.
 - a probe of the server, `GET /api/v1/server`, per `tui-harness-chat`
 

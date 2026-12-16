@@ -2,15 +2,14 @@
 
 ### Requirement: A profile of a source starts only on a deliberate action
 
-The command `inflexa source refresh` MUST be the text command that profiles the sources of a project: each source of the project of its folder, or one source that it names. The command is a client of the local server. It asks the server for a refresh of each such source, and the server runs a pass of the source and triggers its profile in its own runtime when the pass changed a file or when the profile is absent or `failed` (`project-sources`). The command `inflexa profile` MUST be absent.
+The command `inflexa source refresh` MUST be the text command that profiles the Local files of a project: the Local files source of the project of its folder, or of the project that `--project` names. The command is a client of the local server. It asks the server for a refresh of that source, and the server runs a pass of the source and triggers its profile in its own runtime when the pass changed a file or when the profile is absent or `failed` (`project-sources`). The command `inflexa profile` MUST be absent.
 
 A pass of a source and a trigger of a profile workflow MUST occur only on a deliberate action. They MUST occur only in a process that runs the harness runtime. These are the deliberate actions:
 
 - this command
-- the attach of a source, from a route or from the `manage_sources` tool of the agent inside a turn
+- the add or the remove of an item, from a route, or the add from the `manage_sources` tool of the agent inside a turn
 - a refresh of a source from a route, the TUI, or Flamme
-- the open of an analysis chat in the TUI, whose chat-context read runs a pass of each source of its project
-- the manual re-profile action of the TUI
+- the open of an analysis chat in the TUI, whose chat-context read runs a pass of the source of its project
 
 A trigger that the start sweep arms for a pending mark continues the deliberate action whose pass set the mark before a stop (`project-sources`, "A pending profile survives a stop"). It is not a new action.
 
@@ -28,19 +27,19 @@ The runtime boot MUST belong to the local server, which boots at its own start. 
 - **THEN** the command starts the local server, whose start boots the runtime
 - **AND** no file is staged, and no workflow is triggered except the profile of a source whose pending mark an earlier pass set
 
-#### Scenario: Opening an analysis chat runs a pass of each source of its project
+#### Scenario: Opening an analysis chat runs a pass of the source of its project
 
-- **WHEN** the TUI opens an analysis chat of a project with a source that was never profiled
+- **WHEN** the TUI opens an analysis chat of a project whose Local files source was never profiled
 - **THEN** the local server runs a pass of that source and triggers its profile (non-blocking), per `tui-harness-chat`
 
 #### Scenario: A pass with no change triggers nothing
 
-- **WHEN** the TUI opens an analysis chat of a project whose sources did not change since their completed profiles
-- **THEN** no file is copied and no workflow is triggered
+- **WHEN** the TUI opens an analysis chat of a project whose source did not change since its completed profile
+- **THEN** no file is linked or copied, and no workflow is triggered
 
 #### Scenario: The command profiles the sources of the project
 
-- **WHEN** the user runs `inflexa source refresh` in a folder whose project has a source that was never profiled
+- **WHEN** the user runs `inflexa source refresh` in a folder whose project has a Local files source that was never profiled
 - **THEN** the local server runs a pass of the source and triggers its profile in its runtime
 
 ## MODIFIED Requirements
@@ -99,8 +98,8 @@ In api-key mode the embedder connects directly to an OpenAI-compatible endpoint,
 
 The system SHALL let the user observe the state of the profile of each source of a project (at minimum:
 running, completed, failed — including a run resumed by DBOS recovery from a previous
-session) sourced from the harness ledger, in the source view (`inflexa source ls`, the sidebar), so the fire-and-forget trigger is not a
-black hole.
+session) sourced from the harness ledger, in the source view of the commands (`inflexa source ls`, `inflexa source refresh`), so the fire-and-forget trigger is not a
+black hole. The TUI SHALL NOT show it: the TUI hides the data profile, the same as the graphical clients.
 
 #### Scenario: Run completes after the trigger returns
 

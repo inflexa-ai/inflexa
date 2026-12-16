@@ -1,80 +1,191 @@
 ## ADDED Requirements
 
-### Requirement: The sources of a project
+### Requirement: The sources of a project and their items
 
-The schema MUST hold `sources` (the identity triple; `path`, unique, with a `CHECK` that accepts the canonical POSIX form (absolute, no trailing `/` except the path `/`, no empty segment, and no `.` or `..` segment) and the canonical win32 form (a drive path `X:\...` with an upper-case drive letter or a UNC path `\\server\share\...`, `\` separators, no `/`, no trailing `\` except a drive root, no empty segment, no `.` or `..` segment, and no device prefix); and `is_dir` with `CHECK (is_dir IN (0, 1))`), and `project_sources` (`attached_at`, then `project_id` and `source_id`, each with `ON DELETE CASCADE`, and the primary key of both). A source id MUST NOT be `project`. A source MUST have no anchor column and no column of a staged state.
+The schema MUST hold `sources` with the identity triple, with `id` `NOT NULL`, then `kind` with `CHECK (kind <> '')`, then `project_id`, `NOT NULL`, that references `projects(id)` with `ON DELETE CASCADE`. A source id MUST NOT be `project`. The unique index `uq_sources_project_kind` on `sources(project_id, kind)` MUST keep one source of each kind for each project. A source MUST have no column of a path, of a name, or of a staged state. The `SourceKind` union MUST hold the value set of `kind`, not a `CHECK` list, and this change MUST write only the kind `local`.
 
-#### Scenario: Two sources at one path are refused
+The schema MUST hold `source_items` with the identity triple first: `id` (the primary key, `NOT NULL`, a UUIDv7 that the code mints and never uses again), `created_at` (the first add of the path), and `updated_at`. Then `path`, `entry`, `entry_key`, `is_dir`, and `removed_at` (NULL for a live item, else the time of its remove), then `source_id` that references `sources(id)` with `ON DELETE CASCADE`. A remove MUST keep the row as a tombstone. The unique index `uq_source_items_entry` on `(source_id, entry_key)` MUST keep one entry key for each source, a tombstone included, thus no new item takes the entry of a tombstone while its row exists. It MUST NOT be partial, because it serves the cascade from `sources`. The unique index `uq_source_items_path` on `(path, source_id)` MUST keep one live item for each path in a source, and MUST be partial, `WHERE removed_at IS NULL`, thus a tombstone blocks no new item at its path. The partial index `idx_source_items_tombstones` on `(source_id, removed_at, id)` `WHERE removed_at IS NOT NULL` MUST serve the keyset read of the tombstones of a source. The partial index `idx_source_items_live` on `(source_id, entry_key)` `WHERE removed_at IS NULL` MUST serve the item list and its count, thus a tombstone costs them nothing. The `CHECK` of `path` MUST accept these forms, and no root (`/`, `X:\`, or `\\server\share`):
 
-- **GIVEN** a source with the path `/data/counts`
-- **WHEN** a second source with the path `/data/counts` is inserted
+- the canonical POSIX form: absolute, no trailing `/`, no empty segment, and no `.` or `..` segment
+- the canonical win32 form: a drive path `X:\...` with an upper-case drive letter, or a UNC path `\\server\share\...`, with `\` separators, no `/`, no trailing `\`, no empty, `.`, or `..` segment, and no device prefix
+
+The `CHECK` of `entry` MUST accept a relative path of segments joined with `/`: not empty, no `/` at the start or at the end, and no empty, `.`, or `..` segment. `entry_key` MUST be the fold of the entry, `entry.normalize("NFC").toUpperCase().toLowerCase()`, and then `/`. One function of `src/lib/` MUST compute it, and MUST be the only writer of the column, because SQLite cannot compute a Unicode fold. The `CHECK` of `entry_key` MUST refuse a key that does not end with `/`, the key `/`, and a key whose count of `/` is not the count of the entry plus one.
+
+The trigger `trg_source_items_entry_insert` MUST refuse each insert, of a live item or of a tombstone, whose key is a prefix of a key of its source, a tombstone included, or has such a key as a prefix. For a live insert, it MUST leave out only the live row of its own path, with `RAISE(ABORT, 'source_items.entry overlaps an entry of its source')`. It MUST use a range of `uq_source_items_entry` and one backward seek, and no `LIKE` or `GLOB`. Migration 14 MUST make it after its inserts. The trigger `trg_source_items_entry_update` MUST refuse each update of `entry`, `entry_key`, or `source_id`. The trigger `trg_source_items_tombstone` MUST refuse each update of `removed_at` of a tombstone, thus a tombstone never becomes live again. `is_dir` MUST have `CHECK (is_dir IN (0, 1))`. The partial index `idx_source_items_walk` on `source_items(source_id, iif(is_dir, entry || '/', entry))` `WHERE removed_at IS NULL` MUST give the items of a source in the order of the walk of a pass.
+
+#### Scenario: A project has one Local files source
+
+- **GIVEN** project `p1` with a source of the kind `local`
+- **WHEN** a second source of the kind `local` for `p1` is inserted
 - **THEN** the insert fails with `SQLITE_CONSTRAINT_UNIQUE`
+
+#### Scenario: A source needs its project
+
+- **GIVEN** no project row `p9`
+- **WHEN** a source for `p9` is inserted
+- **THEN** the insert fails with `SQLITE_CONSTRAINT_FOREIGNKEY`
+
+#### Scenario: Two items at one path in one source are refused
+
+- **GIVEN** source `s1` with the item `/data/counts`
+- **WHEN** a second item of `s1` with the path `/data/counts` and another entry is inserted
+- **THEN** the insert fails with `SQLITE_CONSTRAINT_UNIQUE`
+
+#### Scenario: Two sources hold one path
+
+- **GIVEN** source `s1` of project `p1` with the item `/data/counts`
+- **WHEN** an item of source `s2` of project `p2` with the path `/data/counts` is inserted
+- **THEN** the insert succeeds
+
+#### Scenario: Two entries with one fold are refused
+
+- **GIVEN** source `s1` with the item `/a/Data`, the entry `Data`, and the key `data/`
+- **WHEN** an item of `s1` with the path `/b/data`, the entry `data`, and the key `data/` is inserted
+- **THEN** the insert fails with `SQLITE_CONSTRAINT_TRIGGER`
+
+#### Scenario: An entry never lands inside another entry
+
+- **GIVEN** source `s1` with the entry `y/counts.csv`
+- **WHEN** an item of `s1` with the entry `y` is inserted, and an item of `s1` with the entry `y/counts.csv/x`
+- **THEN** each insert fails with `SQLITE_CONSTRAINT_TRIGGER`, and an item of `s1` with the entry `y.csv` succeeds
+
+#### Scenario: A name with a pattern character is only a character
+
+- **GIVEN** source `s1` with the entry `a%`
+- **WHEN** an item of `s1` with the entry `ab` is inserted
+- **THEN** the insert succeeds
+
+#### Scenario: The entry of a tombstone stays taken
+
+- **GIVEN** source `s1` with a tombstone at the path `/a/x`, with the entry `x` and the key `x/`
+- **WHEN** a live item of `s1` at `/a/x` with the entry `x` is inserted, and then one at `/a/x` with the entry `a/x` and the key `a/x/`
+- **THEN** the first insert fails with `SQLITE_CONSTRAINT_TRIGGER`, the second succeeds, and the tombstone row stays
+
+#### Scenario: A tombstone insert obeys the exclusion
+
+- **GIVEN** source `s1` with the live entry `x`
+- **WHEN** a tombstone of `s1` with the entry `x/y` and the key `x/y/` is inserted
+- **THEN** the insert fails with `SQLITE_CONSTRAINT_TRIGGER`
+
+#### Scenario: A tombstone never becomes live again
+
+- **GIVEN** a tombstone with a `removed_at`
+- **WHEN** a client sets its `removed_at` to NULL, or to another time
+- **THEN** the update fails with `SQLITE_CONSTRAINT_TRIGGER` and the message `source_items.removed_at never changes again`
+
+#### Scenario: An entry never changes
+
+- **GIVEN** an item with the entry `x`
+- **WHEN** a client updates its `entry_key` to `y/`
+- **THEN** the update fails with `SQLITE_CONSTRAINT_TRIGGER` and the message `source_items.entry never changes`
+
+#### Scenario: A key that does not match its entry is refused
+
+- **WHEN** an item with the entry `a/b` and the key `a/`, or the key `a/b`, is inserted
+- **THEN** each insert fails with `SQLITE_CONSTRAINT_CHECK`
+
+#### Scenario: A null id is refused
+
+- **WHEN** an item, or a source, with a NULL id is inserted
+- **THEN** the insert fails with `SQLITE_CONSTRAINT_NOTNULL`
 
 #### Scenario: A path that is not canonical is refused
 
-- **WHEN** a client inserts a source with the path `/data/trial/`
-- **THEN** SQLite refuses the insert with `SQLITE_CONSTRAINT_CHECK`
+- **WHEN** an item with the path `/data/trial/`, `//a`, `/a/./b`, or `/a/../b` is inserted
+- **THEN** each insert fails with `SQLITE_CONSTRAINT_CHECK`
 
 #### Scenario: A canonical win32 path is accepted
 
-- **WHEN** sources with the paths `C:\data\counts`, `D:\`, and `\\srv\share\trial` are inserted
+- **WHEN** items with the paths `C:\data\counts`, `D:\x`, and `\\srv\share\trial` are inserted
 - **THEN** each insert succeeds
 
 #### Scenario: A win32 path that is not canonical is refused
 
-- **WHEN** a source with the path `c:\data`, `C:\data\`, `C:\data/counts`, `C:\data\..\x`, or `\\?\C:\data` is inserted
+- **WHEN** an item with the path `c:\data`, `C:\data\`, `C:\data/counts`, `C:\data\..\x`, or `\\?\C:\data` is inserted
+- **THEN** each insert fails with `SQLITE_CONSTRAINT_CHECK`
+
+#### Scenario: A root is refused
+
+- **WHEN** an item with the path `/`, `C:\`, or `\\srv\share` is inserted
 - **THEN** each insert fails with `SQLITE_CONSTRAINT_CHECK`
 
 #### Scenario: A relative path is refused
 
-- **WHEN** a source with the path `counts` is inserted
+- **WHEN** an item with the path `counts` is inserted
 - **THEN** the insert fails with `SQLITE_CONSTRAINT_CHECK`
 
-### Requirement: The state of a source in each channel
+#### Scenario: An entry that is not a relative path is refused
 
-The schema MUST hold `source_states`, `WITHOUT ROWID`, with the columns in this order: `channel` with `CHECK (channel IN ('production', 'development'))`, `staged_bytes` with `CHECK (staged_bytes >= 0)`, `profile_pending` with `CHECK (profile_pending IN (0, 1))`, `refused_rule` with `CHECK (refused_rule IS NULL OR refused_rule <> '')`, and `source_id` that references `sources(id)` with `ON DELETE CASCADE`. The primary key MUST be `(source_id, channel)`, and a table `CHECK (refused_rule IS NULL OR profile_pending = 0)` MUST keep a refused source without a pending profile. `source_states` MUST hold no report of a pass, because the view, the source list, and the start sweep read its rows. Migration 14 MUST make no row of it.
+- **WHEN** an item with the empty entry, or the entry `/a`, `a/`, `a//b`, `./a`, `a/..`, or `..`, is inserted
+- **THEN** each insert fails with `SQLITE_CONSTRAINT_CHECK`, and the entries `.env` and `a/b` pass
 
-#### Scenario: A refused source has no pending profile
+#### Scenario: The walk order is the order of the record keys
 
-- **WHEN** a client writes a `source_states` row with a `refused_rule` and `profile_pending = 1`
-- **THEN** SQLite refuses the write with `SQLITE_CONSTRAINT_CHECK`
+- **GIVEN** source `s1` with the folder item `data` and the file item `data.csv`
+- **WHEN** a pass reads the items of `s1` on `idx_source_items_walk`
+- **THEN** it reads `data.csv` before `data`, because `.` comes before `/`
 
-#### Scenario: One state for each channel
+#### Scenario: A project delete deletes its source
 
-- **GIVEN** source `s1` with a row for `production`
-- **WHEN** a row for `development` of `s1` is inserted, and then a second row for `production`
-- **THEN** the first insert succeeds, and the second fails with `SQLITE_CONSTRAINT_PRIMARYKEY`
+- **GIVEN** project `p1` with no analysis, and its source `s1` with an item, an item state, a state, and a report
+- **WHEN** the row of `p1` is deleted
+- **THEN** no row of `s1` stays in `sources`, `source_items`, `source_item_states`, `source_states`, or `source_reports`
 
-#### Scenario: An unknown channel is refused
+### Requirement: The state of a source
 
-- **WHEN** a row with the channel `staging` is inserted
-- **THEN** the insert fails with `SQLITE_CONSTRAINT_CHECK`
+The schema MUST hold `source_states`, `WITHOUT ROWID`, with the columns in this order: `staged_bytes` with `CHECK (staged_bytes >= 0)`, `profile_pending` with `CHECK (profile_pending IN (0, 1))`, `blocked` with `CHECK (blocked IN (0, 1))` (default `0`, set while a refusal cleanup runs or failed so the view hides the source until a pass completes cleanly), and `source_id`, the primary key, that references `sources(id)` with `ON DELETE CASCADE`. No table of `agent.db` MUST have a column of a build channel, because the dev build has its own `agent.dev.db`. `source_states` MUST hold no refusal, because the source rules refuse an item and `source_item_states` holds the state of each item. It MUST hold no report of a pass, because the view and the start sweep read its rows. Migration 14 MUST make no row of it.
+
+#### Scenario: One state for each source
+
+- **GIVEN** source `s1` with a row of `source_states`
+- **WHEN** a second row of `s1` is inserted
+- **THEN** the insert fails with `SQLITE_CONSTRAINT_PRIMARYKEY`
 
 #### Scenario: The state goes with its source
 
-- **GIVEN** source `s1` with a row for each channel
+- **GIVEN** source `s1` with a row of `source_states`
 - **WHEN** the row of `s1` in `sources` is deleted
 - **THEN** no row of `s1` stays in `source_states`
 
+### Requirement: The outcome of the last pass for each item
+
+The schema MUST hold `source_item_states`, `WITHOUT ROWID`, with the columns in this order: `state` with `CHECK (state IN ('staged', 'refused', 'unreachable'))`, `rule` with `CHECK (rule IS NULL OR rule <> '')`, `reason` with `CHECK (reason IS NULL OR reason <> '')`, `staged_files`, `staged_bytes`, `skipped_files`, and `refused_files`, each `NOT NULL` with a `CHECK` of 0 or more, and `item_id`, the primary key, that references `source_items(id)` with `ON DELETE CASCADE`. A table `CHECK ((state = 'refused') = (rule IS NOT NULL))` MUST keep a rule only on a refused item, and a table `CHECK ((state = 'unreachable') = (reason IS NOT NULL))` MUST keep a reason only on an unreachable item. The table MUST have no state of a removal: the tombstone row is that state. The report of a pass MUST hold no state of an item. Migration 14 MUST make no row of it.
+
+#### Scenario: A refused item has its rule
+
+- **WHEN** a row with the state `refused` and no rule, and a row with the state `staged` and a rule, are inserted
+- **THEN** each insert fails with `SQLITE_CONSTRAINT_CHECK`
+
+#### Scenario: An unreachable item has its reason
+
+- **WHEN** a row with the state `unreachable` and no reason, and a row with the state `staged` and a reason, are inserted
+- **THEN** each insert fails with `SQLITE_CONSTRAINT_CHECK`
+
+#### Scenario: The state goes with its item
+
+- **GIVEN** item `i1` with a state row
+- **WHEN** the row of `i1` in `source_items` is deleted
+- **THEN** no row of `i1` stays in `source_item_states`
+
 ### Requirement: The report of the last pass of a source
 
-The schema MUST hold `source_reports`, a rowid table, with the columns in this order: `report`, `NOT NULL` with `CHECK (json_valid(report))`, then `source_id` and `channel`. The primary key MUST be `(source_id, channel)`, and the foreign key `(source_id, channel)` MUST reference `source_states(source_id, channel)` with `ON DELETE CASCADE`. Migration 14 MUST make no row of it.
+The schema MUST hold `source_reports`, a rowid table, with the columns in this order: `report`, `NOT NULL` with `CHECK (json_valid(report))`, then `source_id`, the primary key, that references `source_states(source_id)` with `ON DELETE CASCADE`. Migration 14 MUST make no row of it.
 
-#### Scenario: A report needs the state of its channel
+#### Scenario: A report needs the state of its source
 
-- **GIVEN** source `s1` with a `production` row of `source_states` only
-- **WHEN** a `source_reports` row of `s1` for `development` is inserted
+- **GIVEN** source `s1` with no row of `source_states`
+- **WHEN** a `source_reports` row of `s1` is inserted
 - **THEN** the insert fails with `SQLITE_CONSTRAINT_FOREIGNKEY`
 
 #### Scenario: A report that is not JSON is refused
 
-- **GIVEN** source `s1` with a `production` row of `source_states`
-- **WHEN** a `source_reports` row of `s1` for `production` with the report `{counts` is inserted
+- **GIVEN** source `s1` with a row of `source_states`
+- **WHEN** a `source_reports` row of `s1` with the report `{counts` is inserted
 - **THEN** the insert fails with `SQLITE_CONSTRAINT_CHECK`
 
 #### Scenario: The report goes with its source
 
-- **GIVEN** source `s1` with a state and a report in each channel
+- **GIVEN** source `s1` with a state and a report
 - **WHEN** the row of `s1` in `sources` is deleted
 - **THEN** no row of `s1` stays in `source_states` or in `source_reports`
 
@@ -125,7 +236,7 @@ The data-model schema SHALL be defined as the `version: 1` baseline in `src/db/p
 
 - **WHEN** the migration runner executes against a database with no applied migrations
 - **THEN** each migration is applied in order, 1 and 2 first
-- **AND** the `anchors`, `projects`, `analyses`, `sources`, and `project_sources` tables exist
+- **AND** the `anchors`, `projects`, `analyses`, `sources`, and `source_items` tables exist
 - **AND** the `sessions`, `messages`, `parts`, and `analysis_inputs` tables do not exist
 
 #### Scenario: Existing database drops the chat tables
@@ -187,9 +298,15 @@ The `analyses` table SHALL enforce `UNIQUE (anchor_id, slug)`, because the analy
 
 The migrations MUST leave exactly these explicitly-declared indexes:
 
-- the FK lookup indexes `idx_analyses_anchor` on `analyses(anchor_id)`, `idx_project_sources_source` on `project_sources(source_id)`, and `idx_run_seen_marks_analysis` on `run_seen_marks(analysis_id)`
+- the FK lookup indexes `idx_analyses_anchor` on `analyses(anchor_id)` and `idx_run_seen_marks_analysis` on `run_seen_marks(analysis_id)`
+- `uq_sources_project_kind` on `sources(project_id, kind)`, which keeps one source of each kind for each project and serves the FK lookup of `sources.project_id`
+- `idx_source_items_walk` on `source_items(source_id, iif(is_dir, entry || '/', entry))` where `removed_at IS NULL`, which gives the live items of a source in the order of the walk of a pass
+- the unique index `uq_source_items_entry` on `source_items(source_id, entry_key)`, which serves the FK lookup of `source_items.source_id`, and the unique partial index `uq_source_items_path` on `source_items(source_id, path)` where `removed_at IS NULL`
+- `idx_source_items_live` on `source_items(source_id, entry_key)` where `removed_at IS NULL`, which serves the item list and its count with no read of a tombstone
+- `idx_source_items_tombstones` on `source_items(source_id, removed_at, id)` where `removed_at IS NOT NULL`, which serves the keyset read of the tombstones of a source
+- `idx_source_items_removed_path` on `source_items(source_id, path)` where `removed_at IS NOT NULL`, which serves the tombstone path probe during C40 folder allocation
 - `idx_analyses_project_activity` on `analyses(project_id, last_activity_at, id)`, which serves the FK lookup of `analyses.project_id` and the sibling read of the view of a project
-- `idx_source_states_pending` on `source_states(channel)` where `profile_pending = 1`, which serves the read of the pending profiles of a channel at the start sweep
+- `idx_source_states_pending` on `source_states(source_id)` where `profile_pending = 1`, which serves the read of the pending profiles at the start sweep
 - `idx_analyses_activity` on `analyses(last_activity_at, id)`, which serves the activity order of the analysis list
 - `uq_projects_anchor` on `projects(anchor_id)` where `anchor_id IS NOT NULL`, which keeps one project for each folder
 - `idx_llm_usage_scope` on `llm_usage(scope_kind, scope_id)`
@@ -198,7 +315,7 @@ The migrations MUST leave exactly these explicitly-declared indexes:
 - `idx_recent_files_scope` on `recent_files(analysis_id, updated_at)`, which serves the newest-first read of one scope and the FK lookup
 - the two unique partial indexes that keep one row for each path of a scope: `uq_recent_files_analysis` on `recent_files(path, analysis_id)` where `analysis_id IS NOT NULL`, and `uq_recent_files_machine` on `recent_files(path)` where `analysis_id IS NULL`
 
-The chat-table indexes are dropped with their tables by migration 2. Migration 14 drops `idx_analyses_project` and the indexes of `analysis_inputs` with that table. `legacy_input_moves` and `source_reports` have no declared index, and `source_states` has only the partial index above: the primary key of `source_states` and of `legacy_input_moves` leads with the foreign key, and the primary key of `source_reports` is its foreign key, thus each serves the FK lookup. SQLite's own `sqlite_autoindex_*` entries (backing the `PRIMARY KEY`/`UNIQUE` constraints, also `sources.path`) are outside this set — they are implicit, not declared.
+The chat-table indexes are dropped with their tables by migration 2. Migration 14 drops `idx_analyses_project` and the indexes of `analysis_inputs` with that table. `legacy_input_moves`, `source_item_states`, and `source_reports` have no declared index, and `source_states` has only the partial index above: `uq_source_items_entry` leads with the foreign key, and the primary key of `source_item_states`, of `source_states`, of `source_reports`, and of `legacy_input_moves` is or leads with its foreign key, thus each serves the FK lookup. SQLite's own `sqlite_autoindex_*` entries (backing the `PRIMARY KEY`/`UNIQUE` constraints, also the primary key of `source_items`) are outside this set — they are implicit, not declared.
 
 #### Scenario: FK lookup indexes exist
 
@@ -210,6 +327,6 @@ The chat-table indexes are dropped with their tables by migration 2. Migration 1
 
 ### Requirement: Analysis inputs table without a data blob
 
-**Reason**: Migration 14 moves each input into `sources` and `project_sources`, and drops `analysis_inputs`.
+**Reason**: Migration 14 moves each input into an item of the Local files source of its project, and drops `analysis_inputs`.
 
-**Migration**: Requirement "The sources of a project".
+**Migration**: Requirement "The sources of a project and their items".

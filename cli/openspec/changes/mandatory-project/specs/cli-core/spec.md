@@ -2,12 +2,12 @@
 
 ### Requirement: inflexa new creates and opens an analysis
 
-The system SHALL register `inflexa new [name] [paths...] [--project <p>]` that validates/prompts the name as a `Str256`, resolves each path against the working folder of the command, and asks the local server to create the analysis at cwd with that name, those absolute paths as sources of its project, and the project (by id or name). It SHALL print the resolved workspace root, then open chat. There SHALL be no `--output` flag — the workspace location is the anchor-derived rule, not a setting. The action lives in `src/tui/app.launch.tsx` as `launchNew`.
+The system SHALL register `inflexa new [name] [paths...] [--project <p>]` that validates/prompts the name as a `Str256`, resolves each path against the working folder of the command, and asks the local server to create the analysis at cwd with that name, those absolute paths as items of the Local files source of its project, and the project (by id or name). It SHALL print the resolved workspace root, then open chat. There SHALL be no `--output` flag — the workspace location is the anchor-derived rule, not a setting. The action lives in `src/tui/app.launch.tsx` as `launchNew`.
 
 #### Scenario: Create with name and inputs
 
 - **WHEN** `inflexa new "Batch 42" ./data` runs
-- **THEN** an analysis is created, `./data` becomes a source of its project, its workspace root path is printed, and chat opens
+- **THEN** an analysis is created, `./data` becomes an item of the Local files source of its project, its workspace root path is printed, and chat opens
 
 #### Scenario: Missing name is prompted
 

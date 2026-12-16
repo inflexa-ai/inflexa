@@ -2,7 +2,7 @@
 
 ### Requirement: Picker wiring into the analysis and source flows
 
-The new-analysis flow SHALL open `FilePicker` seeded empty with `requireSelection` (sources are user-driven — `createAnalysis` attaches none by default, so the picker gathers them explicitly). The confirmed paths SHALL become sources of the project that the analysis joins. The add-sources flow SHALL open the picker seeded with the canonical paths of the sources of the project of the open analysis (clearing all is legitimate). The add-sources confirm SHALL apply the diff adds-first: one attach request for the added paths (`POST /api/v1/projects/:projectId/sources`), which is all-or-nothing, and the detaches run ONLY when the attach succeeded — a failed attach batch must not still detach the unchecked sources. A detach removes the source from this project only. After the confirm, the TUI SHALL read the sidebar again, per `tui-harness-chat`, so the sidebar shows the change without a reload.
+The new-analysis flow SHALL open `FilePicker` seeded empty with `requireSelection` (items are user-driven — `createAnalysis` adds none by default, so the picker gathers them explicitly). The confirmed paths SHALL become items of the Local files source of the project that the analysis joins. The add-sources flow SHALL open the picker seeded with the canonical paths of the items of the Local files source of the project of the open analysis (clearing all is legitimate). The add-sources confirm SHALL apply the diff adds-first: one add request for the added paths (`POST /api/v1/projects/:projectId/sources`), which is all-or-nothing, and the removes of the unchecked items run ONLY when the add succeeded — a failed add batch must not still remove the unchecked items. A remove takes the item from the source of this project only, and the files of the person stay. After the confirm, the TUI SHALL read the sidebar again, per `tui-harness-chat`, so the sidebar shows the change without a reload.
 
 #### Scenario: New analysis requires an explicit selection
 
@@ -11,13 +11,13 @@ The new-analysis flow SHALL open `FilePicker` seeded empty with `requireSelectio
 
 #### Scenario: Add sources seeds the sources of the project
 
-- **WHEN** the user opens add-sources on an analysis whose project has sources
-- **THEN** those sources render pre-checked, and confirming a changed set attaches and detaches accordingly, and the sidebar shows the new sources
+- **WHEN** the user opens add-sources on an analysis whose project has items
+- **THEN** those items render pre-checked, and confirming a changed set adds and removes items accordingly, and the sidebar shows the new items
 
-#### Scenario: A failed attach batch leaves the sources intact
+#### Scenario: A failed add batch leaves the items intact
 
-- **WHEN** the user unchecks a source and adds a path that the server refuses (deleted between pick and confirm, or refused by the source rules)
-- **THEN** nothing is detached and nothing is attached — the sources of the project are exactly what they were before the confirm
+- **WHEN** the user unchecks an item and adds a path that the server refuses (deleted between pick and confirm, or refused by the source rules)
+- **THEN** nothing is removed and nothing is added — the items of the source are exactly what they were before the confirm
 
 ## MODIFIED Requirements
 
@@ -29,7 +29,7 @@ The listing MUST read the current directory one time, with `withFileTypes` diren
 
 A symlink whose target is a directory MUST still render with the trailing `/`, and it MUST open as a directory. A broken symlink degrades to a file row. The listing MUST canonicalize the cwd on descent.
 
-The row value of a symlink entry MUST be its canonical (realpath) target. The selection space is canonical, because a source stores its canonical real path. An uncanonical row value would thus render an attached source unchecked.
+The row value of a symlink entry MUST be its canonical (realpath) target. The selection space is canonical, because an item stores its canonical real path. An uncanonical row value would thus render an added item unchecked.
 
 An unreadable directory MUST NOT crash the picker. The picker renders the error as the empty-state text, and the user ascends.
 
@@ -59,7 +59,7 @@ A synthetic `..` row MUST come first when the filter is empty. It MUST be hidden
 
 #### Scenario: Symlink rows honor a canonical seed
 
-- **WHEN** an attached source is reachable in the listing only through a symlink entry
+- **WHEN** an added item is reachable in the listing only through a symlink entry
 - **THEN** the symlink's row renders ● because its value is the canonical target the seed holds
 
 #### Scenario: Dot-dot never looks selected

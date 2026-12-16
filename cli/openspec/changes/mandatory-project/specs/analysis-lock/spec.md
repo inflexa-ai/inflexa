@@ -2,17 +2,17 @@
 
 ### Requirement: A change of the sources of a project takes no analysis lock
 
-A change of the sources of a project MUST take no analysis lock. The source routes are under `/api/v1/projects/:projectId/sources`, outside the path prefix of an analysis, thus the analysis check of the server does not run for them. An attach or a detach writes no provenance of an analysis (`project-view`, "PROV records project and sibling reads"), thus no signed chain needs the fence. The `inflexa source` commands are clients of the local server, and their process MUST acquire no lock. The `manage_sources` tool runs inside a chat turn in the server process, and it MUST acquire no additional lock.
+A change of the sources of a project MUST take no analysis lock. The source routes are under `/api/v1/projects/:projectId/sources`, outside the path prefix of an analysis, thus the analysis check of the server does not run for them. An add or a remove of an item writes no provenance of an analysis (`project-view`, "PROV records project and sibling reads"), thus no signed chain needs the fence. The `inflexa source` commands are clients of the local server, and their process MUST acquire no lock. The `manage_sources` tool runs inside a chat turn in the server process, and it MUST acquire no additional lock.
 
 #### Scenario: A source changes while a different process holds an analysis of the project
 
 - **GIVEN** an analysis of project `p1` whose lock a different live process holds, for example `inflexa run --plan`
 - **WHEN** `inflexa source add counts.csv --project p1` runs
-- **THEN** the server attaches the source, and the command writes no lock file
+- **THEN** the server adds the item to the Local files source of `p1`, and the command writes no lock file
 
-#### Scenario: The agent tool attaches a source with no additional lock
+#### Scenario: The agent tool adds an item with no additional lock
 
-- **WHEN** the agent attaches a source inside a chat turn, after the approval of the person
+- **WHEN** the agent adds an item inside a chat turn, after the approval of the person
 - **THEN** the change runs in the server process, and no additional lock is acquired
 
 ## MODIFIED Requirements

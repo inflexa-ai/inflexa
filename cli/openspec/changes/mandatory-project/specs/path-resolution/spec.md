@@ -89,19 +89,19 @@ A client of the local server SHALL expand a leading `~` of each path that the us
 
 #### Scenario: The server refuses a relative path
 
-- **WHEN** a request to attach a source (`POST /api/v1/projects/:projectId/sources`) carries the path `data/counts.csv`
+- **WHEN** a request to add an item (`POST /api/v1/projects/:projectId/sources`) carries the path `data/counts.csv`
 - **THEN** the server answers 400 `validation_error` and changes nothing
 
 ## REMOVED Requirements
 
 ### Requirement: Classify an input path into a reference
 
-**Reason**: `analysis_inputs` and its functions go. A source stores its canonical real path as its key, never a path relative to an anchor, because an anchor made later above a source would give a second key for the same location (`project-sources`).
+**Reason**: `analysis_inputs` and its functions go. An item stores its canonical real path as its key, never a path relative to an anchor, because an anchor made later above an item would give a second key for the same location (`project-sources`).
 
-**Migration**: SQLite migration 14 resolves each input to its absolute path and makes it a source of the project of its analysis.
+**Migration**: SQLite migration 14 resolves each input to its absolute path and makes it an item of the Local files source of the project of its analysis.
 
 ### Requirement: Resolve an input reference to an absolute path
 
-**Reason**: A source path is absolute, thus it needs no resolution against an anchor. After a move of an anchored folder, `inflexa relocate` rewrites the path of each source under it, and a passive heal rewrites none (`project-sources`).
+**Reason**: An item path is absolute, thus it needs no resolution against an anchor. After a move of an anchored folder, `inflexa relocate` rewrites the path of each item under it, and a passive heal rewrites none (`project-sources`).
 
 **Migration**: None.

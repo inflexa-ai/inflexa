@@ -2,27 +2,27 @@
 
 ### Requirement: Toggleable four-section sidebar
 
-`Sidebar` MUST render four sections in a fixed order: SESSION, ANALYSIS, DATA PROFILE, RUNS. It is a fixed-width, full-height column with a divider against the chat column. The order is the pipeline order: the sources of the project feed the data profile, and the profile feeds the runs. The width MUST come from `size.railWidth` (the design-tokens layer), NOT an inline integer, and the rail is NOT mouse-resizable.
+`Sidebar` MUST render its sections in a fixed order: SESSION, ANALYSIS, RUNS. It MUST render no DATA PROFILE section: the TUI hides the data profile, the same as the graphical clients. It is a fixed-width, full-height column with a divider against the chat column. The order is the order of the work: the analysis and the Local files of its project feed the runs. The width MUST come from `size.railWidth` (the design-tokens layer), NOT an inline integer, and the rail is NOT mouse-resizable.
 
 SESSION MUST show the short session id (`S·` + the first 4 hex of the id), the absolute created time of the session (`toLocaleString()`, the durable-record rendering), and the message count from live data. A click on the id chip MUST copy the full id, per `report-session-identity`. A report child MUST carry the context line, per the same capability.
 
-ANALYSIS MUST show the analysis name and the name of its project. It MUST show the anchor path, with a ✓/⚠ badge from the `markerWritten` of the anchor. DATA PROFILE and RUNS MUST render live ledger data per the `sidebar-live` capability (states, refresh, details views, the active-run progress embed). The sidebar MUST NOT display mock fixtures, and it MUST NOT display values fabricated inline at the render site. The data of the sidebar MUST update when the open analysis or session changes (an in-place `openSession` swap).
+ANALYSIS MUST show the analysis name and the name of its project. It MUST show the anchor path, with a ✓/⚠ badge from the `markerWritten` of the anchor. ANALYSIS MUST show the Local files of the project per the `sidebar-live` capability. RUNS MUST render live ledger data per the `sidebar-live` capability (states, refresh, details views, the active-run progress embed). The sidebar MUST NOT display mock fixtures, and it MUST NOT display values fabricated inline at the render site. The data of the sidebar MUST update when the open analysis or session changes (an in-place `openSession` swap).
 
 The section stack of the rail MUST be vertically scrollable. When the sections outgrow the height of the rail, the rail scrolls, and it does not clip or squeeze a section. (The progress embed of the RUNS section makes the height variable.) The scroll container MUST NOT take focus on mount, because the rail is not a focus target and mouse-wheel scrolling suffices. It MUST introduce no scroll keybinding.
 
 The ANALYSIS anchor-path line MUST render only when the terminal is below the breakpoint (`size.breakpointWide`). At or above it, the path moves to the status bar (see the status bar requirement). The ✓/⚠ badge then MUST join the ANALYSIS meta line (project). The badge reports anchor-marker health, not the path, and it never moves to the header.
 
-Section headers MUST use vertical space responsively. A section whose value is one short string (the short id of SESSION, the name of ANALYSIS) MUST render `LABEL <flex gap> value` on one row. The condition is that the label, a gap, and the value fit the usable width of the rail. When they do not fit, the section MUST fall back to the stacked layout: the label above a full-width value line. Thus a long analysis name is never truncated, and it never wraps inside a right-hand cell. A section whose first line is a composite (the glyph-bearing `N files · time` line of DATA PROFILE) keeps the stacked layout, and a row-list section (RUNS) does too. The merge models a single plain value, not a styled composite. The fit decision counts cells (one character for each cell) against the rail width minus its padding and border.
+Section headers MUST use vertical space responsively. A section whose value is one short string (the short id of SESSION, the name of ANALYSIS) MUST render `LABEL <flex gap> value` on one row. The condition is that the label, a gap, and the value fit the usable width of the rail. When they do not fit, the section MUST fall back to the stacked layout: the label above a full-width value line. Thus a long analysis name is never truncated, and it never wraps inside a right-hand cell. A row-list section (RUNS) keeps the stacked layout. The merge models a single plain value, not a styled composite. The fit decision counts cells (one character for each cell) against the rail width minus its padding and border.
 
 #### Scenario: Sidebar renders live sections for an open analysis
 
 - **WHEN** the sidebar renders for an open analysis
-- **THEN** SESSION/ANALYSIS show live SQLite-backed data and DATA PROFILE/RUNS show live ledger-backed states per `sidebar-live` — nothing rendered is mock
+- **THEN** SESSION/ANALYSIS show live SQLite-backed data and RUNS shows live ledger-backed states per `sidebar-live` — nothing rendered is mock
 
 #### Scenario: Sections render in pipeline order
 
 - **WHEN** the sidebar renders
-- **THEN** the sections appear top-to-bottom as SESSION, ANALYSIS, DATA PROFILE, RUNS
+- **THEN** the sections appear top-to-bottom as SESSION, ANALYSIS, RUNS, and no DATA PROFILE section renders
 
 #### Scenario: The session time is absolute
 

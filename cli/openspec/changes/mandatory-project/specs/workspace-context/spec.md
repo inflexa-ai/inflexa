@@ -61,4 +61,4 @@ A read that lands after a later swap to a different analysis MUST be dropped. A 
 #### Scenario: An unchanged answer runs no effect again
 
 - **WHEN** a tick reads the analysis and nothing changed
-- **THEN** the `analysis` object of the store stays the same object, and no transcript load or profile drive runs again
+- **THEN** the `analysis` object of the store stays the same object, and no transcript load or chat-context ask runs again
