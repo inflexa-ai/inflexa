@@ -54,6 +54,13 @@ async function newDatabase(): Promise<Database> {
         pool,
         drop: async () => {
             await pool.end();
+            // The server closes the backend of an ended client a little after the end. A forced drop before that kills
+            // the backend under a client that still reads it, and the client throws between two tests.
+            for (let wait = 0; wait < 200; wait++) {
+                const { rows } = await base.query<{ n: number }>("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1", [name]);
+                if ((rows[0]?.n ?? 0) === 0) break;
+                await Bun.sleep(25);
+            }
             await base.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
         },
     };
