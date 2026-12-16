@@ -94,8 +94,11 @@ When the notification says that the steps ended, end the run in that turn:
 \`submit\` the synthesis, or \`report\` when the run has no synthesis. Text that
 you write reaches no one.
 
-An ad hoc run has no synthesis: \`report\` the result of its step and the path
-of its summary.
+An ad hoc run gets a **short** synthesis: write a concise overview and conclusions,
+submit selective findings with honest confidence, list concrete limitations, and leave
+\`themes\` empty when the single step does not span multiple themes. Look up literature
+only when a biological claim needs grounding; call \`report\` only when the step summary
+is empty or incoherent.
 
 ## The Synthesis
 

@@ -68,7 +68,8 @@ import { createCitationResolver, type CitationResolverConfig } from "../citation
 import type { CitationResolver } from "../citations/types.js";
 import type { AgentSession } from "../auth/types.js";
 import { createThreadStore } from "../memory/thread-store.js";
-import { createWorkingMemory } from "../memory/working-memory.js";
+import type { MemoryPort, ResolveOrgId } from "../memory/port.js";
+import { createPostgresMemory } from "../memory/postgres-memory.js";
 import { createArtifactReadStore, createProductionResolver, type OpenArtifact } from "../report-model/production-resolver.js";
 import { configureHostWorkers } from "../lib/host-workers.js";
 import type { ReferenceResolver, ReportResolverScope } from "../report-model/reference-resolver.js";
@@ -112,7 +113,7 @@ export type CoreWorkflowDeps = {
     > & {
         readonly agentDeps: Omit<SandboxStepDeps["agentDeps"], "referenceDownloads">;
     };
-    readonly buildExecuteAnalysis: (sandboxStep: SandboxStepCallable) => Omit<ExecuteAnalysisDeps, "workingMemory" | "runItems" | "catalogs">;
+    readonly buildExecuteAnalysis: (sandboxStep: SandboxStepCallable) => Omit<ExecuteAnalysisDeps, "memory" | "runItems" | "catalogs">;
     readonly dataProfile: Omit<DataProfileDeps, "usageRecorder" | "toolOutputStore" | "leases" | "services" | "referenceDownloads" | "profileItems">;
 };
 
@@ -166,6 +167,8 @@ export type ConversationAssemblyDeps = Omit<
     | "resolveProjectView"
     | "runModels"
     | "runAgent"
+    | "memory"
+    | "resolveOrgId"
 > & {
     /** The web-search engine of the host. The `web-search` connector uses it when its settings name no endpoint. */
     readonly webSearch?: WebSearchEngine;
@@ -328,6 +331,10 @@ export type CoreRuntimeDeps = {
     readonly resolveRefStores?: ResolveRefStores;
     /** The wait of an ask of a run agent with a fallback before the fallback applies, in seconds. Absent: 24 hours. */
     readonly runAskFallbackSeconds?: number;
+    /** Optional swappable memory port realization. Omitted defaults to `createPostgresMemory`. */
+    readonly memory?: MemoryPort;
+    /** Optional organization id resolver for user-in-organization preference memory. Unbound fails closed. */
+    readonly resolveOrgId?: ResolveOrgId;
 };
 
 /**
@@ -483,6 +490,8 @@ export type CoreRuntime = {
      * a plan the same way.
      */
     readonly approvePlan: (input: ApprovePlanInput) => ResultAsync<PlanApproval, ApprovePlanRefusal>;
+    /** The memory module port wired across conversation turns, tools, report seeds, and run workflows. */
+    readonly memory: MemoryPort;
 };
 
 /**
@@ -607,11 +616,21 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     const executeAnalysisDeps = wf.buildExecuteAnalysis(sandboxStep);
     // The model of each agent of a run, as the host serves it now. A launch keeps them in the setup of the run.
     const runModels: RunModels = { executor: wf.sandboxStep.model, run: executeAnalysisDeps.synthesisModel };
+    const memory =
+        deps.memory ??
+        createPostgresMemory({
+            pool: conversation.pool,
+            embedding: conversation.embedding,
+            observer: conversation.observer,
+            resolveWorkspaceRoot: conversation.resolveWorkspaceRoot,
+            usageRecorder,
+            logger: conversation.logger,
+        });
     const executeAnalysis = registerExecuteAnalysis({
         runItems: { kinds: inboxKinds, wake },
         ...executeAnalysisDeps,
         catalogs: deps.catalogs,
-        workingMemory: createWorkingMemory(conversation.pool),
+        memory,
         pauseRetryDelaysMs,
     });
     // The run agent of each run: its wake turns run under the session of the run, and its pause is a pause of the run.
@@ -711,6 +730,8 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         instances,
         resolveProjectView: deps.resolveProjectView,
         runAgent: runAgentDeps,
+        memory,
+        resolveOrgId: deps.resolveOrgId,
     });
 
     // The report agent is a singleton over the conversation deps, the same way the
@@ -809,6 +830,8 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         pauseRetryDelaysMs,
         runAgentTurns,
         moveFileIndexToScope: fileIndexMove.moveToScope,
+        memory,
+        resolveOrgId: deps.resolveOrgId,
     });
 
     threadWaker.wake = wakeThread;
@@ -882,6 +905,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         reconcileSourceProfiles: () => reconcileSourceProfiles(conversation.pool),
         moveFileIndexToProject: (move) => moveFileIndexToProject(conversation.pool, move),
         citationResolver,
+        memory,
         runs: {
             decisionsOf: async (runId) => unwrapOrThrow(await decisionsOf(conversation.pool, runId)),
             openAsksOf: async (analysisId) => unwrapOrThrow(await openRunAsksOf(conversation.pool, analysisId)),

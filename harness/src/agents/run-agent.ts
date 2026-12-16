@@ -82,6 +82,7 @@ export type RunAgentRun = {
     readonly handle: string;
     readonly brief: RunnerBrief;
     readonly synthesisEnabled: boolean;
+    readonly runMode?: "plan" | "adhoc";
     readonly steps: readonly AnalysisStep[];
     readonly planSummary: string;
 };
@@ -109,7 +110,7 @@ export function composeRunAgentSeed(run: RunAgentRun, profiles: SessionProfiles)
         list(run.brief.limits),
         `Latitude: ${run.brief.latitude}`,
         "",
-        `## The plan${run.synthesisEnabled ? "" : " (an ad hoc run with no synthesis)"}`,
+        `## The plan${!run.synthesisEnabled ? " (no synthesis)" : run.runMode === "adhoc" ? " (ad hoc run — write a short synthesis)" : ""}`,
         ...steps,
         "",
         "## The data",

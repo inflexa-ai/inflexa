@@ -54,6 +54,10 @@ function renderStepsEnded(payload: ItemPayload): string {
         lines.push("This run has no synthesis. End the run with report: give the result of the step and the path of its summary.");
     } else if (payload.summaries !== true) {
         lines.push("No step submitted a summary, thus submit cannot run. End the run with report, and give the reason.");
+    } else if (payload.adhoc === true) {
+        lines.push(
+            "This is an ad hoc run. Write a short synthesis now and submit it: concise overview and conclusions, selective findings with honest confidence, concrete limitations, and empty themes if not needed. Call report only when the step summary is empty or incoherent.",
+        );
     } else {
         lines.push("Write the synthesis now and submit it. Call report only when the step summaries are empty or incoherent.");
     }

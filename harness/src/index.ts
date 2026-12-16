@@ -525,6 +525,52 @@ export type { ConversationDisplayMetadata, ConversationUIData, ConversationUIMes
 // by dropping that part, so one stale row cannot fail a whole thread.
 export { storedMessagesToChat } from "./memory/conversation-display-replay.js";
 
+// Memory module port and shipped Postgres realization.
+export { ENTRY_LINK_RELATIONS, MEMORY_CONFIDENCES, MEMORY_DERIVED_STATES, MEMORY_ENTRY_TYPES, MEMORY_LINK_RELATIONS, resolveOrgIdOf } from "./memory/port.js";
+export type {
+    AboutMeView,
+    AnalysisEntryDraft,
+    AnalysisMemoryScope,
+    AnalysisRecallHit,
+    CatchingUpView,
+    ContestedPairView,
+    EvidenceView,
+    GoalChainView,
+    MemoryAuthor,
+    MemoryConfidence,
+    MemoryContextRecord,
+    MemoryDerivedState,
+    MemoryDraft,
+    MemoryEntry,
+    MemoryEntryOrigin,
+    MemoryEntryType,
+    MemoryEntryWithState,
+    MemoryLink,
+    MemoryLinkRelation,
+    MemoryPort,
+    MemoryPortError,
+    MemoryReadTurnInput,
+    MemoryReadTurnResult,
+    MemoryReadViewInput,
+    MemoryRecallInput,
+    MemoryRecallResult,
+    MemoryRejectionCode,
+    MemoryScope,
+    MemoryView,
+    MemoryWriteAccepted,
+    MemoryWriteInput,
+    MemoryWriteRejected,
+    MemoryWriteResult,
+    ResolveOrgId,
+    RunEndedDraft,
+    UserMemoryScope,
+    UserPreference,
+    UserPreferenceDraft,
+    UserRecallHit,
+} from "./memory/port.js";
+export { createPostgresMemory } from "./memory/postgres-memory.js";
+export type { PostgresMemoryDeps } from "./memory/postgres-memory.js";
+
 // Chat wire contracts — the chat-stream vocabulary a consumer
 // rendering the stream types against. Two names are deliberately NOT re-exported
 // here because the main barrel already binds them to other types: `EventSource`

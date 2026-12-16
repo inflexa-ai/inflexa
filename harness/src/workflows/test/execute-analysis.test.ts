@@ -60,7 +60,7 @@ import { ChatPartSchema, RunSynthesisPartSchema } from "@inflexa-ai/harness/cont
 
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import { Pool } from "pg";
-import { createWorkingMemory } from "../../memory/working-memory.js";
+import { createPostgresMemory } from "../../memory/postgres-memory.js";
 import type { AgentSession } from "../../auth/types.js";
 import type { RunChargeOutcome } from "../../billing/run-charge.js";
 
@@ -564,10 +564,12 @@ function makeDeps(opts: {
         },
         resolveWorkspaceRoot: (id: string) => Promise.resolve(join("/tmp/cortex-execute-analysis-test", id)),
         resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-        workingMemory: createWorkingMemory({
-            query: () => Promise.resolve({ rows: [], rowCount: 0 }),
-            connect: () => {
-                return Promise.reject(new Error("workingMemory: no transaction in the execute-analysis tests"));
+        memory: createPostgresMemory({
+            pool: {
+                query: () => Promise.resolve({ rows: [], rowCount: 0 }),
+                connect: () => {
+                    return Promise.reject(new Error("memory: no transaction in the execute-analysis tests"));
+                },
             },
         }),
         synthesisModel: "test-synthesis-model",

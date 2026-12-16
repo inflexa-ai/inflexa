@@ -29,7 +29,8 @@ import { createThreadStore } from "../../memory/thread-store.js";
 import { conversationRecordTurn, createThreadHistory, type StoredMessage } from "../../memory/thread-history.js";
 import { NOT_RUN_TOOL_RESULT } from "../../memory/tool-call-integrity.js";
 import { deriveThreadTitle } from "../../memory/derive-thread-title.js";
-import { createWorkingMemory } from "../../memory/working-memory.js";
+import { createPostgresMemory } from "../../memory/postgres-memory.js";
+import { findQuotedUserTurn } from "../../memory/postgres-store.js";
 import { presentAt, presentFind, presentFirst, presentLast } from "../../lib/present.js";
 import { ResultError, unwrapOrThrow } from "../../lib/result.js";
 import { isUnknownArray } from "../../lib/unknown-array.js";
@@ -44,7 +45,7 @@ import type { SessionProvenanceEvent } from "../../provenance/seam.js";
 import { callTools, reasoning, reply, scriptedModel, text, toolCall, type ScriptedModel, type ScriptedReply, type ScriptStep } from "../../testing.js";
 import { defineTool, type Tool } from "../../tools/define-tool.js";
 import { viewCode, viewFields, viewJson, viewText } from "../../tools/tool-view.js";
-import { createUpdateWorkingMemoryTool } from "../../tools/memory/update-working-memory.js";
+import { createRememberTool } from "../../tools/memory/remember.js";
 import { createReadToolOutputTool } from "../../tools/read-tool-output.js";
 import { pauseCauseOf } from "../../workflows/pause.js";
 import { OUTPUT_LIMIT_REASON, prepareChatTurn, type RunChatTurnDeps } from "../chat-turn.js";
@@ -164,8 +165,8 @@ describe("prepareChatTurn", () => {
         expect(result.history.map((m) => contentText(m.content))).toEqual(["earlier question about PCA", "earlier answer"]);
         const records = result.contextRecords.map((m) => contentText(m.content)).join("\n");
         expect(records).not.toContain("[Run Activity]");
-        expect(records).toContain("[Working Memory]");
-        expect(result.contextRecords.map((record) => contextRecordOf(record)?.kind)).toEqual(["project-map", "working-memory"]);
+        expect(records).toContain("[Analysis memory]");
+        expect(result.contextRecords.map((record) => contextRecordOf(record)?.kind)).toEqual(["project-map", "memory-card"]);
     });
 
     it("leaves an existing non-empty title unchanged", async () => {
@@ -235,7 +236,7 @@ describe("prepareChatTurn", () => {
         // A run that ended and that the thread does not follow is not in the roster.
         expect(joined).not.toContain("run-4b0a2d3f");
         expect(joined).not.toContain("[Run Activity]");
-        expect(result.contextRecords.map((record) => contextRecordOf(record)?.kind)).toEqual(["project-map", "agent-roster", "working-memory"]);
+        expect(result.contextRecords.map((record) => contextRecordOf(record)?.kind)).toEqual(["project-map", "agent-roster", "memory-card"]);
     });
 
     it("carries the stored conversation type on an existing thread", async () => {
@@ -283,8 +284,14 @@ describe("prepareChatTurn", () => {
         expect(result.threadType).toBe("report");
     });
 
-    it("assembles no working-memory render on a report thread", async () => {
-        (await createWorkingMemory(pool).updateSection(ANALYSIS_A, "goal", { text: "Find the driver genes." }))._unsafeUnwrap();
+    it("assembles no memory record on a report thread", async () => {
+        (
+            await createPostgresMemory({ pool }).write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: { kind: "entry", type: "constraint", text: "Find the driver genes." },
+                author: { kind: "person", id: "user-001" },
+            })
+        )._unsafeUnwrap();
         (
             await createThreadStore(pool).createThread({
                 userId: "user-001",
@@ -305,7 +312,7 @@ describe("prepareChatTurn", () => {
         if (result.kind !== "ok") throw new Error("unreachable");
 
         const joined = result.contextRecords.map((message) => contentText(message.content)).join("\n");
-        expect(joined).not.toContain("# Working Memory");
+        expect(joined).not.toContain("[Analysis memory]");
         expect(joined).not.toContain("Find the driver genes.");
         expect(joined).not.toContain("[Run Activity]");
         expect(contentText(result.userMessage.content)).toBe("draft the summary");
@@ -425,8 +432,14 @@ describe("prepareChatTurn", () => {
         expect(events).toEqual([]);
     });
 
-    it("assembles the working-memory render on a conversation thread", async () => {
-        (await createWorkingMemory(pool).updateSection(ANALYSIS_A, "goal", { text: "Find the driver genes." }))._unsafeUnwrap();
+    it("assembles the memory card on a conversation thread", async () => {
+        (
+            await createPostgresMemory({ pool }).write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: { kind: "entry", type: "constraint", text: "Find the driver genes." },
+                author: { kind: "person", id: "user-001" },
+            })
+        )._unsafeUnwrap();
         (
             await createThreadStore(pool).createThread({ userId: "user-001", threadId: "t-conv-tail", analysisId: ANALYSIS_A, title: "A conversation" })
         )._unsafeUnwrap();
@@ -441,7 +454,7 @@ describe("prepareChatTurn", () => {
         if (result.kind !== "ok") throw new Error("unreachable");
 
         const joined = result.contextRecords.map((message) => contentText(message.content)).join("\n");
-        expect(joined).toContain("# Working Memory");
+        expect(joined).toContain("[Analysis memory]");
         expect(joined).toContain("Find the driver genes.");
     });
 });
@@ -622,7 +635,7 @@ describe("the run of a chat turn", () => {
         expect("storeError" in result).toBe(false);
         const rows = await storedRows();
         expect(rows.map((row) => row.message.role)).toEqual(["user", "user", "user", "assistant", "tool", "assistant"]);
-        expect(rows.slice(1, 3).map((row) => contextRecordOf(row.message)?.kind)).toEqual(["project-map", "working-memory"]);
+        expect(rows.slice(1, 3).map((row) => contextRecordOf(row.message)?.kind)).toEqual(["project-map", "memory-card"]);
         const storedTurn = presentFirst(rows).turn;
         expect(storedTurn).toMatchObject({ status: "done", usage: { inputTokens: 220, outputTokens: 30 } });
         expect(storedTurn?.durationMs).toBeGreaterThanOrEqual(1_000);
@@ -1471,7 +1484,13 @@ describe("the compaction of a chat turn", () => {
             id: "conversation-agent",
             systemPrompt: "You are the test conversation agent.",
             model: "claude-test",
-            tools: [echoTool(), createUpdateWorkingMemoryTool(createWorkingMemory(pool), pool)],
+            tools: [
+                echoTool(),
+                createRememberTool({
+                    memory: createPostgresMemory({ pool }),
+                    findQuotedUserTurn: (args) => findQuotedUserTurn(pool, args),
+                }),
+            ],
             maxIterations: 8,
             compaction: CONVERSATION_RULES,
         };
@@ -1515,7 +1534,8 @@ describe("the compaction of a chat turn", () => {
         };
     }
 
-    const observing = (...logs: readonly string[]): ScriptedModel => scriptedModel(logs.map((log) => answer(log)));
+    const EMPTY_EXTRACTION = '{"preferences":[],"entries":[]}';
+    const observing = (...logs: readonly string[]): ScriptedModel => scriptedModel(logs.flatMap((log) => [answer(log), answer(EMPTY_EXTRACTION)]));
 
     function params(overrides: Partial<InProcessTurnParams> = {}): InProcessTurnParams {
         return turnParams(THREAD, overrides);
@@ -1582,12 +1602,12 @@ describe("the compaction of a chat turn", () => {
         expect((await storedRows()).map((row) => kindOf(row.message))).toEqual([
             "user",
             "project-map",
-            "working-memory",
+            "memory-card",
             "assistant",
             "tool",
             "observation-marker",
             "project-map",
-            "working-memory",
+            "memory-card",
             "assistant",
         ]);
     });
@@ -1598,7 +1618,7 @@ describe("the compaction of a chat turn", () => {
 
         await runInProcessTurn(depsFor(chat, observer), params());
 
-        expect(observer.calls).toHaveLength(1);
+        expect(observer.calls).toHaveLength(2);
         expect(contentText(presentLast(presentFirst(observer.calls).prompt).content)).toContain('"text":"compare the two groups"');
         expect(chat.calls).toHaveLength(2);
         expect(contentText(presentFirst(sentMessages(presentAt(chat.calls, 1))).content)).toContain(LOG);
@@ -1626,7 +1646,7 @@ describe("the compaction of a chat turn", () => {
         await runInProcessTurn(depsFor(next, observing()), params({ userInput: "and now?" }));
 
         const sent = sentMessages(presentFirst(next.calls));
-        expect(sent.map(kindOf)).toEqual(["observation-marker", "project-map", "working-memory", "assistant", "user"]);
+        expect(sent.map(kindOf)).toEqual(["observation-marker", "project-map", "memory-card", "assistant", "user"]);
         expect(contentText(presentFirst(sent).content)).toEndWith(LOG);
         expect(contentText(presentLast(sent).content)).toBe("and now?");
     });
@@ -1646,14 +1666,20 @@ describe("the compaction of a chat turn", () => {
         expect(deltas).toEqual(["done"]);
     });
 
-    it("puts the working memory into the record after the marker", async () => {
-        (await createWorkingMemory(pool).updateSection(ANALYSIS_A, "goal", { text: "Use an FDR of 0.01." }))._unsafeUnwrap();
+    it("puts the memory card into the record after the marker", async () => {
+        (
+            await createPostgresMemory({ pool }).write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: { kind: "entry", type: "constraint", text: "Use an FDR of 0.01." },
+                author: { kind: "person", id: "user-001" },
+            })
+        )._unsafeUnwrap();
         const chat = scriptedModel([overCall("tu-1"), answer("done")]);
 
         await runInProcessTurn(depsFor(chat, observing(LOG)), params());
 
         const after = sentMessages(presentLast(chat.calls));
-        expect(after.map(kindOf)).toEqual(["observation-marker", "project-map", "working-memory"]);
+        expect(after.map(kindOf)).toEqual(["observation-marker", "project-map", "memory-card"]);
         expect(contentText(presentAt(after, 2).content)).toContain("Use an FDR of 0.01.");
     });
 
@@ -1704,11 +1730,11 @@ describe("the compaction of a chat turn", () => {
         // A cache policy of "off" makes each start of a thread with rows cold.
         await runInProcessTurn(depsFor(chat, observer), params({ promptCache: "off" }));
 
-        expect(observer.calls).toHaveLength(1);
+        expect(observer.calls).toHaveLength(2);
         expect(contentText(presentLast(presentFirst(observer.calls).prompt).content)).toContain('"text":"an earlier question');
-        expect(storedAtRequest).toEqual([["user", "assistant", "observation-marker", "project-map", "working-memory", "user"]]);
+        expect(storedAtRequest).toEqual([["user", "assistant", "observation-marker", "project-map", "memory-card", "user"]]);
         const task = presentFirst(chat.calls);
-        expect(sentMessages(task).map(kindOf)).toEqual(["observation-marker", "project-map", "working-memory", "user"]);
+        expect(sentMessages(task).map(kindOf)).toEqual(["observation-marker", "project-map", "memory-card", "user"]);
         expect(contentText(presentLast(task.prompt).content)).toBe("compare the two groups");
         const marker = (await storedRows()).map((row) => compactionMarkerOf(row.message)).find((found) => found !== undefined);
         expect(marker).toMatchObject({ kind: "observation", tokensBefore: 500, trigger: "turn-start" });
@@ -1729,7 +1755,7 @@ describe("the compaction of a chat turn", () => {
 
         await runInProcessTurn(depsFor(scriptedModel([answer("done")]), observer), params({ startedAtMs: Date.now() + 2 * 3_600_000 }));
 
-        expect(observer.calls).toHaveLength(1);
+        expect(observer.calls).toHaveLength(2);
     });
 
     it("scenario: a return inside the TTL is warm — a start 10 minutes after the last row runs no pass with the 1-hour cache", async () => {
@@ -1752,7 +1778,7 @@ describe("the compaction of a chat turn", () => {
 
         await runInProcessTurn(deps, params());
 
-        expect(observer.calls).toHaveLength(1);
+        expect(observer.calls).toHaveLength(2);
         expect(pinned.calls).toHaveLength(1);
         expect(host.calls).toHaveLength(0);
     });
@@ -1773,15 +1799,7 @@ describe("the compaction of a chat turn", () => {
 
         expect(result).toMatchObject({ kind: "ran", outcome: { status: "done" }, opened: true });
         const rows = await storedRows();
-        expect(rows.map((row) => kindOf(row.message))).toEqual([
-            "user",
-            "assistant",
-            "observation-marker",
-            "project-map",
-            "working-memory",
-            "user",
-            "assistant",
-        ]);
+        expect(rows.map((row) => kindOf(row.message))).toEqual(["user", "assistant", "observation-marker", "project-map", "memory-card", "user", "assistant"]);
         expect(rows.flatMap((row) => (row.turn === undefined ? [] : [row.seq]))).toEqual([presentAt(rows, 5).seq]);
         expect(presentAt(rows, 5).turn).toMatchObject({ status: "done" });
         expect(presentAt(rows, 5).message.content).toBe("compare the two groups");
@@ -1796,7 +1814,7 @@ describe("the compaction of a chat turn", () => {
 
         (await createThreadHistory(pool).retractLastTurn(THREAD))._unsafeUnwrap();
 
-        expect((await storedRows()).map((row) => kindOf(row.message))).toEqual(["user", "assistant", "observation-marker", "project-map", "working-memory"]);
+        expect((await storedRows()).map((row) => kindOf(row.message))).toEqual(["user", "assistant", "observation-marker", "project-map", "memory-card"]);
         const view = (await createThreadHistory(pool).loadRecent(THREAD))._unsafeUnwrap();
         expect(kindOf(presentFirst(view))).toBe("observation-marker");
     });
@@ -1899,7 +1917,7 @@ describe("the compaction of a chat turn", () => {
 
         await runInProcessTurn(depsFor(scriptedModel([answer("done")], { capabilities: { contextWindow: 1_000 } }), observer), params());
 
-        expect(observer.calls).toHaveLength(1);
+        expect(observer.calls).toHaveLength(2);
     });
 
     it("runs a turn-start pass on a report thread past the hard cap, and the observer reads no seed", async () => {
@@ -1928,7 +1946,7 @@ describe("the compaction of a chat turn", () => {
         if (result.kind !== "ran") throw new Error("unreachable");
         expect(result.fallbackText ?? "").toBe("");
         const rows = await storedRows();
-        expect(rows.map((row) => kindOf(row.message))).toEqual(["user", "project-map", "working-memory", "assistant", "tool", "user"]);
+        expect(rows.map((row) => kindOf(row.message))).toEqual(["user", "project-map", "memory-card", "assistant", "tool", "user"]);
         expect(presentFirst(rows).turn?.status).toBe("aborted");
     });
 

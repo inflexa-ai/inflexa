@@ -14,7 +14,7 @@ import { createExecuteAnalysisTool } from "../execute-analysis.js";
 import { createPubMedTool } from "../bio/pubmed.js";
 import { searchGeneTool } from "../bio/search-gene.js";
 import { showUserTool } from "../display/show-user.js";
-import { createUpdateWorkingMemoryTool } from "../memory/update-working-memory.js";
+import { createRecallMemoryTool, createRememberTool } from "../memory/index.js";
 import { createPlannerRole } from "../research/generate-plan.js";
 import { createAgentTools } from "../agents.js";
 import type { AgentInstances } from "../../agents/instances.js";
@@ -44,7 +44,7 @@ import { createInMemoryCatalog, testCatalogServices, TEST_RUN_MODELS } from "../
 import { createLocalRunAuthorizer } from "../../auth/local-run-authorizer.js";
 import type { CitationResolver } from "../../citations/types.js";
 import type { RunLauncher } from "../../execution/run-launcher.js";
-import type { WorkingMemoryStore } from "../../memory/working-memory.js";
+import type { MemoryPort } from "../../memory/port.js";
 import type { EmbeddingProvider } from "../../providers/types.js";
 import type { SandboxRef } from "../../sandbox/types.js";
 import type { WorkspaceMutator } from "../workspace/mutator.js";
@@ -65,10 +65,11 @@ const notDrivenQuerier = {
 
 const sandboxRef: SandboxRef = { sandboxId: "sb-test", host: "127.0.0.1", port: 8765, backend: "docker" };
 
-const notDrivenWorkingMemory: WorkingMemoryStore = {
-    load: () => refuse("workingMemory.load"),
-    updateSection: () => refuse("workingMemory.updateSection"),
-    render: () => refuse("workingMemory.render"),
+const notDrivenMemory: MemoryPort = {
+    write: () => refuse("memory.write"),
+    readTurn: () => refuse("memory.readTurn"),
+    recall: () => refuse("memory.recall"),
+    readView: () => refuse("memory.readView"),
 };
 
 const notDrivenResolver: CitationResolver = {
@@ -129,13 +130,15 @@ function describeCall(tool: Tool, input: unknown): string | undefined {
 }
 
 describe("describeCall — conversation roster", () => {
-    it("update_working_memory names the operation and section", () => {
-        const tool = createUpdateWorkingMemoryTool(notDrivenWorkingMemory, new Pool());
+    it("remember names the scope or entry type, and recall_memory names the query", () => {
+        const remember = createRememberTool({ memory: notDrivenMemory });
+        const recall = createRecallMemoryTool({ memory: notDrivenMemory });
 
-        expect(describeCall(tool, { section: "goal", text: "characterize the cohort" })).toBe("set goal");
-        expect(describeCall(tool, { section: "hypothesis", text: "batch effect drives PC1" })).toBe("add hypothesis");
-        expect(describeCall(tool, { section: "finding", operation: "revise", id: "f-3", text: "revised" })).toBe("revise finding f-3");
-        expect(describeCall(tool, { section: "constraint", operation: "retire", id: "c-1" })).toBe("retire constraint c-1");
+        expect(describeCall(remember, { scope: "analysis", type: "goal", text: "characterize the cohort" })).toBe("remember goal");
+        expect(describeCall(remember, { scope: "analysis", type: "hypothesis", text: "batch effect drives PC1" })).toBe("remember hypothesis");
+        expect(describeCall(remember, { scope: "user", text: "Prefer Vancouver citations" })).toBe("remember user preference");
+        expect(describeCall(recall, { scope: "analysis", query: "batch effect" })).toBe("recall analysis: batch effect");
+        expect(describeCall(recall, { scope: "user", query: "" })).toBe("recall user memory");
     });
 
     it("workspace_search names the query, and the type filter when set", () => {

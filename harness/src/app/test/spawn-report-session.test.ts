@@ -5,7 +5,8 @@ import { presentFirst } from "../../lib/present.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { createThreadHistory } from "../../memory/thread-history.js";
 import { createThreadStore, type ThreadStore } from "../../memory/thread-store.js";
-import { createWorkingMemory, type WorkingMemoryStore } from "../../memory/working-memory.js";
+import type { MemoryPort } from "../../memory/port.js";
+import { createPostgresMemory } from "../../memory/postgres-memory.js";
 import { upsertAnalysis } from "../../state/analyses.js";
 import { upsertArtifacts, type RegisterArtifactInput } from "../../state/artifacts.js";
 import type { SessionProvenanceEvent } from "../../provenance/seam.js";
@@ -19,7 +20,7 @@ const ANALYSIS_B = "analysis-b";
 let pool: Pool;
 let drop: () => Promise<void>;
 let store: ThreadStore;
-let memory: WorkingMemoryStore;
+let memory: MemoryPort;
 let spawn: ReportSessionSpawn;
 let appendTurn: ReturnType<typeof reportSessionSeeds>["appendTurn"];
 let appendRecord: ReturnType<typeof reportSessionSeeds>["appendRecord"];
@@ -40,8 +41,8 @@ const BRIEF: ReportBrief = {
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("spawn-report-session"));
     store = createThreadStore(pool);
-    memory = createWorkingMemory(pool);
-    spawn = createReportSessionSpawn({ pool, chrome: WITH_BROWSER });
+    memory = createPostgresMemory({ pool });
+    spawn = createReportSessionSpawn({ pool, chrome: WITH_BROWSER, memory });
     ({ appendTurn, appendRecord, seedConversation } = reportSessionSeeds(pool, store));
 });
 
@@ -372,9 +373,21 @@ describe("listReportSessions", () => {
 });
 
 describe("spawnReportSession seed", () => {
-    it("writes one seed message that holds the brief and the working-memory render", async () => {
+    it("writes one seed message that holds the brief and the analysis memory snapshot", async () => {
         await seedConversation("p1", ANALYSIS_A, "Parent");
-        (await memory.updateSection(ANALYSIS_A, "goal", { text: "Find the batch effect" }))._unsafeUnwrap();
+        const written = (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: {
+                    kind: "entry",
+                    type: "goal",
+                    text: "Find the batch effect",
+                    links: [{ relation: "quote_turn", target: "p1:0" }],
+                },
+                author: { kind: "person", id: "u-1", chatId: "p1" },
+            })
+        )._unsafeUnwrap();
+        expect(written.accepted).toBe(true);
 
         const child = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
@@ -385,21 +398,44 @@ describe("spawnReportSession seed", () => {
         expect(transcript[0]).toContain(`Angle: ${BRIEF.angle}`);
         expect(transcript[0]).toContain(`Exclusions: ${String(BRIEF.exclusions)}`);
         expect(transcript[0]).toContain(`Open questions: ${String(BRIEF.openQuestions)}`);
-        expect(transcript[0]).toContain("# Working Memory");
+        expect(transcript[0]).toContain("# Analysis Memory");
         expect(transcript[0]).toContain("Find the batch effect");
     });
 
-    it("keeps the seed as it is when the working memory changes after the spawn", async () => {
+    it("keeps the seed as it is when analysis memory changes after the spawn", async () => {
         await seedConversation("p1", ANALYSIS_A, "Parent");
-        (await memory.updateSection(ANALYSIS_A, "goal", { text: "The goal at the spawn" }))._unsafeUnwrap();
+        const first = (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: {
+                    kind: "entry",
+                    type: "goal",
+                    text: "The goal at the spawn",
+                    links: [{ relation: "quote_turn", target: "p1:0" }],
+                },
+                author: { kind: "person", id: "u-1", chatId: "p1" },
+            })
+        )._unsafeUnwrap();
+        expect(first.accepted).toBe(true);
         const child = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
-        (await memory.updateSection(ANALYSIS_A, "goal", { text: "The goal after the spawn" }))._unsafeUnwrap();
+        const second = (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: {
+                    kind: "entry",
+                    type: "constraint",
+                    text: "The rule after the spawn",
+                },
+                author: { kind: "person", id: "u-1", chatId: "p1" },
+            })
+        )._unsafeUnwrap();
+        expect(second.accepted).toBe(true);
 
         const transcript = await transcriptOf(child.threadId);
         expect(transcript).toHaveLength(1);
         expect(transcript[0]).toContain("The goal at the spawn");
-        expect(transcript[0]).not.toContain("The goal after the spawn");
+        expect(transcript[0]).not.toContain("The rule after the spawn");
     });
 
     it("writes no child when the seed write fails, and returns the fault", async () => {

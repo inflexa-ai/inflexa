@@ -1,0 +1,148 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import type { Pool } from "pg";
+
+import { withSchema } from "../../../__tests__/setup/postgres.js";
+import { createCallLock } from "../../../loop/call-lock.js";
+import { syntheticUserMessage } from "../../../memory/ai-sdk-message-storage.js";
+import { createPostgresMemory } from "../../../memory/postgres-memory.js";
+import { findQuotedUserTurn } from "../../../memory/postgres-store.js";
+import { createThreadHistory } from "../../../memory/thread-history.js";
+import { createThreadStore } from "../../../memory/thread-store.js";
+import { makeSession } from "../../../providers/__fixtures__/session.js";
+import { upsertAnalysis } from "../../../state/index.js";
+import type { ToolContext } from "../../define-tool.js";
+import { createRecallMemoryTool, createRememberTool } from "../index.js";
+
+const ANALYSIS_ID = "analysis-tools-1";
+const THREAD_ID = "thread-tools-1";
+const USER_ID = "user-tools-1";
+const ORG_ID = "org-tools-1";
+
+let pool: Pool;
+let drop: () => Promise<void>;
+
+beforeEach(async () => {
+    ({ pool, drop } = await withSchema("memory-tools"));
+    (await upsertAnalysis(pool, ANALYSIS_ID, null))._unsafeUnwrap();
+    (await createThreadStore(pool).createThread({ threadId: THREAD_ID, analysisId: ANALYSIS_ID, title: "Chat", userId: USER_ID }))._unsafeUnwrap();
+});
+
+afterEach(async () => {
+    await drop();
+});
+
+function toolCtx(): ToolContext {
+    return {
+        invocationId: "tool-call-1",
+        session: {
+            ...makeSession({
+                scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1", threadId: THREAD_ID },
+            }),
+            identity: { user: USER_ID },
+        },
+        signal: new AbortController().signal,
+        emit: () => undefined,
+        callLock: createCallLock(),
+    };
+}
+
+describe("remember and recall_memory tools", () => {
+    it("declares both tools inline and quiet", () => {
+        const memory = createPostgresMemory({ pool });
+        const remember = createRememberTool({ memory });
+        const recall = createRecallMemoryTool({ memory });
+
+        expect(remember.inline).toBe(true);
+        expect(remember.quiet).toBe(true);
+        expect(recall.inline).toBe(true);
+        expect(recall.quiet).toBe(true);
+    });
+
+    it("verifies quote against genuine user turns before writing a goal, and rejects fabricated or synthetic quotes", async () => {
+        const memory = createPostgresMemory({ pool });
+        const history = createThreadHistory(pool);
+        (
+            await history.appendTurn(THREAD_ID, {
+                modelMessages: [
+                    syntheticUserMessage("Synthetic text pretending to adopt a goal."),
+                    { role: "user", content: "Yes, let us adopt the goal of mapping resistance drivers in cohort A." },
+                ],
+                displayMessages: [],
+            })
+        )._unsafeUnwrap();
+
+        const remember = createRememberTool({
+            memory,
+            findQuotedUserTurn: (args) => findQuotedUserTurn(pool, args),
+        });
+
+        const noQuote = await remember.execute({ scope: "analysis", type: "goal", text: "Map resistance drivers in cohort A" }, toolCtx());
+        expect(noQuote.isErr()).toBe(true);
+        if (noQuote.isErr()) expect(noQuote.error.error).toContain("quote_turn");
+
+        const syntheticQuote = await remember.execute(
+            { scope: "analysis", type: "goal", text: "Adopt synthetic goal", quote: "Synthetic text pretending to adopt a goal." },
+            toolCtx(),
+        );
+        expect(syntheticQuote.isErr()).toBe(true);
+        if (syntheticQuote.isErr()) expect(syntheticQuote.error.error).toContain("No genuine user message");
+
+        const fabricatedQuote = await remember.execute(
+            { scope: "analysis", type: "goal", text: "Map resistance drivers", quote: "this sentence was never said" },
+            toolCtx(),
+        );
+        expect(fabricatedQuote.isErr()).toBe(true);
+
+        const validGoal = await remember.execute(
+            {
+                scope: "analysis",
+                type: "goal",
+                text: "Map resistance drivers in cohort A",
+                origin: "user",
+                quote: "adopt the goal of mapping resistance drivers",
+            },
+            toolCtx(),
+        );
+        expect(validGoal.isOk()).toBe(true);
+        if (validGoal.isOk()) {
+            expect(validGoal.value.scope).toBe("analysis");
+            expect(validGoal.value.entryIds).toHaveLength(1);
+        }
+
+        const recall = createRecallMemoryTool({ memory });
+        const recalled = (
+            await recall.execute({ scope: "analysis", query: "resistance drivers", limit: 5, includeInactive: false }, toolCtx())
+        )._unsafeUnwrap();
+        expect(recalled.scope).toBe("analysis");
+        if (recalled.scope !== "analysis") throw new Error("unreachable");
+        expect(recalled.hits).toHaveLength(1);
+        expect(recalled.hits[0]?.entry.text).toBe("Map resistance drivers in cohort A");
+        expect(recalled.hits[0]?.entry.type).toBe("goal");
+    });
+
+    it("fails closed on user preference writes and recall when resolveOrgId is unbound, and succeeds when bound", async () => {
+        const memory = createPostgresMemory({ pool });
+        const rememberNoOrg = createRememberTool({ memory });
+        const recallNoOrg = createRecallMemoryTool({ memory });
+
+        const rememberWithOrg = createRememberTool({ memory, resolveOrgId: () => ORG_ID });
+        const recallWithOrg = createRecallMemoryTool({ memory, resolveOrgId: () => ORG_ID });
+
+        const okWrite = (await rememberWithOrg.execute({ scope: "user", text: "Prefer concise bullet summaries", origin: "user" }, toolCtx()))._unsafeUnwrap();
+        expect(okWrite.scope).toBe("user");
+        expect(okWrite.entryIds).toHaveLength(1);
+
+        const refusedWrite = await rememberNoOrg.execute({ scope: "user", text: "Prefer concise bullet summaries", origin: "user" }, toolCtx());
+        expect(refusedWrite.isErr()).toBe(true);
+        if (refusedWrite.isErr()) expect(refusedWrite.error.error).toContain("organization scope");
+
+        const failClosedRecall = (await recallNoOrg.execute({ scope: "user", query: "concise", limit: 5, includeInactive: false }, toolCtx()))._unsafeUnwrap();
+        expect(failClosedRecall).toEqual({ scope: "user", hits: [] });
+
+        const okRecall = (await recallWithOrg.execute({ scope: "user", query: "concise", limit: 5, includeInactive: false }, toolCtx()))._unsafeUnwrap();
+        expect(okRecall.scope).toBe("user");
+        if (okRecall.scope !== "user") throw new Error("unreachable");
+        expect(okRecall.hits).toHaveLength(1);
+        expect(okRecall.hits[0]?.preference.text).toBe("Prefer concise bullet summaries");
+    });
+});

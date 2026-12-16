@@ -136,6 +136,7 @@ const RunInputSchema = z.looseObject({
     request: z.string().optional(),
     runnerBrief: RunnerBriefSchema.optional(),
     synthesisEnabled: z.boolean().optional(),
+    runMode: z.enum(["plan", "adhoc"]).optional(),
     setup: RunSetupSnapshotSchema,
     // The run authorizer minted the session and DBOS serialized it, thus its shape holds. Its auth stays opaque.
     runSession: z.custom<RunSession>((value) => RunFrameHolderSchema.safeParse(value).success),
@@ -157,6 +158,7 @@ export async function readRunOf(runId: string): Promise<{ readonly run: RunAgent
             handle: runAgentHandleOf(runId),
             brief: input.runnerBrief ?? defaultRunnerBrief(input.request ?? input.planSummary),
             synthesisEnabled: input.synthesisEnabled ?? true,
+            runMode: input.runMode ?? "plan",
             steps: runStepsOf(input.planStepById, input.steps),
             planSummary: input.planSummary,
         },

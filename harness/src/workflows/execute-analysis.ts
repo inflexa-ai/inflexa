@@ -122,7 +122,8 @@ import { loadStepSummariesFromDisk, methodSourcesBlock, readRunSynthesis } from 
 import { readRunMethods } from "../execution/run-methods.js";
 import { claimViewsOfGrounding } from "../execution/step-methods.js";
 import { MAX_UPSTREAM_ARTIFACTS, composeStepBriefing, emptyStepMemory, type StepBriefing, type UpstreamHandoff } from "../prompts/briefing.js";
-import type { WorkingMemoryStore } from "../memory/working-memory.js";
+import { stepMemoryFromEntries } from "../memory/derive.js";
+import type { MemoryPort } from "../memory/port.js";
 import { isTemplateStep, stepTemplateOf, type AnalysisStep, type ClaimView, type RunnerBrief } from "../schemas/workflow-state.js";
 import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
 import type { TemplateSource } from "../tools/knowledge/client.js";
@@ -200,6 +201,8 @@ export type ExecuteAnalysisInput = {
      * behavior for workflows persisted before this field existed.
      */
     readonly synthesisEnabled?: boolean;
+    /** Whether the run launched from an approved plan or an ad hoc request. Absent defaults to `"plan"`. */
+    readonly runMode?: "plan" | "adhoc";
     /**
      * The brief of the run agent of the run: the goal, what matters, the limits, and the latitude. Absent: the brief of a
      * plan with no brief, the request of the plan with the latitude `fixed`.
@@ -312,10 +315,10 @@ export type ExecuteAnalysisDeps = {
     /** Run-authorization seam — the terminal path revokes through `revoke`. */
     readonly runAuthorizer: RunAuthorizer;
     /**
-     * The working memory of the analysis. The body only reads it: each step seed
-     * carries the goal and the constraints as they are at the dispatch of that step.
+     * The memory module of the harness. Each step seed reads active goals and constraints
+     * from it at dispatch, and a completed synthesis folds into it automatically.
      */
-    readonly workingMemory: WorkingMemoryStore;
+    readonly memory: MemoryPort;
     /**
      * Where the templates come from, when the embedder binds a source. The seed
      * composition reads the contract of the template of a template step through
@@ -757,17 +760,25 @@ export async function gatherStepPackage(args: { input: ExecuteAnalysisInput; ste
         ),
     );
     // A failed memory read leaves the section out: the step runs without the copy of the memory, not without a seed.
-    const memoryRead = await deps.workingMemory.load(analysisId);
+    const memoryRead = await deps.memory.recall({
+        scope: { kind: "analysis", analysisId },
+        query: "",
+        types: ["goal", "constraint"],
+        limit: 50,
+    });
     if (memoryRead.isErr()) {
         const log = (deps.logger ?? createNoopLogger()).named("executeAnalysis.seed");
-        log.warn("the working-memory read failed, thus the seed has no memory section", {
+        const errorText = memoryRead.error.type === "memory_access_denied" ? memoryRead.error.reason : describeDbError(memoryRead.error);
+        const extra = memoryRead.error.type === "memory_access_denied" ? {} : log.errorFields(memoryRead.error.cause);
+        log.warn("the analysis-memory read failed, thus the seed has no memory section", {
             analysisId,
             stepId,
-            error: describeDbError(memoryRead.error),
-            ...log.errorFields(memoryRead.error.cause),
+            error: errorText,
+            ...extra,
         });
     }
-    const memory = memoryRead.isOk() ? memoryRead.value : emptyStepMemory();
+    const memory =
+        memoryRead.isOk() && memoryRead.value.kind === "analysis" ? stepMemoryFromEntries(memoryRead.value.hits.map((hit) => hit.entry)) : emptyStepMemory();
 
     const upstream = await collectUpstreamHandoffs({
         analysisId,
@@ -998,6 +1009,7 @@ async function putStepsEnded(
                 completed: [...args.completed],
                 failed: input.steps.map((step) => step.id).filter((id) => !completed.has(id)),
                 synthesis: args.synthesisEnabled,
+                adhoc: input.runMode === "adhoc",
                 summaries: summaries.length > 0,
                 methods: methodSourcesBlock(methods),
                 undelivered,
@@ -1263,6 +1275,26 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
                 name: "run-agent.read-synthesis",
             });
             if (part !== null) await emitStreamPart(part);
+            if (!DBOS.isInWorkflow() || (await DBOS.patch("memory-run-fold"))) {
+                await DBOS.runStep(
+                    async () => {
+                        const folded = await deps.memory.write({
+                            scope: { kind: "analysis", analysisId: input.analysisId },
+                            draft: { kind: "run-ended", runId },
+                            author: { kind: "agent", id: RUN_AGENT_ID, runId },
+                            callKey: `run-fold:${runId}`,
+                            session: input.runSession,
+                        });
+                        if (folded.isErr()) {
+                            const reason = folded.error.type === "memory_access_denied" ? folded.error.reason : describeDbError(folded.error);
+                            logger.warn("run synthesis memory fold failed", { runId, reason });
+                        } else if (!folded.value.accepted) {
+                            logger.warn("run synthesis memory fold rejected", { runId, code: folded.value.code, reason: folded.value.reason });
+                        }
+                    },
+                    { name: "memory.fold-run-synthesis" },
+                );
+            }
         } else {
             const status = ended.summaries ? "skipped_blocker" : "skipped_no_summaries";
             synthesisOutcome = { status, reason: outcome.reason ?? null };

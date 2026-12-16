@@ -130,7 +130,7 @@ const ADAPT: RunnerBrief = { ...FIXED, latitude: "adapt", limits: ["Keep the des
 type RunCase = { readonly runId: string; readonly analysisId: string; readonly chat: string; readonly runThreadId: string };
 
 /** A run with its run agent, a chat that subscribes with `wake`, and the run workflow that waits for the outcome. */
-async function runOf(brief: RunnerBrief, options: { readonly synthesisEnabled?: boolean } = {}): Promise<RunCase> {
+async function runOf(brief: RunnerBrief, options: { readonly synthesisEnabled?: boolean; readonly runMode?: "plan" | "adhoc" } = {}): Promise<RunCase> {
     // The handle of a run agent takes the hex digits of its run id.
     const runId = randomUUID();
     const analysisId = `a-${runId}`;
@@ -161,6 +161,7 @@ async function runOf(brief: RunnerBrief, options: { readonly synthesisEnabled?: 
         setup: testRunSetup(),
         runnerBrief: brief,
         synthesisEnabled: options.synthesisEnabled ?? true,
+        runMode: options.runMode,
         runSession: {
             identity: { user: "u-1" },
             scope: { kind: "analysis", analysisId, projectId: "p1", threadId: chat },
@@ -662,7 +663,7 @@ describe("the outcome of a run agent", () => {
         expect(typeof answer?.payload.error).toBe("string");
     });
 
-    it("ends an ad hoc run with report, and the report gives the result of the step", async () => {
+    it("ends a no-synthesis run with report, and the report gives the result of the step", async () => {
         const run = await runOf(FIXED, { synthesisEnabled: false });
         await putRunItem(run, "run.steps.ended", { completed: ["T2S1"], failed: [], synthesis: false, summaries: true, methods: "" });
         const reason = "T2S1 completed: 42 DE genes. The summary is at runs/x/T2S1/summary.md.";
@@ -670,8 +671,19 @@ describe("the outcome of a run agent", () => {
         await DBOS.retrieveWorkflow(await wakeTurn(run, [callTools(toolCall("r1", "report", { reason }))])).getResult();
 
         expect(promptTextOf(current.calls[0])).toContain("This run has no synthesis. End the run with report");
-        expect(promptTextOf(current.calls[0])).toContain("an ad hoc run with no synthesis");
+        expect(promptTextOf(current.calls[0])).toContain("## The plan (no synthesis)");
         expect(await outcomeOf(run)).toMatchObject({ status: "reported", reason });
+    });
+
+    it("instructs an ad hoc run with synthesis enabled to write a short synthesis", async () => {
+        const run = await runOf(FIXED, { synthesisEnabled: true, runMode: "adhoc" });
+        await putRunItem(run, "run.steps.ended", { completed: ["T2S1"], failed: [], synthesis: true, runMode: "adhoc", summaries: true, methods: "" });
+        const reason = "Short ad hoc synthesis submitted.";
+
+        await DBOS.retrieveWorkflow(await wakeTurn(run, [callTools(toolCall("r1", "report", { reason }))])).getResult();
+
+        expect(promptTextOf(current.calls[0])).toContain("## The plan (ad hoc run — write a short synthesis)");
+        expect(promptTextOf(current.calls[0])).toContain("short synthesis");
     });
 });
 

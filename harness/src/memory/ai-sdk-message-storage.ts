@@ -69,33 +69,58 @@ export const CONTEXT_KIND_KEY = "contextKind";
 /** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds the SHA-256 hex hash of the text of a context record. */
 export const CONTEXT_HASH_KEY = "contextHash";
 
-const CONTEXT_KINDS = ["analysis-context", "project-map", "agent-roster", "working-memory"] as const;
+/** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds the high-water memory entry seq of a memory context record. */
+export const MEMORY_CURSOR_KEY = "memoryCursor";
+
+/** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds the entry ids already rendered in the current view. */
+export const MEMORY_SEEN_IDS_KEY = "memorySeenIds";
+
+const CONTEXT_KINDS = ["analysis-context", "project-map", "agent-roster", "working-memory", "memory-card", "memory-delta"] as const;
 
 const ContextKindSchema = z.enum(CONTEXT_KINDS);
 
 /** The kinds of per-turn context that a chat turn stores after its user message. */
 export type ContextKind = (typeof CONTEXT_KINDS)[number];
 
+export type ContextRecordMeta = {
+    readonly memoryCursor?: number;
+    readonly seenEntryIds?: readonly string[];
+};
+
 /**
  * A context record: a synthetic `user` message, and no host record, thus it opens no turn and the
  * display does not show it.
  */
-export function contextRecordMessage(kind: ContextKind, text: string): ModelMessage {
+export function contextRecordMessage(kind: ContextKind, text: string, meta?: ContextRecordMeta): ModelMessage {
     const hash = createHash("sha256").update(text).digest("hex");
+    const harness: Record<string, JSONValue> = { [SYNTHETIC_MESSAGE_KEY]: true, [CONTEXT_KIND_KEY]: kind, [CONTEXT_HASH_KEY]: hash };
+    if (meta?.memoryCursor !== undefined) harness[MEMORY_CURSOR_KEY] = meta.memoryCursor;
+    if (meta?.seenEntryIds !== undefined && meta.seenEntryIds.length > 0) harness[MEMORY_SEEN_IDS_KEY] = [...meta.seenEntryIds];
     return {
         role: "user",
         content: text,
-        providerOptions: { [HARNESS_PROVIDER_NAMESPACE]: { [SYNTHETIC_MESSAGE_KEY]: true, [CONTEXT_KIND_KEY]: kind, [CONTEXT_HASH_KEY]: hash } },
+        providerOptions: { [HARNESS_PROVIDER_NAMESPACE]: harness },
     };
 }
 
-/** The kind and the hash of a context record, or `undefined` for a message that is no record. */
-export function contextRecordOf(message: ModelMessage): { readonly kind: ContextKind; readonly hash: string } | undefined {
+/** The kind, hash, and optional memory cursor metadata of a context record, or `undefined` for a message that is no record. */
+export function contextRecordOf(
+    message: ModelMessage,
+): { readonly kind: ContextKind; readonly hash: string; readonly memoryCursor?: number; readonly seenEntryIds?: readonly string[] } | undefined {
     const harness = message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE];
     const kind = ContextKindSchema.safeParse(harness?.[CONTEXT_KIND_KEY]);
     const hash = harness?.[CONTEXT_HASH_KEY];
     if (typeof hash !== "string" || !kind.success) return undefined;
-    return { kind: kind.data, hash };
+    const rawCursor = harness?.[MEMORY_CURSOR_KEY];
+    const memoryCursor = typeof rawCursor === "number" && Number.isFinite(rawCursor) ? rawCursor : undefined;
+    const parsedSeen = z.array(z.string()).safeParse(harness?.[MEMORY_SEEN_IDS_KEY]);
+    const record: { kind: ContextKind; hash: string; memoryCursor?: number; seenEntryIds?: readonly string[] } = {
+        kind: kind.data,
+        hash,
+    };
+    if (memoryCursor !== undefined) record.memoryCursor = memoryCursor;
+    if (parsedSeen.success) record.seenEntryIds = parsedSeen.data;
+    return record;
 }
 
 /**

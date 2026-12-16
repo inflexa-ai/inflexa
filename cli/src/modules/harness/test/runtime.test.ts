@@ -9,6 +9,7 @@ import {
     createAskGateway,
     createCitationResolver,
     createNoopUsageRecorder,
+    createPostgresMemory,
     createSandboxClient,
     fixedTurnAgent,
     makeLocalAuth,
@@ -290,6 +291,7 @@ function recordingSeams(calls: string[]): BootSeams {
                     // real (pure, network-lazy) constructor stands in here, matching how this
                     // seam uses the real `createSandboxClient` above.
                     citationResolver: createCitationResolver(),
+                    memory: createPostgresMemory({ pool: conversation.pool }),
                     // The offline boot approves no plan, thus the stand-in refuses every thread.
                     approvePlan: () => errAsync({ type: "thread_not_found" }),
                     // The offline boot profiles no source.

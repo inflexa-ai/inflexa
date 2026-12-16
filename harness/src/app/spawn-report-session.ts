@@ -73,7 +73,9 @@ import type { CapturePage } from "../lib/page-capture.js";
 import type { DomainError } from "../lib/result.js";
 import { conversationRecordTurn, createThreadHistory } from "../memory/thread-history.js";
 import { createThreadStore, type Thread, type ThreadInputError, type ThreadPage, type ThreadType } from "../memory/thread-store.js";
-import { createWorkingMemory } from "../memory/working-memory.js";
+import type { MemoryPort } from "../memory/port.js";
+import { createPostgresMemory } from "../memory/postgres-memory.js";
+import { renderReportMemorySeed } from "../memory/render.js";
 import { bindSessionEmit, type ProvenanceSeam } from "../provenance/seam.js";
 import type { EnsureSessionStateResult } from "./report-session-runtime.js";
 
@@ -221,6 +223,8 @@ export type ReportSessionSpawnDeps = {
      * authoring site.
      */
     readonly provenance?: ProvenanceSeam;
+    /** Optional memory port used to snapshot analysis memory into the report seed. Defaults to Postgres memory over `pool`. */
+    readonly memory?: MemoryPort;
     /** Operational logging seam. An omitted logger falls back to the no-op. */
     readonly logger?: Logger;
 };
@@ -378,7 +382,7 @@ export function createReportSessionSpawn(deps: ReportSessionSpawnDeps): ReportSe
     const log = (deps.logger ?? createNoopLogger()).named("spawn-report-session");
     const store = createThreadStore(pool);
     const history = createThreadHistory(pool);
-    const workingMemory = createWorkingMemory(pool);
+    const memory = deps.memory ?? createPostgresMemory({ pool, logger: deps.logger });
     // The routes are fixed at construction, thus the gate reads one boolean and
     // never a live probe of the sidecar.
     const eyesAvailable = compositionHasEyes(deps);
@@ -482,11 +486,15 @@ export function createReportSessionSpawn(deps: ReportSessionSpawnDeps): ReportSe
                 return store
                     .listThreads({ analysisId: parent.analysisId, type: "report", parentThreadId })
                     .andThen((children): ResultAsync<Thread, DbError | ThreadInputError> =>
-                        // The render follows the anchor read, thus the copy of the
-                        // working memory is the state at the anchor.
-                        workingMemory
-                            .render(parent.analysisId)
-                            .andThen((memory) =>
+                        // The snapshot follows the anchor read, thus the frozen copy of
+                        // analysis memory is the state at the anchor.
+                        memory
+                            .recall({ scope: { kind: "analysis", analysisId: parent.analysisId }, query: "", includeInactive: true, limit: 50 })
+                            .map((result) => (result.kind === "analysis" ? renderReportMemorySeed(result.hits.map((hit) => hit.entry)) : ""))
+                            .mapErr((fault): DbError =>
+                                fault.type === "memory_access_denied" ? { type: "query_failed", op: `${OP}.memory`, cause: new Error(fault.reason) } : fault,
+                            )
+                            .andThen((memorySeed) =>
                                 store.createThread({
                                     threadId: childThreadId,
                                     analysisId: parent.analysisId,
@@ -497,7 +505,7 @@ export function createReportSessionSpawn(deps: ReportSessionSpawnDeps): ReportSe
                                     userId,
                                     // The seed rides as a record, not as user input: nobody typed it in
                                     // the child thread, and a record is displayed but it never opens a turn.
-                                    firstTurn: conversationRecordTurn(composeSeed(brief, memory)),
+                                    firstTurn: conversationRecordTurn(composeSeed(brief, memorySeed)),
                                 }),
                             )
                             // The pin follows the seed. `pinSessionSnapshot` never

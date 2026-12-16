@@ -1,32 +1,41 @@
 /**
  * Chat-turn message assembly: the view of the latest compaction marker, the user message, and then the
- * context records. A kind gets a new record only when the view holds none of that kind, or when the hash
- * of its text differs. The root loop compacts the view past its budget.
+ * context records. Non-memory kinds (`analysis-context`, `project-map`, `agent-roster`) append only when
+ * absent from the view or when their hash changes. Memory records come from `MemoryPort.readTurn`:
+ * a `memory-card` when the view holds no card (first turn or after compaction) and a `memory-delta`
+ * only when unseen external entries or bounded recall exist.
  *
- * The view of a `report` thread keeps the first turn, because that turn is the seed: the one record of
- * the brief and of the copied working memory.
+ * The view of a `report` thread keeps the first turn, the seed: the one record of the brief and of the
+ * frozen analysis memory snapshot.
  */
 
 import type { ModelMessage } from "ai";
 
+import type { AgentSession } from "../auth/types.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import type { LoopMessage } from "../loop/types.js";
 import { contextRecordMessage, contextRecordOf, type ContextKind } from "../memory/ai-sdk-message-storage.js";
+import type { MemoryPort } from "../memory/port.js";
 import type { ThreadHistory } from "../memory/thread-history.js";
 import type { ThreadType } from "../memory/thread-store.js";
 import { answerUnansweredToolCalls } from "../memory/tool-call-integrity.js";
-import type { WorkingMemoryStore } from "../memory/working-memory.js";
 import { normalizeUnicode, redactSecrets } from "../input-sanitization.js";
 
 export type AssembleMessagesArgs = {
     /** The conversation thread — a UI-generated UUID, never the analysisId. */
     readonly threadId: string;
-    /** The type of the thread. A `report` thread gets no working-memory record, and its view keeps the seed. */
+    /** The type of the thread. A `report` thread gets no memory context record, and its view keeps the seed. */
     readonly threadType: ThreadType;
-    /** The analysis scope — keys working memory and (separately) the context. */
+    /** The analysis scope — keys analysis memory and (separately) the context. */
     readonly analysisId: string;
+    /** The person of the turn — keys user-in-organization preferences together with `orgId`. */
+    readonly userId: string;
+    /** Resolved organization id of the session, or `undefined` when unavailable (fail-closed for user memory). */
+    readonly orgId?: string;
+    /** Optional session forwarded to `MemoryPort.readTurn` for embedding recall. */
+    readonly session?: AgentSession;
     /** The raw, untrusted user input for this turn. */
     readonly userInput: string;
     /** `cortex_analysis_state.context`, already read by the route. `null` when absent. */
@@ -37,8 +46,8 @@ export type AssembleMessagesArgs = {
     readonly rosterContext?: string;
     /** The conversation message store — supplies the view of the thread. */
     readonly history: ThreadHistory;
-    /** The working-memory store — rendered into a context record. */
-    readonly workingMemory: WorkingMemoryStore;
+    /** The memory port — produces `memory-card` / `memory-delta` records for conversation turns. */
+    readonly memory: MemoryPort;
     /** Diagnostic seam for the history repair record; omitted falls back to no-op. */
     readonly logger?: Logger;
     /** Read the thread up to this `seq` only (see `LoadRecentOptions.throughSeq`). */
@@ -56,7 +65,7 @@ export type AssembledMessages = {
 
 /**
  * Assemble the message array for one chat turn. Async — it reads the view of
- * the thread and renders working memory.
+ * the thread and queries `MemoryPort.readTurn`.
  */
 export async function assembleMessages(args: AssembleMessagesArgs): Promise<AssembledMessages> {
     const history = await loadHistoryView(args);
@@ -76,14 +85,6 @@ export async function loadHistoryView(
 ): Promise<LoopMessage[]> {
     const history = unwrapOrThrow(await args.history.loadRecent(args.threadId, { keepFirstTurn: args.threadType === "report", throughSeq: args.throughSeq }));
 
-    // Read-side safety net for the wire contract: every tool call carries a
-    // result. The loop upholds it at every exit, but the store outlives any one
-    // writer — a row an older build wrote, or a hand-edited database, can carry
-    // an unanswered call, and the provider boundary then refuses the WHOLE
-    // transcript on every turn: the thread is wedged forever. The fix inserts the
-    // same not-run result the loop gives, in place, so no stored message changes
-    // and the prefix stays identical across turns. The warning is the only
-    // account a reader gets that the stored thread and the assembled one differ.
     const repaired = answerUnansweredToolCalls(history);
     if (repaired.length > 0) {
         (args.logger ?? createNoopLogger()).named("assembly").warn("unanswered tool calls answered in thread history", {
@@ -95,9 +96,45 @@ export async function loadHistoryView(
     return history;
 }
 
-/** The context records of one turn, in the order analysis context, project map, agent roster, working memory. */
+/** Extract whether the current view already holds a `memory-card`, its highest cursor, and all seen entry ids. */
+export function memoryViewStateOf(history: readonly ModelMessage[]): {
+    readonly hasCard: boolean;
+    readonly cursor: number;
+    readonly seenEntryIds: string[];
+} {
+    let hasCard = false;
+    let cursor = 0;
+    const seen = new Set<string>();
+    for (const message of history) {
+        const record = contextRecordOf(message);
+        if (record === undefined) continue;
+        if (record.kind === "memory-card") hasCard = true;
+        if (record.kind === "memory-card" || record.kind === "memory-delta") {
+            if (record.memoryCursor !== undefined && record.memoryCursor > cursor) cursor = record.memoryCursor;
+            if (record.seenEntryIds !== undefined) {
+                for (const id of record.seenEntryIds) seen.add(id);
+            }
+        }
+    }
+    return { hasCard, cursor, seenEntryIds: [...seen] };
+}
+
+/** The context records of one turn, in the order analysis context, project map, agent roster, memory records. */
 export async function contextRecordsFor(
-    args: Pick<AssembleMessagesArgs, "threadType" | "analysisId" | "analysisContext" | "projectMapContext" | "rosterContext" | "workingMemory">,
+    args: Pick<
+        AssembleMessagesArgs,
+        | "threadId"
+        | "threadType"
+        | "analysisId"
+        | "userId"
+        | "orgId"
+        | "session"
+        | "userInput"
+        | "analysisContext"
+        | "projectMapContext"
+        | "rosterContext"
+        | "memory"
+    >,
     history: readonly ModelMessage[],
 ): Promise<ModelMessage[]> {
     const texts: [ContextKind, string][] = [];
@@ -106,12 +143,6 @@ export async function contextRecordsFor(
     }
     if (args.projectMapContext !== undefined) texts.push(["project-map", args.projectMapContext]);
     if (args.rosterContext !== undefined) texts.push(["agent-roster", args.rosterContext]);
-    // A `report` thread reads the frozen copy in its seed, because a live render sees state past its anchor.
-    if (args.threadType !== "report") {
-        const render = unwrapOrThrow(await args.workingMemory.render(args.analysisId));
-        // An emptied memory needs a record of its own, or the last full copy would read as the current state.
-        texts.push(["working-memory", `[Working Memory]\n${render.length > 0 ? render : "The working memory is empty."}`]);
-    }
 
     const latestHash = new Map<ContextKind, string>();
     for (const message of history) {
@@ -122,6 +153,32 @@ export async function contextRecordsFor(
     for (const [kind, text] of texts) {
         const record = contextRecordMessage(kind, text);
         if (contextRecordOf(record)?.hash !== latestHash.get(kind)) records.push(record);
+    }
+
+    // A `report` thread reads the frozen copy in its seed, because a live read sees state past its anchor.
+    if (args.threadType !== "report") {
+        const state = memoryViewStateOf(history);
+        const turnRead = unwrapOrThrow(
+            await args.memory.readTurn({
+                orgId: args.orgId,
+                userId: args.userId,
+                analysisId: args.analysisId,
+                chatId: args.threadId,
+                cursor: state.cursor,
+                seenEntryIds: state.seenEntryIds,
+                fresh: !state.hasCard,
+                userMessage: args.userInput,
+                session: args.session,
+            }),
+        );
+        for (const memRecord of turnRead.records) {
+            records.push(
+                contextRecordMessage(memRecord.kind, memRecord.text, {
+                    memoryCursor: memRecord.cursor,
+                    seenEntryIds: memRecord.seenEntryIds,
+                }),
+            );
+        }
     }
     return records;
 }

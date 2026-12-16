@@ -34,6 +34,7 @@ import { describeDbError, type Connectable, type DbError } from "../lib/db-resul
 import type { AcquireEyes } from "../lib/eyes.js";
 import type { Logger } from "../lib/logger.js";
 import { createThreadStore, type ThreadInputError, type ThreadType } from "../memory/thread-store.js";
+import type { MemoryPort } from "../memory/port.js";
 import { defineTool, type Tool, type ToolError } from "./define-tool.js";
 import { durableStepKey, stepUuid } from "./workspace/edit-file.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
@@ -137,6 +138,8 @@ export type StartReportSessionToolDeps = {
      * The tool emits nothing of its own.
      */
     readonly provenance?: ProvenanceSeam;
+    /** Optional memory port passed to the report-session spawn for the frozen seed snapshot. */
+    readonly memory?: MemoryPort;
     readonly logger?: Logger;
     /** The key of the durable step that runs the call, `undefined` outside one. Defaults to {@link durableStepKey}. */
     readonly stepKey?: () => string | undefined;
@@ -194,6 +197,7 @@ export function createStartReportSessionTool(deps: StartReportSessionToolDeps): 
         eyes: deps.eyes,
         anchorSession: deps.anchorSession,
         provenance: deps.provenance,
+        memory: deps.memory,
         logger: deps.logger,
     };
     const spawn = createReportSessionSpawn(spawnDeps);

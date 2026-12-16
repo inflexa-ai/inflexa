@@ -635,7 +635,7 @@ describe("createExecuteAnalysisTool ad hoc mode", () => {
         expect(launches).toEqual([{ workflowId: first.runId }, { workflowId: first.runId }]);
         expect(launchedInput(inputs[0]).steps).toEqual([{ id: "T1S1", depends_on: [] }]);
         expect(launchedInput(inputs[0]).agentByStepId).toEqual({ T1S1: "analyst" });
-        expect(launchedInput(inputs[0]).synthesisEnabled).toBe(false);
+        expect(launchedInput(inputs[0]).synthesisEnabled).toBe(true);
         expect(launchedInput(inputs[0]).planSummary).toBe(AD_HOC_TITLE);
         expect(plans.size).toBe(1);
         expect(emitted).toHaveLength(2);
