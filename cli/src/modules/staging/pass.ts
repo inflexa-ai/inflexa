@@ -43,7 +43,7 @@ import { foldEntry } from "../../lib/source_entry.ts";
 import { ITEM_STATES, SOURCE_RULES, type SourceRule } from "../../types/source.ts";
 import { COPY_ON_LINK_ERRORS, copyFromDescriptor, DEFAULT_LINK, hashDescriptor, type LinkCall } from "./link.ts";
 import { breaksPathRule, checkSourcePath, readProtectedFolders, type ProtectedFolders } from "./rules.ts";
-import { IGNORED_WALK_DIRS } from "./staging.ts";
+import { isIgnoredWalkDir } from "./staging.ts";
 
 /** The records of the staged files of the sources in the Postgres of the server (contract H6 of the harness). */
 export type SourceRecords = {
@@ -375,7 +375,7 @@ async function childOf(ctx: WalkContext, rel: string, name: Buffer, listedAt: st
         case "ok": {
             const facts = opened.value.value;
             if (facts === null) {
-                if (IGNORED_WALK_DIRS.has(text)) return skip("noise", record);
+                if (isIgnoredWalkDir(text, process.platform)) return skip("noise", record);
                 return { key: Buffer.concat([name, SLASH]), name: text, kind: "folder", rel: childRel };
             }
             if (quarantineReason(childRel) !== undefined) return skip("quarantined", record);

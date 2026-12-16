@@ -81,6 +81,12 @@ describe("the source rules", () => {
         }
     });
 
+    test("An agent path on win32 is relative only: an absolute path, a share, and a drive are refused on the string", async () => {
+        for (const given of ["\\\\host\\share\\data", "D:\\data", "C:data", "\\data", "/data"]) {
+            expect((await checkSourcePath({ given, agentBase: "C:\\trial" }, folders))._unsafeUnwrapErr()).toBe("not_real_path");
+        }
+    });
+
     test("one location gets one answer: a dot segment that normalization removes is no dot segment", async () => {
         const base = join(top, "data", "trial");
         expect((await person(join(base, ".h", "..", "counts")))._unsafeUnwrap().realPath).toBe(join(base, "counts"));
@@ -127,6 +133,12 @@ describe("the rules that read no disk", () => {
         expect(stringRuleOf("\\\\lab\\share\\trial", folders)).toBeNull();
         expect(stringRuleOf("C:\\data\\.git\\x", folders)).toBe("dot_segment");
         expect(stringRuleOf("C:\\data\\a\u0007b", folders)).toBe("path_rule");
+    });
+
+    test("A drive root and a share root are roots", () => {
+        expect(stringRuleOf("D:\\", folders)).toBe("root_or_home");
+        expect(stringRuleOf("\\\\srv\\share", folders)).toBe("root_or_home");
+        expect(stringRuleOf("\\\\srv\\share\\trial", folders)).toBeNull();
     });
 
     test("A backslash inside a POSIX segment breaks the path rule", () => {
