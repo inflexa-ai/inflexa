@@ -7,6 +7,7 @@ import PQueue from "p-queue";
 
 import type { SourceRef } from "../../db/primary_query.ts";
 import { dataRoot, env } from "../../lib/env.ts";
+import { isRemovedCodePoint } from "../../lib/project_name.ts";
 import type { SourceRule } from "../../types/source.ts";
 
 /** A path that the rules let in: its canonical real path, and whether it is a folder. */
@@ -23,12 +24,14 @@ export type ProtectedFolders = {
     readonly cliFolders: ReadonlySet<Identity>;
     /** The folders of {@link cliFolders}, and each folder above them. */
     readonly cliFoldersAndAbove: ReadonlySet<Identity>;
-    /** The real paths of the protected folders and of each folder above them, for the rules that read no disk. */
-    readonly realPaths: ReadonlySet<string>;
+    /** The real paths of the home folder and of each folder above it, for the rules that read no disk. */
+    readonly homeRealPaths: ReadonlySet<string>;
+    /** The real paths of the folders of the CLI and of each folder above them, for the rules that read no disk. */
+    readonly cliRealPaths: ReadonlySet<string>;
 };
 
 /** The protected folders of the CLI: the home folder, the data root, the default data root, and the config folder. */
-export const DEFAULT_PROTECTED_PATHS = { home: homedir(), cli: [dataRoot.path, dataRoot.defaultPath, dirname(env.configPath)] } as const;
+const DEFAULT_PROTECTED_PATHS = { home: homedir(), cli: [dataRoot.path, dataRoot.defaultPath, dirname(env.configPath)] } as const;
 
 async function identityOf(path: string): Promise<Identity | null> {
     return stat(path).then(
@@ -62,8 +65,26 @@ export async function readProtectedFolders(paths: { home: string; cli: readonly 
         homeAndAbove: await identitiesOf(homeChain),
         cliFolders: await identitiesOf(cliReal),
         cliFoldersAndAbove: await identitiesOf(cliChains),
-        realPaths: new Set([...homeChain, ...cliChains]),
+        homeRealPaths: new Set(homeChain),
+        cliRealPaths: new Set(cliChains),
     };
+}
+
+/** The most bytes of a path that the records of the harness hold (the check of `cortex_source_files.path`). */
+const MAX_PATH_BYTES = 1024;
+
+/**
+ * True when the records of the harness refuse `path`: more than 1024 bytes, or a code point of the name rule, a byte
+ * order mark, or a backslash (the check of `cortex_source_files.path`). A source whose path breaks it would stage a
+ * file that no record can name, and a write of a page with such a path fails as a whole.
+ */
+export function breaksPathRule(path: string): boolean {
+    if (Buffer.byteLength(path) > MAX_PATH_BYTES) return true;
+    for (const char of path) {
+        const code = char.codePointAt(0) ?? 0;
+        if (isRemovedCodePoint(code) || code === 0xfeff || char === "\\") return true;
+    }
+    return false;
 }
 
 /** True when a segment of the absolute `path` starts with a dot. */
@@ -81,17 +102,17 @@ export type SourceRequest = { given: string; agentBase: string | null };
  * above it. Thus one location gets one answer, whatever the form of its path, and a bind mount or a second path of
  * a protected folder is refused too.
  */
-// TODO(extend): refuse a real path that breaks the path rule of the harness (the length and the forbidden
-// characters), when the harness exports the rule of its source records (project-staging).
 export async function checkSourcePath(request: SourceRequest, folders: ProtectedFolders): Promise<Result<CheckedSource, SourceRule>> {
     const base = request.agentBase;
     if (base === null && !isAbsolute(request.given)) return err("unresolved");
     const normalized = base === null ? normalize(request.given) : resolve(base, request.given);
     if (hasDotSegment(normalized)) return err("dot_segment");
+    if (breaksPathRule(normalized)) return err("path_rule");
     const realPath = await realpath(normalized).catch(() => null);
     if (realPath === null) return err("unresolved");
     if (base !== null && realPath !== normalized) return err("not_real_path");
     if (hasDotSegment(realPath)) return err("dot_segment");
+    if (breaksPathRule(realPath)) return err("path_rule");
     const facts = await stat(realPath).catch(() => null);
     if (facts === null) return err("unresolved");
     const own = `${facts.dev}:${facts.ino}`;
@@ -103,13 +124,15 @@ export async function checkSourcePath(request: SourceRequest, folders: Protected
 }
 
 /**
- * The rules that read no disk, for a source with no pass in the channel: the dot rule, and a compare of the stored
- * path with the real paths of the protected folders and of each folder above them. The other rules need the disk,
- * and the first pass applies them.
+ * The rules that read no disk, for a source with no pass in the channel: the dot rule, the path rule, and a compare of
+ * the stored path with the real paths of the protected folders and of each folder above them. The other rules need the
+ * disk, and the first pass applies them.
  */
-export function stringRuleOf(storedPath: string, folders: Pick<ProtectedFolders, "realPaths">): SourceRule | null {
+export function stringRuleOf(storedPath: string, folders: Pick<ProtectedFolders, "homeRealPaths" | "cliRealPaths">): SourceRule | null {
     if (hasDotSegment(storedPath)) return "dot_segment";
-    if (folders.realPaths.has(storedPath)) return "root_or_home";
+    if (breaksPathRule(storedPath)) return "path_rule";
+    if (folders.homeRealPaths.has(storedPath)) return "root_or_home";
+    if (folders.cliRealPaths.has(storedPath)) return "protected_folder";
     return null;
 }
 

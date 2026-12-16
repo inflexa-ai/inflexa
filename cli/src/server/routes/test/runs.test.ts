@@ -140,6 +140,7 @@ const UNEXPECTED: RunRoutesOpts<Runtime> = {
     approvePlan: failing("approvePlan"),
     // The legacy move reads the disk; a test that asks for it replaces this.
     moveLegacySiblings: () => undefined,
+    passSources: () => undefined,
 };
 
 /** The routes over a sandbox that can start, unless `opts` gives a refusal. */
@@ -1474,13 +1475,19 @@ describe("GET {A}/chat-context", () => {
         expect(body).not.toHaveProperty("parity");
     });
 
-    test("starts the legacy move of the marked analyses of its project, and does not wait for it", async () => {
+    test("starts the legacy move of the marked analyses of its project and a pass of its sources, and waits for neither", async () => {
         const analysisId = seedAnalysis();
         const moved: string[] = [];
-        const app = appWith({ loadProfile: () => okAsync(profileRow()), moveLegacySiblings: (projectId) => moved.push(projectId) });
+        const passed: string[] = [];
+        const app = appWith({
+            loadProfile: () => okAsync(profileRow()),
+            moveLegacySiblings: (projectId) => moved.push(projectId),
+            passSources: (projectId) => passed.push(projectId),
+        });
 
         expect((await app.request(`/api/v1/analyses/${analysisId}/chat-context`)).status).toBe(200);
         expect(moved).toEqual(["p1"]);
+        expect(passed).toEqual(["p1"]);
     });
 
     test("404 `not_found` for an analysis that does not exist", async () => {

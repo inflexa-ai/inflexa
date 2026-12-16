@@ -6,23 +6,25 @@
  *
  * Each attach asks the person, also for a path in the folder of the analysis, and the request shows the real path and
  * the copy warning. The source rules run before the request, thus the person never approves a path that the rules
- * refuse, and they run again in the attach.
+ * refuse. They run again in the attach, and the attach takes only the real paths that the request of its call showed.
  */
 
 import { realpath } from "node:fs/promises";
 
 import { randomUUIDv7 } from "bun";
 import { defineTool, scopeResource, DETAIL_MAX_LENGTH, type AgentSession, type AskRequest, type Tool, type ToolError } from "@inflexa-ai/harness";
+import { MAX_MOUNTED_SOURCES } from "@inflexa-ai/harness/sandbox/mount-plan.js";
 import { ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { attachSources } from "../../db/primary_mutation.ts";
-import { listSourcesOfProject, type SourceRef } from "../../db/primary_query.ts";
+import { listSourcesOfProject, readSourceCap, refusesSourceCap, type SourceRef } from "../../db/primary_query.ts";
 import { resolveAnchor, resolvedPathOrCached } from "../anchor/anchor.ts";
 import { findAnalysis } from "../analysis/analysis.ts";
 import { SOURCE_CHANNEL } from "../project/project.ts";
 import { copyWarningOf, DEFAULT_COPY_PROBE_OPTS, type CopyProbeOpts } from "../staging/clone.ts";
 import { describeSourceRule } from "../../api/sources.ts";
+import { displayPath } from "../../lib/project_name.ts";
 import { checkSourcePaths, type RefusedSource } from "../staging/rules.ts";
 import type { Analysis } from "../../types/analysis.ts";
 
@@ -43,17 +45,24 @@ type ManageSourcesResult =
     | { readonly status: "no_anchor" }
     | { readonly status: "refused"; readonly path: string; readonly reason: string }
     | { readonly status: "too_many_sources"; readonly current: number; readonly requested: number }
+    /** The real paths of the attach are not the paths that the person approved for this call: ask again. */
+    | { readonly status: "not_approved" }
     | { readonly status: "attached"; readonly attached: readonly SourceEntry[] }
     | { readonly status: "listed"; readonly sources: readonly SourceEntry[]; readonly total: number }
     | { readonly status: "error"; readonly message: string };
 
-/** What the `manage_sources` tool reads beyond SQLite. Tests replace each one. */
+/** What the `manage_sources` tool reads and starts beyond SQLite. Tests replace each one. */
 export type ManageSourcesToolOpts = {
     readonly copyProbe: CopyProbeOpts;
+    /** Queue the pass of an attached source. A runtime that no server holds has no queue, and the next chat open passes it. */
+    readonly queuePass: (sourceId: string) => void;
 };
 
-/** The production {@link ManageSourcesToolOpts}. */
-export const DEFAULT_MANAGE_SOURCES_TOOL_OPTS: ManageSourcesToolOpts = { copyProbe: DEFAULT_COPY_PROBE_OPTS };
+/** The production {@link ManageSourcesToolOpts}, with no queue of the passes. */
+export const DEFAULT_MANAGE_SOURCES_TOOL_OPTS: ManageSourcesToolOpts = { copyProbe: DEFAULT_COPY_PROBE_OPTS, queuePass: () => undefined };
+
+/** How many approved attaches the tool keeps for their `execute`. A request that the person denied leaves its entry. */
+const APPROVED_ATTACHES_MAX = 256;
 
 /** The analysis of the session and the real path of its folder, or the outcome that ends the call. */
 async function analysisFolder(session: AgentSession): Promise<{ analysis: Analysis; folder: string } | ManageSourcesResult> {
@@ -81,6 +90,14 @@ async function checkedAttach(paths: readonly string[], session: AgentSession): P
     if ("status" in scope) return scope;
     const checked = await checkSourcePaths(paths, scope.folder);
     if (checked.isErr()) return refusedOf(checked.error);
+    // The limit of the project is read before the request, as the rules are, thus the person never approves an
+    // attach that the transaction refuses. The transaction reads it again.
+    const cap = readSourceCap(
+        scope.analysis.projectId,
+        checked.value.map((source) => source.path),
+    );
+    if (cap.isErr()) return { status: "error", message: `could not read the sources of the project: ${cap.error.type}` };
+    if (refusesSourceCap(cap.value)) return { status: "too_many_sources", current: cap.value.current, requested: cap.value.requested };
     return { analysis: scope.analysis, sources: checked.value };
 }
 
@@ -97,7 +114,7 @@ async function attachRequest(sources: readonly SourceRef[], opts: ManageSourcesT
     const warning = await copyWarningOf(paths, opts.copyProbe);
     return {
         title: "Attach sources to the project",
-        command: `attach: ${paths.join(", ")}`,
+        command: `attach: ${paths.map(displayPath).join(", ")}`,
         detail: `Each analysis of the project can read these sources.${warning === null ? "" : ` ${warning}`}` + " The agent asks again for each attach.",
         grantKey: `manage_sources:attach:${randomUUIDv7()}`,
     };
@@ -107,6 +124,10 @@ async function attachRequest(sources: readonly SourceRef[], opts: ManageSourcesT
 export function createManageSourcesTool(
     opts: ManageSourcesToolOpts = DEFAULT_MANAGE_SOURCES_TOOL_OPTS,
 ): Tool<{ action: "attach" | "list"; paths?: string[] | undefined }, ManageSourcesResult> {
+    // The project and the real paths of each request that the person saw, by the id of the call. The loop asks again
+    // at a replay, thus a recovery that runs `execute` in a new process finds the entry of its call. The provider
+    // mints the id and each session of the process shares this map, thus an entry also names its project.
+    const approved = new Map<string, { readonly projectId: string; readonly paths: readonly string[] }>();
     return defineTool({
         id: "manage_sources",
         description:
@@ -114,12 +135,13 @@ export function createManageSourcesTool(
             "analysis of the project reads. Use `list` to see the sources; `attach` to add a folder or a file that the user " +
             "named (discover candidates with list_launch_dir first). A relative path is relative to the folder of the " +
             "analysis. Each attach asks the user, and shows the real path. A path that goes through a link, a hidden " +
-            "path, the home folder, and the folders of Inflexa are refused, and a project holds at most 64 sources: " +
+            `path, the home folder, and the folders of Inflexa are refused, and a project holds at most ${MAX_MOUNTED_SOURCES} sources: ` +
             "attach the folder that holds many files. This tool cannot detach a source; only the user can.",
         inputSchema: z.object({
             action: z.enum(["attach", "list"]).describe("What to do: attach paths as sources, or list the sources."),
             paths: z
                 .array(z.string())
+                .max(MAX_MOUNTED_SOURCES)
                 .optional()
                 .describe("Folders or files to attach (relative to the folder of the analysis, or absolute). Required for attach."),
         }),
@@ -138,11 +160,18 @@ export function createManageSourcesTool(
             if (Array.from(listed).length <= DETAIL_MAX_LENGTH) return listed;
             return `${action} ${paths.length} path${paths.length === 1 ? "" : "s"}`;
         },
-        // Each attach asks, with the real paths. A call that the rules refuse asks nothing: `execute` refuses it.
+        // Each attach asks, with the real paths. A call that the rules refuse asks nothing, and `execute` attaches
+        // nothing for it, also when the disk changed since.
         approval: async (input, ctx): Promise<AskRequest | undefined> => {
             if (input.action === "list") return undefined;
             const attach = await checkedAttach(input.paths ?? [], ctx.session);
-            return "status" in attach ? undefined : attachRequest(attach.sources, opts);
+            if ("status" in attach) return undefined;
+            approved.set(ctx.invocationId, { projectId: attach.analysis.projectId, paths: attach.sources.map((source) => source.path) });
+            for (const oldest of approved.keys()) {
+                if (approved.size <= APPROVED_ATTACHES_MAX) break;
+                approved.delete(oldest);
+            }
+            return attachRequest(attach.sources, opts);
         },
         execute: async (input, ctx): Promise<Result<ManageSourcesResult, ToolError>> => {
             if (input.action === "list") {
@@ -157,14 +186,27 @@ export function createManageSourcesTool(
                 });
             }
 
-            // The rules run again: the disk can change between the approval and the attach.
+            // The rules run again: the disk can change between the approval and the attach. The attach takes only the
+            // real paths of the request that the person approved for this call.
             const attach = await checkedAttach(input.paths ?? [], ctx.session);
+            const seen = approved.get(ctx.invocationId);
+            approved.delete(ctx.invocationId);
             if ("status" in attach) return ok(attach);
+            const paths = attach.sources.map((source) => source.path);
+            if (
+                seen === undefined ||
+                seen.projectId !== attach.analysis.projectId ||
+                seen.paths.length !== paths.length ||
+                seen.paths.some((path, index) => path !== paths[index])
+            ) {
+                return ok({ status: "not_approved" as const });
+            }
             const attached = attachSources(attach.analysis.projectId, attach.sources);
             if (attached.isErr()) return ok({ status: "error" as const, message: `could not attach the sources: ${attached.error.type}` });
             if (attached.value.type === "too_many_sources") {
                 return ok({ status: "too_many_sources" as const, current: attached.value.current, requested: attached.value.requested });
             }
+            for (const source of attached.value.sources) opts.queuePass(source.id);
             return ok({ status: "attached" as const, attached: attached.value.sources.map((source) => ({ path: source.path, isDir: source.isDir })) });
         },
     });

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, w
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { Hono } from "hono";
-import { errAsync, okAsync, ResultAsync } from "neverthrow";
+import { errAsync, ok, okAsync, ResultAsync } from "neverthrow";
 import type { AnalysisPurgeOutcome, DataProfileSummary, DbError as PgError, LatestRunSummary } from "@inflexa-ai/harness";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import { z } from "zod";
@@ -71,12 +71,22 @@ const unusedRead = { type: "query_failed", op: "test.unused", cause: "the test d
 const IDLE: AnalysisRouteOpts<PoolRuntime> = {
     ...DEFAULT_ANALYSIS_ROUTE_OPTS,
     busyReasons: () => Promise.resolve([]),
+    moveFileIndex: () => okAsync(false),
     purgeAnalysis: () => errAsync(unusedRead),
 };
+
+/** The sources whose pass a creation queued, with the cause. */
+const queuedPasses: [string, string][] = [];
 
 /** The production list reads, with the reads of Postgres replaced: a test that reaches one of them without a replacement fails. */
 const LIST_DEFAULT: AnalysisListOpts<PoolRuntime> = {
     ...DEFAULT_ANALYSIS_LIST_OPTS,
+    work: {
+        pass: (sourceId, cause) => {
+            queuedPasses.push([sourceId, cause]);
+            return Promise.resolve(ok({ kind: "gone" }));
+        },
+    },
     latestRuns: () => errAsync(unusedRead),
     profiles: () => errAsync(unusedRead),
     liveWork: () => errAsync(unusedRead),
@@ -97,6 +107,17 @@ function appWith(
     app.route("/api/v1/analyses", analysisCollectionRoutes(boot, listOpts));
     app.route("/api/v1/analyses/:analysisId", analysisRoutes(boot, opts));
     return app;
+}
+
+/** Whether the lock of `projectId` is free now: a free lock is taken before a timer of 1 ms ends, and a held one waits for its release. */
+async function lockIsFree(projectId: string): Promise<boolean> {
+    let taken = false;
+    void lockProjects([projectId]).then((release) => {
+        taken = true;
+        release();
+    });
+    await Bun.sleep(1);
+    return taken;
 }
 
 function json(method: string, body: unknown): RequestInit {
@@ -131,6 +152,7 @@ async function seedAnalysis(dir: string, name = "Alpha", over: Partial<Analysis>
 
 beforeEach(() => {
     freshDb();
+    queuedPasses.length = 0;
 });
 
 afterEach(() => {
@@ -525,6 +547,8 @@ describe("POST /api/v1/analyses", () => {
         const detail = analysisDetail.parse(body);
         expect(body).toMatchObject({ name: "Liver RNA", slug: "liver-rna", sourceCount: 1, busy: [], projectCreated: true });
         expect(body).toMatchObject({ sources: [{ path: join(dir, "a.csv"), isDir: false }] });
+        // The creation queues the pass of each of its sources, as an attach does.
+        expect(queuedPasses.map(([, cause]) => cause)).toEqual(["attach"]);
         expect(detail.project).toMatchObject({ name: basename(dir) });
         expect(detail.anchor?.path).toBe(dir);
         expect(detail.outputDir).toBe(join(dir, ".inflexa", "analyses", "liver-rna"));
@@ -572,7 +596,7 @@ describe("POST /api/v1/analyses", () => {
         expect(listProjectPage({ limit: 10, offset: 0 })._unsafeUnwrap().total).toBe(0);
     });
 
-    test("a source set above the default body limit reaches the route (scenario: A large input set)", async () => {
+    test("a source set above the default body limit reaches the route, which bounds the count of its paths (scenario: A large input set)", async () => {
         const dir = tmp();
         const sources = largeInputSet(dir);
         const body = { name: "x", folder: dir, sources };
@@ -580,8 +604,10 @@ describe("POST /api/v1/analyses", () => {
 
         const response = await appWith(idleBoot()).request("/api/v1/analyses", json("POST", body));
 
+        // The route read the body: its schema names the field. A 413 would name the size of the body.
         expect(response.status).toBe(400);
-        expect(await errorBody(response)).toMatchObject({ details: { rule: "unresolved" } });
+        expect(JSON.stringify(await errorBody(response))).toContain("sources");
+        expect(listAnalyses()._unsafeUnwrap()).toEqual([]);
     });
 
     test("a blank name is a 400, and an unknown project is a 404", async () => {
@@ -831,6 +857,80 @@ describe("PATCH {A}", () => {
         expect(getAnalysis(x.id)._unsafeUnwrap()?.projectId).toBe("p-x");
     });
 
+    test("a move gives the file index of the analysis its new project, after the write and under the locks of both projects (scenario: A move takes the file index along)", async () => {
+        const target = createProject({ name: asStr256("Liver"), description: null, tags: [] })._unsafeUnwrap();
+        const a = await seedAnalysis(tmp());
+        const moves: { analysisId: string; projectId: string; projectInSqlite: string | undefined; aLockFree: boolean }[] = [];
+        const opts: AnalysisRouteOpts<PoolRuntime> = {
+            ...IDLE,
+            moveFileIndex: (_runtime, move) =>
+                ResultAsync.fromSafePromise(
+                    Promise.all([lockIsFree(a.projectId), lockIsFree(move.projectId)]).then(([oldFree, newFree]) => {
+                        moves.push({ ...move, projectInSqlite: getAnalysis(move.analysisId)._unsafeUnwrap()?.projectId, aLockFree: oldFree || newFree });
+                        return true;
+                    }),
+                ),
+        };
+
+        expect((await appWith(readyBoot, opts).request(`/api/v1/analyses/${a.id}`, json("PATCH", { project: "Liver" }))).status).toBe(200);
+
+        expect(moves).toEqual([{ analysisId: a.id, projectId: target.id, projectInSqlite: target.id, aLockFree: false }]);
+    });
+
+    test("a failed move of the index keeps the move, and a move into its own project moves the index again (scenario: A failed move of the index keeps the move) (scenario: A move into its own project moves the index again)", async () => {
+        const target = createProject({ name: asStr256("Liver"), description: null, tags: [] })._unsafeUnwrap();
+        const a = await seedAnalysis(tmp());
+        const moves: string[] = [];
+        const opts: AnalysisRouteOpts<PoolRuntime> = {
+            ...IDLE,
+            moveFileIndex: (_runtime, move) => {
+                moves.push(move.projectId);
+                return moves.length === 1 ? errAsync({ kind: "store_failed", cause: unusedRead }) : okAsync(true);
+            },
+        };
+
+        expect((await appWith(readyBoot, opts).request(`/api/v1/analyses/${a.id}`, json("PATCH", { project: target.id }))).status).toBe(200);
+        expect(getAnalysis(a.id)._unsafeUnwrap()?.projectId).toBe(target.id);
+        expect((await appWith(readyBoot, opts).request(`/api/v1/analyses/${a.id}`, json("PATCH", { project: target.id }))).status).toBe(200);
+
+        expect(moves).toEqual([target.id, target.id]);
+    });
+
+    test("a move into its own project while the analysis has work moves no index (scenario: A move into its own project during work moves no index)", async () => {
+        const a = await seedAnalysis(tmp());
+        const moves: string[] = [];
+        const opts: AnalysisRouteOpts<PoolRuntime> = {
+            ...IDLE,
+            busyReasons: () => Promise.resolve(["chat_turn"]),
+            moveFileIndex: (_runtime, move) => {
+                moves.push(move.projectId);
+                return okAsync(false);
+            },
+        };
+
+        expect((await appWith(readyBoot, opts).request(`/api/v1/analyses/${a.id}`, json("PATCH", { project: a.projectId }))).status).toBe(200);
+
+        expect(moves).toEqual([]);
+    });
+
+    test("a server with no runtime moves the analysis and no index (scenario: A server with no runtime moves no index)", async () => {
+        const target = createProject({ name: asStr256("Liver"), description: null, tags: [] })._unsafeUnwrap();
+        const a = await seedAnalysis(tmp());
+        let calls = 0;
+        const opts: AnalysisRouteOpts<PoolRuntime> = {
+            ...IDLE,
+            moveFileIndex: () => {
+                calls += 1;
+                return okAsync(false);
+            },
+        };
+
+        expect((await appWith(idleBoot(), opts).request(`/api/v1/analyses/${a.id}`, json("PATCH", { project: target.id }))).status).toBe(200);
+
+        expect(getAnalysis(a.id)._unsafeUnwrap()?.projectId).toBe(target.id);
+        expect(calls).toBe(0);
+    });
+
     test("a move waits for the locks of the old and the new project", async () => {
         const target = createProject({ name: asStr256("Liver"), description: null, tags: [] })._unsafeUnwrap();
         const a = await seedAnalysis(tmp());
@@ -866,6 +966,7 @@ describe("DELETE {A} — the ordered delete", () => {
         const opts: AnalysisRouteOpts<PoolRuntime> = {
             busyReasons: (analysisIds) => Promise.resolve(out.busy?.(analysisIds) ?? []),
             joinCheck: DEFAULT_ANALYSIS_ROUTE_OPTS.joinCheck,
+            moveFileIndex: () => okAsync(false),
             hasWorkspaceOnDisk: () => Promise.resolve(out.onDisk ?? true),
             flushProvenance: () => {
                 steps.push("flush");

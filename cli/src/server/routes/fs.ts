@@ -106,6 +106,7 @@ import {
     type OpenFile,
 } from "./files.ts";
 import { messageOf } from "../../lib/cause.ts";
+import { SOURCE_MARK_CAP } from "../../types/source.ts";
 
 /**
  * A place from which the server finds mounted volumes. A `parent` root is a folder whose entries are the candidates, for
@@ -195,12 +196,6 @@ const RECENT_FILES_CAP = 100;
 
 /** The most sources that the places read looks at. `count` still holds all of them. */
 const PLACE_SOURCES_CAP = 200;
-
-/**
- * The most sources of a project that the `isSource` mark of a list reads. A project holds at most 64 sources, and
- * only a project that migration 14 filled from the inputs of its analyses holds more.
- */
-const SOURCE_MARK_CAP = 1_000;
 
 /** The most runs of the analysis section. */
 const PLACE_RUNS_CAP = 10;

@@ -1,7 +1,7 @@
 import { realpath } from "node:fs/promises";
 
 import { MAX_PER_PAGE } from "../../api/common.ts";
-import { describeSourceRule, type SourceStateView, type SourceView } from "../../api/sources.ts";
+import { describeSourceRule, describeUnreachable, type SourceStateView, type SourceView } from "../../api/sources.ts";
 import { confirm, fail } from "../../lib/cli.ts";
 import { expandAndResolve } from "../../lib/paths.ts";
 import { displayPath } from "../../lib/project_name.ts";
@@ -45,6 +45,8 @@ function describeState(state: SourceStateView): string {
             return state.total === null ? "waits for its first pass" : `staging ${state.done} of ${state.total}`;
         case "ready":
             return "ready";
+        case "unreachable":
+            return `unreachable: ${describeUnreachable(state.reason)}`;
         case "refused":
             return `refused: ${describeSourceRule(state.rule)}`;
         default: {

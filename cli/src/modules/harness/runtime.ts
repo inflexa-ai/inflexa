@@ -97,7 +97,7 @@ import type { ContentError } from "./content_extract.ts";
 import { createEphemeralEyes } from "./eyes.ts";
 import { createRunInflexaTool } from "./inflexa_tool.ts";
 import { createLaunchDirTool } from "./launch_dir_tool.ts";
-import { createManageSourcesTool } from "./sources_tool.ts";
+import { createManageSourcesTool, DEFAULT_MANAGE_SOURCES_TOOL_OPTS } from "./sources_tool.ts";
 import { createProvenanceSeam, createSwappableSandboxEmitters, installProvenanceSeam } from "./prov_bridge.ts";
 import { buildExecuteAnalysisDeps, buildSandboxStepDeps, type RunEngineComposition, type AgentBackend } from "./run_deps.ts";
 import { createUsageRecorder } from "./usage_recorder.ts";
@@ -225,6 +225,10 @@ export type HarnessRuntime = {
     readonly runs: CoreRuntime["runs"];
     /** The run canceler of the core runtime. It ends the sandbox leases of a canceled run at once. */
     readonly runCanceler: RunCanceler;
+    /** The profile of a source (contract H2): the trigger after a change of its staged files, the removal at its delete, and the reconcile at the start. */
+    readonly sourceProfiles: Pick<CoreRuntime, "triggerSourceProfile" | "removeSourceProfiles" | "reconcileSourceProfiles">;
+    /** Moves the rows of an analysis in the file index to its new project, for a move outside a turn. */
+    readonly moveFileIndexToProject: CoreRuntime["moveFileIndexToProject"];
     /**
      * The shared connection's identity (provider slug + mode) the runtime booted on — the fact the TUI
      * status surface renders beside the per-agent models. Stamped once
@@ -565,6 +569,8 @@ export function bootHarnessRuntime(
          * runtime that no server holds binds none, because a grant would name a page that no route serves.
          */
         makeSessionPagePublisher?: MakeSessionPagePublisher;
+        /** Queue the pass of a source that the agent attached. Only the local server passes it, because only it holds the queues of the sources. */
+        queueSourcePass?: (sourceId: string) => void;
     } = {},
 ): Promise<Result<HarnessRuntime, HarnessBootError>> {
     if (active) return Promise.resolve(ok(active));
@@ -575,6 +581,7 @@ export function bootHarnessRuntime(
         options.connection ?? resolveModelConnection(),
         options.efforts ?? resolveAgentEfforts(),
         options.makeSessionPagePublisher,
+        options.queueSourcePass,
     );
     booting = attempt;
     void attempt.finally(() => {
@@ -896,6 +903,7 @@ async function bootHarnessRuntimeOnce(
     connection: ResolvedModelConnection,
     efforts: Readonly<Record<AgentName, AgentEffort>>,
     makeSessionPagePublisher: MakeSessionPagePublisher | undefined,
+    queueSourcePass: ((sourceId: string) => void) | undefined,
 ): Promise<Result<HarnessRuntime, HarnessBootError>> {
     const logger = harnessLogger("harness");
 
@@ -1330,7 +1338,9 @@ async function bootHarnessRuntimeOnce(
         const hostTools = [
             createRunInflexaTool(),
             createLaunchDirTool(),
-            createManageSourcesTool(),
+            createManageSourcesTool(
+                queueSourcePass === undefined ? DEFAULT_MANAGE_SOURCES_TOOL_OPTS : { ...DEFAULT_MANAGE_SOURCES_TOOL_OPTS, queuePass: queueSourcePass },
+            ),
             ...(knowledge ? [createKnowledgeRecommendTool({ client: knowledge })] : []),
         ];
         const conversation: ConversationAssemblyDeps = {
@@ -1568,6 +1578,12 @@ async function bootHarnessRuntimeOnce(
             work: core.work,
             runs: core.runs,
             runCanceler: core.runCanceler,
+            sourceProfiles: {
+                triggerSourceProfile: core.triggerSourceProfile,
+                removeSourceProfiles: core.removeSourceProfiles,
+                reconcileSourceProfiles: core.reconcileSourceProfiles,
+            },
+            moveFileIndexToProject: core.moveFileIndexToProject,
             // The connection's identity the boot resolved — surfaced by the status UI, immutable across
             // live role-model swaps (the connection is shared by all roles, so a swap changes only a
             // model), so `provider`/`mode` are read straight off the connection.

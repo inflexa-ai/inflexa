@@ -16,7 +16,7 @@ const EMPTY_PROJECT_NAME = "Project";
  * (C0, DEL, and C1), the line separator, the paragraph separator, or a bidi format character (ALM, LRM, RLM, the
  * embeddings and overrides, and the isolates). A folder name with an escape sequence must not reach a terminal.
  */
-function isRemovedCodePoint(code: number): boolean {
+export function isRemovedCodePoint(code: number): boolean {
     return (
         code < 0x20 ||
         (code >= 0x7f && code <= 0x9f) ||

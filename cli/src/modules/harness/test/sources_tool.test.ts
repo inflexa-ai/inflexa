@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { DETAIL_MAX_LENGTH, type AskRequest, type ToolContext } from "@inflexa-ai/harness";
+import { MAX_MOUNTED_SOURCES } from "@inflexa-ai/harness/sandbox/mount-plan.js";
 
 import { attachSources } from "../../../db/primary_mutation.ts";
 import { getAnalysis, listSourceRefsOfProject } from "../../../db/primary_query.ts";
@@ -17,8 +18,14 @@ import { createManageSourcesTool, type ManageSourcesToolOpts } from "../sources_
 type ManageSourcesTool = ReturnType<typeof createManageSourcesTool>;
 type ManageSourcesInput = Parameters<ManageSourcesTool["execute"]>[0];
 
-/** A copy probe of a sources dir that clones, on the device of every path: no copy warning. */
-const CLONING: ManageSourcesToolOpts = { copyProbe: { sourcesDir: "/sources", clones: () => Promise.resolve(true), deviceOf: () => Promise.resolve(1) } };
+/** The sources whose pass an attach queued, in order. */
+const queuedPasses: string[] = [];
+
+/** A copy probe of a sources dir that clones, on the device of every path: no copy warning. The queue records each pass. */
+const CLONING: ManageSourcesToolOpts = {
+    copyProbe: { sourcesDir: "/sources", clones: () => Promise.resolve(true), deviceOf: () => Promise.resolve(1) },
+    queuePass: (sourceId) => queuedPasses.push(sourceId),
+};
 
 function ctxFor(analysisId: string): ToolContext {
     return buildToolContext(buildAgentSession({ scope: { kind: "analysis", analysisId, projectId: "p-test" } }));
@@ -55,6 +62,7 @@ function useAnalysis() {
     let analysisId = "";
     beforeEach(async () => {
         freshDb();
+        queuedPasses.length = 0;
         dir = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-ms-")));
         analysisId = (await createAnalysis({ cwd: dir, name: str256("ms")._unsafeUnwrap() }))._unsafeUnwrap().analysis.id;
     });
@@ -86,6 +94,13 @@ describe("manage_sources: the agent attaches a source only after the approval of
         const result = (await tool.execute(input, ctx))._unsafeUnwrap();
         expect(result).toEqual({ status: "attached", attached: [{ path: analysis.dir, isDir: true }] });
         expect(sourcePaths(analysis.analysisId)).toEqual([analysis.dir]);
+        // The attach queues the pass of the source, as the attach route does.
+        const projectId = getAnalysis(analysis.analysisId)._unsafeUnwrap()?.projectId ?? "";
+        expect(queuedPasses).toEqual(
+            listSourceRefsOfProject(projectId, 10)
+                ._unsafeUnwrap()
+                .map((source) => source.id),
+        );
     });
 
     test("no standing grant: each attach asks with a new grant key", async () => {
@@ -152,9 +167,58 @@ describe("manage_sources: the agent attaches a source only after the approval of
         expect(sourcePaths(analysis.analysisId)).toEqual([]);
     });
 
+    test("a path that appears after an approval that asked nothing attaches nothing", async () => {
+        const ctx = ctxFor(analysis.analysisId);
+        const input = { action: "attach" as const, paths: ["later"] };
+        const request = await tool.approval?.(input, { invocationId: ctx.invocationId, session: ctx.session });
+        mkdirSync(join(analysis.dir, "later"));
+
+        const result = (await tool.execute(input, ctx))._unsafeUnwrap();
+
+        expect(request).toBeUndefined();
+        expect(result.status).toBe("not_approved");
+        expect(sourcePaths(analysis.analysisId)).toEqual([]);
+        expect(queuedPasses).toEqual([]);
+    });
+
+    test("an attach of a call whose approval this tool did not ask attaches nothing", async () => {
+        mkdirSync(join(analysis.dir, "counts"));
+        const asked = ctxFor(analysis.analysisId);
+        const other = { ...ctxFor(analysis.analysisId), invocationId: "another-call" };
+        const input = { action: "attach" as const, paths: ["counts"] };
+        await tool.approval?.(input, { invocationId: asked.invocationId, session: asked.session });
+
+        expect((await tool.execute(input, other))._unsafeUnwrap()).toEqual({ status: "not_approved" });
+        expect(sourcePaths(analysis.analysisId)).toEqual([]);
+    });
+
+    test("an approval in one project attaches nothing to another project through a call with the same id", async () => {
+        const counts = join(analysis.dir, "counts");
+        mkdirSync(counts);
+        const otherDir = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-ms-other-")));
+        try {
+            const otherId = (await createAnalysis({ cwd: otherDir, name: str256("other")._unsafeUnwrap() }))._unsafeUnwrap().analysis.id;
+            const asked = ctxFor(analysis.analysisId);
+            const other = { ...ctxFor(otherId), invocationId: asked.invocationId };
+            const input = { action: "attach" as const, paths: [counts] };
+            await tool.approval?.(input, { invocationId: asked.invocationId, session: asked.session });
+
+            expect((await tool.execute(input, other))._unsafeUnwrap()).toEqual({ status: "not_approved" });
+            expect(sourcePaths(otherId)).toEqual([]);
+        } finally {
+            rmSync(otherDir, { recursive: true, force: true });
+        }
+    });
+
+    test("an attach of more paths than a project can hold is refused by the input", () => {
+        const paths = Array.from({ length: MAX_MOUNTED_SOURCES + 1 }, (_, index) => `p${index}`);
+        expect(tool.inputSchema.safeParse({ action: "attach", paths }).success).toBe(false);
+        expect(tool.inputSchema.safeParse({ action: "attach", paths: paths.slice(1) }).success).toBe(true);
+    });
+
     test("the request shows the copy warning when the sources dir cannot clone", async () => {
         writeFileSync(join(analysis.dir, "a.csv"), "x\n");
-        const copying = createManageSourcesTool({ copyProbe: { ...CLONING.copyProbe, clones: () => Promise.resolve(false) } });
+        const copying = createManageSourcesTool({ ...CLONING, copyProbe: { ...CLONING.copyProbe, clones: () => Promise.resolve(false) } });
 
         const call = await runCall(copying, { action: "attach", paths: ["a.csv"] }, analysis.analysisId);
 
@@ -170,7 +234,7 @@ describe("manage_sources: the agent attaches a source only after the approval of
         expect(call.request?.detail).toBe("Each analysis of the project can read these sources. The agent asks again for each attach.");
     });
 
-    test("the 65th source is refused, and the project keeps 64", async () => {
+    test("the 65th source is refused before the person is asked, and the project keeps 64", async () => {
         const projectId = getAnalysis(analysis.analysisId)._unsafeUnwrap()?.projectId ?? "";
         const held = Array.from({ length: 64 }, (_, index) => ({ id: randomUUIDv7(), path: `/data/trial/s${index}.csv`, isDir: false }));
         attachSources(projectId, held)._unsafeUnwrap();
@@ -178,6 +242,7 @@ describe("manage_sources: the agent attaches a source only after the approval of
 
         const call = await runCall(tool, { action: "attach", paths: ["s65.csv"] }, analysis.analysisId);
 
+        expect(call.request).toBeUndefined();
         expect(call.result._unsafeUnwrap()).toEqual({ status: "too_many_sources", current: 64, requested: 1 });
         expect(sourcePaths(analysis.analysisId)).toHaveLength(64);
     });

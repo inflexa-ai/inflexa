@@ -26,18 +26,13 @@ import { findAnalysis } from "../analysis/analysis.ts";
 import { quarantineReason } from "@inflexa-ai/harness/input-scan/quarantine.js";
 import { STAGING_WALK_FILTER, walkFiles } from "../staging/staging.ts";
 import { statResultAsync } from "../../lib/fs.ts";
+import { SOURCE_MARK_CAP } from "../../types/source.ts";
 
 /** How many `stat` calls the listing keeps in flight for the sizes. A large launch folder must not fill the thread pool of the server. */
 const SIZE_STAT_WIDTH = 16;
 
 /** One candidate file under the launch folder: its anchor-relative path, size, and whether it is already a source of the project, or inside one. */
 type LaunchDirEntry = { readonly path: string; readonly size: number; readonly source: boolean };
-
-/**
- * The most sources of the project that the marks read. A project holds at most 64 sources, and only a project that
- * migration 14 filled from the inputs of its analyses holds more.
- */
-const SOURCE_MARK_CAP = 1_000;
 
 /**
  * The tool outcome as data on the ok channel. `no_analysis` means there is no analysis
