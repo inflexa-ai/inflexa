@@ -928,10 +928,12 @@ function openConversation(
         },
 
         // A throw keeps the open round, and the not-run results keep that stored round valid on the wire.
+        // A cancelled or displaced execution writes nothing more: its recovery owns the next round key.
         async guard(body) {
             try {
                 return await body();
             } catch (err) {
+                if (isWorkflowCancellation(err)) throw err;
                 log.error("run failed", { iterations: steps.length, ...log.errorFields(err) });
                 if (opts.onRound === undefined || sinkPending) throw err;
                 answerUnansweredToolCalls(messages, givenCount);
