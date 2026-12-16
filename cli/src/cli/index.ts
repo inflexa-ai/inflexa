@@ -433,6 +433,21 @@ export function buildProgram(): Command {
         },
     );
 
+    // `approval`: a refresh writes staged files that each analysis of the project reads, and it can start a profile.
+    registerAction(
+        source
+            .command("refresh")
+            .description("Stage the changes of a source now, and start its profile again when it failed")
+            .argument("<path>", "The source to refresh: its stored path, or a path that resolves to it")
+            .option("--project <id|name>", "The project (default: the project of the nearest folder with an analysis)"),
+        "instance",
+        { kind: "approval" },
+        async (path: string, options: { project?: string }) => {
+            const { sourceRefresh } = await import("../client/commands/sources.ts");
+            await sourceRefresh(path, options);
+        },
+    );
+
     // Dev/E2E command surface — `profile`, `run`, and `chat` boot the embedded harness runtime and
     // exist to exercise the loop headlessly; the product conversation surface is the TUI chat. They
     // register ONLY in the dev channel, so a release binary's commands are the product alone: the gate

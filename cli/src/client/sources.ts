@@ -31,6 +31,11 @@ export function attachSources(projectId: string, paths: string[], opts: ClientOp
     return request<AttachSourcesResponse>("POST", sourcesPath(projectId), { body: { paths } }, opts);
 }
 
+/** `POST {P}/sources/:sourceId/refresh`: run a pass of the source, and give the source with the report of that pass. 503 before the runtime is ready. */
+export function refreshSource(projectId: string, sourceId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<SourceDetail, ClientError> {
+    return request<SourceDetail>("POST", `${sourcesPath(projectId)}/${encodeURIComponent(sourceId)}/refresh`, {}, opts);
+}
+
 /** `DELETE {P}/sources/:sourceId`: detach the source. 409 `busy` while an analysis of the project has work. */
 export function detachSource(projectId: string, sourceId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<DetachSourceResponse, ClientError> {
     return request<DetachSourceResponse>("DELETE", `${sourcesPath(projectId)}/${encodeURIComponent(sourceId)}`, {}, opts);
