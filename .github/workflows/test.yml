@@ -77,7 +77,8 @@ jobs:
     # subset.
     services:
       postgres:
-        image: pgvector/pgvector:pg18
+        # Pull through Google's Docker Hub mirror to prevent anonymous rate limits on GitHub runners.
+        image: mirror.gcr.io/pgvector/pgvector:pg18
         env:
           POSTGRES_USER: cortex
           POSTGRES_PASSWORD: cortex
