@@ -8,9 +8,9 @@ import { AGENT_EFFORTS, readConfig, writeConfig } from "../../../lib/config.ts";
 import { createCredentialSource } from "../../../lib/credential.ts";
 import { modelKeySourceOpts, modelKeyValue } from "../../customization/credentials.ts";
 import type { ResolvedModelConnection } from "../config.ts";
+import { COUNT_TOKENS_ERROR_MAX_BYTES } from "../../proxy/models.ts";
 import {
     contextWarning,
-    COUNT_TOKENS_ERROR_MAX_BYTES,
     listConnectionModels,
     MAX_LISTED_MODELS,
     modelListOf,

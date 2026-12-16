@@ -220,7 +220,7 @@ describe("the agents", () => {
             agents: [
                 { role: "conversation", saved: { model: "m" } },
                 { role: "sandbox", saved: null, auto: false },
-                { role: "observer", saved: { model: "claude-haiku-5-5" }, auto: false },
+                { role: "observer", saved: { model: "m" }, auto: false },
             ],
         });
         const response = await routes.request("/agents/sandbox", json("PUT", { model: null, effort: "medium" }));
@@ -387,6 +387,7 @@ describe("the agents", () => {
                     electModel: () => {
                         throw new Error("electModel must not be called");
                     },
+                    validateModel: () => Promise.resolve("served"),
                 },
                 heldBoot<unknown>(READY).boot,
             );
@@ -399,6 +400,38 @@ describe("the agents", () => {
                 status: "applied",
             });
             expect(persistedConfig()["models"]).toEqual({ agents: { observer: null }, efforts: { observer: "low" } });
+        });
+
+        test("scenario: Auto of the observer on a ready runtime runs the chat model when the proxy does not serve the small model", async () => {
+            writeFileSync(env.configPath, JSON.stringify({ telemetry: false, models: { agents: { observer: "claude-haiku-4-5" } } }));
+            const checked: string[] = [];
+            const routes = routesWith(
+                {
+                    validateModel: (model) => {
+                        checked.push(model);
+                        return Promise.resolve("not_found");
+                    },
+                },
+                heldBoot<unknown>(READY).boot,
+            );
+
+            const response = await routes.request("/agents/observer", json("PUT", { model: null, effort: "low" }));
+
+            expect(response.status).toBe(200);
+            expect(checked).toEqual(["claude-haiku-5-5"]);
+            expect(await jsonBody(response)).toMatchObject({
+                agent: { role: "observer", saved: { model: null }, current: { model: "claude-sonnet-5-5", effort: "low" } },
+                status: "applied",
+            });
+        });
+
+        test("scenario: Auto of the observer on a ready runtime keeps the small model when the check is inconclusive", async () => {
+            writeFileSync(env.configPath, JSON.stringify({ telemetry: false, models: { agents: { observer: "claude-haiku-4-5" } } }));
+            const routes = routesWith({ validateModel: () => Promise.resolve("inconclusive") }, heldBoot<unknown>(READY).boot);
+
+            const response = await routes.request("/agents/observer", json("PUT", { model: null, effort: "low" }));
+
+            expect(await jsonBody(response)).toMatchObject({ agent: { role: "observer", current: { model: "claude-haiku-5-5" } }, status: "applied" });
         });
 
         /** A ready runtime of a qwen proxy connection, whose provider has no small model. */

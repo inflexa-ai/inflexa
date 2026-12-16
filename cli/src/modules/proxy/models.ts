@@ -1,6 +1,7 @@
 import { type Result, ok, err } from "neverthrow";
 import { z } from "zod";
 
+import { readPrefix } from "../../lib/bytes.ts";
 import { env } from "../../lib/env.ts";
 import { isPrintableAscii } from "../../lib/text.ts";
 import { messageOf } from "../../lib/cause.ts";
@@ -274,6 +275,12 @@ export function byRecencyThenId(a: ModelCandidate, b: ModelCandidate): number {
 const countTokensErrorSchema = z.object({ error: z.object({ type: z.string() }) });
 
 /**
+ * The most of the 404 body of `count_tokens` that the check reads. An Anthropic error body is some hundred bytes. A
+ * longer body is inconclusive.
+ */
+export const COUNT_TOKENS_ERROR_MAX_BYTES = 64 * 1024;
+
+/**
  * The proxy's cooldown 503 body, anthropic-shaped like every proxy error body: the discriminator is the
  * `auth_unavailable` prefix on `error.message` (verified against the fork — `auth_unavailable: no auth
  * available (providers=…, model=…)`). Only `error.message` is read; the surrounding `type` fields vary.
@@ -316,8 +323,9 @@ export type ModelAccess = "served" | "not_found" | "inconclusive";
  * The body discrimination is load-bearing: a proxy fork that does not route `count_tokens` at all would
  * 404 EVERY request, so a bare 404 must read as `inconclusive` (degrade to rank-only election) — only a
  * 404 carrying `error.type === "not_found_error"` means "this model is inaccessible". Any throw (fetch
- * failure, or an aborted/timed-out `signal`) is likewise inconclusive. `jsonWith` yields null on a body
- * shape mismatch, so a malformed 404 body never throws — it falls through to inconclusive.
+ * failure, or an aborted/timed-out `signal`) is likewise inconclusive. The 404 body comes from an upstream that the
+ * cli does not control, thus the check reads at most {@link COUNT_TOKENS_ERROR_MAX_BYTES} of it under the same
+ * `signal`, and it cancels each other body unread. A longer or malformed 404 body is inconclusive.
  *
  * Headers are deliberately the `/models` route's (`Authorization: Bearer` with the proxy client key,
  * no `anthropic-version`) rather than the `x-api-key` style the chat POST uses: verified live — the
@@ -337,12 +345,13 @@ export async function checkModelAccess(apiKey: string, modelId: string, signal?:
     } catch {
         return "inconclusive";
     }
-    if (res.ok) return "served";
-    if (res.status === 404) {
-        const body = await res.jsonWith(countTokensErrorSchema);
-        if (body?.error.type === "not_found_error") return "not_found";
+    if (res.status !== 404) {
+        await res.body?.cancel().catch(() => undefined);
+        return res.ok ? "served" : "inconclusive";
     }
-    return "inconclusive";
+    const read = await readPrefix(res.body, COUNT_TOKENS_ERROR_MAX_BYTES, { signal });
+    const body = read.end === "whole" ? JSON.parseWith(read.text, countTokensErrorSchema) : null;
+    return body?.error.type === "not_found_error" ? "not_found" : "inconclusive";
 }
 
 /**

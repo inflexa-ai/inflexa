@@ -32,7 +32,7 @@ import { instanceLockPath, processIdentity } from "../../../lib/lock.ts";
 import { addLogStream, flushLogs } from "../../../lib/log.ts";
 import { claimStoreFlight, deleteStoreFlight } from "../../../db/primary_mutation.ts";
 import { fakeFetch, respondWith, fetchInputUrl } from "../../../test_support/fake_fetch.ts";
-import type { ChatSetupError } from "../../proxy/models.ts";
+import type { ChatSetupError, ModelAccess } from "../../proxy/models.ts";
 import { HELPER_SECRET_PARTS, helperSecretFile } from "../../../test_support/helper_secret.ts";
 import { assertTestSandbox } from "../../../test_support/sandbox.ts";
 import {
@@ -53,6 +53,13 @@ import { present } from "../../../lib/present.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 
 const VM_DOCKER: DetectedExecutor = { executor: { kind: "vm", bindOwnership: "masked" }, ociRuntime: undefined, podmanVersion: undefined };
+
+const observerFallbackRecordSchema = z.looseObject({
+    msg: z.string().optional(),
+    level: z.number().optional(),
+    observerModel: z.string().optional(),
+    chatModel: z.string().optional(),
+});
 
 const backfillLogRecordSchema = z.looseObject({
     msg: z.string().optional(),
@@ -152,6 +159,10 @@ function recordingSeams(calls: string[]): BootSeams {
             return Promise.resolve(undefined);
         },
         resolveModel: recorded(calls, "resolveModel", () => ok("claude-from-proxy")),
+        checkModelAccess: (_apiKey, model) => {
+            calls.push(`checkModelAccess ${model}`);
+            return Promise.resolve("served");
+        },
         probeContextWindow: () => Promise.resolve({ type: "not_probed" }),
         resolveEmbedding: () => {
             calls.push("resolveEmbedding");
@@ -342,6 +353,7 @@ describe("bootHarnessRuntime", () => {
             "resolveEmbedding",
             "readKey",
             "probeEmbedding",
+            "checkModelAccess claude-haiku-5-5",
             "resolveSandboxEngine",
             "postgres",
             "boot",
@@ -507,7 +519,7 @@ describe("bootHarnessRuntime", () => {
         const result = await bootHarnessRuntime({ seams, config: testConfig() });
 
         expect(result._unsafeUnwrapErr()).toMatchObject({ type: "postgres_unavailable" });
-        expect(calls).toEqual(["resolveEmbedding", "readKey", "probeEmbedding", "resolveSandboxEngine", "postgres"]);
+        expect(calls).toEqual(["resolveEmbedding", "readKey", "probeEmbedding", "checkModelAccess claude-haiku-5-5", "resolveSandboxEngine", "postgres"]);
     });
 
     test("an unresolved embedder fails before any side effect past resolution", async () => {
@@ -713,6 +725,71 @@ describe("bootHarnessRuntime", () => {
         expect(runtime.conversation.model).toBe("claude-from-proxy");
         expect(lastCore?.conversation.observer.model).toBe("claude-haiku-5-5");
         expect(currentAgentModels().observer).toBe("claude-haiku-5-5");
+    });
+
+    async function bootWithAccess(access: ModelAccess, connection: ResolvedModelConnection) {
+        const calls: string[] = [];
+        const records: z.infer<typeof observerFallbackRecordSchema>[] = [];
+        let open = true;
+        addLogStream({
+            write(chunk: string): void {
+                if (!open) return;
+                // The logger writes one JSON object per record, and the test reads only the fields of the fallback warning.
+                const record = JSON.parseWith(chunk, observerFallbackRecordSchema);
+                if (record?.msg?.includes("small model") === true) records.push(record);
+            },
+        });
+        try {
+            const seams: BootSeams = {
+                ...recordingSeams(calls),
+                checkModelAccess: (_apiKey, model) => {
+                    calls.push(`checkModelAccess ${model}`);
+                    return Promise.resolve(access);
+                },
+            };
+            await awaitOk(bootHarnessRuntime({ seams, config: testConfig({ model: null }), connection }));
+            await flushLogs();
+        } finally {
+            open = false;
+        }
+        return { calls, records };
+    }
+
+    test("scenario: a small model that the proxy does not serve gives the observer the chat model", async () => {
+        const { calls, records } = await bootWithAccess(
+            "not_found",
+            cliproxyConnection("anthropic", { conversation: "claude-opus-5-5", sandbox: "claude-opus-5-5" }),
+        );
+
+        expect(calls).toContain("checkModelAccess claude-haiku-5-5");
+        expect(lastCore?.conversation.observer.model).toBe("claude-opus-5-5");
+        expect(currentAgentModels().observer).toBe("claude-opus-5-5");
+        expect(records).toHaveLength(1);
+        expect(records[0]).toMatchObject({ level: 40, observerModel: "claude-haiku-5-5", chatModel: "claude-opus-5-5" });
+    });
+
+    test("scenario: an inconclusive check keeps the small model", async () => {
+        const { records } = await bootWithAccess(
+            "inconclusive",
+            cliproxyConnection("anthropic", { conversation: "claude-opus-5-5", sandbox: "claude-opus-5-5" }),
+        );
+
+        expect(lastCore?.conversation.observer.model).toBe("claude-haiku-5-5");
+        expect(records).toHaveLength(0);
+    });
+
+    test("scenario: a direct observer with no choice runs the chat model, and the boot checks no small model", async () => {
+        const { calls } = await bootWithAccess(
+            "not_found",
+            directConnection({
+                provider: "anthropic",
+                protocol: "anthropic",
+                agents: { conversation: "claude-sonnet-5", sandbox: "claude-sonnet-5", observer: undefined },
+            }),
+        );
+
+        expect(lastCore?.conversation.observer.model).toBe("claude-sonnet-5");
+        expect(calls.filter((call) => call.startsWith("checkModelAccess"))).toEqual([]);
     });
 
     test("scenario: the chat and the observer run on two models — the harness gets the observer provider of its own model", async () => {

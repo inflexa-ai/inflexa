@@ -728,7 +728,7 @@ describe("savedModelChoice — the one rule of the gate, the boot, and the agent
         ["a model of the agent wins over `harness.model`", "cliproxy", { conversation: "own" }, "old", "own", []],
         ["scenario: one `harness.model` serves each role", "cliproxy", {}, "old", "old", []],
         ["Auto wins over `harness.model`", "cliproxy", { conversation: null }, "old", null, []],
-        ["Auto under a direct connection is no choice", "direct", { conversation: null, sandbox: "own" }, null, undefined, ["conversation"]],
+        ["Auto under a direct connection is no choice", "direct", { conversation: null, sandbox: "own" }, null, undefined, ["conversation", "observer"]],
         ["Auto under a direct connection falls to `harness.model`", "direct", { conversation: null }, "old", "old", []],
     ] as const)("%s", (_name, mode, agents, harnessModel, conversation, withNone) => {
         expect(savedModelChoice({ mode, agents, provider: "anthropic" }, harnessModel, "conversation")).toBe(conversation);
@@ -738,9 +738,11 @@ describe("savedModelChoice — the one rule of the gate, the boot, and the agent
     test.each([
         ["scenario: an observer with no choice runs Haiku", "cliproxy", "anthropic", {}, "claude-haiku-5-5"],
         ["Auto of the observer is the small model of the provider", "cliproxy", "anthropic", { observer: null }, "claude-haiku-5-5"],
-        ["scenario: direct mode takes the small model of the provider", "direct", "anthropic", {}, "claude-haiku-5-5"],
+        ["scenario: direct mode gives the observer the chat model", "direct", "anthropic", { conversation: "claude-sonnet-5" }, "claude-sonnet-5"],
+        ["the direct fallback takes `harness.model` through the chat agent", "direct", "anthropic", {}, "claude-old"],
+        ["scenario: direct mode takes a small model that the person sets", "direct", "anthropic", { observer: "claude-haiku-5-5" }, "claude-haiku-5-5"],
         ["a model of the observer wins over the small model", "cliproxy", "anthropic", { observer: "claude-haiku-4-5" }, "claude-haiku-4-5"],
-        ["the small model of openai", "direct", "openai", {}, "gpt-5-mini"],
+        ["the small model of openai", "cliproxy", "openai", {}, "gpt-5-mini"],
         ["scenario: a provider with no small model falls back to the chat model", "direct", "qwen", { conversation: "q-1" }, "q-1"],
         ["the fallback takes `harness.model` through the chat agent", "direct", "qwen", {}, "claude-old"],
         ["the fallback takes Auto of the chat agent", "cliproxy", "qwen", { conversation: null }, null],

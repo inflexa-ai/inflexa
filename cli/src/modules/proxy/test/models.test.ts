@@ -10,6 +10,7 @@ import { assertTestSandbox } from "../../../test_support/sandbox.ts";
 import {
     __resetModelCacheForTest,
     checkModelAccess,
+    COUNT_TOKENS_ERROR_MAX_BYTES,
     byRecencyThenId,
     conventionalDefaultModel,
     listModelCandidates,
@@ -262,6 +263,47 @@ describe("checkModelAccess", () => {
 
         stubOnce(() => new Response(JSON.stringify({ error: { type: "overloaded_error" } }), { status: 404 }));
         expect(await checkModelAccess("sk-test", "claude-x")).toBe("inconclusive");
+    });
+
+    test.each([
+        ["at the bound is not_found", COUNT_TOKENS_ERROR_MAX_BYTES, "not_found"],
+        ["one byte past the bound is inconclusive", COUNT_TOKENS_ERROR_MAX_BYTES + 1, "inconclusive"],
+    ] as const)("a 404 with a not_found_error body %s: the check reads a bounded body", async (_, size, verdict) => {
+        // JSON permits white space after the value, thus each size is a valid body.
+        const json = JSON.stringify({ error: { type: "not_found_error" } });
+        stubOnce(() => new Response(json.padEnd(size, " "), { status: 404 }));
+        expect(await checkModelAccess("sk-test", "claude-x")).toBe(verdict);
+    });
+
+    test("a long 404 body ends the read at the bound", async () => {
+        let sent = 0;
+        const chunk = new Uint8Array(16 * 1024).fill(0x20);
+        // A finite stand-in for an endless body: an unbounded read takes each byte, and the bound stops far before.
+        const total = 64 * COUNT_TOKENS_ERROR_MAX_BYTES;
+        const long = new ReadableStream<Uint8Array>({
+            pull(controller): void {
+                if (sent >= total) return controller.close();
+                sent += chunk.byteLength;
+                controller.enqueue(chunk);
+            },
+        });
+        stubOnce(() => new Response(long, { status: 404 }));
+
+        expect(await checkModelAccess("sk-test", "claude-x")).toBe("inconclusive");
+        expect(sent).toBeLessThanOrEqual(COUNT_TOKENS_ERROR_MAX_BYTES + 2 * chunk.byteLength);
+    });
+
+    test.each([200, 503])("the body of a %i is cancelled, not read", async (status) => {
+        let cancelled = false;
+        const body = new ReadableStream<Uint8Array>({
+            cancel(): void {
+                cancelled = true;
+            },
+        });
+        stubOnce(() => new Response(body, { status }));
+
+        await checkModelAccess("sk-test", "claude-x");
+        expect(cancelled).toBe(true);
     });
 
     test("a 5xx → inconclusive (never a verdict on the model)", async () => {

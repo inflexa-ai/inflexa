@@ -248,7 +248,7 @@ export type AgentName = keyof NonNullable<z.infer<typeof modelsConfigSchema>["ag
  */
 export const AGENT_NAMES = ["conversation", "sandbox", "observer"] as const satisfies readonly AgentName[];
 
-/** The roles that a pin of setup gives one model. The observer keeps its small model, because a pin names a chat model. */
+/** The roles that a pin of setup gives one model. The observer keeps its own default, because a pin names a chat model. */
 export const PINNED_AGENT_NAMES = ["conversation", "sandbox"] as const satisfies readonly AgentName[];
 
 /**
@@ -286,8 +286,10 @@ export type AgentModelOverrides = { readonly [Agent in AgentName]?: string | nul
  * is `harness.model`, which stands for each agent with no choice of its own. Only a proxy elects a model, thus `null`
  * under a direct connection is no choice. The setup gate, the boot, and the agent view share this rule.
  *
- * With no model id of its own, the `observer` runs the conventional small model of the provider. A provider with none
- * gives the observer the choice of `conversation`, thus the observer then runs the chat model.
+ * With no model id of its own, the `observer` of a proxy runs the conventional small model of the provider, and the boot
+ * checks that the proxy serves it. A direct connection, or a provider with no small model, gives the observer the choice
+ * of `conversation`, thus the observer then runs the chat model: a direct endpoint often serves only the models that the
+ * person named, and it has no check route.
  */
 export function savedModelChoice(
     connection: Pick<ResolvedModelConnection, "mode" | "agents" | "provider">,
@@ -304,9 +306,9 @@ export function savedModelChoice(
     return own;
 }
 
-/** Whether the observer runs the chat model: it has no model of its own, and the provider has no small model. */
-export function observerFollowsChat(connection: Pick<ResolvedModelConnection, "agents" | "provider">): boolean {
-    return typeof connection.agents.observer !== "string" && conventionalSmallModel(connection.provider) === null;
+/** Whether the observer runs the chat model: it has no model of its own, and the connection is direct or the provider has no small model. */
+export function observerFollowsChat(connection: Pick<ResolvedModelConnection, "mode" | "agents" | "provider">): boolean {
+    return typeof connection.agents.observer !== "string" && (connection.mode === "direct" || conventionalSmallModel(connection.provider) === null);
 }
 
 /** The agents with no {@link savedModelChoice}. */

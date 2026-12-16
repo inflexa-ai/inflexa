@@ -71,7 +71,7 @@ import { classifyPoolMiss } from "../libs/store_flight.ts";
 import { resolveEmbedder, type EmbeddingResolveError } from "../embedding/resolve.ts";
 import { ensurePostgresReady } from "../infra/postgres.ts";
 import type { PostgresConnection, PostgresError } from "../infra/postgres_types.ts";
-import { modelMatchesProvider, readApiKey, resolveModelId, type ChatSetupError } from "../proxy/models.ts";
+import { checkModelAccess, modelMatchesProvider, readApiKey, resolveModelId, type ChatSetupError, type ModelAccess } from "../proxy/models.ts";
 import {
     clampPolicyToEngine,
     resolveHarnessConfig,
@@ -85,6 +85,7 @@ import {
     type AgentName,
     type ModelConnectionIdentity,
     agentsWithNoChoice,
+    observerFollowsChat,
     savedModelChoice,
 } from "./config.ts";
 import { probeContextWindow, probedContextWindow, type ContextWindow } from "./model_listing.ts";
@@ -468,6 +469,8 @@ export type BootSeams = {
     /** The value of the model key account of the credential store ({@link modelKeySourceOpts}). Real: the read of the store. */
     readonly readStoredModelKey: () => Promise<string | undefined>;
     readonly resolveModel: (apiKey: string) => Promise<Result<string, ChatSetupError>>;
+    /** Whether the proxy serves a model. Real: {@link checkModelAccess}. */
+    readonly checkModelAccess: (apiKey: string, modelId: string) => Promise<ModelAccess>;
     /** Read the context window of a model, for the provider build to read through {@link probedContextWindow}. Real: {@link probeContextWindow}. */
     readonly probeContextWindow: (model: string) => Promise<ContextWindow>;
     readonly resolveEmbedding: () => Result<EmbeddingProvider, EmbeddingResolveError>;
@@ -514,6 +517,7 @@ const realSeams: BootSeams = {
     readModelApiKey: resolveModelApiKey,
     readStoredModelKey: readModelKeyAccount,
     resolveModel: resolveModelId,
+    checkModelAccess: (apiKey, modelId) => checkModelAccess(apiKey, modelId, AbortSignal.timeout(ELECTION_TIMEOUT_MS)),
     probeContextWindow: (model) => probeContextWindow(model),
     resolveEmbedding: () => resolveEmbedder(readConfig()),
     boot: bootHarness,
@@ -965,7 +969,16 @@ async function bootHarnessRuntimeOnce(
     if (observerResolved.isErr()) return err(observerResolved.error);
     const conversationModel = conversationResolved.value;
     const sandboxModel = sandboxResolved.value;
-    const observerModel = observerResolved.value;
+    let observerModel = observerResolved.value;
+    // The default of a proxy observer is a guess from the provider. Only a definite `not_found` moves it, as in the election.
+    const observerDefault = connection.mode === "cliproxy" && typeof connection.agents.observer !== "string" && !observerFollowsChat(connection);
+    if (observerDefault && (await seams.checkModelAccess(providerApiKey, observerModel)) === "not_found") {
+        logger.warn("the proxy does not serve the small model of the provider, thus the observer runs the chat model", {
+            observerModel,
+            chatModel: conversationModel,
+        });
+        observerModel = conversationModel;
+    }
     // Only a chat thread compacts, thus only the window of the chat model caps the hard cap. A model switch probes in the
     // agents route, before the rebuild of the provider.
     await seams.probeContextWindow(conversationModel);
