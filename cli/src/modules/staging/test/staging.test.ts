@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, s
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { STAGING_WALK_FILTER, walkFiles } from "../staging.ts";
+import { isIgnoredWalkDir, STAGING_WALK_FILTER, walkFiles } from "../staging.ts";
 
 // The walk of a folder of the person, which `list_launch_dir` reads: the files under a folder, relative to it, in the
 // depth-first `readdir` order, with the noise folders left out and each entry that cannot be read named.
@@ -105,5 +105,12 @@ describe("walkFiles", () => {
         } finally {
             rmSync(outside, { recursive: true, force: true });
         }
+    });
+});
+
+describe("isIgnoredWalkDir", () => {
+    test("a pass on win32 matches the noise folders with no regard to case, and on POSIX by the exact name", () => {
+        expect(["Work", ".GIT", "__macosx", "work"].map((name) => isIgnoredWalkDir(name, "win32"))).toEqual([true, true, true, true]);
+        expect(["Work", ".GIT", "work"].map((name) => isIgnoredWalkDir(name, "linux"))).toEqual([false, false, true]);
     });
 });

@@ -3,6 +3,7 @@ import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import PQueue from "p-queue";
 import { errnoCode } from "../../lib/fs.ts";
+import { foldEntry } from "../../lib/source_entry.ts";
 
 /**
  * Directory names a walk of a folder of the person never descends into. The first group
@@ -31,6 +32,13 @@ export const IGNORED_WALK_DIRS: ReadonlySet<string> = new Set([
     ".snakemake",
     "__MACOSX",
 ]);
+
+const IGNORED_WALK_DIRS_FOLDED: ReadonlySet<string> = new Set([...IGNORED_WALK_DIRS].map(foldEntry));
+
+/** Whether a pass skips a folder of this name. NTFS ignores the case of a name, thus on win32 `Work` and `.GIT` match too. */
+export function isIgnoredWalkDir(name: string, platform: NodeJS.Platform): boolean {
+    return platform === "win32" ? IGNORED_WALK_DIRS_FOLDED.has(foldEntry(name)) : IGNORED_WALK_DIRS.has(name);
+}
 
 /** Which directories a walk does not descend into. */
 export type WalkFilter = {

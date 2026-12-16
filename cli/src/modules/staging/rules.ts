@@ -1,14 +1,14 @@
 import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, normalize, resolve } from "node:path";
+import { dirname, isAbsolute, normalize, win32 } from "node:path";
 import { randomUUIDv7 } from "bun";
 import { err, ok, type Result } from "neverthrow";
 import PQueue from "p-queue";
 
 import { dataRoot, env } from "../../lib/env.ts";
-import { pathFormOf, pathSeparator } from "../../lib/paths.ts";
+import { canonicalPath, isRootPath, pathFormOf, pathSeparator } from "../../lib/paths.ts";
 import { isRemovedCodePoint } from "../../lib/project_name.ts";
-import { RECORD_KEY_MAX_BYTES } from "../../lib/source_entry.ts";
+import { foldEntry, RECORD_KEY_MAX_BYTES } from "../../lib/source_entry.ts";
 import type { ItemRef, SourceRule } from "../../types/source.ts";
 
 /** A path that the rules let in: its canonical real path, and whether it is a folder. */
@@ -103,6 +103,15 @@ function hasDotSegment(path: string): boolean {
     return hostSegments(path).some((segment) => segment.startsWith("."));
 }
 
+/**
+ * True when an agent path on win32 is not relative: absolute, a share, or with a drive (`C:x`). Such a path can name a
+ * network server, whose SMB sign-in can send a response of the NTLM sign-in of the person, thus the rules refuse it
+ * before any call on the disk.
+ */
+function isWin32AgentEscape(given: string): boolean {
+    return win32.parse(given).root !== "";
+}
+
 /** How a path reaches the rules: a person gives an absolute path, and the agent can give a path relative to the folder of its analysis. */
 export type SourceRequest = { given: string; agentBase: string | null };
 
@@ -116,12 +125,17 @@ export type SourceRequest = { given: string; agentBase: string | null };
 export async function checkSourcePath(request: SourceRequest, folders: ProtectedFolders): Promise<Result<CheckedSource, SourceRule>> {
     const base = request.agentBase;
     if (base === null && !isAbsolute(request.given)) return err("unresolved");
-    const normalized = base === null ? normalize(request.given) : resolve(base, request.given);
+    const win32Agent = base !== null && pathFormOf(base) === "win32";
+    if (win32Agent && isWin32AgentEscape(request.given)) return err("not_real_path");
+    const normalized = base === null ? normalize(request.given) : (canonicalPath(request.given, base) ?? "");
+    if (normalized === "") return err("unresolved");
     if (hasDotSegment(normalized)) return err("dot_segment");
     if (breaksHostPathRule(normalized)) return err("path_rule");
     const realPath = await realpath(normalized).catch(() => null);
     if (realPath === null) return err("unresolved");
-    if (base !== null && realPath !== normalized) return err("not_real_path");
+    // `realpath` gives the case of the disk on win32, thus only a difference other than the case is a link.
+    if (base !== null && (win32Agent ? foldEntry(realPath) !== foldEntry(normalized) : realPath !== normalized)) return err("not_real_path");
+    if (isRootPath(realPath)) return err("root_or_home");
     if (hasDotSegment(realPath)) return err("dot_segment");
     if (breaksHostPathRule(realPath)) return err("path_rule");
     const facts = await stat(realPath, { bigint: true }).catch(() => null);
@@ -140,6 +154,7 @@ export async function checkSourcePath(request: SourceRequest, folders: Protected
  * disk, and the first pass applies them.
  */
 export function stringRuleOf(storedPath: string, folders: Pick<ProtectedFolders, "homeRealPaths" | "cliRealPaths">): SourceRule | null {
+    if (isRootPath(storedPath)) return "root_or_home";
     if (hasDotSegment(storedPath)) return "dot_segment";
     if (breaksHostPathRule(storedPath)) return "path_rule";
     if (folders.homeRealPaths.has(storedPath)) return "root_or_home";
