@@ -2,7 +2,7 @@
 
 ### Requirement: The sources of a project
 
-The schema MUST hold `sources` (the identity triple; `path`, unique, with a `CHECK` of the canonical form: absolute, no trailing `/` except the path `/`, no empty segment, and no `.` or `..` segment; and `is_dir` with `CHECK (is_dir IN (0, 1))`), and `project_sources` (`attached_at`, then `project_id` and `source_id`, each with `ON DELETE CASCADE`, and the primary key of both). A source id MUST NOT be `project`. A source MUST have no anchor column and no column of a staged state.
+The schema MUST hold `sources` (the identity triple; `path`, unique, with a `CHECK` that accepts the canonical POSIX form (absolute, no trailing `/` except the path `/`, no empty segment, and no `.` or `..` segment) and the canonical win32 form (a drive path `X:\...` with an upper-case drive letter or a UNC path `\\server\share\...`, `\` separators, no `/`, no trailing `\` except a drive root, no empty segment, no `.` or `..` segment, and no device prefix); and `is_dir` with `CHECK (is_dir IN (0, 1))`), and `project_sources` (`attached_at`, then `project_id` and `source_id`, each with `ON DELETE CASCADE`, and the primary key of both). A source id MUST NOT be `project`. A source MUST have no anchor column and no column of a staged state.
 
 #### Scenario: Two sources at one path are refused
 
@@ -14,6 +14,16 @@ The schema MUST hold `sources` (the identity triple; `path`, unique, with a `CHE
 
 - **WHEN** a client inserts a source with the path `/data/trial/`
 - **THEN** SQLite refuses the insert with `SQLITE_CONSTRAINT_CHECK`
+
+#### Scenario: A canonical win32 path is accepted
+
+- **WHEN** sources with the paths `C:\data\counts`, `D:\`, and `\\srv\share\trial` are inserted
+- **THEN** each insert succeeds
+
+#### Scenario: A win32 path that is not canonical is refused
+
+- **WHEN** a source with the path `c:\data`, `C:\data\`, `C:\data/counts`, `C:\data\..\x`, or `\\?\C:\data` is inserted
+- **THEN** each insert fails with `SQLITE_CONSTRAINT_CHECK`
 
 #### Scenario: A relative path is refused
 

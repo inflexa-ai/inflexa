@@ -186,7 +186,7 @@ The DB layer MUST give `listUsageTotalsByScope(scopeKind, ids)`, one statement o
 
 ### Requirement: A relocate moves the sources, and a heal does not
 
-`updateAnchorCachedPath(id, path)` MUST write only the anchor row. `relocateAnchors(relocations, fromPrefix, toPrefix)` MUST, in one `IMMEDIATE` transaction with a fixed count of statements, write the anchor rows and rewrite the path of each source at or under the old prefix on true path boundaries. It MUST refuse `/` as the old or the new prefix before its transaction, with the ok value `{ type: "root_prefix" }`, and write nothing. It MUST refuse each other prefix that is not in the canonical form of `sources.path` before its transaction, with the ok value `{ type: "non_canonical_prefix", prefix }`, and write nothing. It MUST first move these sources to the temporary prefix `/.inflexa-relocate-{UUIDv7}`. Then it MUST merge each moved source whose target path is a source that did not move: copy its links to that source, keep the earlier `attached_at` for a project that held both, and delete its row, with its links and its `source_states` rows by the cascade. Then it MUST rewrite the temporary prefix to the new prefix. It MUST queue no cleanup. The start sweep removes the leftovers of each deleted row.
+`updateAnchorCachedPath(id, path)` MUST write only the anchor row. `relocateAnchors(relocations, fromPrefix, toPrefix)` MUST, in one `IMMEDIATE` transaction with a fixed count of statements, write the anchor rows and rewrite the path of each source at or under the old prefix on true path boundaries, with the separator of the form of the prefix (`/` or `\`). It MUST refuse a root as the old or the new prefix before its transaction, with the ok value `{ type: "root_prefix" }`, and write nothing: `/`, a drive root `X:\`, and a UNC share root `\\server\share`. It MUST refuse each other prefix that is not in a canonical form of `sources.path` before its transaction, with the ok value `{ type: "non_canonical_prefix", prefix }`, and write nothing. It MUST first move these sources to the temporary prefix `/.inflexa-relocate-{UUIDv7}`. Then it MUST merge each moved source whose target path is a source that did not move: copy its links to that source, keep the earlier `attached_at` for a project that held both, and delete its row, with its links and its `source_states` rows by the cascade. Then it MUST rewrite the temporary prefix to the new prefix. It MUST queue no cleanup. The start sweep removes the leftovers of each deleted row.
 
 #### Scenario: A heal moves no source
 
@@ -205,6 +205,12 @@ The DB layer MUST give `listUsageTotalsByScope(scopeKind, ids)`, one statement o
 - **GIVEN** the sources `/a/b/x` and `/a/bc/y`
 - **WHEN** `relocateAnchors` moves the prefix `/a/b` to `/a/c`
 - **THEN** `/a/b/x` becomes `/a/c/x`, and `/a/bc/y` stays as it is
+
+#### Scenario: A relocate of a win32 prefix respects the path boundary
+
+- **GIVEN** the sources `C:\a\b\x`, `C:\a\bc\y`, and `C:\a\b]z`
+- **WHEN** `relocateAnchors` moves the prefix `C:\a\b` to `D:\c`
+- **THEN** `C:\a\b\x` becomes `D:\c\x`, and `C:\a\bc\y` and `C:\a\b]z` stay as they are
 
 #### Scenario: A relocate to the parent folder
 
@@ -227,7 +233,7 @@ The DB layer MUST give `listUsageTotalsByScope(scopeKind, ids)`, one statement o
 #### Scenario: A relocate refuses the root
 
 - **GIVEN** the sources `/` and `/data/x`
-- **WHEN** `relocateAnchors` runs with the prefix `/` to `/data`, and with the prefix `/data` to `/`
+- **WHEN** `relocateAnchors` runs with the prefix `/` to `/data`, with the prefix `/data` to `/`, with the prefix `C:\` to `D:\x`, and with the prefix `\\srv\share` to `D:\x`
 - **THEN** each gives `{ type: "root_prefix" }`, and no anchor row and no source changes
 
 #### Scenario: A relocate refuses a prefix that is not canonical

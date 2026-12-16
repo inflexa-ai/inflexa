@@ -349,12 +349,15 @@ accepts this because the person named the folder, and the source list shows each
   channel writes its roots. The root never depends on the folder of the source, thus a move of that
   folder moves no staged byte.
 - **The modes.** The sources dir and each root have the mode `0700`, thus no other user of the machine
-  reaches a staged file, whatever it knows of a source id. Under `files/`, each folder has the mode
-  `0755` and each file `0444`: the sandbox mounts `files/` with a bind mount, and on an engine that
-  shows the true owner of a file (`harness/src/sandbox/workload-identity.ts`, `host-preserved` and
-  `unsupported`) the workload is another user, which must read the tree. The bind mount starts at
-  `files/`, thus the workload does not pass through the `0700` folders. The CLI never gives a staged
-  path to an opener (decision 6), thus no editor writes a staged file.
+  reaches a staged file through the root, whatever it knows of a source id. Under `files/`, each folder
+  has the mode `0755`, and a copied file `0444`. A linked file keeps the mode of the file of the person,
+  because a mode belongs to the inode, and the CLI never changes a file of the person (decision 5). The
+  sandbox mounts `files/` with a bind mount, and on an engine that shows the true owner of a file
+  (`harness/src/sandbox/workload-identity.ts`, `host-preserved` and `unsupported`) the workload is
+  another user. Thus a file that only its owner can read is not readable in such a sandbox, the same as
+  an input before this change (Risks). The bind mount starts at `files/`, thus the workload does not
+  pass through the `0700` folders. The CLI never gives a staged path to an opener (decision 6), thus no
+  editor writes through a staged link. On win32 the CLI sets no mode (decision 10).
 - **The id.** A source id is a UUIDv7, a safe id, never `project`, and never used again.
 - **A detach** takes the lock of the project (decision 1), and refuses with 409 `busy` and the reasons
   while an analysis of the project has live work, because a sandbox of that work mounts the root of the
@@ -387,71 +390,100 @@ accepts this because the person named the folder, and the source list shows each
 
 ### 5. Local staging (question 4)
 
-A hardlink is refused. It shares the inode of the source, thus an edit in place of the source changes
-the staged bytes, and the record pairs the old hash with the new bytes. The project-read rule of the
-harness compares only `staged_at` with the start of a step, thus it cannot see such an edit.
+**No copy of a source (a decision of the user, 2026-12-17).** A source can hold tens of GB, thus the
+CLI never copies or clones the files of a source when a link is possible. It stages each file as a hard
+link to the file of the person, as the inputs did before this change. Only a file that cannot be linked
+is copied, and the person sees a warning before the copy (`copyWarning`).
 
-| | Hardlink | Clone (`fclonefileat`, `FICLONE`) | Byte copy |
-| --- | --- | --- | --- |
-| Bytes on disk | none | none until one side changes | one more copy |
-| Time | a link | 0.31 ms for 200 MB (probe) | a read and a write of each byte |
-| An edit in place of the source | changes the staged bytes | leaves the staged bytes | leaves the staged bytes |
-| Takes a descriptor | no | yes, through `bun:ffi` (probe) | yes |
-| Needs | one file system | one file system that clones (APFS, Btrfs, XFS) | nothing |
+**Why a link, not the original folder as the root.** The preferred form, the original folder as the root
+of the source with nothing staged, does not fit the port of the harness (`project-runtime-boundary`,
+decisions 4 and 5): the harness mounts `{root}/files` and writes its profile tree into `{root}/profile`;
+its staging contract (`project-staging`) keeps each hidden entry, each output of an analysis, each
+symbolic link, each special file, and each partial file out of `files/`. A folder of a person holds all
+of these: a `.env`, the `.inflexa/` of the analyses of its folder, links, and files that a tool writes
+now. A bind mount shows each of them to the agent, and one mask mount for each hidden entry has no
+bound. A symbolic link does not work either: a bind mount of `files/` does not follow a link that points
+outside its folder, and the read rule of the harness refuses each link. A hard link is a second name of
+the same file: the bind mount and `ReadAccess` see a regular file, and the farm under `files/` holds only
+the entries that the walk keeps.
+
+| | Hard link | Byte copy |
+| --- | --- | --- |
+| Bytes on disk | none | one more copy |
+| Time | one link for each file | a read and a write of each byte |
+| An edit in place of the source | changes the staged bytes (accepted) | leaves the staged bytes |
+| Needs | the file system of the sources dir, a file system with links (APFS, ext4, XFS, Btrfs, NTFS), and the right to link the file | nothing |
 
 **Open by descriptor.** The pass opens each folder and each file of a source with the confinement rule
 of `ReadAccess` (harness decision 4), and reuses its primitive: `O_RDONLY|O_NOFOLLOW|O_NONBLOCK`, the
 real path of the descriptor inside the real root of the source (`/proc/self/fd` on Linux,
-`O_NOFOLLOW_ANY` from the real root on macOS), and `fstat` of a regular file or a folder. It lists a
-folder through its descriptor. Thus a folder that a writer swaps for a symbolic link during the walk
-cannot move the walk outside the source, and a named pipe or a device does not block the pass.
+`O_NOFOLLOW_ANY` from the real root on macOS, the check of the real path before the open on win32), and
+`fstat` of a regular file or a folder. It lists a folder through its descriptor. Thus a folder that a
+writer swaps for a symbolic link during the walk cannot move the walk outside the source, and a named
+pipe or a device does not block the pass.
 
-**Clone or copy, from the descriptor.** The pass clones the open descriptor into the open descriptor of
-`.staging/` of the root: `fclonefileat(srcfd, dirfd, name, 0)` on macOS, and `ioctl(dstfd, FICLONE,
-srcfd)` on Linux. Thus the clone takes the file that the confinement rule opened, and no path of the
-source tree is read again: a writer that swaps a parent folder after the open cannot change what the
-pass clones. When the clone fails (`ENOTSUP`, `EXDEV`, `ENOSYS`, `EINVAL`, `EOPNOTSUPP`), the pass
-copies the bytes from the same descriptor, up to the size of its `fstat`. The server probes the clone
-once for each process inside the sources dir; when the probe does not clone, each stage copies with no
-clone call. A clone that takes a path is
-refused: it reads the path again after the open, and a gate of the owner and the mode of each folder
-above the file cannot prove that path private (the home folder of macOS carries an ACL, and a writable
-parent can swap a folder).
+**Link, then prove the link.** A hard link takes a path, not a descriptor (`linkat` with
+`AT_EMPTY_PATH` needs `CAP_DAC_READ_SEARCH`). Thus the pass links the path of the open file into
+`.staging/{random}` of the root, then compares the `(dev, ino)` of the new link with the `fstat` of the
+open descriptor, as `bigint`. A writer that swapped a folder above the file between the open and the link
+gives another inode: the pass removes the link and tries the file again at the end of the pass. Thus
+the staged entry is exactly the file that the confinement rule opened, and never a file outside the
+source.
 
-`bun:ffi` is a module of the runtime, not a new dependency. The two calls are in one file of the
-staging module. Bun marks `bun:ffi` experimental, thus a failed load of the symbol gives the byte copy,
-not an error, and a test of the clone runs on the platform of each test run.
+**The copy.** When the link fails with `EXDEV` (another file system, also a mount inside the source),
+`EPERM` or `EACCES` (Linux `protected_hardlinks` refuses a link to a file of another user that the
+person cannot write), `EMLINK`, `ENOTSUP`, or `EOPNOTSUPP` (exFAT, FAT, and other file systems with no
+links), the pass copies the bytes from the open descriptor, up to the size of its `fstat`. The CLI has no
+clone: each file system of the table that clones can link too, and a link costs no second inode.
 
-**The copy warning.** At its start, the server clones a probe file inside its sources dir once, and
+**The copy warning.** At its start, the server links a probe file inside its sources dir once, and
 keeps the result. The add routes and the probe route give `copyWarning`, and the approval request of
-`manage_sources` shows it, when the sources dir cannot clone, or when the device of the source is not
-the device of the sources dir. They
-decide it after the source rules pass, and they read only the `stat` of the source. Thus a person knows
-that the source costs its size again, and the probe opens no file of a refused path.
+`manage_sources` shows it, when the sources dir cannot link, or when the device of the source is not
+the device of the sources dir. They decide it after the source rules pass, and they read only the `stat`
+of the source. A file that a pass copies for a reason that the attach cannot see (a mount inside the
+source, a file of another user) counts in the report of the pass (`copied` and `copiedBytes`), and the
+view of the source gives the warning from that report.
 
 **The stage of one file**, in the one writer of its source:
 
 1. Open the file by descriptor and `fstat` it. A path that is no longer a regular file goes to step 7.
 2. The version tag is `{size}:{mtimeNs}:{ctimeNs}` of that `fstat`. When the record has an equal tag
-   and a hash, and `files/{path}` exists, the stage of the file ends. An edit of the same size changes
-   `mtimeNs` and `ctimeNs`, and a replace by a rename gives the new file the change time of the rename.
-   The tag holds no device and no inode number: the device of an external disk changes with the order
-   of its connection, and an exFAT or vfat inode on Linux changes at each mount, thus each connection
-   would copy the source again and start a profile that no person asked for. A staged file that a
-   person deleted under the root is staged again.
-3. Clear the hash of the record (H6), in the batch of step "the access plan" below, before the bytes
-   change.
-4. Clone the descriptor, or copy from it, into `.staging/{random}` of the root. A copy hashes the bytes
-   while they stream. A clone hashes the clone, which no other writer changes.
+   and a hash, and `files/{path}` exists and is the same inode as the descriptor (a link) or the record
+   says it is a copy, the stage of the file ends. An edit in place changes `mtimeNs` and `ctimeNs`, and a
+   replace by a rename gives the path a new inode and the change time of the rename. The tag holds no
+   device and no inode number: the device of an external disk changes with the order of its connection,
+   and an exFAT or vfat inode on Linux changes at each mount, thus each connection would stage the source
+   again and start a profile that no person asked for.
+3. Clear the hash of the record (H6), in the batch of step "the access plan" below, before the staged
+   entry changes.
+4. Link the file into `.staging/{random}` of the root and prove the link, or copy from the descriptor.
+   The pass hashes the bytes from the open descriptor: a copy hashes while it streams.
 5. `fstat` the descriptor and `lstat` the path again. When `dev`, `ino`, `size`, `mtimeNs`, or
-   `ctimeNs` changed, the source changed during the copy: remove the temporary file, keep the record
+   `ctimeNs` changed, the source changed during the hash: remove the temporary entry, keep the record
    with no hash, and try the file again at the end of the pass, at most two more times. A file that
-   changes on each try keeps no hash, and the source reports it. The change time is the check, because
-   a script or a person can set a modification time, but not a change time. FAT and exFAT give the
-   modification time as the change time (Risks).
-6. Set the mode `0444`, rename the temporary file to `files/{path}`, then write the hash, the size, the
-   version tag, and `staged_at` of the record (H6).
-7. For a file that is gone: clear the hash, remove `files/{path}`, then delete the record.
+   changes on each try keeps no hash, and the source reports it. FAT and exFAT give the modification time
+   as the change time (Risks).
+6. Rename the temporary entry to `files/{path}`, then write the hash, the size, the version tag, and
+   `staged_at` of the record (H6). The pass sets no mode on a staged file: a mode of a link is the mode of
+   the file of the person. A copy gets the mode `0444`.
+7. For a file that is gone: clear the hash, remove `files/{path}`, then delete the record. The removal
+   unlinks a name in the root, and never changes the file of the person.
+
+**What an edit of the original changes (accepted by the user, the same as the inputs before).**
+
+- An edit in place (the same inode) changes the staged bytes at once. Until the next pass, the record
+  keeps the old hash and the old staged time. A step that reads the file in that time reads the new
+  bytes, and its PROV entry names the old hash. The project-read rule of the harness compares only
+  `staged_at` with the start of a step, thus it does not see the edit. The next pass finds the new tag,
+  writes the new hash, and marks the profile pending.
+- A replace by a rename (most editors and tools) leaves the staged link on the old bytes. The analyses
+  read the old version, with its true hash, until the next pass links the new file and marks the
+  profile pending.
+- A delete of the original keeps its bytes on the disk until the next pass removes the staged link.
+- The harness contract "a record with a hash names exactly the bytes at its path" (`project-staging`)
+  holds for a copy. For a link it holds from a pass until the first edit in place after it. This change
+  asks the harness to state that limit of an embedder that links (inflexa-1048, the owner of
+  `project-staging`).
 
 At its start, after the source rules pass, a pass makes `files/` when it is absent, and it empties
 `.staging/`. Thus an empty source or a source that was unreachable at its first pass has `files/`, and
@@ -555,7 +587,7 @@ each pass.
 | The realizations keyed by a resource id | A source scope gets its own package farm for each channel, `source-{sourceId}` in the production channel and `source-dev-{sourceId}` in the dev channel, because the channels share the package store and each channel runs its own profile of a source. The farm is made at the first profile of the channel when it is absent, and removed with the source. `farmSource.resolve`, `farmLockFile`, and `extendAnalysisFarm` (`cli/src/modules/harness/runtime.ts:1006`, `:1155-1157`, `:1307`) take that farm id. The sandbox gate of a source checks the image, the store, the transfers, and the farm of the source, with no input count (`cli/src/server/sandbox_gate.ts:233-241`). The usage recorder writes `scope_kind = 'source'` and `scope_id = sourceId` (`cli/src/modules/harness/usage_recorder.ts:47-49`). The source list reads these rows and shows the model cost of the profile of each source. The grain `dataProfile` of the usage view of an analysis (`cli/src/api/usage.ts:49-52`) goes, because no analysis profile runs. |
 | The root under the session volume | Not applicable: the local sandbox mounts by bind mount, not by `subPath`. |
 | Stage by `project-staging` | Decision 5. |
-| Previews through `ReadAccess` (H8) | `POST {A}/artifacts/resolve` decides each agent path through `ReadAccess`, with the session of the local person. Each entry carries `action`: `open` only for a regular file whose extension, compared with no regard to case, is in the document list `png`, `jpg`, `jpeg`, `gif`, `webp`, `pdf`, `txt`, and `md`, whose default viewers run no formula, and no script except a PDF reader such as Acrobat Reader, which runs the script of a PDF in its own sandbox, and `reveal` for each other file (`html`, `svg`, `csv`, and `xlsx` among them, a decision of the user), each folder, and each package folder (`artifact-open`). A client opens only a path with `open`, and gives a path with `reveal` only to the reveal of `artifact-open`, which runs nothing. Each folder opener of the CLI reveals: `open-directory`, `inflexa open`, the palette command "Open output folder" (`cli/src/tui/commands.tsx:2912-2930`), and the key `o` of the file picker (`cli/src/tui/components/dialog/file_picker.tsx:390-397`). The open helper takes only an absolute path or an `http:` or `https:` URL, and refuses a NUL and a folder, because the handler of another scheme is not a browser, and an MCP server or the sign-in service chooses some URLs (`cli/src/modules/customization/mcp_tokens.ts:111-112`, `cli/src/modules/auth/auth.ts:115`). No opener of the CLI takes a shell: macOS runs the argv `open` and `open -R`, Linux the argv `xdg-open`, Windows calls `ShellExecuteW` of `shell32.dll` through `bun:ffi` in place of `cmd /c start` (`cli/src/lib/open_external.ts:72`), whose parser runs `&`, `\|`, `^`, and `%` of a path, in a worker thread after `CoInitializeEx`, because the call returns only after the shell started the handler, and WSL runs the argv `explorer.exe` with the path of `wslpath -w` in place of `wslview`, which gives its argument to PowerShell. On macOS the reveal is `open -R <item>`. Linux has no reveal of an item with no new dependency, thus there the reveal opens the pinned folder of the item, which the entry carries as `folder`: the step folder `runs/{runId}/{stepId}` at or above the item, else the workspace root. Each is inside the read-only mount of the tree, and the one read-write mount of a step is `work` under its step folder (`harness/src/sandbox/mount-plan.ts:155-162`), thus no sandbox can replace either, and a folder that an agent swaps for a link after the decision cannot move the reveal. An item under the read-write tail of a session sandbox pins to the workspace root. On Windows and WSL, `explorer /select,` reads the path after the decision and breaks on a `,` of a base name, and Explorer fetches the icon that a `.url`, `.lnk`, or `.scf` file of the folder names, also over SMB. The client cannot tell each folder that an agent writes: the workspace root, which `write_file` of the conversation agent reaches (`harness/src/workspace/paths.ts:130-142`), a step folder, and the reference store, which `download_ref` writes (`harness/src/sandbox/docker-client.ts:478-481`). Thus there each reveal shows the path of the item in the notice and opens nothing. An agent writes in the own tree and in each sibling tree, and it can swap a document for a link to a program after the decision. Thus for a path in such a tree with `open`, the server clones the descriptor that `ReadAccess.open` opened, or copies from it (decision 5), into a new folder `{previews dir}/{uuid}/` (mode `0700`), names the file with the stem of its base name, each character outside `A-Z`, `a-z`, `0-9`, `.`, `_`, and `-` replaced by `_` and cut to 100 characters, then `-` and 8 characters of the uuid, then the extension of the list in lowercase (thus no stem is a device name of Windows such as `CON`), gives it the mode `0444`, and gives that path. The bytes and the type of the file are then the bytes and the type of the decision, no agent reaches that folder, and no text of an agent that a parser can read as a command reaches an opener. The previews dir is `{data root}/previews`, or `previews-dev` for the dev channel, and the server removes each preview older than 24 hours at its start and at each new preview. For a path under `/project/{sourceId}`, `ReadAccess` decides on the staged file. Then the server opens the original file (the path of a file source, or the path of a folder source joined with the path in the source) with the open rule of a pass (decision 5) and the source rules (decision 3), and gives the real path of that descriptor. An original is a file of the person, outside each tree that an agent writes, thus it opens in place. The server never gives a staged path, because an opener can write the path that it gets. An original that is gone, refused, or outside the real path of its source gives `degraded` with `not_found`. `out_of_scope` and `not_found` of `ReadAccess` give `degraded` with the reason. A local opener of an original reads the path later, which is a read after the decision, and H8 forbids it for a host of many persons. The CLI accepts it, because the local person can read each file of the machine through `/api/v1/fs`. Flamme reads the bytes of the path that the resolve gave through `GET /api/v1/fs/read`. No route under `{A}` gives the bytes of a file (`local-server`). Thus the TUI and Flamme show the same file: the private copy of an agent document, or the original of a source, which can be newer than the staged copy until the next pass. The report page route keeps its check of today: `serveFile` with the session folder as its only root (`cli/src/server/routes/report_pages.ts:150-157`, `cli/src/server/routes/files.ts:83`), thus a symbolic link whose real path leaves the session folder gives 403. The folder openers reveal each folder, and open none, because the opener of macOS launches a package folder, and a person can name one as a source or browse one in the picker (`local-server`, `cli-core`, `command-palette`, `file-picker`). |
+| Previews through `ReadAccess` (H8) | `POST {A}/artifacts/resolve` decides each agent path through `ReadAccess`, with the session of the local person. Each entry carries `action`: `open` only for a regular file whose extension, compared with no regard to case, is in the document list `png`, `jpg`, `jpeg`, `gif`, `webp`, `pdf`, `txt`, and `md`, whose default viewers run no formula, and no script except a PDF reader such as Acrobat Reader, which runs the script of a PDF in its own sandbox, and `reveal` for each other file (`html`, `svg`, `csv`, and `xlsx` among them, a decision of the user), each folder, and each package folder (`artifact-open`). A client opens only a path with `open`, and gives a path with `reveal` only to the reveal of `artifact-open`, which runs nothing. Each folder opener of the CLI reveals: `open-directory`, `inflexa open`, the palette command "Open output folder" (`cli/src/tui/commands.tsx:2912-2930`), and the key `o` of the file picker (`cli/src/tui/components/dialog/file_picker.tsx:390-397`). The open helper takes only an absolute path or an `http:` or `https:` URL, and refuses a NUL and a folder, because the handler of another scheme is not a browser, and an MCP server or the sign-in service chooses some URLs (`cli/src/modules/customization/mcp_tokens.ts:111-112`, `cli/src/modules/auth/auth.ts:115`). No opener of the CLI takes a shell: macOS runs the argv `open` and `open -R`, Linux the argv `xdg-open`, Windows calls `ShellExecuteW` of `shell32.dll` through `bun:ffi` in place of `cmd /c start` (`cli/src/lib/open_external.ts:72`), whose parser runs `&`, `\|`, `^`, and `%` of a path, in a worker thread after `CoInitializeEx`, because the call returns only after the shell started the handler, and WSL runs the argv `explorer.exe` with the path of `wslpath -w` in place of `wslview`, which gives its argument to PowerShell. On macOS the reveal is `open -R <item>`. Linux has no reveal of an item with no new dependency, thus there the reveal opens the pinned folder of the item, which the entry carries as `folder`: the step folder `runs/{runId}/{stepId}` at or above the item, else the workspace root. Each is inside the read-only mount of the tree, and the one read-write mount of a step is `work` under its step folder (`harness/src/sandbox/mount-plan.ts:155-162`), thus no sandbox can replace either, and a folder that an agent swaps for a link after the decision cannot move the reveal. An item under the read-write tail of a session sandbox pins to the workspace root. On Windows and WSL, `explorer /select,` reads the path after the decision and breaks on a `,` of a base name, and Explorer fetches the icon that a `.url`, `.lnk`, or `.scf` file of the folder names, also over SMB. The client cannot tell each folder that an agent writes: the workspace root, which `write_file` of the conversation agent reaches (`harness/src/workspace/paths.ts:130-142`), a step folder, and the reference store, which `download_ref` writes (`harness/src/sandbox/docker-client.ts:478-481`). Thus there each reveal shows the path of the item in the notice and opens nothing. An agent writes in the own tree and in each sibling tree, and it can swap a document for a link to a program after the decision. Thus for a path in such a tree with `open`, the server copies the bytes from the descriptor that `ReadAccess.open` opened into a new folder `{previews dir}/{uuid}/` (mode `0700`), names the file with the stem of its base name, each character outside `A-Z`, `a-z`, `0-9`, `.`, `_`, and `-` replaced by `_` and cut to 100 characters, then `-` and 8 characters of the uuid, then the extension of the list in lowercase (thus no stem is a device name of Windows such as `CON`), gives it the mode `0444`, and gives that path. The bytes and the type of the file are then the bytes and the type of the decision, no agent reaches that folder, and no text of an agent that a parser can read as a command reaches an opener. The previews dir is `{data root}/previews`, or `previews-dev` for the dev channel, and the server removes each preview older than 24 hours at its start and at each new preview. For a path under `/project/{sourceId}`, `ReadAccess` decides on the staged file. Then the server opens the original file (the path of a file source, or the path of a folder source joined with the path in the source) with the open rule of a pass (decision 5) and the source rules (decision 3), and gives the real path of that descriptor. An original is a file of the person, outside each tree that an agent writes, thus it opens in place. The server never gives a staged path, because an opener can write the path that it gets. An original that is gone, refused, or outside the real path of its source gives `degraded` with `not_found`. `out_of_scope` and `not_found` of `ReadAccess` give `degraded` with the reason. A local opener of an original reads the path later, which is a read after the decision, and H8 forbids it for a host of many persons. The CLI accepts it, because the local person can read each file of the machine through `/api/v1/fs`. Flamme reads the bytes of the path that the resolve gave through `GET /api/v1/fs/read`. No route under `{A}` gives the bytes of a file (`local-server`). Thus the TUI and Flamme show the same file: the private copy of an agent document, or the original of a source, which can be newer than the staged copy until the next pass. The report page route keeps its check of today: `serveFile` with the session folder as its only root (`cli/src/server/routes/report_pages.ts:150-157`, `cli/src/server/routes/files.ts:83`), thus a symbolic link whose real path leaves the session folder gives 403. The folder openers reveal each folder, and open none, because the opener of macOS launches a package folder, and a person can name one as a source or browse one in the picker (`local-server`, `cli-core`, `command-palette`, `file-picker`). |
 | The profile trigger and the removal (H2) | Decisions 4 and 5. |
 | The marker of another analysis (H7) | Decision 7. |
 | Remove the directory of a deleted source | The start sweep of decision 4. |
@@ -648,6 +680,71 @@ read.
     and an approval of a path repair does not show that. `prune` stays `approval`: it deletes the
     analyses of dead anchors, and it widens no read.
 
+### 10. Native Windows (card C27)
+
+The CLI must work on native Windows and on WSL (a decision of the user, card C27). WSL is Linux. A
+source under `/mnt/c` is on `drvfs`, another file system than the sources dir of WSL, thus a pass copies
+it, and the attach shows the copy warning. The person can keep the data in the file system of WSL, or
+use the CLI of Windows. The rest of this section is native Windows (`win32`).
+
+- **The canonical form of a path.** A path that the CLI stores has one of two forms, and one function
+  of `src/lib/paths.ts` gives the form and the canonical text of a path (`canonicalPath`):
+  - POSIX: absolute, `/` separators, no trailing `/` except the path `/`, no empty, `.`, or `..` segment.
+  - win32: a drive path `X:\...` with an upper-case drive letter, or a UNC path `\\server\share\...`;
+    `\` separators; no `/`; no trailing `\` except the drive root `X:\`; no empty, `.`, or `..`
+    segment; no device prefix (`\\?\`, `\\.\`).
+
+  The form comes from the text of the path, never from `process.platform`. Thus migration 14 and the
+  relocate read a stored path in its own form, and each win32 rule runs in the tests of each platform.
+  The `CHECK` of `sources.path` accepts each form. The key stays the real path: `realpath` gives the
+  case of the disk, resolves a junction, a symbolic link, and an 8.3 short name, and gives the UNC form
+  of a mapped network drive. Thus one location has one key, also on a file system that ignores case.
+  A lookup with a path that the person typed (`inflexa source rm <path>`) resolves it first; when it
+  does not resolve (an absent disk), it compares with the stored paths with no regard to case on win32.
+- **The root rule.** On win32 each drive root and each UNC share root (`\\server\share`) is a root,
+  refused with the rule `root_or_home`, because the folder above the home folder reaches only the drive
+  of the home folder. The identity of a folder is `(dev, ino)` of a `bigint` `stat` on each platform,
+  because an NTFS file id can pass 2^53 and a `number` loses its low bits.
+- **The agent attach.** On win32 the real path of an agent path is compared with the joined path with
+  no regard to case, because `realpath` gives the case of the disk. Each other difference (a junction,
+  a link, an 8.3 name) still refuses the attach with `not_real_path`.
+- **The relocate.** A prefix is canonical in its own form. A root of either form is refused with
+  `root_prefix`. The boundary of the prefix uses the separator of its form: the range
+  `[prefix || sep, prefix || next(sep))`, where `next('/')` is `0` and `next('\')` is `]`. The compare
+  is the binary compare of SQLite, thus the person gives the prefix in the case that `inflexa source ls`
+  shows; a prefix in another case moves nothing, and the command says that no anchor and no source is
+  under it. The temporary prefix stays `/.inflexa-relocate-{UUIDv7}`, which the POSIX form of the
+  `CHECK` accepts with a win32 rest.
+- **Migration 14.** A stored path in the win32 form resolves with `path.win32`: an anchored input
+  `data\x.csv` against the cached path `C:\trial` gives `C:\trial\data\x.csv`, and the name of a folder
+  project is the `win32` base name of its cached path. A raw win32 input stays raw. Each path that is
+  in neither form is skipped and logged, the same as today.
+- **Staging.** The pass uses the `realpath` rule of the harness (`confined-open.ts`), a check of the
+  real path before the open, because win32 has no `O_NOFOLLOW` and no path of a descriptor. A junction
+  and a symbolic link count as a link of the walk, because `lstat` reports both as a symbolic link.
+  The names of `IGNORED_WALK_DIRS` match with no regard to case. The record keys keep `/`, because the
+  sandbox mounts `files/` in Linux, and the pass joins a key to the disk with the separator of the OS.
+  - **Hard links.** `fs.link` calls `CreateHardLinkW`, which needs no right beyond the write access to
+    the root, and works on NTFS inside one volume. A symbolic link needs the privilege
+    `SeCreateSymbolicLinkPrivilege` or the developer mode, and a junction links only a folder; a bind
+    mount follows neither, thus the CLI makes neither. A source on another volume, or on a file system
+    with no links (FAT, exFAT), is copied, and the attach shows the copy warning.
+  - **No modes.** win32 sets no mode. A mode maps to the read-only attribute only. The attribute
+    belongs to the file, thus to the file of the person through each link, and a read-only staged file
+    refuses the replace by a rename and the remove. The privacy of the sources dir comes from the ACL of
+    `%LOCALAPPDATA%`, the parent of the data root on win32, which gives access to the user, `SYSTEM`,
+    and the administrators only.
+  - **A file in use.** A rename onto a staged file that another process holds, and an open of a source
+    file that another process locks, fail with `EBUSY` or `EPERM`. The pass counts each as a file that
+    could not stage, keeps its record with no hash, and tries it again at its end and at the next pass.
+- **The opener.** Task 4.8 as designed: `ShellExecuteW` through `bun:ffi`, never `cmd /c start`. Each
+  reveal on win32 and WSL gives the path, and opens no Explorer view (decision 6).
+- **The tests.** The forms, the `CHECK`, migration 14 of win32 rows, the relocate of win32 prefixes, the
+  string rules, and `pinnedFolder` read no platform, thus they run in each CI job. The facts of Windows
+  itself (the `realpath` of a mapped drive and of a junction, the `lstat` of a junction, the rename onto
+  a file in use, `ShellExecuteW`) run in a test file that runs only on win32. A CI job on Windows waits
+  for the decision of the user (card C31).
+
 ## Schema and migration
 
 The connection sets `foreign_keys = ON` (`cli/src/db/primary.ts:21`) before `runMigrations`
@@ -663,9 +760,15 @@ CREATE TABLE sources (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     path TEXT NOT NULL UNIQUE CHECK (
-        substr(path, 1, 1) = '/'
-        AND (path = '/' OR (substr(path, -1) <> '/' AND instr(path, '//') = 0
-            AND instr(path || '/', '/./') = 0 AND instr(path || '/', '/../') = 0))
+        (substr(path, 1, 1) = '/'
+         AND (path = '/' OR (substr(path, -1) <> '/' AND instr(path, '//') = 0
+             AND instr(path || '/', '/./') = 0 AND instr(path || '/', '/../') = 0)))
+        OR (instr(path, '/') = 0
+            AND instr(path || '\', '\.\') = 0 AND instr(path || '\', '\..\') = 0
+            AND ((path GLOB '[A-Z]:\*' AND instr(substr(path, 3), '\\') = 0
+                  AND (length(path) = 3 OR substr(path, -1) <> '\'))
+              OR (path GLOB '\\[^\?.]*\?*' AND instr(substr(path, 2), '\\') = 0
+                  AND substr(path, -1) <> '\')))
     ),
     is_dir INTEGER NOT NULL CHECK (is_dir IN (0, 1))
 );
@@ -1084,7 +1187,9 @@ the person.
 `/.inflexa-relocate-{randomUUIDv7()}`, and `?5` the JSON array of the anchor ids and their new paths.
 `under(c, p)` stands for `c >= p AND c < p || '0' AND (c = p OR substr(c, length(p) + 1, 1) = '/')`, a range on
 `sqlite_autoindex_sources_2` with the test of the path boundary. A form with a top-level `OR` scans the
-whole index.
+whole index. For a prefix in the win32 form (decision 10), the separator is `\` and the bound is `]`, the
+character after `\`: `c >= p AND c < p || ']' AND (c = p OR substr(c, length(p) + 1, 1) = '\')`. The
+caller binds the separator and the bound of the form of the prefix.
 
 1. `UPDATE anchors SET updated_at = ?1, cached_path = r.value ->> 'path' FROM json_each(?5) r WHERE
    anchors.id = r.value ->> 'id'`: each anchor of the relocate, in one statement.
@@ -1190,10 +1295,16 @@ start, and only after a stop that left orphans.
 
 ## Risks / Trade-offs
 
-- [A source on another volume, or on a file system that cannot clone, costs its size again] → The add
-  warns with `copyWarning`. The person can keep the data on the volume of the data root.
-- [`bun:ffi` is experimental in Bun] → Two symbols in one file. A failed load gives the byte copy, thus
-  a change of Bun costs disk space, not data.
+- [A source on another volume, or on a file system with no links, costs its size again] → The add
+  warns with `copyWarning`, and the view of a source names the files that a pass copied. The person can
+  keep the data on the volume of the data root.
+- [An edit in place of a linked file changes what an analysis reads before the next pass] → Accepted by
+  the user, the same as the inputs before (decision 5). The next pass writes the new hash and marks the
+  profile pending.
+- [A linked file that only its owner reads is not readable in a sandbox whose workload is another user]
+  → The mode of a link is the mode of the file of the person, and the CLI never changes it (decision 4).
+- [`bun:ffi` is experimental in Bun] → It holds only the opener of win32 (`ShellExecuteW`). A failed
+  load gives `open_failed`, and the TUI shows the path.
 - [A folder that a person names exposes its files with no dot, also a secret] → Model A, decided by the
   user. Dot entries and symbolic links are skipped, and the source list shows each staged file.
 - [A folder source skips its symbolic links to files, which the retired staging followed] → A cost: a
@@ -1257,10 +1368,16 @@ start, and only after a stop that left orphans.
   the person, never a shell. The Bun FFI docs give the suffix `dll` on Windows and `u64` for a
   `HANDLE`, and no UTF-16 type, thus the wide string of the path goes as a buffer of UTF-16LE with a
   terminating NUL.
+- [A source in a cloud folder with files on demand downloads each file] → OneDrive and other sync
+  clients keep a placeholder that the first read downloads. `stat` does not show the attribute, thus
+  the first pass of such a folder downloads it whole. Accepted: the person named the folder, and the
+  staged copy needs the bytes.
+- [win32 is not run in CI] → The rules of the forms run on each platform. The facts of Windows itself
+  run only in a win32 test file, and no CI job runs it until the user decides card C31.
 - [A chart card and an HTML report no longer open in one click in the TUI] → The person opens the
   revealed file from the file manager, or reads it in Flamme. A decision of the user: a browser runs the
   script of an `html` or `svg` file, and a spreadsheet the formulas of a `csv` or `xlsx` file.
-- [A preview of an agent document on a volume that cannot clone costs its size] → The copy is one file,
+- [A preview of an agent document costs its size] → The copy is one file,
   for an act of the person, and the server removes each preview after 24 hours.
 - [A restored SQLite file names sources whose roots are gone] → The next pass stages them again. A
   restored file that lacks a source loses its root, its records, and its profile at the start sweep.

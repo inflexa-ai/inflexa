@@ -144,6 +144,12 @@ Migration 14 MUST move each analysis whose project is NULL or gone into the proj
 - **WHEN** migration 14 runs
 - **THEN** no source is made for it, the log names it at the level `warn`, and the migration succeeds
 
+#### Scenario: A win32 input becomes a source in the win32 form
+
+- **GIVEN** an analysis in the anchor with the cached path `C:\trial`, with the anchored input `data\x.csv`, and the raw input `D:\ref\genes.tsv`
+- **WHEN** migration 14 runs
+- **THEN** the sources `C:\trial\data\x.csv` and `D:\ref\genes.tsv` exist, linked to the project of the analysis, and the project of the folder has the name `trial`
+
 #### Scenario: A path with a trailing slash becomes canonical
 
 - **GIVEN** an analysis with the input `/data/counts/` and no anchor
