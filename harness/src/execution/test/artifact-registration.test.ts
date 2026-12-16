@@ -55,7 +55,7 @@ const accepted = { registered: [{ path: OUT, externalId: "a-1" }], failed: [], f
 
 const session: AgentSession = {
     identity: { user: "tester" },
-    scope: { kind: "analysis", analysisId: "analysis-1" },
+    scope: { kind: "analysis", analysisId: "analysis-1", projectId: "p1" },
     provenance: { agentId: "artifact-registration", callPath: ["artifact-registration"] },
     auth: {},
 };

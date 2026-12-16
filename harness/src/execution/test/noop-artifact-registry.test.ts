@@ -15,7 +15,7 @@ import { createNoopArtifactRegistry } from "../noop-artifact-registry.js";
 // The noop registry ignores the session; a minimal valid one suffices.
 const session: AgentSession = {
     identity: { user: "u-1" },
-    scope: { kind: "analysis", analysisId: "a1" },
+    scope: { kind: "analysis", analysisId: "a1", projectId: "p1" },
     provenance: { agentId: "x", callPath: ["x"] },
     auth: makeLocalAuth(),
 };

@@ -25,7 +25,7 @@ import { untracedWorkflow } from "../lib/otel-spans.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import { scheduleWorkflow } from "../runtime/dbos.js";
 import type { Querier } from "../state/db.js";
-import { openLeases, releaseLease } from "../state/sandbox-leases.js";
+import { openLeases, releaseLease, type LeaseOwner } from "../state/sandbox-leases.js";
 import { tailWritePrefix, type ResolveWorkspaceRoot } from "../workspace/paths.js";
 import type { SandboxClient } from "./client.js";
 import { leaseRecordTail } from "./lease-names.js";
@@ -39,6 +39,23 @@ const DEFAULT_GRACE_MS = 10 * 60_000;
 const ACTIVE_WORKFLOW_STATUSES = new Set(["PENDING", "ENQUEUED", "RUNNING"]);
 
 export type ReconcileDecision = "leave" | "remove" | "remove-if-dead";
+
+/** The last segment of the host root of each source lease: the profile tree of its source. */
+const SOURCE_LEASE_ROOT_TAIL = "/profile";
+
+/**
+ * The host directory of the exec records of a lease. A lease of an analysis resolves the root of its analysis. A lease
+ * of a source has no session to resolve its root, thus it takes the root that its row records, and that root must be
+ * the profile tree of a source, the same as the check of the row.
+ */
+export async function leaseRecordsDirOf(lease: LeaseOwner & { readonly leaseKey: string }, resolveWorkspaceRoot: ResolveWorkspaceRoot): Promise<string> {
+    const tail = leaseRecordTail(lease.leaseKey);
+    if (lease.analysisId !== undefined) return tailWritePrefix({ workspaceRoot: await resolveWorkspaceRoot(lease.analysisId), tail });
+    if (!lease.rootPath.endsWith(SOURCE_LEASE_ROOT_TAIL)) {
+        throw new Error(`the root of a lease of the source ${lease.sourceId} is not the profile tree of a source`);
+    }
+    return tailWritePrefix({ workspaceRoot: lease.rootPath, tail });
+}
 
 /**
  * Decide the fate of a managed machine. A resolved owner status is authoritative in both directions: DBOS records
@@ -140,8 +157,7 @@ async function sweepLeases(deps: ReconcilerDeps, logger: Logger): Promise<{ leas
             try {
                 const released = unwrapOrThrow(await releaseLease(deps.pool, lease.leaseWorkflowId, "lease-workflow-ended"));
                 if (released?.machine !== undefined) await deps.sandboxClient.teardown(released.machine);
-                const dir = tailWritePrefix({ workspaceRoot: await deps.resolveWorkspaceRoot(lease.analysisId), tail: leaseRecordTail(lease.leaseKey) });
-                await rm(dir, { recursive: true, force: true });
+                await rm(await leaseRecordsDirOf(lease, deps.resolveWorkspaceRoot), { recursive: true, force: true });
                 leasesReleased++;
             } catch (failure) {
                 logger.warn("the release of an ended lease failed — skipping this round", {

@@ -30,6 +30,7 @@ import { HOLD_MESSAGE, RESUME_MESSAGE } from "../workflows/pause.js";
 import { attentionOfAnalysis, type Attention } from "./attention.js";
 import type { ChatTurnSession } from "./chat-turn.js";
 import { defaultKindRegistry, type KindRegistry } from "../inbox/kinds.js";
+import { analysisScopeOf } from "../auth/types.js";
 
 /** One waiting workflow of a paused work. */
 export type PausedWorkflow = {
@@ -308,7 +309,7 @@ export function createWork(deps: WorkDeps): WorkSurface {
         listByAnalyses,
 
         async stop(session, workId) {
-            const work = (await list(session.scope.analysisId)).find((candidate) => candidate.workId === workId);
+            const work = (await list(analysisScopeOf(session.scope).analysisId)).find((candidate) => candidate.workId === workId);
             if (work === undefined) return { kind: "not_found" };
             switch (work.kind) {
                 case "turn":
@@ -338,10 +339,18 @@ export function createWork(deps: WorkDeps): WorkSurface {
         },
 
         async resume(session, workId) {
-            const records = unwrapOrThrow(await queryPausesOfWork(deps.pool, session.scope.analysisId, workId));
+            const records = unwrapOrThrow(await queryPausesOfWork(deps.pool, { analysisId: analysisScopeOf(session.scope).analysisId }, workId));
             if (records.length === 0) return { kind: "not_found" };
             // Each workflow of one work holds the same run credential, thus one renewal covers the work.
             const runSession = records.find((record) => record.runSession !== undefined)?.runSession;
+            // Only the launcher of a run resumes it, thus no person reaches the view of the run of another person. A run with no
+            // recorded launcher has nobody who can resume it.
+            const runRecord = records.find((record) => record.workKind === "run");
+            const launcher = runRecord === undefined ? undefined : (runSession?.identity.user ?? runRecord.userId);
+            if (runRecord !== undefined && launcher !== session.identity.user) {
+                logger.warn("work resume refused", { workId, reason: "not_launcher" });
+                return { kind: "refused", reason: "only the person who launched the run resumes it" };
+            }
             if (runSession !== undefined) {
                 const renewed = await passGate("RunAuthorizer.renew", deps.runAuthorizer.renew(runSession, session.auth));
                 if (renewed.isErr()) {
@@ -370,7 +379,7 @@ export function createWork(deps: WorkDeps): WorkSurface {
         },
 
         async hold(session, workId) {
-            const records = unwrapOrThrow(await queryPausesOfWork(deps.pool, session.scope.analysisId, workId));
+            const records = unwrapOrThrow(await queryPausesOfWork(deps.pool, { analysisId: analysisScopeOf(session.scope).analysisId }, workId));
             if (records.length === 0) return { kind: "not_found" };
             const retrying = records.filter((record) => record.state === "retrying");
             // The key of the send names the pause, thus a second hold of the same pause sends nothing new.

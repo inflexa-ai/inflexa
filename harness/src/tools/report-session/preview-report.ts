@@ -39,13 +39,16 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
-import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { pipeline } from "node:stream/promises";
 import { extname, join } from "node:path";
 import { relative as relativePosix } from "node:path/posix";
 import { z } from "zod";
 
-import { reportSessionDir, resolveWorkspacePath, type ResolveWorkspaceRoot } from "../../workspace/paths.js";
-import type { AuthContext, Identity } from "../../auth/types.js";
+import { reportSessionDir, type ResolveWorkspaceRoot } from "../../workspace/paths.js";
+import type { ReadAccess } from "../../workspace/read-access.js";
+import type { AgentSession, AuthContext } from "../../auth/types.js";
 import { buildReportSessionUrl } from "../../contracts/content-url.js";
 import type { Block, ReportDocument } from "../../contracts/report-blocks.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
@@ -55,7 +58,7 @@ import type { ThreadStore } from "../../memory/thread-store.js";
 import { referencedPaths, walkBlocks, type ReportWarning } from "../../report-model/block-walk.js";
 import { computeDraftHash } from "../../report-model/draft-hash.js";
 import { finishDraft, type FinishGap } from "../../report-model/draft-finish.js";
-import type { ReferenceResolver, ReportSnapshot } from "../../report-model/reference-resolver.js";
+import type { ReferenceResolver, ReportSnapshot, ReportResolverScope } from "../../report-model/reference-resolver.js";
 import { resolveDocumentReferences, type ResolutionFailure } from "../../report-model/validate.js";
 import { bridgeValues, collectResolutions, type BlockResolution, type BridgeMismatch, type ResolvedFile } from "../../report-render/value-bridge.js";
 import { resolvePageAssetFromInstallation } from "../../report-render/asset-lookup.js";
@@ -126,8 +129,10 @@ export type ResolvePageAsset = (specifier: string) => string;
  */
 export type PreviewReportToolDeps = {
     readonly gateway: ReportSessionStateGateway;
-    readonly makeResolver?: (scope: { analysisId: string; identity: Identity; auth: AuthContext }) => Promise<ReferenceResolver>;
+    readonly makeResolver?: (scope: ReportResolverScope) => Promise<ReferenceResolver>;
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
+    /** Each figure and sidecar of a page is copied through it, with the session of the call. */
+    readonly readAccess: ReadAccess;
     readonly resolvePageAsset?: ResolvePageAsset;
     readonly makeSessionPages?: MakeSessionPagePublisher;
     /**
@@ -308,6 +313,8 @@ type PreviewWriteFailure = { kind: "fs"; error: FsError } | { kind: "figure-out-
  */
 async function renderToWorkspace(args: {
     resolveWorkspaceRoot: ResolveWorkspaceRoot;
+    readAccess: ReadAccess;
+    session: AgentSession;
     resolvePageAsset: ResolvePageAsset;
     analysisId: string;
     threadId: string;
@@ -332,36 +339,32 @@ async function renderToWorkspace(args: {
     const depsDir = join(assetsDir, DEPS_DIR);
     const pagePath = join(sessionDir, "index.html");
 
-    // Each bound figure, contained and deduplicated by its staged name, mapped to its host source.
-    const reportFiles = new Map<string, string>();
+    // Each bound figure, deduplicated by its staged name, with its snapshot path. The path is untrusted, thus each copy
+    // reads through the access component of the session.
+    const reportFiles = new Map<string, { readonly path: string; readonly blockId: string }>();
     for (const resolution of args.resolutions) {
         if (resolution.kind !== "figure" || resolution.resolved.type !== "file") {
             continue;
         }
         const file: ResolvedFile = resolution.resolved;
         const name = assetFileName(file);
-        if (reportFiles.has(name)) {
-            continue;
-        }
-        const resolved = resolveWorkspacePath({ workspaceRoot: root, analysisId: args.analysisId, path: file.path });
-        if (resolved.kind !== "ok") {
-            return err({ kind: "figure-out-of-scope", blockId: resolution.blockId, path: file.path });
-        }
-        reportFiles.set(name, resolved.absolute);
+        if (!reportFiles.has(name)) reportFiles.set(name, { path: file.path, blockId: resolution.blockId });
     }
 
-    // Each table sidecar: the pinned bytes themselves, under the name that the download link of the card
-    // spells. The path of a snapshot entry is untrusted, thus the containment test runs here too.
+    // Each table sidecar: the pinned bytes themselves, under the name that the download link of the card spells.
     for (const sidecar of args.sidecars) {
-        if (reportFiles.has(sidecar.name)) {
-            continue;
-        }
-        const resolved = resolveWorkspacePath({ workspaceRoot: root, analysisId: args.analysisId, path: sidecar.path });
-        if (resolved.kind !== "ok") {
-            return err({ kind: "figure-out-of-scope", blockId: sidecar.blockId, path: sidecar.path });
-        }
-        reportFiles.set(sidecar.name, resolved.absolute);
+        if (!reportFiles.has(sidecar.name)) reportFiles.set(sidecar.name, { path: sidecar.path, blockId: sidecar.blockId });
     }
+    // A source outside the view refuses before any write, thus no page lands for it. The copies below read each byte
+    // through an open of the access component.
+    const sources = [...reportFiles.values()];
+    const decided = await args.readAccess.allows(
+        args.session,
+        sources.map((file) => file.path),
+    );
+    if (decided.isErr()) return err({ kind: "fs", error: decided.error });
+    const refused = sources[decided.value.findIndex((decision) => decision.kind !== "ok")];
+    if (refused !== undefined) return err({ kind: "figure-out-of-scope", blockId: refused.blockId, path: refused.path });
 
     // Each manifest entry, mapped from its staged subpath to the file that the asset lookup gives. A
     // specifier that does not resolve is a fault of the installation, thus it rides the `fs` kind.
@@ -383,10 +386,16 @@ async function renderToWorkspace(args: {
     if (madeAssets.isErr()) {
         return err({ kind: "fs", error: madeAssets.error });
     }
-    for (const [name, source] of reportFiles) {
-        const copied = await tryFsWrite("preview.copyFile", () => copyFile(source, join(assetsDir, name)), { path: source });
+    for (const [name, { path, blockId }] of reportFiles) {
+        const copied = await args.readAccess.open(args.session, path, { kind: "file" }, ({ handle }) =>
+            pipeline(handle.createReadStream({ autoClose: false, start: 0 }), createWriteStream(join(assetsDir, name))),
+        );
         if (copied.isErr()) {
             return err({ kind: "fs", error: copied.error });
+        }
+        if (copied.value.kind === "out_of_scope") return err({ kind: "figure-out-of-scope", blockId, path });
+        if (copied.value.kind === "not_found") {
+            return err({ kind: "fs", error: { type: "read_failed", op: "preview.copyFile", path, cause: new Error(`${path} is not a readable file`) } });
         }
     }
     for (const [name, source] of depsFiles) {
@@ -545,7 +554,7 @@ export function createPreviewReportTool(deps: PreviewReportToolDeps): Tool<Previ
             // control-flow exception propagates and the unresolvable root does not.
             let resolver: ReferenceResolver;
             try {
-                resolver = await deps.makeResolver({ analysisId, identity: ctx.session.identity, auth: ctx.session.auth });
+                resolver = await deps.makeResolver({ analysisId, identity: ctx.session.identity, auth: ctx.session.auth, session: ctx.session });
             } catch (cause) {
                 logger.warn("the workspace root did not resolve", { threadId, analysisId, ...defaultErrorFields(cause) });
                 return ok({ outcome: "root-unresolvable", detail: "the workspace root did not resolve" });
@@ -582,6 +591,8 @@ export function createPreviewReportTool(deps: PreviewReportToolDeps): Tool<Previ
 
             const written = await renderToWorkspace({
                 resolveWorkspaceRoot: deps.resolveWorkspaceRoot,
+                readAccess: deps.readAccess,
+                session: ctx.session,
                 resolvePageAsset,
                 analysisId,
                 threadId,

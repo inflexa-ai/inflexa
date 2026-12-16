@@ -42,11 +42,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import Docker from "dockerode";
 import { ResultAsync, err, ok, type Result } from "neverthrow";
 
-import type { SpawnSession } from "../auth/types.js";
+import { scopeResource, type SpawnSession } from "../auth/types.js";
 import type { ResolveRefStores } from "../config/environment-stores.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
-import { tailWritePrefix, type ResolveWorkspaceRoot } from "../workspace/paths.js";
+import { tailWritePrefix } from "../workspace/paths.js";
 import { type SandboxError, trySandbox } from "./sandbox-error.js";
 import { readFarmLock, resolveFarmSource } from "./farm.js";
 import { EXEC_TOKEN_ENV, mintExecToken, withoutHarnessEnv } from "./identity.js";
@@ -141,8 +141,6 @@ export type DockerEngine = {
 
 export type DockerClientConfig = {
     image: string;
-    /** Workspace-root resolution seam; each analysis's resolved root is the bind source for its tree mounts. */
-    resolveWorkspaceRoot: ResolveWorkspaceRoot;
     /** Host lib store; bind-mounted read-only at `/mnt/libs` when set. */
     libStorePath?: string;
     /**
@@ -397,7 +395,8 @@ export function createDockerSandboxOps(config: DockerClientConfig): {
             return new ResultAsync(
                 (async () => {
                     const { sandboxId } = identity;
-                    const analysisId = session.scope.analysisId;
+                    const resource = scopeResource(session.scope);
+                    const analysisId = resource.resourceId;
                     const coords = mountCoordsOf(session, spec);
 
                     // Farm resolution comes before any container work: a resolver
@@ -405,7 +404,7 @@ export function createDockerSandboxOps(config: DockerClientConfig): {
                     // container is made. The reason of the embedder rides in the error.
                     let farm;
                     if (config.libStorePath) {
-                        const resolved = await resolveFarmSource(config.farmSource, analysisId, "docker.createSandbox");
+                        const resolved = await resolveFarmSource(config.farmSource, resource, "docker.createSandbox");
                         if (resolved.isErr()) return err(resolved.error);
                         farm = resolved.value;
                     }
@@ -485,14 +484,18 @@ export function createDockerSandboxOps(config: DockerClientConfig): {
                         refBinds.push(`${config.refStorePath}:${REFS_CONTAINER_PATH}:ro`);
                     }
 
-                    const plan = buildMountPlan(coords, {
-                        libs: libsMounted,
-                        refs: refBinds.length > 0,
-                        toolchainSource: config.toolchainSource,
-                        cache: cacheBindable,
-                    });
+                    const plan = buildMountPlan(
+                        coords,
+                        {
+                            libs: libsMounted,
+                            refs: refBinds.length > 0,
+                            toolchainSource: config.toolchainSource,
+                            cache: cacheBindable,
+                        },
+                        spec.readMounts,
+                    );
 
-                    const hostTreePath = await config.resolveWorkspaceRoot(analysisId);
+                    const hostTreePath = spec.readMounts.ownRoot;
                     // `tailWritePrefix` (not a raw `join`) so the RW bind source runs through
                     // the same validation as the pre-created write tree — a crafted stepId or
                     // a crafted tail cannot escape the resolved root into the container. The
@@ -522,7 +525,13 @@ export function createDockerSandboxOps(config: DockerClientConfig): {
                         ...refBinds,
                         `${tailWritePrefix({ workspaceRoot: hostTreePath, tail: plan.recordTail })}:${plan.recordsPath}:rw`,
                         ...cpuBinds,
+                        ...plan.sourceMounts.map((source) => `${source.hostPath}:${source.containerPath}:ro`),
+                        ...plan.siblingMounts.map((sibling) => `${sibling.hostPath}:${sibling.containerPath}:ro`),
                     ];
+                    // The exec records of another analysis stay hidden under an empty read-only directory.
+                    const shadows = Object.fromEntries(
+                        plan.siblingMounts.flatMap((sibling) => (sibling.privatePath === undefined ? [] : [[sibling.privatePath, "ro,size=4k"]])),
+                    );
 
                     const createFailed = (status: number | undefined, cause: unknown): SandboxError => ({
                         type: "container_create_failed",
@@ -565,6 +574,7 @@ export function createDockerSandboxOps(config: DockerClientConfig): {
                         ExposedPorts: { [`${SANDBOX_SERVER_PORT}/tcp`]: {} },
                         HostConfig: {
                             Binds: binds,
+                            Tmpfs: Object.keys(shadows).length > 0 ? shadows : undefined,
                             // Published to loopback only: the host reaches `/exec`, the LAN cannot.
                             PortBindings: {
                                 [`${SANDBOX_SERVER_PORT}/tcp`]: [{ HostIp: SANDBOX_PORT_HOST_IP, HostPort: "0" }],

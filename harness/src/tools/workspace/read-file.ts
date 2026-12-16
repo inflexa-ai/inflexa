@@ -15,13 +15,14 @@ import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToo
 import { unwrapOrThrow } from "../../lib/result.js";
 import type { WorkspaceReadLineage, WorkspaceReadRecord } from "../../provenance/workspace-reads.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
+import type { FromAnalysis, ReadTarget } from "../../workspace/read-access.js";
 
 /** Default cap — large enough for typical CSV/MD/JSON, small enough to keep tool results out of context-blowing territory. */
 const DEFAULT_MAX_BYTES = 256 * 1024;
 
 type ReadFileOutput =
     | { status: "invalid_input"; path: string; reason: string }
-    | { status: "ok"; path: string; mode: "head" | "tail" | "full"; content: string }
+    | { status: "ok"; path: string; mode: "head" | "tail" | "full"; content: string; fromAnalysis?: FromAnalysis }
     | {
           status: "truncated";
           path: string;
@@ -29,6 +30,7 @@ type ReadFileOutput =
           content: string;
           totalSize: number;
           returnedBytes: number;
+          fromAnalysis?: FromAnalysis;
       }
     | { status: "not_found"; path: string }
     | { status: "out_of_scope"; path: string }
@@ -90,8 +92,8 @@ export function createReadFileTool(
     lineage?: WorkspaceReadLineage,
 ): Tool<z.infer<typeof ReadFileInputSchema>, ReadFileToolOutput> {
     /** The output, with the read of `path` as its call record when a lineage records it. */
-    function withRead(output: ReadFileOutput, path: string, wholeFile: Buffer | null): ReadFileToolOutput {
-        const read = lineage?.readOf(path, wholeFile);
+    function withRead(output: ReadFileOutput, target: ReadTarget, wholeFile: Buffer | null): ReadFileToolOutput {
+        const read = lineage?.readOf(target, wholeFile);
         return read === undefined ? output : withToolCallRecord(output, { reads: [read] });
     }
 
@@ -148,8 +150,8 @@ export function createReadFileTool(
                     if (looksBinary(result.content)) return ok({ status: "binary" as const, path, mode });
                     return ok(
                         withRead(
-                            { status: "ok" as const, path, mode, content: result.content.toString("utf8") },
-                            path,
+                            { status: "ok" as const, path, mode, content: result.content.toString("utf8"), fromAnalysis: result.target.fromAnalysis },
+                            result.target,
                             // A line window is a part of the file, even when the window holds each line.
                             mode === "full" ? result.content : null,
                         ),
@@ -165,8 +167,9 @@ export function createReadFileTool(
                                 content: result.content.toString("utf8"),
                                 totalSize: result.totalSize,
                                 returnedBytes: result.content.length,
+                                fromAnalysis: result.target.fromAnalysis,
                             },
-                            path,
+                            result.target,
                             null,
                         ),
                     );

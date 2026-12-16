@@ -9,7 +9,9 @@
  *     whose host-side reads no exec frame names
  */
 
+import { RESERVED_RESOURCE_ID } from "../auth/scope.js";
 import type { ArtifactRecord } from "../execution/artifact-record.js";
+import { isSafeId } from "../workspace/paths.js";
 import type { ProvenanceRecord, InputContent, InputRef, InputSource, Producer } from "./types.js";
 
 /** A single observed write from the provenance frame.
@@ -40,6 +42,7 @@ export type InputClassificationContext = {
     source: InputSource;
     stepId?: string;
     runId?: string;
+    analysisId?: string;
 };
 
 /**
@@ -69,6 +72,7 @@ export type ReadClassification =
  * prior-run branch below for why.
  */
 export function classifyReadPath(relativePath: string, ownStepId: string, ownRunId: string, dependsOn?: string[]): ReadClassification {
+    if (relativePath.startsWith("/")) return classifyRootedRead(relativePath);
     if (relativePath.startsWith("data/") || relativePath.startsWith("dataprofile/")) {
         return { admissible: true, context: { source: "input" } };
     }
@@ -134,6 +138,22 @@ export function classifyReadPath(relativePath: string, ownStepId: string, ownRun
     }
 
     return { admissible: true, context: { source: "input" } };
+}
+
+/**
+ * A read under another root keeps its canonical path. A path under `/project` names a staged file of the project. A
+ * path under another safe id names a file of another analysis, with its run and its step under `runs/`. The reconcile
+ * resolves each of them through the read view of the step, thus a path that the view does not hold gives no edge.
+ */
+function classifyRootedRead(path: string): ReadClassification {
+    const [root = "", ...rest] = path.slice(1).split("/");
+    if (root === RESERVED_RESOURCE_ID) return { admissible: true, context: { source: "project" } };
+    if (!isSafeId(root)) return { admissible: true, context: { source: "input" } };
+    const [top, runId, stepId] = rest;
+    if (top === "runs" && runId !== undefined && runId !== "" && stepId !== undefined && stepId !== "") {
+        return { admissible: true, context: { source: "artifact", analysisId: root, runId, stepId } };
+    }
+    return { admissible: true, context: { source: "artifact", analysisId: root } };
 }
 
 // ── Collector ───────────────────────────────────────────────────────
@@ -261,6 +281,7 @@ export class ProvenanceCollector {
             runId: classification.runId,
             fileId,
         };
+        if (classification.analysisId !== undefined) ref.analysisId = classification.analysisId;
         if (content !== null) ref.size = content.size;
         this.inputAccesses.set(key, ref);
         return ref;

@@ -23,18 +23,18 @@
  */
 
 import { ok, type Result } from "neverthrow";
-import { open } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import { extname } from "node:path";
 import { z } from "zod";
 
-import { resolveWorkspacePath, type ResolveWorkspaceRoot } from "../../workspace/paths.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { splitLines } from "../../lib/text.js";
 import { tryFs } from "../../lib/fs-result.js";
-import { defaultErrorFields, type Logger } from "../../lib/logger.js";
+import type { Logger } from "../../lib/logger.js";
 import { citationRecordOf, fileTypeHoldsNoCell, snapshotEntry } from "../../report-model/reference-resolver.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 import { openReportThread, type ReportSessionStateGateway, type SessionRefusal } from "../report-authoring/authoring-tools.js";
+import type { ReadAccess } from "../../workspace/read-access.js";
 
 /** No path lists the pinned set. A path gives the header columns of that one pinned artifact. */
 const listPinnedArtifactsInput = z.object({
@@ -97,7 +97,8 @@ export type ListPinnedArtifactsResult =
  */
 export type ListPinnedArtifactsToolDeps = {
     readonly gateway: ReportSessionStateGateway;
-    readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
+    /** Each header read of a pinned artifact goes through it, with the session of the call. */
+    readonly readAccess: ReadAccess;
     readonly logger?: Logger;
 };
 
@@ -148,21 +149,12 @@ type HeaderRead = {
  * The read takes a bounded byte window, thus a file of any size costs the cap. An absent file and a
  * genuine read fault both give `undefined`, because the listing reports no error for a header.
  */
-async function readHeaderLine(absolute: string): Promise<HeaderRead | undefined> {
-    const head = await tryFs<{ text: string; filled: boolean } | undefined>(
-        "listPinnedArtifacts.readHeader",
-        async () => {
-            const handle = await open(absolute, "r");
-            try {
-                const buffer = Buffer.alloc(HEADER_CAP_BYTES);
-                const { bytesRead } = await handle.read(buffer, 0, HEADER_CAP_BYTES, 0);
-                return { text: buffer.subarray(0, bytesRead).toString("utf8"), filled: bytesRead === HEADER_CAP_BYTES };
-            } finally {
-                await handle.close();
-            }
-        },
-        { path: absolute, onAbsent: () => undefined },
-    ).unwrapOr(undefined);
+async function readHeaderLine(handle: FileHandle): Promise<HeaderRead | undefined> {
+    const head = await tryFs<{ text: string; filled: boolean } | undefined>("listPinnedArtifacts.readHeader", async () => {
+        const buffer = Buffer.alloc(HEADER_CAP_BYTES);
+        const { bytesRead } = await handle.read(buffer, 0, HEADER_CAP_BYTES, 0);
+        return { text: buffer.subarray(0, bytesRead).toString("utf8"), filled: bytesRead === HEADER_CAP_BYTES };
+    }).unwrapOr(undefined);
     if (head === undefined) {
         return undefined;
     }
@@ -191,18 +183,17 @@ function columnsOf(read: HeaderRead, delimiter: string): string[] | undefined {
 }
 
 /**
- * The header columns of a file on disk, or `undefined` when the file gives none.
+ * The header columns of an open file, or `undefined` when the file gives none.
  *
- * `path` decides whether the file carries a header at all, and `absolute` is where the bytes sit. The
- * derivation tool reads the columns of its own output the same way, thus the two surfaces describe a table
- * with one rule.
+ * `path` decides whether the file carries a header at all, and `handle` is the open file of the read access. The
+ * file index reads the columns of a table the same way, thus the two surfaces describe a table with one rule.
  */
-export async function readHeaderColumns(path: string, absolute: string): Promise<string[] | undefined> {
+export async function readHeaderColumns(path: string, handle: FileHandle): Promise<string[] | undefined> {
     const delimiter = delimiterOf(path);
     if (delimiter === undefined) {
         return undefined;
     }
-    const read = await readHeaderLine(absolute);
+    const read = await readHeaderLine(handle);
     return read === undefined ? undefined : columnsOf(read, delimiter);
 }
 
@@ -260,23 +251,17 @@ export function createListPinnedArtifactsTool(deps: ListPinnedArtifactsToolDeps)
             }
             const { threadId, analysisId, state } = opened.value;
 
-            // The seam signals an unresolvable resource by a rejection. The listing still serves the path and
-            // the file type of each entry, thus the fault costs the columns alone and never the whole call.
-            let root: string | undefined;
-            try {
-                root = await deps.resolveWorkspaceRoot(analysisId);
-            } catch (cause) {
-                logger.warn("the workspace root did not resolve", { threadId, analysisId, ...defaultErrorFields(cause) });
-            }
-
+            // A read fault costs the columns of its entry alone and never the whole call: the listing still serves the
+            // path and the file type of each entry.
             const describe = async (path: string): Promise<{ artifact: PinnedArtifact; columns?: string[] }> => {
                 const fileType = snapshotEntry(state.snapshot, path)?.fileType ?? undefined;
                 const artifact: PinnedArtifact = { path, fileType };
-                if (root === undefined || fileTypeHoldsNoCell(fileType)) {
+                if (fileTypeHoldsNoCell(fileType)) {
                     return { artifact };
                 }
-                const resolved = resolveWorkspacePath({ workspaceRoot: root, analysisId, path });
-                const columns = resolved.kind === "ok" ? await readHeaderColumns(path, resolved.absolute) : undefined;
+                const read = await deps.readAccess.open(ctx.session, path, { kind: "file" }, ({ handle }) => readHeaderColumns(path, handle));
+                if (read.isErr()) logger.warn("the header of a pinned artifact did not read", { threadId, analysisId, op: read.error.op });
+                const columns = read.isOk() && read.value.kind === "ok" ? read.value.value : undefined;
                 return columns === undefined ? { artifact } : { artifact: { ...artifact, columnCount: columns.length }, columns };
             };
 

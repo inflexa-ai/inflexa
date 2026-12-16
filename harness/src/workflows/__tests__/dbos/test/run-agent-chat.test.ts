@@ -32,6 +32,10 @@ import { insertRun, upsertAnalysis } from "../../../../state/index.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../../../testing.js";
 import { createAgentTools, type AgentRole } from "../../../../tools/agents.js";
 import type { Tool, ToolContext } from "../../../../tools/define-tool.js";
+import { RUN_MESSAGE_REFUSED, messageRefusalToRun } from "../../../../agents/run-entry.js";
+import { createNoopLogger } from "../../../../lib/console-logger.js";
+import { EMPTY_PROJECT_VIEW, type ProjectView, type ResolveProjectView } from "../../../../workspace/project-view.js";
+import type { AgentSession } from "../../../../auth/types.js";
 
 if (DBOS.isInitialized()) {
     await DBOS.shutdown();
@@ -92,7 +96,7 @@ async function runOf(ended: boolean): Promise<{ runId: string; analysisId: strin
         },
         runSession: {
             identity: { user: "u-1" },
-            scope: { kind: "analysis", analysisId, threadId: chat },
+            scope: { kind: "analysis", analysisId, projectId: "p1", threadId: chat },
             provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
             runFrame: { runId },
             auth: makeLocalAuth(),
@@ -125,7 +129,12 @@ const plannerStub: AgentRole = {
 };
 
 /** `send_to_agent` of a chat, with the role of the run agent over a scripted model. */
-function sendTool(script: readonly ScriptStep[], instances: AgentInstances, woken: string[]): { send: Tool; calls: () => readonly { prompt: unknown }[] } {
+function sendTool(
+    script: readonly ScriptStep[],
+    instances: AgentInstances,
+    woken: string[],
+    resolveProjectView?: ResolveProjectView,
+): { send: Tool; calls: () => readonly { prompt: unknown }[] } {
     const model = scriptedModel(script);
     const role = createRunAgentRole(
         {
@@ -147,15 +156,19 @@ function sendTool(script: readonly ScriptStep[], instances: AgentInstances, woke
         },
         inProcessSubAgent,
     );
-    const [, send] = createAgentTools({ roles: [plannerStub, role], instances: { instances, pool: rig.pool }, order: createCallLock() });
+    const admitToRun =
+        resolveProjectView === undefined
+            ? undefined
+            : (session: AgentSession, runId: string) => messageRefusalToRun({ resolveProjectView, logger: createNoopLogger() }, session, runId);
+    const [, send] = createAgentTools({ roles: [plannerStub, role], instances: { instances, pool: rig.pool, admitToRun }, order: createCallLock() });
     if (send === undefined) throw new Error("send_to_agent was not made");
     return { send, calls: () => model.calls };
 }
 
-function contextOf(scope: { analysisId: string; threadId: string }, invocationId: string): ToolContext {
+function contextOf(scope: { analysisId: string; threadId: string }, invocationId: string, user?: string): ToolContext {
     return {
         invocationId,
-        session: makeSession({ scope: { kind: "analysis", ...scope }, agentId: "conversation-agent", callPath: ["conversation-agent"] }),
+        session: makeSession({ user, scope: { kind: "analysis", projectId: "p1", ...scope }, agentId: "conversation-agent", callPath: ["conversation-agent"] }),
         signal: new AbortController().signal,
         callLock: createCallLock(),
         emit: () => undefined,
@@ -189,6 +202,60 @@ describe("send_to_agent of a chat to a run agent", () => {
         ]);
         expect(woken).toEqual([run.runThreadId]);
         expect(calls()).toHaveLength(0);
+    });
+
+    describe("the entry of another person into the run", () => {
+        const projectView: ProjectView = {
+            project: { sources: [{ sourceId: "src1", name: "Raw", root: { hostPath: "/roots/src1" } }] },
+            siblings: [],
+            readable: { kind: "all" },
+        };
+        const viewsOf =
+            (views: Record<string, ProjectView>): ResolveProjectView =>
+            (session) =>
+                Promise.resolve(views[session.identity.user] ?? EMPTY_PROJECT_VIEW);
+
+        it("a guest cannot message the run agent of a wider run: the chat agent gets an error, and the run agent gets no item", async () => {
+            const run = await runOf(false);
+            const woken: string[] = [];
+            const { send } = sendTool([], instancesOver(woken), woken, viewsOf({ "u-1": projectView, "u-2": EMPTY_PROJECT_VIEW }));
+
+            const refused = await send.execute(
+                { to: runAgentHandleOf(run.runId), message: "Drop the outliers." },
+                contextOf({ analysisId: run.analysisId, threadId: run.chat }, "g1", "u-2"),
+            );
+
+            expect(refused._unsafeUnwrapErr()).toEqual({ error: RUN_MESSAGE_REFUSED, retryable: false });
+            expect(await itemsOf(run.runThreadId)).toEqual([]);
+            expect(woken).toEqual([]);
+        });
+
+        it("a member whose view holds the view of the run messages its run agent", async () => {
+            const run = await runOf(false);
+            const woken: string[] = [];
+            const { send } = sendTool([], instancesOver(woken), woken, viewsOf({ "u-1": projectView, "u-2": projectView }));
+
+            const sent = await send.execute(
+                { to: runAgentHandleOf(run.runId), message: "Drop the outliers." },
+                contextOf({ analysisId: run.analysisId, threadId: run.chat }, "m1", "u-2"),
+            );
+
+            expect(sent._unsafeUnwrap()).toMatchObject({ event: "queued" });
+            expect((await itemsOf(run.runThreadId)).map((item) => item.payload.text)).toEqual(["Drop the outliers."]);
+        });
+
+        it("the launcher messages its run agent with no check of the views", async () => {
+            const run = await runOf(false);
+            const woken: string[] = [];
+            const { send } = sendTool([], instancesOver(woken), woken, () => Promise.reject(new Error("the port is not read for the launcher")));
+
+            const sent = await send.execute(
+                { to: runAgentHandleOf(run.runId), message: "Keep FDR 0.05." },
+                contextOf({ analysisId: run.analysisId, threadId: run.chat }, "l1", "u-1"),
+            );
+
+            expect(sent._unsafeUnwrap()).toMatchObject({ event: "queued" });
+        });
     });
 
     it("queues the message of a chat to a run agent that asks, because the person answers the ask", async () => {

@@ -21,12 +21,20 @@ import { PersistedSandboxRefSchema, type PersistedSandboxRef } from "./schema.js
  */
 export type LeaseState = "requested" | "granted" | "idle" | "released";
 
+/**
+ * The owner of a lease: an analysis, or a source whose profile holds the lease. A lease of a source records the host
+ * root of the profile tree of the source, `{root of the source}/profile`, because the module removes the exec records
+ * of the lease from it with no session.
+ */
+export type LeaseOwner =
+    | { readonly analysisId: string; readonly sourceId?: undefined; readonly rootPath?: undefined }
+    | { readonly sourceId: string; readonly rootPath: string; readonly analysisId?: undefined };
+
 /** One generation of a lease, as its row records it. */
-export type LeaseRecord = {
+export type LeaseRecord = LeaseOwner & {
     readonly leaseWorkflowId: string;
     readonly leaseKey: string;
     readonly generation: number;
-    readonly analysisId: string;
     readonly ownerWorkflowId: string;
     readonly workKind: WorkKind;
     readonly workId: string;
@@ -41,13 +49,23 @@ export type LeaseRecord = {
 };
 
 /** What a request writes. The row starts in `requested`, and the time of the insert orders the queue. */
-export type LeaseRequest = Omit<LeaseRecord, "granted" | "state" | "releaseReason" | "machine" | "machineGeneration" | "execSalt">;
+export type LeaseRequest = LeaseOwner & {
+    readonly leaseWorkflowId: string;
+    readonly leaseKey: string;
+    readonly generation: number;
+    readonly ownerWorkflowId: string;
+    readonly workKind: WorkKind;
+    readonly workId: string;
+    readonly requested: ResourceSpec;
+};
 
 const LeaseRowSchema = z.object({
     lease_workflow_id: z.string(),
     lease_key: z.string(),
     generation: z.number(),
-    analysis_id: z.string(),
+    analysis_id: z.string().nullable(),
+    source_id: z.string().nullable(),
+    root_path: z.string().nullable(),
     owner_workflow_id: z.string(),
     work_kind: z.enum(["turn", "run", "profile"]),
     work_id: z.string(),
@@ -61,18 +79,25 @@ const LeaseRowSchema = z.object({
 });
 
 const COLUMNS =
-    "lease_workflow_id, lease_key, generation, analysis_id, owner_workflow_id, work_kind, work_id, requested, granted, state, release_reason, machine, machine_generation, exec_salt";
+    "lease_workflow_id, lease_key, generation, analysis_id, source_id, root_path, owner_workflow_id, work_kind, work_id, requested, granted, state, release_reason, machine, machine_generation, exec_salt";
 
 /** The one key of the advisory lock of the grant. Any constant works; it only has to be the same for each grant. */
 const GRANT_LOCK_KEY = 74_210_031;
 
+/** The owner of a row. The checks of the table give each row one owner, and a source row its root. */
+function ownerOf(row: z.infer<typeof LeaseRowSchema>): LeaseOwner {
+    if (row.analysis_id !== null) return { analysisId: row.analysis_id };
+    if (row.source_id !== null && row.root_path !== null) return { sourceId: row.source_id, rootPath: row.root_path };
+    throw new Error(`the lease ${row.lease_workflow_id} names no analysis and no source with its root`);
+}
+
 function recordOf(row: unknown): LeaseRecord {
     const parsed = LeaseRowSchema.parse(row);
     return {
+        ...ownerOf(parsed),
         leaseWorkflowId: parsed.lease_workflow_id,
         leaseKey: parsed.lease_key,
         generation: parsed.generation,
-        analysisId: parsed.analysis_id,
         ownerWorkflowId: parsed.owner_workflow_id,
         workKind: parsed.work_kind,
         workId: parsed.work_id,
@@ -94,14 +119,16 @@ export function requestLease(pool: Querier, request: LeaseRequest): ResultAsync<
     return tryMutation("sandboxLeases.request", async () => {
         await pool.query({
             text: `INSERT INTO cortex_sandbox_leases
-                (lease_workflow_id, lease_key, generation, analysis_id, owner_workflow_id, work_kind, work_id, requested, state)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, 'requested')
+                (lease_workflow_id, lease_key, generation, analysis_id, source_id, root_path, owner_workflow_id, work_kind, work_id, requested, state)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, 'requested')
                 ON CONFLICT DO NOTHING`,
             values: [
                 request.leaseWorkflowId,
                 request.leaseKey,
                 request.generation,
-                request.analysisId,
+                request.analysisId ?? null,
+                request.sourceId ?? null,
+                request.rootPath ?? null,
                 request.ownerWorkflowId,
                 request.workKind,
                 request.workId,

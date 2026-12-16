@@ -30,7 +30,7 @@ import { loadChartRuntime, plottedPoints, renderChartSvg } from "../../report-re
 import { parseUnknownRecord, UnknownArraySchema } from "../../lib/unknown-containers.js";
 import type { WorkspaceReadLineage } from "../../provenance/workspace-reads.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
-import { resolveWorkspacePath, type ResolveWorkspaceRoot } from "../../workspace/paths.js";
+import type { ResolveWorkspaceRoot } from "../../workspace/paths.js";
 import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import { normalizeEchartSpec } from "../display/normalize-echart-spec.js";
 import { activeRefMounts, isRefPath, readRefFile, type RefStoreDeps } from "../sandbox/ref-mounts.js";
@@ -38,6 +38,7 @@ import type { ArchiveEntryRef, HostTask, HostTaskAnswer } from "../../workspace/
 import { ARCHIVE_SCAN_CAP_BYTES, archiveKindOf, gzipEntryName, type ArchiveEntry, type EntryRefusal } from "./archive.js";
 import { recordReadBytes, recordReadRefusal } from "./metrics.js";
 import type { ScratchFile, ScriptRead, ScriptScratch } from "./scratch.js";
+import { unwrapOrThrow } from "../../lib/result.js";
 
 /** The cap of one table read. It matches the cap of the report path, which reads with the same parsers. */
 export const TABLE_READ_CAP_BYTES = 16 * 1024 * 1024;
@@ -304,14 +305,14 @@ export async function readTableRows(args: {
 }
 
 /**
- * The path that the record of a read names: the analysis-rooted path of a workspace file, or the `/mnt/refs` path of a
- * reference file.
+ * The path that the record of a read names: the path of a file of the own tree relative to its root, the canonical path
+ * of a file of a source or of another analysis, or the `/mnt/refs` path of a reference file.
  */
 async function recordedPath(deps: ReadScriptToolsDeps, session: AgentSession, path: string): Promise<string> {
     if (refStoresOf(deps.refStores, path) !== undefined) return path;
-    const { analysisId } = session.scope;
-    const resolved = resolveWorkspacePath({ workspaceRoot: await deps.resolveWorkspaceRoot(analysisId), analysisId, path });
-    return resolved.kind === "ok" ? resolved.relative.split("\\").join("/") : path;
+    const decided = unwrapOrThrow(await deps.workspaceFs.readAccess.resolve(session, path));
+    if (decided.kind !== "ok") return path;
+    return decided.root.kind === "own" ? decided.relative : decided.canonical;
 }
 
 /** The sentence of a tool description that names the reads of the reference stores, when the tool reads them. */
@@ -708,8 +709,6 @@ function createExportPdfTool(deps: DocumentToolsDeps): Tool<z.infer<typeof expor
         describeResult: (_input, result) => result.path,
         execute: async ({ name, markdown, title }, ctx): Promise<Result<ExportPdfOutput, ToolError>> => {
             const fileName = name.toLowerCase().endsWith(".pdf") ? name : `${name}.pdf`;
-            const { analysisId } = ctx.session.scope;
-            const workspaceRoot = await deps.resolveWorkspaceRoot(analysisId);
             const images = new Map<string, PdfImage>();
             const reads: ScriptRead[] = [];
             const missingImages: string[] = [];
@@ -724,9 +723,8 @@ function createExportPdfTool(deps: DocumentToolsDeps): Tool<z.infer<typeof expor
                     continue;
                 }
                 images.set(source, kind === "svg" ? { kind, svg: file.content.toString("utf8") } : { kind, bytes: file.content });
-                const resolved = resolveWorkspacePath({ workspaceRoot, analysisId, path: source });
                 reads.push({
-                    path: resolved.kind === "ok" ? resolved.relative.split("\\").join("/") : source,
+                    path: file.target.root.kind === "own" ? file.target.relative : file.target.canonical,
                     hash: computeSha256(file.content),
                     size: file.content.byteLength,
                 });

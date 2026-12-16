@@ -105,7 +105,6 @@ import { unwrapOrThrow } from "../lib/result.js";
 import {
     countArtifactsByRuns,
     insertStepExecution,
-    loadDataProfileStatus,
     queryActiveRun,
     queryStepArtifactPaths,
     queryStepsByRun,
@@ -141,6 +140,10 @@ import {
     toSandboxPath,
     type ResolveWorkspaceRoot,
 } from "../workspace/paths.js";
+import { readProjectMap } from "../workspace/project-map.js";
+import { resolveProjectViewOf, type ResolveProjectView } from "../workspace/project-view.js";
+import { MAX_PROJECTED_SOURCES } from "../app/data-profile-orientation.js";
+import { readSessionProfiles } from "../app/session-profiles.js";
 import { type PlanStep, computeTopologicalLevels, scheduleReady, validatePlanDag } from "./execute-analysis-scheduler.js";
 import { pauseAtGate, workPause, type WorkPause } from "./pause.js";
 import type { SandboxStepInput, SandboxStepResult } from "./sandbox-step.js";
@@ -298,6 +301,8 @@ export type ExecuteAnalysisDeps = {
     readonly sandboxStepCallable: SandboxStepCallable;
     /** Workspace-root resolution seam — run dir creation + synthesis disk reads. */
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
+    /** The read view of the session of a run, which gives the project map of each briefing. */
+    readonly resolveProjectView: ResolveProjectView;
     /** The model of the run agent of each run. */
     readonly synthesisModel: string;
     /** Run-level billing-bracket seam (managed: external bracket; OSS: no-op). */
@@ -649,6 +654,7 @@ export function buildChildInput(args: {
         analysisId: input.analysisId,
         runId,
         stepId,
+        title: planStep.name,
         agentId: input.agentByStepId[stepId] ?? DEFAULT_EXECUTOR_ID,
         setup: stepSetupOf(input, input.agentByStepId[stepId] ?? DEFAULT_EXECUTOR_ID),
         // Carried into the child because lineage classification admits a same-run
@@ -703,8 +709,8 @@ export type StepPackage = {
  * from. All reads live here, so `composeStepBriefing` stays a pure renderer.
  *
  * Everything read is durable state: written by an already-settled child
- * (`summary.md`, `cortex_artifacts`), by the profiler
- * (`cortex_analysis_state`), or by the conversation agent
+ * (`summary.md`, `cortex_artifacts`), by the profilers
+ * (`cortex_source_profiles`, `cortex_analysis_state`), or by the conversation agent
  * (`cortex_working_memory`). The working memory is the one read that can
  * change while the run is live — it is read per dispatch, not once per run,
  * so an edit during a run reaches each later step, and two steps of one run
@@ -742,7 +748,14 @@ export async function gatherStepPackage(args: { input: ExecuteAnalysisInput; ste
         workingDir: toSandboxPath(workspaceRoot, analysisId, stepWritePrefix({ workspaceRoot, runId, stepId })),
     };
 
-    const profile = unwrapOrThrow(await loadDataProfileStatus(deps.pool, analysisId));
+    const logger = deps.logger ?? createNoopLogger();
+    const profiles = unwrapOrThrow(
+        await readSessionProfiles(
+            { pool: deps.pool, viewOf: (session) => resolveProjectViewOf(deps.resolveProjectView, session, undefined, logger) },
+            input.runSession,
+            { fullResults: MAX_PROJECTED_SOURCES },
+        ),
+    );
     // A failed memory read leaves the section out: the step runs without the copy of the memory, not without a seed.
     const memoryRead = await deps.workingMemory.load(analysisId);
     if (memoryRead.isErr()) {
@@ -772,12 +785,14 @@ export async function gatherStepPackage(args: { input: ExecuteAnalysisInput; ste
         custom: pinnedTemplatesOf(deps.catalogs.for(ownerOf("executor", input.runSession), input.runSession).templates, input.setup.templates),
     });
     const contract = isTemplateStep(step) ? await resolveTemplateContract(step, templateSource) : { briefing: {} };
+    const projectMap = await readProjectMap(deps.resolveProjectView, input.runSession, logger);
 
     return {
         briefing: {
             step,
             workspace,
-            profile: profile?.result ?? null,
+            projectMap,
+            profiles,
             upstream,
             memory: { goal: memory.goal, constraints: memory.constraints },
             request: input.request,

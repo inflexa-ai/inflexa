@@ -2,6 +2,7 @@
  * The settle notice of the data-profile deps, driven through the workflow body
  * against a real ledger (data-profile-observation spec): one call for each
  * settled claim, none for a refused stamp, and a failed notice leaves the row.
+ * The empty profile of an analysis also deletes the index rows of its earlier profile.
  */
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
@@ -22,8 +23,10 @@ import { unusedChatProvider } from "../../providers/__fixtures__/chat-provider.j
 import { fakeLeases, leaseOverClient } from "../../sandbox/__fixtures__/leases.js";
 import type { BoundLease } from "../../sandbox/leases.js";
 import { loadDataProfileStatus, tryStartDataProfile } from "../../state/data-profile.js";
+import { upsertFileIndexRows } from "../../state/file-index.js";
 import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { runDataProfileBody, type DataProfileDeps, type DataProfileSettlement, type NotifyDataProfileSettled } from "../data-profile.js";
+import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 
 const inputSummary = { count: 1, totalBytes: 30, signature: { count: 1, digest: "d1" } };
 const emptySummary = { count: 0, totalBytes: 0, signature: { count: 0, digest: "d0" } };
@@ -31,7 +34,7 @@ const emptySummary = { count: 0, totalBytes: 0, signature: { count: 0, digest: "
 function runSession(analysisId: string): RunSession {
     return {
         identity: { user: "u-1" },
-        scope: { kind: "analysis", analysisId },
+        scope: { kind: "analysis", analysisId, projectId: "p1" },
         provenance: { agentId: "data-profiler", callPath: ["data-profiler"] },
         runFrame: { runId: "data-profile", stepId: "profile" },
         auth: makeLocalAuth(),
@@ -82,7 +85,10 @@ describe("the settle notice of the data profile", () => {
             provider: unusedChatProvider(),
             pool,
             leases: fakeLeases(lease),
-            workspaceFs: createWorkspaceFilesystem({ resolveWorkspaceRoot: (id) => Promise.resolve(join(root, id)) }),
+            workspaceFs: createWorkspaceFilesystem({
+                resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                resolveWorkspaceRoot: (id) => Promise.resolve(join(root, id)),
+            }),
             resolveWorkspaceRoot: (id) => Promise.resolve(join(root, id)),
             model: "test-model",
             runAuthorizer: {
@@ -129,6 +135,18 @@ describe("the settle notice of the data profile", () => {
         const completedAt = row?.completedAt;
         if (typeof completedAt !== "string") throw new Error("the row carries a stamped time");
         expect(settlements).toEqual([{ analysisId, status: "completed", completedAt }]);
+    });
+
+    it("deletes the index rows of the earlier profile when the analysis has no input file", async () => {
+        const analysisId = await seedAnalysis(true);
+        const owner = { kind: "analysis" as const, analysisId, projectId: "p1" };
+        (await upsertFileIndexRows(pool, owner, [{ type: "input-group", entry: "group/reads", embedding: [1, 0, 0] }]))._unsafeUnwrap();
+        (await upsertFileIndexRows(pool, owner, [{ type: "output", entry: "runs/r1/de/output/de.csv", embedding: [1, 0, 0] }]))._unsafeUnwrap();
+
+        await runDataProfileBody({ analysisId, runSession: runSession(analysisId), inputSummary: emptySummary }, depsWith(unusedSandbox, undefined));
+
+        const { rows } = await pool.query<{ type: string }>("SELECT type FROM cortex_file_index WHERE analysis_id = $1 ORDER BY type", [analysisId]);
+        expect(rows).toEqual([{ type: "output" }]);
     });
 
     it("sends one settlement of a failed claim, with the stamped time", async () => {

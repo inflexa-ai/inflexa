@@ -801,7 +801,7 @@ describe("web_fetch — the returned text and the kept remainder", () => {
         const rows = new Map<string, KeptToolOutput>();
         const ctx: ToolContext = {
             ...makeCtx(),
-            session: makeSession({ scope: { kind: "analysis", analysisId: "analysis-001", threadId: "thread-77" } }),
+            session: makeSession({ scope: { kind: "analysis", analysisId: "analysis-001", projectId: "p1", threadId: "thread-77" } }),
         };
         const output = await fetchUrl("http://example.test/long", longTextDeps(memoryStore(rows)), ctx);
 

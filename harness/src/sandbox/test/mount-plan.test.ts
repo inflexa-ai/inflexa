@@ -14,9 +14,11 @@ const COORDS = { analysisId: "an-1", runId: "run-1", stepId: "step-a", recordTai
 /** A declared write tail: a workspace-relative directory in place of the step directory. */
 const TAIL = "report-sessions/thread-1/derived";
 
+const NO_READ_MOUNTS = { sources: [], siblings: [] };
+
 describe("buildMountPlan", () => {
     test("computes container paths from coordinates", () => {
-        const plan = buildMountPlan(COORDS, { libs: true, refs: true });
+        const plan = buildMountPlan(COORDS, { libs: true, refs: true }, NO_READ_MOUNTS);
         expect(plan.readonlyTreePath).toBe("/an-1");
         expect(plan.writableStepPath).toBe("/an-1/runs/run-1/step-a/work");
         expect(plan.libsPath).toBe("/mnt/libs");
@@ -24,7 +26,7 @@ describe("buildMountPlan", () => {
     });
 
     test("read-only omits the writable step mount and pins WorkingDir to the RO tree", () => {
-        const plan = buildMountPlan({ ...COORDS, readOnly: true }, { libs: true, refs: true });
+        const plan = buildMountPlan({ ...COORDS, readOnly: true }, { libs: true, refs: true }, NO_READ_MOUNTS);
         expect(plan.writableStepPath).toBeUndefined();
         // WorkingDir falls back to the read-only tree root.
         expect(plan.workingDir).toBe("/an-1");
@@ -36,18 +38,18 @@ describe("buildMountPlan", () => {
     });
 
     test("writable mode sets WorkingDir to the writable step path", () => {
-        const plan = buildMountPlan(COORDS, { libs: false, refs: false });
+        const plan = buildMountPlan(COORDS, { libs: false, refs: false }, NO_READ_MOUNTS);
         expect(plan.workingDir).toBe("/an-1/runs/run-1/step-a/work");
         expect(plan.writableStepPath).toBe("/an-1/runs/run-1/step-a/work");
     });
 
     test("PROVENANCE_WATCH_DIRS is always set to the RO tree", () => {
-        const plan = buildMountPlan(COORDS, { libs: false, refs: false });
+        const plan = buildMountPlan(COORDS, { libs: false, refs: false }, NO_READ_MOUNTS);
         expect(plan.env.PROVENANCE_WATCH_DIRS).toBe("/an-1");
     });
 
     test("libs enabled injects lib-store env", () => {
-        const plan = buildMountPlan(COORDS, { libs: true, refs: false });
+        const plan = buildMountPlan(COORDS, { libs: true, refs: false }, NO_READ_MOUNTS);
         expect(plan.env.R_LIBS_SITE).toContain("/mnt/libs/current/r/");
         expect(plan.env.NODE_PATH).toBe("/mnt/libs/current/node/node_modules");
         expect(plan.env.PATH).toContain("/mnt/libs/current/conda/bin");
@@ -57,7 +59,7 @@ describe("buildMountPlan", () => {
         // The whole env object is pinned, not probed: an old embedder that
         // declares no toolchain must get exactly the environment from before
         // the field existed.
-        const plan = buildMountPlan(COORDS, { libs: true, refs: false });
+        const plan = buildMountPlan(COORDS, { libs: true, refs: false }, NO_READ_MOUNTS);
         expect(plan.env).toEqual({
             PROVENANCE_WATCH_DIRS: "/an-1",
             EXEC_RECORD_DIR: "/mnt/exec-records",
@@ -69,13 +71,13 @@ describe("buildMountPlan", () => {
     });
 
     test("toolchainSource store equals the absent field", () => {
-        const absent = buildMountPlan(COORDS, { libs: true, refs: false });
-        const declared = buildMountPlan(COORDS, { libs: true, refs: false, toolchainSource: "store" });
+        const absent = buildMountPlan(COORDS, { libs: true, refs: false }, NO_READ_MOUNTS);
+        const declared = buildMountPlan(COORDS, { libs: true, refs: false, toolchainSource: "store" }, NO_READ_MOUNTS);
         expect(declared).toEqual(absent);
     });
 
     test("toolchainSource image keys the env onto the image toolchain, with the farm python/bin last", () => {
-        const plan = buildMountPlan(COORDS, { libs: true, refs: false, toolchainSource: "image" });
+        const plan = buildMountPlan(COORDS, { libs: true, refs: false, toolchainSource: "image" }, NO_READ_MOUNTS);
         expect(plan.farmPath).toBe("/mnt/libs/farm");
         expect(plan.env.NODE_PATH).toBe("/opt/node/node_modules");
         expect(plan.env.R_LIBS_SITE).toBe("/mnt/libs/farm/r/github:/mnt/libs/farm/r/bioconductor:/mnt/libs/farm/r/cran");
@@ -87,21 +89,21 @@ describe("buildMountPlan", () => {
     });
 
     test("a cache location points the cache env into /mnt/libs/cache under the image toolchain", () => {
-        const plan = buildMountPlan(COORDS, { libs: true, refs: false, toolchainSource: "image", cache: true });
+        const plan = buildMountPlan(COORDS, { libs: true, refs: false, toolchainSource: "image", cache: true }, NO_READ_MOUNTS);
         expect(plan.cachePath).toBe("/mnt/libs/cache");
         expect(plan.env.NUMBA_CACHE_DIR).toBe("/mnt/libs/cache/numba-cache");
         expect(plan.env.MPLCONFIGDIR).toBe("/mnt/libs/cache/matplotlib_config");
     });
 
     test("no cache location degrades: no cache path and no cache env", () => {
-        const plan = buildMountPlan(COORDS, { libs: true, refs: false, toolchainSource: "image" });
+        const plan = buildMountPlan(COORDS, { libs: true, refs: false, toolchainSource: "image" }, NO_READ_MOUNTS);
         expect(plan.cachePath).toBeUndefined();
         expect(plan.env.NUMBA_CACHE_DIR).toBeUndefined();
         expect(plan.env.MPLCONFIGDIR).toBeUndefined();
     });
 
     test("libs unset omits lib-store env and libsPath", () => {
-        const plan = buildMountPlan(COORDS, { libs: false, refs: false });
+        const plan = buildMountPlan(COORDS, { libs: false, refs: false }, NO_READ_MOUNTS);
         expect(plan.libsPath).toBeUndefined();
         expect(plan.env.R_LIBS_SITE).toBeUndefined();
         expect(plan.env.NODE_PATH).toBeUndefined();
@@ -111,7 +113,7 @@ describe("buildMountPlan", () => {
     });
 
     test("refs gating is independent of libs", () => {
-        const plan = buildMountPlan(COORDS, { libs: false, refs: true });
+        const plan = buildMountPlan(COORDS, { libs: false, refs: true }, NO_READ_MOUNTS);
         expect(plan.refsPath).toBe("/mnt/refs");
         expect(plan.libsPath).toBeUndefined();
         expect(plan.env.R_LIBS_SITE).toBeUndefined();
@@ -125,7 +127,7 @@ describe("buildSessionSubPaths", () => {
         expect(subPaths.rw).toBe("an-1/runs/run-1/step-a/work");
         // The RW subPath matches the container RW mount path sans leading slash — the two
         // sides of the same directory.
-        expect(`/${String(subPaths.rw)}`).toBe(buildMountPlan(COORDS, { libs: false, refs: false }).writableStepPath ?? "");
+        expect(`/${String(subPaths.rw)}`).toBe(buildMountPlan(COORDS, { libs: false, refs: false }, NO_READ_MOUNTS).writableStepPath ?? "");
     });
 
     test("tracks a workspace root that is NOT laid out as {pvcRoot}/{analysisId}", () => {
@@ -154,14 +156,14 @@ describe("buildSessionSubPaths", () => {
 
 describe("the records mount of the lease", () => {
     test("mounts the records at /mnt/exec-records and names the directory in the env", () => {
-        const plan = buildMountPlan(COORDS, { libs: false, refs: false });
+        const plan = buildMountPlan(COORDS, { libs: false, refs: false }, NO_READ_MOUNTS);
         expect(plan.recordsPath).toBe("/mnt/exec-records");
         expect(plan.recordTail).toBe(RECORD_TAIL);
         expect(plan.env.EXEC_RECORD_DIR).toBe("/mnt/exec-records");
     });
 
     test("a read-only sandbox keeps its records mount", () => {
-        const plan = buildMountPlan({ ...COORDS, readOnly: true }, { libs: false, refs: false });
+        const plan = buildMountPlan({ ...COORDS, readOnly: true }, { libs: false, refs: false }, NO_READ_MOUNTS);
         expect(plan.recordsPath).toBe("/mnt/exec-records");
         expect(plan.env.EXEC_RECORD_DIR).toBe("/mnt/exec-records");
         expect(buildSessionSubPaths({ ...COORDS, readOnly: true }, "an-1").records).toBe(`an-1/${RECORD_TAIL}`);
@@ -173,7 +175,7 @@ describe("the records mount of the lease", () => {
 
     test("refuses an empty, absolute, or traversing record tail", () => {
         for (const recordTail of ["", "/abs/records", "../escape", ".sandbox/../../etc"]) {
-            expect(() => buildMountPlan({ ...COORDS, recordTail }, { libs: false, refs: false })).toThrow("Invalid recordTail");
+            expect(() => buildMountPlan({ ...COORDS, recordTail }, { libs: false, refs: false }, NO_READ_MOUNTS)).toThrow("Invalid recordTail");
             expect(() => buildSessionSubPaths({ ...COORDS, recordTail }, "an-1")).toThrow("Invalid recordTail");
         }
     });
@@ -181,15 +183,15 @@ describe("the records mount of the lease", () => {
 
 describe("buildMountPlan id validation", () => {
     test("rejects a crafted `..` analysisId/runId/stepId", () => {
-        expect(() => buildMountPlan({ ...COORDS, analysisId: ".." }, { libs: false, refs: false })).toThrow("Invalid analysisId");
-        expect(() => buildMountPlan({ ...COORDS, stepId: ".." }, { libs: false, refs: false })).toThrow("Invalid stepId");
-        expect(() => buildMountPlan({ ...COORDS, runId: ".." }, { libs: false, refs: false })).toThrow("Invalid runId");
+        expect(() => buildMountPlan({ ...COORDS, analysisId: ".." }, { libs: false, refs: false }, NO_READ_MOUNTS)).toThrow("Invalid analysisId");
+        expect(() => buildMountPlan({ ...COORDS, stepId: ".." }, { libs: false, refs: false }, NO_READ_MOUNTS)).toThrow("Invalid stepId");
+        expect(() => buildMountPlan({ ...COORDS, runId: ".." }, { libs: false, refs: false }, NO_READ_MOUNTS)).toThrow("Invalid runId");
     });
 });
 
 describe("the declared write tail", () => {
     test("takes the place of the step tail as the one writable mount", () => {
-        const plan = buildMountPlan({ ...COORDS, writableTail: TAIL }, { libs: true, refs: true });
+        const plan = buildMountPlan({ ...COORDS, writableTail: TAIL }, { libs: true, refs: true }, NO_READ_MOUNTS);
         expect(plan.writableStepPath).toBe(`/an-1/${TAIL}`);
         // The working directory is the write mount, thus a script writes beside where it stands.
         expect(plan.workingDir).toBe(`/an-1/${TAIL}`);
@@ -210,13 +212,15 @@ describe("the declared write tail", () => {
         // same directory.
         const rw = subPaths.rw;
         if (rw === undefined) throw new Error("rw is absent");
-        const writableStepPath = buildMountPlan({ ...COORDS, writableTail: TAIL }, { libs: false, refs: false }).writableStepPath;
+        const writableStepPath = buildMountPlan({ ...COORDS, writableTail: TAIL }, { libs: false, refs: false }, NO_READ_MOUNTS).writableStepPath;
         if (writableStepPath === undefined) throw new Error("writableStepPath is absent");
         expect(`/an-1/${rw.slice("tenants/acme/an-1/".length)}`).toBe(writableStepPath);
     });
 
     test("refuses a tail beside read-only, because the two state opposite things", () => {
-        expect(() => buildMountPlan({ ...COORDS, writableTail: TAIL, readOnly: true }, { libs: false, refs: false })).toThrow("read-only sandbox cannot");
+        expect(() => buildMountPlan({ ...COORDS, writableTail: TAIL, readOnly: true }, { libs: false, refs: false }, NO_READ_MOUNTS)).toThrow(
+            "read-only sandbox cannot",
+        );
         expect(() => buildSessionSubPaths({ ...COORDS, writableTail: TAIL, readOnly: true }, "an-1")).toThrow("read-only sandbox cannot");
         expect(() => sandboxWriteTail({ ...COORDS, writableTail: TAIL, readOnly: true })).toThrow("read-only sandbox cannot");
     });
@@ -224,29 +228,31 @@ describe("the declared write tail", () => {
     test("validates the two ids even where the tail replaces the step directory", () => {
         // The ids reach the sandbox name and the ownership labels on every path, thus a declared tail is no
         // reason to skip their validation.
-        expect(() => buildMountPlan({ ...COORDS, runId: "..", writableTail: TAIL }, { libs: false, refs: false })).toThrow("Invalid runId");
-        expect(() => buildMountPlan({ ...COORDS, stepId: "a/b", writableTail: TAIL }, { libs: false, refs: false })).toThrow("Invalid stepId");
+        expect(() => buildMountPlan({ ...COORDS, runId: "..", writableTail: TAIL }, { libs: false, refs: false }, NO_READ_MOUNTS)).toThrow("Invalid runId");
+        expect(() => buildMountPlan({ ...COORDS, stepId: "a/b", writableTail: TAIL }, { libs: false, refs: false }, NO_READ_MOUNTS)).toThrow("Invalid stepId");
         expect(() => sandboxWriteTail({ ...COORDS, stepId: "..", readOnly: true })).toThrow("Invalid stepId");
         expect(() => buildSessionSubPaths({ ...COORDS, runId: "..", writableTail: TAIL }, "an-1")).toThrow("Invalid runId");
     });
 
     test("refuses an empty, absolute, or traversing tail", () => {
         for (const tail of ["", "/abs/derived", "../escape", "report-sessions/../../etc", "report-sessions//derived", "derived/"]) {
-            expect(() => buildMountPlan({ ...COORDS, writableTail: tail }, { libs: false, refs: false })).toThrow("Invalid writableTail");
+            expect(() => buildMountPlan({ ...COORDS, writableTail: tail }, { libs: false, refs: false }, NO_READ_MOUNTS)).toThrow("Invalid writableTail");
         }
     });
 
     test("refuses a tail segment that carries a shell-hostile character", () => {
-        expect(() => buildMountPlan({ ...COORDS, writableTail: "report-sessions/thread 1/derived" }, { libs: false, refs: false })).toThrow(
+        expect(() => buildMountPlan({ ...COORDS, writableTail: "report-sessions/thread 1/derived" }, { libs: false, refs: false }, NO_READ_MOUNTS)).toThrow(
             "Invalid writableTail",
         );
-        expect(() => buildMountPlan({ ...COORDS, writableTail: "report-sessions/a\0b/derived" }, { libs: false, refs: false })).toThrow("Invalid writableTail");
+        expect(() => buildMountPlan({ ...COORDS, writableTail: "report-sessions/a\0b/derived" }, { libs: false, refs: false }, NO_READ_MOUNTS)).toThrow(
+            "Invalid writableTail",
+        );
     });
 
     test("keeps the run plan byte-identical when no tail is declared", () => {
         // The run path is the whole reason the field is optional: an absent tail must give exactly the plan
         // of a step, field for field.
-        const stepPlan = buildMountPlan(COORDS, { libs: true, refs: true });
+        const stepPlan = buildMountPlan(COORDS, { libs: true, refs: true }, NO_READ_MOUNTS);
         expect(stepPlan).toEqual({
             readonlyTreePath: "/an-1",
             writableStepPath: "/an-1/runs/run-1/step-a/work",
@@ -257,6 +263,8 @@ describe("the declared write tail", () => {
             refsPath: "/mnt/refs",
             recordsPath: "/mnt/exec-records",
             recordTail: RECORD_TAIL,
+            sourceMounts: [],
+            siblingMounts: [],
             env: stepPlan.env,
         });
         expect(buildSessionSubPaths(COORDS, "an-1")).toEqual({ ro: "an-1", rw: "an-1/runs/run-1/step-a/work", records: `an-1/${RECORD_TAIL}` });
@@ -274,5 +282,81 @@ describe("sandboxWriteTail", () => {
 
     test("gives nothing for a read-only sandbox", () => {
         expect(sandboxWriteTail({ ...COORDS, readOnly: true })).toBeUndefined();
+    });
+});
+
+describe("buildMountPlan read mounts", () => {
+    const source = (sourceId: string) => ({ sourceId, hostPath: `/host/sources/${sourceId}/files` });
+    const sibling = (analysisId: string) => ({ analysisId, hostPath: `/host/analyses/${analysisId}`, hasPrivateDir: true });
+
+    test("mounts each source under /project and each sibling at its id, in the order of the view", () => {
+        const plan = buildMountPlan(
+            COORDS,
+            { libs: false, refs: false },
+            { sources: [source("s-2"), source("s-1")], siblings: [sibling("an-3"), sibling("an-2")] },
+        );
+        expect(plan.sourceMounts).toEqual([
+            { sourceId: "s-2", hostPath: "/host/sources/s-2/files", containerPath: "/project/s-2" },
+            { sourceId: "s-1", hostPath: "/host/sources/s-1/files", containerPath: "/project/s-1" },
+        ]);
+        expect(plan.siblingMounts).toEqual([
+            { analysisId: "an-3", hostPath: "/host/analyses/an-3", containerPath: "/an-3", privatePath: "/an-3/.sandbox" },
+            { analysisId: "an-2", hostPath: "/host/analyses/an-2", containerPath: "/an-2", privatePath: "/an-2/.sandbox" },
+        ]);
+        expect(plan.env.PROVENANCE_WATCH_DIRS).toBe("/an-1,/project,/an-3,/an-2");
+    });
+
+    test("gives no private path to a sibling whose tree holds no .sandbox", () => {
+        const plan = buildMountPlan(COORDS, { libs: false, refs: false }, { sources: [], siblings: [{ ...sibling("an-2"), hasPrivateDir: false }] });
+        expect(plan.siblingMounts).toEqual([{ analysisId: "an-2", hostPath: "/host/analyses/an-2", containerPath: "/an-2" }]);
+    });
+
+    test("mounts no sibling that is the own analysis or the project root, and each id once", () => {
+        const plan = buildMountPlan(
+            COORDS,
+            { libs: false, refs: false },
+            { sources: [source("s-1"), source("s-1")], siblings: [sibling("an-1"), sibling("project"), sibling("an-2"), sibling("an-2")] },
+        );
+        expect(plan.sourceMounts.map((mount) => mount.containerPath)).toEqual(["/project/s-1"]);
+        expect(plan.siblingMounts.map((mount) => mount.containerPath)).toEqual(["/an-2"]);
+    });
+
+    test("mounts no sibling whose id names a top-level directory of the container", () => {
+        const plan = buildMountPlan(
+            COORDS,
+            { libs: false, refs: false },
+            { sources: [], siblings: [sibling("etc"), sibling("usr"), sibling("lib"), sibling("tmp"), sibling("mnt"), sibling("an-2")] },
+        );
+        expect(plan.siblingMounts.map((mount) => mount.containerPath)).toEqual(["/an-2"]);
+    });
+
+    test("mounts no sibling whose id is a hidden name or a directory of the base image, such as /.dockerenv or /rocker_scripts", () => {
+        const plan = buildMountPlan(
+            COORDS,
+            { libs: false, refs: false },
+            { sources: [], siblings: [sibling(".dockerenv"), sibling(".an-3"), sibling("rocker_scripts"), sibling("an-2")] },
+        );
+        expect(plan.siblingMounts.map((mount) => mount.containerPath)).toEqual(["/an-2"]);
+    });
+
+    test("mounts the first 64 sources and not the 65th", () => {
+        const sources = Array.from({ length: 65 }, (_, index) => source(`s-${index}`));
+        const plan = buildMountPlan(COORDS, { libs: false, refs: false }, { sources, siblings: [] });
+        expect(plan.sourceMounts).toHaveLength(64);
+        expect(plan.sourceMounts.at(-1)?.sourceId).toBe("s-63");
+    });
+
+    test("refuses an unsafe id of the view", () => {
+        expect(() => buildMountPlan(COORDS, { libs: false, refs: false }, { sources: [source("..")], siblings: [] })).toThrow("Invalid sourceId");
+        expect(() => buildMountPlan(COORDS, { libs: false, refs: false }, { sources: [], siblings: [sibling("a/b")] })).toThrow("Invalid siblingId");
+    });
+
+    test("keeps the one writable mount inside the own tree", () => {
+        const plan = buildMountPlan(COORDS, { libs: false, refs: false }, { sources: [source("s-1")], siblings: [sibling("an-2")] });
+        expect(plan.writableStepPath?.startsWith(`${plan.readonlyTreePath}/`)).toBe(true);
+    });
+
+    test("watches only the own tree when the view gives nothing more", () => {
+        expect(buildMountPlan(COORDS, { libs: false, refs: false }, NO_READ_MOUNTS).env.PROVENANCE_WATCH_DIRS).toBe("/an-1");
     });
 });

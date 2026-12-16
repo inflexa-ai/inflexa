@@ -117,7 +117,7 @@ function textOf(result: ToolResultPart): string {
     return output.value;
 }
 
-const runSession = (scope: AgentSession["scope"] = { kind: "analysis", analysisId: "analysis-001" }): AgentSession => ({
+const runSession = (scope: AgentSession["scope"] = { kind: "analysis", analysisId: "analysis-001", projectId: "p1" }): AgentSession => ({
     ...makeSession({ scope }),
     runFrame: { runId: "run-1", stepId: "T1S1" },
 });
@@ -248,7 +248,7 @@ describe("runLoop — long tool results", () => {
     });
 
     it("names the thread of a chat session, and no thread for a run session with a thread in its scope", async () => {
-        const scope = { kind: "analysis" as const, analysisId: "analysis-001", threadId: "t-1" };
+        const scope = { kind: "analysis" as const, analysisId: "analysis-001", projectId: "p1", threadId: "t-1" };
         const chatStore = memoryStore();
         const runStore = memoryStore();
         const agent = agentDef([sizedTool(), readToolStub]);

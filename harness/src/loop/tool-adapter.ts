@@ -23,7 +23,7 @@ import { err } from "neverthrow";
 import { z } from "zod";
 
 import type { ToolCallValue } from "../contracts/chat-events.js";
-import type { AgentSession } from "../auth/types.js";
+import { analysisScopeOf, type AgentSession } from "../auth/types.js";
 import { stripNulCharacters } from "../input-sanitization.js";
 import type { Logger } from "../lib/logger.js";
 import { ResultError } from "../lib/result.js";
@@ -364,7 +364,7 @@ async function runToolCall(
                       toolCallId,
                       cut: {
                           cap: tool.resultCap ?? TOOL_RESULT_CAP,
-                          analysisId: run.session.scope.analysisId,
+                          analysisId: analysisScopeOf(run.session.scope).analysisId,
                           ref: run.store === undefined ? undefined : toolOutputRef(recordKeyFor(run.session, run.invocationId, toolCallId)),
                       },
                   }),
@@ -579,14 +579,16 @@ async function cutLongOutput(output: ToolCallOutput, tool: Tool, toolCallId: str
     const toolName = tool.id;
 
     let kept: { readonly ref: string; readonly keptLength: number } | undefined;
-    if (run.store !== undefined) {
+    // The kept texts belong to an analysis, thus the profile of a source keeps none, and its cut results end at the cut.
+    if (run.store !== undefined && run.session.scope.kind === "analysis") {
         const { session } = run;
+        const scope = run.session.scope;
         const ref = keptRef ?? toolOutputRef(recordKeyFor(session, run.invocationId, toolCallId));
         const content = keptTextOf(text);
         // A run session carries the thread of the chat that started the run, but a run belongs to its analysis.
-        const threadId = session.runFrame === undefined ? session.scope.threadId : undefined;
+        const threadId = session.runFrame === undefined ? scope.threadId : undefined;
         const put = await run.store.put({
-            analysisId: session.scope.analysisId,
+            analysisId: scope.analysisId,
             ref,
             toolName,
             toolCallId,

@@ -519,7 +519,7 @@ describe("the order of the reasoning effort", () => {
 
 describe("sessionKeyOf", () => {
     function sessionWith(threadId?: string, runFrame?: RunFrame): AgentSession {
-        const scope: Scope = { kind: "analysis", analysisId: "a1", threadId };
+        const scope: Scope = { kind: "analysis", analysisId: "a1", projectId: "p1", threadId };
         return { ...makeSession({ scope }), runFrame };
     }
 
@@ -551,7 +551,7 @@ describe("sessionKeyDigestOf", () => {
     /** A step session with identifiers of production length: two UUIDs and a plan step id. */
     function stepSession(stepId: string): AgentSession {
         return {
-            ...makeSession({ scope: { kind: "analysis", analysisId: "0b7f3c52-6f0e-4d8a-9a51-2f6c1e9d4b3a", threadId: "t1" } }),
+            ...makeSession({ scope: { kind: "analysis", analysisId: "0b7f3c52-6f0e-4d8a-9a51-2f6c1e9d4b3a", projectId: "p1", threadId: "t1" } }),
             runFrame: { runId: "5c2e9a10-8d4b-4f7e-b1a3-6e0d2c9f7a84", stepId },
         };
     }

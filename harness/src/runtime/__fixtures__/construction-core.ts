@@ -16,6 +16,7 @@ import type { EmbeddingProvider } from "../../providers/types.js";
 import { join } from "node:path";
 
 import type { ConversationAssemblyDeps, CoreSandboxDeps, CoreWorkflowDeps } from "../assemble.js";
+import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 
 /** A seam no case drives: the first call throws and names the seam. */
 export function refuse(seam: string): never {
@@ -57,6 +58,7 @@ export function constructionExecuteAnalysisDeps(): ReturnType<CoreWorkflowDeps["
         embedding: refuseEmbedding(),
         sandboxStepCallable: () => refuse("sandboxStepCallable"),
         resolveWorkspaceRoot: () => Promise.resolve("/tmp/sessions/analysis-001"),
+        resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
         synthesisModel: "test/model",
         runCharge: createNoopRunCharge(),
         runAuthorizer: createLocalRunAuthorizer(),

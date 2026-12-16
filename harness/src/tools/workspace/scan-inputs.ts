@@ -28,7 +28,14 @@ function stripEdgeSlashes(value: string): string {
 }
 import type { BoundLease } from "../../sandbox/leases.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
+import { PROJECT_ROOT } from "../../workspace/read-access.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
+
+/** The directory of a scan: a path of the project files stays absolute, and each other path is relative to the own tree. */
+function scanRootOf(path: string): string {
+    const relative = stripEdgeSlashes(path);
+    return path.startsWith(`${PROJECT_ROOT}/`) ? `/${relative}` : relative;
+}
 
 export type ScanInputsDeps = {
     readonly workspaceFs: WorkspaceFilesystem;
@@ -78,7 +85,7 @@ export function createScanInputsTool(deps: ScanInputsDeps): Tool<z.infer<typeof 
             const scan = await scanInputTree({
                 session: ctx.session,
                 fs: deps.workspaceFs,
-                root: stripEdgeSlashes(path),
+                root: scanRootOf(path),
                 signal: ctx.signal,
             });
 

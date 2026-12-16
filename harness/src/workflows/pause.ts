@@ -26,7 +26,7 @@ import { unwrapOrThrow } from "../lib/result.js";
 import { isTurnCredentialMissing } from "../loop/turn-credentials.js";
 import { modelFailureOf } from "../providers/errors.js";
 import type { Querier } from "../state/db.js";
-import { clearPause, recordPause } from "../state/paused-work.js";
+import { clearPause, pauseOwnerOf, recordPause, type PauseOwner } from "../state/paused-work.js";
 
 /** The delays of the timer of an outage: 1, 5, 15, and 30 minutes. After that, the timer keeps the last delay with no end. */
 export const DEFAULT_PAUSE_RETRY_DELAYS_MS: readonly number[] = [60_000, 300_000, 900_000, 1_800_000];
@@ -70,14 +70,13 @@ export function pauseCauseOf(failure: unknown): PauseCause | undefined {
 }
 
 /** The work that a pause belongs to, and where the part of the pause goes. */
-export type PauseScope = {
+export type PauseScope = PauseOwner & {
     readonly pool: Querier;
     /** The turn id, the run id, or the id of the profile workflow. A sub-agent names its turn, and a step its run. */
     readonly workId: string;
     readonly workKind: WorkKind;
     /** What waits in this workflow. */
     readonly waiter: PauseWaiter;
-    readonly analysisId: string;
     readonly threadId?: string;
     /**
      * The user id of the person of the work: the user of the turn for a turn and its sub-agents, and the
@@ -93,13 +92,19 @@ export type PauseScope = {
      * for the renewal at the resume. Absent for a turn, whose credential comes with the person who resumes it.
      */
     readonly run?: { readonly session: RunSession; readonly authorizer: RunAuthorizer };
+    /**
+     * False for work that no person can resume, for example the profile of a source: a cause that needs a person gives
+     * no wait, and only the timer of an outage waits. Absent: true.
+     */
+    readonly resumable?: boolean;
     readonly logger?: Logger;
 };
 
 export type WorkPause = {
     /**
      * Wait out a failure. `attempt` is the count of timer retries of this pause so far. `undefined`: the failure has
-     * no cause, or the code runs where no wait is possible, outside a workflow or inside a step.
+     * no cause, the code runs where no wait is possible, outside a workflow or inside a step, or the cause needs a
+     * person and the work is not resumable.
      */
     readonly afterFailure: (failure: unknown, attempt: number, signal?: AbortSignal) => Promise<PauseEnd | undefined>;
     /** Wait out a cause, for example a gate refusal with the suspend flag. `undefined` where no wait is possible. */
@@ -145,6 +150,7 @@ export function workPause(scope: PauseScope): WorkPause {
         // An outage ends without a person, thus its timer never stops. An empty schedule sends it to `paused` at once.
         const delayMs = cause.kind === "outage" ? (delays[attempt] ?? delays.at(-1)) : undefined;
         const state = delayMs === undefined ? "paused" : "retrying";
+        if (state === "paused" && scope.resumable === false) return undefined;
         const pauseId = await DBOS.randomUUID();
         const pausedAtMs = await DBOS.now();
         const pausedAt = new Date(pausedAtMs).toISOString();
@@ -157,7 +163,7 @@ export function workPause(scope: PauseScope): WorkPause {
                     await recordPause(scope.pool, {
                         workflowId,
                         ...work,
-                        analysisId: scope.analysisId,
+                        ...pauseOwnerOf(scope),
                         threadId: scope.threadId,
                         userId: scope.userId,
                         state,
@@ -196,7 +202,7 @@ export function workPause(scope: PauseScope): WorkPause {
                             await recordPause(scope.pool, {
                                 workflowId,
                                 ...work,
-                                analysisId: scope.analysisId,
+                                ...pauseOwnerOf(scope),
                                 threadId: scope.threadId,
                                 userId: scope.userId,
                                 state: "paused",

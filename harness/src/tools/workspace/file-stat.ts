@@ -12,9 +12,10 @@ import { z } from "zod";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
+import type { FromAnalysis } from "../../workspace/read-access.js";
 
 type FileStatOutput =
-    | { status: "ok"; path: string; type: "file" | "directory"; size: number }
+    | { status: "ok"; path: string; type: "file" | "directory"; size: number; fromAnalysis?: FromAnalysis }
     | { status: "not_found"; path: string }
     | { status: "out_of_scope"; path: string };
 
@@ -45,7 +46,7 @@ export function createFileStatTool(fs: WorkspaceFilesystem, workingDir?: string)
             const result = unwrapOrThrow(await fs.stat({ session: ctx.session, path, workingDir }));
             switch (result.kind) {
                 case "ok":
-                    return ok({ status: "ok" as const, path, type: result.type, size: result.size });
+                    return ok({ status: "ok" as const, path, type: result.type, size: result.size, fromAnalysis: result.target?.fromAnalysis });
                 case "not_found":
                     return ok({ status: "not_found" as const, path });
                 case "out_of_scope":

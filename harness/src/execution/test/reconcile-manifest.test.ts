@@ -21,6 +21,7 @@ import { __clearInputHashCacheForTest, reconcileManifestWithDisk } from "../reco
 import { computeSha256File } from "../../lib/fs-helpers.js";
 import type { ArtifactManifestEntry } from "../../schemas/artifact-manifest.js";
 import { presentAt } from "../../lib/present.js";
+import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 
 /** The reconcile of one DE run under the suite root: the fixture ids, and the caller's manifest and collector. */
 function reconcileDeRun(
@@ -37,11 +38,20 @@ function reconcileDeRun(
         agentId: "agent-x",
         manifest,
         collector,
+        beyond: NO_BEYOND_READS,
         logger,
     });
 }
 
 const RID = "a1";
+
+/** A step that reads nothing beyond its own tree: no staging record and no file of another analysis reaches it. */
+const NO_BEYOND_READS = {
+    pool: { query: () => Promise.resolve({ rows: [], rowCount: 0 }) },
+    view: EMPTY_PROJECT_VIEW,
+    resolveWorkspaceRoot: () => Promise.reject(new Error("the step reads no file of another analysis")),
+    startedAtFsMs: 0,
+};
 
 /** Lay out a session tree with a prior step's output (the upstream input) and
  *  the current step's output, then drive a collector frame over them. */
@@ -117,6 +127,7 @@ async function reconcileStagedFrame(opts: {
         agentId: "agent-x",
         manifest,
         collector,
+        beyond: NO_BEYOND_READS,
         logger: opts.logger,
     });
     return { collector, manifest, result };
@@ -227,23 +238,29 @@ describe("reconcileManifestWithDisk — input content attestation", () => {
         // entirely — a hook that failed to filter, e.g. a leaked stdlib read.
         // `feedExecFrame` keeps such a path verbatim on the ref, so reconcile
         // sees the real name and reaches the same verdict as the workspace-root
-        // bound: out of scope, not drift.
+        // bound: out of scope, not drift. A root that is a safe id reads as a
+        // tree of another analysis, and the view of the step refuses it; a root
+        // that is no safe id never reaches the view.
         const sessionPath = await mkdtemp(join(tmpdir(), "cortex-reconcile-"));
         const root = join(sessionPath, RID);
         const logger = createCapturingLogger();
         try {
             const { collector, result } = await reconcileStagedFrame({
                 root,
-                reads: [{ path: "/etc/passwd", layers: ["preload"] }],
+                reads: [
+                    { path: "/etc/passwd", layers: ["preload"] },
+                    { path: "/../etc/passwd", layers: ["preload"] },
+                ],
                 logger,
             });
 
             expect(result.manifest).toHaveLength(1);
-            expect(collector.getTrackedInputs().some((r) => r.path === "/etc/passwd")).toBe(false);
+            expect(collector.getTrackedInputs()).toEqual([]);
 
             const warns = logger.records.filter((r) => r.level === "warn");
-            expect(warns).toHaveLength(1);
-            expect(presentAt(warns, 0).fields).toMatchObject({ path: "/etc/passwd", boundSite: "container-prefix" });
+            expect(warns).toHaveLength(2);
+            expect(presentAt(warns, 0).fields).toMatchObject({ path: "/../etc/passwd", boundSite: "container-prefix" });
+            expect(presentAt(warns, 1).fields).toMatchObject({ path: "/etc/passwd", dropSite: "other-analysis-unread" });
             expect(logger.records.filter((r) => r.level === "error")).toHaveLength(0);
         } finally {
             await rm(sessionPath, { recursive: true, force: true });

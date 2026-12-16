@@ -38,6 +38,18 @@ import type { ProvenanceSeam, SessionProvenanceEvent } from "../../../provenance
 import { createPreviewReportTool, type PreviewReportResult } from "../preview-report.js";
 import { UnavailableSessionPagePublisher, type SessionPagePublisher } from "../session-page-publisher.js";
 import { presentAt } from "../../../lib/present.js";
+import { readAccessOver } from "../../../workspace/__fixtures__/read-access.js";
+
+/** The preview tool over the fixture resolver, the own tree at `root`, and `gateway`. */
+function fixtureToolOver(root: string, gateway: Parameters<typeof createPreviewReportTool>[0]["gateway"], provenance?: ProvenanceSeam) {
+    return createPreviewReportTool({
+        gateway,
+        makeResolver: () => Promise.resolve(createFixtureResolver()),
+        resolveWorkspaceRoot: () => Promise.resolve(root),
+        readAccess: readAccessOver(root),
+        provenance,
+    });
+}
 
 /** Each root that a test made. The cleanup removes them after the suite. */
 const roots: string[] = [];
@@ -152,7 +164,7 @@ function makeFakeGateway(): FakeGateway {
 /** A tool context whose scope names a report thread, beside the events that its emit recorded. */
 function ctxWithEmitted(threadId: string): { ctx: ToolContext; emitted: unknown[] } {
     const { ctx, emitted } = makeToolContext();
-    const scope: Scope = { kind: "analysis", analysisId: DEFAULT_ANALYSIS_ID, threadId };
+    const scope: Scope = { kind: "analysis", analysisId: DEFAULT_ANALYSIS_ID, projectId: "p1", threadId };
     return { ctx: { ...ctx, session: { ...ctx.session, scope } }, emitted };
 }
 
@@ -169,6 +181,7 @@ function makePreviewTool(
         gateway,
         makeResolver: () => Promise.resolve(createFixtureResolver()),
         resolveWorkspaceRoot: () => Promise.resolve(root),
+        readAccess: readAccessOver(root),
     });
     return { gateway, tool };
 }
@@ -213,11 +226,7 @@ describe("the gap return", () => {
         const root = await makeRoot();
         const gateway = makeFakeGateway();
         gateway.seed("t1", { document: { title: "", sections: [] }, snapshot: { artifacts: {} } });
-        const tool = createPreviewReportTool({
-            gateway,
-            makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root),
-        });
+        const tool = fixtureToolOver(root, gateway);
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
 
@@ -237,11 +246,7 @@ describe("the gap return", () => {
             sections: [{ kind: "section", id: "s1", title: "Intro", blocks: [{ kind: "text", id: "t1", content: { prose: "The cohort holds 48 samples." } }] }],
         };
         gateway.seed("t1", { document: draft, snapshot: { artifacts: {} } });
-        const tool = createPreviewReportTool({
-            gateway,
-            makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root),
-        });
+        const tool = fixtureToolOver(root, gateway);
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
 
@@ -278,11 +283,7 @@ describe("the pass path", () => {
         const intro = presentAt(draft.sections, 0);
         intro.blocks.push({ kind: "text", id: "t1", content: { prose: "The cohort holds 48 samples." } });
         gateway.seed("t1", { document: draft, snapshot: metricSnapshot });
-        const tool = createPreviewReportTool({
-            gateway,
-            makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root),
-        });
+        const tool = fixtureToolOver(root, gateway);
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
 
@@ -335,6 +336,7 @@ describe("the pass path", () => {
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
             resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             resolvePageAsset: () => packed,
         });
 
@@ -379,11 +381,7 @@ describe("the pass path", () => {
         const root = await makeRoot();
         const gateway = makeFakeGateway();
         gateway.seed("t1", { document: { title: "", sections: [] }, snapshot: { artifacts: {} } });
-        const tool = createPreviewReportTool({
-            gateway,
-            makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root),
-        });
+        const tool = fixtureToolOver(root, gateway);
         const { ctx, emitted } = ctxWithEmitted("t1");
 
         const result = (await tool.execute({}, ctx))._unsafeUnwrap();
@@ -556,11 +554,7 @@ describe("the staged asset", () => {
         };
         const gateway = makeFakeGateway();
         gateway.seed("t1", { document, snapshot });
-        const tool = createPreviewReportTool({
-            gateway,
-            makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root),
-        });
+        const tool = fixtureToolOver(root, gateway);
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
 
@@ -664,11 +658,7 @@ describe("the staged table data", () => {
             caption: "A plot",
         };
         gateway.seed("t1", { document: tableDoc(figure), snapshot });
-        const tool = createPreviewReportTool({
-            gateway,
-            makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root),
-        });
+        const tool = fixtureToolOver(root, gateway);
         const assetsDir = join(root, "report-sessions", "t1", "assets");
 
         const first = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
@@ -715,11 +705,7 @@ describe("the figure containment", () => {
         };
         const gateway = makeFakeGateway();
         gateway.seed("t1", { document, snapshot });
-        const tool = createPreviewReportTool({
-            gateway,
-            makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root),
-        });
+        const tool = fixtureToolOver(root, gateway);
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
 
@@ -738,7 +724,7 @@ describe("the resolver absence", () => {
         const root = await makeRoot();
         const gateway = makeFakeGateway();
         gateway.seed("t1", { document: metricDoc(), snapshot: metricSnapshot });
-        const tool = createPreviewReportTool({ gateway, resolveWorkspaceRoot: () => Promise.resolve(root) });
+        const tool = createPreviewReportTool({ gateway, resolveWorkspaceRoot: () => Promise.resolve(root), readAccess: readAccessOver(root) });
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
 
@@ -760,6 +746,7 @@ describe("the unresolvable root", () => {
                 return Promise.reject(new Error("the workspace root did not resolve"));
             },
             resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
         });
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
@@ -782,11 +769,7 @@ describe("the unresolved reference", () => {
         const snapshot: ReportSnapshot = { artifacts: { "data/x.csv": { hash: "sha256:aaa", rows: [] } } };
         const gateway = makeFakeGateway();
         gateway.seed("t1", { document: metricDoc(), snapshot });
-        const tool = createPreviewReportTool({
-            gateway,
-            makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root),
-        });
+        const tool = fixtureToolOver(root, gateway);
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
 
@@ -850,11 +833,7 @@ describe("the slots of a chart", () => {
         const root = await makeRoot();
         const gateway = makeFakeGateway();
         gateway.seed("t1", { document: slotDoc(5, true), snapshot: slotSnapshot });
-        const tool = createPreviewReportTool({
-            gateway,
-            makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root),
-        });
+        const tool = fixtureToolOver(root, gateway);
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
 
@@ -871,11 +850,7 @@ describe("the slots of a chart", () => {
         const root = await makeRoot();
         const gateway = makeFakeGateway();
         gateway.seed("t1", { document: slotDoc(0, false), snapshot: slotSnapshot });
-        const tool = createPreviewReportTool({
-            gateway,
-            makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root),
-        });
+        const tool = fixtureToolOver(root, gateway);
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
 
@@ -1070,6 +1045,7 @@ describe("the session refusal", () => {
             gateway: makeFakeGateway(),
             makeResolver: () => Promise.resolve(createFixtureResolver()),
             resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
         });
         // The default fixture scope is an analysis scope with no thread id.
         const { ctx } = makeToolContext();
@@ -1088,6 +1064,7 @@ describe("the session refusal", () => {
             gateway: makeFakeGateway(),
             makeResolver: () => Promise.resolve(createFixtureResolver()),
             resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
         });
 
         const result = (await tool.execute({}, ctxForThread("absent")))._unsafeUnwrap();
@@ -1103,11 +1080,7 @@ describe("the session refusal", () => {
         const gateway = makeFakeGateway();
         // The thread belongs to a different analysis than the scope of the call.
         gateway.seed("t1", { document: metricDoc(), snapshot: metricSnapshot }, "analysis-999");
-        const tool = createPreviewReportTool({
-            gateway,
-            makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root),
-        });
+        const tool = fixtureToolOver(root, gateway);
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
 
@@ -1145,11 +1118,7 @@ describe("the result detail", () => {
         const root = await makeRoot();
         const gateway = makeFakeGateway();
         gateway.seed("t1", { document: { title: "", sections: [] }, snapshot: { artifacts: {} } });
-        const tool = createPreviewReportTool({
-            gateway,
-            makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root),
-        });
+        const tool = fixtureToolOver(root, gateway);
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
 
@@ -1161,11 +1130,7 @@ describe("the result detail", () => {
     it("names the stamp failure, and never the page that it left on disk", async () => {
         const root = await makeRoot();
         const gateway = makeFakeGateway();
-        const tool = createPreviewReportTool({
-            gateway,
-            makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root),
-        });
+        const tool = fixtureToolOver(root, gateway);
 
         expect(detailOf(tool, { outcome: "stamp-failed", pagePath: join(root, "page.html"), detail: "the store is down" })).toBe("stamp-failed");
         expect(detailOf(tool, { outcome: "refused", refusal: { reason: "absent-state", detail: "no session" } })).toBe("refused");
@@ -1187,6 +1152,7 @@ describe("the hosted view", () => {
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
             resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             makeSessionPages: (s) => {
                 scope = s;
                 return grantingPublisher;
@@ -1220,6 +1186,7 @@ describe("the hosted view", () => {
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
             resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             makeSessionPages: () => ({ mintSessionPageAccess: () => errAsync({ status: 403, error: { message: "no grant" } }) }),
         });
 
@@ -1240,6 +1207,7 @@ describe("the hosted view", () => {
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
             resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             makeSessionPages: () => new UnavailableSessionPagePublisher(),
         });
 
@@ -1262,6 +1230,7 @@ describe("the hosted view", () => {
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
             resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             makeSessionPages: () => ({ mintSessionPageAccess: () => new ResultAsync(Promise.reject(new Error("the grant surface is down"))) }),
         });
 
@@ -1282,6 +1251,7 @@ describe("the hosted view", () => {
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
             resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             makeSessionPages: () => {
                 throw new Error("the publisher did not build");
             },
@@ -1315,12 +1285,7 @@ describe("the report observation", () => {
         const draft = metricDoc();
         gateway.seed("t1", { document: draft, snapshot: metricSnapshot });
         const events: SessionProvenanceEvent[] = [];
-        const tool = createPreviewReportTool({
-            gateway,
-            makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root),
-            provenance: { emitSessionEvent: (event) => events.push(event) },
-        });
+        const tool = fixtureToolOver(root, gateway, { emitSessionEvent: (event) => events.push(event) });
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
 
@@ -1344,12 +1309,7 @@ describe("the report observation", () => {
         const gateway = makeFakeGateway();
         gateway.seed("t1", { document: { title: "", sections: [] }, snapshot: { artifacts: {} } });
         const events: SessionProvenanceEvent[] = [];
-        const tool = createPreviewReportTool({
-            gateway,
-            makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root),
-            provenance: { emitSessionEvent: (event) => events.push(event) },
-        });
+        const tool = fixtureToolOver(root, gateway, { emitSessionEvent: (event) => events.push(event) });
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
 
@@ -1366,6 +1326,7 @@ describe("the report observation", () => {
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
             resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             provenance: {
                 emitSessionEvent: () => {
                     throw new Error("the recorder is down");
@@ -1420,6 +1381,7 @@ describe("the provenance export", () => {
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
             resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             provenance: readExport ? { readExport } : undefined,
         });
     }
@@ -1487,12 +1449,7 @@ describe("the provenance export", () => {
         const gateway = makeFakeGateway();
         gateway.seed("t1", { document: metricDoc(), snapshot: metricSnapshot });
         const events: SessionProvenanceEvent[] = [];
-        const tool = createPreviewReportTool({
-            gateway,
-            makeResolver: () => Promise.resolve(createFixtureResolver()),
-            resolveWorkspaceRoot: () => Promise.resolve(root),
-            provenance: { emitSessionEvent: (event) => events.push(event) },
-        });
+        const tool = fixtureToolOver(root, gateway, { emitSessionEvent: (event) => events.push(event) });
 
         const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
 
@@ -1532,6 +1489,7 @@ describe("the provenance export", () => {
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
             resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             provenance: {
                 readExport: () => {
                     throw new Error("the document store is down");
@@ -1574,6 +1532,7 @@ describe("the thread title", () => {
             gateway,
             makeResolver: () => Promise.resolve(createFixtureResolver()),
             resolveWorkspaceRoot: () => Promise.resolve(root),
+            readAccess: readAccessOver(root),
             threads,
         });
         return (await tool.execute({}, ctxWithEmitted("t1").ctx))._unsafeUnwrap();

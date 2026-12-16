@@ -137,7 +137,7 @@ function makeFakeGateway(): FakeGateway {
 /** A tool context whose scope names a report thread. */
 function ctxForThread(threadId: string): ToolContext {
     const { ctx } = makeToolContext();
-    const scope: Scope = { kind: "analysis", analysisId: DEFAULT_ANALYSIS_ID, threadId };
+    const scope: Scope = { kind: "analysis", analysisId: DEFAULT_ANALYSIS_ID, projectId: "p1", threadId };
     return { ...ctx, session: { ...ctx.session, scope } };
 }
 
@@ -312,7 +312,7 @@ describe("the tool-layer refusal", () => {
         const tools = createReportAuthoringTools(gateway);
         // A thread id that carries a traversal segment names no thread a tool can write under.
         const { ctx } = makeToolContext();
-        const scope: Scope = { kind: "analysis", analysisId: "analysis-001", threadId: "../evil" };
+        const scope: Scope = { kind: "analysis", analysisId: "analysis-001", projectId: "p1", threadId: "../evil" };
         const unsafeCtx: ToolContext = { ...ctx, session: { ...ctx.session, scope } };
 
         const result = await tools.add_block.execute({ block: { kind: "section", id: "s1", title: "Intro", blocks: [] } }, unsafeCtx);

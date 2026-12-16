@@ -9,6 +9,7 @@ import type { QueryConfig } from "pg";
 import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
 import { presentAt } from "../lib/present.js";
 import type { Querier } from "./db.js";
+import { DELETE_FILE_INDEX_SESSION_ROWS_AT, DELETE_FILE_INDEX_SESSION_ROWS_UNDER } from "./file-index.js";
 import { ArtifactRole, ArtifactRowSchema, ArtifactTemplateSchema, type ArtifactOwnerKind, type ArtifactRow, type ArtifactTemplate } from "./schema.js";
 
 /**
@@ -156,15 +157,17 @@ export function upsertSessionArtifact(pool: Querier, input: SessionArtifactInput
 }
 
 /**
- * Delete the session rows of a list of paths of one analysis, in one statement through the key `(analysis_id, path)`.
- * A run row stays. An empty list sends no statement. The cost grows with the
- * length of the list, thus the caller bounds it.
+ * Delete the session rows of a list of paths of one analysis through the key `(analysis_id, path)`, and the rows of the
+ * same session files in the file index ({@link DELETE_FILE_INDEX_SESSION_ROWS_AT}), in one statement. Thus each
+ * querier, a pool too, deletes both or neither. A run row stays. An empty list sends no statement. The cost grows with
+ * the length of the list, thus the caller bounds it.
  */
 export function deleteSessionArtifacts(pool: Querier, analysisId: string, paths: readonly string[]): ResultAsync<void, DbError> {
     return tryMutation("artifacts.deleteSessionArtifacts", async () => {
         if (paths.length === 0) return;
         await pool.query({
-            text: `DELETE FROM cortex_artifacts
+            text: `WITH file_index AS (${DELETE_FILE_INDEX_SESSION_ROWS_AT})
+          DELETE FROM cortex_artifacts
           WHERE analysis_id = $1 AND path = ANY($2::text[]) AND ${SESSION_ROW_SQL}`,
             values: [analysisId, [...paths]],
         });
@@ -184,12 +187,15 @@ function isSessionDir(dir: string): boolean {
  * run row stays, and an empty list sends no statement.
  *
  * A host that removes the folders of a session calls this with the folders that it removed, thus no row outlives its
- * file. The purge of a thread keeps each session row, because the host decides about the bytes.
+ * file. The same statement deletes the rows of the session files under the same folders in the file index
+ * ({@link DELETE_FILE_INDEX_SESSION_ROWS_UNDER}), thus each querier, a pool too, deletes both or neither. The purge of
+ * a thread keeps each session row, because the host decides about the bytes.
  *
  * The match is an equality, thus a `_` or a `%` of a thread id matches only itself. The statement has no name, thus
  * Postgres plans it for the list that it gets, and it hashes the list. Then the statement reads each session row of the
- * one analysis one time, and its cost does not grow with the length of the list. A generic plan, of a named statement
- * or under `plan_cache_mode = force_generic_plan`, compares each row with each member of the list.
+ * one analysis one time, and the cost of the ledger part does not grow with the length of the list. A generic plan, of
+ * a named statement or under `plan_cache_mode = force_generic_plan`, compares each row with each member of the list.
+ * The index part costs one range scan for each folder.
  */
 export function deleteSessionArtifactsUnder(pool: Querier, analysisId: string, dirs: readonly string[]): ResultAsync<void, DbError> {
     return tryMutation("artifacts.deleteSessionArtifactsUnder", async () => {
@@ -197,7 +203,8 @@ export function deleteSessionArtifactsUnder(pool: Querier, analysisId: string, d
         const malformed = dirs.find((dir) => !isSessionDir(dir));
         if (malformed !== undefined) throw new Error(`a folder of a session has two segments and no trailing slash: ${JSON.stringify(malformed)}`);
         await pool.query({
-            text: `DELETE FROM cortex_artifacts
+            text: `WITH file_index AS (${DELETE_FILE_INDEX_SESSION_ROWS_UNDER})
+          DELETE FROM cortex_artifacts
           WHERE analysis_id = $1 AND ${SESSION_ROW_SQL}
             AND split_part(path, '/', 3) <> ''
             AND split_part(path, '/', 1) || '/' || split_part(path, '/', 2) = ANY($2::text[])`,

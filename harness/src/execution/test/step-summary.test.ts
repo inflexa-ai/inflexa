@@ -22,6 +22,8 @@ import { createWorkspaceFilesystem, type WorkspaceFilesystem } from "../../works
 
 import { generateStepSummary, type GenerateStepSummaryOptions } from "../step-summary.js";
 import { presentAt, presentFind } from "../../lib/present.js";
+import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
+import { refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
 
 /** The text of the last message of a request, which is the summary request of the harness. */
 function lastTextOf(call: LanguageModelV4CallOptions): string {
@@ -40,6 +42,7 @@ function readFileCall(id: string, path: string): ScriptedReply {
 
 /** Fake fs whose readFile is never expected to fire — for the no-read paths. */
 const NOOP_FS: WorkspaceFilesystem = {
+    readAccess: refusingReadAccess,
     readFile() {
         return okAsync({ kind: "not_found" });
     },
@@ -164,7 +167,10 @@ describe("generateStepSummary", () => {
         const outDir = join(stepDir, "output");
         await mkdir(outDir, { recursive: true });
         await writeFile(join(outDir, "de-results.csv"), "gene,log2fc,padj\nTP53,2.3,0.001\nMYC,-1.8,0.004\n");
-        const fs = createWorkspaceFilesystem({ resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)) });
+        const fs = createWorkspaceFilesystem({
+            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+            resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)),
+        });
 
         const { provider, calls } = scriptedModel([readFileCall("t1", "output/de-results.csv"), textMessage("# DE\n\n- 2 significant genes: TP53, MYC")]);
 
@@ -183,7 +189,10 @@ describe("generateStepSummary", () => {
         const stepDir = join(base, "analysis-001", "runs", "run-1", "step-1");
         await mkdir(join(stepDir, "output"), { recursive: true });
         await writeFile(join(stepDir, "output", "de-results.csv"), "gene,padj\nTP53,0.001\n");
-        const fs = createWorkspaceFilesystem({ resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)) });
+        const fs = createWorkspaceFilesystem({
+            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+            resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)),
+        });
         const target = join(stepDir, "output", "notes.md");
         const writeProbe = defineTool({
             id: "write_file",
@@ -222,7 +231,10 @@ describe("generateStepSummary", () => {
         const stepDir = join(base, "analysis-001", "runs", "run-1", "step-1");
         await mkdir(join(stepDir, "output"), { recursive: true });
         await writeFile(join(stepDir, "output", "long.txt"), "x".repeat(90_000));
-        const fs = createWorkspaceFilesystem({ resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)) });
+        const fs = createWorkspaceFilesystem({
+            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+            resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)),
+        });
         const kept: KeptToolOutput[] = [];
         const store: ToolOutputStore = {
             put: (output) => {

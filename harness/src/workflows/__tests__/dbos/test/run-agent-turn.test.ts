@@ -42,6 +42,9 @@ import { stepWatchersOf, subscribeThread } from "../../../../state/run-subscript
 import { chatHandleOf } from "../../../../inbox/agent-kinds.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../../../testing.js";
 import { stepSummaryPaths } from "../../../../workspace/paths.js";
+import { refusingReadAccess } from "../../../../workspace/__fixtures__/read-access.js";
+import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../../../workspace/project-view.js";
+import { completeProfileOfSource, sourceProfileResult, viewOfSources } from "../../../../app/__fixtures__/session-profiles.js";
 
 if (DBOS.isInitialized()) {
     await DBOS.shutdown();
@@ -54,11 +57,15 @@ const runWorkflow = DBOS.registerWorkflow(async (_input: unknown): Promise<unkno
 
 /** The wait of an ask with a fallback in this file, short, thus a test sees the fallback apply. */
 const FALLBACK_SECONDS = 1;
+/** The session of the person who launched each run of these tests. */
+const LAUNCHER = makeSession({ user: "u-1" });
 
 let rig: DbosTestRig;
 let listener: SignalListener;
 let workspaceRoot: string;
 let current = scriptedModel([]);
+/** The view that the port gives the run session. A test of the source profiles sets it, and resets it after. */
+let view: ProjectView = EMPTY_PROJECT_VIEW;
 const woken: string[] = [];
 const kinds = defaultKindRegistry();
 
@@ -97,7 +104,7 @@ const turns = registerRunAgentTurns({
     embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
     model: "claude-test",
     services: testCatalogServices(createInMemoryCatalog()),
-    workspaceFs: makeFakeWorkspaceFs(),
+    workspaceFs: { ...makeFakeWorkspaceFs(), readAccess: { ...refusingReadAccess, view: () => okAsync(view) } },
     resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
     pauseOf: () => pause,
 });
@@ -130,7 +137,7 @@ async function runOf(brief: RunnerBrief, options: { readonly synthesisEnabled?: 
     const chat = `chat-${runId}`;
     unwrapOrThrow(await upsertAnalysis(rig.pool, analysisId, null));
     await rig.pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id, user_id) VALUES ($1, $2, 'u-1')", [chat, analysisId]);
-    unwrapOrThrow(await insertRun(rig.pool, { runId, analysisId, planId: null, workflowName: "executeAnalysis" }));
+    unwrapOrThrow(await insertRun(rig.pool, { runId, analysisId, planId: null, workflowName: "executeAnalysis", userId: "u-1" }));
     unwrapOrThrow(await withTransaction(rig.pool, "test.runAgent", (client) => insertRunAgent(client, { runId, analysisId, userId: "u-1" })));
     unwrapOrThrow(await subscribeThread(rig.pool, { runId, threadId: chat, mode: "wake" }));
     const step = {
@@ -156,7 +163,7 @@ async function runOf(brief: RunnerBrief, options: { readonly synthesisEnabled?: 
         synthesisEnabled: options.synthesisEnabled ?? true,
         runSession: {
             identity: { user: "u-1" },
-            scope: { kind: "analysis", analysisId, threadId: chat },
+            scope: { kind: "analysis", analysisId, projectId: "p1", threadId: chat },
             provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
             runFrame: { runId },
             auth: makeLocalAuth(),
@@ -303,6 +310,25 @@ describe("the wake turn of a run agent", () => {
         expect(promptTextOf(second)).toContain(runAgentHandleOf(adapt.runId));
     });
 
+    it("orients its seed with the profiles of the sources of the view of the run", async () => {
+        const run = await runOf(FIXED);
+        const sourceId = `src-${run.runId}`;
+        await completeProfileOfSource(rig.pool, sourceId, sourceProfileResult(sourceId, 7));
+        await putRunItem(run, "step.failed", { stepId: "T2S1", error: "boom" });
+
+        view = viewOfSources([{ sourceId, name: "Reads" }]);
+        try {
+            await DBOS.retrieveWorkflow(await wakeTurn(run, [reply([text("Seen.")])])).getResult();
+        } finally {
+            view = EMPTY_PROJECT_VIEW;
+        }
+
+        const prompt = promptTextOf(current.calls[0]);
+        expect(prompt).toContain(`Source /project/${sourceId}`);
+        expect(prompt).toContain(`subtype-of-${sourceId}`);
+        expect(prompt).not.toContain("The data profile is not ready.");
+    });
+
     it("refuses a departure under fixed, a message to a step that the plan does not have, and an outcome before the steps ended, and records no decision", async () => {
         const run = await runOf(FIXED);
         await putRunItem(run, "step.failed", { stepId: "T2S1", error: "boom" });
@@ -418,7 +444,7 @@ describe("the ask of a run agent", () => {
         expect(rows).toEqual([{ pending_ask_id: null }]);
     });
 
-    it("waits past the deadline for an ask with no fallback, and takes the answer of a person", async () => {
+    it("waits past the deadline for an ask with no fallback, refuses the answer of another person, and takes the answer of the launcher", async () => {
         const run = await runOf(FIXED);
         await putRunItem(run, "step.reported", { stepId: "T2S1", reason: "Which organism?" });
         const turnId = await wakeTurn(run, [
@@ -441,8 +467,24 @@ describe("the ask of a run agent", () => {
         expect((await DBOS.getWorkflowStatus(turnId))?.status).toBe("PENDING");
         expect(await decisionKinds(run.runId)).toEqual(["run_ask_hard"]);
 
-        const answered = unwrapOrThrow(await answerRunAsk(rig.pool, kinds, { runId: run.runId, askId, reply: { kind: "answer", text: "Mouse." } }));
-        const later = unwrapOrThrow(await answerRunAsk(rig.pool, kinds, { runId: run.runId, askId, reply: { kind: "answer", text: "Human." } }));
+        // Only the launcher answers: the answer of another person is refused, and the ask stays open.
+        const other = makeSession({ user: "u-2" });
+        expect(
+            unwrapOrThrow(await answerRunAsk(rig.pool, kinds, { session: other, runId: run.runId, askId, reply: { kind: "answer", text: "Rat." } })),
+        ).toEqual({ kind: "refused" });
+        const { rows: stillOpen } = await rig.pool.query<{ pending_ask_id: string | null }>(
+            "SELECT pending_ask_id FROM cortex_analysis_threads WHERE thread_id = $1",
+            [run.runThreadId],
+        );
+        expect(stillOpen[0]?.pending_ask_id).toBe(askId);
+        expect(await decisionKinds(run.runId)).toEqual(["run_ask_hard"]);
+
+        const answered = unwrapOrThrow(
+            await answerRunAsk(rig.pool, kinds, { session: LAUNCHER, runId: run.runId, askId, reply: { kind: "answer", text: "Mouse." } }),
+        );
+        const later = unwrapOrThrow(
+            await answerRunAsk(rig.pool, kinds, { session: LAUNCHER, runId: run.runId, askId, reply: { kind: "answer", text: "Human." } }),
+        );
         await DBOS.retrieveWorkflow(turnId).getResult();
 
         expect(answered).toEqual({ kind: "applied", text: "Mouse." });
@@ -479,9 +521,11 @@ describe("the ask of a run agent", () => {
             fallbackOption: "a",
         });
 
-        const wrong = unwrapOrThrow(await answerRunAsk(rig.pool, kinds, { runId: run.runId, askId: ask.askId, reply: { kind: "option", id: "z" } }));
+        const wrong = unwrapOrThrow(
+            await answerRunAsk(rig.pool, kinds, { session: LAUNCHER, runId: run.runId, askId: ask.askId, reply: { kind: "option", id: "z" } }),
+        );
         expect(wrong).toEqual({ kind: "invalid", error: "The ask has no option z." });
-        unwrapOrThrow(await answerRunAsk(rig.pool, kinds, { runId: run.runId, askId: ask.askId, reply: { kind: "fallback" } }));
+        unwrapOrThrow(await answerRunAsk(rig.pool, kinds, { session: LAUNCHER, runId: run.runId, askId: ask.askId, reply: { kind: "fallback" } }));
         await DBOS.retrieveWorkflow(turnId).getResult();
 
         expect(toolResultsOf(current.calls[1]).a1).toContain("The user accepted the fallback.");
@@ -556,7 +600,7 @@ describe("the reply of a run agent to a chat", () => {
 });
 
 describe("the outcome of a run agent", () => {
-    it("persists an accepted synthesis and sends produced", async () => {
+    it("persists an accepted synthesis with its row in the file index of the project, and sends produced", async () => {
         const run = await runOf(FIXED);
         const [relative] = stepSummaryPaths(run.runId, "T2S1");
         const summaryPath = join(workspaceRoot, relative);
@@ -577,6 +621,13 @@ describe("the outcome of a run agent", () => {
         const outcome = await outcomeOf(run);
         expect(outcome).toMatchObject({ status: "produced", synthesisPath: `runs/${run.runId}/synthesis.json`, findings: [] });
         expect(await runOutcomeColumn(run.runThreadId)).toBe("produced");
+        const { rows } = await rig.pool.query<{ type: string; entry: string; project_id: string; owner_kind: string; run_id: string; description: string }>(
+            `SELECT f.type, f.entry, p.project_id, f.owner_kind, f.run_id, f.description
+             FROM cortex_file_index f JOIN cortex_file_index_projects p ON p.analysis_id = f.analysis_id WHERE f.analysis_id = $1`,
+            [run.analysisId],
+        );
+        expect(rows).toMatchObject([{ type: "synthesis", entry: `runs/${run.runId}/synthesis.json`, project_id: "p1", owner_kind: "run", run_id: run.runId }]);
+        expect(rows[0]?.description).toContain("Treatment changes 42 genes.");
     });
 
     it("gives a turn with no outcome after the steps ended its salvage, then sends failed", async () => {
@@ -677,7 +728,7 @@ describe("the ask of a step instance", () => {
             {
                 invocationId: "q1",
                 session: makeSession({
-                    scope: { kind: "analysis", analysisId: run.analysisId, threadId: stepThread },
+                    scope: { kind: "analysis", analysisId: run.analysisId, projectId: "p1", threadId: stepThread },
                     agentId: "analyst",
                     callPath: ["analyst"],
                 }),

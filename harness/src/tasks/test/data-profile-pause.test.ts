@@ -79,7 +79,7 @@ afterAll(async () => {
 function runSession(analysisId: string): RunSession {
     return {
         identity: { user: "u-1" },
-        scope: { kind: "analysis", analysisId },
+        scope: { kind: "analysis", analysisId, projectId: "p1" },
         provenance: { agentId: "data-profiler", callPath: ["data-profiler"] },
         runFrame: { runId: "data-profile", stepId: "profile" },
         auth: makeLocalAuth(),
@@ -135,7 +135,7 @@ const ACCEPTED_SUBMISSION = {
 async function waitForPause(analysisId: string, workflowId: string, timeoutMs = 15_000): Promise<PauseRecord> {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
-        const rows = (await queryPausesOfWork(pool, analysisId, workflowId))._unsafeUnwrap();
+        const rows = (await queryPausesOfWork(pool, { analysisId: analysisId }, workflowId))._unsafeUnwrap();
         const row = rows.find((candidate) => candidate.state === "paused");
         if (row !== undefined) return row;
         if (Date.now() > deadline) throw new Error(`timed out: the pause of ${workflowId}`);
@@ -159,8 +159,8 @@ describe("the data profile inside a workflow — a stop", () => {
         await waitForPause(analysisId, workflowId);
 
         const surface = createWork({ pool, ...WORK_DEPS, stopProfile: (id, workflow) => stopDataProfile({ pool }, id, workflow) });
-        const session = { identity: { user: "u-1" }, scope: { kind: "analysis" as const, analysisId }, auth: makeLocalAuth() };
-        const elsewhere = { ...session, scope: { kind: "analysis" as const, analysisId: "a-other" } };
+        const session = { identity: { user: "u-1" }, scope: { kind: "analysis" as const, analysisId, projectId: "p1" }, auth: makeLocalAuth() };
+        const elsewhere = { ...session, scope: { kind: "analysis" as const, analysisId: "a-other", projectId: "p1" } };
         expect(await surface.stop(elsewhere, workflowId)).toEqual({ kind: "not_found" });
         expect(await surface.stop(session, workflowId)).toMatchObject({ kind: "stopped", work: { workId: workflowId, kind: "profile" } });
 
@@ -168,7 +168,7 @@ describe("the data profile inside a workflow — a stop", () => {
         expect((await DBOS.getWorkflowStatus(workflowId))?.status).toBe("CANCELLED");
         const settled = (await loadDataProfileStatus(pool, analysisId))._unsafeUnwrap();
         expect(settled).toMatchObject({ status: "failed", error: DATA_PROFILE_STOPPED });
-        expect((await queryPausesOfWork(pool, analysisId, workflowId))._unsafeUnwrap()).toEqual([]);
+        expect((await queryPausesOfWork(pool, { analysisId: analysisId }, workflowId))._unsafeUnwrap()).toEqual([]);
         expect(await surface.list(analysisId)).toEqual([]);
         expect(revoked).toEqual(["data-profile-stopped"]);
     }, 30_000);
@@ -200,7 +200,7 @@ describe("the data profile inside a workflow — a suspend error of the profiler
         expect((await loadDataProfileStatus(pool, analysisId))._unsafeUnwrap()?.status).toBe("running");
         expect(revoked).toEqual([]);
 
-        const session = { identity: { user: "u-1" }, scope: { kind: "analysis" as const, analysisId }, auth: makeLocalAuth() };
+        const session = { identity: { user: "u-1" }, scope: { kind: "analysis" as const, analysisId, projectId: "p1" }, auth: makeLocalAuth() };
         expect(await createWork({ pool, ...WORK_DEPS }).resume(session, workflowId)).toEqual({ kind: "resumed", workflows: 1 });
         await handle.getResult();
 

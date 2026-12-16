@@ -40,7 +40,7 @@ import { constants, type Stats } from "node:fs";
 import { lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
 import { basename, dirname, join as joinPath, relative as relativePath, resolve as resolvePath, sep } from "node:path";
 
-import type { AgentSession } from "../../auth/types.js";
+import { analysisScopeOf, type AgentSession } from "../../auth/types.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { computeSha256 } from "../../lib/fs-helpers.js";
 import { tryFs, tryFsWrite } from "../../lib/fs-result.js";
@@ -50,7 +50,7 @@ import type { ProvenanceCollector } from "../../provenance/collector.js";
 import type { TemplateRender } from "../../provenance/types.js";
 import { bindSessionEmit, type ProvenanceSeam, type SessionProvenanceEvent } from "../../provenance/seam.js";
 import { syncWrittenFile, type SyncSessionFile } from "../../workspace/session-files.js";
-import { resolveForWrite, IMPORTS_ROOT, STAGED_INPUT_ROOT, type ResolveWorkspaceRoot } from "../../workspace/paths.js";
+import { resolveForWrite, HARNESS_PRIVATE_DIR, IMPORTS_ROOT, STAGED_INPUT_ROOT, type ResolveWorkspaceRoot } from "../../workspace/paths.js";
 
 /** Outcome of a confined write. Expected outcomes are data variants — never throws on them. */
 export type WriteFileResult =
@@ -165,7 +165,10 @@ const IMPORTS_REFUSAL: ReadOnlyRefusal = {
 };
 
 /** A directory that takes no write, and the refusal of a write under it. */
-type ReadOnlyDir = { readonly dir: string; readonly refusal: ReadOnlyRefusal };
+type ReadOnlyDir = { readonly dir: string; readonly refusal: ReadOnlyRefusal | typeof PRIVATE_DIR_REFUSAL };
+
+/** The refusal of a write that lands in the records of the harness: no agent and no script writes there. */
+const PRIVATE_DIR_REFUSAL = { status: "out_of_scope" } as const;
 
 /** True when `path` is `dir` or a path under it. */
 function isWithin(dir: string, path: string): boolean {
@@ -215,7 +218,7 @@ async function landBytes(
     stagingKey: string,
     beforeRename: (() => Promise<void>) | undefined,
     readOnlyDirs: readonly ReadOnlyDir[],
-): Promise<LandingStatus | ReadOnlyRefusal> {
+): Promise<LandingStatus | ReadOnlyDir["refusal"]> {
     unwrapOrThrow(await tryFsWrite("mutator.mkdirPrefix", () => mkdir(prefix, { recursive: true }), { path: prefix }));
     const realPrefix = unwrapOrThrow(await tryFs("mutator.realpathPrefix", () => realpath(prefix), { path: prefix }));
     const realReadOnly: ReadOnlyDir[] = [];
@@ -223,7 +226,7 @@ async function landBytes(
         const real = unwrapOrThrow(await tryFs<string | null>("mutator.realpathReadOnly", () => realpath(dir), { path: dir, onAbsent: () => null }));
         realReadOnly.push({ dir: real ?? joinPath(realPrefix, relativePath(prefix, dir)), refusal });
     }
-    const readOnlyRefusal = (path: string): ReadOnlyRefusal | undefined => realReadOnly.find(({ dir }) => isWithinAnyCase(dir, path))?.refusal;
+    const readOnlyRefusal = (path: string): ReadOnlyDir["refusal"] | undefined => realReadOnly.find(({ dir }) => isWithinAnyCase(dir, path))?.refusal;
 
     // Deepest existing ancestor of the target. The walk stops at the prefix,
     // which exists — the resolver already confined the lexical path under it.
@@ -368,7 +371,7 @@ export async function confinedWrite(args: {
 
     const confined: ConfinedWriteOk = { status: "ok", relative, agentPath, bytes };
     const { beforeLand } = args;
-    const readOnlyDirs: ReadOnlyDir[] = [];
+    const readOnlyDirs: ReadOnlyDir[] = [{ dir: resolvePath(args.workspaceRoot, HARNESS_PRIVATE_DIR), refusal: PRIVATE_DIR_REFUSAL }];
     if (args.refuseStagedInputs) {
         readOnlyDirs.push({ dir: resolvePath(args.workspaceRoot, STAGED_INPUT_ROOT), refusal: STAGED_INPUT_REFUSAL });
         readOnlyDirs.push({ dir: resolvePath(args.workspaceRoot, IMPORTS_ROOT), refusal: IMPORTS_REFUSAL });
@@ -468,7 +471,7 @@ export function createSessionWorkspaceMutator(deps: SessionWorkspaceMutatorDeps)
     const observe = bindSessionEmit(deps.provenance, logger);
     return {
         async writeFile({ path, content, toolName, invocationId, session, beforeLand }) {
-            const scope = session.scope;
+            const scope = analysisScopeOf(session.scope);
             const landedWrite = (landed: ConfinedWriteOk): LandedWrite => {
                 const record: WriteRecord = {
                     analysisId: scope.analysisId,

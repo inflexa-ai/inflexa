@@ -22,9 +22,9 @@
  * schema without a deliberate decision about whether the agent needs to see it.
  */
 
-import { DATA_PROFILE_ORIENTATION_MAX_CHARS, buildDataProfileOrientation } from "../app/data-profile-orientation.js";
+import { DATA_PROFILE_ORIENTATION_MAX_CHARS, buildSessionOrientation } from "../app/data-profile-orientation.js";
+import type { SessionProfiles } from "../app/session-profiles.js";
 import { WORKING_MEMORY_LIMITS, type WorkingMemory } from "../memory/working-memory.js";
-import type { DataProfileResult } from "../state/data-profile.js";
 import type { ResourceSpec } from "../config/resource-limits.js";
 import { renderDeparture } from "../execution/step-methods.js";
 import { isTemplateStep, stepTemplateOf, type AnalysisStep, type ClaimView } from "../schemas/workflow-state.js";
@@ -476,6 +476,14 @@ export function renderWorkspace(frame: WorkspaceFrame): string {
     );
 }
 
+/** The workspace of the profile of a source: its writable scratch, and the staged files of the source. */
+export function renderSourceWorkspace(frame: { readonly sourceId: string; readonly workingDir: string }): string {
+    return section(
+        "Workspace",
+        bullets([`Working directory (writable, your cwd): \`${frame.workingDir}\``, `Source files (read-only): \`/project/${frame.sourceId}/\`.`]),
+    );
+}
+
 /**
  * The state of the lease at the start of a step, or of a profile that holds no sandbox. Each starts with no machine,
  * thus the first look at the data runs on the host. A step sizes its own machine; a profile names its fixed size.
@@ -524,14 +532,15 @@ export function renderResources(resources: ResourceSpec | undefined): string {
 // ── (3) Data orientation ──────────────────────────────────────────────
 
 /**
- * What dataset the analysis is holding, projected from the persisted profile.
- * Absent or not-yet-profiled → `""`, and the agent falls back to its always-on
- * `inspect_data_profile` tool.
+ * What dataset the analysis is holding, projected from the persisted profiles that
+ * the session of the run reads: the profiles of the sources of its view, else the
+ * profile of the analysis. Absent or not-yet-profiled → `""`, and the agent falls
+ * back to its always-on `inspect_data_profile` tool.
  */
-export function renderOrientation(profile: DataProfileResult | null | undefined, analysisId: string): string {
-    if (!profile) return "";
-    const orientation = buildDataProfileOrientation(profile, analysisId, DATA_PROFILE_ORIENTATION_MAX_CHARS);
-    if (orientation.trim().length === 0) return "";
+export function renderOrientation(profiles: SessionProfiles | null | undefined): string {
+    if (!profiles) return "";
+    const orientation = buildSessionOrientation(profiles, DATA_PROFILE_ORIENTATION_MAX_CHARS);
+    if (orientation === undefined || orientation.trim().length === 0) return "";
     return section(
         "Data orientation",
         `${orientation}\n\nThis is a bounded projection. \`inspect_data_profile\` gives the full profile when this section does not answer a question about the data.`,
@@ -608,8 +617,8 @@ function renderHandoff(handoff: UpstreamHandoff): string {
 export type StepBriefing = {
     readonly step: AnalysisStep;
     readonly workspace: WorkspaceFrame;
-    /** The analysis's persisted data profile; `null` when never profiled or still pending. */
-    readonly profile: DataProfileResult | null;
+    /** The persisted data profiles that the session of the run reads; `null` when none was read. */
+    readonly profiles: SessionProfiles | null;
     /** The step's completed dependencies, in the plan's declared `depends_on` order. */
     readonly upstream: readonly UpstreamHandoff[];
     /** The goal and the constraints of the analysis, read from the working memory at dispatch. */
@@ -629,6 +638,8 @@ export type StepBriefing = {
      * service does not hold the template. Read only when `template` is absent.
      */
     readonly templateNotRetrieved?: string;
+    /** The project map of the session of the run. Absent when the view could not be resolved at dispatch. */
+    readonly projectMap?: string;
 };
 
 /**
@@ -646,8 +657,9 @@ export function composeStepBriefing(briefing: StepBriefing): string {
         renderTemplateContract(briefing.template),
         renderMemory(briefing.memory),
         renderWorkspace(briefing.workspace),
+        briefing.projectMap,
         renderSandbox(),
-        renderOrientation(briefing.profile, briefing.workspace.analysisId),
+        renderOrientation(briefing.profiles),
         renderUpstream(briefing.upstream),
     ]
         .filter(Boolean)

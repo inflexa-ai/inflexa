@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { link } from "node:fs/promises";
 
-import { classifyWithinRoot, writeFileWithinRoot } from "../fs-helpers.js";
+import { classifyWithinRoot, fileSystemNowMs, writeFileWithinRoot } from "../fs-helpers.js";
 
 describe("writeFileWithinRoot", () => {
     let root: string;
@@ -117,5 +117,17 @@ describe("classifyWithinRoot", () => {
         await mkdir(join(root, "runs", "r1", "s1"), { recursive: true });
         await symlink(realFile, inTreeLink);
         expect(await classifyWithinRoot(root, inTreeLink)).toBe("in");
+    });
+});
+
+describe("fileSystemNowMs", () => {
+    it("reads the change time of a probe that it removes, thus the directory keeps no file", async () => {
+        const dir = join(await mkdtemp(join(tmpdir(), "fs-clock-")), ".sandbox");
+        const before = Date.now();
+
+        const now = await fileSystemNowMs(dir);
+
+        expect(Math.abs(now - before)).toBeLessThan(5_000);
+        expect(await readdir(dir)).toEqual([]);
     });
 });

@@ -6,7 +6,7 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -27,9 +27,10 @@ import { dbosClientFor } from "../../execution/dbos-workflow-purger.js";
 import type { Connectable } from "../../lib/db-result.js";
 import type { Querier } from "../../state/db.js";
 import { queryPausesOfWork, type PauseRecord } from "../../state/paused-work.js";
-import { activeLease, readLease, type LeaseRecord } from "../../state/sandbox-leases.js";
+import { activeLease, openLeases, readLease, type LeaseRecord } from "../../state/sandbox-leases.js";
 import { presentAt } from "../../lib/present.js";
 import { tailWritePrefix } from "../../workspace/paths.js";
+import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../workspace/project-view.js";
 import type { SandboxClient } from "../client.js";
 import { leaseRecordTail } from "../lease-names.js";
 import { createSandboxLeases, type BoundLease, type LeaseBinding } from "../leases.js";
@@ -102,11 +103,15 @@ const client: SandboxClient = {
 /** The records of the module, thus a test reads what an operator sees. */
 const logs = createCapturingLogger();
 
+/** The view that the port gives each machine. A test sets it, and the next machine reads it. */
+let projectView: ProjectView = EMPTY_PROJECT_VIEW;
+
 const leases = createSandboxLeases({
     pool: lazyPool,
     client,
     resourcePolicy: { perStep: { maxCpu: 4, maxMemoryGb: 8, maxGpuCount: 0 }, budget: { cpu: 4, memoryGb: 8 } },
     resolveWorkspaceRoot: (id) => Promise.resolve(join(root, id)),
+    resolveProjectView: () => Promise.resolve(projectView),
     runAuthorizer: createLocalRunAuthorizer(),
     idlePeriodMs: 1_000,
     tickSeconds: 1,
@@ -119,9 +124,18 @@ const leases = createSandboxLeases({
 
 type Case = (lease: BoundLease) => Promise<unknown>;
 
+/** The source of a case of a source scope, with the root of the profile tree of the source. */
+type CaseSource = { readonly sourceId: string; readonly root: string };
+
 const cases = new Map<
     string,
-    { readonly run: Case; readonly analysisId: string; readonly parts: PausePart[]; readonly onSandboxWait?: LeaseBinding["onSandboxWait"] }
+    {
+        readonly run: Case;
+        readonly analysisId: string;
+        readonly source?: CaseSource;
+        readonly parts: PausePart[];
+        readonly onSandboxWait?: LeaseBinding["onSandboxWait"];
+    }
 >();
 
 const RUN_ID = "run-leases";
@@ -129,7 +143,7 @@ const RUN_ID = "run-leases";
 function sessionOf(analysisId: string): SpawnSession {
     return {
         identity: { user: "u-1" },
-        scope: { kind: "analysis", analysisId },
+        scope: { kind: "analysis", analysisId, projectId: "p1" },
         provenance: { agentId: "test-agent", callPath: ["test-agent"] },
         runFrame: { runId: RUN_ID, stepId: "s1" },
         auth: makeLocalAuth(),
@@ -140,10 +154,15 @@ const consumer = DBOS.registerWorkflow(
     async (caseId: string): Promise<unknown> => {
         const current = cases.get(caseId);
         if (current === undefined) throw new Error(`no case ${caseId}`);
+        const source = current.source;
         const lease = leases.bind({
             leaseKey: caseId,
-            session: sessionOf(current.analysisId),
-            work: { kind: "run", id: RUN_ID },
+            session:
+                source === undefined
+                    ? sessionOf(current.analysisId)
+                    : { ...sessionOf(current.analysisId), scope: { kind: "source", sourceId: source.sourceId } },
+            sourceRoot: source?.root,
+            work: source === undefined ? { kind: "run", id: RUN_ID } : { kind: "profile", id: caseId },
             emit: (part) => {
                 current.parts.push(part);
                 return Promise.resolve();
@@ -159,10 +178,11 @@ function start(
     analysisId: string,
     run: Case,
     onSandboxWait?: LeaseBinding["onSandboxWait"],
+    source?: CaseSource,
 ): { readonly caseId: string; readonly parts: PausePart[]; readonly result: Promise<unknown> } {
     const caseId = rig.nextWorkflowId("lease-consumer-");
     const parts: PausePart[] = [];
-    cases.set(caseId, { run, analysisId, parts, onSandboxWait });
+    cases.set(caseId, { run, analysisId, source, parts, onSandboxWait });
     const result = DBOS.startWorkflow(consumer, { workflowID: caseId })(caseId).then((handle) => handle.getResult());
     return { caseId, parts, result };
 }
@@ -186,6 +206,21 @@ async function leaseRow(leaseWorkflowId: string): Promise<LeaseRecord | undefine
 }
 
 const SMALL = { cpu: 1, memoryGb: 2 };
+
+async function openLeasesOf(pool: Querier): Promise<LeaseRecord[]> {
+    return (await openLeases(pool))._unsafeUnwrap();
+}
+
+/** Each lease row of a source, the released ones too. */
+async function readLeasesOfSource(pool: Pool, sourceId: string): Promise<LeaseRecord[]> {
+    const { rows } = await pool.query<{ lease_workflow_id: string }>("SELECT lease_workflow_id FROM cortex_sandbox_leases WHERE source_id = $1", [sourceId]);
+    const leases: LeaseRecord[] = [];
+    for (const row of rows) {
+        const lease = (await readLease(pool, row.lease_workflow_id))._unsafeUnwrap();
+        if (lease !== undefined) leases.push(lease);
+    }
+    return leases;
+}
 
 beforeAll(async () => {
     rig = await setupDbosForTests("sandbox_leases");
@@ -241,6 +276,73 @@ describe("a lease", () => {
                 () => "absent",
             ),
         ).toBe("absent");
+    }, 60_000);
+
+    it("writes a lease of a source scope with its source and its root, and a release removes its records from that root", async () => {
+        const sourceId = rig.nextWorkflowId("src-");
+        const sourceRoot = join(root, "sources", sourceId, "profile");
+        const otherRoot = join(root, "sources", "other");
+        await mkdir(join(root, "sources", sourceId, "files"), { recursive: true });
+        await mkdir(join(otherRoot, "files"), { recursive: true });
+        // The port of a profile gives its own source; the harness keeps that source only, and no other analysis.
+        projectView = {
+            project: {
+                sources: [
+                    { sourceId: "other", name: "other", root: { hostPath: otherRoot } },
+                    { sourceId, name: sourceId, root: { hostPath: join(root, "sources", sourceId) } },
+                ],
+            },
+            siblings: [{ analysisId: "B", name: "Cohort B" }],
+            readable: { kind: "all" },
+        };
+        // The root that the analysis resolver would give for the id: the lease of a source never uses it.
+        const decoy = tailWritePrefix({ workspaceRoot: join(root, sourceId), tail: leaseRecordTail("decoy") });
+        await mkdir(decoy, { recursive: true });
+        let records = "";
+        const run = start(
+            "unused",
+            async (lease) => {
+                const granted = await lease.acquire(SMALL);
+                const row = presentAt(
+                    (await openLeasesOf(livePool())).filter((each) => each.sourceId === sourceId),
+                    0,
+                );
+                records = tailWritePrefix({ workspaceRoot: sourceRoot, tail: leaseRecordTail(row.leaseKey) });
+                await mkdir(records, { recursive: true });
+                await lease.release();
+                return { granted, row };
+            },
+            undefined,
+            { sourceId, root: sourceRoot },
+        );
+
+        const outcome = await run.result;
+
+        expect(outcome).toMatchObject({
+            granted: { kind: "granted", size: SMALL },
+            row: { sourceId, rootPath: sourceRoot, workKind: "profile", workId: run.caseId },
+        });
+        projectView = EMPTY_PROJECT_VIEW;
+        expect(presentAt(backend.spawned, 0).session.scope).toEqual({ kind: "source", sourceId });
+        expect(presentAt(backend.spawned, 0).spec.readMounts).toEqual({
+            ownRoot: sourceRoot,
+            sources: [{ sourceId, hostPath: join(root, "sources", sourceId, "files") }],
+            siblings: [],
+        });
+        expect(
+            await stat(records).then(
+                () => "present",
+                () => "absent",
+            ),
+        ).toBe("absent");
+        expect(
+            await stat(decoy).then(
+                () => "present",
+                () => "absent",
+            ),
+        ).toBe("present");
+        const [released] = (await readLeasesOfSource(livePool(), sourceId)).filter((each) => each.state === "released");
+        expect(released?.leaseWorkflowId.startsWith(`sandboxlease-source:${sourceId}:`)).toBe(true);
     }, 60_000);
 
     it("ends the leases of an owner that a host cancels, while the owner still runs", async () => {
@@ -324,7 +426,7 @@ describe("the budget", () => {
 
 describe("the label gate", () => {
     async function pauseOf(analysisId: string): Promise<PauseRecord | undefined> {
-        const rows = (await queryPausesOfWork(livePool(), analysisId, RUN_ID))._unsafeUnwrap();
+        const rows = (await queryPausesOfWork(livePool(), { analysisId }, RUN_ID))._unsafeUnwrap();
         return rows.find((row) => row.state === "paused");
     }
 
@@ -356,7 +458,7 @@ describe("the label gate", () => {
             runCanceler: { cancel: () => Promise.reject(new Error("no run stops in this file")) },
             stopProfile: () => Promise.reject(new Error("no profile stops in this file")),
         });
-        const session = { identity: { user: "u-1" }, scope: { kind: "analysis" as const, analysisId }, auth: makeLocalAuth() };
+        const session = { identity: { user: "u-1" }, scope: { kind: "analysis" as const, analysisId, projectId: "p1" }, auth: makeLocalAuth() };
         expect(await work.resume(session, RUN_ID)).toEqual({ kind: "resumed", workflows: 1 });
 
         expect(await run.result).toEqual({ kind: "granted", size: SMALL });
@@ -379,6 +481,30 @@ describe("the label gate", () => {
         // The lease sends the refusal before it releases its row, thus the release lands after the reply.
         await until(async () => ((await leaseOf(run.caseId)) === undefined ? true : undefined), "the release of the refused lease");
         expect(run.parts).toEqual([]);
+    }, 60_000);
+
+    it("ends the lease of a source at a refusal with the suspend flag, because no person resumes the profile of a source", async () => {
+        const sourceId = rig.nextWorkflowId("src-");
+        const sourceRoot = join(root, "sources", sourceId, "profile");
+        await mkdir(join(root, "sources", sourceId, "files"), { recursive: true });
+        projectView = {
+            project: { sources: [{ sourceId, name: sourceId, root: { hostPath: join(root, "sources", sourceId) } }] },
+            siblings: [],
+            readable: { kind: "all" },
+        };
+        backend.refusals.push({ reason: "account_frozen", suspend: true });
+        const run = start("unused", (lease) => lease.acquire(SMALL), undefined, { sourceId, root: sourceRoot });
+
+        const outcome = await run.result;
+        projectView = EMPTY_PROJECT_VIEW;
+
+        expect(outcome).toEqual({ kind: "refused", reason: "account_frozen" });
+        expect(backend.spawned).toHaveLength(0);
+        expect((await queryPausesOfWork(livePool(), { sourceId }, run.caseId))._unsafeUnwrap()).toEqual([]);
+        await until(
+            async () => ((await readLeasesOfSource(livePool(), sourceId)).every((each) => each.state === "released") ? true : undefined),
+            "the release of the lease",
+        );
     }, 60_000);
 });
 

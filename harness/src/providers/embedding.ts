@@ -40,8 +40,8 @@ export type EmbeddingProviderDeps = {
     /**
      * Vector width the configured model emits, advertised on the returned
      * provider (see {@link EmbeddingProvider.dimensions}). Defaults to the
-     * default model's 1536 — a host wiring a non-default `model` must supply
-     * the matching width or the per-analysis index is created at the wrong size.
+     * default model's 1536 — a host wiring a non-default `model` supplies
+     * the matching width.
      */
     readonly dimensions?: number;
     readonly resolveRequestHeaders?: ResolveRequestHeaders;

@@ -46,6 +46,7 @@ const turn = DBOS.registerWorkflow(
                 const started = await runDataProfile(deps, {
                     auth: makeLocalAuth(),
                     analysisId: ANALYSIS_ID,
+                    projectId: "p1",
                     inputSummary: { count: 1, totalBytes: 1024, signature: { count: 1, digest: "d1" } },
                 });
                 return started.match(

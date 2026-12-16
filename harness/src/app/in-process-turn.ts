@@ -19,6 +19,7 @@ import { createConversationDisplayRecorder } from "../memory/conversation-displa
 import type { PromptCachePolicy } from "../providers/types.js";
 import type { AgentDefinition } from "../loop/types.js";
 import {
+    openScopeRefusal,
     prepareChatTurn,
     runOpenTurn,
     userTextOf,
@@ -157,6 +158,8 @@ export function inProcessChatTurns(deps: RunChatTurnDeps): ChatTurns {
     const turns = new Map<string, { readonly log: FrameLog; readonly controller: AbortController; readonly end: Promise<ChatTurnEnd | null> }>();
     return {
         async open(session, request) {
+            const scopeRefused = openScopeRefusal(session.scope, request.analysisId);
+            if (scopeRefused !== undefined) return { kind: "scope_refused", reason: scopeRefused };
             const opened = await openInProcessTurn(
                 deps,
                 {

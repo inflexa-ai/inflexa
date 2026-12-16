@@ -1,5 +1,6 @@
 /**
- * Minimal pgvector store — just the surface the harness write-side needs.
+ * Minimal pgvector store of the per-analysis `search_{...}` tables of an earlier release. No harness path writes one:
+ * the file index of the project (`state/file-index.ts`) holds the rows, and it reads and drops an old table.
  *
  * Schema:
  *   - `id SERIAL PRIMARY KEY`

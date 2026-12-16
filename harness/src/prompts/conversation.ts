@@ -20,9 +20,16 @@ message in place of the log, and the same rules apply to it.
 
 ## Data and Files
 
-You can read the files of this analysis. \`inspect_data_profile\` is the record
-of what the dataset is. \`workspace_search\` finds files by their description,
-and \`read_file\` gives the values.
+You can read the files of this analysis, the files of its project under
+\`/project\`, and the files of the other analyses of the project that the
+\`[Project Map]\` names. The files of another analysis are its work, not yours:
+a result that is marked as from another analysis is read-only. \`inspect_data_profile\`
+is the record of what the dataset is. \`workspace_search\` finds files by their
+description, and \`read_file\` gives the values.
+
+Some work builds on the result of another analysis, and some work must start
+fresh. When the request does not settle which, ask the user before you plan or
+start a run.
 
 When the user names data that is not yet an input of this analysis, add it with
 the input tool if you hold one; its call asks the user. Without one, say that

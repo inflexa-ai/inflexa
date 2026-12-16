@@ -53,6 +53,18 @@ describe("the revision rules ride the prior plan block", () => {
     });
 });
 
+describe("the planner prompt and other analyses", () => {
+    it("asks before it plans when the request does not settle whether to build on another analysis", () => {
+        const prompt = plannerSystemPrompt(plannerPrompt, "- agent-a: does a thing")
+            .split("\n")
+            .map((line) => line.trim())
+            .join(" ");
+        expect(prompt).toContain("Some work builds on the result of another analysis, and some work must start fresh.");
+        expect(prompt).toContain("When the request does not settle which, `ask` before you plan");
+        expect(prompt).not.toContain("/project/");
+    });
+});
+
 describe("plannerSystemPrompt", () => {
     it("puts the agents of the catalog after the body, thus a custom body keeps the list", () => {
         const prompt = plannerSystemPrompt("You plan lipidomics analyses.", "- lipid-analyst: lipids");

@@ -1,110 +1,160 @@
 /**
- * workspaceSearch tool — vector semantic search over the analysis workspace.
+ * workspace_search: the search over the file index of the project, within the view of the session.
  *
- * Dependency-bearing factory (see the harness-durable-runtime spec): the pgvector `Pool` and the
- * `EmbeddingProvider` are captured at construction; `execute` closes over
- * them — no ambient lookups, no global pool accessor.
+ * Dependency-bearing factory (see the harness-durable-runtime spec): the pool, the `EmbeddingProvider`, and the
+ * `ReadAccess` are captured at construction; `execute` closes over them — no ambient lookups, no global pool accessor.
  *
- * The per-analysis index is the `search_{analysisId}` table written by the
- * workflow's write-time indexing. A query embeds the search text and ranks
- * rows by cosine similarity. "Nothing indexed yet" (the index table does not
- * exist) is an expected outcome — an empty result list, not an error.
+ * An analysis session reads its own rows, the rows of each other analysis of its project that the readable set of its
+ * view holds, and the rows of the sources of its view. A source session reads the rows of its source. `ReadAccess`
+ * decides each hit with no byte read: it asks the port for the analyses of the hits that the list of the view does not
+ * name, it drops each hit whose analysis the view does not name, and it gives the marker of a hit of another analysis.
  */
 
-import { err, ok, okAsync } from "neverthrow";
-import type { QueryConfig } from "pg";
+import { ok, okAsync, type ResultAsync } from "neverthrow";
 import { z } from "zod";
 
+import type { AgentSession } from "../../auth/types.js";
 import type { EmbeddingProvider } from "../../providers/types.js";
-import { scopeResource } from "../../auth/types.js";
-import { tryQuery } from "../../lib/db-result.js";
+import { createNoopLogger } from "../../lib/console-logger.js";
+import type { LogFields, Logger } from "../../lib/logger.js";
 import { unwrapOrThrow } from "../../lib/result.js";
-import { parseUnknownRecord } from "../../lib/unknown-containers.js";
+import type { Querier } from "../../state/db.js";
+import {
+    FILE_INDEX_SEARCH_BOUND,
+    FILE_INDEX_TYPES,
+    searchFileIndex,
+    type FileIndexHit,
+    type FileIndexMatch,
+    type FileIndexReach,
+    type FileIndexType,
+} from "../../state/file-index.js";
+import type { ProjectViewFailure } from "../../workspace/project-view.js";
+import { PROJECT_ROOT, type FromAnalysis, type ReadAccess, type ReadDecision } from "../../workspace/read-access.js";
 import { defineTool, type Tool } from "../define-tool.js";
 
-/** pgvector / Postgres "undefined_table" — the index has no rows indexed yet. */
-const UNDEFINED_TABLE = "42P01";
+/** The types whose rows describe a pattern over many files, never one file. */
+const PATTERN_TYPES: ReadonlySet<FileIndexType> = new Set(["input-group", "input-dimension", "input-kind"]);
 
-/** True when a captured driver cause is the "undefined_table" SQLSTATE. */
-const UndefinedTableCause = z.object({ code: z.literal(UNDEFINED_TABLE) });
-
-function isUndefinedTable(cause: unknown): boolean {
-    return UndefinedTableCause.safeParse(cause).success;
-}
-
-function indexName(analysisId: string): string {
-    const name = `search_${analysisId.replaceAll("-", "_")}`;
-    if (!isSqlIdentifier(name)) {
-        throw new Error(`workspaceSearch: unusable analysis id "${analysisId}"`);
-    }
-    return name;
-}
-
-function isSqlIdentifier(name: string): boolean {
-    if (name.length === 0) return false;
-    const isLetterOrUnderscore = (char: string): boolean => (char >= "a" && char <= "z") || (char >= "A" && char <= "Z") || char === "_";
-    const isWordChar = (char: string): boolean => isLetterOrUnderscore(char) || (char >= "0" && char <= "9");
-    return isLetterOrUnderscore(name.charAt(0)) && Array.from(name).every(isWordChar);
-}
-
-/** Entry types that address a pattern spanning many files, never a single one. */
-const PATTERN_TYPES = new Set(["input-group", "input-dimension", "input-kind"]);
-
-/**
- * The workspace path a hit addresses, or `undefined` for a pattern entry. Resolved here,
- * once, across every index era — group/dimension/kind entries and previous-era entity
- * entries (`entity` in metadata) are patterns; everything else is a file whose path is
- * stamped in metadata or, on rows older than the stamp, is the id minus the resource
- * segment. The consumer branches on presence, nothing else.
- */
-export function fileTargetOf(id: string, metadata: unknown): string | undefined {
-    const meta = parseUnknownRecord(metadata) ?? {};
-    const type = typeof meta.type === "string" ? meta.type : undefined;
-    if (type !== undefined && PATTERN_TYPES.has(type)) return undefined;
-    if (type === "input" && meta.entity !== undefined) return undefined;
-    if (typeof meta.path === "string") return meta.path;
-    if (!id.startsWith("/")) return id;
-    const afterResource = id.indexOf("/", 1);
-    return afterResource === -1 ? id : id.slice(afterResource + 1);
-}
-
-/** One search-hit row, as the pgvector SELECT returns it. */
-type SearchHitRow = { id: string; score: number; metadata: unknown };
-
-/** One ranked entry the tool returns: the row plus the workspace path it addresses. */
-type WorkspaceSearchHit = { id: string; score: number; path: string | undefined; metadata: unknown };
+/** One hit as the agent reads it: the facts of a row, never its embedded text. */
+export type WorkspaceSearchHit = {
+    /** The path that the read tools take. Absent on a pattern. */
+    readonly path?: string;
+    /** The key of a pattern over many files, with the analysis or the source of its profile. */
+    readonly pattern?: string;
+    readonly analysisId?: string;
+    readonly sourceId?: string;
+    readonly type: FileIndexType;
+    readonly match: FileIndexMatch;
+    readonly score: number;
+    readonly description: string;
+    readonly bundleTitle?: string;
+    readonly runId?: string;
+    readonly stepId?: string;
+    readonly stepTitle?: string;
+    readonly sizeBytes?: number;
+    readonly dataType?: string;
+    readonly format?: string;
+    /** Present on a hit of another analysis. */
+    readonly fromAnalysis?: FromAnalysis;
+    /** The facts of a pattern: its count, its path pattern, its slots. */
+    readonly facts?: Readonly<Record<string, unknown>>;
+};
 
 type WorkspaceSearchOutput = { results: WorkspaceSearchHit[] };
 
 const WorkspaceSearchInputSchema = z.object({
-    query: z.string().min(1).describe("What to search for, in natural language"),
+    query: z.string().trim().min(1).describe("What to search for: what the data is, in natural language, or a part of a path, or a column name"),
     type: z
-        .enum(["input-group", "input-dimension", "input", "input-kind", "output", "summary", "synthesis"])
+        .enum(FILE_INDEX_TYPES)
         .optional()
         .describe(
             'Restrict results to one entry type: "input-group" (a group of input files that the profiler declared, with its count, display pattern, and slots), ' +
                 '"input-dimension" (something that varies across the dataset, with its observations), "input" (one input file that the profiler annotated), ' +
                 '"output" (a file that a step produced), "summary" (the summary of a step), "synthesis" (the synthesis of a run), and "input-kind" (a repeating set, on an older profile).',
         ),
+    includeRaw: z
+        .boolean()
+        .optional()
+        .describe("Also give raw files, for example logs and serialized objects. The search leaves them out unless you set this."),
     limit: z.number().int().min(1).max(50).default(8).describe("Maximum number of results to return"),
 });
 
-/** What the workspace search reads of the pool: its one row-reading query. A real `Pool` satisfies it. */
-export type WorkspaceSearchQuerier = {
-    query(queryTextOrConfig: string | QueryConfig, values?: unknown[]): Promise<{ rows: SearchHitRow[]; rowCount: number | null }>;
+/** The rows that the view of a session holds. */
+function reachOf(readAccess: ReadAccess, session: AgentSession): ResultAsync<FileIndexReach, ProjectViewFailure> {
+    const scope = session.scope;
+    if (scope.kind === "source") return okAsync({ kind: "source", sourceId: scope.sourceId });
+    return readAccess.view(session).map((view) => ({
+        kind: "analysis",
+        projectId: scope.projectId,
+        analysisId: scope.analysisId,
+        readable: view.readable,
+        sourceIds: (view.project?.sources ?? []).map((source) => source.sourceId),
+    }));
+}
+
+/** The owner of the rows of a reach, as the fields of a log record. */
+function reachFields(reach: FileIndexReach): LogFields {
+    return reach.kind === "source" ? { sourceId: reach.sourceId } : { projectId: reach.projectId, analysisId: reach.analysisId };
+}
+
+/** The path that decides a hit: the file of a row, or the root of the owner of a pattern. */
+function decidedPathOf(hit: FileIndexHit): string {
+    const root = hit.owner.kind === "analysis" ? `/${hit.owner.analysisId}` : `${PROJECT_ROOT}/${hit.owner.sourceId}`;
+    return PATTERN_TYPES.has(hit.type) ? root : `${root}/${hit.entry}`;
+}
+
+function hitView(hit: FileIndexHit, decided: Extract<ReadDecision, { kind: "ok" }>): WorkspaceSearchHit {
+    const pattern = PATTERN_TYPES.has(hit.type);
+    const place: Pick<WorkspaceSearchHit, "path" | "pattern" | "analysisId" | "sourceId"> = !pattern
+        ? { path: decided.canonical }
+        : hit.owner.kind === "analysis"
+          ? { pattern: hit.entry, analysisId: hit.owner.analysisId }
+          : { pattern: hit.entry, sourceId: hit.owner.sourceId };
+    return {
+        ...place,
+        type: hit.type,
+        match: hit.match,
+        score: hit.score,
+        description: hit.description,
+        bundleTitle: hit.bundleTitle ?? undefined,
+        runId: hit.runId ?? undefined,
+        stepId: hit.stepId ?? undefined,
+        stepTitle: hit.stepTitle ?? undefined,
+        sizeBytes: hit.sizeBytes ?? undefined,
+        dataType: hit.dataType ?? undefined,
+        format: hit.format ?? undefined,
+        fromAnalysis: decided.fromAnalysis,
+        facts: pattern ? (hit.details ?? undefined) : undefined,
+    };
+}
+
+export type WorkspaceSearchOpts = {
+    readonly logger?: Logger;
+    /**
+     * The most rows that one search ranks with no warning. Absent: {@link FILE_INDEX_SEARCH_BOUND}, the bound of the spec.
+     * No embedder sets it: a test sets a small bound to cross it with a few rows.
+     */
+    readonly rowBound?: number;
 };
 
 export function createWorkspaceSearchTool(
-    pool: WorkspaceSearchQuerier,
+    pool: Querier,
     embedding: EmbeddingProvider,
+    readAccess: ReadAccess,
+    opts: WorkspaceSearchOpts = {},
 ): Tool<z.infer<typeof WorkspaceSearchInputSchema>, WorkspaceSearchOutput> {
+    const logger = (opts.logger ?? createNoopLogger()).named("workspace-search");
+    const rowBound = opts.rowBound ?? FILE_INDEX_SEARCH_BOUND;
     return defineTool({
         id: "workspace_search",
         concurrent: true,
         description:
-            "Semantic search over the analysis workspace. It returns the nearest entries with their descriptions and metadata, up to `limit`; read a file separately to see its contents. " +
-            "`score` is the cosine similarity, and a low score is a weak match, not a hit. An empty result means that nothing of that type is indexed yet. " +
-            "A hit with a `path` is a file. A hit without one is a pattern over many files (a group, a dimension): use its metadata, then list the tree for its members. " +
+            "Search the files that you can read: the files of this analysis, the outputs of the other analyses of the project, and the project files. " +
+            "A query that is a part of a path (`match`: `path`) or a column name of a table (`match`: `column`) comes first, then the nearest entries by meaning (`match`: `semantic`), up to `limit`. " +
+            "Each hit gives the facts of a file: its description, type, size, and the run and step that made it; read the file separately to see its contents. " +
+            "`score` is the cosine similarity, and a low score on a semantic hit is a weak match, not a hit. An empty result means that nothing of that type is indexed yet. " +
+            "A hit with `fromAnalysis` is an output of another analysis. Raw files are left out unless you set `includeRaw`. " +
+            "A hit with a `path` is a file. A hit without one is a pattern over many files (a group, a dimension): use its facts, then list the tree for its members. " +
             "Most input files have no entry of their own: find them through their group and the listing tools.",
         inputSchema: WorkspaceSearchInputSchema,
         view: {
@@ -113,47 +163,20 @@ export function createWorkspaceSearchTool(
             error: true,
         },
         describeCall: ({ query, type }) => (type === undefined ? query : `${query} (${type})`),
-        execute: async ({ query, type, limit }, ctx) => {
+        execute: async ({ query, type, includeRaw, limit }, ctx) => {
             const [vector] = unwrapOrThrow(await embedding.embed([query], ctx.session));
             if (!vector) return ok({ results: [] });
 
-            const table = indexName(scopeResource(ctx.session.scope).resourceId);
-            const literal = `[${vector.join(",")}]`;
-            const values: unknown[] = [literal, limit];
-            let filter = "";
-            if (type) {
-                values.push(type);
-                filter = `WHERE metadata->>'type' = $3`;
-            }
-
-            const rows = unwrapOrThrow(
-                await tryQuery("workspaceSearch.query", async () => {
-                    const result = await pool.query(
-                        `SELECT vector_id AS id,
-                    1 - (embedding <=> $1::vector) AS score,
-                    metadata
-             FROM "${table}"
-             ${filter}
-             ORDER BY embedding <=> $1::vector
-             LIMIT $2`,
-                        values,
-                    );
-                    return result.rows;
-                }).orElse((e) =>
-                    // "Nothing indexed yet" — the per-analysis index table does not
-                    // exist. That is absence, not a failure: recover into ok([]).
-                    isUndefinedTable(e.cause) ? okAsync([]) : err(e),
-                ),
+            const reach = unwrapOrThrow(await reachOf(readAccess, ctx.session));
+            const { hits, ranked } = unwrapOrThrow(
+                await searchFileIndex(pool, { reach, vector, text: query, limit, includeRaw, types: type === undefined ? undefined : [type] }),
             );
+            if (ranked > rowBound) logger.warn(`a search ranks more rows than the bound of ${rowBound}`, { rows: ranked, ...reachFields(reach) });
+            const decisions = unwrapOrThrow(await readAccess.allows(ctx.session, hits.map(decidedPathOf)));
             return ok({
-                results: rows.map((r) => {
-                    const path = fileTargetOf(r.id, r.metadata);
-                    return {
-                        id: r.id,
-                        score: r.score,
-                        path,
-                        metadata: r.metadata,
-                    };
+                results: hits.flatMap((hit, index) => {
+                    const decided = decisions[index];
+                    return decided?.kind === "ok" ? [hitView(hit, decided)] : [];
                 }),
             });
         },

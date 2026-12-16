@@ -176,7 +176,7 @@ function recordingAuthorizer(): {
             inputs.push(input);
             return okAsync<RunSession, GateFailure>({
                 identity: { user: "u-1" },
-                scope: { kind: "analysis", analysisId: "a1" },
+                scope: { kind: "analysis", analysisId: "a1", projectId: "p1" },
                 provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
                 runFrame: { runId: "run-test" },
                 auth: makeLocalAuth(),
@@ -246,7 +246,7 @@ function toolWithWorkflow(
 function fakeContext(invocationId = "tool-call-1", emitted: unknown[] = []): ToolContext {
     const session: RequestSession = {
         identity: { user: "user-1" },
-        scope: { kind: "analysis", analysisId: ANALYSIS_ID, threadId: "thread-1" },
+        scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1", threadId: "thread-1" },
         provenance: { agentId: "conversation-agent", callPath: [] },
         auth: makeLocalAuth(),
     };
@@ -655,6 +655,23 @@ describe("createExecuteAnalysisTool ad hoc mode", () => {
         )._unsafeUnwrap();
 
         expect(presentGet(runs, launched.runId, "the launched run").user_id).toBe("user-1");
+    });
+
+    it("refuses a launch whose scope holds a refused id, and reserves no run", async () => {
+        const { pool, runs } = statefulAdHocPool();
+        const tool = executeAnalysisTool({
+            pool,
+            runAuthorizer: recordingAuthorizer().authorizer,
+            runLauncher: fakeLauncher().launcher,
+            executeAnalysisWorkflow: () => Promise.reject(new Error("launch seam should be used")),
+        });
+        const context = fakeContext("call-refused");
+        const refused = { ...context, session: { ...context.session, scope: { kind: "analysis" as const, analysisId: ANALYSIS_ID, projectId: "../p2" } } };
+
+        await expect(
+            tool.execute({ mode: "adhoc", title: AD_HOC_TITLE, request: "Compare marker expression between these clusters" }, refused),
+        ).rejects.toThrow("The run was refused: the projectId of the scope is not a safe id.");
+        expect(runs.size).toBe(0);
     });
 
     it("runs the named agent, and treats a deliberate identical re-call with a new tool invocation id as a new run", async () => {
@@ -1330,7 +1347,7 @@ describe("the launch of a stored plan, over a real database", () => {
 
         it("makes the run agent thread with the run, and a launch with no thread subscribes nobody", async () => {
             await seedPlan(validPlan);
-            const plansPage: RequestSession = { ...session(), scope: { kind: "analysis", analysisId: ANALYSIS_ID } };
+            const plansPage: RequestSession = { ...session(), scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1" } };
 
             const launch = (await launchPlanRun(deps(), { session: plansPage, planId: PLAN_ID }))._unsafeUnwrap();
 

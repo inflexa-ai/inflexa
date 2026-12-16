@@ -105,6 +105,11 @@ before relying on it.
   annotation rather than the run. The distinction is whether the research question
   survives without it — not whether the step does.
 
+### Other Analyses of the Project
+A step can read the files of the other analyses of the project. Some work builds
+on the result of another analysis, and some work must start fresh. When the request does not settle which, \`ask\` before you plan: the
+answer decides whether a step reads that result or computes it again.
+
 ### Available Packages
 A step can only use what the package pool holds — nothing enters the pool at run
 time. A step that names a package the pool does not hold cannot run, and the user

@@ -12,6 +12,7 @@ import type { CallLock } from "../loop/call-lock.js";
 import type { AgentInstance, InstanceKind, StartableKind } from "../state/agent-instances.js";
 import type { Querier } from "../state/db.js";
 import { defineTool, type Tool, type ToolContext, type ToolError } from "./define-tool.js";
+import type { AgentSession } from "../auth/types.js";
 
 /** What a parent gives a new agent: the brief, and for a planner the request of the user in the words of the user. */
 export type AgentStart = { readonly brief: string; readonly request?: string };
@@ -36,7 +37,12 @@ export type AgentRole = {
 export type AgentToolsDeps = {
     readonly roles: readonly AgentRole[];
     /** The instances of the threads and the pool of their rows. Absent: a start runs the agent in the call, and `send_to_agent` is absent. */
-    readonly instances?: { readonly instances: AgentInstances; readonly pool: Querier };
+    readonly instances?: {
+        readonly instances: AgentInstances;
+        readonly pool: Querier;
+        /** Why a message of the session cannot reach the run agent of a run, or `undefined` when it can. */
+        readonly admitToRun?: (session: AgentSession, runId: string) => Promise<string | undefined>;
+    };
     /** The order of the calls of one reply that start a child. One lock serves both tools. */
     readonly order: CallLock;
 };

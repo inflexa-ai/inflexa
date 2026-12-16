@@ -16,7 +16,7 @@
  *  6. `reconcile + register`— write artifact manifest entries to cortex_artifacts.
  *  7. `syncArtifacts`       — register provenance + upload missing file_ids
  *                             via the managed root (scoped to this run+step).
- *  8. `vector-index`        — index file descriptions + summary into pgvector.
+ *  8. `vector-index`        — index the files and the summary into the file index of the project.
  *  9. `sandbox.release`     — release the lease, which removes its machine.
  * 10. `mark-terminal`       — write the final status, emit `data-step-activity`
  *                             onto the parent's DBOS stream.
@@ -48,6 +48,7 @@ import { catalogOf, type CatalogServices, type OwnedCatalog } from "../catalog/e
 import { ownerOf } from "../catalog/owner.js";
 import type { StepSetupSnapshot } from "../catalog/snapshot.js";
 import { unwrapOrThrow } from "../lib/result.js";
+import type { ProjectView } from "../workspace/project-view.js";
 import type { AgentDefinition, EmitFn, LoopMessage } from "../loop/types.js";
 import { maskExcept } from "../loop/call-policy.js";
 import { runLoop, runWithSalvage, withRunScript, type LoopStep } from "../loop/run-loop.js";
@@ -75,7 +76,8 @@ import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 import type { StepSummary } from "../schemas/step-summary.js";
 import type { SandboxLeases } from "../sandbox/leases.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
-import { STEP_SUMMARY_FILE, STEP_WORK_DIR, type ResolveWorkspaceRoot } from "../workspace/paths.js";
+import { HARNESS_PRIVATE_DIR, STEP_SUMMARY_FILE, STEP_WORK_DIR, type ResolveWorkspaceRoot } from "../workspace/paths.js";
+import { fileSystemNowMs } from "../lib/fs-helpers.js";
 import { renderTurnBudget } from "../prompts/briefing.js";
 import type { ArtifactRegistry } from "../execution/artifact-registry.js";
 import { walkStepArtifacts } from "../execution/post-step.js";
@@ -117,6 +119,8 @@ export type SandboxStepInput = {
     readonly analysisId: string;
     readonly runId: string;
     readonly stepId: string;
+    /** The name of the step in its plan: the step title of the index rows of its files. Absent in the input of a step that started before the field. */
+    readonly title?: string;
     readonly agentId: string;
     /**
      * The setup of the agent of the step in the snapshot of its run: the identity with the prompt, the attachments, the
@@ -276,7 +280,7 @@ export type SandboxStepDeps = {
     readonly toolOutputStore?: ToolOutputStore;
     /** Drives the agent loop and the post-step follow-up requests. */
     readonly provider: ChatProvider;
-    /** Write-side embedder for the post-step vector index. */
+    /** Write-side embedder for the post-step file index. */
     readonly embedding: EmbeddingProvider;
     /** The sandbox module. The step binds its lease, and releases it at the end. */
     readonly leases: SandboxLeases;
@@ -292,10 +296,7 @@ export type SandboxStepDeps = {
     readonly runAuthorizer: RunAuthorizer;
     /** The ask ledger. A call of the step agent that needs an approval waits for the answer of the user. Absent: each such call is denied. */
     readonly askGateway?: AskGateway;
-    /**
-     * No longer read by the step body; kept because `src/index.ts` exports
-     * this type and an embedder builds it as an object literal.
-     */
+    /** The read access of the step: the step body resolves the read view of the step at its start with it. */
     readonly workspaceFs: WorkspaceFilesystem;
     /** Workspace-root resolution seam (see workspace/paths.ts). */
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
@@ -335,6 +336,10 @@ export type PostStepContext = {
     readonly stepDir: string;
     /** Same step-scoped collector the agent loop fed each exec frame into. */
     readonly lineageCollector: ProvenanceCollector;
+    /** The start of the step on the clock of the file system of the analysis trees, in epoch milliseconds. */
+    readonly startedAtFsMs: number;
+    /** The read view of the step at its start, which bounds the reads beyond the own tree that keep their edge. */
+    readonly startView: ProjectView;
 };
 
 // ── Helpers ───────────────────────────────────────────────────────────
@@ -426,8 +431,10 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
     const startedAt = await DBOS.now();
 
     // (1) mark-running — also persists the level (cortex_step_executions.wave)
-    // and child_workflow_id (cortex_step_executions.child_workflow_id).
-    await DBOS.runStep(
+    // and child_workflow_id (cortex_step_executions.child_workflow_id). Its output is the start of the step on the clock
+    // of the file system of the analysis trees, which the reconcile compares with the change time of a file of another
+    // analysis. The step output holds it, thus no agent can move it.
+    const startedAtFsMs = await DBOS.runStep(
         async () => {
             const { identity } = input.setup;
             unwrapOrThrow(
@@ -442,9 +449,11 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
                     promptHash: identity.promptHash,
                 }),
             );
+            return fileSystemNowMs(join(await deps.resolveWorkspaceRoot(input.analysisId), HARNESS_PRIVATE_DIR));
         },
         { name: "mark-running" },
     );
+    const startView = await DBOS.runStep(async () => unwrapOrThrow(await deps.workspaceFs.readAccess.view(input.runSession)), { name: "read-view" });
 
     // The workflow is the one turn of the step instance: it claims the thread of the step, and it releases it at its end.
     const stepInstance = await beginStepInstance(deps, input, childWorkflowId);
@@ -868,6 +877,8 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         fileMetadata,
         stepDir,
         lineageCollector,
+        startedAtFsMs,
+        startView,
     };
 
     await emitActivity("generating-metadata", "Describing output files");

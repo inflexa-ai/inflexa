@@ -117,6 +117,36 @@ export type {
 } from "./data-profile.js";
 
 export {
+    claimSourceProfile,
+    completeEmptySourceProfile,
+    completeSourceProfile,
+    deleteSourceProfiles,
+    failSourceProfile,
+    readSourceProfiles,
+    reclaimSourceProfile,
+    reconcileOrphanedSourceProfiles,
+    requestSourceProfile,
+    SOURCE_PROFILE_CLAIM_GRACE_MS,
+} from "./source-profiles.js";
+export type { SourceProfile, SourceProfileLifecycleStatus, SourceProfileTerminalWrite } from "./source-profiles.js";
+
+export {
+    clearSourceFileHashes,
+    deleteSourceFiles,
+    deleteSourceFilesOfSource,
+    deleteSourceFilesOfSources,
+    listStoredSourceIds,
+    readSourceFilePage,
+    readSourceFiles,
+    readSourceFilesStagedBefore,
+    SOURCE_FILE_PAGE_PATHS,
+    STORED_SOURCE_ID_PAGE_MAX,
+    summarizeSourceFiles,
+    writeSourceFiles,
+} from "./source-files.js";
+export type { SourceFileKey, SourceFileRecord, SourceFilesSummary, StagedBeforeRecord, StagedFile } from "./source-files.js";
+
+export {
     queryRunCountsByAnalyses,
     queryThreadCountsByAnalyses,
     queryDataProfileStatusByAnalyses,

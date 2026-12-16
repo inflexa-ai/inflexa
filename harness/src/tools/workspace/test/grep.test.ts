@@ -8,6 +8,8 @@ import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { createWorkspaceFilesystem, type WorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { GREP_LIMITS, createGrepTool } from "../grep.js";
 import { presentAt, presentGet } from "../../../lib/present.js";
+import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
+import { ownTarget, refusingReadAccess } from "../../../workspace/__fixtures__/read-access.js";
 
 type FakeTree = {
     /** path → file content (utf8). Path is workspace-relative. */
@@ -18,6 +20,7 @@ type FakeTree = {
 
 function fakeFs(tree: FakeTree): WorkspaceFilesystem {
     return {
+        readAccess: refusingReadAccess,
         stat({ path }) {
             if (path in tree.files) return okAsync({ kind: "ok", type: "file", size: presentGet(tree.files, path).length });
             if (path in tree.dirs) return okAsync({ kind: "ok", type: "directory", size: 0 });
@@ -31,7 +34,7 @@ function fakeFs(tree: FakeTree): WorkspaceFilesystem {
         readFile({ path }) {
             const content = tree.files[path];
             if (content === undefined) return okAsync({ kind: "not_found" });
-            return okAsync({ kind: "ok", content: Buffer.from(content), truncated: false });
+            return okAsync({ kind: "ok", content: Buffer.from(content), truncated: false, target: ownTarget(path) });
         },
         readBytes() {
             return okAsync({ kind: "not_found" });
@@ -100,6 +103,7 @@ describe("createGrepTool", () => {
 
     it("returns out_of_scope when the seam rejects the path", async () => {
         const fs: WorkspaceFilesystem = {
+            readAccess: refusingReadAccess,
             stat() {
                 return okAsync({ kind: "out_of_scope" });
             },
@@ -133,7 +137,10 @@ describe("createGrepTool", () => {
             await writeFile(join(stepDir, "clean.txt"), "no match here\n");
             await symlink(secret, join(stepDir, "leak.txt"));
 
-            const realFs = createWorkspaceFilesystem({ resolveWorkspaceRoot: (id) => Promise.resolve(join(sessions, id)) });
+            const realFs = createWorkspaceFilesystem({
+                resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                resolveWorkspaceRoot: (id) => Promise.resolve(join(sessions, id)),
+            });
             const tool = createGrepTool(realFs);
             const { ctx } = makeToolContext();
 

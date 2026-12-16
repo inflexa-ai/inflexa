@@ -28,9 +28,14 @@ import PQueue from "p-queue";
 import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 import type { ProvenanceCollector } from "../provenance/collector.js";
 import type { InputRef } from "../provenance/types.js";
+import type { Querier } from "../state/db.js";
+import { readSourceFilesStagedBefore } from "../state/source-files.js";
+import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
+import type { ProjectView } from "../workspace/project-view.js";
+import { openOtherAnalysisFile } from "../workspace/read-access.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
-import { classifyWithinRoot, computeSha256File, hasValidContentHash } from "../lib/fs-helpers.js";
+import { classifyWithinRoot, computeSha256File, computeSha256Handle, hasValidContentHash } from "../lib/fs-helpers.js";
 import { recordArtifactReconcileDropped, recordLineageInputDropped } from "../lib/metrics.js";
 import { errnoOf } from "../lib/fs-result.js";
 import { presentAt } from "../lib/present.js";
@@ -50,12 +55,28 @@ export type ReconcileManifestInput = {
     manifest: ArtifactManifestEntry[];
     /** Collector backing the manifest; mutated to reflect drops/rehashes. */
     collector: ProvenanceCollector;
+    /** What attests a read beyond the own tree: a staged file of the project, or a file of another analysis. */
+    beyond: BeyondReads;
     /**
      * Operational logging seam; omitted falls back to no-op. What this records
      * — which entry or input was dropped, which input could not be hashed — is
      * the sole account of why lineage changed or a step died.
      */
     logger?: Logger;
+};
+
+export type BeyondReads = {
+    /** The pool of the staging records of the project files. */
+    readonly pool: Querier;
+    /**
+     * The read view of the step, resolved at its start. Each read that the reconcile attests passed the access of the
+     * step already, thus the reconcile asks the port for no view, and this view bounds the reads that keep their edge.
+     */
+    readonly view: ProjectView;
+    /** Gives the tree of another analysis, which the attestation opens a file below. */
+    readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
+    /** The start of the step on the clock of the file system of the analysis trees, in epoch milliseconds. */
+    readonly startedAtFsMs: number;
 };
 
 export type ReconcileManifestResult = {
@@ -132,7 +153,7 @@ export async function reconcileManifestWithDisk(input: ReconcileManifestInput): 
         reconciled.push({ ...entry, hash, size: info.size });
     }
 
-    await fillInputHashesFromDisk(collector, workspaceRoot, resourceId, runId, stepId, agentId, logger);
+    await fillInputHashesFromDisk(collector, workspaceRoot, resourceId, runId, stepId, agentId, logger, input.beyond);
 
     return { manifest: reconciled, droppedCount };
 }
@@ -179,9 +200,12 @@ async function fillInputHashesFromDisk(
     stepId: string,
     agentId: string,
     logger: Logger,
+    beyond: BeyondReads,
 ): Promise<void> {
     const resourceRoot = path.resolve(workspaceRoot);
     const toHash: { readonly ref: InputRef; readonly hostPath: string; readonly info: Stats; readonly attestation: Record<string, unknown> }[] = [];
+    const projectReads: BeyondRead[] = [];
+    const otherAnalysisReads: BeyondRead[] = [];
     let statFailure: { readonly cause: unknown; readonly fields: Record<string, unknown> } | undefined;
 
     for (const ref of collector.getTrackedInputs()) {
@@ -194,7 +218,16 @@ async function fillInputHashesFromDisk(
         // the site and the offending ref HERE is the only account of why a step
         // died — or of which edge its lineage lost. The read's `source` in
         // particular says whether the step declared this input at all.
-        const attestation = { path: ref.path, source: ref.source, refRunId: ref.runId, refStepId: ref.stepId };
+        const attestation = { path: ref.path, source: ref.source, refRunId: ref.runId, refStepId: ref.stepId, refAnalysisId: ref.analysisId };
+
+        if (ref.source === "project") {
+            projectReads.push({ ref, attestation });
+            continue;
+        }
+        if (ref.analysisId !== undefined && ref.analysisId !== resourceId) {
+            otherAnalysisReads.push({ ref, attestation });
+            continue;
+        }
 
         // `ref.path` is the absolute container path `/{resourceId}/...`; strip the
         // mount segment and map the tail onto the host workspace root. `path.join`
@@ -266,6 +299,16 @@ async function fillInputHashesFromDisk(
         toHash.push({ ref, hostPath, info, attestation });
     }
 
+    await attestProjectReads(
+        projectReadsInView(projectReads, beyond.view, collector, agentId, logger),
+        beyond.pool,
+        { runId, stepId },
+        collector,
+        agentId,
+        logger,
+    );
+    await attestOtherAnalysisReads(otherAnalysisReads, beyond, collector, agentId, logger);
+
     const queue = new PQueue({ concurrency: INPUT_HASH_WIDTH });
     // Two refs to one file in this step share one read.
     const inFlight = new Map<string, Promise<string>>();
@@ -297,6 +340,120 @@ async function fillInputHashesFromDisk(
     if (statFailure !== undefined) {
         logger.error("cannot attest input — stat failed", statFailure.fields);
         throw statFailure.cause;
+    }
+}
+
+/** A read beyond the own tree, with the fields of its log records. */
+type BeyondRead = { readonly ref: InputRef; readonly attestation: Record<string, unknown> };
+
+/**
+ * The project reads whose source the read view of the start of the step holds. A record of a source outside the view
+ * must not give its hash to the step, thus each other read loses its edge with a warning.
+ */
+function projectReadsInView(reads: readonly BeyondRead[], view: ProjectView, collector: ProvenanceCollector, agentId: string, logger: Logger): BeyondRead[] {
+    const held = new Set(view.project?.sources.map((source) => source.sourceId));
+    return reads.filter((read) => {
+        // The canonical path is `/project/{sourceId}/{path in source}`.
+        if (held.has(read.ref.path.split("/")[2] ?? "")) return true;
+        logger.warn("dropping a project input outside the read view of the step", { ...read.attestation, dropSite: "project-out-of-view" });
+        recordLineageInputDropped({ agentId, reason: "project-out-of-view" });
+        collector.dropInput(read.ref);
+        return false;
+    });
+}
+
+/**
+ * Attest each read of a project file with the staging record of its path, and read no byte of the file. A record
+ * names the bytes at its path only when it has a hash and it was staged before the start of the step, on the clock of
+ * the database. Each other read loses its edge with a warning: no record, a staging in flight, or a staging during the
+ * step. A failed query of the records fails the reconcile, the same as a failed stat of an input of the own tree.
+ */
+async function attestProjectReads(
+    reads: readonly BeyondRead[],
+    pool: Querier,
+    step: { readonly runId: string; readonly stepId: string },
+    collector: ProvenanceCollector,
+    agentId: string,
+    logger: Logger,
+): Promise<void> {
+    const entries = reads.map((read) => {
+        // The canonical path is `/project/{sourceId}/{path in source}`.
+        const [, , sourceId = "", ...rest] = read.ref.path.split("/");
+        return { read, file: { sourceId, path: rest.join("/") } };
+    });
+    const records = await readSourceFilesStagedBefore(
+        pool,
+        entries.map((entry) => entry.file),
+        step,
+    );
+    if (records.isErr()) {
+        logger.error("cannot attest project inputs — the read of the staging records failed", { throwSite: "project-records", op: records.error.op });
+        throw new Error("the staging records of the project inputs could not be read", { cause: records.error });
+    }
+    const byFile = new Map(records.value.map((record) => [`${record.sourceId}/${record.path}`, record]));
+    for (const { read, file } of entries) {
+        const record = byFile.get(`${file.sourceId}/${file.path}`);
+        if (record === undefined) {
+            logger.warn("dropping a project input with no staging record from before the step", { ...read.attestation, dropSite: "project-record" });
+            recordLineageInputDropped({ agentId, reason: "project-record" });
+            collector.dropInput(read.ref);
+            continue;
+        }
+        read.ref.hash = `sha256:${record.sha256}`;
+        read.ref.size = record.sizeBytes;
+    }
+}
+
+/**
+ * Attest each read of a file of another analysis from the bytes at its canonical path, opened below the tree of that
+ * analysis with no block, then the change time of the same descriptor. A change time at or after the start of the step
+ * means that no hash names the bytes that the step read. Such a read, a file that is gone or not regular, and a path that
+ * the view of the start of the step does not hold lose their edge with a warning, and the step does not fail.
+ */
+async function attestOtherAnalysisReads(
+    reads: readonly BeyondRead[],
+    beyond: BeyondReads,
+    collector: ProvenanceCollector,
+    agentId: string,
+    logger: Logger,
+): Promise<void> {
+    const queue = new PQueue({ concurrency: INPUT_HASH_WIDTH });
+    const opened = await Promise.all(
+        reads.map((read) =>
+            queue.add(async () =>
+                openOtherAnalysisFile(beyond.resolveWorkspaceRoot, beyond.view, read.ref.path, async ({ handle }) => {
+                    const hash = await computeSha256Handle(handle);
+                    const after = await handle.stat();
+                    return { hash, size: after.size, ctimeMs: after.ctimeMs };
+                }),
+            ),
+        ),
+    );
+    for (const [index, outcome] of opened.entries()) {
+        const read = presentAt(reads, index, "the read of another analysis");
+        if (outcome.isErr() || outcome.value.kind !== "ok") {
+            const why = outcome.isErr() ? outcome.error.type : outcome.value.kind;
+            logger.warn("dropping an input of another analysis that the step cannot read again", {
+                ...read.attestation,
+                why,
+                dropSite: "other-analysis-unread",
+            });
+            recordLineageInputDropped({ agentId, reason: "other-analysis-unread" });
+            collector.dropInput(read.ref);
+            continue;
+        }
+        const { hash, size, ctimeMs } = outcome.value.value;
+        if (ctimeMs >= beyond.startedAtFsMs) {
+            logger.warn("dropping an input of another analysis that changed after the start of the step", {
+                ...read.attestation,
+                dropSite: "other-analysis-changed",
+            });
+            recordLineageInputDropped({ agentId, reason: "other-analysis-changed" });
+            collector.dropInput(read.ref);
+            continue;
+        }
+        read.ref.hash = hash;
+        read.ref.size = size;
     }
 }
 

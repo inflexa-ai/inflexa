@@ -13,6 +13,8 @@ import { createReadFileTool } from "../read-file.js";
 import { createWorkspaceMutator } from "../mutator.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { stepWritePrefix } from "../../../workspace/paths.js";
+import { scopeResource } from "../../../auth/types.js";
+import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 
 const ANALYSIS = "analysis-001";
 const RUN = "run-abc";
@@ -45,7 +47,10 @@ describe("edit_file tool", () => {
 
     function buildTool(opts: { readonly intents?: EditIntentStore; readonly stepKey?: () => string | undefined } = {}) {
         const workspaceRoot = join(sessionsBasePath, ANALYSIS);
-        const fs = createWorkspaceFilesystem({ resolveWorkspaceRoot: (id) => Promise.resolve(join(sessionsBasePath, id)) });
+        const fs = createWorkspaceFilesystem({
+            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+            resolveWorkspaceRoot: (id) => Promise.resolve(join(sessionsBasePath, id)),
+        });
         const workingDir = stepWritePrefix({
             workspaceRoot,
             runId: RUN,
@@ -404,7 +409,7 @@ describe("edit_file tool", () => {
             const stored = fake.intents.get(KEY);
             expect(stored).toMatchObject({
                 key: KEY,
-                analysisId: ctx.session.scope.analysisId,
+                analysisId: scopeResource(ctx.session.scope).resourceId,
                 path: `/${ANALYSIS}/runs/${RUN}/${STEP}/work/notes.md`,
                 hashBefore: computeSha256(Buffer.from("hello world", "utf8")),
                 hashAfter: computeSha256(Buffer.from("hello harness", "utf8")),

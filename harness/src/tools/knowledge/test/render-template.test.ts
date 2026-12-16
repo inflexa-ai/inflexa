@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { createRenderTemplateTool, renderTemplateFiles } from "../render-template.js";
+import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 
 const TEMPLATE_MD = [
     "---",
@@ -64,7 +65,10 @@ describe("render_template", () => {
     async function workspace() {
         const root = await mkdtemp(join(tmpdir(), "render-template-"));
         roots.push(root);
-        return { root, fs: createWorkspaceFilesystem({ resolveWorkspaceRoot: () => Promise.resolve(root) }) };
+        return {
+            root,
+            fs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: () => Promise.resolve(root) }),
+        };
     }
 
     it("renders a template directory of the workspace", async () => {

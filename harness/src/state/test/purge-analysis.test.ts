@@ -38,6 +38,8 @@ import { withSchema } from "../../__tests__/setup/postgres.js";
 import { createDbosWorkflowPurger } from "../../execution/dbos-workflow-purger.js";
 import type { WorkflowPurger } from "../../execution/workflow-purger.js";
 import { createThreadStore } from "../../memory/thread-store.js";
+import { fileIndexMoveWorkflowId, FILE_INDEX_MOVE_ATTEMPTS } from "../../tasks/file-index-move.js";
+import { isSafeId } from "../../workspace/paths.js";
 import { searchIndexName } from "../../workspace/search-config.js";
 import { createVectorStore } from "../vector-store.js";
 import { createAnalysisPurge, type AnalysisPurge } from "../purge-analysis.js";
@@ -69,6 +71,8 @@ const ANALYSIS_KEYED_TABLES = [
     "cortex_authoring_results",
     "cortex_paused_work",
     "cortex_sandbox_leases",
+    "cortex_file_index",
+    "cortex_file_index_projects",
 ] as const;
 
 const NOTHING_LEFT: Record<string, number> = {
@@ -89,6 +93,8 @@ const NOTHING_LEFT: Record<string, number> = {
     cortex_authoring_results: 0,
     cortex_paused_work: 0,
     cortex_sandbox_leases: 0,
+    cortex_file_index: 0,
+    cortex_file_index_projects: 0,
 };
 
 /** What `seedAnalysis` writes, so a survival assertion can name the same numbers. */
@@ -110,6 +116,8 @@ const FULLY_SEEDED: Record<string, number> = {
     cortex_authoring_results: 1,
     cortex_paused_work: 1,
     cortex_sandbox_leases: 1,
+    cortex_file_index: 2,
+    cortex_file_index_projects: 1,
 };
 
 const SEEDED_MESSAGES = 4;
@@ -290,6 +298,16 @@ describe("createAnalysisPurge", () => {
                    VALUES ($1, $2, 1, $3, $2, 'run', $4, '{"cpu":1,"memoryGb":2}'::jsonb, 'granted')`,
             values: [leaseWorkflowId, childWorkflowId, analysisId, runIds[0]],
         });
+
+        // The file index refuses a row of an id that is not safe, thus such an analysis has no index row.
+        if (isSafeId(analysisId)) {
+            await rig.pool.query({
+                text: `WITH record AS (INSERT INTO cortex_file_index_projects (analysis_id, project_id) VALUES ($1, 'p'))
+                   INSERT INTO cortex_file_index (analysis_id, type, entry, embedding)
+                   VALUES ($1, 'output', 'runs/0/output/out.csv', '[1,0,0]'), ($1, 'input-group', 'group/g', '[0,1,0]')`,
+                values: [analysisId],
+            });
+        }
 
         if (opts?.vectorIndex !== false) {
             const store = createVectorStore(rig.pool);
@@ -487,6 +505,27 @@ describe("createAnalysisPurge", () => {
 
         expect(await ledger.countStatusRows([leaseWorkflowId])).toBe(0);
         expect(await ledger.countDependentRows([leaseWorkflowId])).toEqual(ledger.dependentRows(0));
+    });
+
+    it("reclaims the workflows that move the old index of the analysis, and leaves those of an analysis whose id differs by one character", async () => {
+        // The move of an old table is detached from each run and each profile: its id namespace is the only route.
+        // `_` is a wildcard of `LIKE`, thus the neighbour differs from the analysis at the place of a `_`.
+        const analysisId = `purge_mv_${run}`;
+        const neighbourId = `purgeXmv_${run}`;
+        const moves = (id: string): string[] => Array.from({ length: FILE_INDEX_MOVE_ATTEMPTS }, (_, index) => fileIndexMoveWorkflowId(id, index + 1));
+        for (const id of [...moves(analysisId), ...moves(neighbourId)]) await ledger.seedWorkflow(id);
+        await rig.pool.query(
+            `WITH record AS (INSERT INTO cortex_file_index_projects (analysis_id, project_id) VALUES ($1, 'p'))
+             INSERT INTO cortex_file_index (analysis_id, type, entry, embedding) VALUES ($1, 'output', 'a.csv', '[1,0,0]')`,
+            [analysisId],
+        );
+
+        const outcome = (await purge.purgeAnalysis(analysisId))._unsafeUnwrap();
+
+        expect(outcome.workflows).toBe(FILE_INDEX_MOVE_ATTEMPTS);
+        expect(await ledger.countStatusRows(moves(analysisId))).toBe(0);
+        expect(await ledger.countDependentRows(moves(analysisId))).toEqual(ledger.dependentRows(0));
+        expect(await ledger.countStatusRows(moves(neighbourId))).toBe(FILE_INDEX_MOVE_ATTEMPTS);
     });
 
     it("leaves no thread row and no message for an analysis whose threads form a hierarchy", async () => {
@@ -831,7 +870,7 @@ describe("createAnalysisPurge", () => {
         const failure = (await purge.purgeAnalysis(analysisId))._unsafeUnwrapErr();
         expect(failure.op).toBe("purgeAnalysis.analysisId");
 
-        expect(await countsByAnalysis(analysisId)).toEqual(FULLY_SEEDED);
+        expect(await countsByAnalysis(analysisId)).toEqual({ ...FULLY_SEEDED, cortex_file_index: 0, cortex_file_index_projects: 0 });
         expect(await countMessages(doomed.threadIds)).toBe(SEEDED_MESSAGES);
         expect(await ledger.countStatusRows(doomed.workflowIds)).toBe(5);
         expect(await ledger.countDependentRows(doomed.workflowIds)).toEqual(ledger.dependentRows(5));
