@@ -28,8 +28,7 @@
  * A schema that holds no thread, no analysis, no run, and no pause ran no work of an earlier release. Thus the migration
  * ends nothing there.
  *
- * `scripts/end-the-workflows-of-the-release.sql` holds the same statements for a rollback by hand, less the retired
- * names (this release starts no workflow of such a name), and with the ties of this release.
+ * `scripts/end-the-workflows-of-the-release.sql` ends the work of this release for a rollback by hand.
  */
 
 import { sql } from "kysely";
@@ -137,10 +136,49 @@ export const endTheWorkflowsOfTheEarlierRelease: Migration = {
         await sql`UPDATE cortex_analysis_threads SET active_turn_id = NULL, active_turn_user_id = NULL, active_turn_claimed_at = NULL
                   WHERE active_turn_id IS NOT NULL`.execute(db);
         await sql`UPDATE cortex_thread_turns SET status = 'aborted', closed_at = NOW() WHERE status = 'open'`.execute(db);
-        await sql`UPDATE cortex_inbox_items
-                  SET state = 'new', wake = false, taken_by_turn = NULL, taken_at_step = NULL, taken_at = NULL,
-                      returned_at = clock_timestamp(), updated_seq = nextval('cortex_thread_event_seq')
-                  WHERE state = 'taken' AND stored_at IS NULL`.execute(db);
+        await sql`WITH returned AS (
+    SELECT item_id, thread_id, coalesce_key, seq, count, priority
+    FROM cortex_inbox_items
+    WHERE state = 'taken' AND stored_at IS NULL
+), candidates AS (
+    SELECT item_id, thread_id, coalesce_key, seq, count, priority, false AS queued
+    FROM returned WHERE coalesce_key IS NOT NULL
+    UNION ALL
+    SELECT item.item_id, item.thread_id, item.coalesce_key, item.seq, item.count, item.priority, true AS queued
+    FROM cortex_inbox_items AS item
+    JOIN (SELECT DISTINCT thread_id, coalesce_key FROM returned WHERE coalesce_key IS NOT NULL) AS keys
+        USING (thread_id, coalesce_key)
+    WHERE item.state = 'new' AND item.coalesce_key IS NOT NULL
+), merged AS (
+    SELECT DISTINCT ON (thread_id, coalesce_key) thread_id, coalesce_key,
+        coalesce(max(item_id) FILTER (WHERE queued) OVER by_key, item_id) AS survivor_id,
+        item_id AS latest_id,
+        least(sum(count) OVER by_key, 2147483647)::integer AS count,
+        min(priority) OVER by_key AS priority
+    FROM candidates
+    WINDOW by_key AS (PARTITION BY thread_id, coalesce_key)
+    -- Legacy rows have no payload-write sequence. Takes and returns advance updated_seq without changing payload.
+    ORDER BY thread_id, coalesce_key, seq DESC, item_id
+), removed AS (
+    DELETE FROM cortex_inbox_items AS item
+    USING merged
+    WHERE item.thread_id = merged.thread_id AND item.coalesce_key = merged.coalesce_key
+      AND item.state = 'taken' AND item.stored_at IS NULL AND item.coalesce_key IS NOT NULL
+      AND item.item_id <> merged.survivor_id
+), restored AS (
+    SELECT survivor_id, latest_id, count, priority FROM merged
+    UNION ALL
+    SELECT item_id, item_id, count, priority FROM returned WHERE coalesce_key IS NULL
+)
+UPDATE cortex_inbox_items AS item
+SET state = 'new', wake = item.state = 'new' AND item.wake,
+    count = restored.count, priority = restored.priority, payload = latest.payload, payload_ref = latest.payload_ref,
+    taken_by_turn = NULL, taken_at_step = NULL, taken_at = NULL,
+    returned_at = CASE WHEN item.state = 'new' THEN item.returned_at ELSE clock_timestamp() END,
+    updated_seq = nextval('cortex_thread_event_seq')
+FROM restored
+JOIN cortex_inbox_items AS latest ON latest.item_id = restored.latest_id
+WHERE item.item_id = restored.survivor_id;`.execute(db);
         await sql`DELETE FROM cortex_paused_work`.execute(db);
     },
 };

@@ -17,6 +17,7 @@ import { getTestPool } from "../../__tests__/setup/postgres.js";
 import { createInMemoryCatalog } from "../../catalog/memory.js";
 import { singleCatalog } from "../../catalog/owner.js";
 import { createThreadStore } from "../../memory/thread-store.js";
+import { putItem, returnUnstoredItems, takeItems } from "../../inbox/items.js";
 import { conversationDeps, constructionSandbox, constructionWorkflows } from "../../runtime/__fixtures__/construction-core.js";
 import { assembleCoreRuntime } from "../../runtime/assemble.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
@@ -187,6 +188,293 @@ async function expectWorkEnded(pool: Pool): Promise<void> {
     // The list of the work of an analysis reads each row with no error.
     expect((await queryPauses(pool))._unsafeUnwrap()).toEqual([]);
     expect((await queryWorkByAnalyses(pool, { analysisIds: ["a1"], limit: 10 }))._unsafeUnwrap()).toEqual([]);
+}
+
+async function seedCoalesceConflicts(pool: Pool): Promise<void> {
+    (await upsertAnalysis(pool, "a1", null, 2))._unsafeUnwrap();
+    (await createThreadStore(pool).createThread({ threadId: "t1", analysisId: "a1", userId: "u1" }))._unsafeUnwrap();
+    (await createThreadStore(pool).createThread({ threadId: "t2", analysisId: "a1", userId: "u1" }))._unsafeUnwrap();
+
+    // Key k1: one taken unstored item (count 2) plus one existing queued new item (count 1).
+    for (const [id, step] of [
+        ["k1-taken-1", "s1"],
+        ["k1-taken-2", "s2"],
+    ] as const) {
+        (
+            await putItem(pool, {
+                id,
+                threadId: "t1",
+                kind: "run.step-failed",
+                source: "run:r1",
+                wake: false,
+                priority: 2,
+                coalesceKey: "k1",
+                payload: { step },
+            })
+        )._unsafeUnwrap();
+    }
+    (await takeItems(pool, "t1", { turnId: "turn-old", step: "0" }))._unsafeUnwrap();
+
+    // Key k2: one stored taken item (stays taken) plus two unstored taken items (counts 1 and 2).
+    (
+        await putItem(pool, {
+            id: "k2-stored",
+            threadId: "t1",
+            kind: "run.step-failed",
+            source: "run:r2",
+            wake: false,
+            priority: 2,
+            coalesceKey: "k2",
+            payload: { step: "a0" },
+        })
+    )._unsafeUnwrap();
+    (await takeItems(pool, "t1", { turnId: "turn-old", step: "s0" }))._unsafeUnwrap();
+    await pool.query("UPDATE cortex_inbox_items SET stored_at = now() WHERE item_id = 'k2-stored'");
+
+    (
+        await putItem(pool, {
+            id: "k2-taken-1",
+            threadId: "t1",
+            kind: "run.step-failed",
+            source: "run:r2",
+            wake: false,
+            priority: 3,
+            coalesceKey: "k2",
+            payload: { step: "a1" },
+        })
+    )._unsafeUnwrap();
+    (await takeItems(pool, "t1", { turnId: "turn-old", step: "s1" }))._unsafeUnwrap();
+    (
+        await putItem(pool, {
+            id: "k2-taken-2",
+            threadId: "t1",
+            kind: "run.step-failed",
+            source: "run:r2",
+            wake: true,
+            priority: 2,
+            coalesceKey: "k2",
+            payload: { step: "a2" },
+        })
+    )._unsafeUnwrap();
+    (
+        await putItem(pool, {
+            id: "k2-taken-3",
+            threadId: "t1",
+            kind: "run.step-failed",
+            source: "run:r2",
+            wake: true,
+            priority: 2,
+            coalesceKey: "k2",
+            payload: { step: "a3" },
+            payloadRef: "ref:a3",
+        })
+    )._unsafeUnwrap();
+    (await takeItems(pool, "t1", { turnId: "turn-old", step: "s2" }))._unsafeUnwrap();
+
+    // Key k3: an older returned new item gets the payload of a newer deleted taken item.
+    (
+        await putItem(pool, {
+            id: "k3-new-older",
+            threadId: "t1",
+            kind: "run.step-failed",
+            source: "run:r3",
+            wake: false,
+            priority: 3,
+            coalesceKey: "k3",
+            payload: { step: "r1" },
+        })
+    )._unsafeUnwrap();
+    (await takeItems(pool, "t1", { turnId: "turn-a", step: "0" }))._unsafeUnwrap();
+    (
+        await putItem(pool, {
+            id: "k3-taken-newer",
+            threadId: "t1",
+            kind: "run.step-failed",
+            source: "run:r3",
+            wake: false,
+            priority: 1,
+            coalesceKey: "k3",
+            payload: { step: "r2" },
+            payloadRef: "ref:r2",
+        })
+    )._unsafeUnwrap();
+    (await takeItems(pool, "t1", { turnId: "turn-b", step: "0" }))._unsafeUnwrap();
+
+    // Key k4: merged sum clamps at max 32-bit signed integer.
+    (
+        await putItem(pool, {
+            id: "kmax-1",
+            threadId: "t1",
+            kind: "run.step-failed",
+            source: "run:r4",
+            wake: false,
+            priority: 2,
+            coalesceKey: "k4",
+            payload: { step: "m1" },
+        })
+    )._unsafeUnwrap();
+    await pool.query("UPDATE cortex_inbox_items SET count = 2000000000 WHERE item_id = 'kmax-1'");
+    (await takeItems(pool, "t1", { turnId: "turn-old", step: "m1" }))._unsafeUnwrap();
+    (
+        await putItem(pool, {
+            id: "kmax-2",
+            threadId: "t1",
+            kind: "run.step-failed",
+            source: "run:r4",
+            wake: false,
+            priority: 2,
+            coalesceKey: "k4",
+            payload: { step: "m2" },
+        })
+    )._unsafeUnwrap();
+    await pool.query("UPDATE cortex_inbox_items SET count = 500000000 WHERE item_id = 'kmax-2'");
+    (await takeItems(pool, "t1", { turnId: "turn-old", step: "m2" }))._unsafeUnwrap();
+
+    // Return k3-new-older and put k1-new after all t1 takes so both remain state = 'new'.
+    (await returnUnstoredItems(pool, "t1", "turn-a"))._unsafeUnwrap();
+    (
+        await putItem(pool, {
+            id: "k1-new",
+            threadId: "t1",
+            kind: "run.step-failed",
+            source: "run:r1",
+            wake: true,
+            priority: 1,
+            coalesceKey: "k1",
+            payload: { step: "s3" },
+            payloadRef: "ref:s3",
+        })
+    )._unsafeUnwrap();
+
+    // Thread t2 uses the same coalesce key k2 independently.
+    (
+        await putItem(pool, {
+            id: "t2-k2",
+            threadId: "t2",
+            kind: "run.step-failed",
+            source: "run:r2",
+            wake: true,
+            priority: 2,
+            coalesceKey: "k2",
+            payload: { step: "t2" },
+        })
+    )._unsafeUnwrap();
+    (await takeItems(pool, "t2", { turnId: "turn-t2", step: "0" }))._unsafeUnwrap();
+}
+
+async function expectCoalescedItems(pool: Pool): Promise<void> {
+    const items = await pool.query<{
+        thread_id: string;
+        item_id: string;
+        coalesce_key: string;
+        state: string;
+        count: number;
+        wake: boolean;
+        priority: number;
+        payload: unknown;
+        payload_ref: string | null;
+        taken_by_turn: string | null;
+        returned: boolean;
+    }>(
+        `SELECT thread_id, item_id, coalesce_key, state, count, wake, priority, payload, payload_ref, taken_by_turn, returned_at IS NOT NULL AS returned
+           FROM cortex_inbox_items ORDER BY thread_id, coalesce_key, state, seq`,
+    );
+    expect(items.rows).toEqual([
+        {
+            thread_id: "t1",
+            item_id: "k1-new",
+            coalesce_key: "k1",
+            state: "new",
+            count: 3,
+            wake: true,
+            priority: 1,
+            payload: { step: "s3" },
+            payload_ref: "ref:s3",
+            taken_by_turn: null,
+            returned: false,
+        },
+        {
+            thread_id: "t1",
+            item_id: "k2-taken-2",
+            coalesce_key: "k2",
+            state: "new",
+            count: 3,
+            wake: false,
+            priority: 2,
+            payload: { step: "a3" },
+            payload_ref: "ref:a3",
+            taken_by_turn: null,
+            returned: true,
+        },
+        {
+            thread_id: "t1",
+            item_id: "k2-stored",
+            coalesce_key: "k2",
+            state: "taken",
+            count: 1,
+            wake: false,
+            priority: 2,
+            payload: { step: "a0" },
+            payload_ref: null,
+            taken_by_turn: "turn-old",
+            returned: false,
+        },
+        {
+            thread_id: "t1",
+            item_id: "k3-new-older",
+            coalesce_key: "k3",
+            state: "new",
+            count: 2,
+            wake: false,
+            priority: 1,
+            payload: { step: "r2" },
+            payload_ref: "ref:r2",
+            taken_by_turn: null,
+            returned: true,
+        },
+        {
+            thread_id: "t1",
+            item_id: "kmax-2",
+            coalesce_key: "k4",
+            state: "new",
+            count: 2_147_483_647,
+            wake: false,
+            priority: 2,
+            payload: { step: "m2" },
+            payload_ref: null,
+            taken_by_turn: null,
+            returned: true,
+        },
+        {
+            thread_id: "t2",
+            item_id: "t2-k2",
+            coalesce_key: "k2",
+            state: "new",
+            count: 1,
+            wake: false,
+            priority: 2,
+            payload: { step: "t2" },
+            payload_ref: null,
+            taken_by_turn: null,
+            returned: true,
+        },
+    ]);
+
+    const ids = await pool.query<{ item_id: string }>("SELECT item_id FROM cortex_inbox_item_ids ORDER BY item_id");
+    expect(ids.rows.map((row) => row.item_id)).toEqual([
+        "k1-new",
+        "k1-taken-1",
+        "k1-taken-2",
+        "k2-stored",
+        "k2-taken-1",
+        "k2-taken-2",
+        "k2-taken-3",
+        "k3-new-older",
+        "k3-taken-newer",
+        "kmax-1",
+        "kmax-2",
+        "t2-k2",
+    ]);
 }
 
 describe("the end of the workflows of the earlier release", () => {
@@ -368,6 +656,16 @@ describe("the end of the workflows of the earlier release", () => {
 
         expect(row?.runSession?.scope).toEqual({ kind: "analysis", analysisId: "a1", projectId: "p1" });
     });
+
+    it("merges returned items that share a coalesce key with a new item or another returned item, and keeps all item ids", async () => {
+        const { pool } = database;
+        await initCortexState(pool);
+        await seedCoalesceConflicts(pool);
+
+        await migrateAgain(pool);
+
+        await expectCoalescedItems(pool);
+    });
 });
 
 describe("the script of a rollback", () => {
@@ -443,6 +741,16 @@ describe("the script of a rollback", () => {
         expect((await pool.query("SELECT count(*)::int AS n FROM cortex_sandbox_leases WHERE source_id IS NOT NULL")).rows).toEqual([{ n: 0 }]);
         const { rows } = await pool.query<{ name: string }>("SELECT name FROM cortex_migration WHERE name >= $1", [MIGRATION]);
         expect(rows).toEqual([]);
+    });
+
+    it("merges returned items that share a coalesce key with a new item or another returned item, and keeps all item ids", async () => {
+        const { pool } = database;
+        await initCortexState(pool);
+        await seedCoalesceConflicts(pool);
+
+        await pool.query(await readFile(SCRIPT, "utf8"));
+
+        await expectCoalescedItems(pool);
     });
 });
 

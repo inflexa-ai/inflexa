@@ -365,7 +365,7 @@ The table holds conversation data, the same as `messages`: the text of a tool re
 
 `initCortexState(pool)` MUST apply the pending migrations of `src/state/migrations/` with the Kysely migrator, in the order of their names. The migrator MUST record each applied migration in the table `cortex_migration`, and it MUST use the table `cortex_migration_lock`. It MUST keep the two tables in the current schema of the pool.
 
-A migration MUST NOT change after a release. A schema change MUST be a new migration, with a name that sorts after each existing name. A step that keeps data is the one exception to these rules, as this requirement describes below. The migrator MUST refuse a pending name that sorts before an applied name.
+A migration MUST NOT change after a release. A schema change MUST be a new migration, with a name that sorts after each existing name. Two exceptions exist to these rules, as this requirement describes below. The migrator MUST refuse a pending name that sorts before an applied name.
 
 Each migration MUST set `lock_timeout` to 5 s for its transaction. Thus a statement that waits for a lock fails after 5 s, and it holds up the queries of the other sessions for 5 s at most. A migration MAY set a shorter `lock_timeout` for a statement that waits while its transaction holds the lock of a different table. That timeout MUST be greater than `deadlock_timeout`, because Postgres cancels an autovacuum that blocks the statement only at the deadlock check. The migration `20261210120000_give_each_artifact_an_owner_and_record_the_time_of_a_version` sets 2 s for the change of `cortex_report_versions`, which waits while the transaction holds `cortex_artifacts`.
 
@@ -376,6 +376,8 @@ The tables, the columns, and the values that the migrations give in the current 
 A later migration cannot restore a value that a released migration removed. Thus, when a released migration removes a value of the current schema because it reads a different schema, a step can keep that value. Only this case permits the step. The step MUST run before the code of the released migration, under its recorded name, in the same transaction. The step MUST read and write only the current schema, and it MUST change only what is necessary to keep the value. The code of the released migration MUST stay the same, thus a database that recorded the released migration runs nothing new.
 
 The released migration `20261029120000_reference_the_run_mandate` has such a step. When the current schema holds `mandate_jti` and no `mandate_id`, the step adds `mandate_id` and copies each value of `mandate_jti` into it.
+
+When a released migration fails inside its transaction on valid existing rows before `cortex_migration` records it, an in-place repair of that migration is permitted to unblock startup because a later migration cannot run before it. `20261216120000_end_the_workflows_of_the_earlier_release` uses this exception to coalesce returned inbox items that share a key.
 
 #### Scenario: Fresh database is initialized
 

@@ -3,9 +3,11 @@
  *
  * The migrator applies them in the order of their names and records each one,
  * thus a migration never changes after a release. A schema change is a new
- * entry, with a name that sorts after every existing one. The one exception is
- * the entry that references the run mandate: it runs a step that keeps data
- * before its released code, which stays the same.
+ * entry, with a name that sorts after every existing one. Two exceptions exist:
+ * the entry that references the run mandate runs a step that keeps data before
+ * its released code, and `20261216120000_end_the_workflows_of_the_earlier_release`
+ * repairs a transaction-aborting inbox coalesce failure in place because a
+ * later migration cannot run ahead of it.
  */
 
 import type { Migration } from "kysely/migration";
