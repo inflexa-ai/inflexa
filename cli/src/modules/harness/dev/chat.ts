@@ -25,7 +25,7 @@ import type { AskReply, ThreadSummary, TurnSummary } from "../../../api/conversa
 import { DEFAULT_CLIENT_OPTS, describeClientError, type ClientError, type ClientOpts } from "../../../client/api.ts";
 import { resolveArtifacts } from "../../../client/artifacts.ts";
 import { resolveSingleAnalysisOrFail, type ContextFlags } from "../../../client/commands/analyses.ts";
-import { abortTurn, answerAsk, fetchEndedTurn, fetchThread, sendMessage, streamThread } from "../../../client/conversation.ts";
+import { abortTurn, answerAsk, fetchConversation, fetchEndedTurn, fetchThread, sendMessage, streamThread } from "../../../client/conversation.ts";
 import { fail } from "../../../lib/cli.ts";
 import { readChatTail } from "../../../lib/chat_tail.ts";
 import { getLogger } from "../../../lib/log.ts";
@@ -65,9 +65,14 @@ export type ThreadSelection =
 export async function selectThread(
     threadRef: string | undefined,
     getThread: (threadId: string) => ResultAsync<ThreadSummary | null, ClientError>,
-    newThreadId: () => string,
+    resolveConversation: () => ResultAsync<ThreadSummary, ClientError>,
 ): Promise<ThreadSelection> {
-    if (threadRef === undefined) return { kind: "new", threadId: newThreadId() };
+    if (threadRef === undefined) {
+        return resolveConversation().match(
+            (thread): ThreadSelection => ({ kind: "resume", threadId: thread.id }),
+            (cause): ThreadSelection => ({ kind: "lookup_failed", cause }),
+        );
+    }
     return getThread(threadRef).match(
         (thread): ThreadSelection => (thread === null ? { kind: "not_found" } : { kind: "resume", threadId: thread.id }),
         (cause): ThreadSelection => ({ kind: "lookup_failed", cause }),
@@ -92,11 +97,15 @@ export async function runChat(flags: ContextFlags, threadRef: string | undefined
     const selection = await selectThread(
         threadRef,
         (id) => fetchThread(analysis.id, id),
-        () => randomUUIDv7(),
+        () => fetchConversation(analysis.id),
     );
     switch (selection.kind) {
         case "lookup_failed":
-            fail(`Could not look up thread "${present(threadRef, "the thread reference")}": ${describeClientError(selection.cause)}`);
+            fail(
+                threadRef === undefined
+                    ? `Could not open the conversation for "${analysis.name}": ${describeClientError(selection.cause)}`
+                    : `Could not look up thread "${threadRef}": ${describeClientError(selection.cause)}`,
+            );
             break;
         case "not_found":
             fail(

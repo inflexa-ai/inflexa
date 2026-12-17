@@ -145,11 +145,11 @@ describe("App composes the run-activity panel", () => {
             // The composer's INSERT/NORMAL mode word rides the chat bar's chrome, so it marks the input.
             const composerRow = lines.findIndex((l) => l.includes("INSERT") || l.includes("NORMAL"));
 
-            expect(panelRow).toBeGreaterThan(0);
+            expect(hintRow).toBeGreaterThan(0);
             expect(composerRow).toBeGreaterThan(0);
-            // Panel frontier, then its hint, then the composer — the documented column order.
-            expect(hintRow).toBeGreaterThan(panelRow);
-            expect(composerRow).toBeGreaterThan(hintRow);
+            // Panel top legend, then its frontier step, then the composer — the documented column order.
+            expect(panelRow).toBeGreaterThan(hintRow);
+            expect(composerRow).toBeGreaterThan(panelRow);
         } finally {
             app.destroy();
         }
@@ -180,12 +180,11 @@ describe("App composes the run-activity panel", () => {
 
             // The panel's hint line is the string only IT renders, so its absence is the panel's.
             expect(frame).not.toContain("hide");
-            // The sidebar keeps showing the run — dismissal is view state for one surface, never a
-            // withdrawal of the run from the app. Asserted on the rail's own rows, which is why this
-            // cannot just check for the step name: both surfaces render it.
+            // The sidebar keeps showing the run as a compact semantic row — dismissal is view state for
+            // one surface, never a withdrawal of the run from the app.
             const railRows = frame.split("\n").filter((l) => l.includes("│"));
-            expect(railRows.some((l) => l.includes("align reads"))).toBe(true);
             expect(railRows.some((l) => l.includes("Differential expression"))).toBe(true);
+            expect(railRows.some((l) => l.includes("0/1"))).toBe(true);
             // And the run is still tracked and focused underneath. Focus is a subject union, so naming
             // the run id also asserts the focused subject is that RUN rather than another kind.
             const subject = focusedSubject();

@@ -69,35 +69,6 @@ export type AgentList = ListEnvelope<"agents", AgentInstance>;
 /** The body of `GET {A}/threads`: the most recently active first. */
 export type ThreadList = ListEnvelope<"threads", ListedThreadSummary>;
 
-/** The body of `PATCH {T}`. The server trims the title, and refuses a blank one. */
-export type UpdateThreadRequest = {
-    title: string;
-};
-
-/** The body of `DELETE {T}`. The archive keeps each row and each message. */
-export type DeletedThread = {
-    deleted: true;
-};
-
-/** The body of `POST {T}/purge`: keep or remove the report page folders of each erased thread. */
-export type PurgeThreadRequest = {
-    files: "keep" | "remove";
-};
-
-/**
- * What became of the report page folders of the erased threads. A folder that stayed is not a failed purge,
- * because the rows are gone. `unlocatable`: the workspace of the analysis did not resolve. `stayed` names each
- * folder that is still on disk, and its list is empty when an id gave no safe folder name.
- */
-export type ReportPageFate = { kind: "kept" } | { kind: "removed" } | { kind: "unlocatable" } | { kind: "stayed"; dirs: string[] };
-
-/** The body of `POST {T}/purge`. */
-export type PurgedThread = {
-    /** The id of each erased thread: the named one and each descendant. */
-    purged: string[];
-    pages: ReportPageFate;
-};
-
 /** The turns in a page of `GET {T}/messages` when the request sends no `limit`, or a `limit` that is not a positive integer. */
 export const DEFAULT_TRANSCRIPT_TURNS = 20;
 

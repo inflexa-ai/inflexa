@@ -1,14 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { ok, okAsync, type Result } from "neverthrow";
-import { testRender } from "@opentui/solid";
-import type { JSX } from "solid-js";
 import type { ChatFrame } from "@inflexa-ai/harness/contracts/index.js";
 
 import type { ThreadStreamEvent } from "../../api/conversation.ts";
 import type { ClientError } from "../../client/api.ts";
 import { commands } from "../commands.tsx";
-import { useKeymapRoot } from "../keymap.ts";
 import { openThreadStream, resetHotState, type ThreadStreamOpts } from "../hooks/conversation.ts";
+import { __resetDetailPaneForTest, detailTop } from "../hooks/detail_pane.ts";
 import type { Workspace } from "../contexts/workspace.ts";
 import { streamOf } from "../../test_support/stream.ts";
 
@@ -26,22 +24,17 @@ function unexpected(name: string): () => never {
     };
 }
 
-function KeymapHarness(props: { children: JSX.Element }): JSX.Element {
-    useKeymapRoot();
-    return (
-        <box width="100%" height="100%">
-            {props.children}
-        </box>
-    );
-}
-
 describe("plan.explore-steps", () => {
-    beforeEach(() => resetHotState());
-    afterEach(() => resetHotState());
+    beforeEach(() => {
+        resetHotState();
+        __resetDetailPaneForTest();
+    });
+    afterEach(() => {
+        resetHotState();
+        __resetDetailPaneForTest();
+    });
 
-    test("is hidden without a plan, then opens picker and selected-step detail", async () => {
-        const opened: Array<() => JSX.Element> = [];
-        let closeCount = 0;
+    test("is hidden without a plan, then opens the latest plan in the common detail pane", async () => {
         const workspace: Workspace = {
             analysis: null,
             sessionId: "session-1",
@@ -49,8 +42,8 @@ describe("plan.explore-steps", () => {
             project: null,
             anchor: null,
             itemCount: null,
-            openDialog: (render) => opened.push(render),
-            closeDialog: () => closeCount++,
+            openDialog: () => {},
+            closeDialog: () => {},
             openSession: () => {},
             refreshScope: () => Promise.resolve(),
             quit: async () => {},
@@ -113,32 +106,11 @@ describe("plan.explore-steps", () => {
         expect(command.enabled?.(workspace)).toBe(true);
 
         await command.run(workspace);
-        const picker = opened[0];
-        expect(picker).toBeDefined();
-        if (!picker) return;
-        const pickerSetup = await testRender(() => <KeymapHarness>{picker()}</KeymapHarness>, { width: 100, height: 24 });
-        try {
-            await pickerSetup.renderOnce();
-            await pickerSetup.renderOnce();
-            expect(pickerSetup.captureCharFrame()).toContain("T1S1 Load inputs");
-            pickerSetup.mockInput.pressEnter();
-            await pickerSetup.renderOnce();
-        } finally {
-            pickerSetup.renderer.destroy();
-        }
-
-        expect(closeCount).toBe(1);
-        const detail = opened[1];
-        expect(detail).toBeDefined();
-        if (!detail) return;
-        const detailSetup = await testRender(detail, { width: 100, height: 24 });
-        try {
-            await detailSetup.renderOnce();
-            const frame = detailSetup.captureCharFrame();
-            expect(frame).toContain("Which inputs are valid?");
-            expect(frame).toContain("Inputs validated");
-        } finally {
-            detailSetup.renderer.destroy();
-        }
+        const frame = detailTop();
+        expect(frame?.kind).toBe("plan");
+        if (frame?.kind !== "plan") return;
+        expect(frame.planId).toBe("pln-00000001");
+        expect(frame.fallback?.title).toBe("Branching plan");
+        expect(frame.fallback?.steps[0]?.name).toBe("Load inputs");
     });
 });

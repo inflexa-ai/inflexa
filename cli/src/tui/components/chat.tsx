@@ -16,6 +16,7 @@ import { messages, streamText, streamPartId, errorMsg, openConversation, resetHo
 import { reportChildren, watchReportChildren } from "../hooks/report_children.ts";
 import { isKnownPart } from "../../modules/harness/chat_printer.ts";
 import { chordLabel, KEYS, leaderKeybind, resolveKeybind, sequenceLabel } from "../keymap.ts";
+import type { PlanCardFallback } from "../hooks/detail_pane.ts";
 
 /**
  * The live conversation: the sticky message stream plus the error banner. State (the message store,
@@ -30,6 +31,14 @@ export type ChatProps = {
      * gated on it.
      */
     onScrollPaneRef: (r: ScrollBoxRenderable) => void;
+    /** Open a plan card directly in the common detail pane. */
+    onOpenPlan?: (planId: string, fallback: PlanCardFallback) => void;
+    /** Approve and launch a plan directly from its card. */
+    onRunPlan?: (planId: string) => void;
+    /** Open a run card directly in the common detail pane. */
+    onOpenRun?: (runId: string, title?: string) => void;
+    /** Insert a `@` reference from a card into the chat composer. */
+    onReference?: (ref: string) => void;
 };
 
 export function Chat(props: ChatProps): JSX.Element {
@@ -173,6 +182,10 @@ export function Chat(props: ChatProps): JSX.Element {
                             parts={msg.parts}
                             streamPartId={streamPartId}
                             streamText={streamText}
+                            onOpenPlan={props.onOpenPlan}
+                            onRunPlan={props.onRunPlan}
+                            onOpenRun={props.onOpenRun}
+                            onReference={props.onReference}
                         />
                     )}
                 </For>

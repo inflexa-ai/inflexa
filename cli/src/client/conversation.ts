@@ -8,12 +8,9 @@ import {
     type AskList,
     type AskReply,
     type BackgroundList,
-    type DeletedThread,
     type InterruptTurnResponse,
     type MessageList,
     type MessagePageQuery,
-    type PurgedThread,
-    type PurgeThreadRequest,
     type ReportSessionAccess,
     type RetractRequest,
     type RetractResponse,
@@ -24,7 +21,6 @@ import {
     type ThreadSummary,
     type ThreadType,
     type TurnSummary,
-    type UpdateThreadRequest,
     type WithdrawResponse,
 } from "../api/conversation.ts";
 import { DEFAULT_CLIENT_OPTS, request, streamRequest, type ClientError, type ClientOpts } from "./api.ts";
@@ -50,6 +46,11 @@ export type ThreadQuery = {
     readonly includeArchived?: boolean;
 };
 
+/** `GET {A}/conversation`: the one canonical live conversation thread of an analysis (created if absent). */
+export function fetchConversation(analysisId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<ThreadSummary, ClientError> {
+    return request<ThreadSummary>("GET", `${analysisPath(analysisId)}/conversation`, {}, opts);
+}
+
 /** `GET {A}/threads`: one page of the threads of an analysis, the most recently active first. */
 export function fetchThreads(
     analysisId: string,
@@ -65,43 +66,12 @@ export function fetchThreads(
 }
 
 /**
- * `GET {T}`: one live thread, or `null` when it is absent, archived, or of a different analysis (404). A
- * thread with no row is a normal state: a new conversation has an id before its first turn writes the row.
+ * `GET {T}`: one live thread, or `null` when it is absent, archived, or of a different analysis (404).
  */
 export function fetchThread(analysisId: string, threadId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<ThreadSummary | null, ClientError> {
     return request<ThreadSummary>("GET", threadPath(analysisId, threadId), {}, opts)
         .map((thread): ThreadSummary | null => thread)
         .orElse((e) => (e.type === "http" && e.status === 404 ? okAsync(null) : errAsync(e)));
-}
-
-/** `PATCH {T}`: rename a thread. 404 `not_found` when the thread is gone. */
-export function updateThread(
-    analysisId: string,
-    threadId: string,
-    body: UpdateThreadRequest,
-    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
-): ResultAsync<ThreadSummary, ClientError> {
-    return request<ThreadSummary>("PATCH", threadPath(analysisId, threadId), { body }, opts);
-}
-
-/** `DELETE {T}`: archive a thread and its subtree. The rows and the messages stay. */
-export function deleteThread(analysisId: string, threadId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<DeletedThread, ClientError> {
-    return request<DeletedThread>("DELETE", threadPath(analysisId, threadId), {}, opts);
-}
-
-/** `POST {T}/restore`: bring one archived thread back to view. */
-export function restoreThread(analysisId: string, threadId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<ThreadSummary, ClientError> {
-    return request<ThreadSummary>("POST", `${threadPath(analysisId, threadId)}/restore`, {}, opts);
-}
-
-/** `POST {T}/purge`: erase a thread and its subtree, and keep or remove their report page folders. */
-export function purgeThread(
-    analysisId: string,
-    threadId: string,
-    body: PurgeThreadRequest,
-    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
-): ResultAsync<PurgedThread, ClientError> {
-    return request<PurgedThread>("POST", `${threadPath(analysisId, threadId)}/purge`, { body }, opts);
 }
 
 /**

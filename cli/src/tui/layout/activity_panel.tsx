@@ -46,6 +46,8 @@ export type ActivityPanelProps = {
     abortKeyLabel: string;
     /** Advance to the next active subject. */
     onNext: () => void;
+    /** Open the focused run directly in the common detail pane. */
+    onOpenRun?: (runId: string, title?: string) => void;
 };
 
 /**
@@ -282,17 +284,29 @@ export function ActivityPanel(props: ActivityPanelProps): JSX.Element {
                     <box width="100%" onMouseDown={() => props.activeCount > 1 && props.onNext()}>
                         <Show when={run()}>
                             {(r: Accessor<ActiveRunProgress>) => (
-                                <text>
-                                    <Fg role={stale() ? "fgMuted" : "warning"}>{`${GLYPHS.circleHalf} `}</Fg>
-                                    <Fg role={stale() ? "fgMuted" : "fg"}>{r().name}</Fg>
-                                    {/* Bare counts, deliberately — the rail renders the same figure as a meter, and
-                                        two meters would read as two widgets showing one run. */}
-                                    <Fg role="fgMuted">{`  ${r().done}/${r().total}`}</Fg>
-                                    <Fg role="fgMuted">{`  ${GLYPHS.middot} ${age(r().startedAt) ?? GLYPHS.emDash}`}</Fg>
-                                    <Show when={stale()}>
-                                        <Fg role="fgMuted">{`  ${GLYPHS.middot} unavailable`}</Fg>
+                                <box flexDirection="row" gap={space.sm}>
+                                    <text>
+                                        <Fg role={stale() ? "fgMuted" : "warning"}>{`${GLYPHS.circleHalf} `}</Fg>
+                                        <Fg role={stale() ? "fgMuted" : "fg"}>{r().name}</Fg>
+                                        <Fg role="fgMuted">{`  ${r().done}/${r().total}`}</Fg>
+                                        <Fg role="fgMuted">{`  ${GLYPHS.middot} ${age(r().startedAt) ?? GLYPHS.emDash}`}</Fg>
+                                        <Show when={stale()}>
+                                            <Fg role="fgMuted">{`  ${GLYPHS.middot} unavailable`}</Fg>
+                                        </Show>
+                                    </text>
+                                    <Show when={props.onOpenRun}>
+                                        {(openRun: Accessor<(runId: string, title?: string) => void>) => (
+                                            <text
+                                                onMouseDown={(e: { stopPropagation(): void }) => {
+                                                    e.stopPropagation();
+                                                    openRun()(r().runId, r().name);
+                                                }}
+                                            >
+                                                <Fg role="accent">{`[Open ${GLYPHS.arrowUpRight}]`}</Fg>
+                                            </text>
+                                        )}
                                     </Show>
-                                </text>
+                                </box>
                             )}
                         </Show>
 

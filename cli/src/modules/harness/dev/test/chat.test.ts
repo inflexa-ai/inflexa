@@ -28,24 +28,29 @@ function getThreadOk(value: ThreadSummary | null): (id: string) => ResultAsync<T
 const SERVER_GONE: ClientError = { type: "unreachable", reason: "connection_failed", baseUrl: "http://127.0.0.1:1", cause: new Error("refused") };
 
 describe("selectThread", () => {
-    test("no --thread mints a fresh id and never reads the server", async () => {
+    test("no --thread resolves the canonical conversation of the analysis", async () => {
         let called = false;
         const getThread = (): ResultAsync<ThreadSummary | null, ClientError> => {
             called = true;
             return okAsync(null);
         };
-        const selection = await selectThread(undefined, getThread, () => "fresh-id");
-        expect(selection).toEqual({ kind: "new", threadId: "fresh-id" });
+        const selection = await selectThread(undefined, getThread, () => okAsync(thread({ id: "canonical-id" })));
+        expect(selection).toEqual({ kind: "resume", threadId: "canonical-id" });
         expect(called).toBe(false);
     });
 
+    test("no --thread surfaces a conversation lookup fault", async () => {
+        const selection = await selectThread(undefined, getThreadOk(null), () => errAsync(SERVER_GONE));
+        expect(selection).toEqual({ kind: "lookup_failed", cause: SERVER_GONE });
+    });
+
     test("resume: an owned thread is continued", async () => {
-        const selection = await selectThread("t-1", getThreadOk(thread({ id: "t-1" })), () => "unused");
+        const selection = await selectThread("t-1", getThreadOk(thread({ id: "t-1" })), () => okAsync(thread({ id: "unused" })));
         expect(selection).toEqual({ kind: "resume", threadId: "t-1" });
     });
 
     test("resume: an absent or foreign thread (the server gives null for both) is refused as not-found", async () => {
-        const selection = await selectThread("t-missing", getThreadOk(null), () => "unused");
+        const selection = await selectThread("t-missing", getThreadOk(null), () => okAsync(thread({ id: "unused" })));
         expect(selection).toEqual({ kind: "not_found" });
     });
 
@@ -53,7 +58,7 @@ describe("selectThread", () => {
         const selection = await selectThread(
             "t-1",
             () => errAsync(SERVER_GONE),
-            () => "unused",
+            () => okAsync(thread({ id: "unused" })),
         );
         expect(selection).toEqual({ kind: "lookup_failed", cause: SERVER_GONE });
     });

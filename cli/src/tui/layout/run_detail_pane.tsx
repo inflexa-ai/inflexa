@@ -1,0 +1,977 @@
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import type { Accessor, JSX } from "solid-js";
+import type { ScrollBoxRenderable } from "@opentui/core";
+import type { Result, ResultAsync } from "neverthrow";
+import type { ChatPart } from "@inflexa-ai/harness/contracts/index.js";
+
+import type { ArtifactEntry, ArtifactList } from "../../api/artifacts.ts";
+import type { PausedWork, ResumedWork } from "../../api/paused_work.ts";
+import type {
+    AnswerRunAskBody,
+    AnswerRunAskResponse,
+    CancelRunResult,
+    RunDecisionList,
+    RunDetail,
+    RunList,
+    RunMethodsView,
+    RunSummary,
+} from "../../api/runs.ts";
+import { describeClientError, type ClientError } from "../../client/api.ts";
+import { fetchArtifacts, type ArtifactListQuery } from "../../client/artifacts.ts";
+import { holdPausedWork, resumePausedWork } from "../../client/paused_work.ts";
+import { answerRunAsk, cancelRun, fetchRun, fetchRunDecisions, fetchRunMethods, fetchRuns, streamRun } from "../../client/runs.ts";
+import { GLYPHS, space } from "../../lib/design_system.ts";
+import type { ThemeColors } from "../../lib/design_system.ts";
+import { isKnownPart } from "../../modules/harness/chat_printer.ts";
+import { describePausedWait } from "../../lib/pause_words.ts";
+import { formatTokenFigureLabelled, NOT_REPORTED } from "../../lib/usage_format.ts";
+import { Bold, Fg } from "../components/emphasis.tsx";
+import { runDecisionLines } from "../components/dialog/run_detail_dialog.tsx";
+import { DetailScrollBody } from "../components/scroll_pane.tsx";
+import { openArtifact } from "../hooks/artifacts.ts";
+import { notify } from "../hooks/notice.ts";
+import { pausedRunOf, pauseWordOf, refreshPausedWork } from "../hooks/pauses.ts";
+import { absTimeShort, idTail, pollTicks, relAge, runLabelOf, runMark, RUN_STATUS_TERMINAL, shortRunName } from "../hooks/sidebar_live.ts";
+import { KEYS, MODE_BASE, useBindings } from "../keymap.ts";
+import { theme, type Notice } from "../theme.ts";
+
+type StepMethods = RunMethodsView["steps"][number]["methods"];
+
+/** Injectable server/UI operations for {@link RunsListPane} and {@link RunDetailPane}. */
+export type RunDetailOpts = {
+    readonly loadRuns: (analysisId: string) => ResultAsync<RunList, ClientError>;
+    readonly loadRun: (analysisId: string, runId: string) => ResultAsync<RunDetail, ClientError>;
+    readonly loadMethods: (analysisId: string, runId: string) => ResultAsync<RunMethodsView, ClientError>;
+    readonly loadDecisions: (analysisId: string, runId: string) => ResultAsync<RunDecisionList, ClientError>;
+    readonly loadArtifacts: (analysisId: string, query: ArtifactListQuery) => ResultAsync<ArtifactList, ClientError>;
+    readonly streamRun: (analysisId: string, runId: string, signal: AbortSignal) => ResultAsync<AsyncGenerator<Result<ChatPart, ClientError>>, ClientError>;
+    readonly cancelRun: (analysisId: string, runId: string) => ResultAsync<CancelRunResult, ClientError>;
+    readonly resumePaused: (analysisId: string, workId: string) => ResultAsync<ResumedWork, ClientError>;
+    readonly holdPaused: (analysisId: string, workId: string) => ResultAsync<ResumedWork, ClientError>;
+    readonly answerAsk: (analysisId: string, runId: string, askId: string, body: AnswerRunAskBody) => ResultAsync<AnswerRunAskResponse, ClientError>;
+    readonly pausedOf: (analysisId: string, runId: string) => PausedWork | undefined;
+    readonly refreshPauses: (analysisId: string) => Promise<readonly PausedWork[] | null>;
+    readonly openFile: (analysisId: string, entry: ArtifactEntry) => void;
+    readonly notify: (notice: Notice) => void;
+};
+
+/** Default production {@link RunDetailOpts}. */
+export const DEFAULT_RUN_DETAIL_OPTS: RunDetailOpts = {
+    loadRuns: (analysisId) => fetchRuns(analysisId, { perPage: 100 }),
+    loadRun: (analysisId, runId) => fetchRun(analysisId, runId),
+    loadMethods: (analysisId, runId) => fetchRunMethods(analysisId, runId),
+    loadDecisions: (analysisId, runId) => fetchRunDecisions(analysisId, runId),
+    loadArtifacts: (analysisId, query) => fetchArtifacts(analysisId, query),
+    streamRun: (analysisId, runId, signal) => streamRun(analysisId, runId, signal),
+    cancelRun: (analysisId, runId) => cancelRun(analysisId, runId),
+    resumePaused: (analysisId, workId) => resumePausedWork(analysisId, workId),
+    holdPaused: (analysisId, workId) => holdPausedWork(analysisId, workId),
+    answerAsk: (analysisId, runId, askId, body) => answerRunAsk(analysisId, runId, askId, body),
+    pausedOf: (analysisId, runId) => pausedRunOf(analysisId, runId),
+    refreshPauses: (analysisId) => refreshPausedWork(analysisId),
+    openFile: (analysisId, entry) => openArtifact(analysisId, { name: entry.path, target: { kind: "workspace-file", path: entry.path } }),
+    notify,
+};
+
+/** One step of a run joined from `detail.plan.steps` and `detail.steps` by `stepId`. */
+export type JoinedRunStep = {
+    readonly stepId: string;
+    readonly name: string;
+    readonly status: string;
+    readonly attempts: number;
+    readonly blockedReason: string | null;
+    readonly startedAt: string | null;
+    readonly completedAt: string | null;
+    readonly usage?: RunDetail["steps"][number]["usage"];
+    readonly dependsOn: readonly string[];
+};
+
+/** Group key for the Run detail step list. */
+export type RunStepGroupKey = "active" | "attention" | "queued" | "completed";
+
+/** One semantic group of steps in the Run detail pane. */
+export type RunStepGroup = {
+    readonly key: RunStepGroupKey;
+    readonly label: string;
+    readonly steps: readonly JoinedRunStep[];
+};
+
+/** Join `detail.plan.steps` with runtime `detail.steps` by `stepId`, preserving plan order and never dropping runtime steps. */
+export function joinRunSteps(detail: RunDetail): JoinedRunStep[] {
+    const runtimeById = new Map(detail.steps.map((s) => [s.stepId, s]));
+    const joined: JoinedRunStep[] = [];
+    const seen = new Set<string>();
+
+    for (const planStep of detail.plan?.steps ?? []) {
+        seen.add(planStep.id);
+        const runtime = runtimeById.get(planStep.id);
+        joined.push({
+            stepId: planStep.id,
+            name: planStep.name || planStep.id,
+            status: runtime?.status ?? "pending",
+            attempts: runtime?.attempts ?? 0,
+            blockedReason: runtime?.blockedReason ?? null,
+            startedAt: runtime?.startedAt ?? null,
+            completedAt: runtime?.completedAt ?? null,
+            usage: runtime?.usage,
+            dependsOn: planStep.dependsOn,
+        });
+    }
+
+    for (const runtime of detail.steps) {
+        if (seen.has(runtime.stepId)) continue;
+        joined.push({
+            stepId: runtime.stepId,
+            name: runtime.stepId,
+            status: runtime.status,
+            attempts: runtime.attempts,
+            blockedReason: runtime.blockedReason,
+            startedAt: runtime.startedAt,
+            completedAt: runtime.completedAt,
+            usage: runtime.usage,
+            dependsOn: [],
+        });
+    }
+
+    return joined;
+}
+
+/** Partition joined run steps into Active, Failed & blocked, Queued, and Completed groups. */
+export function groupRunSteps(steps: readonly JoinedRunStep[]): RunStepGroup[] {
+    const active: JoinedRunStep[] = [];
+    const attention: JoinedRunStep[] = [];
+    const queued: JoinedRunStep[] = [];
+    const completed: JoinedRunStep[] = [];
+
+    for (const step of steps) {
+        switch (step.status) {
+            case "running":
+                active.push(step);
+                break;
+            case "failed":
+            case "blocked":
+            case "canceled":
+                attention.push(step);
+                break;
+            case "completed":
+                completed.push(step);
+                break;
+            default:
+                queued.push(step);
+                break;
+        }
+    }
+
+    const groups: RunStepGroup[] = [];
+    if (active.length > 0) groups.push({ key: "active", label: "Active", steps: active });
+    if (attention.length > 0) groups.push({ key: "attention", label: "Failed & blocked", steps: attention });
+    if (queued.length > 0) groups.push({ key: "queued", label: "Queued", steps: queued });
+    if (completed.length > 0) groups.push({ key: "completed", label: "Completed", steps: completed });
+    return groups;
+}
+
+function stepStatusMark(status: string): { glyph: string; role: keyof ThemeColors } {
+    switch (status) {
+        case "running":
+            return { glyph: GLYPHS.circleHalf, role: "warning" };
+        case "completed":
+            return { glyph: GLYPHS.check, role: "success" };
+        case "failed":
+        case "canceled":
+            return { glyph: GLYPHS.cross, role: "error" };
+        case "blocked":
+            return { glyph: GLYPHS.warning, role: "warning" };
+        default:
+            return { glyph: GLYPHS.circleHollow, role: "fgMuted" };
+    }
+}
+
+function stepDurationLabel(step: JoinedRunStep): string | null {
+    if (step.startedAt === null) return null;
+    const start = Date.parse(step.startedAt);
+    if (Number.isNaN(start)) return null;
+    if (step.completedAt !== null) {
+        const end = Date.parse(step.completedAt);
+        if (!Number.isNaN(end)) return Date.formatDuration(Math.max(0, end - start));
+    }
+    return relAge(step.startedAt);
+}
+
+function runDurationLabel(run: RunSummary): string {
+    const start = run.startedAt ? Date.parse(run.startedAt) : NaN;
+    const end = run.completedAt ? Date.parse(run.completedAt) : NaN;
+    if (!Number.isNaN(start) && !Number.isNaN(end)) return Date.formatDuration(Math.max(0, end - start));
+    if (!Number.isNaN(start)) return relAge(run.startedAt);
+    return GLYPHS.emDash;
+}
+
+/** Extract a safe live log line from a run stream part (never returning step summaries per deviations.md #4). */
+function stepLogFromPart(part: ChatPart): { readonly stepId: string; readonly line: string } | null {
+    if (!isKnownPart(part)) return null;
+    if (part.type === "data-step-activity") {
+        return { stepId: part.stepId, line: `${part.phase}: ${part.activity}` };
+    }
+    if (part.type === "data-step-output") {
+        return { stepId: part.stepId, line: `produced ${part.artifactCount} artifact(s) in ${Date.formatDuration(part.durationMs)}` };
+    }
+    if (part.type === "data-step-blocked") {
+        return { stepId: part.stepId, line: `blocked: ${part.reason}` };
+    }
+    return null;
+}
+
+/** Props for {@link RunsListPane}. */
+export type RunsListPaneProps = {
+    readonly analysisId: string;
+    readonly onSelectRun: (run: RunSummary) => void;
+    readonly onReference: (ref: string) => void;
+    readonly onPaneRef?: (r: ScrollBoxRenderable) => void;
+    readonly focusOnMount?: boolean;
+    readonly opts?: Partial<RunDetailOpts>;
+};
+
+/** Searchable/selectable list of runs inside the common detail pane (`{ kind: "runs" }`). */
+export function RunsListPane(props: RunsListPaneProps): JSX.Element {
+    const resolvedOpts = (): RunDetailOpts => (props.opts ? { ...DEFAULT_RUN_DETAIL_OPTS, ...props.opts } : DEFAULT_RUN_DETAIL_OPTS);
+    const [state, setState] = createSignal<{ kind: "loading" } | { kind: "loaded"; runs: readonly RunSummary[] } | { kind: "unavailable"; reason: string }>({
+        kind: "loading",
+    });
+    const [selectedIndex, setSelectedIndex] = createSignal(0);
+    let scrollRef: ScrollBoxRenderable | null = null;
+
+    createEffect(() => {
+        pollTicks();
+        const analysisId = props.analysisId;
+        let active = true;
+        onCleanup(() => {
+            active = false;
+        });
+        void resolvedOpts()
+            .loadRuns(analysisId)
+            .match(
+                (list) => {
+                    if (!active) return;
+                    setState({ kind: "loaded", runs: list.runs });
+                    setSelectedIndex((idx) => (list.runs.length === 0 ? 0 : Math.min(idx, list.runs.length - 1)));
+                },
+                (error) => {
+                    if (!active) return;
+                    setState({ kind: "unavailable", reason: describeClientError(error) });
+                },
+            );
+    });
+
+    const unavailableList = (): { kind: "unavailable"; reason: string } | undefined => {
+        const s = state();
+        return s.kind === "unavailable" ? s : undefined;
+    };
+    const runs = (): readonly RunSummary[] => {
+        const s = state();
+        return s.kind === "loaded" ? s.runs : [];
+    };
+
+    function move(delta: -1 | 1): void {
+        const list = runs();
+        if (list.length === 0) return;
+        setSelectedIndex((idx) => Math.max(0, Math.min(list.length - 1, idx + delta)));
+    }
+
+    useBindings(() => ({
+        mode: MODE_BASE,
+        target: scrollRef,
+        priority: 20,
+        bindings: [
+            { chord: KEYS.down, run: () => move(1), desc: "Next run", group: "Runs" },
+            { chord: KEYS.up, run: () => move(-1), desc: "Previous run", group: "Runs" },
+            { chord: { key: "j" }, run: () => move(1), desc: "Next run", group: "Runs" },
+            { chord: { key: "k" }, run: () => move(-1), desc: "Previous run", group: "Runs" },
+            {
+                chord: KEYS.enter,
+                run: () => {
+                    const row = runs()[selectedIndex()];
+                    if (row !== undefined) props.onSelectRun(row);
+                },
+                desc: "Open run",
+                group: "Runs",
+            },
+            {
+                chord: { key: "@" },
+                run: () => {
+                    const row = runs()[selectedIndex()];
+                    if (row !== undefined) props.onReference(`@run:${row.runId}`);
+                },
+                desc: "Reference run",
+                group: "Runs",
+            },
+        ],
+    }));
+
+    return (
+        <DetailScrollBody
+            focusOnMount={props.focusOnMount}
+            onRef={(r: ScrollBoxRenderable) => {
+                scrollRef = r;
+                props.onPaneRef?.(r);
+            }}
+        >
+            <Show when={state().kind === "loading"}>
+                <text fg={theme().fgMuted}>{`Loading runs${GLYPHS.ellipsis}`}</text>
+            </Show>
+            <Show when={unavailableList()}>
+                {(u: Accessor<{ kind: "unavailable"; reason: string }>) => (
+                    <text>
+                        <Fg role="warning">{`${GLYPHS.warning} Runs unavailable: ${u().reason}`}</Fg>
+                    </text>
+                )}
+            </Show>
+            <Show when={state().kind === "loaded"}>
+                <Show when={runs().length > 0} fallback={<text fg={theme().fgMuted}>No runs in this analysis yet.</text>}>
+                    <For each={runs()}>
+                        {(run, idx) => {
+                            const mark = runMark(run.status);
+                            const active = (): boolean => idx() === selectedIndex();
+                            const paused = (): PausedWork | undefined => resolvedOpts().pausedOf(props.analysisId, run.runId);
+                            const when = RUN_STATUS_TERMINAL[run.status] ? absTimeShort(run.completedAt) : relAge(run.startedAt);
+                            return (
+                                <box
+                                    flexDirection="column"
+                                    paddingBottom={space.sm}
+                                    onMouseDown={() => {
+                                        setSelectedIndex(idx());
+                                        props.onSelectRun(run);
+                                    }}
+                                >
+                                    <text>
+                                        <Fg role={active() ? "accent" : "fgSubtle"}>{active() ? `${GLYPHS.chevronRight} ` : "  "}</Fg>
+                                        <Fg role={mark.role}>{`${mark.glyph} `}</Fg>
+                                        <Fg role={active() ? "accent" : "fg"}>{runLabelOf(run)}</Fg>
+                                    </text>
+                                    <text paddingLeft={space.md}>
+                                        <Fg role="fgMuted">{`${idTail(run.runId)} ${GLYPHS.middot} ${run.status} ${GLYPHS.middot} ${when}`}</Fg>
+                                        <Show when={paused()}>
+                                            {(p: Accessor<PausedWork>) => <Fg role="warning">{` ${GLYPHS.middot} ${pauseWordOf(p())}`}</Fg>}
+                                        </Show>
+                                        <Show when={run.ask}>
+                                            <Fg role="warning">{` ${GLYPHS.middot} needs answer`}</Fg>
+                                        </Show>
+                                    </text>
+                                </box>
+                            );
+                        }}
+                    </For>
+                </Show>
+            </Show>
+        </DetailScrollBody>
+    );
+}
+
+/** Props for {@link RunDetailPane}. */
+export type RunDetailPaneProps = {
+    readonly analysisId: string;
+    readonly runId: string;
+    readonly title?: string;
+    readonly initialStepId?: string;
+    readonly onConfirmCancel: (runName: string, onConfirm: () => void) => void;
+    readonly onAnswerRunAsk?: (run: RunSummary) => void;
+    readonly onDiagnoseInChat: (promptText: string) => void;
+    readonly onReference: (ref: string) => void;
+    readonly onPaneRef?: (r: ScrollBoxRenderable) => void;
+    readonly focusOnMount?: boolean;
+    readonly opts?: Partial<RunDetailOpts>;
+};
+
+type RunLoadState =
+    { readonly kind: "loading" } | { readonly kind: "loaded"; readonly detail: RunDetail } | { readonly kind: "unavailable"; readonly reason: string };
+
+/**
+ * Live Run detail view inside the common detail pane:
+ * - Semantic run title, status, duration/elapsed, pause state, error/partial banner.
+ * - Plan-plus-step joined rows grouped into `Active` (open), `Failed & blocked` (open), `Queued` (open),
+ *   and `Completed` (collapsed by default).
+ * - Selected step inspector: blocker/error, methods (`GET {A}/run/:runId/methods`), files (`GET {A}/artifacts?runId&stepId`),
+ *   collapsed logs (`l`) and usage (`u`). Never displays step summaries (`deviations.md` #4).
+ * - Direct recovery: Resume/Hold when paused, Answer when a run ask is open, Cancel (with danger confirm) when running,
+ *   and Diagnose / Retry in chat for failed/partial/blocked runs.
+ */
+export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
+    const resolvedOpts = (): RunDetailOpts => (props.opts ? { ...DEFAULT_RUN_DETAIL_OPTS, ...props.opts } : DEFAULT_RUN_DETAIL_OPTS);
+    const [loadState, setLoadState] = createSignal<RunLoadState>({ kind: "loading" });
+    const [selectedStepId, setSelectedStepId] = createSignal<string | null>(props.initialStepId ?? null);
+    const [completedOpen, setCompletedOpen] = createSignal(false);
+    const [logsOpen, setLogsOpen] = createSignal(false);
+    const [usageOpen, setUsageOpen] = createSignal(false);
+    const [methodsByStep, setMethodsByStep] = createSignal<ReadonlyMap<string, StepMethods>>(new Map());
+    const [decisionLines, setDecisionLines] = createSignal<readonly string[]>([]);
+    const [stepFiles, setStepFiles] = createSignal<readonly ArtifactEntry[]>([]);
+    const [stepLogs, setStepLogs] = createSignal<ReadonlyMap<string, readonly string[]>>(new Map());
+    const [actionBusy, setActionBusy] = createSignal(false);
+
+    let scrollRef: ScrollBoxRenderable | null = null;
+
+    // Fetch run detail initially and refresh on pollTicks while running, preserving selectedStepId.
+    createEffect(() => {
+        const analysisId = props.analysisId;
+        const runId = props.runId;
+        const tick = pollTicks();
+        // Untrack previous state so writing `setLoadState` inside `.match` does not re-trigger this effect.
+        const prev = untrack(loadState);
+        if (tick > 0 && prev.kind === "loaded" && RUN_STATUS_TERMINAL[prev.detail.status]) return;
+        let active = true;
+        onCleanup(() => {
+            active = false;
+        });
+        void resolvedOpts()
+            .loadRun(analysisId, runId)
+            .match(
+                (detail) => {
+                    if (!active) return;
+                    setLoadState({ kind: "loaded", detail });
+                    const joined = joinRunSteps(detail);
+                    const current = untrack(selectedStepId);
+                    if (current === null || !joined.some((s) => s.stepId === current)) {
+                        const preferred =
+                            joined.find((s) => s.status === "running") ?? joined.find((s) => s.status === "failed" || s.status === "blocked") ?? joined[0];
+                        setSelectedStepId(preferred?.stepId ?? null);
+                    }
+                },
+                (error) => {
+                    if (!active) return;
+                    if (untrack(loadState).kind !== "loaded") {
+                        setLoadState({ kind: "unavailable", reason: describeClientError(error) });
+                    }
+                },
+            );
+    });
+
+    // Fetch methods & decisions for the run.
+    createEffect(() => {
+        const analysisId = props.analysisId;
+        const runId = props.runId;
+        let active = true;
+        onCleanup(() => {
+            active = false;
+        });
+        void resolvedOpts()
+            .loadMethods(analysisId, runId)
+            .match(
+                (view) => {
+                    if (!active) return;
+                    setMethodsByStep(new Map(view.steps.map((s) => [s.stepId, s.methods])));
+                },
+                () => undefined,
+            );
+        void resolvedOpts()
+            .loadDecisions(analysisId, runId)
+            .match(
+                (list) => {
+                    if (!active) return;
+                    setDecisionLines(runDecisionLines(list.decisions));
+                },
+                () => undefined,
+            );
+    });
+
+    // Live run stream while running: appends step logs without mutating selection.
+    const isRunning = createMemo((): boolean => {
+        const s = loadState();
+        return s.kind === "loaded" && !RUN_STATUS_TERMINAL[s.detail.status];
+    });
+
+    createEffect(() => {
+        if (!isRunning()) return;
+        const analysisId = props.analysisId;
+        const runId = props.runId;
+        const controller = new AbortController();
+        onCleanup(() => controller.abort());
+        void resolvedOpts()
+            .streamRun(analysisId, runId, controller.signal)
+            .match(
+                async (gen) => {
+                    for await (const item of gen) {
+                        if (controller.signal.aborted) break;
+                        if (item.isErr()) break;
+                        const entry = stepLogFromPart(item.value);
+                        if (entry !== null) {
+                            setStepLogs((prev) => {
+                                const next = new Map(prev);
+                                const existing = next.get(entry.stepId) ?? [];
+                                next.set(entry.stepId, [...existing.slice(-29), entry.line]);
+                                return next;
+                            });
+                        }
+                    }
+                },
+                () => undefined,
+            );
+    });
+
+    const detail = (): RunDetail | null => {
+        const s = loadState();
+        return s.kind === "loaded" ? s.detail : null;
+    };
+    const unavailableDetail = (): Extract<RunLoadState, { kind: "unavailable" }> | undefined => {
+        const s = loadState();
+        return s.kind === "unavailable" ? s : undefined;
+    };
+
+    const joinedSteps = createMemo((): JoinedRunStep[] => {
+        const d = detail();
+        return d === null ? [] : joinRunSteps(d);
+    });
+
+    const groups = createMemo((): RunStepGroup[] => groupRunSteps(joinedSteps()));
+
+    const visibleSteps = createMemo((): JoinedRunStep[] => {
+        const list: JoinedRunStep[] = [];
+        for (const group of groups()) {
+            if (group.key === "completed" && !completedOpen()) continue;
+            list.push(...group.steps);
+        }
+        return list.length > 0 ? list : joinedSteps();
+    });
+
+    const selectedStep = createMemo((): JoinedRunStep | null => {
+        const all = joinedSteps();
+        const id = selectedStepId();
+        return (id === null ? undefined : all.find((s) => s.stepId === id)) ?? all[0] ?? null;
+    });
+
+    // Fetch artifacts for the selected step.
+    createEffect(() => {
+        const step = selectedStep();
+        if (step === null) {
+            setStepFiles([]);
+            return;
+        }
+        const analysisId = props.analysisId;
+        const runId = props.runId;
+        let active = true;
+        onCleanup(() => {
+            active = false;
+        });
+        void resolvedOpts()
+            .loadArtifacts(analysisId, { runId, stepId: step.stepId, perPage: 20 })
+            .match(
+                (list) => {
+                    if (active) setStepFiles(list.artifacts);
+                },
+                () => {
+                    if (active) setStepFiles([]);
+                },
+            );
+    });
+
+    const paused = createMemo((): PausedWork | undefined => resolvedOpts().pausedOf(props.analysisId, props.runId));
+
+    const runTitle = (): string => {
+        const d = detail();
+        if (d !== null) return d.planTitle ?? shortRunName(d);
+        return props.title || idTail(props.runId);
+    };
+
+    function moveStep(delta: -1 | 1): void {
+        const list = visibleSteps();
+        if (list.length === 0) return;
+        const cur = selectedStep();
+        const idx = cur === null ? 0 : list.findIndex((s) => s.stepId === cur.stepId);
+        const start = idx === -1 ? 0 : idx;
+        const next = list[Math.max(0, Math.min(list.length - 1, start + delta))];
+        if (next !== undefined) setSelectedStepId(next.stepId);
+    }
+
+    async function handleResume(): Promise<void> {
+        const p = paused();
+        if (p === undefined || actionBusy()) return;
+        const title = runTitle();
+        setActionBusy(true);
+        const res = await resolvedOpts().resumePaused(props.analysisId, p.workId);
+        if (res.isOk()) {
+            resolvedOpts().notify({ kind: "info", text: `Resumed ${title}.` });
+        } else {
+            resolvedOpts().notify({ kind: "error", text: `Could not resume: ${describeClientError(res.error)}` });
+        }
+        await resolvedOpts().refreshPauses(props.analysisId);
+        setActionBusy(false);
+    }
+
+    async function handleHold(): Promise<void> {
+        const p = paused();
+        if (p === undefined || actionBusy()) return;
+        const title = runTitle();
+        setActionBusy(true);
+        const res = await resolvedOpts().holdPaused(props.analysisId, p.workId);
+        if (res.isOk()) {
+            resolvedOpts().notify({ kind: "info", text: `Held ${title}.` });
+        } else {
+            resolvedOpts().notify({ kind: "error", text: `Could not hold: ${describeClientError(res.error)}` });
+        }
+        await resolvedOpts().refreshPauses(props.analysisId);
+        setActionBusy(false);
+    }
+
+    function handleCancel(): void {
+        const d = detail();
+        if (d === null || RUN_STATUS_TERMINAL[d.status] || actionBusy()) return;
+        const title = runTitle();
+        const opts = resolvedOpts();
+        const analysisId = props.analysisId;
+        const runId = props.runId;
+        props.onConfirmCancel(title, () => {
+            setActionBusy(true);
+            void (async () => {
+                const res = await opts.cancelRun(analysisId, runId);
+                if (res.isOk()) {
+                    opts.notify({ kind: "info", text: `Cancel requested for ${title}.` });
+                } else {
+                    opts.notify({ kind: "error", text: `Could not cancel run: ${describeClientError(res.error)}` });
+                }
+                setActionBusy(false);
+            })();
+        });
+    }
+
+    function handleDiagnose(): void {
+        const step = selectedStep();
+        const ref = step === null ? `@run:${props.runId}` : `@run:${props.runId}/${step.stepId}`;
+        const prompt =
+            step !== null && (step.status === "failed" || step.status === "blocked")
+                ? `Diagnose why ${ref} (${step.name}) ${step.status} and propose a revised plan or next step.`
+                : `Diagnose ${ref} (${runTitle()}) and help me decide how to proceed.`;
+        props.onDiagnoseInChat(prompt);
+    }
+
+    function handleReference(): void {
+        const step = selectedStep();
+        props.onReference(step === null ? `@run:${props.runId}` : `@run:${props.runId}/${step.stepId}`);
+    }
+
+    const canDiagnose = (): boolean => {
+        const d = detail();
+        const step = selectedStep();
+        if (d !== null && (d.status === "failed" || d.status === "partial" || d.status === "canceled")) return true;
+        return step !== null && (step.status === "failed" || step.status === "blocked");
+    };
+
+    useBindings(() => ({
+        mode: MODE_BASE,
+        target: scrollRef,
+        priority: 20,
+        bindings: [
+            { chord: KEYS.down, run: () => moveStep(1), desc: "Next step", group: "Run" },
+            { chord: KEYS.up, run: () => moveStep(-1), desc: "Previous step", group: "Run" },
+            { chord: { key: "j" }, run: () => moveStep(1), desc: "Next step", group: "Run" },
+            { chord: { key: "k" }, run: () => moveStep(-1), desc: "Previous step", group: "Run" },
+            { chord: KEYS.space, run: () => setCompletedOpen((open) => !open), desc: "Toggle completed steps", group: "Run" },
+            { chord: { key: "l" }, run: () => setLogsOpen((open) => !open), desc: "Toggle logs", group: "Run" },
+            { chord: { key: "u" }, run: () => setUsageOpen((open) => !open), desc: "Toggle usage", group: "Run" },
+            { chord: { key: "r" }, run: () => void handleResume(), desc: "Resume paused run", group: "Run" },
+            { chord: { key: "h" }, run: () => void handleHold(), desc: "Hold paused run", group: "Run" },
+            {
+                chord: { key: "a" },
+                run: () => {
+                    const d = detail();
+                    if (d?.ask !== undefined) props.onAnswerRunAsk?.(d);
+                },
+                desc: "Answer run ask",
+                group: "Run",
+            },
+            { chord: { key: "c" }, run: handleCancel, desc: "Cancel run", group: "Run" },
+            { chord: { key: "d" }, run: handleDiagnose, desc: "Diagnose / Retry in chat", group: "Run" },
+            { chord: { key: "@" }, run: handleReference, desc: "Reference in composer", group: "Run" },
+        ],
+    }));
+
+    return (
+        <DetailScrollBody
+            focusOnMount={props.focusOnMount}
+            onRef={(r: ScrollBoxRenderable) => {
+                scrollRef = r;
+                props.onPaneRef?.(r);
+            }}
+        >
+            <Show when={loadState().kind === "loading"}>
+                <text fg={theme().fgMuted}>{`Loading run ${idTail(props.runId)}${GLYPHS.ellipsis}`}</text>
+            </Show>
+
+            <Show when={unavailableDetail()}>
+                {(u: Accessor<Extract<RunLoadState, { kind: "unavailable" }>>) => (
+                    <box flexDirection="column">
+                        <text>
+                            <Fg role="error">{`${GLYPHS.cross} Run unavailable: ${u().reason}`}</Fg>
+                        </text>
+                        <text>
+                            <Fg role="fgMuted">Press Esc to return to chat or the runs list.</Fg>
+                        </text>
+                    </box>
+                )}
+            </Show>
+
+            <Show when={detail()}>
+                {(d: Accessor<RunDetail>) => {
+                    const mark = (): { glyph: string; role: keyof ThemeColors } => runMark(d().status);
+                    const completedCount = (): number => joinedSteps().filter((s) => s.status === "completed").length;
+                    return (
+                        <box flexDirection="column">
+                            {/* Run header */}
+                            <box flexDirection="column" paddingBottom={space.sm}>
+                                <text>
+                                    <Fg role={mark().role}>{`${mark().glyph} `}</Fg>
+                                    <Fg role="fg">
+                                        <Bold>{runTitle()}</Bold>
+                                    </Fg>
+                                </text>
+                                <text>
+                                    <Fg role={mark().role}>{d().status}</Fg>
+                                    <Fg role="fgMuted">{` ${GLYPHS.middot} ${completedCount()}/${joinedSteps().length} steps ${GLYPHS.middot} ${runDurationLabel(d())} ${GLYPHS.middot} ${idTail(d().runId)}`}</Fg>
+                                </text>
+                                <Show when={paused()}>
+                                    {(p: Accessor<PausedWork>) => (
+                                        <box flexDirection="column">
+                                            <For each={p().waiting}>
+                                                {(wait) => (
+                                                    <text>
+                                                        <Fg role="warning">{`${GLYPHS.warning} ${describePausedWait(wait)}`}</Fg>
+                                                    </text>
+                                                )}
+                                            </For>
+                                        </box>
+                                    )}
+                                </Show>
+                                <Show when={d().ask}>
+                                    {(ask) => (
+                                        <text>
+                                            <Fg role="warning">{`${GLYPHS.warning} ${ask().handle} asks: ${ask().question}`}</Fg>
+                                        </text>
+                                    )}
+                                </Show>
+                                <Show when={d().error}>
+                                    {(errText: Accessor<string>) => (
+                                        <text>
+                                            <Fg role="error">{errText()}</Fg>
+                                        </text>
+                                    )}
+                                </Show>
+                            </box>
+
+                            {/* Direct recovery & reference actions */}
+                            <box flexDirection="row" gap={space.md} paddingBottom={space.sm}>
+                                <Show when={paused() !== undefined}>
+                                    <text onMouseDown={() => void handleResume()}>
+                                        <Fg role="success">[r] Resume</Fg>
+                                    </text>
+                                    <text onMouseDown={() => void handleHold()}>
+                                        <Fg role="warning">[h] Hold</Fg>
+                                    </text>
+                                </Show>
+                                <Show when={d().ask !== undefined && props.onAnswerRunAsk !== undefined}>
+                                    <text onMouseDown={() => props.onAnswerRunAsk?.(d())}>
+                                        <Fg role="accent">[a] Answer</Fg>
+                                    </text>
+                                </Show>
+                                <Show when={!RUN_STATUS_TERMINAL[d().status]}>
+                                    <text onMouseDown={handleCancel}>
+                                        <Fg role="error">[c] Cancel</Fg>
+                                    </text>
+                                </Show>
+                                <Show when={canDiagnose()}>
+                                    <text onMouseDown={handleDiagnose}>
+                                        <Fg role="accent">[d] Diagnose / Retry in chat</Fg>
+                                    </text>
+                                </Show>
+                                <text onMouseDown={handleReference}>
+                                    <Fg role="fgMuted">[@] Reference</Fg>
+                                </text>
+                            </box>
+
+                            {/* Step groups */}
+                            <box flexDirection="column" paddingBottom={space.sm}>
+                                <For each={groups()}>
+                                    {(group) => {
+                                        const isCollapsed = (): boolean => group.key === "completed" && !completedOpen();
+                                        return (
+                                            <box flexDirection="column" paddingBottom={space.sm}>
+                                                <text
+                                                    onMouseDown={() => {
+                                                        if (group.key === "completed") setCompletedOpen((open) => !open);
+                                                    }}
+                                                >
+                                                    <Fg role="fgMuted">
+                                                        <Bold>
+                                                            {group.key === "completed"
+                                                                ? `${completedOpen() ? GLYPHS.triangleDown : GLYPHS.triangleRight} ${group.label} (${group.steps.length})`
+                                                                : `${group.label} (${group.steps.length})`}
+                                                        </Bold>
+                                                    </Fg>
+                                                </text>
+                                                <Show when={!isCollapsed()}>
+                                                    <For each={group.steps}>
+                                                        {(step) => {
+                                                            const sm = stepStatusMark(step.status);
+                                                            const active = (): boolean => selectedStep()?.stepId === step.stepId;
+                                                            const dur = stepDurationLabel(step);
+                                                            return (
+                                                                <text onMouseDown={() => setSelectedStepId(step.stepId)}>
+                                                                    <Fg role={active() ? "accent" : "fgSubtle"}>
+                                                                        {active() ? `${GLYPHS.chevronRight} ` : "  "}
+                                                                    </Fg>
+                                                                    <Fg role={sm.role}>{`${sm.glyph} `}</Fg>
+                                                                    <Fg role={active() ? "accent" : "fg"}>{step.name}</Fg>
+                                                                    <Show when={step.attempts > 1}>
+                                                                        <Fg role="fgMuted">{` ${GLYPHS.multiply}${step.attempts}`}</Fg>
+                                                                    </Show>
+                                                                    <Show when={dur}>{(d) => <Fg role="fgMuted">{` ${GLYPHS.middot} ${d()}`}</Fg>}</Show>
+                                                                </text>
+                                                            );
+                                                        }}
+                                                    </For>
+                                                </Show>
+                                            </box>
+                                        );
+                                    }}
+                                </For>
+                            </box>
+
+                            {/* Selected step inspector (never shows step summaries per deviations.md #4) */}
+                            <Show when={selectedStep()}>
+                                {(step: Accessor<JoinedRunStep>) => {
+                                    const methods = (): StepMethods | undefined => methodsByStep().get(step().stepId);
+                                    const logs = (): readonly string[] => stepLogs().get(step().stepId) ?? [];
+                                    return (
+                                        <box flexDirection="column" border={["top"]} borderColor={theme().border} paddingTop={space.sm}>
+                                            <text>
+                                                <Fg role="fg">
+                                                    <Bold>{step().name}</Bold>
+                                                </Fg>
+                                                <Fg role="fgMuted">{` ${GLYPHS.middot} ${step().status}${step().attempts > 1 ? ` ${GLYPHS.middot} ${step().attempts} attempts` : ""}`}</Fg>
+                                            </text>
+
+                                            <Show when={step().blockedReason}>
+                                                {(reason: Accessor<string>) => (
+                                                    <text>
+                                                        <Fg role="warning">{`${GLYPHS.warning} Blocker: ${reason()}`}</Fg>
+                                                    </text>
+                                                )}
+                                            </Show>
+
+                                            {/* Methods */}
+                                            <Show when={methods()}>
+                                                {(m: Accessor<StepMethods>) => (
+                                                    <box flexDirection="column" paddingTop={space.sm}>
+                                                        <text>
+                                                            <Fg role="fgMuted">Methods</Fg>
+                                                        </text>
+                                                        <For each={m().templates}>
+                                                            {(tpl) => (
+                                                                <text>
+                                                                    <Fg role="tool">{`  ${tpl.label}`}</Fg>
+                                                                    <Fg role="fgMuted">
+                                                                        {`${tpl.method ? ` (${tpl.method.label})` : ""}${tpl.script ? ` ${GLYPHS.middot} ${tpl.script}` : ""}`}
+                                                                    </Fg>
+                                                                </text>
+                                                            )}
+                                                        </For>
+                                                        <For each={m().claims.slice(0, 6)}>
+                                                            {(claim) => (
+                                                                <text>
+                                                                    <Fg role="fgMuted">{`  rule ${claim.id}${claim.title ? `: ${claim.title}` : ""}`}</Fg>
+                                                                </text>
+                                                            )}
+                                                        </For>
+                                                    </box>
+                                                )}
+                                            </Show>
+
+                                            {/* Step files */}
+                                            <Show when={stepFiles().length > 0}>
+                                                <box flexDirection="column" paddingTop={space.sm}>
+                                                    <text>
+                                                        <Fg role="fgMuted">{`Files (${stepFiles().length})`}</Fg>
+                                                    </text>
+                                                    <For each={stepFiles()}>
+                                                        {(file) => (
+                                                            <box flexDirection="row" gap={space.sm}>
+                                                                <text onMouseDown={() => resolvedOpts().openFile(props.analysisId, file)}>
+                                                                    <Fg role="accent">{`  ${GLYPHS.arrowUpRight} `}</Fg>
+                                                                    <Fg role="fg">{file.path}</Fg>
+                                                                </text>
+                                                                <text onMouseDown={() => props.onReference(`@${file.path}`)}>
+                                                                    <Fg role="fgMuted">[@]</Fg>
+                                                                </text>
+                                                            </box>
+                                                        )}
+                                                    </For>
+                                                </box>
+                                            </Show>
+
+                                            {/* Collapsed Logs disclosure */}
+                                            <box flexDirection="column" paddingTop={space.sm}>
+                                                <text onMouseDown={() => setLogsOpen((open) => !open)}>
+                                                    <Fg role="fgMuted">
+                                                        {`${logsOpen() ? GLYPHS.triangleDown : GLYPHS.triangleRight} [l] Logs (${logs().length})`}
+                                                    </Fg>
+                                                </text>
+                                                <Show when={logsOpen()}>
+                                                    <box flexDirection="column" paddingLeft={space.md}>
+                                                        <Show when={logs().length > 0} fallback={<text fg={theme().fgMuted}>No live log lines captured.</text>}>
+                                                            <For each={logs()}>
+                                                                {(line) => (
+                                                                    <text>
+                                                                        <Fg role="fgMuted">{line}</Fg>
+                                                                    </text>
+                                                                )}
+                                                            </For>
+                                                        </Show>
+                                                    </box>
+                                                </Show>
+                                            </box>
+
+                                            {/* Collapsed Usage disclosure */}
+                                            <box flexDirection="column" paddingTop={space.sm}>
+                                                <text onMouseDown={() => setUsageOpen((open) => !open)}>
+                                                    <Fg role="fgMuted">{`${usageOpen() ? GLYPHS.triangleDown : GLYPHS.triangleRight} [u] Usage`}</Fg>
+                                                </text>
+                                                <Show when={usageOpen()}>
+                                                    <box flexDirection="column" paddingLeft={space.md}>
+                                                        <text>
+                                                            <Fg role="fgMuted">
+                                                                {step().usage
+                                                                    ? `step: ${formatTokenFigureLabelled(step().usage ?? {}) || NOT_REPORTED} ${GLYPHS.middot} ${step().usage?.calls ?? 0} calls`
+                                                                    : "step: no usage recorded"}
+                                                            </Fg>
+                                                        </text>
+                                                        <Show when={d().usage}>
+                                                            {(total) => (
+                                                                <text>
+                                                                    <Fg role="fgMuted">
+                                                                        {`run total: ${formatTokenFigureLabelled(total()) || NOT_REPORTED} ${GLYPHS.middot} ${total().calls} calls`}
+                                                                    </Fg>
+                                                                </text>
+                                                            )}
+                                                        </Show>
+                                                    </box>
+                                                </Show>
+                                            </box>
+
+                                            {/* Run-agent decisions if any */}
+                                            <Show when={decisionLines().length > 0}>
+                                                <box flexDirection="column" paddingTop={space.sm}>
+                                                    <For each={decisionLines()}>
+                                                        {(line) => (
+                                                            <text>
+                                                                <Fg role="fgMuted">{line}</Fg>
+                                                            </text>
+                                                        )}
+                                                    </For>
+                                                </box>
+                                            </Show>
+                                        </box>
+                                    );
+                                }}
+                            </Show>
+                        </box>
+                    );
+                }}
+            </Show>
+        </DetailScrollBody>
+    );
+}

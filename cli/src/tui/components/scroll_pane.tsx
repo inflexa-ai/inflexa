@@ -1,6 +1,7 @@
 import type { JSX } from "solid-js";
 import type { ScrollBoxRenderable } from "@opentui/core";
 
+import { space } from "../../lib/design_system.ts";
 import { useBindings, chordLabel, KEYS, type Chord, type Sequence } from "../keymap.ts";
 
 /**
@@ -141,5 +142,29 @@ export function ScrollPane(props: ScrollPaneProps): JSX.Element {
         >
             {props.children}
         </scrollbox>
+    );
+}
+
+/** Shared scrollable column wrapper used by every view mounted inside the common detail pane. */
+export function DetailScrollBody(props: {
+    readonly focusOnMount?: boolean;
+    readonly onRef?: (r: ScrollBoxRenderable) => void;
+    readonly children: JSX.Element;
+}): JSX.Element {
+    return (
+        <box flexDirection="column" flexGrow={1} minHeight={0} width="100%">
+            <ScrollPane
+                focusOnMount={props.focusOnMount ?? true}
+                onRef={props.onRef}
+                flexGrow={1}
+                minHeight={0}
+                width="100%"
+                paddingLeft={space.sm}
+                paddingRight={space.sm}
+                paddingTop={space.sm}
+            >
+                {props.children}
+            </ScrollPane>
+        </box>
     );
 }

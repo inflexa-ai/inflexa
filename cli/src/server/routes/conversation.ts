@@ -1,15 +1,11 @@
-import { join } from "node:path";
-
 import { Hono, type Context } from "hono";
 import { ok, Result, ResultAsync } from "neverthrow";
 import { z } from "zod";
 import {
     createThreadHistory,
     createThreadStore,
-    deleteSessionArtifactsUnder,
     decodeThreadCursor,
     encodeThreadCursor,
-    reportSessionDir,
     storedMessagesToChat,
     type AskGateway,
     type ChatTurns,
@@ -34,11 +30,8 @@ import {
     type AskList,
     type BackgroundList,
     type CredentialVerdictView,
-    type DeletedThread,
     type InterruptTurnResponse,
     type MessageList,
-    type PurgedThread,
-    type ReportPageFate,
     type RetractResponse,
     type SendMessageResponse,
     type ThreadList,
@@ -51,11 +44,9 @@ import {
     type TurnList,
     type TurnSummary,
 } from "../../api/conversation.ts";
-import type { Querier } from "@inflexa-ai/harness/state/db.js";
 
 import { findAnalysesByRef } from "../../db/primary_query.ts";
 import { causeDetailLines, describeCause } from "../../lib/cause.ts";
-import { rmResultAsync, type FsError } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
 import { isAsciiDigits } from "../../lib/text.ts";
 import { noteAnalysisActivity } from "../../modules/analysis/activity.ts";
@@ -128,8 +119,6 @@ export type ConversationRouteOpts<P = Pool> = {
     readonly loadPage: (pool: P, threadId: string, options: LoadPageOptions) => ResultAsync<TurnPage, DbError>;
     /** Remove the tail turn. With `ifOrphan`, only a tail turn with no assistant row. Real: `retractTailTurn`, `healTailOrphan`. */
     readonly retract: (pool: P, threadId: string, ifOrphan: boolean) => ResultAsync<RetractResponse, DbError>;
-    /** The analysis of a thread, archived or live, or `null` when no row has the id. Real: one primary-key read. */
-    readonly threadAnalysisId: (pool: P, threadId: string) => ResultAsync<string | null, DbError>;
     /**
      * The turn that holds the thread of the analysis, or `null` when no turn holds it. The open of a turn claims its
      * thread, and the end of the turn releases it. Thus the holder is a turn of the thread that runs or waits in a
@@ -146,33 +135,23 @@ export type ConversationRouteOpts<P = Pool> = {
     readonly readCredentialVerdict: () => Promise<Result<CredentialVerdict, CredentialStateError>>;
     /** The sweep of the queued package adds at the end of each turn. Real: `startPendingFlushChild`. */
     readonly flushPendingAdds: () => void;
-    /** The workspace root of an analysis. Real: `locateExistingOutputDir` over the analysis row. */
-    readonly workspaceRoot: (analysisId: string) => Promise<WorkspaceRootLookup>;
-    /** Remove one report page folder by force. Ok when the folder is gone. Real: `rmResultAsync`. */
-    readonly removeDir: (dir: string) => ResultAsync<void, FsError>;
-    /** Delete the ledger rows of the session files under the removed folders, analysis-relative. Real: the harness function of the same name. */
-    readonly deleteSessionArtifactsUnder: (pool: P, analysisId: string, dirs: readonly string[]) => ResultAsync<void, DbError>;
     readonly sse: SseOpts;
 };
 
 /** The members of {@link ConversationRouteOpts} that read no pool. */
-type TurnOpts = Pick<ConversationRouteOpts, "runTurn" | "connection" | "readCredentialVerdict" | "flushPendingAdds" | "workspaceRoot" | "removeDir" | "sse">;
+type TurnOpts = Pick<ConversationRouteOpts, "runTurn" | "connection" | "readCredentialVerdict" | "flushPendingAdds" | "sse">;
 
 /** The production {@link ConversationRouteOpts}. */
 export const DEFAULT_CONVERSATION_ROUTE_OPTS: ConversationRouteOpts = {
     threads: createThreadStore,
     loadPage: (pool, threadId, options) => createThreadHistory(pool).loadPage(threadId, options),
     retract: (pool, threadId, ifOrphan) => (ifOrphan ? healTailOrphan(pool, threadId) : retractTailTurn(pool, threadId)),
-    threadAnalysisId,
     activeTurnId,
     liveTurns: listLiveTurns,
     runTurn: (args) => runChatTurn(args),
     connection: resolveModelConnection,
     readCredentialVerdict,
     flushPendingAdds: () => void startPendingFlushChild(),
-    workspaceRoot,
-    removeDir: (dir) => rmResultAsync(dir, "remove a report page folder"),
-    deleteSessionArtifactsUnder,
     sse: DEFAULT_SSE_OPTS,
 };
 
@@ -191,9 +170,6 @@ const chatBody = z.object({ messageId: z.string().min(1), message: z.string().mi
  */
 const TURN_END_WAIT_MS = 5_000;
 
-/** The body of `PATCH {T}`. */
-const updateThreadBody = z.object({ title: z.string() });
-
 /**
  * The query of `GET {T}/messages` that needs a form check. `before` is decimal digits whose number is a safe
  * integer, which is what the store compares a turn start against. The empty string has no digits, thus the
@@ -206,9 +182,6 @@ const transcriptQuery = z.object({
         .refine((value) => Number.isSafeInteger(Number(value)), "must be a safe integer")
         .optional(),
 });
-
-/** The body of `POST {T}/purge`. */
-const purgeThreadBody = z.object({ files: z.enum(["keep", "remove"]) });
 
 /** The body of `POST {T}/retract`. */
 const retractBody = z.object({ ifOrphan: z.boolean().optional() });
@@ -230,6 +203,22 @@ const askReplyBody = z.discriminatedUnion("kind", [
 export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, opts: ConversationRouteOpts<P>): Hono<ServerEnv<ConversationRuntime<P>>> {
     const routes = new Hono<ServerEnv<ConversationRuntime<P>>>();
     const runtime = requireRuntime(boot);
+
+    routes.get("/:analysisId/conversation", runtime, async (c) => {
+        const analysisId = c.req.param("analysisId");
+        const pool = c.get("runtime").pool;
+        const resolved = await opts.threads(pool).resolveConversationThread(analysisId, "local");
+        if (resolved.isErr()) return internalError(c, resolved.error, "resolve the conversation");
+        const thread = resolved.value;
+        const askRead = readPendingAsks(c.get("runtime").askGateway);
+        const turnRead = opts.liveTurns(pool, [thread.threadId]);
+        const attentionRead = readThreadAttention(c.get("runtime").work, [analysisId]);
+        return Result.combine(await Promise.all([askRead, turnRead, attentionRead])).match(
+            ([pending, live, attention]) =>
+                c.json<ThreadSummary>(toThreadSummary(thread, threadActivityOf(pending, runningTurnsOf(live), attention)(thread.threadId))),
+            (e) => internalError(c, e, "read the conversation"),
+        );
+    });
 
     routes.get("/:analysisId/threads", runtime, async (c) => {
         const analysisId = c.req.param("analysisId");
@@ -291,89 +280,6 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
                     : c.json(toThreadSummary(thread, threadActivityOf(pending, runningTurnsOf(live), attention)(thread.threadId))),
             (e) => internalError(c, e, "read a thread"),
         );
-    });
-
-    routes.patch("/:analysisId/threads/:threadId", runtime, async (c) => {
-        const { analysisId, threadId } = c.req.param();
-        const body = await readBody(c, updateThreadBody);
-        if (body.isErr()) return body.error;
-        const title = body.value.title.trim();
-        if (title === "") return apiError(c, "validation_error", "The title must not be blank.", { fieldErrors: { title: ["must not be blank"] } });
-        const store = opts.threads(c.get("runtime").pool);
-        // The ask, turn, and attention reads come first: a failed read gives 500 before the write, and the title stays.
-        const asks = await readPendingAsks(c.get("runtime").askGateway);
-        if (asks.isErr()) return internalError(c, asks.error, "rename a thread");
-        const live = await opts.liveTurns(c.get("runtime").pool, [threadId]);
-        if (live.isErr()) return internalError(c, live.error, "rename a thread");
-        const attention = await readThreadAttention(c.get("runtime").work, [analysisId]);
-        if (attention.isErr()) return internalError(c, attention.error, "rename a thread");
-        const renamed = await liveThreadOf(store, analysisId, threadId).andThen((thread) =>
-            thread === null ? ResultAsync.fromSafePromise<Thread | null, DbError>(Promise.resolve(null)) : store.updateTitle(threadId, title),
-        );
-        return renamed.match(
-            (thread) =>
-                thread === null
-                    ? threadNotFound(c)
-                    : c.json(toThreadSummary(thread, threadActivityOf(asks.value, runningTurnsOf(live.value), attention.value)(thread.threadId))),
-            (e) => internalError(c, e, "rename a thread"),
-        );
-    });
-
-    routes.delete("/:analysisId/threads/:threadId", runtime, async (c) => {
-        const { analysisId, threadId } = c.req.param();
-        const store = opts.threads(c.get("runtime").pool);
-        const archived = await liveThreadOf(store, analysisId, threadId).andThen((thread) =>
-            thread === null ? ResultAsync.fromSafePromise<boolean, DbError>(Promise.resolve(false)) : store.archiveThread(threadId).map(() => true),
-        );
-        return archived.match(
-            (done) => (done ? c.json<DeletedThread>({ deleted: true }) : threadNotFound(c)),
-            (e) => internalError(c, e, "archive a thread"),
-        );
-    });
-
-    routes.post("/:analysisId/threads/:threadId/restore", runtime, async (c) => {
-        const { analysisId, threadId } = c.req.param();
-        const pool = c.get("runtime").pool;
-        const store = opts.threads(pool);
-        // The ask, turn, and attention reads come first: a failed read gives 500 before the write, and the thread stays archived.
-        const asks = await readPendingAsks(c.get("runtime").askGateway);
-        if (asks.isErr()) return internalError(c, asks.error, "restore a thread");
-        const live = await opts.liveTurns(pool, [threadId]);
-        if (live.isErr()) return internalError(c, live.error, "restore a thread");
-        const attention = await readThreadAttention(c.get("runtime").work, [analysisId]);
-        if (attention.isErr()) return internalError(c, attention.error, "restore a thread");
-        // The live read cannot see an archived row, thus the scope comes from a read that can.
-        const restored = await opts
-            .threadAnalysisId(pool, threadId)
-            .andThen((owner) =>
-                owner !== analysisId
-                    ? ResultAsync.fromSafePromise<Thread | null, DbError>(Promise.resolve(null))
-                    : store.unarchiveThread(threadId).andThen(() => store.getThread(threadId)),
-            );
-        return restored.match(
-            (thread) =>
-                thread === null
-                    ? threadNotFound(c)
-                    : c.json(toThreadSummary(thread, threadActivityOf(asks.value, runningTurnsOf(live.value), attention.value)(thread.threadId))),
-            (e) => internalError(c, e, "restore a thread"),
-        );
-    });
-
-    routes.post("/:analysisId/threads/:threadId/purge", runtime, async (c) => {
-        const { analysisId, threadId } = c.req.param();
-        const body = await readBody(c, purgeThreadBody);
-        if (body.isErr()) return body.error;
-        const store = opts.threads(c.get("runtime").pool);
-        const purged = await liveThreadOf(store, analysisId, threadId).andThen((thread) =>
-            thread === null ? ResultAsync.fromSafePromise<readonly string[] | null, DbError>(Promise.resolve(null)) : store.purgeThread(threadId),
-        );
-        if (purged.isErr()) return internalError(c, purged.error, "purge a thread");
-        if (purged.value === null) return threadNotFound(c);
-        const erased = [...purged.value];
-        const pages = await reclaimReportPages(analysisId, erased, body.value.files, opts, (dirs) =>
-            opts.deleteSessionArtifactsUnder(c.get("runtime").pool, analysisId, dirs),
-        );
-        return c.json<PurgedThread>({ purged: erased, pages });
     });
 
     routes.get("/:analysisId/threads/:threadId/messages", runtime, async (c) => {
@@ -468,10 +374,9 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         // The stored display of an agent instance holds no message, thus its stream is the one source of its conversation.
         const after = resumed ?? (from === "start" ? THREAD_START : undefined);
         const pool = c.get("runtime").pool;
-        // A thread with no row is a new conversation, whose first message makes the row.
-        const known = await threadOfAnalysis(pool, analysisId, threadId, opts);
+        const known = await liveThreadOf(opts.threads(pool), analysisId, threadId);
         if (known.isErr()) return internalError(c, known.error, "read the thread");
-        if (known.value === "gone") return threadNotFound(c);
+        if (known.value === null) return threadNotFound(c);
         const chatTurns = c.get("runtime").chatTurns;
         return sseResponse(async (writer) => {
             const read = after === undefined ? { signal: writer.signal } : { after, signal: writer.signal };
@@ -487,11 +392,9 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
     routes.get("/:analysisId/threads/:threadId/agents", runtime, async (c) => {
         const { analysisId, threadId } = c.req.param();
         const runtimeHandle = c.get("runtime");
-        const known = await threadOfAnalysis(runtimeHandle.pool, analysisId, threadId, opts);
+        const known = await liveThreadOf(opts.threads(runtimeHandle.pool), analysisId, threadId);
         if (known.isErr()) return internalError(c, known.error, "read the thread");
-        if (known.value === "gone") return threadNotFound(c);
-        // A thread with no row has no instance yet.
-        if (known.value === "absent") return c.json<AgentList>(listEnvelope("agents", [], 0, { page: 0, perPage: 0 }));
+        if (known.value === null) return threadNotFound(c);
         const agents = await ResultAsync.fromPromise(runtimeHandle.chatTurns.instancesOf(threadId), (cause) => cause);
         return agents.match(
             // A thread has at most one instance of each kind and key, thus one page holds the whole list.
@@ -503,9 +406,9 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
     routes.delete("/:analysisId/threads/:threadId/inbox/:messageId", runtime, async (c) => {
         const { analysisId, threadId, messageId } = c.req.param();
         const runtimeHandle = c.get("runtime");
-        const known = await threadOfAnalysis(runtimeHandle.pool, analysisId, threadId, opts);
+        const known = await liveThreadOf(opts.threads(runtimeHandle.pool), analysisId, threadId);
         if (known.isErr()) return internalError(c, known.error, "read the thread");
-        if (known.value === "gone") return threadNotFound(c);
+        if (known.value === null) return threadNotFound(c);
         const withdrawn = await ResultAsync.fromPromise(runtimeHandle.chatTurns.withdraw(threadId, messageId), (cause) => cause);
         return withdrawn.match(
             (outcome) => c.json<WithdrawResponse>({ kind: outcome.kind }),
@@ -516,9 +419,9 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
     routes.get("/:analysisId/threads/:threadId/background", runtime, async (c) => {
         const { analysisId, threadId } = c.req.param();
         const runtimeHandle = c.get("runtime");
-        const known = await threadOfAnalysis(runtimeHandle.pool, analysisId, threadId, opts);
+        const known = await liveThreadOf(opts.threads(runtimeHandle.pool), analysisId, threadId);
         if (known.isErr()) return internalError(c, known.error, "read the thread");
-        if (known.value === "gone") return threadNotFound(c);
+        if (known.value === null) return threadNotFound(c);
         const items = await ResultAsync.fromPromise(runtimeHandle.chatTurns.backgroundOf(threadId), (cause) => cause);
         return items.match(
             // The harness caps the list at 50 items, thus one page holds the whole list.
@@ -567,10 +470,12 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         const { analysisId, threadId } = c.req.param();
         const body = await readBody(c, chatBody);
         if (body.isErr()) return body.error;
-        // Only the chat agent of the parent sends to an agent instance, through its tools.
-        const thread = await opts.threads(c.get("runtime").pool).getThread(threadId);
+        // One chat per analysis: no client can mint a new thread id through chat; only an existing live thread accepts turns.
+        const thread = await liveThreadOf(opts.threads(c.get("runtime").pool), analysisId, threadId);
         if (thread.isErr()) return internalError(c, thread.error, "read the thread");
-        if (thread.value !== null && thread.value.analysisId === analysisId && AGENT_THREAD_TYPES.has(thread.value.threadType)) {
+        if (thread.value === null) return threadNotFound(c);
+        // Only the chat agent of the parent sends to an agent instance, through its tools.
+        if (AGENT_THREAD_TYPES.has(thread.value.threadType)) {
             return apiError(c, "agent_thread", "The thread belongs to an agent instance. Only the chat agent of its conversation sends to it.");
         }
         return openChatTurn(c, analysisId, threadId, body.value, opts);
@@ -871,24 +776,6 @@ function deadLoginMessage(provider: string): string {
     return `Your ${provider} login has expired or been revoked — run \`inflexa up\` in a terminal to sign in again${relogin}.`;
 }
 
-/**
- * Where a thread stands for an analysis: `live`, `absent` (no row: a new conversation, whose first message makes the
- * row), or `gone` (archived, or of a different analysis).
- */
-function threadOfAnalysis<P>(
-    pool: P,
-    analysisId: string,
-    threadId: string,
-    opts: Pick<ConversationRouteOpts<P>, "threads" | "threadAnalysisId">,
-): ResultAsync<"live" | "absent" | "gone", DbError> {
-    // The owner read sees an archived row, and the live read does not, thus the two tell an archive from an absence.
-    return opts.threadAnalysisId(pool, threadId).andThen((owner) => {
-        if (owner === null) return ResultAsync.fromSafePromise<"live" | "absent" | "gone", DbError>(Promise.resolve("absent"));
-        if (owner !== analysisId) return ResultAsync.fromSafePromise<"live" | "absent" | "gone", DbError>(Promise.resolve("gone"));
-        return liveThreadOf(opts.threads(pool), analysisId, threadId).map((thread) => (thread === null ? "gone" : "live"));
-    });
-}
-
 /** The live thread of the analysis, or `null` when it is absent, archived, or of a different analysis. */
 function liveThreadOf(store: ThreadStore, analysisId: string, threadId: string): ResultAsync<Thread | null, DbError> {
     return store.getThread(threadId).map((thread) => (thread !== null && thread.analysisId === analysisId ? thread : null));
@@ -985,14 +872,6 @@ function toReportPageSummary(page: ReportPageState | null): ReportPageSummary | 
     return { state: "recorded", versionId: page.versionId, recordedAt: page.recordedAt.toISOString() };
 }
 
-/** The analysis of a thread by its primary key. The thread store reads a live row only, and a restore names an archived one. */
-export function threadAnalysisId(pool: Querier, threadId: string): ResultAsync<string | null, DbError> {
-    return ResultAsync.fromPromise(
-        pool.query<{ analysis_id: string }>("SELECT analysis_id FROM cortex_analysis_threads WHERE thread_id = $1", [threadId]),
-        (cause): DbError => ({ type: "query_failed", op: "conversation.threadAnalysisId", cause }),
-    ).map(({ rows }) => rows[0]?.analysis_id ?? null);
-}
-
 /** The turn that holds a thread of the analysis, by the primary key of the thread. */
 function activeTurnId(pool: Pool, analysisId: string, threadId: string): ResultAsync<string | null, DbError> {
     return ResultAsync.fromPromise(
@@ -1014,44 +893,4 @@ export async function workspaceRoot(analysisId: string): Promise<WorkspaceRootLo
         (dir): WorkspaceRootLookup => (dir === null ? { kind: "absent" } : { kind: "root", root: dir }),
         (): WorkspaceRootLookup => ({ kind: "unlocatable" }),
     );
-}
-
-/**
- * Remove the report page folder of each erased thread, and report what is still on disk. The removal is
- * forced, thus a thread that owns no page costs one call and reports success. The ledger rows of the files
- * under each folder that went are deleted in one call, thus no row outlives its file. A folder that stays
- * keeps its rows, and a failed delete of the rows goes to the log, because the folders are gone already.
- */
-async function reclaimReportPages(
-    analysisId: string,
-    erased: readonly string[],
-    files: "keep" | "remove",
-    opts: TurnOpts,
-    deleteSessionArtifactsUnder: (dirs: readonly string[]) => ResultAsync<void, DbError>,
-): Promise<ReportPageFate> {
-    if (files === "keep") return { kind: "kept" };
-    const lookup = await opts.workspaceRoot(analysisId);
-    if (lookup.kind === "unlocatable") return { kind: "unlocatable" };
-    const stayed: string[] = [];
-    const gone: string[] = [];
-    let unnamed = false;
-    for (const threadId of erased) {
-        // `reportSessionDir` throws for an id that is not one safe path segment. Each id comes from the purge,
-        // which mints its own, thus this guards a future miswire only. Such a page stays, with no name.
-        const relative = Result.fromThrowable(
-            () => reportSessionDir(threadId),
-            () => null,
-        )().unwrapOr(null);
-        if (relative === null) {
-            unnamed = true;
-            continue;
-        }
-        // An analysis with no workspace folder has no file under the folder of a page.
-        if (lookup.kind === "absent" || (await opts.removeDir(join(lookup.root, relative))).isOk()) gone.push(relative);
-        else stayed.push(join(lookup.root, relative));
-    }
-    const deleted = await deleteSessionArtifactsUnder(gone);
-    if (deleted.isErr()) getLogger("server").warn({ err: deleted.error, analysisId }, "could not delete the ledger rows of the removed report folders");
-    if (lookup.kind === "absent" || (stayed.length === 0 && !unnamed)) return { kind: "removed" };
-    return { kind: "stayed", dirs: stayed };
 }

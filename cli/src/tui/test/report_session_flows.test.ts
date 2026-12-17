@@ -16,10 +16,8 @@ import {
     openReportPage,
     openReportSession,
     openSwitchReportSession,
-    openSwitchSession,
     reportSessionItems,
     selectReportSession,
-    switchSessionItems,
     type SessionOpts,
 } from "../commands.tsx";
 import { shortSessionId } from "../hooks/sidebar_live.ts";
@@ -352,39 +350,6 @@ describe("report session flows", () => {
 
             expect(items[0]?.hint).toBeUndefined();
             expect(items[1]?.hint).toBe("open");
-        });
-
-        test("the switch picker keeps its pinned creation row, which the report picker does not have", () => {
-            const conversation = conversationSummary({ id: "thread-conversation-1" });
-
-            const switchItems = switchSessionItems([conversation]);
-
-            expect(switchItems).toHaveLength(2);
-            expect(switchItems.at(-1)?.pinned).toBe(true);
-            expect(switchItems.at(-1)?.title).toBe("Start a new session");
-        });
-
-        test("each picker draws from its own listing, thus a failure of one leaves the other whole", async () => {
-            // The switch picker reads the conversation-narrowed listing and the report picker reads the
-            // parent-narrowed one. A flow that consulted both would degrade on a failure that says nothing
-            // about the population it lists.
-            __setBootStateForTest(READY);
-            const child = reportSummary({ parentThreadId: PARENT.id });
-            const reportBroken = sessionOptsDouble({ listThreads: () => okAsync(threadListOf([PARENT])), listReportChildren: () => errAsync(serverErr) });
-            const wr = sessionScopeDouble(ANALYSIS, PARENT.id);
-
-            await openSwitchSession(wr.ws, reportBroken.opts);
-
-            expect(wr.dialogs()).toBe(1);
-            expect(reportBroken.notices).toEqual([]);
-
-            const switchBroken = sessionOptsDouble({ listThreads: () => errAsync(serverErr), listReportChildren: () => okAsync(threadListOf([child])) });
-            const ws = sessionScopeDouble(ANALYSIS, PARENT.id);
-
-            await openSwitchReportSession(ws.ws, switchBroken.opts);
-
-            expect(ws.dialogs()).toBe(1);
-            expect(switchBroken.notices).toEqual([]);
         });
 
         test("the palette command always opens the picker, at one child and at none", async () => {
