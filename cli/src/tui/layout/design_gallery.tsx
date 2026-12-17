@@ -22,6 +22,7 @@ import { ThinkingBlock } from "../components/thinking_block.tsx";
 import { ThinkingIndicator } from "../components/thinking_indicator.tsx";
 import { BootIndicator } from "../components/boot_indicator.tsx";
 import { ToolBlock } from "../components/tool_block.tsx";
+import { ToolStatusBlock } from "../components/tool_status_block.tsx";
 import { DiffBlock } from "../components/diff_block.tsx";
 import { RunBlock } from "../components/run_block.tsx";
 import { RunCardBlock } from "../components/run_card_block.tsx";
@@ -44,6 +45,8 @@ import { LocalFilesRows } from "./local_files.tsx";
 import { AgentConversation } from "./agent_conversation.tsx";
 import { ChatBar } from "./chat_bar.tsx";
 import { ActivityPanel } from "./activity_panel.tsx";
+import { PlanDetailPane } from "./plan_detail_pane.tsx";
+import { RunDetailPane } from "./run_detail_pane.tsx";
 import { Bold, Italic, Underline, Dim, Reverse, Fg } from "../components/emphasis.tsx";
 import { TextArea } from "../components/text_area.tsx";
 import { TextInput } from "../components/text_input.tsx";
@@ -65,9 +68,12 @@ import {
     mockRun,
     mockLongRun,
     mockPlanCard,
-    mockPlanGraphExhibits,
+    mockFlaggedPlanSteps,
     mockPlanStepDetail,
+    mockPlanView,
+    mockToolStatusCalls,
     mockRunCard,
+    mockRunDetailOpts,
     mockScriptLookups,
     mockRunCardIds,
     galleryRun,
@@ -608,19 +614,37 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                         nested={mockScriptLookups}
                     />
                 </State>
-                <State n="16" label="harness cards — plan card & run card">
+                <State n="16" label="harness cards — compact plan card & run card">
                     <MessageBlock index={1} role="assistant" parts={[mockPlanCard]} streamPartId={noStreamId} streamText={noStreamText} />
                     <MessageBlock index={2} role="assistant" parts={[mockRunCard]} streamPartId={noStreamId} streamText={noStreamText} />
-                    <text fg={theme().fgMuted}>plan dependency graph — linear:</text>
-                    <PlanCardBlock planId="mock-linear" title="Linear plan" steps={mockPlanGraphExhibits.linear} />
-                    <text fg={theme().fgMuted}>branching + merge:</text>
-                    <PlanCardBlock planId="mock-branching" title="Branching plan" steps={mockPlanGraphExhibits.branching} />
-                    <text fg={theme().fgMuted}>wide fan-out (horizontal overflow):</text>
-                    <PlanCardBlock planId="mock-wide" title="Wide plan" steps={mockPlanGraphExhibits.wide} />
-                    <text fg={theme().fgMuted}>long-label truncation:</text>
-                    <PlanCardBlock planId="mock-long-label" title="Long-label plan" steps={mockPlanGraphExhibits.longLabel} />
-                    <text fg={theme().fgMuted}>empty fallback:</text>
-                    <PlanCardBlock planId="mock-empty" title="Empty plan" steps={mockPlanGraphExhibits.empty} />
+                    <text fg={theme().fgMuted}>proposed compact plan card — direct View plan, Run plan, and @ reference:</text>
+                    <PlanCardBlock
+                        planId="plan-8f21"
+                        title="Differential expression across conditions"
+                        steps={mockFlaggedPlanSteps.map((s) => ({ ...s, grounding: undefined }))}
+                        onView={noop}
+                        onRun={noop}
+                        onReference={noop}
+                    />
+                    <text fg={theme().fgMuted}>flagged plan card — surfaces flagged grounding count without expanding details:</text>
+                    <PlanCardBlock
+                        planId="plan-8f22"
+                        title="Small-cohort DE check"
+                        steps={mockFlaggedPlanSteps}
+                        onView={noop}
+                        onRun={noop}
+                        onReference={noop}
+                    />
+                    <text fg={theme().fgMuted}>launched plan card — links straight to its run in the detail pane:</text>
+                    <PlanCardBlock
+                        planId="plan-8f23"
+                        title="Differential expression across conditions"
+                        steps={mockFlaggedPlanSteps.map((s) => ({ ...s, grounding: undefined }))}
+                        runId="run-3c07"
+                        onView={noop}
+                        onOpenRun={noop}
+                        onReference={noop}
+                    />
                 </State>
                 <State n="17" label="sidebar details — runs & usage (inert exhibits)">
                     {/* Row shape mirrors the live picker exactly (see `commands.tsx`): the plan title
@@ -1244,6 +1268,43 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                     <LocalFilesRows view={mockLocalFiles.ready} />
                     <LocalFilesRows view={mockLocalFiles.staging} />
                     <LocalFilesRows view={{ source: null, items: [], total: 0 }} />
+                </State>
+                <State n="33" label="compact tool status — live line, collapsed turn disclosure, expanded, and notable calls">
+                    <text fg={theme().fgMuted}>live running — one active tool line while the turn works:</text>
+                    <ToolStatusBlock calls={mockToolStatusCalls.live} />
+                    <text fg={theme().fgMuted}>completed — one collapsed disclosure row per turn:</text>
+                    <ToolStatusBlock calls={mockToolStatusCalls.completed} />
+                    <text fg={theme().fgMuted}>expanded — shows the full ordered call list:</text>
+                    <ToolStatusBlock calls={mockToolStatusCalls.completed} defaultExpanded />
+                    <text fg={theme().fgMuted}>error / denied calls stay visible even while collapsed:</text>
+                    <ToolStatusBlock calls={mockToolStatusCalls.withNotable} />
+                </State>
+                <State n="34" label="common detail pane — plan detail (layered L1/L2, collapsed grounding & caveats)">
+                    <box height={22} width="100%" backgroundColor={theme().bg}>
+                        <PlanDetailPane
+                            analysisId="mock-analysis"
+                            threadId="mock-thread"
+                            planId="plan-8f21"
+                            focusOnMount={false}
+                            onOpenRun={noop}
+                            onOpenPlan={noop}
+                            onReference={noop}
+                            opts={{ loadPlan: () => okAsync(mockPlanView), notify: noop }}
+                        />
+                    </box>
+                </State>
+                <State n="35" label="common detail pane — run detail (Active / Failed & blocked open, Completed collapsed)">
+                    <box height={22} width="100%" backgroundColor={theme().bg}>
+                        <RunDetailPane
+                            analysisId="mock-analysis"
+                            runId={mockRunningRun.runId}
+                            focusOnMount={false}
+                            onConfirmCancel={noop}
+                            onDiagnoseInChat={noop}
+                            onReference={noop}
+                            opts={mockRunDetailOpts}
+                        />
+                    </box>
                 </State>
             </ScrollPane>
         </DialogPanel>

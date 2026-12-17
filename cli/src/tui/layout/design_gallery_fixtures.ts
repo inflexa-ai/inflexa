@@ -9,11 +9,14 @@
 // can tell at a glance that a value is fixture data, never a real row.
 
 import type { PlanPart, RunCardPart, TextPart } from "@inflexa-ai/harness/contracts/index.js";
+import { okAsync } from "neverthrow";
 
 import type { PausedWaitView } from "../../lib/pause_words.ts";
 import { formatTokenFigure } from "../../lib/usage_format.ts";
 import type { LiveAskPart, ThinkingPart, FileEditPart, Part, PlanCardStepView } from "../../types/session.ts";
+import type { ToolCallSummary } from "../components/tool_status_block.tsx";
 import type { AgentInstance } from "../../api/conversation.ts";
+import type { ArtifactList } from "../../api/artifacts.ts";
 import type { SourceView } from "../../api/sources.ts";
 import type { LocalFilesView } from "./local_files.tsx";
 import type { AgentViewEntry } from "../hooks/agent_view.ts";
@@ -22,7 +25,8 @@ import type { NestedCallView, ToolBlockProps } from "../components/tool_block.ts
 import type { ActiveRunProgress } from "../hooks/sidebar_live.ts";
 import type { SessionUsageSnapshot } from "../components/dialog/usage_dialog.tsx";
 import type { UsageTotals } from "../../api/usage.ts";
-import type { RunDecisionList, RunDetail, RunStepSummary, RunSummary } from "../../api/runs.ts";
+import type { PlanView, RunDecisionList, RunDetail, RunMethodsView, RunStepSummary, RunSummary } from "../../api/runs.ts";
+import type { RunDetailOpts } from "./run_detail_pane.tsx";
 
 /** A run step's lifecycle state (mirrors `RunStepView.state`). */
 export type StepState = "done" | "running" | "failed" | "queued";
@@ -239,25 +243,58 @@ export const mockPlanStepDetail: PlanCardStepView = {
     },
 };
 
-/** MOCK plan shapes that pin every dependency-graph gallery state. */
-export const mockPlanGraphExhibits = {
-    linear: [galleryPlanStep("A", "Load inputs"), galleryPlanStep("B", "Analyze", ["A"]), galleryPlanStep("C", "Summarize", ["B"])],
-    branching: [
-        galleryPlanStep("A", "Load inputs"),
-        mockPlanStepDetail,
-        galleryPlanStep("C", "Variant analysis", ["A"]),
-        galleryPlanStep("D", "Integrate findings", ["B", "C"]),
+/** MOCK compact tool status calls: live running, collapsed completed batch, and error/denied/background surfacing. */
+export const mockToolStatusCalls: {
+    readonly live: readonly ToolCallSummary[];
+    readonly completed: readonly ToolCallSummary[];
+    readonly withNotable: readonly ToolCallSummary[];
+} = {
+    live: [
+        { toolCallId: "tc-1", name: "read_file", detail: "data/counts.tsv", status: "ok", durationMs: 18 },
+        { toolCallId: "tc-2", name: "grep", detail: "TP53 in runs/r1/output", status: "running" },
     ],
-    wide: [
-        galleryPlanStep("A", "Load inputs"),
-        galleryPlanStep("B1", "QC", ["A"]),
-        galleryPlanStep("B2", "Expression", ["A"]),
-        galleryPlanStep("B3", "Variants", ["A"]),
-        galleryPlanStep("B4", "Pathways", ["A"]),
+    completed: [
+        { toolCallId: "tc-3", name: "read_file", detail: "data/counts.tsv", status: "ok", durationMs: 24 },
+        { toolCallId: "tc-4", name: "grep", detail: "TP53 in runs/r1/output", status: "ok", durationMs: 112 },
+        { toolCallId: "tc-5", name: "inspect_data_profile", status: "ok", durationMs: 1104 },
     ],
-    longLabel: [galleryPlanStep("A", "A deliberately long plan step label that must truncate")],
-    empty: [],
-} satisfies Record<string, PlanCardStepView[]>;
+    withNotable: [
+        { toolCallId: "tc-6", name: "read_file", detail: "data/counts.tsv", status: "ok", durationMs: 22 },
+        { toolCallId: "tc-7", name: "write_file", detail: "out/report.html", status: "error", durationMs: 310 },
+        { toolCallId: "tc-8", name: "execute_analysis", detail: "plan-8f21", status: "denied", durationMs: 5 },
+    ],
+};
+
+/** MOCK plan card steps carrying a flagged grounding cue for the compact plan card exhibit. */
+export const mockFlaggedPlanSteps: PlanCardStepView[] = [
+    galleryPlanStep("s1", "QC & normalize counts"),
+    {
+        ...mockPlanStepDetail,
+        id: "s2",
+        name: "Fit DE model",
+        depends_on: ["s1"],
+        grounding: {
+            status: "flagged",
+            snapshot: "sha256:71ac",
+            template: "tpl-deseq2-two-group@1.0.0",
+            reason: "Cohort size n=2 falls below consensus threshold",
+            rules: [{ id: "R-0001@e7d0", title: "Use DESeq2 Wald or edgeR QL with 2 to 11 replicates", strength: "consensus" }],
+            settings: [{ step: "differential_expression", name: "alpha", value: "0.05", source: "" }],
+            departures: [],
+            sources: [],
+        },
+    },
+    galleryPlanStep("s3", "Pathway enrichment", ["s2"]),
+];
+
+/** MOCK stored plan view for the PlanDetailPane exhibit. */
+export const mockPlanView: PlanView = {
+    plan: mockPlanCard,
+    parentPlanId: null,
+    supersededBy: null,
+    runIds: [],
+    hasMoreRuns: false,
+};
 
 /** MOCK sample: a launched run card, as the harness `data-run-card` part carries it (identity + step count; no live status field, per the contract). */
 export const mockRunCard: RunCardPart = {
@@ -1046,4 +1083,54 @@ export const mockLocalFiles: { ready: LocalFilesView; staging: LocalFilesView } 
         items: [],
         total: 0,
     },
+};
+
+/** MOCK run methods and artifacts for the RunDetailPane exhibit. */
+export const mockRunMethods: RunMethodsView = {
+    steps: [
+        {
+            stepId: "fit-de-model",
+            methods: {
+                templates: [{ id: "deseq2", version: "1", label: "DESeq2 Wald", script: "tpl-deseq2.R" }],
+                claims: [{ id: "R-0001@e7d0", title: "Use DESeq2 Wald or edgeR QL with 2 to 11 replicates" }],
+                sources: [],
+            },
+        },
+    ],
+};
+
+export const mockRunArtifacts: ArtifactList = {
+    artifacts: [
+        {
+            path: "runs/mock-run-9a3f4c21/deseq2_results.csv",
+            absolutePath: "/ws/runs/mock-run-9a3f4c21/deseq2_results.csv",
+            size: 42100,
+            fileType: "text/csv",
+            kind: "table",
+            language: "csv",
+            role: "step_output",
+            ownerKind: "run",
+            runId: mockRunningRun.runId,
+            stepId: "fit-de-model",
+            threadId: null,
+            createdAt: "2026-12-17T10:02:00.000Z",
+            template: null,
+        },
+    ],
+    total: 1,
+    page: 0,
+    perPage: 50,
+    hasMore: false,
+    extensionCounts: [],
+};
+
+/** Inert `RunDetailPane` options backed by gallery fixtures for both the design gallery and contrast tests. */
+export const mockRunDetailOpts: Partial<RunDetailOpts> = {
+    loadRun: () => okAsync(mockRunDetail),
+    loadMethods: () => okAsync(mockRunMethods),
+    loadDecisions: () => okAsync(mockRunDecisions),
+    loadArtifacts: () => okAsync(mockRunArtifacts),
+    streamRun: () => okAsync((async function* () {})()),
+    pausedOf: () => undefined,
+    notify: () => undefined,
 };
