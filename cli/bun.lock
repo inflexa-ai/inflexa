@@ -8,7 +8,7 @@
         "@clack/core": "1.4.3",
         "@clack/prompts": "^1.7.0",
         "@inflexa-ai/harness": "^0.56.7",
-        "@inflexa-ai/prov-kernel": "^0.11.0",
+        "@inflexa-ai/prov-kernel": "^0.11.1",
         "@inflexa-ai/tsprov": "0.5.1",
         "@opentelemetry/api": "^1.9.1",
         "@opentelemetry/api-logs": "^0.219.0",
@@ -181,7 +181,7 @@
 
     "@inflexa-ai/oxlint-plugin-solid": ["@inflexa-ai/oxlint-plugin-solid@0.8.0", "", { "dependencies": { "@inflexa-ai/oxlint-plugin": "0.8.0", "@oxlint/plugins": "^1.85.0", "eslint-plugin-solid": "^0.18.0" }, "peerDependencies": { "oxlint": "^1.85.0", "oxlint-tsgolint": ">=7.0.2003" } }, "sha512-cN4/hBIdBhJLVmIDfSTGHpgbI2ZGRydd8SDbbglNzObNHdAnO0AkT3Net9rkd65WtW3W7K4v8n6dr1jYja2yfg=="],
 
-    "@inflexa-ai/prov-kernel": ["@inflexa-ai/prov-kernel@0.11.0", "", { "dependencies": { "@noble/hashes": "^2.3.0", "neverthrow": "^8.2.0", "zod": "^4.4.3" }, "peerDependencies": { "@inflexa-ai/tsprov": "^0.5.1" } }, "sha512-xMG5A6m9brOm4cWqz3eYhT6m1s0lf1gkwYo2Z/U00mzxF4EXNcj2N/FfdZlpyShets0q/B8A8W1DPgkR69w6AA=="],
+    "@inflexa-ai/prov-kernel": ["@inflexa-ai/prov-kernel@0.11.1", "", { "dependencies": { "@noble/hashes": "^2.3.0", "neverthrow": "^8.2.0", "zod": "^4.4.3" }, "peerDependencies": { "@inflexa-ai/tsprov": "^0.5.1" } }, "sha512-96E430UYI+TrndfzF/Uqr0SuXBBycxtjmaeWanlNQP0ofy8LkglBb+CHR9RtoXuD+971ncr7vpbCQn/vX4XDwQ=="],
 
     "@inflexa-ai/tsprov": ["@inflexa-ai/tsprov@0.5.1", "", { "dependencies": { "luxon": "^3.7.2" } }, "sha512-F2Q+trPPT0YdAs5aQ8LY6OJ718yaVWYABTg5bN1qNqdIJvjjH/NCThbOA2j5IJvevErhpHJXPEqcixeOHiHzGQ=="],
 
