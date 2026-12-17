@@ -5,6 +5,7 @@ import type { BoxRenderable } from "@opentui/core";
 import type { AnswerRunAskBody, RunAskView } from "../../api/runs.ts";
 import { GLYPHS } from "../../lib/design_system.ts";
 import { useBindings, KEYS, MODE_BASE, type LayerConfig } from "../keymap.ts";
+import { primaryClickHandlers } from "../hooks/detail_pane.ts";
 import { useDialogBindings, useDialogEntry } from "./dialog/dialog_host.tsx";
 import { PromptFrame } from "./prompt_frame.tsx";
 import { TextInput } from "./text_input.tsx";
@@ -120,7 +121,7 @@ export function RunAskPrompt(props: RunAskPromptProps): JSX.Element {
     }
 
     const hint = (key: string, label: string, run: () => void): JSX.Element => (
-        <text selectable={false} onMouseUp={() => (props.inert ? undefined : run())}>
+        <text selectable={false} {...primaryClickHandlers(() => (props.inert ? undefined : run()))}>
             <Fg role="accent">
                 <Bold>{key}</Bold>
             </Fg>
@@ -150,7 +151,7 @@ export function RunAskPrompt(props: RunAskPromptProps): JSX.Element {
             </text>
             <For each={props.ask.options}>
                 {(option, index) => (
-                    <text selectable={false} onMouseUp={() => (props.inert ? undefined : pick(index()))}>
+                    <text selectable={false} {...primaryClickHandlers(() => (props.inert ? undefined : pick(index())))}>
                         <Fg role="accent">
                             <Bold>{OPTION_KEYS[index()] ?? ""}</Bold>
                         </Fg>

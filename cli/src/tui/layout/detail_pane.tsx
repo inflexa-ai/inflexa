@@ -1,6 +1,7 @@
 import { Match, Show, Switch } from "solid-js";
 import type { JSX } from "solid-js";
 import type { ScrollBoxRenderable } from "@opentui/core";
+import type { ChatMessage } from "@inflexa-ai/harness/contracts/index.js";
 
 import type { RunAskView, RunSummary } from "../../api/runs.ts";
 import { GLYPHS, space } from "../../lib/design_system.ts";
@@ -22,6 +23,7 @@ export type DetailPaneProps = {
     readonly onBack: () => void;
     readonly onClose: () => void;
     readonly onOpenRun: (runId: string, title?: string) => void;
+    readonly onApprovalMessage?: (message: ChatMessage) => void;
     readonly onPushRun: (run: RunSummary) => void;
     readonly onOpenPlan: (planId: string) => void;
     readonly onConfirmCancel: (runName: string, onConfirm: () => void) => void;
@@ -29,6 +31,7 @@ export type DetailPaneProps = {
     readonly onDiagnoseInChat: (promptText: string) => void;
     readonly onReference: (ref: string) => void;
     readonly onPaneRef?: (r: ScrollBoxRenderable | null) => void;
+    readonly focusOnMount?: boolean;
     readonly planOpts?: PlanDetailOpts;
     readonly runOpts?: RunDetailOpts;
 };
@@ -114,6 +117,7 @@ export function DetailPane(props: DetailPaneProps): JSX.Element {
                             onSelectRun={props.onPushRun}
                             onReference={props.onReference}
                             onPaneRef={setRef}
+                            focusOnMount={props.focusOnMount}
                             opts={props.runOpts}
                         />
                     </Match>
@@ -129,6 +133,7 @@ export function DetailPane(props: DetailPaneProps): JSX.Element {
                                 onDiagnoseInChat={props.onDiagnoseInChat}
                                 onReference={props.onReference}
                                 onPaneRef={setRef}
+                                focusOnMount={props.focusOnMount}
                                 opts={props.runOpts}
                             />
                         )}
@@ -142,9 +147,11 @@ export function DetailPane(props: DetailPaneProps): JSX.Element {
                                 fallback={target.fallback}
                                 initialStepId={target.selectedStepId}
                                 onOpenRun={props.onOpenRun}
+                                onApprovalMessage={props.onApprovalMessage}
                                 onOpenPlan={props.onOpenPlan}
                                 onReference={props.onReference}
                                 onPaneRef={setRef}
+                                focusOnMount={props.focusOnMount}
                                 opts={props.planOpts}
                             />
                         )}

@@ -14,6 +14,7 @@ import {
     type PendingAsk,
     type Pool,
     type ReportPageState,
+    type SessionProvenanceEvent,
     type Thread,
     type ThreadCursor,
     type ThreadStore,
@@ -53,6 +54,7 @@ import { noteAnalysisActivity } from "../../modules/analysis/activity.ts";
 import { locateExistingOutputDir } from "../../modules/analysis/output.ts";
 import type { ModelAuthConfig } from "../../lib/config.ts";
 import { resolveModelConnection } from "../../modules/harness/config.ts";
+import { provenanceSeam } from "../../modules/harness/prov_bridge.ts";
 import {
     buildChatSession,
     healTailOrphan,
@@ -135,6 +137,8 @@ export type ConversationRouteOpts<P = Pool> = {
     readonly readCredentialVerdict: () => Promise<Result<CredentialVerdict, CredentialStateError>>;
     /** The sweep of the queued package adds at the end of each turn. Real: `startPendingFlushChild`. */
     readonly flushPendingAdds: () => void;
+    /** Emit a signed session provenance event when a canonical conversation row is created. */
+    readonly emitSessionEvent?: (event: SessionProvenanceEvent) => void;
     readonly sse: SseOpts;
 };
 
@@ -152,6 +156,7 @@ export const DEFAULT_CONVERSATION_ROUTE_OPTS: ConversationRouteOpts = {
     connection: resolveModelConnection,
     readCredentialVerdict,
     flushPendingAdds: () => void startPendingFlushChild(),
+    emitSessionEvent: (event) => provenanceSeam()?.emitSessionEvent?.(event),
     sse: DEFAULT_SSE_OPTS,
 };
 
@@ -203,11 +208,46 @@ const askReplyBody = z.discriminatedUnion("kind", [
 export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, opts: ConversationRouteOpts<P>): Hono<ServerEnv<ConversationRuntime<P>>> {
     const routes = new Hono<ServerEnv<ConversationRuntime<P>>>();
     const runtime = requireRuntime(boot);
+    const resolvingByAnalysis = new Map<string, Promise<void>>();
+    const recordedCreatedThreads = new Set<string>();
+    const emitSession = opts.emitSessionEvent ?? ((event: SessionProvenanceEvent) => provenanceSeam()?.emitSessionEvent?.(event));
+
+    async function withConversationResolveLock<T>(analysisId: string, fn: () => Promise<T>): Promise<T> {
+        const previous = resolvingByAnalysis.get(analysisId) ?? Promise.resolve();
+        let release!: () => void;
+        const next = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const tail = previous.then(() => next);
+        resolvingByAnalysis.set(analysisId, tail);
+        await previous;
+        try {
+            return await fn();
+        } finally {
+            release();
+            if (resolvingByAnalysis.get(analysisId) === tail) resolvingByAnalysis.delete(analysisId);
+        }
+    }
 
     routes.get("/:analysisId/conversation", runtime, async (c) => {
         const analysisId = c.req.param("analysisId");
         const pool = c.get("runtime").pool;
-        const resolved = await opts.threads(pool).resolveConversationThread(analysisId, "local");
+        const resolved = await withConversationResolveLock(analysisId, async () => {
+            const store = opts.threads(pool);
+            const existing = await store.listThreads({ analysisId, type: "conversation", page: 1, perPage: 1 });
+            const existedBefore = existing.isOk() ? existing.value.total > 0 : null;
+            const threadResult = await store.resolveConversationThread(analysisId, "local");
+            if (threadResult.isOk() && existedBefore === false && !recordedCreatedThreads.has(threadResult.value.threadId)) {
+                recordedCreatedThreads.add(threadResult.value.threadId);
+                emitSession({
+                    type: "create-session",
+                    analysisId,
+                    threadId: threadResult.value.threadId,
+                    sessionKind: "conversation",
+                });
+            }
+            return threadResult;
+        });
         if (resolved.isErr()) return internalError(c, resolved.error, "resolve the conversation");
         const thread = resolved.value;
         // Conversation binding must succeed even if auxiliary activity reads fail transiently.

@@ -53,6 +53,10 @@ describe("custom templates — catalog, service, and freeze-at-pin", () => {
             expect(preview.script).toContain("alpha <- 0.05");
             expect(preview.files).toEqual([{ path: "helpers.R", content: "helper_fn <- function(x) x\n" }]);
         }
+        // storedOnly=true must refuse directory paths and unpinned references.
+        expect((await service.renderTemplate({ target: srcDir, storedOnly: true, slots: { counts_path: "/a/counts.csv" } }))._unsafeUnwrapErr()).toMatchObject({
+            type: "invalid_template",
+        });
 
         // Import creates v1.
         const imported = await awaitOk(service.importTemplate(srcDir));

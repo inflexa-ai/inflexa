@@ -40,7 +40,7 @@ function samplePlanView(over: Partial<PlanView> = {}): PlanView {
                         template: "custom/qc-pca@1",
                         reason: "Matches RNA-seq QC rule",
                         claims: ["R-10"],
-                        settings: [{ step: "s1", name: "min_counts", value: "10", source: "rule" }],
+                        settings: [{ step: "s1", name: "min_counts", value: 10, source: "rule" }],
                         departures: [],
                     },
                 },
@@ -414,6 +414,79 @@ describe("PlanDetailPane", () => {
             expect(after).not.toContain("[r] Run plan");
             setup.mockInput.pressKey("o");
             expect(openedPlans).toEqual(["plan-next"]);
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test("forwards typed numeric slots with storedOnly=true and emits returned approval message to chat", async () => {
+        const seenRenderRequests: { target: string; storedOnly?: boolean; slots: Record<string, unknown> }[] = [];
+        const mergedMessages: string[] = [];
+        expect(
+            parseCustomTemplateLookup({
+                id: "s0",
+                name: "Bad",
+                agent: "analyst",
+                question: "",
+                acceptance_criteria: [],
+                constraints: [],
+                caveats: [],
+                depends_on: [],
+                track: "",
+                step_type: "",
+                template: "custom/qc-pca@01",
+                templateSource: "custom",
+            }),
+        ).toBeNull();
+        const setup = await testRender(
+            () => {
+                useKeymapRoot();
+                return (
+                    <PlanDetailPane
+                        analysisId="a1"
+                        threadId="t1"
+                        planId="plan-1"
+                        onOpenRun={() => undefined}
+                        onApprovalMessage={(msg) => mergedMessages.push(msg.id)}
+                        onOpenPlan={() => undefined}
+                        onReference={() => undefined}
+                        opts={makeOpts({
+                            renderTemplate: (body) => {
+                                seenRenderRequests.push({ target: body.target, storedOnly: body.storedOnly, slots: body.slots });
+                                return okAsync({
+                                    ok: true as const,
+                                    ref: body.target,
+                                    language: "R" as const,
+                                    entrypoint: "qc.R",
+                                    script: "pca <- prcomp(counts)",
+                                    files: [],
+                                    slots: [{ name: "min_counts", value: body.slots.min_counts, source: "plan", adaptable: false, lines: [1] }],
+                                });
+                            },
+                            approvePlan: () =>
+                                okAsync({
+                                    planId: "plan-1",
+                                    runId: "run-99",
+                                    started: true,
+                                    message: {
+                                        id: "msg-approval-1",
+                                        role: "system",
+                                        parts: [{ type: "data-plan-approval", id: "ap-1", planId: "plan-1", runId: "run-99" }],
+                                    },
+                                }),
+                        })}
+                    />
+                );
+            },
+            { width: 95, height: 34 },
+        );
+        try {
+            await Promise.sleep(25);
+            await setup.renderOnce();
+            expect(seenRenderRequests).toEqual([{ target: "custom/qc-pca@1", storedOnly: true, slots: { min_counts: 10 } }]);
+            setup.mockInput.pressKey("r");
+            await Promise.sleep(25);
+            expect(mergedMessages).toEqual(["msg-approval-1"]);
         } finally {
             setup.renderer.destroy();
         }

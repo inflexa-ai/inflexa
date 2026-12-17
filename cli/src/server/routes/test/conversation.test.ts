@@ -474,17 +474,22 @@ describe("the thread routes", () => {
         }
     });
 
-    test("GET {A}/conversation returns the existing canonical conversation or creates one once", async () => {
-        const existing = routesWith();
+    test("GET {A}/conversation returns the existing canonical conversation or creates one once with one provenance event", async () => {
+        const existingEvents: unknown[] = [];
+        const existing = routesWith({ emitSessionEvent: (event) => existingEvents.push(event) });
         const first = threadSummary.parse(await jsonBody(existing.request(`/${A}/conversation`)));
         expect(first.id).toBe(T);
+        expect(existingEvents).toEqual([]);
 
+        const createdEvents: unknown[] = [];
         const emptyStore = memoryStore([]);
-        const fresh = routesWith({ store: emptyStore });
-        const created = threadSummary.parse(await jsonBody(fresh.request(`/${A}/conversation`)));
-        const again = threadSummary.parse(await jsonBody(fresh.request(`/${A}/conversation`)));
+        const fresh = routesWith({ store: emptyStore, emitSessionEvent: (event) => createdEvents.push(event) });
+        const [r1, r2] = await Promise.all([fresh.request(`/${A}/conversation`), fresh.request(`/${A}/conversation`)]);
+        const created = threadSummary.parse(await jsonBody(r1));
+        const again = threadSummary.parse(await jsonBody(r2));
         expect(created.id).toBe(`canon-${A}-local`);
         expect(again.id).toBe(created.id);
+        expect(createdEvents).toEqual([{ type: "create-session", analysisId: A, threadId: created.id, sessionKind: "conversation" }]);
     });
 
     test("GET {A}/conversation still resolves the canonical thread if auxiliary ask lookup fails", async () => {

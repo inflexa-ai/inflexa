@@ -111,6 +111,8 @@ export type PlanCardSettingView = {
     name: string;
     /** The value as text. A list value is joined with a comma. An empty list shows `[]`, and an empty string shows `""`. */
     value: string;
+    /** The typed value as stored on the plan step (number/boolean/string/string[]), preserved for template rendering. */
+    rawValue?: string | number | boolean | string[];
     /** The doi or the document that gives the value. Empty when the procedure names none. */
     source: string;
 };

@@ -18,6 +18,7 @@ import { describePausedWait } from "../../lib/pause_words.ts";
 import { formatTokenFigureLabelled, NOT_REPORTED } from "../../lib/usage_format.ts";
 import { Bold, Fg, PrimaryAction } from "../components/emphasis.tsx";
 import { DetailScrollBody } from "../components/scroll_pane.tsx";
+import { TextInput } from "../components/text_input.tsx";
 import { openArtifact } from "../hooks/artifacts.ts";
 import { formatScopedReference } from "../hooks/detail_pane.ts";
 import { notify } from "../hooks/notice.ts";
@@ -60,7 +61,7 @@ export function runDecisionLines(decisions: readonly RunDecision[]): string[] {
 export type RunDetailOpts = {
     readonly loadRuns: (analysisId: string) => ResultAsync<RunList, ClientError>;
     readonly loadRun: (analysisId: string, runId: string) => ResultAsync<RunDetail, ClientError>;
-    readonly loadMethods: (analysisId: string, runId: string) => ResultAsync<RunMethodsView, ClientError>;
+    readonly loadMethods: (analysisId: string, runId: string, stepIds?: readonly string[]) => ResultAsync<RunMethodsView, ClientError>;
     readonly loadDecisions: (analysisId: string, runId: string) => ResultAsync<RunDecisionList, ClientError>;
     readonly loadArtifacts: (analysisId: string, query: ArtifactListQuery) => ResultAsync<ArtifactList, ClientError>;
     readonly streamRun: (analysisId: string, runId: string, signal: AbortSignal) => ResultAsync<AsyncGenerator<Result<ChatPart, ClientError>>, ClientError>;
@@ -78,7 +79,7 @@ export type RunDetailOpts = {
 export const DEFAULT_RUN_DETAIL_OPTS: RunDetailOpts = {
     loadRuns: (analysisId) => fetchRuns(analysisId, { perPage: 100 }),
     loadRun: (analysisId, runId) => fetchRun(analysisId, runId),
-    loadMethods: (analysisId, runId) => fetchRunMethods(analysisId, runId),
+    loadMethods: (analysisId, runId, stepIds) => fetchRunMethods(analysisId, runId, stepIds),
     loadDecisions: (analysisId, runId) => fetchRunDecisions(analysisId, runId),
     loadArtifacts: (analysisId, query) => fetchArtifacts(analysisId, query),
     streamRun: (analysisId, runId, signal) => streamRun(analysisId, runId, signal),
@@ -179,7 +180,12 @@ export function groupRunSteps(steps: readonly JoinedRunStep[]): RunStepGroup[] {
                 attention.push(step);
                 break;
             case "completed":
+            case "skipped":
                 completed.push(step);
+                break;
+            case "pending":
+            case "queued":
+                queued.push(step);
                 break;
             default:
                 queued.push(step);
@@ -201,6 +207,8 @@ function stepStatusMark(status: string): { glyph: string; role: keyof ThemeColor
             return { glyph: GLYPHS.circleHalf, role: "warning" };
         case "completed":
             return { glyph: GLYPHS.check, role: "success" };
+        case "skipped":
+            return { glyph: GLYPHS.emDash, role: "fgMuted" };
         case "failed":
         case "canceled":
             return { glyph: GLYPHS.cross, role: "error" };
@@ -261,10 +269,14 @@ export type RunsListPaneProps = {
 /** Searchable/selectable list of runs inside the common detail pane (`{ kind: "runs" }`). */
 export function RunsListPane(props: RunsListPaneProps): JSX.Element {
     const resolvedOpts = (): RunDetailOpts => (props.opts ? { ...DEFAULT_RUN_DETAIL_OPTS, ...props.opts } : DEFAULT_RUN_DETAIL_OPTS);
-    const [state, setState] = createSignal<{ kind: "loading" } | { kind: "loaded"; runs: readonly RunSummary[] } | { kind: "unavailable"; reason: string }>({
+    const [state, setState] = createSignal<
+        { kind: "loading" } | { kind: "loaded"; runs: readonly RunSummary[]; total: number; hasMore: boolean } | { kind: "unavailable"; reason: string }
+    >({
         kind: "loading",
     });
     const [selectedRunId, setSelectedRunId] = createSignal<string | null>(null);
+    const [filterOpen, setFilterOpen] = createSignal(false);
+    const [filterQuery, setFilterQuery] = createSignal("");
     let scrollRef: ScrollBoxRenderable | null = null;
 
     createEffect(() => {
@@ -279,7 +291,7 @@ export function RunsListPane(props: RunsListPaneProps): JSX.Element {
             .match(
                 (list) => {
                     if (!active) return;
-                    setState({ kind: "loaded", runs: list.runs });
+                    setState({ kind: "loaded", runs: list.runs, total: list.total, hasMore: list.hasMore });
                     setSelectedRunId((cur) => {
                         if (cur !== null && list.runs.some((run) => run.runId === cur)) return cur;
                         return list.runs[0]?.runId ?? null;
@@ -296,10 +308,19 @@ export function RunsListPane(props: RunsListPaneProps): JSX.Element {
         const s = state();
         return s.kind === "unavailable" ? s : undefined;
     };
-    const runs = (): readonly RunSummary[] => {
+    const loadedList = (): { kind: "loaded"; runs: readonly RunSummary[]; total: number; hasMore: boolean } | undefined => {
         const s = state();
-        return s.kind === "loaded" ? s.runs : [];
+        return s.kind === "loaded" ? s : undefined;
     };
+    const runs = createMemo((): readonly RunSummary[] => {
+        const loaded = loadedList();
+        if (loaded === undefined) return [];
+        const needle = filterQuery().trim().toLowerCase();
+        if (needle === "") return loaded.runs;
+        return loaded.runs.filter(
+            (run) => runLabelOf(run).toLowerCase().includes(needle) || run.runId.toLowerCase().includes(needle) || run.status.toLowerCase().includes(needle),
+        );
+    });
     const selectedRun = (): RunSummary | undefined => {
         const list = runs();
         const id = selectedRunId();
@@ -321,32 +342,51 @@ export function RunsListPane(props: RunsListPaneProps): JSX.Element {
 
     useBindings(() => ({
         mode: MODE_BASE,
-        target: scrollRef,
-        priority: 20,
-        bindings: [
-            { chord: KEYS.down, run: () => move(1), desc: "Next run", group: "Runs" },
-            { chord: KEYS.up, run: () => move(-1), desc: "Previous run", group: "Runs" },
-            { chord: { key: "j" }, run: () => move(1), desc: "Next run", group: "Runs" },
-            { chord: { key: "k" }, run: () => move(-1), desc: "Previous run", group: "Runs" },
-            {
-                chord: KEYS.enter,
-                run: () => {
-                    const row = selectedRun();
-                    if (row !== undefined) props.onSelectRun(row);
-                },
-                desc: "Open run",
-                group: "Runs",
-            },
-            {
-                chord: { key: "@" },
-                run: () => {
-                    const row = selectedRun();
-                    if (row !== undefined) props.onReference(formatScopedReference("run", row.runId));
-                },
-                desc: "Reference run",
-                group: "Runs",
-            },
-        ],
+        target: filterOpen() ? undefined : scrollRef,
+        priority: filterOpen() ? 40 : 20,
+        bindings: filterOpen()
+            ? [
+                  {
+                      chord: KEYS.escape,
+                      run: () => {
+                          setFilterQuery("");
+                          setFilterOpen(false);
+                          queueMicrotask(() => scrollRef?.focus());
+                      },
+                      desc: "Clear filter",
+                      group: "Runs",
+                  },
+              ]
+            : [
+                  { chord: KEYS.down, run: () => move(1), desc: "Next run", group: "Runs" },
+                  { chord: KEYS.up, run: () => move(-1), desc: "Previous run", group: "Runs" },
+                  { chord: { key: "j" }, run: () => move(1), desc: "Next run", group: "Runs" },
+                  { chord: { key: "k" }, run: () => move(-1), desc: "Previous run", group: "Runs" },
+                  {
+                      chord: { key: "/" },
+                      run: () => setFilterOpen(true),
+                      desc: "Filter runs",
+                      group: "Runs",
+                  },
+                  {
+                      chord: KEYS.enter,
+                      run: () => {
+                          const row = selectedRun();
+                          if (row !== undefined) props.onSelectRun(row);
+                      },
+                      desc: "Open run",
+                      group: "Runs",
+                  },
+                  {
+                      chord: { key: "@" },
+                      run: () => {
+                          const row = selectedRun();
+                          if (row !== undefined) props.onReference(formatScopedReference("run", row.runId));
+                      },
+                      desc: "Reference run",
+                      group: "Runs",
+                  },
+              ],
     }));
 
     return (
@@ -357,6 +397,24 @@ export function RunsListPane(props: RunsListPaneProps): JSX.Element {
                 props.onPaneRef?.(r);
             }}
         >
+            <Show when={filterOpen()}>
+                <box flexDirection="column" paddingBottom={space.sm}>
+                    <TextInput
+                        chrome="compact"
+                        placeholder="filter runs by title, id, or status"
+                        initialValue={filterQuery()}
+                        onInput={(value: string) => setFilterQuery(value)}
+                        onSubmit={() => {
+                            setFilterOpen(false);
+                            queueMicrotask(() => scrollRef?.focus());
+                        }}
+                        autoFocus={true}
+                    />
+                    <text>
+                        <Fg role="fgMuted">{`enter apply ${GLYPHS.middot} esc clear`}</Fg>
+                    </text>
+                </box>
+            </Show>
             <Show when={state().kind === "loading"}>
                 <text fg={theme().fgMuted}>{`Loading runs${GLYPHS.ellipsis}`}</text>
             </Show>
@@ -367,43 +425,57 @@ export function RunsListPane(props: RunsListPaneProps): JSX.Element {
                     </text>
                 )}
             </Show>
-            <Show when={state().kind === "loaded"}>
-                <Show when={runs().length > 0} fallback={<text fg={theme().fgMuted}>No runs in this analysis yet.</text>}>
-                    <For each={runs()}>
-                        {(run) => {
-                            const mark = runMark(run.status);
-                            const active = (): boolean => selectedRun()?.runId === run.runId;
-                            const paused = (): PausedWork | undefined => resolvedOpts().pausedOf(props.analysisId, run.runId);
-                            const when = RUN_STATUS_TERMINAL[run.status] ? absTimeShort(run.completedAt) : relAge(run.startedAt);
-                            return (
-                                <box
-                                    id={`run-row-${run.runId}`}
-                                    flexDirection="column"
-                                    paddingBottom={space.sm}
-                                    onMouseDown={() => {
-                                        setSelectedRunId(run.runId);
-                                        props.onSelectRun(run);
-                                    }}
-                                >
-                                    <text>
-                                        <Fg role={active() ? "accent" : "fgSubtle"}>{active() ? `${GLYPHS.chevronRight} ` : "  "}</Fg>
-                                        <Fg role={mark.role}>{`${mark.glyph} `}</Fg>
-                                        <Fg role={active() ? "accent" : "fg"}>{runLabelOf(run)}</Fg>
-                                    </text>
-                                    <text paddingLeft={space.md}>
-                                        <Fg role="fgMuted">{`${idTail(run.runId)} ${GLYPHS.middot} ${run.status} ${GLYPHS.middot} ${when}`}</Fg>
-                                        <Show when={paused()}>
-                                            {(p: Accessor<PausedWork>) => <Fg role="warning">{` ${GLYPHS.middot} ${pauseWordOf(p())}`}</Fg>}
-                                        </Show>
-                                        <Show when={run.ask}>
-                                            <Fg role="warning">{` ${GLYPHS.middot} needs answer`}</Fg>
-                                        </Show>
-                                    </text>
-                                </box>
-                            );
-                        }}
-                    </For>
-                </Show>
+            <Show when={loadedList()}>
+                {(loaded) => (
+                    <Show
+                        when={runs().length > 0}
+                        fallback={
+                            <text fg={theme().fgMuted}>
+                                {filterQuery().trim() === "" ? "No runs in this analysis yet." : `No runs matching "${filterQuery().trim()}".`}
+                            </text>
+                        }
+                    >
+                        <Show when={loaded().hasMore}>
+                            <text paddingBottom={space.sm}>
+                                <Fg role="fgMuted">{`Showing newest ${loaded().runs.length} of ${loaded().total} runs (/ to filter)`}</Fg>
+                            </text>
+                        </Show>
+                        <For each={runs()}>
+                            {(run) => {
+                                const mark = runMark(run.status);
+                                const active = (): boolean => selectedRun()?.runId === run.runId;
+                                const paused = (): PausedWork | undefined => resolvedOpts().pausedOf(props.analysisId, run.runId);
+                                const when = RUN_STATUS_TERMINAL[run.status] ? absTimeShort(run.completedAt) : relAge(run.startedAt);
+                                return (
+                                    <box
+                                        id={`run-row-${run.runId}`}
+                                        flexDirection="column"
+                                        paddingBottom={space.sm}
+                                        onMouseDown={() => {
+                                            setSelectedRunId(run.runId);
+                                            props.onSelectRun(run);
+                                        }}
+                                    >
+                                        <text>
+                                            <Fg role={active() ? "accent" : "fgSubtle"}>{active() ? `${GLYPHS.chevronRight} ` : "  "}</Fg>
+                                            <Fg role={mark.role}>{`${mark.glyph} `}</Fg>
+                                            <Fg role={active() ? "accent" : "fg"}>{runLabelOf(run)}</Fg>
+                                        </text>
+                                        <text paddingLeft={space.md}>
+                                            <Fg role="fgMuted">{`${idTail(run.runId)} ${GLYPHS.middot} ${run.status} ${GLYPHS.middot} ${when}`}</Fg>
+                                            <Show when={paused()}>
+                                                {(p: Accessor<PausedWork>) => <Fg role="warning">{` ${GLYPHS.middot} ${pauseWordOf(p())}`}</Fg>}
+                                            </Show>
+                                            <Show when={run.ask}>
+                                                <Fg role="warning">{` ${GLYPHS.middot} needs answer`}</Fg>
+                                            </Show>
+                                        </text>
+                                    </box>
+                                );
+                            }}
+                        </For>
+                    </Show>
+                )}
             </Show>
         </DetailScrollBody>
     );
@@ -459,7 +531,11 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
     });
     let activeScopeKey: string | null = null;
     let scopeGeneration = 0;
+    let snapshotRequestSeq = 0;
+    let latestAppliedSnapshotSeq = 0;
     let pollInFlight: { readonly scopeKey: string; readonly startedAt: number } | null = null;
+    let methodsInFlight: { readonly key: string; readonly startedAt: number } | null = null;
+    let decisionsInFlight: { readonly scopeKey: string; readonly startedAt: number } | null = null;
     let replayedLogsScope: string | null = null;
     const POLL_BOUND_MS = 15_000;
 
@@ -469,12 +545,14 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
             return;
         }
         const gen = scopeGeneration;
+        const reqSeq = ++snapshotRequestSeq;
         const claim = { scopeKey, startedAt: now };
         pollInFlight = claim;
         void (async () => {
             const res = await resolvedOpts().loadRun(analysisId, runId);
             if (pollInFlight === claim) pollInFlight = null;
-            if (!isMounted() || gen !== scopeGeneration) return;
+            if (!isMounted() || gen !== scopeGeneration || reqSeq < latestAppliedSnapshotSeq) return;
+            latestAppliedSnapshotSeq = reqSeq;
             if (res.isOk()) {
                 const detail = res.value;
                 setLoadState({ kind: "loaded", detail });
@@ -506,7 +584,11 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
         const scopeKey = `${analysisId}:${runId}`;
         activeScopeKey = scopeKey;
         scopeGeneration += 1;
+        snapshotRequestSeq += 1;
+        latestAppliedSnapshotSeq = snapshotRequestSeq;
         pollInFlight = null;
+        methodsInFlight = null;
+        decisionsInFlight = null;
         replayedLogsScope = null;
         setLoadState({ kind: "loading" });
         setMethodsByStep(new Map());
@@ -529,25 +611,57 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
         fetchRunSnapshot(analysisId, runId, `${analysisId}:${runId}`, false);
     });
 
-    // Refresh methods & decisions on mount and whenever run detail updates (live progress and completion).
+    // Refresh decisions with bounded concurrency whenever run detail updates.
     createEffect(() => {
         const rev = detailRevision();
         const analysisId = props.analysisId;
         const runId = props.runId;
         if (rev === 0) return;
+        const scopeKey = `${analysisId}:${runId}`;
+        const now = Date.now();
+        if (decisionsInFlight !== null && decisionsInFlight.scopeKey === scopeKey && now - decisionsInFlight.startedAt < POLL_BOUND_MS) {
+            return;
+        }
         const gen = scopeGeneration;
-        void (async () => {
-            const view = await resolvedOpts().loadMethods(analysisId, runId);
-            if (!isMounted() || gen !== scopeGeneration) return;
-            if (view.isOk()) {
-                setMethodsByStep(new Map(view.value.steps.map((s) => [s.stepId, s.methods])));
-            }
-        })();
+        const claim = { scopeKey, startedAt: now };
+        decisionsInFlight = claim;
         void (async () => {
             const list = await resolvedOpts().loadDecisions(analysisId, runId);
+            if (decisionsInFlight === claim) decisionsInFlight = null;
             if (!isMounted() || gen !== scopeGeneration) return;
             if (list.isOk()) {
                 setDecisionLines(runDecisionLines(list.value.decisions));
+            }
+        })();
+    });
+
+    // Fetch methods only for the currently inspected step, with bounded concurrency.
+    createEffect(() => {
+        const rev = detailRevision();
+        const analysisId = props.analysisId;
+        const runId = props.runId;
+        const stepId = selectedStepId();
+        if (rev === 0 || stepId === null) return;
+        const key = `${analysisId}:${runId}:${stepId}`;
+        const now = Date.now();
+        if (methodsInFlight !== null && methodsInFlight.key === key && now - methodsInFlight.startedAt < POLL_BOUND_MS) {
+            return;
+        }
+        const gen = scopeGeneration;
+        const claim = { key, startedAt: now };
+        methodsInFlight = claim;
+        void (async () => {
+            const view = await resolvedOpts().loadMethods(analysisId, runId, [stepId]);
+            if (methodsInFlight === claim) methodsInFlight = null;
+            if (!isMounted() || gen !== scopeGeneration) return;
+            if (view.isOk()) {
+                setMethodsByStep((prev) => {
+                    const next = new Map(prev);
+                    for (const row of view.value.steps) {
+                        next.set(row.stepId, row.methods);
+                    }
+                    return next;
+                });
             }
         })();
     });

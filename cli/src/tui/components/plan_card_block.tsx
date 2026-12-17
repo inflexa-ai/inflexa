@@ -76,7 +76,7 @@ export function PlanCardBlock(props: PlanCardBlockProps): JSX.Element {
             <text>
                 <Fg role="accent">{`${GLYPHS.circle} `}</Fg>
                 <Fg role="fg">{heading()}</Fg>
-                <Fg role="fgMuted">{` ${GLYPHS.middot} ${summaryMeta()}`}</Fg>
+                <Fg role="fgMuted">{` ${GLYPHS.middot} ${props.planId} ${GLYPHS.middot} ${summaryMeta()}`}</Fg>
             </text>
             <Show when={flagged() > 0}>
                 <box paddingLeft={space.md}>

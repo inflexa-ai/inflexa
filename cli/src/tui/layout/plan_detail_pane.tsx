@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { Accessor, JSX } from "solid-js";
 import type { ScrollBoxRenderable } from "@opentui/core";
+import type { ChatMessage } from "@inflexa-ai/harness/contracts/index.js";
 import type { ResultAsync } from "neverthrow";
 import { z } from "zod";
 
@@ -10,7 +11,7 @@ import { describeClientError, type ClientError } from "../../client/api.ts";
 import { fetchTemplate, fetchTemplateFile, renderTemplate } from "../../client/customization.ts";
 import { approvePlan, fetchPlan } from "../../client/runs.ts";
 import { GLYPHS, space } from "../../lib/design_system.ts";
-import { readPlanCard } from "../../modules/harness/chat_printer.ts";
+import { parseCustomTemplateRef, readPlanCard } from "../../modules/harness/chat_printer.ts";
 import type { PlanCardStepView } from "../../types/session.ts";
 import { Bold, Fg, PrimaryAction } from "../components/emphasis.tsx";
 import { planFlaggedCount, planGroundingLine } from "../components/plan_card_block.tsx";
@@ -118,6 +119,7 @@ export type PlanDetailPaneProps = {
     readonly fallback?: PlanCardFallback;
     readonly initialStepId?: string;
     readonly onOpenRun: (runId: string, title?: string) => void;
+    readonly onApprovalMessage?: (message: ChatMessage) => void;
     readonly onOpenPlan: (planId: string) => void;
     readonly onReference: (ref: string) => void;
     readonly onPaneRef?: (r: ScrollBoxRenderable) => void;
@@ -150,23 +152,17 @@ export type CustomTemplateLookup = {
 };
 
 /**
- * Parse a step's template reference for the custom template endpoint (`GET /api/v1/templates/:id?version=`).
- * Requires an explicit pinned positive integer version (`@<n>`) and rejects knowledge-plane or unpinned
- * references so the preview can never display an unrelated or mutable latest script.
+ * Parse a step's template reference using the harness's shared `parseCustomTemplateRef` parser.
+ * Requires an explicit pinned positive integer version (`custom/<id>@<n>`) and rejects knowledge-plane,
+ * malformed, or unpinned references so preview never displays unrelated or workspace-directory code.
  */
 export function parseCustomTemplateLookup(step: PlanCardStepView): CustomTemplateLookup | null {
     if (stepTemplateSource(step) !== "custom") return null;
     const ref = stepTemplateRef(step);
     if (ref === null) return null;
-    const stripped = ref.startsWith("custom/") ? ref.slice("custom/".length) : ref.startsWith("custom:") ? ref.slice("custom:".length) : ref;
-    const at = stripped.lastIndexOf("@");
-    if (at <= 0) return null;
-    const id = stripped.slice(0, at);
-    const rawVersion = stripped.slice(at + 1);
-    if (id === "" || rawVersion === "") return null;
-    const parsedVersion = Number(rawVersion);
-    if (!Number.isInteger(parsedVersion) || parsedVersion < 1) return null;
-    return { key: ref, id, version: parsedVersion };
+    const parsed = parseCustomTemplateRef(ref);
+    if (parsed === undefined) return null;
+    return { key: `custom/${parsed.id}@${parsed.version}`, id: parsed.id, version: parsed.version };
 }
 
 type TemplatePreview = {
@@ -187,7 +183,8 @@ function formatSlotValue(value: unknown): string {
 function stepSlotMap(step: PlanCardStepView): Record<string, unknown> {
     const out: Record<string, unknown> = {};
     for (const setting of step.grounding?.settings ?? []) {
-        out[setting.name] = setting.value;
+        if (setting.source.startsWith("not applied:")) continue;
+        out[setting.name] = setting.rawValue !== undefined ? setting.rawValue : setting.value;
     }
     return out;
 }
@@ -295,6 +292,7 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
                 target: lookup.key,
                 version: lookup.version,
                 analysis: analysisId,
+                storedOnly: true,
                 slots: providedSlots,
             });
             if (!isActive()) return;
@@ -419,6 +417,7 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
         setApproving(false);
         if (result.isOk()) {
             const approved = result.value;
+            if (approved.message !== null) props.onApprovalMessage?.(approved.message);
             if (!approved.started) {
                 opts.notify({ kind: "info", text: `Run ${approved.runId} is already active or newer for this plan — opening it.` });
             } else {

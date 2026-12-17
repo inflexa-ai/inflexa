@@ -378,18 +378,17 @@ export function groupTurnParts(parts: readonly Part[]): TurnRenderItem[] {
 }
 
 /**
- * Format a safe, canonical `@` composer reference for an openable entry.
- * Uses canonical workspace/materialized paths (preserving cross-analysis leading `/`), never
- * display titles, and returns empty string for unavailable rows.
+ * Format a safe, analysis-scoped `@` composer reference for an openable entry.
+ * Uses only existing analysis-relative or cross-analysis (`/<analysisId>/...`) paths — never
+ * absolute host paths, unwritten materialized presentation paths, or display titles.
  */
-export function referenceTokenOfEntry(entry: OpenableEntry, resolvedPath?: string | null): string {
+export function referenceTokenOfEntry(entry: OpenableEntry): string {
     switch (entry.target.kind) {
         case "workspace-file":
             return formatScopedReference("file", entry.target.path);
         case "echart":
-            return formatScopedReference("file", resolvedPath || entry.target.dataPath || `presentations/${entry.target.presId}.echart.json`);
+            return entry.target.dataPath !== undefined && entry.target.dataPath !== "" ? formatScopedReference("file", entry.target.dataPath) : "";
         case "svg":
-            return formatScopedReference("file", resolvedPath || `presentations/${entry.target.presId}.svg`);
         case "unavailable":
             return "";
         default: {
@@ -804,7 +803,7 @@ function OpenableCard(props: { title?: string; entries: OpenableEntry[]; folderP
                     : (index) => {
                           const entry = props.entries[index];
                           if (!entry) return;
-                          const token = referenceTokenOfEntry(entry, resolved()?.[index]?.path);
+                          const token = referenceTokenOfEntry(entry);
                           if (token !== "") props.onReference?.(token);
                       }
             }

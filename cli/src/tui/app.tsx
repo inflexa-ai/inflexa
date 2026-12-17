@@ -5,7 +5,7 @@ import { useRenderer, useTerminalDimensions } from "@opentui/solid";
 import type { AskReply } from "../api/conversation.ts";
 import { describeClientError } from "../client/api.ts";
 import { answerAsk as answerAskOnServer } from "../client/conversation.ts";
-import { answerRunAsk, approvePlan } from "../client/runs.ts";
+import { answerRunAsk, approvePlan, fetchPlan } from "../client/runs.ts";
 import { createTransfer } from "../client/store.ts";
 import { fetchSetupStatus } from "../client/setup.ts";
 import type { EngineProbe, PostgresJob } from "../api/setup.ts";
@@ -56,7 +56,8 @@ import {
 } from "./hooks/activity_panel.ts";
 import { watchRunCompletions } from "./hooks/run_completion.ts";
 import { refreshTransferState, retryTerminalTransfers, storeFlightLines, watchTransfers } from "./hooks/sandbox_gate.tsx";
-import { commands, ModelPickerDialog, openParentSession, openReportSession, readModelList, saveAgentSelection } from "./commands.tsx";
+import { commands, ModelPickerDialog, openParentSession, openReportSession, openRunsDetail, readModelList, saveAgentSelection } from "./commands.tsx";
+import { readPlanCard } from "../modules/harness/chat_printer.ts";
 import { fetchAgents } from "../client/machine.ts";
 import { CommandPalette, runCommand } from "./components/command_palette.tsx";
 import { ResultsDialog } from "./components/dialog/results_dialog.tsx";
@@ -929,11 +930,7 @@ export function App(props: AppProps): JSX.Element {
     };
 
     function openRuns(): void {
-        if (bootState().phase !== "ready" || workspace.analysis === null) {
-            notify({ kind: "info", text: "Runs are available once the runtime is ready." });
-            return;
-        }
-        openDetail({ kind: "runs" }, currentFocusTarget());
+        openRunsDetail(workspace, currentFocusTarget());
     }
 
     function openRunInDetail(runId: string, title?: string): void {
@@ -961,21 +958,14 @@ export function App(props: AppProps): JSX.Element {
         onCleanup(() => registerDefaultFocusCapture(null));
     });
 
-    async function runPlanFromCard(planId: string): Promise<void> {
-        if (renderer.getSelection()?.getSelectedText()) return;
-        const analysis = workspace.analysis;
-        const threadId = workspace.sessionId;
-        if (analysis === null || threadId === null) {
-            notify({ kind: "info", text: "Wait for the conversation to connect before running a plan." });
-            return;
-        }
-        const originAnalysisId = analysis.id;
-        // Proposed cards have shown zero runs; send `newestRunId: null` so the server rejects stale approvals
-        // and redirects to the active/newer run rather than launching a duplicate.
+    async function approveCanonicalPlan(originAnalysisId: string, threadId: string, planId: string): Promise<void> {
+        // Proposed plans have zero prior runs; send `newestRunId: null` so the server rejects stale
+        // approvals and redirects to the active/newer run rather than launching a duplicate.
         const approved = await approvePlan(originAnalysisId, planId, { threadId, newestRunId: null });
         if (workspace.analysis?.id !== originAnalysisId) return;
         if (approved.isOk()) {
             const res = approved.value;
+            if (res.message !== null) conversation.appendApprovalMessage(res.message);
             notify({
                 kind: "info",
                 text: res.started ? `Started run ${res.runId}.` : `Run ${res.runId} is already active or newer — opening it.`,
@@ -988,6 +978,61 @@ export function App(props: AppProps): JSX.Element {
             notify({ kind: "error", text: message });
             openDetail({ kind: "plan", planId }, currentFocusTarget());
         }
+    }
+
+    async function runPlanFromCard(planId: string): Promise<void> {
+        if (renderer.getSelection()?.getSelectedText()) return;
+        const analysis = workspace.analysis;
+        const threadId = workspace.sessionId;
+        if (analysis === null || threadId === null) {
+            notify({ kind: "info", text: "Wait for the conversation to connect before running a plan." });
+            return;
+        }
+        const originAnalysisId = analysis.id;
+        // Fetch and display the canonical stored plan (its exact ID, title, and steps) before
+        // accepting approval so an agent-supplied chat heading can never misrepresent what runs.
+        const loaded = await fetchPlan(originAnalysisId, planId);
+        if (workspace.analysis?.id !== originAnalysisId) return;
+        if (loaded.isErr()) {
+            notify({ kind: "error", text: `Could not load plan ${planId}: ${describeClientError(loaded.error)}` });
+            openDetail({ kind: "plan", planId }, currentFocusTarget());
+            return;
+        }
+        const view = loaded.value;
+        if (view.supersededBy !== null) {
+            notify({ kind: "info", text: `Plan ${planId} was superseded by ${view.supersededBy}.` });
+            openDetail({ kind: "plan", planId }, currentFocusTarget());
+            return;
+        }
+        const existingRun = view.runIds[0];
+        if (existingRun !== undefined) {
+            notify({ kind: "info", text: `Plan ${planId} already launched run ${existingRun} — opening it.` });
+            openDetail({ kind: "run", runId: existingRun }, currentFocusTarget());
+            return;
+        }
+        const canonical = view.plan !== null ? readPlanCard(view.plan) : null;
+        const canonicalTitle = canonical?.title || planId;
+        const stepSummary =
+            canonical && canonical.steps.length > 0
+                ? `${canonical.steps.length} ${canonical.steps.length === 1 ? "step" : "steps"}: ${canonical.steps
+                      .slice(0, 4)
+                      .map((s) => s.name)
+                      .join(", ")}${canonical.steps.length > 4 ? `, +${canonical.steps.length - 4} more` : ""}`
+                : "Stored plan ready to run";
+        dialogPush(() => (
+            <ConfirmDialog
+                title={`Run plan ${planId}`}
+                message={`Approve stored plan "${canonicalTitle}" (${planId})?\n${stepSummary}`}
+                confirmLabel="run plan"
+                cancelLabel="cancel"
+                defaultActive="cancel"
+                onConfirm={() => {
+                    dialogClose();
+                    void approveCanonicalPlan(originAnalysisId, threadId, planId);
+                }}
+                onCancel={() => dialogClose("cancel")}
+            />
+        ));
     }
 
     function insertDraftReference(ref: string): void {
@@ -1287,10 +1332,17 @@ export function App(props: AppProps): JSX.Element {
     let focusedAskId: string | null = null;
     createEffect(() => {
         const head = activeAsk();
+        // On narrow terminals, an open detail pane hides the chat column (`visible={false}`). Never
+        // pull keyboard focus onto a hidden approval prompt; once the pane closes, this effect re-runs
+        // and focuses the prompt cleanly.
+        const hiddenByNarrowDetail = detailOpen() && !isWide();
+        if (hiddenByNarrowDetail) return;
         if (head) {
             if (head.askId !== focusedAskId) {
                 focusedAskId = head.askId;
-                queueMicrotask(() => promptRef?.focus());
+                queueMicrotask(() => {
+                    if (!(detailOpen() && !isWide())) promptRef?.focus();
+                });
             }
         } else if (focusedAskId !== null) {
             focusedAskId = null;
@@ -1299,7 +1351,9 @@ export function App(props: AppProps): JSX.Element {
             // the hint stays honest; only a turn that has already ended hands focus back to the composer to
             // type again. Snapshot the busy read here, at drain, so the microtask focuses the settled choice.
             const refocus = askDrainRefocusTarget(chatStatus() === "busy", scrollPaneRef, textareaRef);
-            queueMicrotask(() => refocus?.focus());
+            queueMicrotask(() => {
+                if (!(detailOpen() && !isWide())) refocus?.focus();
+            });
         }
     });
 
@@ -2020,6 +2074,7 @@ export function App(props: AppProps): JSX.Element {
                                     onBack={popDetail}
                                     onClose={closeDetail}
                                     onOpenRun={(runId, title) => replaceDetail({ kind: "run", runId, title })}
+                                    onApprovalMessage={conversation.appendApprovalMessage}
                                     onPushRun={(run: RunSummary) => pushDetail({ kind: "run", runId: run.runId, title: run.planTitle })}
                                     onOpenPlan={(planId) => replaceDetail({ kind: "plan", planId })}
                                     onConfirmCancel={confirmDetailRunCancel}
@@ -2034,7 +2089,6 @@ export function App(props: AppProps): JSX.Element {
                         {/* Full-height analysis rail: spans both the stream and the input; ctrl+b toggles it. Hidden while detail pane occupies the slot. */}
                         <Show when={sidebarOpen() && !detailOpen()}>
                             <Sidebar
-                                messageCount={conversation.messageCount}
                                 onOpenRuns={openRunsFromSidebar}
                                 onOpenRun={openRunInDetail}
                                 onAnswerRun={answerRunFromSidebar}

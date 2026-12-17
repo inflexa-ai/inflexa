@@ -42,8 +42,6 @@ import { localFilesChanges, LocalFilesRows, type LocalFilesView } from "./local_
 
 /** Props for {@link Sidebar}. */
 export type SidebarProps = {
-    /** Live message count (retained for caller symmetry). */
-    messageCount: Accessor<number>;
     /** Open the runs list in the common detail pane. */
     onOpenRuns?: () => void;
     /** Open one specific run directly in the common detail pane. */

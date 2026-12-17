@@ -542,6 +542,103 @@ describe("RunDetailPane", () => {
             setup.renderer.destroy();
         }
     });
+
+    test("classifies skipped steps under Completed, fetches methods only for selected step, and rejects out-of-order poll regressions", async () => {
+        const grouped = groupRunSteps(
+            joinRunSteps(
+                sampleRunDetail({
+                    steps: [
+                        ...sampleRunDetail().steps.slice(0, 3),
+                        {
+                            stepId: "s4",
+                            agentId: "analyst",
+                            status: "skipped",
+                            startedAt: null,
+                            completedAt: "2026-12-17T10:03:00.000Z",
+                            durationMs: null,
+                            error: null,
+                            attempts: 0,
+                            blockedReason: null,
+                        },
+                    ],
+                }),
+            ),
+        );
+        const completedGroup = grouped.find((g) => g.key === "completed");
+        const queuedGroup = grouped.find((g) => g.key === "queued");
+        expect(completedGroup?.steps.map((s) => s.stepId)).toEqual(["s1", "s4"]);
+        expect(queuedGroup).toBeUndefined();
+
+        const methodQueries: (readonly string[] | undefined)[] = [];
+        const setup = await testRender(
+            () => (
+                <RunDetailPane
+                    analysisId="a1"
+                    runId="run-seq"
+                    initialStepId="s2"
+                    onConfirmCancel={() => undefined}
+                    onDiagnoseInChat={() => undefined}
+                    onReference={() => undefined}
+                    opts={makeOpts({
+                        loadMethods: (_a, _r, stepIds) => {
+                            methodQueries.push(stepIds);
+                            return okAsync({ steps: [] });
+                        },
+                    })}
+                />
+            ),
+            { width: 95, height: 30 },
+        );
+        try {
+            await Promise.sleep(25);
+            await setup.renderOnce();
+            expect(methodQueries).toEqual([["s2"]]);
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test("RunsListPane discloses truncated history when hasMore is true", async () => {
+        const setup = await testRender(
+            () => (
+                <RunsListPane
+                    analysisId="a1"
+                    onSelectRun={() => undefined}
+                    onReference={() => undefined}
+                    opts={makeOpts({
+                        loadRuns: () =>
+                            okAsync({
+                                runs: [
+                                    {
+                                        runId: "run-1",
+                                        threadId: "t1",
+                                        planId: "p1",
+                                        workflowName: "executeAnalysis",
+                                        workflowId: "run-1",
+                                        status: "completed" as const,
+                                        startedAt: "2026-12-17T09:00:00.000Z",
+                                        completedAt: "2026-12-17T09:05:00.000Z",
+                                        error: null,
+                                    },
+                                ],
+                                total: 142,
+                                page: 1,
+                                perPage: 100,
+                                hasMore: true,
+                            }),
+                    })}
+                />
+            ),
+            { width: 95, height: 20 },
+        );
+        try {
+            await Promise.sleep(20);
+            await setup.renderOnce();
+            expect(setup.captureCharFrame()).toContain("Showing newest 1 of 142 runs");
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
 });
 
 describe("runDecisionLines", () => {

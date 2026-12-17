@@ -619,6 +619,8 @@ export type RenderTemplateRequest = {
     target: string;
     version?: number;
     analysis?: string;
+    /** When true, restrict rendering strictly to stored pinned custom template versions and never read workspace directories. */
+    storedOnly?: boolean;
     slots: Record<string, unknown>;
 };
 

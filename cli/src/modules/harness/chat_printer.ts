@@ -1,6 +1,7 @@
 import { basename, dirname } from "node:path";
 
 import { parseCustomTemplateRef, templateSourceOf, type EventSource, type FileReferencePart, type PlanPart, type PresentationPart } from "@inflexa-ai/harness";
+export { parseCustomTemplateRef } from "@inflexa-ai/harness";
 import { PART_REGISTRY, type ChatFrame, type KnownChatPart } from "@inflexa-ai/harness/contracts/index.js";
 
 import type {
@@ -148,10 +149,21 @@ function settingViewsOf(grounding: PlanPartGrounding): PlanCardSettingView[] {
     );
     return (grounding.settings ?? []).map((setting) => {
         const departure = departures.get(setting.name);
-        const view = { step: setting.step, name: setting.name, value: valueText(setting.value), source: setting.source ?? "" };
+        const view: PlanCardSettingView = {
+            step: setting.step,
+            name: setting.name,
+            value: valueText(setting.value),
+            rawValue: Array.isArray(setting.value) ? [...setting.value] : setting.value,
+            source: setting.source ?? "",
+        };
         if (departure === undefined) return view;
-        if (departure.value === undefined) return { ...view, source: `not applied: departure from ${departure.rule}` };
-        return { ...view, value: valueText(departure.value), source: `departure from ${departure.rule}` };
+        if (departure.value === undefined) return { ...view, rawValue: undefined, source: `not applied: departure from ${departure.rule}` };
+        return {
+            ...view,
+            value: valueText(departure.value),
+            rawValue: Array.isArray(departure.value) ? [...departure.value] : departure.value,
+            source: `departure from ${departure.rule}`,
+        };
     });
 }
 

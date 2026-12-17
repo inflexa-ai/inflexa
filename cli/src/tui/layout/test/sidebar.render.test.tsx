@@ -85,7 +85,7 @@ function sidebarNode(ws: Workspace, props: { onOpenRuns?: () => void; onOpenRun?
     return () => (
         <WorkspaceContext.Provider value={ws}>
             <box width="100%" height="100%">
-                <Sidebar messageCount={() => 0} onOpenRuns={props.onOpenRuns} onOpenRun={props.onOpenRun} />
+                <Sidebar onOpenRuns={props.onOpenRuns} onOpenRun={props.onOpenRun} />
             </box>
         </WorkspaceContext.Provider>
     );
@@ -370,7 +370,7 @@ describe("Sidebar shows the Local files of the project", () => {
         const node = () => (
             <WorkspaceContext.Provider value={ws}>
                 <box width="100%" height="100%">
-                    <Sidebar messageCount={() => 0} clientOpts={client.opts} />
+                    <Sidebar clientOpts={client.opts} />
                 </box>
             </WorkspaceContext.Provider>
         );
@@ -441,7 +441,7 @@ describe("Sidebar shows the Local files of the project", () => {
         const node = () => (
             <WorkspaceContext.Provider value={ws}>
                 <box width="100%" height="100%">
-                    <Sidebar messageCount={() => 0} clientOpts={slowOpts} />
+                    <Sidebar clientOpts={slowOpts} />
                 </box>
             </WorkspaceContext.Provider>
         );

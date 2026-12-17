@@ -28,7 +28,7 @@ import { describeClientError, DEFAULT_CLIENT_OPTS, type ClientError, type Client
 import { resolveArtifacts } from "../client/artifacts.ts";
 import { createProvenanceExport, fetchProvenanceVerification } from "../client/provenance.ts";
 import { absTime, absTimeShort, idTail, refreshSidebarData, runLabelOf, runsSnapshot, shortSessionId, type RunsSnapshot } from "./hooks/sidebar_live.ts";
-import { openDetail } from "./hooks/detail_pane.ts";
+import { openDetail, type FocusHandle } from "./hooks/detail_pane.ts";
 import { pauseWordOf, refreshPausedWork } from "./hooks/pauses.ts";
 import type { PausedWork, ResumedWork } from "../api/paused_work.ts";
 import { resumePausedWork } from "../client/paused_work.ts";
@@ -80,6 +80,15 @@ import type { Analysis } from "../types/analysis.ts";
 // entry in `commands`. Each command's `run` acts only through the `Workspace` (the context store
 // built in `App`), never stdout — the alt-screen owns the terminal. Command-specific dialogs are
 // co-located here as single-caller helpers; the reusable dialog shells live in `components/`.
+
+/** Open the runs list in the common detail pane once the runtime is ready and an analysis is open. */
+export function openRunsDetail(ctx: Pick<Workspace, "analysis">, returnFocus?: FocusHandle | null): void {
+    if (bootState().phase !== "ready" || ctx.analysis === null) {
+        notify({ kind: "info", text: "Runs are available once the runtime is ready." });
+        return;
+    }
+    openDetail({ kind: "runs" }, returnFocus);
+}
 
 /** The categories a command groups under in the palette. A domain type, never a raw string. */
 export type CommandCategory = "Analysis" | "Session" | "Project" | "View" | "Provider" | "Customize" | "Sandbox" | "App";
@@ -2419,13 +2428,7 @@ export const commands: Command[] = [
         description: "Open the runs list in the detail pane",
         category: "View",
         enabled: (ws) => bootState().phase === "ready" && ws.analysis !== null,
-        run: (ctx) => {
-            if (bootState().phase !== "ready" || ctx.analysis === null) {
-                notify({ kind: "info", text: "Runs are available once the runtime is ready." });
-                return;
-            }
-            openDetail({ kind: "runs" });
-        },
+        run: (ctx) => openRunsDetail(ctx),
     },
     {
         id: "work.resume-paused",

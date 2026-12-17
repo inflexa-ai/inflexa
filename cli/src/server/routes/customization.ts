@@ -90,6 +90,7 @@ const renderTemplateBody = z.object({
     target: z.string().min(1),
     version: z.number().int().positive().optional(),
     analysis: z.string().min(1).optional(),
+    storedOnly: z.boolean().optional(),
     slots: z.record(z.string(), templateSlotValueSchema).default({}),
 });
 const patchConnectorBody = z.object({

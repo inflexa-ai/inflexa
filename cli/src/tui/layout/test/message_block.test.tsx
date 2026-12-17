@@ -429,17 +429,13 @@ describe("groupTurnParts turn-wide tool grouping", () => {
         expect(resolvePlanLaunchedRunId("plan-not-launched")).toBeUndefined();
     });
 
-    test("referenceTokenOfEntry preserves cross-analysis paths and canonical chart paths and skips unavailable rows", () => {
+    test("referenceTokenOfEntry preserves cross-analysis paths and analysis-scoped chart paths without leaking host paths", () => {
         expect(referenceTokenOfEntry({ name: "counts.csv", target: { kind: "workspace-file", path: "/a2/counts.csv" } })).toBe("@file:/a2/counts.csv");
-        expect(
-            referenceTokenOfEntry(
-                { name: "Volcano Plot", target: { kind: "echart", presId: "pres-1", spec: {}, dataPath: "results/de.csv" } },
-                "presentations/pres-1.html",
-            ),
-        ).toBe("@file:presentations/pres-1.html");
         expect(referenceTokenOfEntry({ name: "Volcano Plot", target: { kind: "echart", presId: "pres-1", spec: {}, dataPath: "results/de.csv" } })).toBe(
             "@file:results/de.csv",
         );
+        expect(referenceTokenOfEntry({ name: "Self-contained Chart", target: { kind: "echart", presId: "pres-2", spec: {} } })).toBe("");
+        expect(referenceTokenOfEntry({ name: "Inline SVG", target: { kind: "svg", presId: "pres-3", markup: "<svg/>" } })).toBe("");
         expect(referenceTokenOfEntry({ name: "Missing", target: { kind: "unavailable", reason: "deleted" } })).toBe("");
     });
 
