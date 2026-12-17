@@ -25,7 +25,6 @@ import { buildCatchingUpView, buildEvidenceView, deriveEntries, isDuplicateEntry
 import { foldRunSynthesis } from "./fold.js";
 import {
     appendAnalysisEntries,
-    appendUserPreference,
     appendUserPreferences,
     loadAnalysisEntries,
     loadUserPreferences,
@@ -261,41 +260,8 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
                 return ok({ accepted: false, code: "invalid_scope", reason: "User preference memory requires a non-empty user id." });
             }
 
-            if (draft.kind === "preference") {
-                const text = draft.text.trim();
-                if (text.length === 0) {
-                    return ok({ accepted: false, code: "empty_text", reason: "Preference text is empty; nothing was recorded." });
-                }
-                if (text.length > MAX_ENTRY_CHARS) {
-                    return ok({
-                        accepted: false,
-                        code: "text_too_long",
-                        reason: `Preference text is ${text.length} characters; the cap is ${MAX_ENTRY_CHARS}. Shorten it and retry.`,
-                    });
-                }
-                const written = await appendUserPreference(deps.pool, {
-                    id: mintId(),
-                    orgId,
-                    userId,
-                    text,
-                    source: draft.source ?? "observed",
-                    author,
-                    supersedes: draft.supersedes,
-                    drops: draft.drops,
-                    callKey,
-                });
-                if (written.isErr()) return err(written.error);
-                if (written.value.kind === "unknown_target") {
-                    return ok({
-                        accepted: false,
-                        code: "unknown_link_target",
-                        reason: `No preference "${written.value.target}" exists for this user in this organization.`,
-                    });
-                }
-                return ok({ accepted: true, entryIds: [written.value.id] });
-            }
-
-            if (draft.items.length === 0) {
+            const rawItems = draft.kind === "preference" ? [draft] : draft.items;
+            if (rawItems.length === 0) {
                 return ok({ accepted: true, entryIds: [] });
             }
             const items: {
@@ -306,7 +272,7 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
                 readonly supersedes?: string;
                 readonly drops?: string;
             }[] = [];
-            for (const item of draft.items) {
+            for (const item of rawItems) {
                 const text = item.text.trim();
                 if (text.length === 0) {
                     return ok({ accepted: false, code: "empty_text", reason: "Preference text is empty; nothing was recorded." });

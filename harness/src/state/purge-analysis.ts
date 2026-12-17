@@ -353,9 +353,9 @@ export function createAnalysisPurge({ pool, workflows, memory, logger: injected 
                 // hold that lock for the duration of every row delete above.
                 .andThen((reclaimed) => dropVectorIndex(indexName).map((vectorIndexDropped) => ({ ...reclaimed, vectorIndexDropped })))
                 .andThen((outcome) => {
-                    const purgeAdapter = memory?.purgeAnalysis;
-                    if (purgeAdapter === undefined) return okAsync(outcome);
-                    return purgeAdapter(analysisId)
+                    if (memory?.purgeAnalysis === undefined) return okAsync(outcome);
+                    return memory
+                        .purgeAnalysis(analysisId)
                         .map(() => outcome)
                         .mapErr((fault): DbError =>
                             fault.type === "memory_access_denied"

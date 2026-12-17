@@ -916,8 +916,15 @@ describe("createPostgresMemory", () => {
         )._unsafeUnwrap();
         expect(retractedGoal).toMatchObject({ accepted: false, code: "invalid_quote_turn" });
 
-        // createAnalysisPurge invokes the optional memory.purgeAnalysis adapter hook.
+        // createAnalysisPurge invokes the optional memory.purgeAnalysis adapter hook preserving `this`.
         const purgedIds: string[] = [];
+        const adapter = {
+            purgedIds,
+            purgeAnalysis(id: string) {
+                this.purgedIds.push(id);
+                return okAsync(undefined);
+            },
+        };
         const purge = createAnalysisPurge({
             pool,
             workflows: {
@@ -925,14 +932,9 @@ describe("createPostgresMemory", () => {
                 cancel: () => okAsync(undefined),
                 deleteWorkflows: () => okAsync(0),
             },
-            memory: {
-                purgeAnalysis: (id) => {
-                    purgedIds.push(id);
-                    return okAsync(undefined);
-                },
-            },
+            memory: adapter,
         });
         (await purge.purgeAnalysis(ANALYSIS_A))._unsafeUnwrap();
-        expect(purgedIds).toEqual([ANALYSIS_A]);
+        expect(adapter.purgedIds).toEqual([ANALYSIS_A]);
     });
 });

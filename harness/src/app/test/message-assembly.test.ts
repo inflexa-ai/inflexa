@@ -420,7 +420,7 @@ describe("assembleMessages — context records", () => {
         expect(presentFirst(turn2.contextRecords).content).toContain("BRCA1 upregulated");
 
         const window2 = [...window1, turn2.userMessage, ...turn2.contextRecords, { role: "assistant" as const, content: "noted" }];
-        expect(memoryViewStateOf(window2)).toEqual({
+        expect(memoryViewStateOf(window2, "org-1")).toEqual({
             hasCard: true,
             cursor: 5,
             seenEntryIds: ["mem_1", "mem_4"],
@@ -477,5 +477,23 @@ describe("assembleMessages — context records", () => {
         const switchedOrg = await assembleMessages(argsOver(windowOrgA, { orgId: "org-b", memory: orgACardMemory }));
         expect(switchedOrg.history.map(contentText).join("\n")).not.toContain("Secret Org A style");
         expect(kindsOf(switchedOrg.contextRecords)).toEqual(["memory-card"]);
+
+        // Switching from a zero-preference org card to another org still detects org change and requests a fresh card.
+        const zeroPrefOrgBWindow = await storedTurn({ orgId: "org-b", memory: orgACardMemory });
+        const switchedToOrgA = await assembleMessages(argsOver(zeroPrefOrgBWindow, { orgId: "org-a", memory: orgACardMemory }));
+        expect(kindsOf(switchedToOrgA.contextRecords)).toEqual(["memory-card"]);
+        expect(switchedToOrgA.contextRecords.map(contentText).join("\n")).toContain("Secret Org A style");
+
+        // Custom adapter card using another heading is redacted wholesale on org switch instead of relying on prose matching.
+        const customAdapterMemory: MemoryPort = {
+            ...orgACardMemory,
+            readTurn: (input) =>
+                input.fresh
+                    ? okAsync({ records: [{ kind: "memory-card", text: "Custom Heading:\n- Custom Org A secret", cursor: 1, seenEntryIds: [] }], cursor: 1 })
+                    : okAsync({ records: [], cursor: input.cursor ?? 0 }),
+        };
+        const customWindow = await storedTurn({ orgId: "org-a", memory: customAdapterMemory });
+        const customSwitched = await assembleMessages(argsOver(customWindow, { orgId: "org-b", memory: orgACardMemory }));
+        expect(customSwitched.history.map(contentText).join("\n")).not.toContain("Custom Org A secret");
     });
 });
