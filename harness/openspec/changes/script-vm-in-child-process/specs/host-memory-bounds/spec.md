@@ -37,6 +37,12 @@ The VM of each script MUST run in a child process of the host, the script worker
 - **WHEN** the host closes its IPC channel
 - **THEN** the script worker ends
 
+#### Scenario: A fault at the start of a script worker
+
+- **GIVEN** a start message whose module does not compile
+- **WHEN** the script worker starts
+- **THEN** the host receives a `crash` that names the cause, and the script worker ends with a code other than 0
+
 ## MODIFIED Requirements
 
 ### Requirement: The worker entry of a bundled host serves each heavy worker
@@ -67,7 +73,7 @@ A host MUST be able to give the memory in MiB that the heavy workers of its proc
 
 #### Scenario: A small host
 
-- **WHEN** a host gives 912 MiB
+- **WHEN** a host gives 1136 MiB
 - **THEN** the process runs one decode worker and one script worker at the same time
 
 #### Scenario: A large host
