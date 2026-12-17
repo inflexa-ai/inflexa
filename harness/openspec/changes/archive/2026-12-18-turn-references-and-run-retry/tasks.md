@@ -16,5 +16,5 @@
 
 ## 4. Consumer alignment, version bump, and verification
 - [x] 4.1 Update `cli/` test helpers/stubs for `CortexRunRow.retriedFromRunId` and `CoreRuntime.retryRun` so `cli` typecheck and tests pass against working-copy `harness`.
-- [x] 4.2 Bump `@inflexa-ai/harness` version in `harness/package.json` from `0.57.2` to `0.58.0`.
+- [x] 4.2 Bump `@inflexa-ai/harness` version in `harness/package.json` from `0.59.0` to `0.60.0`.
 - [x] 4.3 Run `harness` format, lint, typecheck, build, and changed-package tests through `bell-labs permit --`, plus `cli` typecheck and affected tests. (No tool or prompt is changed, so no prompt/tool eval subset applies.)
