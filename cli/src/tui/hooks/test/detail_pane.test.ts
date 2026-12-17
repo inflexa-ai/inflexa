@@ -15,6 +15,7 @@ import {
     pushDetail,
     registerDefaultFocusCapture,
     replaceDetail,
+    resolveDraftReferences,
     type PrimaryClickEvent,
 } from "../detail_pane.ts";
 
@@ -90,7 +91,16 @@ describe("appendDraftReference", () => {
         expect(formatScopedReference("file", "runs/r1/my report\nfoo.csv")).toBe("@file:runs/r1/my%20report%0Afoo.csv");
         expect(formatScopedReference("file", "/other-analysis/counts.csv")).toBe("@file:/other-analysis/counts.csv");
         expect(formatScopedReference("file", "../escape.csv")).toBe("");
+        expect(formatScopedReference("file", "bad\uD800surrogate.csv")).toBe("");
         expect(formatScopedReference("run", "r1", "step\u20282")).toBe("@run:r1/step%E2%80%A82");
+    });
+
+    test("resolveDraftReferences decodes percent-encoded file paths cleanly on submit without throwing", () => {
+        expect(resolveDraftReferences("Inspect @file:counts%20final.csv and @file:/a2/sub%20dir/out.tsv")).toBe(
+            'Inspect @file:"counts final.csv" and @file:"/a2/sub dir/out.tsv"',
+        );
+        expect(resolveDraftReferences("Check @file:plain.csv @plan:p1/s1 @run:r1/s2")).toBe("Check @file:plain.csv @plan:p1/s1 @run:r1/s2");
+        expect(resolveDraftReferences("Keep malformed @file:%ZZ intact")).toBe("Keep malformed @file:%ZZ intact");
     });
 });
 

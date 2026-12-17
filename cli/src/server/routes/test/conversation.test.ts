@@ -490,6 +490,20 @@ describe("the thread routes", () => {
         expect(created.id).toBe(`canon-${A}-local`);
         expect(again.id).toBe(created.id);
         expect(createdEvents).toEqual([{ type: "create-session", analysisId: A, threadId: created.id, sessionKind: "conversation" }]);
+
+        // A failed listThreads pre-read must return 500 and never insert without provenance.
+        let resolvedCalls = 0;
+        const brokenListStore: ThreadStore = {
+            ...memoryStore([]),
+            listThreads: () => errAsync(UNUSED),
+            resolveConversationThread: () => {
+                resolvedCalls += 1;
+                return okAsync(conversationThread());
+            },
+        };
+        const failed = routesWith({ store: brokenListStore, emitSessionEvent: () => undefined });
+        expect((await failed.request(`/${A}/conversation`)).status).toBe(500);
+        expect(resolvedCalls).toBe(0);
     });
 
     test("GET {A}/conversation still resolves the canonical thread if auxiliary ask lookup fails", async () => {

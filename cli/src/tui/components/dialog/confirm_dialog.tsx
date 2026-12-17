@@ -4,6 +4,7 @@ import type { JSX } from "solid-js";
 import { GLYPHS } from "../../../lib/design_system.ts";
 import { theme } from "../../theme.ts";
 import { KEYS, chordLabel } from "../../keymap.ts";
+import { primaryClickHandlers } from "../../hooks/detail_pane.ts";
 import { useDialogBindings, useDialogCancel } from "./dialog_host.tsx";
 import { DialogPanel } from "./dialog_panel.tsx";
 
@@ -76,15 +77,20 @@ export function ConfirmDialog(props: {
                     {(key) => {
                         const label = (): string => (key === "cancel" ? (props.cancelLabel ?? key) : (props.confirmLabel ?? key));
                         const isActive = (): boolean => active() === key;
+                        const click = primaryClickHandlers(() => {
+                            if (key === "confirm") props.onConfirm();
+                            else props.onCancel();
+                        });
                         return (
                             <box
                                 paddingLeft={1}
                                 paddingRight={1}
                                 backgroundColor={isActive() ? theme().accent : undefined}
-                                onMouseUp={() => {
-                                    if (key === "confirm") props.onConfirm();
-                                    else props.onCancel();
-                                }}
+                                onMouseDown={(e) => click.onMouseDown(e)}
+                                onMouseDrag={() => click.onMouseDrag()}
+                                onMouseDragEnd={() => click.onMouseDragEnd()}
+                                onMouseOut={() => click.onMouseOut()}
+                                onMouseUp={(e) => click.onMouseUp(e)}
                             >
                                 <text fg={isActive() ? theme().onAccent : theme().fgMuted}>{label()}</text>
                             </box>

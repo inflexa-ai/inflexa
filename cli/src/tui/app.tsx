@@ -106,6 +106,7 @@ import {
     pushDetail,
     registerDefaultFocusCapture,
     replaceDetail,
+    resolveDraftReferences,
     type DetailTarget,
     type PlanCardFallback,
 } from "./hooks/detail_pane.ts";
@@ -958,11 +959,11 @@ export function App(props: AppProps): JSX.Element {
         onCleanup(() => registerDefaultFocusCapture(null));
     });
 
-    async function approveCanonicalPlan(originAnalysisId: string, threadId: string, planId: string): Promise<void> {
+    async function approveCanonicalPlan(originAnalysisId: string, originThreadId: string, planId: string): Promise<void> {
         // Proposed plans have zero prior runs; send `newestRunId: null` so the server rejects stale
         // approvals and redirects to the active/newer run rather than launching a duplicate.
-        const approved = await approvePlan(originAnalysisId, planId, { threadId, newestRunId: null });
-        if (workspace.analysis?.id !== originAnalysisId) return;
+        const approved = await approvePlan(originAnalysisId, planId, { threadId: originThreadId, newestRunId: null });
+        if (workspace.analysis?.id !== originAnalysisId || workspace.sessionId !== originThreadId) return;
         if (approved.isOk()) {
             const res = approved.value;
             if (res.message !== null) conversation.appendApprovalMessage(res.message);
@@ -989,10 +990,11 @@ export function App(props: AppProps): JSX.Element {
             return;
         }
         const originAnalysisId = analysis.id;
+        const originThreadId = threadId;
         // Fetch and display the canonical stored plan (its exact ID, title, and steps) before
         // accepting approval so an agent-supplied chat heading can never misrepresent what runs.
         const loaded = await fetchPlan(originAnalysisId, planId);
-        if (workspace.analysis?.id !== originAnalysisId) return;
+        if (workspace.analysis?.id !== originAnalysisId || workspace.sessionId !== originThreadId) return;
         if (loaded.isErr()) {
             notify({ kind: "error", text: `Could not load plan ${planId}: ${describeClientError(loaded.error)}` });
             openDetail({ kind: "plan", planId }, currentFocusTarget());
@@ -1010,15 +1012,20 @@ export function App(props: AppProps): JSX.Element {
             openDetail({ kind: "run", runId: existingRun }, currentFocusTarget());
             return;
         }
-        const canonical = view.plan !== null ? readPlanCard(view.plan) : null;
-        const canonicalTitle = canonical?.title || planId;
+        if (view.plan === null) {
+            notify({ kind: "error", text: `Stored plan ${planId} has no canonical details — open the plan to inspect it.` });
+            openDetail({ kind: "plan", planId }, currentFocusTarget());
+            return;
+        }
+        const canonical = readPlanCard(view.plan);
+        const canonicalTitle = canonical.title || planId;
         const stepSummary =
-            canonical && canonical.steps.length > 0
+            canonical.steps.length > 0
                 ? `${canonical.steps.length} ${canonical.steps.length === 1 ? "step" : "steps"}: ${canonical.steps
                       .slice(0, 4)
                       .map((s) => s.name)
                       .join(", ")}${canonical.steps.length > 4 ? `, +${canonical.steps.length - 4} more` : ""}`
-                : "Stored plan ready to run";
+                : "0 steps";
         dialogPush(() => (
             <ConfirmDialog
                 title={`Run plan ${planId}`}
@@ -1028,7 +1035,7 @@ export function App(props: AppProps): JSX.Element {
                 defaultActive="cancel"
                 onConfirm={() => {
                     dialogClose();
-                    void approveCanonicalPlan(originAnalysisId, threadId, planId);
+                    void approveCanonicalPlan(originAnalysisId, originThreadId, planId);
                 }}
                 onCancel={() => dialogClose("cancel")}
             />
@@ -1812,8 +1819,8 @@ export function App(props: AppProps): JSX.Element {
         scrollPaneRef?.focus();
 
         // The conversation store owns the request lifecycle (the turn-scoped AbortController + the
-        // shared turn engine); the harness emit adapter writes the stream, so App only hands off the text.
-        await conversation.send({ sessionId: turn.sessionId, analysisId: turn.analysisId, userText: text });
+        // shared turn engine); resolve percent-encoded `@` references into canonical paths before send.
+        await conversation.send({ sessionId: turn.sessionId, analysisId: turn.analysisId, userText: resolveDraftReferences(text) });
     }
 
     /** The phase that shows the boot animation or the failed-boot message: `booting`, `failed`, or a Postgres job that runs. */
@@ -2031,35 +2038,6 @@ export function App(props: AppProps): JSX.Element {
                                 interruptHint={interruptHint()}
                                 canRecall={recall.canRecall()}
                             />
-
-                            {/* Transient toast (single slot, auto-dismissed). Inside the chat column, not the
-                        root box, so it floats over the conversation and never the sidebar — opentui absolute
-                        positioning is parent-relative. zIndex keeps it above an open modal. */}
-                            <Show when={currentNotice()} keyed>
-                                {(n: Notice) => (
-                                    <box
-                                        position="absolute"
-                                        top={1}
-                                        right={2}
-                                        zIndex={zIndex.toast}
-                                        // A DEFINITE width (not maxWidth) so a long line wraps instead of clipping —
-                                        // opentui only wraps text whose box has a resolved width; maxWidth sizes to the
-                                        // text's single-line length and then clips the overflow (hiding a long export
-                                        // path mid-string). Size to the text so short toasts stay snug, capped so a long
-                                        // path wraps within the cap. +6 = border (2) + padding (2) + glyph and its space (2).
-                                        width={Math.min(60, dims().width - 6, n.text.length + 6)}
-                                        backgroundColor={theme().bgRaised}
-                                        border
-                                        borderColor={noticeColor(n.kind)}
-                                        paddingLeft={1}
-                                        paddingRight={1}
-                                    >
-                                        <text fg={noticeColor(n.kind)}>
-                                            {n.kind === "error" ? GLYPHS.cross : n.kind === "warn" ? GLYPHS.warning : GLYPHS.circle} {n.text}
-                                        </text>
-                                    </box>
-                                )}
-                            </Show>
                         </box>
 
                         {/* Common detail pane: beside chat on wide terminals (replacing sidebar slot), full-width on narrow terminals. */}
@@ -2100,6 +2078,29 @@ export function App(props: AppProps): JSX.Element {
                             />
                         </Show>
                     </box>
+
+                    {/* Transient toast (single slot, auto-dismissed). Mounted on the root box so feedback
+                        stays visible even when a narrow detail pane hides the chat column. */}
+                    <Show when={currentNotice()} keyed>
+                        {(n: Notice) => (
+                            <box
+                                position="absolute"
+                                top={1}
+                                right={2}
+                                zIndex={zIndex.toast}
+                                width={Math.min(60, dims().width - 6, n.text.length + 6)}
+                                backgroundColor={theme().bgRaised}
+                                border
+                                borderColor={noticeColor(n.kind)}
+                                paddingLeft={1}
+                                paddingRight={1}
+                            >
+                                <text fg={noticeColor(n.kind)}>
+                                    {n.kind === "error" ? GLYPHS.cross : n.kind === "warn" ? GLYPHS.warning : GLYPHS.circle} {n.text}
+                                </text>
+                            </box>
+                        )}
+                    </Show>
 
                     {/* which-key: while a leader sequence is pending, lists the reachable next keys.
                 Base-mode only, so it never overlaps a modal (a dialog suppresses base bindings). */}

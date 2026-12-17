@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { parseColor } from "@opentui/core";
+import { parseColor, type Renderable } from "@opentui/core";
 import { testRender } from "@opentui/solid";
 
 import { DEFAULT_THEME_ID, GLYPHS, themes } from "../../../lib/design_system.ts";
+import { PrimaryAction } from "../emphasis.tsx";
+import { useKeymapRoot } from "../../keymap.ts";
 import { setTheme } from "../../theme.ts";
 import { renderFrame, spanFg } from "../../../test_support/tui.ts";
 import { RunCardBlock } from "../run_card_block.tsx";
@@ -52,6 +54,36 @@ describe("RunCardBlock", () => {
             expect(frame).toContain("DESeq2 exited 1");
             const actionFg = spanFg(setup, `[Open run ${GLYPHS.arrowUpRight}]`);
             expect(actionFg && parseColor(themes["github-light"].colors.accent).equals(actionFg)).toBe(true);
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test("PrimaryAction activates via Enter when focused for keyboard-only card navigation", async () => {
+        const opened: string[] = [];
+        const refHolder: { current: Renderable | null } = { current: null };
+        const setup = await testRender(
+            () => {
+                useKeymapRoot();
+                return (
+                    <PrimaryAction
+                        role="accent"
+                        label="[Open run]"
+                        focusable={true}
+                        onRef={(r) => {
+                            refHolder.current = r;
+                        }}
+                        onActivate={() => opened.push("run-9")}
+                    />
+                );
+            },
+            { width: 60, height: 6 },
+        );
+        try {
+            await setup.renderOnce();
+            refHolder.current?.focus();
+            setup.mockInput.pressEnter();
+            expect(opened).toEqual(["run-9"]);
         } finally {
             setup.renderer.destroy();
         }

@@ -98,30 +98,118 @@ export function closeDetail(): void {
     restoreFocus();
 }
 
+/** True when `raw` contains no unpaired UTF-16 surrogates (safe for `encodeURIComponent`). */
+function isWellFormedUnicode(raw: string): boolean {
+    for (let i = 0; i < raw.length; i += 1) {
+        const code = raw.charCodeAt(i);
+        if (code >= 0xd800 && code <= 0xdbff) {
+            const next = raw.charCodeAt(i + 1);
+            if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+            i += 1;
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /**
  * Encode one identifier or path segment reversibly with percent-encoding so spaces, `%`, newlines,
  * control characters, and Unicode separators cannot collide or inject extra tokens into a draft.
+ * Returns empty string for ill-formed UTF-16 strings instead of throwing `URIError`.
  */
 export function encodeReferenceSegment(raw: string): string {
+    if (!isWellFormedUnicode(raw)) return "";
     return encodeURIComponent(raw);
 }
 
 /** Format a safe, reversible, single-token `@` reference for plans, runs, steps, or workspace files. */
 export function formatScopedReference(kind: "plan" | "run" | "file", id: string, subId?: string): string {
-    if (id.length === 0) return "";
+    if (id.length === 0 || !isWellFormedUnicode(id)) return "";
     if (kind === "file") {
         // Cross-analysis paths begin with `/<analysisId>/...`; preserve the leading `/` so
         // cross-analysis references stay distinct from local workspace paths.
         const leadingSlash = id.startsWith("/") ? "/" : "";
         const segments = id.split("/").filter((seg) => seg.length > 0 && seg !== ".");
         if (segments.length === 0 || segments.some((seg) => seg === "..")) return "";
-        return `@file:${leadingSlash}${segments.map(encodeReferenceSegment).join("/")}`;
+        const encoded = segments.map(encodeReferenceSegment);
+        if (encoded.some((seg) => seg === "")) return "";
+        return `@file:${leadingSlash}${encoded.join("/")}`;
     }
     const safeId = encodeReferenceSegment(id);
+    if (safeId === "") return "";
     if (subId !== undefined && subId.length > 0) {
-        return `@${kind}:${safeId}/${encodeReferenceSegment(subId)}`;
+        const safeSub = encodeReferenceSegment(subId);
+        if (safeSub === "") return "";
+        return `@${kind}:${safeId}/${safeSub}`;
     }
     return `@${kind}:${safeId}`;
+}
+
+function hasControlChar(raw: string): boolean {
+    for (const ch of raw) {
+        const code = ch.charCodeAt(0);
+        if (code < 0x20 || code === 0x7f || code === 0x85 || code === 0x2028 || code === 0x2029) return true;
+    }
+    return false;
+}
+
+function decodeReferenceSegment(segment: string): string | null {
+    try {
+        const decoded = decodeURIComponent(segment);
+        if (decoded === "" || decoded === ".." || hasControlChar(decoded)) return null;
+        return decoded;
+    } catch {
+        return null;
+    }
+}
+
+function resolveOneReferenceToken(token: string): string {
+    const prefix = token.startsWith("@file:") ? "@file:" : token.startsWith("@plan:") ? "@plan:" : token.startsWith("@run:") ? "@run:" : null;
+    if (prefix === null) return token;
+    const rawBody = token.slice(prefix.length);
+    if (rawBody === "") return token;
+    const leadingSlash = prefix === "@file:" && rawBody.startsWith("/") ? "/" : "";
+    const parts = (leadingSlash === "/" ? rawBody.slice(1) : rawBody).split("/");
+    if (parts.length === 0) return token;
+    const decoded: string[] = [];
+    for (const part of parts) {
+        const d = decodeReferenceSegment(part);
+        if (d === null) return token;
+        decoded.push(d);
+    }
+    const joined = `${leadingSlash}${decoded.join("/")}`;
+    if (joined.includes(" ") || joined.includes("\t")) {
+        return `${prefix}${JSON.stringify(joined)}`;
+    }
+    return `${prefix}${joined}`;
+}
+
+/**
+ * Resolve percent-encoded `@file:`, `@plan:`, and `@run:` tokens in an outgoing chat message so
+ * paths containing spaces (such as `@file:counts%20final.csv`) reach the agent as canonical paths
+ * (`@file:"counts final.csv"`) rather than literal `%20` text.
+ */
+export function resolveDraftReferences(text: string): string {
+    let out = "";
+    let i = 0;
+    while (i < text.length) {
+        const ch = text[i];
+        if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") {
+            out += ch;
+            i += 1;
+            continue;
+        }
+        let end = i;
+        while (end < text.length) {
+            const c = text[end];
+            if (c === " " || c === "\t" || c === "\n" || c === "\r") break;
+            end += 1;
+        }
+        out += resolveOneReferenceToken(text.slice(i, end));
+        i = end;
+    }
+    return out;
 }
 
 function containsUnsafeDraftSeparator(token: string): boolean {

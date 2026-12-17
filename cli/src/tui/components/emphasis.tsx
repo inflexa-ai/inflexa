@@ -1,7 +1,9 @@
 import { createMemo, type JSX } from "solid-js";
+import type { Renderable } from "@opentui/core";
 
 import { theme } from "../theme.ts";
 import { primaryClickHandlers } from "../hooks/detail_pane.ts";
+import { KEYS, MODE_BASE, useBindings } from "../keymap.ts";
 import type { ThemeColors } from "../../lib/design_system.ts";
 
 /*
@@ -71,16 +73,34 @@ export function Fg(props: { role: keyof ThemeColors; children: JSX.Element }): J
     return <span style={{ fg: theme()[props.role] }}>{props.children}</span>;
 }
 
-/** Non-selectable inline action control that fires only on a completed primary click without drag. */
+/** Non-selectable inline action control that fires on a completed primary click or Enter/Space when focused. */
 export function PrimaryAction(props: {
     readonly role: keyof ThemeColors;
     readonly label: string;
     readonly onActivate: () => void;
     readonly stopPropagation?: boolean;
+    readonly focusable?: boolean;
+    readonly onRef?: (r: Renderable) => void;
 }): JSX.Element {
+    let actionRef: Renderable | null = null;
     const handlers = createMemo(() => primaryClickHandlers(() => props.onActivate(), props.stopPropagation === true));
+    useBindings(() => ({
+        mode: MODE_BASE,
+        enabled: props.focusable === true,
+        target: actionRef,
+        priority: 25,
+        bindings: [
+            { chord: KEYS.enter, run: () => props.onActivate(), desc: props.label, group: "Action" },
+            { chord: { key: "space" }, run: () => props.onActivate(), desc: props.label, group: "Action" },
+        ],
+    }));
     return (
         <text
+            ref={(r: Renderable) => {
+                actionRef = r;
+                if (props.focusable === true) r.focusable = true;
+                props.onRef?.(r);
+            }}
             selectable={false}
             onMouseDown={(e) => handlers().onMouseDown(e)}
             onMouseDrag={() => handlers().onMouseDrag()}
