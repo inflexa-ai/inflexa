@@ -679,6 +679,18 @@ describe("the outcome of a run agent", () => {
         await mkdir(dirname(summaryPath), { recursive: true });
         await writeFile(summaryPath, "# T2S1\n\n- STAT1 is elevated 2.4-fold (FDR 0.004) in responders.");
         await putRunItem(run, "run.steps.ended", { completed: ["T2S1"], failed: [], synthesis: true, runMode: "adhoc", summaries: true, methods: "" });
+        const dePath = `runs/${run.runId}/T2S1/output/de.tsv`;
+        const plotPath = `runs/${run.runId}/T2S1/output/stat1.png`;
+        await rig.pool.query(`INSERT INTO cortex_file_index_projects (analysis_id, project_id) VALUES ($1, 'proj-test') ON CONFLICT (analysis_id) DO NOTHING`, [
+            run.analysisId,
+        ]);
+        for (const entry of [dePath, plotPath]) {
+            await rig.pool.query(
+                `INSERT INTO cortex_file_index (analysis_id, type, entry, owner_kind, run_id, description, embedding)
+                 VALUES ($1, 'output', $2, 'run', $3, 'ad hoc test artifact', array_fill(0::real, ARRAY[1536])::vector)`,
+                [run.analysisId, entry, run.runId],
+            );
+        }
         const synthesis = {
             findings: [
                 {
@@ -689,8 +701,8 @@ describe("the outcome of a run agent", () => {
                     confirmation: "DESeq2 FDR 0.004 in responder contrast",
                     stepId: "T2S1",
                     references: [],
-                    files: ["runs/r1/T2S1/output/de.tsv"],
-                    deliverables: ["runs/r1/T2S1/output/stat1.png"],
+                    files: [dePath],
+                    deliverables: [plotPath],
                 },
             ],
             limitations: ["Single ad hoc contrast."],

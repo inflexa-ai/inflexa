@@ -194,7 +194,8 @@ async function synthesisInputsOf(deps: RunAgentDeps, run: RunAgentRun): Promise<
         run.analysisId,
         run.runId,
     ]);
-    return { summaries, knownFiles: new Set(rows.map((row) => row.entry)) };
+    // File indexing is best-effort (embedding can fail); enforce membership only when the run has indexed entries.
+    return { summaries, knownFiles: rows.length > 0 ? new Set(rows.map((row) => row.entry)) : undefined };
 }
 
 /** Send the outcome to the run workflow one time. The mark on the thread keeps a later turn from a second outcome. */
