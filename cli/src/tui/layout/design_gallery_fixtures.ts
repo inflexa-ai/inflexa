@@ -26,6 +26,7 @@ import type { ActiveRunProgress } from "../hooks/sidebar_live.ts";
 import type { SessionUsageSnapshot } from "../components/dialog/usage_dialog.tsx";
 import type { UsageTotals } from "../../api/usage.ts";
 import type { PlanView, RunDecisionList, RunDetail, RunMethodsView, RunStepSummary, RunSummary } from "../../api/runs.ts";
+import type { PlanDetailOpts } from "./plan_detail_pane.tsx";
 import type { RunDetailOpts } from "./run_detail_pane.tsx";
 
 /** A run step's lifecycle state (mirrors `RunStepView.state`). */
@@ -1124,13 +1125,64 @@ export const mockRunArtifacts: ArtifactList = {
     extensionCounts: [],
 };
 
+/** Inert `PlanDetailPane` options backed by gallery fixtures so interactive gallery keys never hit the server. */
+export const mockPlanDetailOpts: PlanDetailOpts = {
+    loadPlan: () => okAsync(mockPlanView),
+    approvePlan: () => okAsync({ planId: "plan-8f21", runId: mockRunningRun.runId, started: true, message: null }),
+    loadTemplate: () =>
+        okAsync({
+            id: "qc-pca",
+            version: 1,
+            ref: "custom/qc-pca@1",
+            label: "QC PCA",
+            description: "Sample QC",
+            language: "R",
+            realizes: [],
+            packages: [],
+            entrypoint: "qc.R",
+            invalid: false,
+            pinned: false,
+            versions: [],
+            directory: "/mock/tpl",
+            gaps: [],
+            body: "# TEMPLATE.md",
+            files: ["qc.R"],
+        }),
+    loadTemplateFile: () => okAsync({ id: "qc-pca", version: 1, path: "qc.R", content: "pca <- prcomp(counts)" }),
+    renderTemplate: () =>
+        okAsync({
+            ok: true as const,
+            ref: "custom/qc-pca@1",
+            language: "R" as const,
+            entrypoint: "qc.R",
+            script: "pca <- prcomp(counts)",
+            files: [{ path: "qc.R", content: "pca <- prcomp(counts)" }],
+            slots: [{ name: "min_counts", value: 10, source: "plan", adaptable: false, lines: [1] }],
+        }),
+    notify: () => undefined,
+};
+
 /** Inert `RunDetailPane` options backed by gallery fixtures for both the design gallery and contrast tests. */
-export const mockRunDetailOpts: Partial<RunDetailOpts> = {
+export const mockRunDetailOpts: RunDetailOpts = {
+    loadRuns: () => okAsync({ runs: mockCortexRuns, total: mockCortexRuns.length, page: 1, perPage: 100, hasMore: false }),
     loadRun: () => okAsync(mockRunDetail),
     loadMethods: () => okAsync(mockRunMethods),
     loadDecisions: () => okAsync(mockRunDecisions),
     loadArtifacts: () => okAsync(mockRunArtifacts),
     streamRun: () => okAsync((async function* () {})()),
+    cancelRun: () =>
+        okAsync({
+            runId: mockRunningRun.runId,
+            workflowId: mockRunningRun.runId,
+            outcome: "canceled",
+            finalStatus: "canceled",
+            converged: { steps: true, charge: true, mandate: true },
+        }),
+    resumePaused: () => okAsync({ workId: mockRunningRun.runId, workflows: 1 }),
+    holdPaused: () => okAsync({ workId: mockRunningRun.runId, workflows: 1 }),
     pausedOf: () => undefined,
+    openAskOf: () => undefined,
+    refreshPauses: () => Promise.resolve([]),
+    openFile: () => undefined,
     notify: () => undefined,
 };

@@ -2,7 +2,7 @@ import { For } from "solid-js";
 import type { JSX } from "solid-js";
 import { TextareaRenderable } from "@opentui/core";
 import { useRenderer } from "@opentui/solid";
-import { err, ok, okAsync } from "neverthrow";
+import { err, ok } from "neverthrow";
 
 import { GLYPHS, space } from "../../lib/design_system.ts";
 import { formatTokenFigure } from "../../lib/usage_format.ts";
@@ -43,6 +43,7 @@ import { LocalFilesRows } from "./local_files.tsx";
 import { AgentConversation } from "./agent_conversation.tsx";
 import { ChatBar } from "./chat_bar.tsx";
 import { ActivityPanel } from "./activity_panel.tsx";
+import { DetailPane } from "./detail_pane.tsx";
 import { PlanDetailPane } from "./plan_detail_pane.tsx";
 import { RunDetailPane } from "./run_detail_pane.tsx";
 import { Bold, Italic, Underline, Dim, Reverse, Fg } from "../components/emphasis.tsx";
@@ -65,7 +66,7 @@ import {
     mockRun,
     mockPlanCard,
     mockFlaggedPlanSteps,
-    mockPlanView,
+    mockPlanDetailOpts,
     mockToolStatusCalls,
     mockRunCard,
     mockRunDetailOpts,
@@ -1225,7 +1226,7 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                             onOpenRun={noop}
                             onOpenPlan={noop}
                             onReference={noop}
-                            opts={{ loadPlan: () => okAsync(mockPlanView), notify: noop }}
+                            opts={mockPlanDetailOpts}
                         />
                     </box>
                 </State>
@@ -1239,6 +1240,31 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                             onDiagnoseInChat={noop}
                             onReference={noop}
                             opts={mockRunDetailOpts}
+                        />
+                    </box>
+                </State>
+                <State n="36" label="common detail pane — responsive host (wide beside chat, narrow full width)">
+                    <box height={14} width="100%" flexDirection="row" backgroundColor={theme().bg}>
+                        <box flexGrow={1} paddingLeft={space.sm} paddingTop={space.sm}>
+                            <text fg={theme().fgMuted}>Chat stream stays visible beside the detail pane on wide terminals.</text>
+                        </box>
+                        <DetailPane
+                            analysisId="mock-analysis"
+                            threadId="mock-thread"
+                            target={{ kind: "runs" }}
+                            depth={1}
+                            wide={true}
+                            onBack={noop}
+                            onClose={noop}
+                            onOpenRun={noop}
+                            onPushRun={noop}
+                            onOpenPlan={noop}
+                            onConfirmCancel={noop}
+                            onDiagnoseInChat={noop}
+                            onReference={noop}
+                            focusOnMount={false}
+                            planOpts={mockPlanDetailOpts}
+                            runOpts={mockRunDetailOpts}
                         />
                     </box>
                 </State>

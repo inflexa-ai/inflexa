@@ -2243,6 +2243,13 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
                 if (found.isErr()) return errAsync(found.error);
                 return okAsync(renderStoredEntry(found.value.entry, request.slots));
             }
+            if (request.storedOnly === true) {
+                return errAsync({
+                    type: "invalid_template",
+                    path: request.target,
+                    detail: "Stored template preview accepts only pinned custom template references.",
+                });
+            }
             if (TEMPLATE_ID_RE.test(request.target)) {
                 const existing = readTemplateGroups(templatesDir).find((g) => g.id === request.target);
                 if (existing !== undefined) {
