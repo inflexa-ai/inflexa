@@ -190,7 +190,12 @@ function sha256Hex(text: string): string {
 }
 
 function qnameSafe(raw: string): string {
-    return raw.replace(/[^A-Za-z0-9_-]/g, "_").replace(/^_+|_+$/g, "");
+    const replaced = raw.replace(/[^A-Za-z0-9_-]/g, "_");
+    let start = 0;
+    while (start < replaced.length && replaced[start] === "_") start += 1;
+    let end = replaced.length;
+    while (end > start && replaced[end - 1] === "_") end -= 1;
+    return replaced.slice(start, end);
 }
 
 function parseProvDocument(provJson: string): Result<Record<string, Record<string, string> | ProvSectionMap>, PhiAuditError> {
