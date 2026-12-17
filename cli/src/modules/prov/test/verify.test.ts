@@ -4,11 +4,13 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUIDv7 } from "bun";
 
-import { computeChainHash, computePayloadDigest, signHexDigest, verifyProvenance, verifyPayload } from "@inflexa-ai/prov-kernel";
+import { computeChainHash, computePayloadDigest, deidentifyProvDocument, signHexDigest, verifyProvenance, verifyPayload } from "@inflexa-ai/prov-kernel";
+import { z } from "zod";
 
-import { runVerifyFile } from "../verify.ts";
+import { runAuditPhi, runVerifyFile } from "../verify.ts";
 import { loadOrGenerateKeypair, resetSigningForTests } from "../signing.ts";
 import { present } from "../../../lib/present.ts";
+import { parsedJson } from "../../../test_support/json.ts";
 
 let tempDir: string | null = null;
 
@@ -204,5 +206,101 @@ describe("runVerifyFile (file-based verification, no DB)", () => {
 
         const { output } = await captureConsole(() => runVerifyFile(provPath));
         expect(output).toContain("No attestation found");
+    });
+});
+
+describe("runAuditPhi (standalone zero-PHI audit gate)", () => {
+    const auditReportSchema = z.object({
+        schemaVersion: z.literal("1.0"),
+        passed: z.boolean(),
+        payloadDigest: z.string(),
+        findings: z.array(
+            z.object({
+                rule: z.string(),
+                fieldPath: z.string(),
+                attribute: z.string().nullable(),
+            }),
+        ),
+    });
+
+    test("clean de-identified signed export passes both runAuditPhi (--json) and runVerifyFile", async () => {
+        const dir = useTempKeyDir();
+        const kp = (await loadOrGenerateKeypair())._unsafeUnwrap();
+        const rawDoc = JSON.stringify({
+            prefix: { inflexa: "https://inflexa.ai/prov#" },
+            entity: {
+                "inflexa:analysis-a1": { "prov:type": "inflexa:Analysis", "inflexa:name": "Deid Study" },
+                "inflexa:file-1": { "prov:type": "inflexa:File", "inflexa:path": "runs/r1/s1/output/summary.csv", "inflexa:hash": "sha256:aaa" },
+            },
+            agent: { "inflexa:agent-user-alice_example_com": { "prov:type": "prov:Person", "inflexa:email": "alice@example.com" } },
+            wasAttributedTo: { "_:id1": { "prov:entity": "inflexa:analysis-a1", "prov:agent": "inflexa:agent-user-alice_example_com" } },
+        });
+        const provJson = deidentifyProvDocument(rawDoc)._unsafeUnwrap();
+        const digest = (await computePayloadDigest(provJson))._unsafeUnwrap();
+        const signature = (await signHexDigest(kp.privateKey, digest))._unsafeUnwrap();
+        const publicKey = await crypto.subtle.exportKey("jwk", kp.publicKey);
+
+        const provPath = join(dir, "provenance.json");
+        writeFileSync(provPath, provJson);
+        writeFileSync(
+            `${provPath}.sig.json`,
+            JSON.stringify({
+                payloadType: "application/json; profile=prov-json",
+                payloadDigestAlgorithm: "SHA-256",
+                payloadDigest: digest,
+                payloadDigestMethod: "verbatim",
+                signatureAlgorithm: "Ed25519",
+                signature,
+                publicKey,
+            }),
+        );
+
+        const verifyOut = await captureConsole(() => runVerifyFile(provPath));
+        expect(verifyOut.output).toContain("verified");
+        expect(verifyOut.exitCode ?? 0).toBe(0);
+
+        const auditOut = await captureConsole(() => Promise.resolve(runAuditPhi(provPath, { json: true, allowPath: ["runs/r1"] })));
+        expect(auditOut.exitCode ?? 0).toBe(0);
+        const report = parsedJson(auditOut.output, auditReportSchema);
+        expect(report.passed).toBe(true);
+        expect(report.payloadDigest).toBe(digest);
+        expect(report.findings).toEqual([]);
+    });
+
+    test("fails with exitCode 1 and exact field paths on email, MRN, and non-allowlisted paths", async () => {
+        const dir = useTempKeyDir();
+        const leakyPath = join(dir, "leaky.json");
+        writeFileSync(
+            leakyPath,
+            JSON.stringify({
+                prefix: { inflexa: "https://inflexa.ai/prov#" },
+                entity: {
+                    "inflexa:file-1": { "prov:type": "inflexa:File", "inflexa:path": "raw/MRN-441209/counts.csv" },
+                },
+                activity: {
+                    "inflexa:cmd-1": { "prov:type": "inflexa:Command", "inflexa:args": "--email doc@clinic.org" },
+                    "inflexa:run-1": { "prov:type": "inflexa:Run", "inflexa:planSummary": "Cohort run" },
+                    "inflexa:act-1": { "prov:type": "inflexa:SetReportTitle", "inflexa:title": "PatientBirthDate report" },
+                },
+                agent: {
+                    "inflexa:agent-user-bob_clinic_org": { "prov:type": "prov:Person", "inflexa:email": "bob@clinic.org" },
+                },
+            }),
+        );
+
+        const res = await captureConsole(() => Promise.resolve(runAuditPhi(leakyPath, { json: true, allowPath: ["runs/"], forbidPattern: ["Cohort"] })));
+        expect(res.exitCode).toBe(1);
+        const report = parsedJson(res.output, auditReportSchema);
+        expect(report.passed).toBe(false);
+        expect(report.findings.map((f) => `${f.rule}@${f.fieldPath}`)).toEqual([
+            'mrn_identifier@entity["inflexa:file-1"]["inflexa:path"]',
+            'path_not_allowlisted@entity["inflexa:file-1"]["inflexa:path"]',
+            'email_address@activity["inflexa:cmd-1"]["inflexa:args"]',
+            'forbidden_pattern@activity["inflexa:run-1"]["inflexa:planSummary"]',
+            'dicom_phi_tag@activity["inflexa:act-1"]["inflexa:title"]',
+            'agent_identifier_leak@agent["inflexa:agent-user-bob_clinic_org"]',
+            'email_attribute@agent["inflexa:agent-user-bob_clinic_org"]["inflexa:email"]',
+            'email_address@agent["inflexa:agent-user-bob_clinic_org"]["inflexa:email"]',
+        ]);
     });
 });

@@ -11,6 +11,10 @@ export type ProvExportFormat = "prov-json" | "prov-n";
 export type ExportProvenanceRequest = {
     format: ProvExportFormat;
     output?: string;
+    /** Strip `inflexa:email` and rewrite user agent QNames to opaque actor ids before signing. */
+    deidentify?: boolean;
+    /** Optional caller-chosen opaque actor id used when `deidentify` is true. */
+    opaqueActorId?: string;
 };
 
 /** The response of `POST {A}/provenance/export`: where the export landed. */

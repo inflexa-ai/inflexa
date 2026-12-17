@@ -1,0 +1,359 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import {
+    applyProvEvent,
+    auditProvPhi,
+    buildAttestation,
+    computePayloadDigest,
+    createKeypairSigner,
+    createProvDocumentModel,
+    deidentifyProvDocument,
+    deriveLineageModel,
+    formatPhiAuditReport,
+    PROV_UNIFY_OPTIONS,
+    verifyAttestation,
+    type ProvActor,
+    type ProvSubject,
+} from "../index.js";
+
+const GOLDEN_JSON = readFileSync(join(import.meta.dir, "../__fixtures__/golden-document.json"), "utf8");
+
+function buildDoc(
+    mutate: (doc: ReturnType<ReturnType<typeof createProvDocumentModel>["freshDocument"]>, model: ReturnType<typeof createProvDocumentModel>) => void,
+): string {
+    let seq = 0;
+    const model = createProvDocumentModel({
+        mintActionId: () => `act-${++seq}`,
+        now: () => new Date("2026-01-15T12:00:00.000Z"),
+    });
+    const subject: ProvSubject = { analysisId: "a-1", name: "Cohort Analysis", slug: "cohort-analysis" };
+    const doc = model.freshDocument(subject);
+    mutate(doc, model);
+    return doc.unified(PROV_UNIFY_OPTIONS).serialize("json");
+}
+
+const OPAQUE_USER: ProvActor = { kind: "user", id: "opaque-analyst-01" };
+const SYSTEM_ACTOR: ProvActor = { kind: "system", label: "inflexa cli", version: "0.29.0", commit: "abcdef1" };
+
+describe("auditProvPhi", () => {
+    test("passes on a clean de-identified document and matches computePayloadDigest", async () => {
+        const cleanJson = buildDoc((doc, model) => {
+            applyProvEvent(model, doc, {
+                type: "analysis_created",
+                analysisId: "a-1",
+                actor: OPAQUE_USER,
+            });
+            applyProvEvent(model, doc, {
+                type: "input_added",
+                analysisId: "a-1",
+                actor: OPAQUE_USER,
+                input: { path: "data/deid/counts.csv", isDir: false, anchorId: "anc-1" },
+                derivedFromAnalysisId: null,
+            });
+            applyProvEvent(model, doc, {
+                type: "run_started",
+                analysisId: "a-1",
+                actor: SYSTEM_ACTOR,
+                run: {
+                    runId: "r1",
+                    planSummary: "Differential expression on de-identified cohort joined on patient_id column",
+                    startedAtMs: 1_700_000_000_000,
+                },
+            });
+            const step = { runId: "r1", stepId: "s1" };
+            const output = { path: "runs/r1/s1/output/de_table.csv", hash: "sha256:bbb" };
+            applyProvEvent(model, doc, {
+                type: "input_used",
+                analysisId: "a-1",
+                actor: SYSTEM_ACTOR,
+                step,
+                input: { path: "data/deid/counts.csv", hash: "sha256:aaa", source: "input" },
+            });
+            applyProvEvent(model, doc, {
+                type: "command_executed",
+                analysisId: "a-1",
+                actor: SYSTEM_ACTOR,
+                step,
+                command: {
+                    kind: "command",
+                    command: "Rscript",
+                    args: ["scripts/de.R", "--alpha", "0.05"],
+                    exitCode: 0,
+                    inputs: [{ path: "data/deid/counts.csv", hash: "sha256:aaa", source: "input" }],
+                    outputs: [output],
+                },
+                model: "anthropic/claude-sonnet-4-5",
+            });
+            applyProvEvent(model, doc, {
+                type: "file_written",
+                analysisId: "a-1",
+                actor: SYSTEM_ACTOR,
+                step,
+                model: "anthropic/claude-sonnet-4-5",
+                file: { ...output, size: 128, producer: "command" },
+                generation: "command",
+            });
+            applyProvEvent(model, doc, {
+                type: "report_title_set",
+                analysisId: "a-1",
+                actor: OPAQUE_USER,
+                model: "anthropic/claude-sonnet-4-5",
+                title: { threadId: "t-report", title: "Aggregate Cohort Summary" },
+            });
+        });
+
+        const report = auditProvPhi(cleanJson, {
+            allowedPathPrefixes: ["data/deid", "runs/r1"],
+        })._unsafeUnwrap();
+
+        expect(report.passed).toBe(true);
+        expect(report.findings).toEqual([]);
+        expect(report.summary.findingCount).toBe(0);
+        expect(report.summary.inspectedPaths).toBe(3);
+        const expectedDigest = (await computePayloadDigest(cleanJson))._unsafeUnwrap();
+        expect(report.payloadDigest).toBe(expectedDigest);
+        expect(formatPhiAuditReport(report)).toContain("PHI audit PASSED");
+    });
+
+    test("flags email attribute and email-like user QName in agent attributes", () => {
+        const json = buildDoc((doc, model) => {
+            applyProvEvent(model, doc, {
+                type: "analysis_created",
+                analysisId: "a-1",
+                actor: { kind: "user", id: "researcher@hospital.org", email: "researcher@hospital.org" },
+            });
+        });
+
+        const report = auditProvPhi(json)._unsafeUnwrap();
+        expect(report.passed).toBe(false);
+        expect(report.findings.map((f) => ({ rule: f.rule, fieldPath: f.fieldPath, attribute: f.attribute }))).toEqual([
+            {
+                rule: "agent_identifier_leak",
+                fieldPath: 'agent["inflexa:agent-user-researcher_hospital_org"]',
+                attribute: null,
+            },
+            {
+                rule: "email_attribute",
+                fieldPath: 'agent["inflexa:agent-user-researcher_hospital_org"]["inflexa:email"]',
+                attribute: "inflexa:email",
+            },
+            {
+                rule: "email_address",
+                fieldPath: 'agent["inflexa:agent-user-researcher_hospital_org"]["inflexa:email"]',
+                attribute: "inflexa:email",
+            },
+        ]);
+        const formatted = formatPhiAuditReport(report);
+        expect(formatted).toContain("PHI audit FAILED");
+        // Audit output must not echo the offending email string back.
+        expect(formatted).not.toContain("researcher@hospital.org");
+    });
+
+    test("flags email, MRN, DOB, SSN, phone, patient name, and DICOM PHI tag across inflexa:path, inflexa:args, inflexa:planSummary, and inflexa:title", () => {
+        const json = buildDoc((doc, model) => {
+            const step = { runId: "r1", stepId: "s1" };
+            const output = { path: "runs/r1/s1/output/patient_name_Jane_Doe.csv", hash: "sha256:ccc" };
+            applyProvEvent(model, doc, {
+                type: "input_added",
+                analysisId: "a-1",
+                actor: OPAQUE_USER,
+                input: { path: "data/MRN-9948210/scan_001.dcm", isDir: false, anchorId: "anc-1" },
+                derivedFromAnalysisId: null,
+            });
+            applyProvEvent(model, doc, {
+                type: "run_started",
+                analysisId: "a-1",
+                actor: SYSTEM_ACTOR,
+                run: {
+                    runId: "r1",
+                    planSummary: "Review PatientName and (0010,0020) for DOB: 1975-04-12",
+                    startedAtMs: 1_700_000_000_000,
+                },
+            });
+            applyProvEvent(model, doc, {
+                type: "command_executed",
+                analysisId: "a-1",
+                actor: SYSTEM_ACTOR,
+                step,
+                command: {
+                    kind: "command",
+                    command: "python",
+                    args: ["--notify", "nurse@clinic.org", "--ssn", "123-45-6789", "--tel", "(555) 234-5678"],
+                    exitCode: 0,
+                    inputs: [],
+                    outputs: [output],
+                },
+                model: "anthropic/claude-sonnet-4-5",
+            });
+            applyProvEvent(model, doc, {
+                type: "file_written",
+                analysisId: "a-1",
+                actor: SYSTEM_ACTOR,
+                step,
+                model: "anthropic/claude-sonnet-4-5",
+                file: { ...output, size: 42, producer: "command" },
+                generation: "command",
+            });
+            applyProvEvent(model, doc, {
+                type: "report_title_set",
+                analysisId: "a-1",
+                actor: OPAQUE_USER,
+                model: "anthropic/claude-sonnet-4-5",
+                title: { threadId: "t-report", title: "Report for Patient_ID=8849201 StudyInstanceUID" },
+            });
+        });
+
+        const report = auditProvPhi(json)._unsafeUnwrap();
+        expect(report.passed).toBe(false);
+
+        const rulesByAttr = (attr: string) => report.findings.filter((f) => f.attribute === attr).map((f) => f.rule);
+
+        expect(rulesByAttr("inflexa:path")).toEqual(["mrn_identifier", "patient_name_marker"]);
+        expect(rulesByAttr("inflexa:planSummary")).toEqual(["dob_identifier", "dicom_phi_tag"]);
+        expect(
+            report.findings
+                .filter((f) => f.attribute === "inflexa:planSummary")
+                .every((f) => f.fieldPath === 'activity["inflexa:run-r1"]["inflexa:planSummary"]'),
+        ).toBe(true);
+        expect(rulesByAttr("inflexa:args")).toEqual(["email_address", "ssn_identifier", "phone_identifier"]);
+        expect(rulesByAttr("inflexa:title")).toEqual(["mrn_identifier", "dicom_phi_tag"]);
+    });
+
+    test("enforces optional caller path allowlist with segment boundaries and traversal rejection", () => {
+        const json = buildDoc((doc, model) => {
+            applyProvEvent(model, doc, {
+                type: "input_added",
+                analysisId: "a-1",
+                actor: OPAQUE_USER,
+                input: { path: "data/deid/cohort.csv", isDir: false, anchorId: "anc-1" },
+                derivedFromAnalysisId: null,
+            });
+            applyProvEvent(model, doc, {
+                type: "input_added",
+                analysisId: "a-1",
+                actor: OPAQUE_USER,
+                input: { path: "data/deid_raw/secret.csv", isDir: false, anchorId: "anc-1" },
+                derivedFromAnalysisId: null,
+            });
+            applyProvEvent(model, doc, {
+                type: "input_added",
+                analysisId: "a-1",
+                actor: OPAQUE_USER,
+                input: { path: "data/deid/../raw/escaped.csv", isDir: false, anchorId: "anc-1" },
+                derivedFromAnalysisId: null,
+            });
+            applyProvEvent(model, doc, {
+                type: "report_derivation_run",
+                analysisId: "a-1",
+                actor: OPAQUE_USER,
+                model: "anthropic/claude-sonnet-4-5",
+                derivation: {
+                    threadId: "t-report",
+                    outputPath: "reports/t-report/summary.csv",
+                    outputHash: "sha256:111",
+                    scriptHash: "sha256:222",
+                    sources: [
+                        { path: "data/deid/cohort.csv", hash: "sha256:aaa" },
+                        { path: "private/leak.csv", hash: "sha256:bbb" },
+                    ],
+                },
+            });
+        });
+
+        const report = auditProvPhi(json, {
+            allowedPathPrefixes: ["data/deid/", "reports/t-report"],
+        })._unsafeUnwrap();
+
+        expect(report.passed).toBe(false);
+        const allowFindings = report.findings.filter((f) => f.rule === "path_not_allowlisted");
+        expect(allowFindings).toHaveLength(3);
+        expect(allowFindings.map((f) => f.attribute)).toEqual(["inflexa:path", "inflexa:path", "inflexa:source"]);
+        expect(allowFindings[2]?.fieldPath).toContain('["inflexa:source"][1]');
+    });
+
+    test("supports caller-defined forbidden identifier patterns and rejects invalid regexes via Result", () => {
+        const json = buildDoc((doc, model) => {
+            applyProvEvent(model, doc, {
+                type: "input_added",
+                analysisId: "a-1",
+                actor: OPAQUE_USER,
+                input: { path: "data/SUBJ-884120/expr.tsv", isDir: false, anchorId: "anc-1" },
+                derivedFromAnalysisId: null,
+            });
+        });
+
+        const report = auditProvPhi(json, { forbiddenPatterns: ["SUBJ-[0-9]{6}"] })._unsafeUnwrap();
+        expect(report.passed).toBe(false);
+        expect(report.findings).toHaveLength(1);
+        expect(report.findings[0]?.rule).toBe("forbidden_pattern");
+        expect(report.findings[0]?.attribute).toBe("inflexa:path");
+
+        const badPattern = auditProvPhi(json, { forbiddenPatterns: ["[unclosed"] });
+        expect(badPattern._unsafeUnwrapErr().type).toBe("invalid_pattern");
+    });
+
+    test("returns typed errors on invalid JSON or non-object documents", () => {
+        expect(auditProvPhi("{not-json")._unsafeUnwrapErr().type).toBe("invalid_json");
+        expect(auditProvPhi("[]")._unsafeUnwrapErr().type).toBe("invalid_prov_document");
+    });
+});
+
+describe("deidentifyProvDocument", () => {
+    test("rewrites user agent QName to an opaque id, omits inflexa:email, preserves lineage, and passes audit + verification", async () => {
+        // Golden fixture contains `inflexa:email: "golden@example.com"` and fails before de-identification.
+        const before = auditProvPhi(GOLDEN_JSON)._unsafeUnwrap();
+        expect(before.passed).toBe(false);
+        expect(before.findings.some((f) => f.rule === "email_attribute")).toBe(true);
+
+        const deidentified = deidentifyProvDocument(GOLDEN_JSON)._unsafeUnwrap();
+        expect(deidentified).not.toContain("golden@example.com");
+        expect(deidentified).not.toContain("inflexa:email");
+        expect(deidentified).not.toContain("inflexa:agent-user-u-42");
+
+        // De-identified document passes PHI audit with zero findings.
+        const after = auditProvPhi(deidentified)._unsafeUnwrap();
+        expect(after.passed).toBe(true);
+        expect(after.findings).toEqual([]);
+
+        // Lineage read model still parses cleanly with identical node and edge counts and no user email.
+        const origLineage = deriveLineageModel(GOLDEN_JSON)._unsafeUnwrap();
+        const deidLineage = deriveLineageModel(deidentified)._unsafeUnwrap();
+        expect(deidLineage.nodes.length).toBe(origLineage.nodes.length);
+        expect(deidLineage.edges.length).toBe(origLineage.edges.length);
+        const userAgents = deidLineage.nodes.filter((n) => n.kind === "agent" && n.agent === "user");
+        expect(userAgents).toHaveLength(1);
+        expect(userAgents[0]?.kind === "agent" && userAgents[0].email).toBeUndefined();
+
+        // Signing the de-identified document produces a valid verifiable attestation.
+        const keypair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
+        const signer = createKeypairSigner(keypair);
+        const attestation = (await buildAttestation(signer, deidentified))._unsafeUnwrap();
+        expect(attestation.payloadDigest).toBe(after.payloadDigest);
+        const verified = await verifyAttestation(deidentified, attestation);
+        expect(verified).toEqual({ status: "valid" });
+    });
+
+    test("rewrites email-derived CLI agent QNames and supports a caller-supplied opaqueActorId", () => {
+        const json = buildDoc((doc, model) => {
+            applyProvEvent(model, doc, {
+                type: "analysis_created",
+                analysisId: "a-1",
+                actor: { kind: "user", id: "alice@hospital.org", email: "alice@hospital.org" },
+            });
+        });
+
+        const deid = deidentifyProvDocument(json, { opaqueActorId: "analyst-07" })._unsafeUnwrap();
+        expect(deid).toContain("inflexa:agent-user-analyst-07");
+        expect(deid).not.toContain("alice");
+
+        const report = auditProvPhi(deid)._unsafeUnwrap();
+        expect(report.passed).toBe(true);
+    });
+
+    test("rejects an opaqueActorId that contains an email address", () => {
+        const bad = deidentifyProvDocument(GOLDEN_JSON, { opaqueActorId: "leak@example.com" });
+        expect(bad._unsafeUnwrapErr().type).toBe("invalid_actor_id");
+    });
+});

@@ -20,12 +20,19 @@ const EXPORT_FORMATS = { json: "prov-json", provn: "prov-n" } as const satisfies
  * this command. A JSON export also gets its `.sig.json` attestation, with a content digest and an Ed25519
  * signature for third-party verification.
  */
-export async function provExport(analysis: ProvAnalysis, flags: { format?: string; output?: string }, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
+export async function provExport(
+    analysis: ProvAnalysis,
+    flags: { format?: string; output?: string; deidentify?: boolean; actorId?: string },
+    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): Promise<void> {
     const format = flags.format ?? "json";
     const flag = format.toLowerCase();
     if (flag !== "json" && flag !== "provn") fail(`Unknown format "${format}". Use "json" or "provn".`);
+    if (flags.actorId !== undefined && flags.deidentify !== true) fail("--actor-id requires --deidentify.");
     const output = flags.output === undefined ? {} : { output: resolve(process.cwd(), flags.output) };
-    (await createProvenanceExport(analysis.id, { format: EXPORT_FORMATS[flag], ...output }, opts)).match(
+    const deidentify = flags.deidentify === true ? { deidentify: true } : {};
+    const opaqueActorId = flags.actorId === undefined ? {} : { opaqueActorId: flags.actorId };
+    (await createProvenanceExport(analysis.id, { format: EXPORT_FORMATS[flag], ...output, ...deidentify, ...opaqueActorId }, opts)).match(
         (exported) => {
             console.log(`Wrote ${flag} provenance for "${analysis.name}" to ${exported.path}`);
             if (exported.attestationPath !== undefined) console.log(`Wrote verification attestation to ${exported.attestationPath}`);

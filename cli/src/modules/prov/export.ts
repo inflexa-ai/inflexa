@@ -1,13 +1,13 @@
 import { dirname, join } from "node:path";
 import type { BuiltinProvFormat } from "@inflexa-ai/tsprov";
-import type { ProvAttestation, ProvSigningError } from "@inflexa-ai/prov-kernel";
-import { errAsync, okAsync, ResultAsync } from "neverthrow";
+import { deidentifyProvDocument, PROV_UNIFY_OPTIONS, type DeidentifyProvError, type ProvAttestation, type ProvSigningError } from "@inflexa-ai/prov-kernel";
+import { errAsync, ok, okAsync, ResultAsync, type Result } from "neverthrow";
 
 import type { DbError } from "../../db/errors.ts";
 import { mkdirResultAsync, writeFileResultAsync, type FsError } from "../../lib/fs.ts";
 import type { Analysis } from "../../types/analysis.ts";
 import { resolveOutputDir, type WorkspaceError } from "../analysis/output.ts";
-import { serializeProvenance } from "./document.ts";
+import { provModel, provSubject, serializeProvenance } from "./document.ts";
 import { buildAttestation } from "./verify.ts";
 
 // The export lives in the `prov` module. Its one cross-module import is `analysis/output.ts` for the
@@ -18,6 +18,8 @@ import { buildAttestation } from "./verify.ts";
 export type ExportProvenanceError =
     | { type: "output_dir"; error: WorkspaceError }
     | { type: "serialize"; error: DbError }
+    /** De-identification failed before signing, thus nothing was written. */
+    | { type: "deidentify"; error: DeidentifyProvError }
     /** No signing key: provenance is never exported unsigned, thus nothing was written. */
     | { type: "signing"; error: ProvSigningError }
     | { type: "write"; path: string; cause: unknown }
@@ -26,6 +28,14 @@ export type ExportProvenanceError =
 
 /** Where an export landed. `attestationPath` is absent for PROV-N. */
 export type ExportedProvenance = { path: string; attestationPath?: string };
+
+/** Controls optional pre-signing transformations on the exported PROV document. */
+export type ExportProvenanceMode = {
+    /** Strip `inflexa:email` and rewrite user agent QNames to opaque actor ids before signing. */
+    readonly deidentify?: boolean;
+    /** Optional caller-chosen opaque actor id used when `deidentify` is true. */
+    readonly opaqueActorId?: string;
+};
 
 /** The edges the export reads through. A test replaces them, to assert the ORDER on disk without a signing key or an anchored workspace. */
 export type ExportProvenanceOpts = {
@@ -46,6 +56,9 @@ export const DEFAULT_EXPORT_PROVENANCE_OPTS: ExportProvenanceOpts = { resolveOut
  * unsigned document on disk would contradict the rule that provenance is never exported unsigned, and
  * the delete of an analysis exports on the user's behalf without being asked.
  *
+ * When `mode.deidentify` is true, user agent QNames are rewritten to opaque ids and `inflexa:email` is
+ * omitted BEFORE signing, so the exported file and its attestation verify cleanly with no user email.
+ *
  * Only a JSON export gets an attestation. The attestation claims the PROV-JSON payload type, and PROV-N
  * is a lossy rendering that the chain hash does not cover.
  *
@@ -59,6 +72,7 @@ export function exportAnalysisProvenance(
     format: BuiltinProvFormat,
     output: string | undefined,
     opts: ExportProvenanceOpts = DEFAULT_EXPORT_PROVENANCE_OPTS,
+    mode: ExportProvenanceMode = {},
 ): ResultAsync<ExportedProvenance, ExportProvenanceError> {
     // An `output` path names a file in a folder that the caller chose, thus the workspace is not resolved for it.
     const destination: ResultAsync<string, ExportProvenanceError> =
@@ -69,15 +83,36 @@ export function exportAnalysisProvenance(
                   .mapErr((error): ExportProvenanceError => ({ type: "output_dir", error }))
             : okAsync(output);
     return destination
-        .andThen((path) =>
-            opts
-                .serializeProvenance(analysis, format)
-                .map((document) => ({ path, document }))
-                .mapErr((error): ExportProvenanceError => ({ type: "serialize", error })),
-        )
+        .andThen((path) => serializeForExport(analysis, format, opts, mode).map((document) => ({ path, document })))
         .andThen(({ path, document }) =>
             signIfJson(document, format, opts).andThen((attestation) => writeExport(path, document, attestation, output === undefined)),
         );
+}
+
+function serializeForExport(
+    analysis: Analysis,
+    format: BuiltinProvFormat,
+    opts: ExportProvenanceOpts,
+    mode: ExportProvenanceMode,
+): Result<string, ExportProvenanceError> {
+    if (mode.deidentify !== true) {
+        return opts.serializeProvenance(analysis, format).mapErr((error): ExportProvenanceError => ({ type: "serialize", error }));
+    }
+    const deidOpts = mode.opaqueActorId === undefined ? {} : { opaqueActorId: mode.opaqueActorId };
+    return opts
+        .serializeProvenance(analysis, "json")
+        .mapErr((error): ExportProvenanceError => ({ type: "serialize", error }))
+        .andThen((rawJson) => deidentifyProvDocument(rawJson, deidOpts).mapErr((error): ExportProvenanceError => ({ type: "deidentify", error })))
+        .andThen((deidJson): Result<string, ExportProvenanceError> => {
+            if (format === "json") return ok(deidJson);
+            return provModel
+                .loadDocument(provSubject(analysis), deidJson)
+                .map((doc) => doc.unified(PROV_UNIFY_OPTIONS).serialize(format))
+                .mapErr((e): ExportProvenanceError => ({
+                    type: "serialize",
+                    error: { type: "query_failed", op: "exportProvenance:deidentifyProvn", cause: e.cause },
+                }));
+        });
 }
 
 function signIfJson(document: string, format: BuiltinProvFormat, opts: ExportProvenanceOpts): ResultAsync<ProvAttestation | null, ExportProvenanceError> {

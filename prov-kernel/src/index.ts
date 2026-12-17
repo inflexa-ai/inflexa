@@ -78,3 +78,6 @@ export type { ProvPublicKeyJwk, ProvSigner, ProvSigningError } from "./signing.j
 
 export { attestationSchema, buildAttestation, formatVerifyResult, verifyAttestation, verifyPayload, verifyProvenance } from "./verify.js";
 export type { ProvAttestation } from "./verify.js";
+
+export { auditProvPhi, deidentifyProvDocument, formatPhiAuditReport } from "./phi_audit.js";
+export type { DeidentifyProvError, DeidentifyProvOptions, PhiAuditError, PhiAuditFinding, PhiAuditOptions, PhiAuditReport, PhiAuditRule } from "./phi_audit.js";
