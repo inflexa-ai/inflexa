@@ -1,0 +1,23 @@
+# Tasks
+
+## 1. Tests first
+
+- [ ] 1.1 Under a Node host with `NODE_OPTIONS=--max-old-space-size=3072`, the launcher of the VM takes a `result` message of 100 MiB and ends on one of 150 MiB, the script slot is free, and a script that follows gives its result. Verify: the driver test fails before the change (the worker thread takes 150 MiB) and passes after it.
+- [ ] 1.2 A script that allocates past 256 MiB in its VM fails as `memory`, its slot is free, and the next script gives its result. Verify: the test through `createRunScriptTool` passes under Bun.
+- [ ] 1.3 A script worker holds no environment variable of the host, with `NODE_OPTIONS` set in the host. Verify: the Node driver reads the environment of the child with `ps`.
+- [ ] 1.4 The entry in the role `script` ends when the host closes the channel, and when the host dies while the VM runs. Verify: a host that calls `disconnect()`, and a host that `SIGKILL` ends.
+- [ ] 1.5 A Node host that gives `workerUrl` and `wasmPath` as files runs a script, and a path that does not exist names the path. Verify: the Node driver with the built entry and a copy of the wasm.
+- [ ] 1.6 A Bun executable that embeds the entry and the wasm runs a script. Verify: the compiled test driver gives the value of the script.
+
+## 2. The script worker
+
+- [ ] 2.1 `lib/host-workers.ts`: `forkWorker`, shared by the decode worker and the script worker: the entry, the copy of an embedded entry, the empty environment, the directory of the entry, the `advanced` serializer, and the `execArgv` of each runtime. Verify: 1.3, 1.5, 1.6, and the decode tests pass.
+- [ ] 2.2 `tools/script/codemode-worker.ts`: the role `script`, the relay, and the exit on `disconnect`. Verify: 1.4 and each test of a script pass.
+- [ ] 2.3 `tools/script/run-script.ts`: the launcher forks the child, sends the wasm bytes in the start message, frees the slot on `exit`, and `stop()` sends `SIGKILL`. Delete `workerLimits`. Verify: 1.1, 1.2, and the tests of `run-script.test.ts` pass.
+- [ ] 2.4 `SCRIPT_SLOT_MIB` is 624 MiB and `DEFAULT_HOST_WORKER_MEMORY_MIB` is 2896 MiB. Verify: the budget tests give the slots of the spec, and the report gives the measured resident memory of a child at rest and under a legal load.
+
+## 3. Findings and documents
+
+- [ ] 3.1 `harness/CLAUDE.md` names the script worker as a child process. Verify: the paragraph on the heavy workers matches the spec.
+- [ ] 3.2 The latency of a small script before and after, under Node and Bun, is in the report. Verify: the report holds the numbers.
+- [ ] 3.3 The Purpose of `host-memory-bounds` names the child process at sync. Verify: `openspec validate` passes after the sync.
