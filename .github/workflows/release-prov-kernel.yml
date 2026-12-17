@@ -147,7 +147,7 @@ jobs:
       # and npm hard-fails on an unset env var in .npmrc — trusted publishing
       # is tokenless, npm resolves the registry from publishConfig and
       # authenticates via OIDC on its own.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.npm-check.outputs.published == 'false'
         with:
           node-version: "24"
