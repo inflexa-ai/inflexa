@@ -6,6 +6,7 @@
 import type { ModelMessage } from "ai";
 
 import type { ToolCallDetail, ToolCallValue, ToolOutcome, TurnOriginOfFrame } from "../contracts/chat-events.js";
+import type { TurnReference } from "../contracts/turn-references.js";
 import type { ChatStreamEvent, ProviderOptions } from "../providers/types.js";
 import type { Tool } from "../tools/define-tool.js";
 import type { CompactionRules } from "./compaction.js";
@@ -130,6 +131,7 @@ export type EmitEvent =
           readonly author?: string;
           readonly kind?: string;
           readonly origin?: TurnOriginOfFrame;
+          readonly references?: readonly TurnReference[];
       }
     | {
           readonly type: "message-start";

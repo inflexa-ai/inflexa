@@ -48,3 +48,13 @@ export {
 } from "./chat-events.js";
 
 export { TokenUsageRollupSchema } from "./usage.js";
+export {
+    FileRowRangeSchema,
+    FileSelectionSchema,
+    FileTurnReferenceSchema,
+    RunTurnReferenceSchema,
+    StepTurnReferenceSchema,
+    FindingTurnReferenceSchema,
+    TurnReferenceSchema,
+    TurnReferencesSchema,
+} from "../turn-references.js";

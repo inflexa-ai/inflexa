@@ -7,7 +7,7 @@ import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { unwrapOrThrow } from "../../lib/result.js";
-import { putItem, returnUnstoredItems, takeItems, withdrawItem, type InboxItemInput } from "../items.js";
+import { putItem, readItemState, returnUnstoredItems, takeItems, withdrawItem, type InboxItemInput, type ItemPayload } from "../items.js";
 import { createKindRegistry, defaultKindRegistry, NOTIFICATION_ENVELOPE, renderItems } from "../kinds.js";
 
 const str = (value: unknown): string => (typeof value === "string" ? value : JSON.stringify(value));
@@ -193,5 +193,47 @@ describe("the kind registry", () => {
         expect(() => createKindRegistry().itemOf("call.done", { threadId: "t1", source: "call:c1", payload: {} })).toThrow(
             'The inbox kind "call.done" has no entry',
         );
+    });
+});
+
+describe("the references of a message in its item state", () => {
+    const references: ItemPayload[string] = [
+        { kind: "file", path: "data/inputs/f1/counts.csv", label: "counts", selection: { columns: ["gene"], rows: [1, { from: 3, to: 5 }] } },
+        { kind: "run", runId: "r-1" },
+        { kind: "step", runId: "r-1", stepId: "s-1", label: "QC" },
+        { kind: "finding", findingId: "f-1", runId: "r-1" },
+    ];
+
+    const putMessage = async (messageId: string, extra: ItemPayload = {}): Promise<void> => {
+        const message = defaultKindRegistry().itemOf("user.message", {
+            threadId: "t1",
+            source: "user",
+            payload: { messageId, text: "Look at this", ...extra },
+        });
+        expect(unwrapOrThrow(await putItem(pool, message))).toBe("new");
+    };
+
+    it("gives the stored references of a message, in their order and with each field", async () => {
+        await putMessage("m-refs", { references });
+
+        const state = unwrapOrThrow(await readItemState(pool, "m-refs"));
+        expect(state).toMatchObject({ threadId: "t1", kind: "user.message", text: "Look at this" });
+        expect(state?.references).toEqual(references);
+    });
+
+    it("gives no references for a message whose payload has none", async () => {
+        await putMessage("m-plain");
+
+        const state = unwrapOrThrow(await readItemState(pool, "m-plain"));
+        expect(state).toMatchObject({ threadId: "t1", kind: "user.message", text: "Look at this" });
+        expect(state?.references).toBeUndefined();
+    });
+
+    it("gives no references for a message whose payload holds a null in their place", async () => {
+        await putMessage("m-null", { references: null });
+
+        const state = unwrapOrThrow(await readItemState(pool, "m-null"));
+        expect(state).toMatchObject({ threadId: "t1", kind: "user.message", text: "Look at this" });
+        expect(state?.references).toBeUndefined();
     });
 });

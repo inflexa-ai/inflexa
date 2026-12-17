@@ -193,6 +193,7 @@ describe("initCortexState and an open transaction on cortex_analysis_threads", (
             "20261216120600_keep_the_end_of_an_attempt_of_a_source_profile",
             "20261217120000_add_the_memory_module_tables",
             "20261217130000_rename_sources_to_index_roots",
+            "20261217140000_link_retried_runs",
         ]);
     }, 20_000);
 });

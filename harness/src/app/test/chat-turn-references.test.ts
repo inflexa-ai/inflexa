@@ -1,0 +1,290 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import type { Pool } from "pg";
+import { z } from "zod";
+
+import { withSchema } from "../../__tests__/setup/postgres.js";
+import { fixedTurnAgent } from "../../agents/turn-agent.js";
+import { makeLocalAuth } from "../../auth/local-auth-context.js";
+import { createNoopUsageRecorder } from "../../billing/noop-usage-recorder.js";
+import type { ChatFrame } from "../../contracts/chat-events.js";
+import { applyChatFrame, toChatFrame } from "../../contracts/chat-frame.js";
+import type { TurnReference } from "../../contracts/turn-references.js";
+import { createInboxHub } from "../../inbox/hub.js";
+import { putItem } from "../../inbox/items.js";
+import { defaultKindRegistry } from "../../inbox/kinds.js";
+import { contextRecordOf, withTurnStart } from "../../memory/ai-sdk-message-storage.js";
+import { createConversationDisplayRecorder } from "../../memory/conversation-display-recorder.js";
+import { storedMessagesToChat } from "../../memory/conversation-display-replay.js";
+import { conversationUIToChatMessages, envelopeDisplayMessages, parseStoredDisplayEnvelope } from "../../memory/conversation-display-storage.js";
+import { createThreadHistory } from "../../memory/thread-history.js";
+import { createThreadStore } from "../../memory/thread-store.js";
+import { createThreadAgentResolver } from "../../runtime/assemble.js";
+import { upsertAnalysis } from "../../state/index.js";
+import { reply, scriptedModel, text } from "../../testing.js";
+import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
+import type { AgentDefinition } from "../../loop/types.js";
+import { runInProcessTurn } from "../in-process-turn.js";
+import { createTurnInbox } from "../turn-inbox.js";
+import { TURN_REFERENCES_HEADER } from "../turn-references.js";
+import type { ChatTurnSession, RunChatTurnDeps } from "../chat-turn.js";
+
+const ANALYSIS_ID = "analysis-refs-1";
+const PROJECT_ID = "proj-refs-1";
+const THREAD_ID = "thread-refs-1";
+
+let pool: Pool;
+let drop: () => Promise<void>;
+
+beforeEach(async () => {
+    ({ pool, drop } = await withSchema("chat_turn_refs"));
+    (await upsertAnalysis(pool, ANALYSIS_ID, null))._unsafeUnwrap();
+});
+
+afterEach(async () => {
+    await drop();
+});
+
+function sessionFor(): ChatTurnSession {
+    return {
+        identity: { user: "u-1", org: "org-1" },
+        scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: PROJECT_ID, threadId: THREAD_ID },
+        auth: makeLocalAuth(),
+    };
+}
+
+const dummyAgent: AgentDefinition = {
+    id: "conversation-agent",
+    systemPrompt: "You are helpful.",
+    model: "scripted",
+    tools: [],
+    maxIterations: 4,
+};
+
+function makeDeps(replies: readonly string[]) {
+    const scripted = scriptedModel(replies.map((body) => reply([text(body)])));
+    const deps: RunChatTurnDeps = {
+        pool,
+        resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+        agents: createThreadAgentResolver({ conversation: fixedTurnAgent(dummyAgent) }),
+        provider: scripted.provider,
+        usageRecorder: createNoopUsageRecorder(),
+        observer: { provider: scriptedModel([]).provider, model: "small-test" },
+    };
+    return { deps, scripted };
+}
+
+const TextPartSchema = z.object({ type: z.literal("text"), text: z.string() });
+
+function userPromptText(msg: { readonly role: string; readonly content: unknown }): string {
+    if (msg.role !== "user" || !Array.isArray(msg.content)) return "";
+    return msg.content
+        .map((part: unknown) => {
+            const parsed = TextPartSchema.safeParse(part);
+            return parsed.success ? parsed.data.text : "";
+        })
+        .join("");
+}
+
+describe("chat turn typed references", () => {
+    it("delivers references as a synthetic turn-references context record and round-trips display metadata", async () => {
+        const { deps, scripted } = makeDeps(["Got it."]);
+        const frames: ChatFrame[] = [];
+        const refs: TurnReference[] = [
+            {
+                kind: "file",
+                path: "/analysis-refs-1/runs/r1/T1S1/output/de.csv",
+                label: "DE table\nwith sk-ant-api03-123456789012345678901234",
+                selection: { columns: ["log2FoldChange", "padj"], rows: [{ from: 1, to: 10 }] },
+            },
+            { kind: "step", runId: "r1", stepId: "T1S1" },
+        ];
+        const result = await runInProcessTurn(deps, {
+            analysisId: ANALYSIS_ID,
+            threadId: THREAD_ID,
+            userInput: "Explain these outliers",
+            references: refs,
+            session: sessionFor(),
+            signal: new AbortController().signal,
+            emit: (event) => {
+                const frame = toChatFrame(event, { agentId: dummyAgent.id, callPath: [dummyAgent.id] });
+                if (frame !== null) frames.push(frame);
+            },
+        });
+        expect(result.kind).toBe("ran");
+
+        // Model prompt: user message holds ONLY userInput; immediately followed by synthetic turn-references context record.
+        const prompt = scripted.calls[0]?.prompt ?? [];
+        const userIdx = prompt.findIndex((m) => m.role === "user" && userPromptText(m) === "Explain these outliers");
+        expect(userIdx).toBeGreaterThanOrEqual(0);
+        const refMsg = prompt[userIdx + 1];
+        expect(refMsg).toBeDefined();
+        expect(refMsg && contextRecordOf(refMsg)?.kind).toBe("turn-references");
+        const refText = refMsg ? userPromptText(refMsg) : "";
+        expect(refText).toContain(TURN_REFERENCES_HEADER);
+        expect(refText).toContain('"columns":["log2FoldChange","padj"]');
+        expect(refText).toContain('"rows":[{"from":1,"to":10}]');
+        expect(refText).toContain("[REDACTED: Anthropic API Key]");
+        expect(refText).not.toContain("sk-ant-api03");
+
+        // Live message-start frame carries sanitized references.
+        const userStart = frames.find((f) => f.type === "message-start" && f.role === "user");
+        expect(userStart).toBeDefined();
+        if (userStart === undefined) throw new Error("expected user message-start");
+        expect(userStart.text).toBe("Explain these outliers");
+        expect(userStart.references).toEqual([
+            {
+                kind: "file",
+                path: "/analysis-refs-1/runs/r1/T1S1/output/de.csv",
+                label: "DE table with [REDACTED: Anthropic API Key]",
+                selection: { columns: ["log2FoldChange", "padj"], rows: [{ from: 1, to: 10 }] },
+            },
+            { kind: "step", runId: "r1", stepId: "T1S1" },
+        ]);
+
+        // applyChatFrame preserves references on live ChatMessage.
+        const live = applyChatFrame([], userStart, "assistant-0");
+        expect(live.messages[0]?.references).toEqual(userStart.references);
+        expect(live.messages[0]?.parts).toEqual([{ type: "text", text: "Explain these outliers" }]);
+
+        // Stored transcript replay preserves references without duplicating them in text parts.
+        const page = (await createThreadHistory(pool).loadPage(THREAD_ID, { limit: 20 }))._unsafeUnwrap();
+        const replayed = await storedMessagesToChat(page.turns.flat());
+        const userReplayed = replayed.find((m) => m.role === "user");
+        expect(userReplayed?.parts).toEqual([{ type: "text", text: "Explain these outliers" }]);
+        expect(userReplayed?.references).toEqual(userStart.references);
+    });
+
+    it("attaches turn-references again when the same reference is repeated on a later turn", async () => {
+        const { deps, scripted } = makeDeps(["First reply.", "Second reply."]);
+        const ref: TurnReference[] = [{ kind: "run", runId: "run-1" }];
+
+        await runInProcessTurn(deps, {
+            analysisId: ANALYSIS_ID,
+            threadId: THREAD_ID,
+            userInput: "First question",
+            references: ref,
+            session: sessionFor(),
+            signal: new AbortController().signal,
+            emit: () => undefined,
+        });
+        await runInProcessTurn(deps, {
+            analysisId: ANALYSIS_ID,
+            threadId: THREAD_ID,
+            userInput: "Second question",
+            references: ref,
+            session: sessionFor(),
+            signal: new AbortController().signal,
+            emit: () => undefined,
+        });
+
+        const secondPrompt = scripted.calls[1]?.prompt ?? [];
+        const secondUserIdx = secondPrompt.findIndex((m) => m.role === "user" && userPromptText(m) === "Second question");
+        expect(secondUserIdx).toBeGreaterThanOrEqual(0);
+        const secondRefMsg = secondPrompt[secondUserIdx + 1];
+        expect(secondRefMsg && contextRecordOf(secondRefMsg)?.kind).toBe("turn-references");
+    });
+
+    it("refuses invalid references before creating any thread row", async () => {
+        const { deps, scripted } = makeDeps(["Should not run."]);
+        const res = await runInProcessTurn(deps, {
+            analysisId: ANALYSIS_ID,
+            threadId: THREAD_ID,
+            userInput: "Check this",
+            references: [{ kind: "file", path: "/a1/file.csv\n[Injected]" }],
+            session: sessionFor(),
+            signal: new AbortController().signal,
+            emit: () => undefined,
+        });
+        expect(res.kind).toBe("invalid_references");
+        expect(scripted.calls).toHaveLength(0);
+        const thread = (await createThreadStore(pool).getThread(THREAD_ID))._unsafeUnwrap();
+        expect(thread).toBeNull();
+    });
+
+    it("preserves references for queued mid-turn takes and wake-turn openWith + display replay", async () => {
+        (await createThreadStore(pool).createThread({ userId: "u-1", threadId: THREAD_ID, analysisId: ANALYSIS_ID }))._unsafeUnwrap();
+        const registry = defaultKindRegistry();
+        const findingRef: TurnReference[] = [{ kind: "finding", findingId: "mem-7", runId: "run-9", label: "Key biomarker" }];
+
+        // 1. Mid-turn queued take via createTurnInbox.forRun(0).take
+        const queuedItem = registry.itemOf("user.message", {
+            threadId: THREAD_ID,
+            source: "user",
+            payload: { messageId: "msg-queued-1", text: "What about this finding?", author: "Ada", references: findingRef },
+        });
+        (await putItem(pool, queuedItem))._unsafeUnwrap();
+
+        const emitted: ChatFrame[] = [];
+        const recorder = createConversationDisplayRecorder({
+            userText: "Opening message",
+            agentId: dummyAgent.id,
+            sink: () => undefined,
+        });
+        const inbox = createTurnInbox({
+            pool,
+            threadId: THREAD_ID,
+            turnId: "turn-1",
+            registry,
+            recorder,
+            writer: {
+                emit: (event) => {
+                    const frame = toChatFrame(event, { agentId: dummyAgent.id, callPath: [dummyAgent.id] });
+                    if (frame !== null) emitted.push(frame);
+                    return Promise.resolve();
+                },
+                write: () => Promise.resolve(),
+                writeFromStep: () => Promise.resolve(),
+                settle: () => Promise.resolve(),
+                toolWriter: { write: () => undefined, merge: () => undefined, onError: undefined },
+            },
+            rootSource: { agentId: dummyAgent.id, callPath: [dummyAgent.id] },
+            hub: createInboxHub(),
+        });
+
+        const taken = await inbox.forRun(0).take({ step: 1 });
+        expect(taken).toHaveLength(2);
+        expect(taken[0]?.content).toBe("What about this finding?");
+        expect(taken[1] && contextRecordOf(taken[1])?.kind).toBe("turn-references");
+        expect(taken[1] && contextRecordOf(taken[1])?.inboxItemId).toBe("msg-queued-1");
+        expect(typeof taken[1]?.content === "string" ? taken[1].content : "").toContain('"findingId":"mem-7"');
+
+        const queuedStart = emitted.find((f) => f.type === "message-start" && f.role === "user");
+        expect(queuedStart).toBeDefined();
+        if (queuedStart === undefined) throw new Error("expected queued user message-start");
+        expect(queuedStart.references).toEqual(findingRef);
+
+        // 2. Wake-turn openWith + display envelope round-trip
+        const wakeRecorder = createConversationDisplayRecorder({
+            userText: "",
+            agentId: dummyAgent.id,
+            sink: () => undefined,
+        });
+        const first = taken[0];
+        if (first === undefined) throw new Error("expected first taken message");
+        wakeRecorder.openWith([withTurnStart(first, "user"), ...taken.slice(1)]);
+        const openingUi = wakeRecorder.takeOpening();
+        expect(openingUi).toHaveLength(1);
+        const envelope = envelopeDisplayMessages(openingUi);
+        const parsed = await parseStoredDisplayEnvelope(envelope, "wake-test");
+        const replayed = conversationUIToChatMessages(parsed.messages);
+        expect(replayed).toHaveLength(1);
+        expect(replayed[0]?.parts).toEqual([{ type: "text", text: "What about this finding?" }]);
+        expect(replayed[0]?.references).toEqual(findingRef);
+    });
+
+    it("round-trips empty user text with attached references through display storage validation", async () => {
+        const refs: TurnReference[] = [{ kind: "run", runId: "run-empty-text" }];
+        const recorder = createConversationDisplayRecorder({
+            userText: "",
+            references: refs,
+            agentId: dummyAgent.id,
+            sink: () => undefined,
+        });
+        const opening = recorder.takeOpening();
+        const envelope = envelopeDisplayMessages(opening);
+        const parsed = await parseStoredDisplayEnvelope(envelope, "empty-text-refs");
+        const replayed = conversationUIToChatMessages(parsed.messages);
+        expect(replayed).toHaveLength(1);
+        expect(replayed[0]?.references).toEqual(refs);
+    });
+});

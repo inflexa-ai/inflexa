@@ -171,6 +171,7 @@ function runRow(overrides: Partial<CortexRunRow> & Pick<CortexRunRow, "runId" | 
         mandateId: null,
         planId: null,
         userId: null,
+        retriedFromRunId: null,
         ...overrides,
     };
 }

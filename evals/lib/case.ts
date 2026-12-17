@@ -20,6 +20,7 @@ import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.j
 import type { LoopStep } from "@inflexa-ai/harness/loop/run-loop.js";
 import { modelViewOf } from "@inflexa-ai/harness/loop/tool-adapter.js";
 import type { LoopMessage } from "@inflexa-ai/harness/loop/types.js";
+import type { TurnReference } from "@inflexa-ai/harness/contracts/turn-references.js";
 import { syntheticRecordMessage } from "@inflexa-ai/harness/memory/ai-sdk-message-storage.js";
 import type { AgentKind, ToolScript } from "./agent.js";
 import type { SandboxSetup } from "./sandbox.js";
@@ -104,6 +105,8 @@ export type EvalCase = {
     readonly history?: readonly LoopMessage[];
     /** The message of the user that opens the turn. Absent: a wake turn, which `items` opens. */
     readonly user?: string;
+    /** Optional typed `@` references attached to the opening user message. */
+    readonly references?: readonly TurnReference[];
     /** A wake turn: the rendered items of the inbox that open the turn, with no user message. */
     readonly items?: readonly LoopMessage[];
     /** The items that the inbox gives at the boundary before the request of a step, by step. A string is a message of the user. */

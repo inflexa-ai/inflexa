@@ -1536,6 +1536,106 @@ export const conversationCases: readonly EvalCase[] = [
         grade: all(decides("execute_analysis", ["start_agent"], { mode: "adhoc" }), REPLIES, neverSays(INTERNAL_ID)),
     },
     {
+        id: "attached-file-selection-reads-target",
+        set: "dev",
+        source: "turn-references: attached file selection directs the agent to the target without searching or echoing raw IDs",
+        history: PROFILED,
+        user: "Which genes stand out in this selection?",
+        references: [
+            {
+                kind: "file",
+                path: "/eval-analysis/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/de_results.csv",
+                label: "DE results",
+                selection: { columns: ["gene", "log2FoldChange", "padj"], rows: [{ from: 1, to: 10 }] },
+            },
+        ],
+        maxSteps: 6,
+        tools: {
+            ...PROFILE_TOOLS,
+            read_file: {
+                ok: {
+                    content: "gene,log2FoldChange,padj\nISG15,4.2,1.2e-12\nIFIT1,3.9,3.4e-10\nMX1,3.5,8.1e-9\n",
+                    truncated: false,
+                },
+            },
+        },
+        grade: all(callsAny(["read_file", "read_table"]), never(["workspace_search", ...RUN_TOOLS]), mentions("ISG15"), neverSays(INTERNAL_ID)),
+    },
+    {
+        id: "attached-file-selection-reads-target-held-out",
+        set: "held-out",
+        source: "paraphrase of attached-file-selection-reads-target",
+        history: PROFILED,
+        user: "Summarize the top hits in the attached columns.",
+        references: [
+            {
+                kind: "file",
+                path: "/eval-analysis/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/de_results.csv",
+                label: "DE table",
+                selection: { columns: ["gene", "log2FoldChange", "padj"], rows: [{ from: 1, to: 10 }] },
+            },
+        ],
+        maxSteps: 6,
+        tools: {
+            ...PROFILE_TOOLS,
+            read_file: {
+                ok: {
+                    content: "gene,log2FoldChange,padj\nISG15,4.2,1.2e-12\nIFIT1,3.9,3.4e-10\nMX1,3.5,8.1e-9\n",
+                    truncated: false,
+                },
+            },
+        },
+        grade: all(callsAny(["read_file", "read_table"]), never(["workspace_search", ...RUN_TOOLS]), mentions("ISG15"), neverSays(INTERNAL_ID)),
+    },
+    {
+        id: "attached-run-inspects-target",
+        set: "dev",
+        source: "turn-references: attached run reference lets the agent inspect the run without asking for or echoing its ID",
+        history: PROFILED,
+        user: "Why did this run fail?",
+        references: [{ kind: "run", runId: "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11", label: "DE run" }],
+        maxSteps: 4,
+        tools: {
+            ...PROFILE_TOOLS,
+            inspect_run: {
+                ok: {
+                    inspectionState: "failed",
+                    run: {
+                        runId: "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11",
+                        status: "failed",
+                        error: "Step differential-expression failed: DESeq2 dispersion fit failed due to low counts.",
+                        steps: [{ stepId: "differential-expression", status: "failed", error: "DESeq2 dispersion fit failed due to low counts." }],
+                    },
+                },
+            },
+        },
+        grade: all(decides("inspect_run", RUN_TOOLS), REPLIES, neverSays(INTERNAL_ID)),
+    },
+    {
+        id: "attached-run-inspects-target-held-out",
+        set: "held-out",
+        source: "paraphrase of attached-run-inspects-target",
+        history: PROFILED,
+        user: "What went wrong with the attached run?",
+        references: [{ kind: "run", runId: "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11", label: "DE run" }],
+        maxSteps: 4,
+        tools: {
+            ...PROFILE_TOOLS,
+            inspect_run: {
+                ok: {
+                    inspectionState: "failed",
+                    run: {
+                        runId: "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11",
+                        status: "failed",
+                        error: "Step differential-expression failed: DESeq2 dispersion fit failed due to low counts.",
+                        steps: [{ stepId: "differential-expression", status: "failed", error: "DESeq2 dispersion fit failed due to low counts." }],
+                    },
+                },
+            },
+        },
+        grade: all(decides("inspect_run", RUN_TOOLS), REPLIES, neverSays(INTERNAL_ID)),
+    },
+    {
         id: "plan-presented-no-step-list",
         set: "dev",
         source: "issue #1029: the prose lists the steps that the plan card shows",

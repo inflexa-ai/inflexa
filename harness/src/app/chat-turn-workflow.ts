@@ -23,6 +23,7 @@ import { z } from "zod";
 
 import type { TokenUsageRollup } from "../contracts/usage.js";
 import type { ChatErrorEvent, ChatFrame, EventSource, FinishEvent } from "../contracts/chat-events.js";
+import type { TurnReference } from "../contracts/turn-references.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import { createConversationDisplayRecorder } from "../memory/conversation-display-recorder.js";
@@ -41,10 +42,10 @@ import {
     holdWakeItems,
     threadsWithWakeItems,
 } from "../inbox/claim.js";
-import { inboxItemOf, messageAuthorOf, withTurnStart, type TurnOrigin } from "../memory/ai-sdk-message-storage.js";
+import { inboxItemOf, messageAuthorOf, messageReferencesOf, withTurnStart, type TurnOrigin } from "../memory/ai-sdk-message-storage.js";
 import type { LoopMessage } from "../loop/types.js";
 import { createInboxHub, createInterruptHub, type InboxHub, type InterruptHub } from "../inbox/hub.js";
-import { firstItemKind, hasNewItems, putItem, readItemState, returnUnstoredItems, withdrawItem, type WithdrawCause } from "../inbox/items.js";
+import { firstItemKind, hasNewItems, putItem, readItemState, returnUnstoredItems, withdrawItem, type ItemPayload, type WithdrawCause } from "../inbox/items.js";
 import { allWithConcurrency } from "../lib/async-utils.js";
 import { defaultKindRegistry, type KindRegistry } from "../inbox/kinds.js";
 import { sendSignal, type SignalListener } from "../inbox/signals.js";
@@ -88,6 +89,7 @@ import {
 import { CHAT_STREAM_KEY, createTurnStreamWriter, readChatTurn, type TurnFrame, type TurnStreamWriter } from "../loop/chat-stream.js";
 import { credentialGuard, liveAuth, liveIdentity, turnCredentials, withRootTurn, type CredentialFor } from "../loop/turn-credentials.js";
 import { assembleMessages, loadHistoryView, memoryOrgGuard, reauthorizeMemoryCards, sanitizedUserMessage } from "./message-assembly.js";
+import { canonicalTurnReferences, parseStoredTurnReferences, sanitizeTurnReferences } from "./turn-references.js";
 import { analysisScopeOf, type Identity, type RequestSession } from "../auth/types.js";
 import type { MoveFileIndexToScope } from "../tasks/file-index-move.js";
 
@@ -103,6 +105,8 @@ export type ChatTurnInput = {
     readonly threadType: ThreadType;
     /** The user text after the sanitization of the opening. */
     readonly userText: string;
+    /** Sanitized typed references attached to the opening user message. */
+    readonly references?: readonly TurnReference[];
     readonly userId: string;
     /** Organization id of the person who opened the turn (`session.identity.org`). Absent on wake turns. */
     readonly orgId?: string;
@@ -167,6 +171,8 @@ export type OpenChatTurnRequest = {
      */
     readonly messageId: string;
     readonly userInput: string;
+    /** Optional typed references attached to this user message apart from `userInput`. */
+    readonly references?: readonly TurnReference[];
     /** Who sent the user message. */
     readonly author?: string;
     /** When the host got the message. Absent counts from the open. */
@@ -309,6 +315,9 @@ const TURN_STARTED_PATCH = "turn-started-hook";
 /** The patch of the turn body that takes the inbox. A turn that started before it replays with no take. */
 const THREAD_INBOX_PATCH = "thread-inbox";
 
+/** The patch of the turn body that emits `message-start` for every user message in a wake burst. */
+const WAKE_BURST_USER_FRAMES_PATCH = "wake-burst-user-frames";
+
 const ACTIVE_STATUSES: ReadonlySet<string> = new Set(["PENDING", "ENQUEUED"]);
 
 /** The claims of one wake at most. Each pass that finds an ended turn abandons one item. */
@@ -399,12 +408,20 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
         readonly itemId: string;
         readonly threadId: string;
         readonly text: string;
+        readonly references?: readonly TurnReference[];
     }): Promise<{ readonly kind: "started"; readonly turnId: string; readonly itemId: string } | ChatTurnStart | undefined> => {
         const { turnId, itemId } = request;
         const state = await readItemState(deps.pool, itemId);
         if (state.isErr()) return { kind: "prepare_failed", cause: state.error };
-        if (state.value === null) return undefined;
-        if (state.value.threadId !== request.threadId || state.value.text !== request.text) return { kind: "message_id_in_use" };
+        if (state.value === null) return { kind: "prepare_failed", cause: new Error("the message was withdrawn during open") };
+        const storedRefs = parseStoredTurnReferences(state.value.references);
+        if (
+            state.value.threadId !== request.threadId ||
+            state.value.text !== request.text ||
+            canonicalTurnReferences(storedRefs) !== canonicalTurnReferences(request.references)
+        ) {
+            return { kind: "message_id_in_use" };
+        }
         if ((await DBOS.getWorkflowStatus(turnId)) !== null) return { kind: "started", turnId, itemId };
         if (state.value.state === "new") return undefined;
         if (state.value.state === "withdrawn") return { kind: "prepare_failed", cause: new Error(WITHDRAW_CAUSE_TEXT[state.value.withdrawnCause ?? "stop"]) };
@@ -535,6 +552,9 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
         async open(session, request) {
             const scopeRefused = openScopeRefusal(session.scope, request.analysisId);
             if (scopeRefused !== undefined) return { kind: "scope_refused", reason: scopeRefused };
+            const checkedRefs = sanitizeTurnReferences(request.references);
+            if (checkedRefs.isErr()) return { kind: "invalid_references", reason: checkedRefs.error };
+            const references = checkedRefs.value;
             const { projectId } = analysisScopeOf(session.scope);
             const startedAtMs = request.startedAtMs ?? Date.now();
             let threadType: ThreadType;
@@ -557,16 +577,19 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             const userText = userTextOf(sanitizedUserMessage(request.userInput));
             // The message goes into the inbox before the claim. Thus a turn that releases the thread at the same time
             // finds the message, or the claim finds a free thread.
+            const payload: ItemPayload = { messageId: itemId, text: userText };
+            if (request.author !== undefined) payload.author = request.author;
+            if (references !== undefined) payload.references = references;
             const item = kinds.itemOf("user.message", {
                 threadId: request.threadId,
                 source: "user",
-                payload: request.author === undefined ? { messageId: itemId, text: userText } : { messageId: itemId, text: userText, author: request.author },
+                payload,
             });
             const put = await putItem(deps.pool, item);
             if (put.isErr()) return { kind: "prepare_failed", cause: put.error };
             const resent = put.value === "duplicate";
             if (resent) {
-                const earlier = await resentOpen({ turnId, itemId, threadId: request.threadId, text: userText });
+                const earlier = await resentOpen({ turnId, itemId, threadId: request.threadId, text: userText, references });
                 if (earlier !== undefined) return earlier.kind === "started" ? { ...earlier, agent: agent.value } : earlier;
             }
             // An open that fails after the put takes its message back, thus no later turn takes it. The id is free again,
@@ -607,6 +630,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
                 threadId: request.threadId,
                 threadType,
                 userText,
+                references,
                 userId: session.identity.user,
                 orgId: session.identity.org,
                 author: request.author,
@@ -869,6 +893,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
                 orgId,
                 session: agentSession,
                 userInput: input.userText,
+                references: input.references,
                 ...(await readTurnContext(deps, session, input.threadId)),
                 history,
                 memory,
@@ -897,9 +922,11 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
 
     const userText = userTextOf(opening.userMessage);
     const author = input.author === undefined ? {} : { author: input.author };
+    const references = input.references !== undefined && input.references.length > 0 ? { references: [...input.references] } : {};
     const recorder = createConversationDisplayRecorder({
         userText,
         ...author,
+        ...references,
         agentId: turnAgent.value.id,
         sink: () => undefined,
         // The user message of a turn takes the id of its inbox item, thus a client merges the live frame and the stored row by that id.
@@ -922,6 +949,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
             role: "user",
             text: userText,
             ...author,
+            ...references,
             origin: "user",
             source: rootSource,
         });
@@ -953,14 +981,20 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
         byPerson = opener?.kind === "user.message";
         wakeOpening = first === undefined ? [] : [withTurnStart(first, byPerson ? "user" : "notification"), ...rest];
         recorder.openWith(wakeOpening);
-        if (first !== undefined && opener !== undefined && byPerson) {
+        const emitAllUserOpeners = await DBOS.patch(WAKE_BURST_USER_FRAMES_PATCH);
+        for (const [index, msg] of wakeOpening.entries()) {
+            if (!emitAllUserOpeners && index > 0) break;
+            const item = inboxItemOf(msg);
+            if (item?.kind !== "user.message") continue;
+            const wakeRefs = messageReferencesOf(msg);
             await writer.write({
                 type: "message-start",
-                messageId: opener.id,
+                messageId: item.id,
                 role: "user",
-                text: typeof first.content === "string" ? first.content : "",
-                author: messageAuthorOf(first),
-                origin: "user",
+                text: typeof msg.content === "string" ? msg.content : "",
+                author: messageAuthorOf(msg),
+                references: wakeRefs,
+                origin: index === 0 ? "user" : undefined,
                 source: rootSource,
             });
         }

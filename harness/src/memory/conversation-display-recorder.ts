@@ -5,6 +5,7 @@ import type { ChatFrame, ChatPartFrame, EventSource } from "../contracts/chat-ev
 import { applyChatFrame, checkChatPart, isRootFrame, toChatFrame } from "../contracts/chat-frame.js";
 import type { CompactionPart } from "../contracts/chat-parts.js";
 import type { ChatMessage, MessagePart } from "../contracts/message.js";
+import type { TurnReference } from "../contracts/turn-references.js";
 import { PART_REGISTRY, type ChatPartType } from "../contracts/part-registry.js";
 import { createSubAgentActivityTracker } from "../contracts/subagent-activity.js";
 import type { EmitEvent, EmitFn } from "../loop/types.js";
@@ -14,9 +15,16 @@ import {
     inboxItemOf,
     isSyntheticUserMessage,
     messageAuthorOf,
+    messageReferencesOf,
     type CompactionMarker,
 } from "./ai-sdk-message-storage.js";
-import { conversationDisplayPart, isStoredSourcePart, type ConversationUIData, type ConversationUIMessage } from "./conversation-display-storage.js";
+import {
+    conversationDisplayPart,
+    isStoredSourcePart,
+    type ConversationDisplayMetadata,
+    type ConversationUIData,
+    type ConversationUIMessage,
+} from "./conversation-display-storage.js";
 
 export type ConversationDisplayRecorder = {
     readonly emit: EmitFn;
@@ -54,6 +62,8 @@ export type ConversationDisplayRecorderOptions = {
     readonly userText: string;
     /** Who sent the user message. The `message-start` of the user message carries it when present. */
     readonly author?: string;
+    /** Typed references attached to the opening user message. */
+    readonly references?: readonly TurnReference[];
     /** The root agent of the turn. Its call path is `[agentId]`, and an event with a longer path is from a sub-agent. */
     readonly agentId: string;
     readonly sink: EmitFn;
@@ -156,6 +166,8 @@ function inboxMessageOf(message: ModelMessage): ChatMessage | undefined {
         const shown: ChatMessage = { id: item.id, role: "user", parts: [{ type: "text", text: userText(message) }] };
         const author = messageAuthorOf(message);
         if (author !== undefined) shown.author = author;
+        const references = messageReferencesOf(message);
+        if (references !== undefined && references.length > 0) shown.references = structuredClone(references);
         return shown;
     }
     const text = item.detail === undefined ? item.title : `${item.title}\n${item.detail}`;
@@ -165,10 +177,16 @@ function inboxMessageOf(message: ModelMessage): ChatMessage | undefined {
 /** The stored form of one message of a round, with the facts of the message that the display keeps. */
 function storedMessageOf(message: ChatMessage): ConversationUIMessage | undefined {
     const parts = displayParts(message.parts);
-    if (parts.length === 0) return undefined;
+    const hasReferences = message.references !== undefined && message.references.length > 0;
+    if (parts.length === 0 && !hasReferences) return undefined;
     const stored: ConversationUIMessage = { id: message.id, role: message.role, parts: jsonCopy(parts) };
-    if (message.author !== undefined) stored.metadata = { author: message.author };
-    if (message.notification !== undefined) stored.metadata = { notification: { ...message.notification } };
+    if (message.author !== undefined || message.notification !== undefined || hasReferences) {
+        const metadata: ConversationDisplayMetadata = {};
+        if (message.author !== undefined) metadata.author = message.author;
+        if (message.notification !== undefined) metadata.notification = { ...message.notification };
+        if (hasReferences && message.references !== undefined) metadata.references = jsonCopy(message.references);
+        stored.metadata = metadata;
+    }
     return stored;
 }
 
@@ -229,15 +247,16 @@ export function createConversationDisplayRecorder(options: ConversationDisplayRe
     }
 
     function userMessageStart(): EmitEvent {
-        const start: Extract<EmitEvent, { type: "message-start"; role: "user" }> = {
+        const references = options.references !== undefined && options.references.length > 0 ? jsonCopy([...options.references]) : undefined;
+        return {
             type: "message-start",
             messageId: userMessageId,
             role: "user",
             text: options.userText,
+            author: options.author,
+            references,
             source: rootSource,
         };
-        if (options.author !== undefined) return { ...start, author: options.author };
-        return start;
     }
 
     function assistantMessageStart(messageId: string): EmitEvent {
@@ -280,7 +299,15 @@ export function createConversationDisplayRecorder(options: ConversationDisplayRe
 
     function takeOpening(): ConversationUIMessage[] {
         if (openingItems !== undefined) return openingItems.flatMap((message) => storedMessageOf(message) ?? []);
-        return [{ id: userMessageId, role: "user", parts: [{ type: "text", text: options.userText, state: "done" }] }];
+        const opening: ConversationUIMessage = {
+            id: userMessageId,
+            role: "user",
+            parts: [{ type: "text", text: options.userText, state: "done" }],
+        };
+        if (options.references !== undefined && options.references.length > 0) {
+            opening.metadata = { references: jsonCopy([...options.references]) };
+        }
+        return [opening];
     }
 
     // A divider or a later message splits the turn into two assistant messages of the replay, and two messages must not
@@ -313,7 +340,11 @@ export function createConversationDisplayRecorder(options: ConversationDisplayRe
                 source: rootSource,
             };
             if (message.notification !== undefined) return { ...start, author: NOTIFICATION_AUTHOR, kind: message.notification.kind };
-            return message.author === undefined ? start : { ...start, author: message.author };
+            return {
+                ...start,
+                author: message.author,
+                references: message.references !== undefined && message.references.length > 0 ? jsonCopy(message.references) : undefined,
+            };
         });
         return [...starts, assistantMessageStart(assistantMessageId)];
     }

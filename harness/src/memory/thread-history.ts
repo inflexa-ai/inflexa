@@ -48,6 +48,7 @@ import {
     INBOX_ITEM_KEY,
     MESSAGE_AUTHOR_KEY,
     SYNTHETIC_MESSAGE_KEY,
+    contextRecordOf,
     envelopeMessage,
     messageAuthorOf,
     parseStoredMessageEnvelope,
@@ -923,7 +924,9 @@ export function createThreadHistory(pool: ThreadHistoryPool, logger?: Logger): T
                 if (returned.size === 0) return groups;
                 return groups.map((group) => ({
                     ...group,
-                    modelMessages: group.modelMessages.filter((message) => !returned.has(inboxItemOf(message)?.id ?? "")),
+                    modelMessages: group.modelMessages.filter(
+                        (message) => !returned.has(inboxItemOf(message)?.id ?? "") && !returned.has(contextRecordOf(message)?.inboxItemId ?? ""),
+                    ),
                     displayMessages: group.displayMessages.filter((message) => !returned.has(message.id)),
                 }));
             });

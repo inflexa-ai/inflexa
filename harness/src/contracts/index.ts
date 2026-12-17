@@ -142,3 +142,30 @@ export { buildReportSessionUrl, reportSessionResourceId } from "./content-url.js
 
 export { parseStructureUrl, alphafoldEntryUrl, alphafoldPredictionUrl } from "./structure-source.js";
 export type { StructureSource, StructureFormat } from "./structure-source.js";
+
+export {
+    MAX_TURN_REFERENCES,
+    MAX_REFERENCE_SELECTION_ITEMS,
+    MAX_REFERENCE_PATH_CHARS,
+    MAX_REFERENCE_ID_CHARS,
+    MAX_REFERENCE_TEXT_CHARS,
+    MAX_REFERENCE_COLUMN_CHARS,
+    MAX_TURN_REFERENCES_PROMPT_CHARS,
+    FileRowRangeSchema,
+    FileSelectionSchema,
+    FileTurnReferenceSchema,
+    RunTurnReferenceSchema,
+    StepTurnReferenceSchema,
+    FindingTurnReferenceSchema,
+    TurnReferenceSchema,
+    TurnReferencesSchema,
+} from "./turn-references.js";
+export type {
+    FileRowRange,
+    FileSelection,
+    FileTurnReference,
+    RunTurnReference,
+    StepTurnReference,
+    FindingTurnReference,
+    TurnReference,
+} from "./turn-references.js";
