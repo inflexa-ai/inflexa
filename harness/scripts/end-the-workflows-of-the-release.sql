@@ -68,11 +68,11 @@ BEGIN
                   'data-profile',
                   'executeAnalysis',
                   'file-index-move',
+                  'index-root-profile',
                   'run-agent-turn',
                   'sandbox-lease',
                   'sandbox-reconciler',
                   'sandbox-step',
-                  'source-profile',
                   'sub-agent.analogical-reasoner',
                   'sub-agent.planner',
                   'sub-agent.runner'
@@ -92,7 +92,7 @@ BEGIN
                    OR EXISTS (SELECT FROM cortex_step_executions s WHERE s.child_workflow_id = chain.ancestor_id)
                    OR EXISTS (SELECT FROM cortex_sandbox_leases l WHERE l.lease_workflow_id = chain.ancestor_id OR l.owner_workflow_id = chain.ancestor_id)
                    OR EXISTS (SELECT FROM cortex_paused_work p WHERE p.workflow_id = chain.ancestor_id)
-                   OR EXISTS (SELECT FROM cortex_source_profiles sp WHERE sp.workflow_id = chain.ancestor_id)
+                   OR EXISTS (SELECT FROM cortex_index_root_profiles sp WHERE sp.workflow_id = chain.ancestor_id)
                    OR chain.ancestor_id IN (SELECT data_profile_workflow_id FROM cortex_analysis_state WHERE data_profile_workflow_id IS NOT NULL)
                    OR chain.ancestor_id IN (SELECT active_turn_id FROM cortex_analysis_threads WHERE active_turn_id IS NOT NULL)
                    OR chain.ancestor_id IN (SELECT turn_id FROM cortex_thread_turns WHERE status = 'open' AND turn_id IS NOT NULL))
@@ -171,11 +171,94 @@ WHERE item.item_id = restored.survivor_id;
 
 DELETE FROM cortex_paused_work;
 
-UPDATE cortex_source_profiles
+UPDATE cortex_index_root_profiles
 SET status = 'failed', error = 'The work stopped at an upgrade of the harness.', completed_at = clock_timestamp(), requested = false
 WHERE status = 'running';
 
-DELETE FROM cortex_sandbox_leases WHERE source_id IS NOT NULL;
+DELETE FROM cortex_sandbox_leases WHERE index_root_id IS NOT NULL;
+
+DO $$
+DECLARE
+    schema_name constant text := current_schema();
+    schema_oid oid;
+    table_rename record;
+    object_rename record;
+    table_name text;
+    table_oid oid;
+    old_name text;
+    new_name text;
+BEGIN
+    SELECT oid INTO STRICT schema_oid FROM pg_namespace WHERE nspname = schema_name;
+    FOR table_rename IN
+        SELECT * FROM (VALUES
+            ('cortex_source_profiles', ARRAY[
+                'cortex_source_profiles_pkey',
+                'cortex_source_profiles_source_id_check',
+                'cortex_source_profiles_status_check',
+                'cortex_source_profiles_running_check',
+                'cortex_source_profiles_completed_check',
+                'cortex_source_profiles_end_check',
+                'cortex_source_profiles_source_id_not_null',
+                'cortex_source_profiles_status_not_null',
+                'cortex_source_profiles_requested_not_null',
+                'cortex_source_profiles_index_generation_not_null'
+            ], ARRAY['idx_cortex_source_profiles_running']),
+            ('cortex_source_files', ARRAY[
+                'cortex_source_files_pkey',
+                'cortex_source_files_source_id_check',
+                'cortex_source_files_path_check',
+                'cortex_source_files_size_check',
+                'cortex_source_files_sha256_check',
+                'cortex_source_files_staged_check',
+                'cortex_source_files_source_id_not_null',
+                'cortex_source_files_path_not_null',
+                'cortex_source_files_version_tag_not_null',
+                'cortex_source_files_size_bytes_not_null'
+            ], ARRAY[]::text[]),
+            ('cortex_sandbox_leases', ARRAY['cortex_sandbox_leases_source_id_check'], ARRAY['idx_cortex_sandbox_leases_source']),
+            ('cortex_paused_work', ARRAY['cortex_paused_work_source_id_check'], ARRAY['idx_cortex_paused_work_source']),
+            ('cortex_file_index', ARRAY[
+                'cortex_file_index_source_id_check',
+                'cortex_file_index_source_id_fkey',
+                'cortex_file_index_source_owner_kind_check'
+            ], ARRAY['cortex_file_index_source_key'])
+        ) AS tables(name, constraints, indexes)
+    LOOP
+        old_name := replace(table_rename.name, 'source', 'index_root');
+        new_name := table_rename.name;
+        IF old_name <> new_name AND EXISTS (
+            SELECT FROM pg_class WHERE relnamespace = schema_oid AND relname = old_name AND relkind = 'r'
+        ) THEN
+            EXECUTE format('ALTER TABLE %I.%I RENAME TO %I', schema_name, old_name, new_name);
+        END IF;
+        table_name := new_name;
+        SELECT oid INTO STRICT table_oid FROM pg_class
+            WHERE relnamespace = schema_oid AND relname = table_name AND relkind = 'r';
+
+        IF EXISTS (SELECT FROM pg_attribute WHERE attrelid = table_oid AND attname = 'index_root_id' AND NOT attisdropped) THEN
+            EXECUTE format('ALTER TABLE %I.%I RENAME COLUMN %I TO %I', schema_name, table_name, 'index_root_id', 'source_id');
+        END IF;
+
+        FOR object_rename IN
+            SELECT name, true AS is_constraint FROM unnest(table_rename.constraints) AS c(name)
+            UNION ALL
+            SELECT name, false AS is_constraint FROM unnest(table_rename.indexes) AS i(name)
+        LOOP
+            old_name := replace(object_rename.name, 'source', 'index_root');
+            new_name := object_rename.name;
+            IF object_rename.is_constraint AND EXISTS (
+                SELECT FROM pg_constraint WHERE conrelid = table_oid AND conname = old_name
+            ) THEN
+                EXECUTE format('ALTER TABLE %I.%I RENAME CONSTRAINT %I TO %I', schema_name, table_name, old_name, new_name);
+            ELSIF NOT object_rename.is_constraint AND EXISTS (
+                SELECT FROM pg_indexes WHERE schemaname = schema_name AND tablename = table_name AND indexname = old_name
+            ) THEN
+                EXECUTE format('ALTER INDEX %I.%I RENAME TO %I', schema_name, old_name, new_name);
+            END IF;
+        END LOOP;
+    END LOOP;
+END
+$$;
 
 DELETE FROM cortex_migration WHERE name >= '20261216120000';
 

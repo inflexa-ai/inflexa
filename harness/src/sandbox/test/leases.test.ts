@@ -125,7 +125,7 @@ const leases = createSandboxLeases({
 type Case = (lease: BoundLease) => Promise<unknown>;
 
 /** The source of a case of a source scope, with the root of the profile tree of the source. */
-type CaseSource = { readonly sourceId: string; readonly root: string };
+type CaseSource = { readonly indexRootId: string; readonly root: string };
 
 const cases = new Map<
     string,
@@ -160,8 +160,8 @@ const consumer = DBOS.registerWorkflow(
             session:
                 source === undefined
                     ? sessionOf(current.analysisId)
-                    : { ...sessionOf(current.analysisId), scope: { kind: "source", sourceId: source.sourceId } },
-            sourceRoot: source?.root,
+                    : { ...sessionOf(current.analysisId), scope: { kind: "index_root", indexRootId: source.indexRootId } },
+            indexRootPath: source?.root,
             work: source === undefined ? { kind: "run", id: RUN_ID } : { kind: "profile", id: caseId },
             emit: (part) => {
                 current.parts.push(part);
@@ -212,8 +212,10 @@ async function openLeasesOf(pool: Querier): Promise<LeaseRecord[]> {
 }
 
 /** Each lease row of a source, the released ones too. */
-async function readLeasesOfSource(pool: Pool, sourceId: string): Promise<LeaseRecord[]> {
-    const { rows } = await pool.query<{ lease_workflow_id: string }>("SELECT lease_workflow_id FROM cortex_sandbox_leases WHERE source_id = $1", [sourceId]);
+async function readLeasesOfSource(pool: Pool, indexRootId: string): Promise<LeaseRecord[]> {
+    const { rows } = await pool.query<{ lease_workflow_id: string }>("SELECT lease_workflow_id FROM cortex_sandbox_leases WHERE index_root_id = $1", [
+        indexRootId,
+    ]);
     const leases: LeaseRecord[] = [];
     for (const row of rows) {
         const lease = (await readLease(pool, row.lease_workflow_id))._unsafeUnwrap();
@@ -279,24 +281,23 @@ describe("a lease", () => {
     }, 60_000);
 
     it("writes a lease of a source scope with its source and its root, and a release removes its records from that root", async () => {
-        const sourceId = rig.nextWorkflowId("src-");
-        const sourceRoot = join(root, "sources", sourceId, "profile");
+        const indexRootId = rig.nextWorkflowId("src-");
+        const indexRootPath = join(root, "sources", indexRootId, "profile");
         const otherRoot = join(root, "sources", "other");
-        await mkdir(join(root, "sources", sourceId, "files"), { recursive: true });
+        await mkdir(join(root, "sources", indexRootId, "files"), { recursive: true });
         await mkdir(join(otherRoot, "files"), { recursive: true });
         // The port of a profile gives its own source; the harness keeps that source only, and no other analysis.
         projectView = {
             project: {
-                sources: [
-                    { sourceId: "other", name: "other", root: { hostPath: otherRoot } },
-                    { sourceId, name: sourceId, root: { hostPath: join(root, "sources", sourceId) } },
+                indexRoots: [
+                    { indexRootId: "other", name: "other", root: { hostPath: otherRoot } },
+                    { indexRootId, name: indexRootId, root: { hostPath: join(root, "sources", indexRootId) } },
                 ],
             },
             siblings: [{ analysisId: "B", name: "Cohort B" }],
-            readable: { kind: "all" },
         };
         // The root that the analysis resolver would give for the id: the lease of a source never uses it.
-        const decoy = tailWritePrefix({ workspaceRoot: join(root, sourceId), tail: leaseRecordTail("decoy") });
+        const decoy = tailWritePrefix({ workspaceRoot: join(root, indexRootId), tail: leaseRecordTail("decoy") });
         await mkdir(decoy, { recursive: true });
         let records = "";
         const run = start(
@@ -304,29 +305,29 @@ describe("a lease", () => {
             async (lease) => {
                 const granted = await lease.acquire(SMALL);
                 const row = presentAt(
-                    (await openLeasesOf(livePool())).filter((each) => each.sourceId === sourceId),
+                    (await openLeasesOf(livePool())).filter((each) => each.indexRootId === indexRootId),
                     0,
                 );
-                records = tailWritePrefix({ workspaceRoot: sourceRoot, tail: leaseRecordTail(row.leaseKey) });
+                records = tailWritePrefix({ workspaceRoot: indexRootPath, tail: leaseRecordTail(row.leaseKey) });
                 await mkdir(records, { recursive: true });
                 await lease.release();
                 return { granted, row };
             },
             undefined,
-            { sourceId, root: sourceRoot },
+            { indexRootId, root: indexRootPath },
         );
 
         const outcome = await run.result;
 
         expect(outcome).toMatchObject({
             granted: { kind: "granted", size: SMALL },
-            row: { sourceId, rootPath: sourceRoot, workKind: "profile", workId: run.caseId },
+            row: { indexRootId, rootPath: indexRootPath, workKind: "profile", workId: run.caseId },
         });
         projectView = EMPTY_PROJECT_VIEW;
-        expect(presentAt(backend.spawned, 0).session.scope).toEqual({ kind: "source", sourceId });
+        expect(presentAt(backend.spawned, 0).session.scope).toEqual({ kind: "index_root", indexRootId });
         expect(presentAt(backend.spawned, 0).spec.readMounts).toEqual({
-            ownRoot: sourceRoot,
-            sources: [{ sourceId, hostPath: join(root, "sources", sourceId, "files") }],
+            ownRoot: indexRootPath,
+            indexRoots: [{ indexRootId, hostPath: join(root, "sources", indexRootId, "files") }],
             siblings: [],
         });
         expect(
@@ -341,8 +342,8 @@ describe("a lease", () => {
                 () => "absent",
             ),
         ).toBe("present");
-        const [released] = (await readLeasesOfSource(livePool(), sourceId)).filter((each) => each.state === "released");
-        expect(released?.leaseWorkflowId.startsWith(`sandboxlease-source:${sourceId}:`)).toBe(true);
+        const [released] = (await readLeasesOfSource(livePool(), indexRootId)).filter((each) => each.state === "released");
+        expect(released?.leaseWorkflowId.startsWith(`sandboxlease-index-root:${indexRootId}:`)).toBe(true);
     }, 60_000);
 
     it("ends the leases of an owner that a host cancels, while the owner still runs", async () => {
@@ -484,25 +485,24 @@ describe("the label gate", () => {
     }, 60_000);
 
     it("ends the lease of a source at a refusal with the suspend flag, because no person resumes the profile of a source", async () => {
-        const sourceId = rig.nextWorkflowId("src-");
-        const sourceRoot = join(root, "sources", sourceId, "profile");
-        await mkdir(join(root, "sources", sourceId, "files"), { recursive: true });
+        const indexRootId = rig.nextWorkflowId("src-");
+        const indexRootPath = join(root, "sources", indexRootId, "profile");
+        await mkdir(join(root, "sources", indexRootId, "files"), { recursive: true });
         projectView = {
-            project: { sources: [{ sourceId, name: sourceId, root: { hostPath: join(root, "sources", sourceId) } }] },
+            project: { indexRoots: [{ indexRootId, name: indexRootId, root: { hostPath: join(root, "sources", indexRootId) } }] },
             siblings: [],
-            readable: { kind: "all" },
         };
         backend.refusals.push({ reason: "account_frozen", suspend: true });
-        const run = start("unused", (lease) => lease.acquire(SMALL), undefined, { sourceId, root: sourceRoot });
+        const run = start("unused", (lease) => lease.acquire(SMALL), undefined, { indexRootId, root: indexRootPath });
 
         const outcome = await run.result;
         projectView = EMPTY_PROJECT_VIEW;
 
         expect(outcome).toEqual({ kind: "refused", reason: "account_frozen" });
         expect(backend.spawned).toHaveLength(0);
-        expect((await queryPausesOfWork(livePool(), { sourceId }, run.caseId))._unsafeUnwrap()).toEqual([]);
+        expect((await queryPausesOfWork(livePool(), { indexRootId }, run.caseId))._unsafeUnwrap()).toEqual([]);
         await until(
-            async () => ((await readLeasesOfSource(livePool(), sourceId)).every((each) => each.state === "released") ? true : undefined),
+            async () => ((await readLeasesOfSource(livePool(), indexRootId)).every((each) => each.state === "released") ? true : undefined),
             "the release of the lease",
         );
     }, 60_000);

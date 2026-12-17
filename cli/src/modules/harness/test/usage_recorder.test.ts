@@ -107,7 +107,7 @@ describe("createUsageRecorder — scope maps totally", () => {
     test("the profile of a source writes the source scope, which the source list reads for the model cost", async () => {
         const { upsert, entries } = capturingUpsert();
 
-        expect((await createUsageRecorder({ upsert }).record(record({ scope: { kind: "source", sourceId: "src-3" } }))).isOk()).toBe(true);
+        expect((await createUsageRecorder({ upsert }).record(record({ scope: { kind: "index_root", indexRootId: "src-3" } }))).isOk()).toBe(true);
 
         expect(entries[0]).toMatchObject({ scopeKind: "source", scopeId: "src-3" });
         expect(Object.hasOwn(entries[0] ?? {}, "threadId")).toBe(false);

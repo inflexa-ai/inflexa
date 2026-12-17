@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
-import { forgetMigrations, withSchema } from "../../__tests__/setup/postgres.js";
+import { withSchema } from "../../__tests__/setup/postgres.js";
 import { sleep } from "../../lib/async-utils.js";
 import { presentFirst } from "../../lib/present.js";
 import { searchIndexName } from "../../workspace/search-config.js";
@@ -17,7 +17,7 @@ import { deleteSessionArtifacts, deleteSessionArtifactsUnder, upsertSessionArtif
 import type { Querier } from "../db.js";
 import {
     deleteFileIndexOfAnalysis,
-    deleteFileIndexOfSources,
+    deleteFileIndexOfIndexRoots,
     dropOldSearchTable,
     FILE_INDEX_HIT_DESCRIPTION_CHARS,
     FILE_INDEX_PAGE_ROWS,
@@ -37,28 +37,29 @@ import {
 } from "../file-index.js";
 import { initCortexState } from "../init.js";
 import { createVectorStore } from "../vector-store.js";
+import { forgetMigrationsForReplay } from "./migration-replay.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
 
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("file-index"));
-    // The row of a source in the index references the profile row of its source.
-    await pool.query("INSERT INTO cortex_source_profiles (source_id, status) SELECT unnest($1::text[]), 'pending'", [SOURCES_WITH_PROFILE]);
+    // The row of an index root in the index references the profile row of its index root.
+    await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) SELECT unnest($1::text[]), 'pending'", [INDEX_ROOTS_WITH_PROFILE]);
 });
 
 afterEach(async () => {
     await drop();
 });
 
-const SOURCES_WITH_PROFILE = ["s1", "s2", "s3", "src1", "src2"];
+const INDEX_ROOTS_WITH_PROFILE = ["s1", "s2", "s3", "src1", "src2"];
 
 const A: FileIndexOwner = { kind: "analysis", analysisId: "a", projectId: "p" };
 const B: FileIndexOwner = { kind: "analysis", analysisId: "b", projectId: "p" };
 const C: FileIndexOwner = { kind: "analysis", analysisId: "c", projectId: "p" };
 const D: FileIndexOwner = { kind: "analysis", analysisId: "d", projectId: "q" };
-const S1: FileIndexOwner = { kind: "source", sourceId: "s1" };
-const S2: FileIndexOwner = { kind: "source", sourceId: "s2" };
+const S1: FileIndexOwner = { kind: "index_root", indexRootId: "s1" };
+const S2: FileIndexOwner = { kind: "index_root", indexRootId: "s2" };
 
 function output(entry: string, embedding: readonly number[] = [1, 0, 0], more: Partial<FileIndexRow> = {}): FileIndexRow {
     return { type: "output", entry, ownerKind: "run", runId: "r1", stepId: "de", embedding, ...more };
@@ -116,10 +117,10 @@ const ENTRY_CASES: readonly (readonly [label: string, entry: string, accepted: b
 
 type StoredRow = { owner: string; project: string | null; type: string; entry: string; description: string };
 
-/** Each row with the project of its analysis, from the record of the analysis. A row of a source has no project. */
+/** Each row with the project of its analysis, from the record of the analysis. A row of an index root has no project. */
 async function stored(): Promise<StoredRow[]> {
     const { rows } = await pool.query<StoredRow>(
-        `SELECT coalesce(f.analysis_id, f.source_id) AS owner, p.project_id AS project, f.type, f.entry, f.description
+        `SELECT coalesce(f.analysis_id, f.index_root_id) AS owner, p.project_id AS project, f.type, f.entry, f.description
          FROM cortex_file_index f LEFT JOIN cortex_file_index_projects p ON p.analysis_id = f.analysis_id
          ORDER BY owner, f.type, f.entry`,
     );
@@ -187,16 +188,16 @@ describe("the checks of the table", () => {
         [{ kind: "analysis", analysisId: "project", projectId: "p" }, "cortex_file_index_projects_analysis_id_check"],
         [{ kind: "analysis", analysisId: "b", projectId: ".." }, "cortex_file_index_projects_project_id_check"],
         [{ kind: "analysis", analysisId: "b", projectId: "p/q" }, "cortex_file_index_projects_project_id_check"],
-        [{ kind: "source", sourceId: "project" }, "cortex_file_index_source_id_check"],
-        [{ kind: "source", sourceId: "s/1" }, "cortex_file_index_source_id_check"],
+        [{ kind: "index_root", indexRootId: "project" }, "cortex_file_index_index_root_id_check"],
+        [{ kind: "index_root", indexRootId: "s/1" }, "cortex_file_index_index_root_id_check"],
     ] satisfies [FileIndexOwner, string][])("refuses the owner %p", async (owner, constraint) => {
         const written = await upsertFileIndexRows(pool, owner, [{ type: "input-group", entry: "group/g", embedding: [1, 0, 0] }]);
         expect(written._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", constraint });
     });
 
-    it("refuses an owner kind on a row of a source", async () => {
+    it("refuses an owner kind on a row of an index root", async () => {
         const written = await upsertFileIndexRows(pool, S1, [output("x.csv")]);
-        expect(written._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", constraint: "cortex_file_index_source_owner_kind_check" });
+        expect(written._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", constraint: "cortex_file_index_index_root_owner_kind_check" });
     });
 
     it.each([
@@ -205,7 +206,7 @@ describe("the checks of the table", () => {
         ["'a', NULL, 'profile', 'x'", "cortex_file_index_type_check"],
         ["'z', NULL, 'output', 'x'", "cortex_file_index_analysis_id_fkey"],
     ])("refuses the owner and the type (%s)", async (values, constraint) => {
-        const inserted = pool.query(`INSERT INTO cortex_file_index (analysis_id, source_id, type, entry, embedding) VALUES (${values}, '[1,0,0]')`);
+        const inserted = pool.query(`INSERT INTO cortex_file_index (analysis_id, index_root_id, type, entry, embedding) VALUES (${values}, '[1,0,0]')`);
         await expect(inserted).rejects.toMatchObject({ constraint });
     });
 
@@ -238,7 +239,7 @@ describe("the checks of the table", () => {
 
     it("keeps the table and its rows when the migrations run again", async () => {
         await write(A, [output("runs/r1/de/output/de.csv")]);
-        await forgetMigrations(pool);
+        await forgetMigrationsForReplay(pool);
         await initCortexState(pool);
 
         expect(await stored()).toHaveLength(1);
@@ -249,9 +250,9 @@ describe("the checks of the table", () => {
         );
         expect(rows.map((row) => row.indexname)).toEqual([
             "cortex_file_index_analysis_key",
+            "cortex_file_index_index_root_key",
             "cortex_file_index_pkey",
             "cortex_file_index_projects_pkey",
-            "cortex_file_index_source_key",
             "idx_cortex_file_index_projects_project",
         ]);
         const storage = await pool.query<{ attstorage: string; reloptions: string[] }>(
@@ -359,7 +360,7 @@ describe("the writes", () => {
         ]);
     });
 
-    it("keeps the rows of two analyses and two sources with one type and one entry apart", async () => {
+    it("keeps the rows of two analyses and two index roots with one type and one entry apart", async () => {
         for (const owner of [A, B, S1, S2])
             await write(owner, [{ type: "input-group", entry: "group/g", description: `of ${owner.kind}`, embedding: [1, 0, 0] }]);
         await write(S1, [{ type: "input-group", entry: "group/g", description: "again", embedding: [1, 0, 0] }]);
@@ -369,7 +370,7 @@ describe("the writes", () => {
             ["a", "p", "again"],
             ["b", "p", "of analysis"],
             ["s1", null, "again"],
-            ["s2", null, "of source"],
+            ["s2", null, "of index_root"],
         ]);
     });
 
@@ -613,7 +614,7 @@ describe("the replace of the profile rows of an owner", () => {
 
     it.each([
         ["an analysis", A],
-        ["a source", S1],
+        ["an index root", S1],
     ] satisfies [string, FileIndexOwner][])(
         "keeps no row of an older replace that writes a page after a newer replace of %s ended with no row",
         async (_label, owner) => {
@@ -637,8 +638,8 @@ describe("the replace of the profile rows of an owner", () => {
         },
     );
 
-    it("writes nothing for a source that has no profile row, and gives the error of the start", async () => {
-        const replaced = await replaceFileIndexProfile(pool, { kind: "source", sourceId: "gone" }, [[group("group/g")]]);
+    it("writes nothing for an index root that has no profile row, and gives the error of the start", async () => {
+        const replaced = await replaceFileIndexProfile(pool, { kind: "index_root", indexRootId: "gone" }, [[group("group/g")]]);
 
         expect(replaced._unsafeUnwrapErr()).toMatchObject({ op: "fileIndex.replaceProfile.start" });
         expect(await stored()).toEqual([]);
@@ -686,10 +687,10 @@ describe("the replace of the profile rows of an owner", () => {
 });
 
 describe("the delete of the rows of an owner and the move of an analysis", () => {
-    it("deletes the rows of an analysis and of a set of sources, and no other row", async () => {
+    it("deletes the rows of an analysis and of a set of index roots, and no other row", async () => {
         await write(A, [output("x.csv"), group("group/g")]);
         await write(B, [output("x.csv")]);
-        for (const owner of [S1, S2, { kind: "source", sourceId: "s3" } as const]) await write(owner, [group("group/g")]);
+        for (const owner of [S1, S2, { kind: "index_root", indexRootId: "s3" } as const]) await write(owner, [group("group/g")]);
         const counted = countingQuerier(pool);
         const rowsOfA = async (): Promise<number> =>
             presentFirst((await pool.query<{ rows: number }>("SELECT count(*)::int AS rows FROM cortex_file_index WHERE analysis_id = 'a'")).rows).rows;
@@ -697,8 +698,8 @@ describe("the delete of the rows of an owner and the move of an analysis", () =>
         expect(await rowsOfA()).toBe(2);
         (await deleteFileIndexOfAnalysis(counted.querier, "a"))._unsafeUnwrap();
         expect(await rowsOfA()).toBe(0);
-        expect((await deleteFileIndexOfSources(counted.querier, ["s1", "s3", "missing"]))._unsafeUnwrap()).toBe(2);
-        expect((await deleteFileIndexOfSources(counted.querier, []))._unsafeUnwrap()).toBe(0);
+        expect((await deleteFileIndexOfIndexRoots(counted.querier, ["s1", "s3", "missing"]))._unsafeUnwrap()).toBe(2);
+        expect((await deleteFileIndexOfIndexRoots(counted.querier, []))._unsafeUnwrap()).toBe(0);
         (await deleteFileIndexOfAnalysis(counted.querier, "a"))._unsafeUnwrap();
         expect(counted.calls()).toBe(3);
         expect((await stored()).map((row) => row.owner)).toEqual(["b", "s2"]);
@@ -714,15 +715,15 @@ describe("the delete of the rows of an owner and the move of an analysis", () =>
         expect((await stored()).map((row) => row.owner)).toEqual(["b"]);
     });
 
-    it("deletes with the profile row of a source each row that references it, and refuses a row of a source that has no profile row", async () => {
+    it("deletes with the profile row of an index root each row that references it, and refuses a row of an index root that has no profile row", async () => {
         await write(S1, [group("group/g"), group("group/h")]);
         await write(S2, [group("group/g")]);
 
-        await pool.query("DELETE FROM cortex_source_profiles WHERE source_id = 's1'");
+        await pool.query("DELETE FROM cortex_index_root_profiles WHERE index_root_id = 's1'");
 
         expect((await stored()).map((row) => row.owner)).toEqual(["s2"]);
         const refused = await upsertFileIndexRows(pool, S1, [group("group/g")]);
-        expect(refused._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", constraint: "cortex_file_index_source_id_fkey" });
+        expect(refused._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", constraint: "cortex_file_index_index_root_id_fkey" });
     });
 
     it("moves an analysis to another project with one statement, and moves nothing the second time", async () => {
@@ -932,9 +933,12 @@ describe("the delete of the rows of the session files", () => {
 });
 
 describe("the search over the reach of a view", () => {
-    function reachOfA(readable: Extract<FileIndexReach, { kind: "analysis" }>["readable"], sourceIds: readonly string[] = ["s1"]): FileIndexReach {
-        return { kind: "analysis", projectId: "p", analysisId: "a", readable, sourceIds };
+    function reachOf(analysisId: string, projectId: string, indexRootIds: readonly string[] = []): FileIndexReach {
+        return { kind: "analysis", projectId, analysisId, indexRootIds };
     }
+
+    const OF_A = reachOf("a", "p", ["s1"]);
+    const OF_D = reachOf("d", "q");
 
     function query(reach: FileIndexReach, more: Partial<FileIndexQuery> = {}): FileIndexQuery {
         return { reach, vector: [1, 0, 0], text: "", limit: 50, ...more };
@@ -942,7 +946,7 @@ describe("the search over the reach of a view", () => {
 
     async function owners(q: FileIndexQuery): Promise<string[]> {
         const hits = (await searchFileIndex(pool, q))._unsafeUnwrap().hits;
-        return [...new Set(hits.map((hit) => (hit.owner.kind === "analysis" ? hit.owner.analysisId : hit.owner.sourceId)))].sort();
+        return [...new Set(hits.map((hit) => (hit.owner.kind === "analysis" ? hit.owner.analysisId : hit.owner.indexRootId)))].sort();
     }
 
     beforeEach(async () => {
@@ -950,59 +954,43 @@ describe("the search over the reach of a view", () => {
         for (const owner of [S1, S2]) await write(owner, [group("group/g")]);
     });
 
-    it("reads the own rows, each analysis of the project, and the sources of the view with the set all", async () => {
-        expect(await owners(query(reachOfA({ kind: "all" })))).toEqual(["a", "b", "c", "s1"]);
+    it("reads the own rows, each analysis of the project, and the index roots of the view", async () => {
+        expect(await owners(query(OF_A))).toEqual(["a", "b", "c", "s1"]);
     });
 
-    it("leaves out the analyses that the set allExcept names", async () => {
-        expect(await owners(query(reachOfA({ kind: "allExcept", analysisIds: ["c"] })))).toEqual(["a", "b", "s1"]);
+    it("reads each analysis of the selected project and no analysis of another project", async () => {
+        expect(await owners(query(reachOf("a", "p")))).toEqual(["a", "b", "c"]);
+        expect(await owners(query(reachOf("b", "p")))).toEqual(["a", "b", "c"]);
+        expect(await owners(query(OF_D))).toEqual(["d"]);
     });
 
-    it("keeps the own rows when the set allExcept names the own analysis", async () => {
-        expect(await owners(query(reachOfA({ kind: "allExcept", analysisIds: ["a", "b"] })))).toEqual(["a", "c", "s1"]);
-    });
-
-    it("reads only the analyses that the set only names", async () => {
-        expect(await owners(query(reachOfA({ kind: "only", analysisIds: ["b", "d"] })))).toEqual(["a", "b", "s1"]);
-    });
-
-    it("reads only the own rows with an empty set only and no project part", async () => {
-        expect(await owners(query(reachOfA({ kind: "only", analysisIds: [] }, [])))).toEqual(["a"]);
-    });
-
-    it("reads the rows of its source only for a source scope", async () => {
-        expect(await owners(query({ kind: "source", sourceId: "s2" }))).toEqual(["s2"]);
+    it("reads the rows of its index root only for an index root scope", async () => {
+        expect(await owners(query({ kind: "index_root", indexRootId: "s2" }))).toEqual(["s2"]);
     });
 
     it("gives no row of a moved analysis in its old project, and gives them in its new project", async () => {
         (await moveFileIndexOfAnalysis(pool, "b", "q"))._unsafeUnwrap();
 
-        expect(await owners(query(reachOfA({ kind: "all" })))).toEqual(["a", "c", "s1"]);
-        expect(await owners(query({ kind: "analysis", projectId: "q", analysisId: "d", readable: { kind: "all" }, sourceIds: [] }))).toEqual(["b", "d"]);
+        expect(await owners(query(OF_A))).toEqual(["a", "c", "s1"]);
+        expect(await owners(query(OF_D))).toEqual(["b", "d"]);
     });
 
-    it("keeps a moved analysis in its new project for each readable set after a writer with the old project writes its rows", async () => {
+    it("keeps a moved analysis in its new project after a writer with the old project writes its rows", async () => {
         (await moveFileIndexOfAnalysis(pool, "b", "q"))._unsafeUnwrap();
         await write(B, [output("runs/r1/de/output/late.csv")]);
-        const ofD = (readable: Extract<FileIndexReach, { kind: "analysis" }>["readable"]): FileIndexQuery =>
-            query({ kind: "analysis", projectId: "q", analysisId: "d", readable, sourceIds: [] });
 
-        expect(await owners(query(reachOfA({ kind: "all" })))).toEqual(["a", "c", "s1"]);
-        expect(await owners(query(reachOfA({ kind: "allExcept", analysisIds: ["c"] })))).toEqual(["a", "s1"]);
-        expect(await owners(query(reachOfA({ kind: "only", analysisIds: ["b", "c"] })))).toEqual(["a", "c", "s1"]);
-        expect(await owners(ofD({ kind: "all" }))).toEqual(["b", "d"]);
-        expect(await owners(ofD({ kind: "only", analysisIds: ["b"] }))).toEqual(["b", "d"]);
-        expect(await owners(ofD({ kind: "allExcept", analysisIds: ["b"] }))).toEqual(["d"]);
+        expect(await owners(query(OF_A))).toEqual(["a", "c", "s1"]);
+        expect(await owners(query(OF_D))).toEqual(["b", "d"]);
     });
 
     it("gives an exact match on a column name first, then a match on the path, then the cosine rank", async () => {
-        await write(A, [
+        await write(D, [
             output("runs/r1/de/output/near.csv", [1, 0, 0]),
             output("runs/r1/de/output/table.csv", [0, 0, 1], { columns: ["gene", "PADJ"] }),
             output("runs/r1/padj/output/plot.png", [0, 1, 0], { stepId: "padj" }),
         ]);
 
-        const hits = (await searchFileIndex(pool, query(reachOfA({ kind: "only", analysisIds: [] }, []), { text: "padj", limit: 3 })))._unsafeUnwrap().hits;
+        const hits = (await searchFileIndex(pool, query(OF_D, { text: "padj", limit: 3 })))._unsafeUnwrap().hits;
 
         expect(hits.map((hit) => [hit.entry, hit.match])).toEqual([
             ["runs/r1/de/output/table.csv", "column"],
@@ -1013,9 +1001,9 @@ describe("the search over the reach of a view", () => {
     });
 
     it("matches a part of the path with no regard to case, and gives no row twice", async () => {
-        await write(A, [output("runs/r1/de/output/Volcano.PNG", [0, 1, 0])]);
+        await write(D, [output("runs/r1/de/output/Volcano.PNG", [0, 1, 0])]);
 
-        const hits = (await searchFileIndex(pool, query(reachOfA({ kind: "only", analysisIds: [] }, []), { text: "volcano.png" })))._unsafeUnwrap().hits;
+        const hits = (await searchFileIndex(pool, query(OF_D, { text: "volcano.png" })))._unsafeUnwrap().hits;
 
         expect(hits.map((hit) => [hit.entry, hit.match])).toEqual([
             ["runs/r1/de/output/Volcano.PNG", "path"],
@@ -1024,8 +1012,8 @@ describe("the search over the reach of a view", () => {
     });
 
     it("leaves out a raw row unless the call asks for raw rows", async () => {
-        await write(A, [output("runs/r1/de/logs/run.log", [1, 0, 0], { tier: "raw" }), output("runs/r1/de/scripts/de.R", [1, 0, 0], { tier: "supporting" })]);
-        const reach = reachOfA({ kind: "only", analysisIds: [] }, []);
+        await write(D, [output("runs/r1/de/logs/run.log", [1, 0, 0], { tier: "raw" }), output("runs/r1/de/scripts/de.R", [1, 0, 0], { tier: "supporting" })]);
+        const reach = OF_D;
 
         const entries = async (includeRaw: boolean): Promise<string[]> =>
             (await searchFileIndex(pool, query(reach, { text: "run log", includeRaw })))._unsafeUnwrap().hits.map((hit) => hit.entry);
@@ -1036,13 +1024,13 @@ describe("the search over the reach of a view", () => {
     });
 
     it("filters by type", async () => {
-        expect(await owners(query(reachOfA({ kind: "all" }), { types: ["input-group"] }))).toEqual(["s1"]);
+        expect(await owners(query(OF_A, { types: ["input-group"] }))).toEqual(["s1"]);
     });
 
     it("leaves out a row of another embedding width", async () => {
-        await write(A, [output("runs/r1/de/output/wide.csv", [1, 0, 0, 0], { columns: ["padj"] })]);
+        await write(D, [output("runs/r1/de/output/wide.csv", [1, 0, 0, 0], { columns: ["padj"] })]);
 
-        const hits = (await searchFileIndex(pool, query(reachOfA({ kind: "only", analysisIds: [] }, []), { text: "padj" })))._unsafeUnwrap().hits;
+        const hits = (await searchFileIndex(pool, query(OF_D, { text: "padj" })))._unsafeUnwrap().hits;
 
         expect(hits.map((hit) => hit.entry)).toEqual(["runs/r1/de/output/de.csv"]);
     });
@@ -1062,7 +1050,7 @@ describe("the search over the reach of a view", () => {
             }),
         ]);
 
-        const hits = (await searchFileIndex(pool, query(reachOfA({ kind: "only", analysisIds: ["b"] }, []))))._unsafeUnwrap().hits;
+        const hits = (await searchFileIndex(pool, query(reachOf("a", "p"))))._unsafeUnwrap().hits;
         const ofB = hits.find((hit) => hit.owner.kind === "analysis" && hit.owner.analysisId === "b");
         if (ofB === undefined) throw new Error("no hit of b");
         const { score, ...facts } = ofB;
@@ -1088,16 +1076,16 @@ describe("the search over the reach of a view", () => {
         });
     });
 
-    it("gives the details of a pattern row and its source", async () => {
-        const hits = (await searchFileIndex(pool, query({ kind: "source", sourceId: "s1" })))._unsafeUnwrap().hits;
+    it("gives the details of a pattern row and its index root", async () => {
+        const hits = (await searchFileIndex(pool, query({ kind: "index_root", indexRootId: "s1" })))._unsafeUnwrap().hits;
 
-        expect(hits.map((hit) => [hit.owner, hit.entry, hit.details])).toEqual([[{ kind: "source", sourceId: "s1" }, "group/g", { count: 2 }]]);
+        expect(hits.map((hit) => [hit.owner, hit.entry, hit.details])).toEqual([[{ kind: "index_root", indexRootId: "s1" }, "group/g", { count: 2 }]]);
     });
 
     it("sends one statement, and ranks up to the limit", async () => {
         const counted = countingQuerier(pool);
 
-        const hits = (await searchFileIndex(counted.querier, query(reachOfA({ kind: "all" }), { text: "de", limit: 2 })))._unsafeUnwrap().hits;
+        const hits = (await searchFileIndex(counted.querier, query(OF_A, { text: "de", limit: 2 })))._unsafeUnwrap().hits;
 
         expect(hits).toHaveLength(2);
         expect(counted.calls()).toBe(1);
@@ -1106,8 +1094,8 @@ describe("the search over the reach of a view", () => {
     it("counts each row that it ranks past the limit, with the filter of the rank, and counts no row of an empty reach", async () => {
         await write(A, [output("runs/r1/de/logs/run.log", [1, 0, 0], { tier: "raw" }), output("runs/r1/de/output/wide.csv", [1, 0, 0, 0])]);
 
-        const searched = (await searchFileIndex(pool, query(reachOfA({ kind: "all" }), { text: "de", limit: 1 })))._unsafeUnwrap();
-        const empty = (await searchFileIndex(pool, query({ kind: "source", sourceId: "s9" })))._unsafeUnwrap();
+        const searched = (await searchFileIndex(pool, query(OF_A, { text: "de", limit: 1 })))._unsafeUnwrap();
+        const empty = (await searchFileIndex(pool, query({ kind: "index_root", indexRootId: "s9" })))._unsafeUnwrap();
 
         expect(searched.hits).toHaveLength(1);
         expect(searched.ranked).toBe(4);

@@ -4,6 +4,7 @@ import { withSchema } from "../../__tests__/setup/postgres.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { loadAnalysisEntries } from "../../memory/postgres-store.js";
 import { initCortexState } from "../init.js";
+import { forgetMigrationsFrom } from "./migration-replay.js";
 
 const MIGRATION = "20261217120000_add_the_memory_module_tables";
 
@@ -31,7 +32,7 @@ it("copies legacy working memory and its run citations once at cutover", async (
             JSON.stringify(malformed),
         ]);
         const migrate = async (): Promise<void> => {
-            await pool.query("DELETE FROM cortex_migration WHERE name = $1", [MIGRATION]);
+            await forgetMigrationsFrom(pool, MIGRATION);
             await initCortexState(pool);
         };
 

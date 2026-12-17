@@ -273,7 +273,7 @@ function recordingSeams(calls: string[]): BootSeams {
                             }),
                         sandboxStep: () => Promise.resolve({ status: "complete", durationMs: 0, finishReason: null, error: null }),
                         dataProfile: async () => {},
-                        sourceProfile: async () => {},
+                        indexRootProfile: async () => {},
                         extractValues: () => Promise.resolve(ok({})),
                         deriveTableExec: () =>
                             Promise.resolve(
@@ -295,9 +295,9 @@ function recordingSeams(calls: string[]): BootSeams {
                     // The offline boot approves no plan, thus the stand-in refuses every thread.
                     approvePlan: () => errAsync({ type: "thread_not_found" }),
                     // The offline boot profiles no source.
-                    triggerSourceProfile: () => errAsync({ kind: "launch_failed", cause: new Error("the offline boot profiles no source") }),
-                    removeSourceProfiles: () => okAsync(undefined),
-                    reconcileSourceProfiles: () => okAsync([]),
+                    triggerIndexRootProfile: () => errAsync({ kind: "launch_failed", cause: new Error("the offline boot profiles no source") }),
+                    removeIndexRootProfiles: () => okAsync(undefined),
+                    reconcileIndexRootProfiles: () => okAsync([]),
                     // The offline boot indexes no file, thus no row moves.
                     moveFileIndexToProject: () => okAsync(false),
                     // The offline boot opens no MCP connection, thus there is nothing to close.
@@ -1501,18 +1501,20 @@ describe("the source scope of the run authorizer and of the farm", () => {
     test("a source scope runs as the user of the source profile, and an analysis scope as the local user", async () => {
         const authorizer = cliRunAuthorizer();
 
-        const source = (await authorizer.authorize({ auth: makeLocalAuth(), scope: { kind: "source", sourceId: "s1" }, provenance, frame }))._unsafeUnwrap();
+        const source = (
+            await authorizer.authorize({ auth: makeLocalAuth(), scope: { kind: "index_root", indexRootId: "s1" }, provenance, frame })
+        )._unsafeUnwrap();
         const analysis = (
             await authorizer.authorize({ auth: makeLocalAuth(), scope: { kind: "analysis", analysisId: "a1", projectId: "p1" }, provenance, frame })
         )._unsafeUnwrap();
 
         expect(source.identity).toEqual({ user: SOURCE_PROFILE_USER, org: "local" });
-        expect(source.scope).toEqual({ kind: "source", sourceId: "s1" });
+        expect(source.scope).toEqual({ kind: "index_root", indexRootId: "s1" });
         expect(analysis.identity).toEqual({ user: "local", org: "local" });
     });
 
     test("a source has the farm source-{id} in each channel, and an analysis keeps its id", () => {
-        expect(farmIdOf({ resourceType: "source", resourceId: "s1" })).toBe("source-s1");
+        expect(farmIdOf({ resourceType: "index_root", resourceId: "s1" })).toBe("source-s1");
         expect(farmIdOf({ resourceType: "analysis", resourceId: "a1" })).toBe("a1");
     });
 });

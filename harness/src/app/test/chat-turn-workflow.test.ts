@@ -681,9 +681,8 @@ describe("a chat turn as a workflow", () => {
         const scripted = scriptedModel([reply([text("One.")]), reply([text("Two.")])]);
         provider = scripted.provider;
         projectView = {
-            project: { sources: [{ sourceId: "s1", name: "Raw reads", root: { hostPath: "/sources/s1" } }] },
+            project: { indexRoots: [{ indexRootId: "s1", name: "Raw reads", root: { hostPath: "/sources/s1" } }] },
             siblings: [{ analysisId: "B", name: "Cohort B" }],
-            readable: { kind: "all" },
         };
         try {
             await readAll(await startTurn(`thread-${rig.nextWorkflowId()}`));

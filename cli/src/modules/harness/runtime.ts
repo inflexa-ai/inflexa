@@ -227,7 +227,7 @@ export type HarnessRuntime = {
     /** The run canceler of the core runtime. It ends the sandbox leases of a canceled run at once. */
     readonly runCanceler: RunCanceler;
     /** The profile of a source (contract H2): the trigger after a change of its staged files, the removal at its delete, and the reconcile at the start. */
-    readonly sourceProfiles: Pick<CoreRuntime, "triggerSourceProfile" | "removeSourceProfiles" | "reconcileSourceProfiles">;
+    readonly sourceProfiles: Pick<CoreRuntime, "triggerIndexRootProfile" | "removeIndexRootProfiles" | "reconcileIndexRootProfiles">;
     /** Moves the rows of an analysis in the file index to its new project, for a move outside a turn. */
     readonly moveFileIndexToProject: CoreRuntime["moveFileIndexToProject"];
     /**
@@ -836,7 +836,7 @@ export function cliRunAuthorizer(): RunAuthorizer {
     return {
         ...local,
         authorize: (input) =>
-            local.authorize(input).map((session) => (input.scope.kind === "source" ? { ...session, identity: { user: SOURCE_PROFILE_USER, org: "local" } } : session)),
+            local.authorize(input).map((session) => (input.scope.kind === "index_root" ? { ...session, identity: { user: SOURCE_PROFILE_USER, org: "local" } } : session)),
     };
 }
 
@@ -848,7 +848,7 @@ export function farmIdOf(resource: ResourceCoordinates): string {
     switch (resource.resourceType) {
         case "analysis":
             return resource.resourceId;
-        case "source":
+        case "index_root":
             return `source-${resource.resourceId}`;
         default: {
             const exhaustive: never = resource.resourceType;
@@ -1618,9 +1618,9 @@ async function bootHarnessRuntimeOnce(
             runs: core.runs,
             runCanceler: core.runCanceler,
             sourceProfiles: {
-                triggerSourceProfile: core.triggerSourceProfile,
-                removeSourceProfiles: core.removeSourceProfiles,
-                reconcileSourceProfiles: core.reconcileSourceProfiles,
+                triggerIndexRootProfile: core.triggerIndexRootProfile,
+                removeIndexRootProfiles: core.removeIndexRootProfiles,
+                reconcileIndexRootProfiles: core.reconcileIndexRootProfiles,
             },
             moveFileIndexToProject: core.moveFileIndexToProject,
             // The connection's identity the boot resolved — surfaced by the status UI, immutable across

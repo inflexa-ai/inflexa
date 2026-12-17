@@ -485,10 +485,10 @@ export function renderWorkspace(frame: WorkspaceFrame): string {
 }
 
 /** The workspace of the profile of a source: its writable scratch, and the staged files of the source. */
-export function renderSourceWorkspace(frame: { readonly sourceId: string; readonly workingDir: string }): string {
+export function renderIndexRootWorkspace(frame: { readonly indexRootId: string; readonly workingDir: string }): string {
     return section(
         "Workspace",
-        bullets([`Working directory (writable, your cwd): \`${frame.workingDir}\``, `Source files (read-only): \`/project/${frame.sourceId}/\`.`]),
+        bullets([`Working directory (writable, your cwd): \`${frame.workingDir}\``, `Index root files (read-only): \`/project/${frame.indexRootId}/\`.`]),
     );
 }
 

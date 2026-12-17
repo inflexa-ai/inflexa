@@ -4,10 +4,10 @@
  * Dependency-bearing factory (see the harness-durable-runtime spec): the pool, the `EmbeddingProvider`, and the
  * `ReadAccess` are captured at construction; `execute` closes over them — no ambient lookups, no global pool accessor.
  *
- * An analysis session reads its own rows, the rows of each other analysis of its project that the readable set of its
- * view holds, and the rows of the sources of its view. A source session reads the rows of its source. `ReadAccess`
- * decides each hit with no byte read: it asks the port for the analyses of the hits that the list of the view does not
- * name, it drops each hit whose analysis the view does not name, and it gives the marker of a hit of another analysis.
+ * An analysis session reads its own rows, the rows of each other analysis of its project, and the rows of the index
+ * roots of its view. An index root session reads the rows of its index root. `ReadAccess` decides each hit with no byte
+ * read: it asks the port for the analyses of the hits that the list of the view does not name, it drops each hit whose
+ * analysis the view does not name, and it gives the marker of a hit of another analysis.
  */
 
 import { ok, okAsync, type ResultAsync } from "neverthrow";
@@ -39,10 +39,10 @@ const PATTERN_TYPES: ReadonlySet<FileIndexType> = new Set(["input-group", "input
 export type WorkspaceSearchHit = {
     /** The path that the read tools take. Absent on a pattern. */
     readonly path?: string;
-    /** The key of a pattern over many files, with the analysis or the source of its profile. */
+    /** The key of a pattern over many files, with the analysis or the index root of its profile. */
     readonly pattern?: string;
     readonly analysisId?: string;
-    readonly sourceId?: string;
+    readonly indexRootId?: string;
     readonly type: FileIndexType;
     readonly match: FileIndexMatch;
     readonly score: number;
@@ -82,34 +82,33 @@ const WorkspaceSearchInputSchema = z.object({
 /** The rows that the view of a session holds. */
 function reachOf(readAccess: ReadAccess, session: AgentSession): ResultAsync<FileIndexReach, ProjectViewFailure> {
     const scope = session.scope;
-    if (scope.kind === "source") return okAsync({ kind: "source", sourceId: scope.sourceId });
+    if (scope.kind === "index_root") return okAsync({ kind: "index_root", indexRootId: scope.indexRootId });
     return readAccess.view(session).map((view) => ({
         kind: "analysis",
         projectId: scope.projectId,
         analysisId: scope.analysisId,
-        readable: view.readable,
-        sourceIds: (view.project?.sources ?? []).map((source) => source.sourceId),
+        indexRootIds: view.project.indexRoots.map((indexRoot) => indexRoot.indexRootId),
     }));
 }
 
 /** The owner of the rows of a reach, as the fields of a log record. */
 function reachFields(reach: FileIndexReach): LogFields {
-    return reach.kind === "source" ? { sourceId: reach.sourceId } : { projectId: reach.projectId, analysisId: reach.analysisId };
+    return reach.kind === "index_root" ? { indexRootId: reach.indexRootId } : { projectId: reach.projectId, analysisId: reach.analysisId };
 }
 
 /** The path that decides a hit: the file of a row, or the root of the owner of a pattern. */
 function decidedPathOf(hit: FileIndexHit): string {
-    const root = hit.owner.kind === "analysis" ? `/${hit.owner.analysisId}` : `${PROJECT_ROOT}/${hit.owner.sourceId}`;
+    const root = hit.owner.kind === "analysis" ? `/${hit.owner.analysisId}` : `${PROJECT_ROOT}/${hit.owner.indexRootId}`;
     return PATTERN_TYPES.has(hit.type) ? root : `${root}/${hit.entry}`;
 }
 
 function hitView(hit: FileIndexHit, decided: Extract<ReadDecision, { kind: "ok" }>): WorkspaceSearchHit {
     const pattern = PATTERN_TYPES.has(hit.type);
-    const place: Pick<WorkspaceSearchHit, "path" | "pattern" | "analysisId" | "sourceId"> = !pattern
+    const place: Pick<WorkspaceSearchHit, "path" | "pattern" | "analysisId" | "indexRootId"> = !pattern
         ? { path: decided.canonical }
         : hit.owner.kind === "analysis"
           ? { pattern: hit.entry, analysisId: hit.owner.analysisId }
-          : { pattern: hit.entry, sourceId: hit.owner.sourceId };
+          : { pattern: hit.entry, indexRootId: hit.owner.indexRootId };
     return {
         ...place,
         type: hit.type,
@@ -168,14 +167,41 @@ export function createWorkspaceSearchTool(
             if (!vector) return ok({ results: [] });
 
             const reach = unwrapOrThrow(await reachOf(readAccess, ctx.session));
-            const { hits, ranked } = unwrapOrThrow(
-                await searchFileIndex(pool, { reach, vector, text: query, limit, includeRaw, types: type === undefined ? undefined : [type] }),
+            const ownAnalysisId = reach.kind === "analysis" ? reach.analysisId : undefined;
+            const types = type === undefined ? undefined : [type];
+            const first = unwrapOrThrow(await searchFileIndex(pool, { reach, vector, text: query, limit, includeRaw, types }));
+            if (first.ranked > rowBound) {
+                logger.warn(`a search ranks more rows than the bound of ${rowBound}`, { rows: first.ranked, ...reachFields(reach) });
+            }
+            const firstDecisions = unwrapOrThrow(await readAccess.allows(ctx.session, first.hits.map(decidedPathOf)));
+            const firstResults: WorkspaceSearchHit[] = [];
+            const unavailableSiblings = new Set<string>();
+            for (let index = 0; index < first.hits.length; index++) {
+                const hit = first.hits[index];
+                const decided = firstDecisions[index];
+                if (hit === undefined) continue;
+                if (decided?.kind === "ok") {
+                    firstResults.push(hitView(hit, decided));
+                } else if (
+                    decided?.kind === "out_of_scope" &&
+                    hit.owner.kind === "analysis" &&
+                    hit.owner.analysisId !== ownAnalysisId &&
+                    !hit.entry.startsWith(".")
+                ) {
+                    unavailableSiblings.add(hit.owner.analysisId);
+                }
+            }
+            if (firstResults.length === first.hits.length || first.hits.length < limit || unavailableSiblings.size === 0) {
+                return ok({ results: firstResults });
+            }
+            // At most one refill excluding unavailable sibling analyses so a single search stays bounded to two queries.
+            const refilled = unwrapOrThrow(
+                await searchFileIndex(pool, { reach, vector, text: query, limit, includeRaw, types, excludeAnalysisIds: [...unavailableSiblings] }),
             );
-            if (ranked > rowBound) logger.warn(`a search ranks more rows than the bound of ${rowBound}`, { rows: ranked, ...reachFields(reach) });
-            const decisions = unwrapOrThrow(await readAccess.allows(ctx.session, hits.map(decidedPathOf)));
+            const refilledDecisions = unwrapOrThrow(await readAccess.allows(ctx.session, refilled.hits.map(decidedPathOf)));
             return ok({
-                results: hits.flatMap((hit, index) => {
-                    const decided = decisions[index];
+                results: refilled.hits.flatMap((hit, index) => {
+                    const decided = refilledDecisions[index];
                     return decided?.kind === "ok" ? [hitView(hit, decided)] : [];
                 }),
             });

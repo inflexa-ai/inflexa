@@ -136,8 +136,8 @@ export type MountPlan = {
     recordsPath: string;
     /** The workspace-relative source of the records mount. */
     recordTail: string;
-    /** Each source, read-only at `/project/{sourceId}`, in the order of the view, at most {@link MAX_MOUNTED_SOURCES}. */
-    sourceMounts: readonly { readonly sourceId: string; readonly hostPath: string; readonly containerPath: string }[];
+    /** Each index root, read-only at `/project/{indexRootId}`, in the order of the view, at most {@link MAX_MOUNTED_INDEX_ROOTS}. */
+    indexRootMounts: readonly { readonly indexRootId: string; readonly hostPath: string; readonly containerPath: string }[];
     /**
      * Each other analysis, read-only at `/{analysisId}`, with an empty read-only directory over its `.sandbox`, which
      * holds its exec records. A tree with no `.sandbox` has no `privatePath`: its read-only mount gives no mountpoint.
@@ -180,9 +180,9 @@ const IMAGE_ROOT_DIRS = [
     "workspace",
 ];
 
-/** The sources that one sandbox mounts at most. The project map states the count of the others. */
-export const MAX_MOUNTED_SOURCES = 64;
-/** The container path of the project files: one directory for each source of the view. */
+/** The index roots that one sandbox mounts at most. The project map states the count of the others. */
+export const MAX_MOUNTED_INDEX_ROOTS = 64;
+/** The container path of the project files: one directory for each index root of the view. */
 export const PROJECT_CONTAINER_PATH = "/project";
 
 /** K8s `subPath` strings into the session PVC. No leading or trailing slash. */
@@ -299,7 +299,7 @@ function libStoreEnv(toolchainSource: ToolchainSource | undefined, cache: boolea
     return env;
 }
 
-export function buildMountPlan(coords: MountPlanCoords, stores: MountPlanStores, readMounts: Pick<SandboxReadMounts, "sources" | "siblings">): MountPlan {
+export function buildMountPlan(coords: MountPlanCoords, stores: MountPlanStores, readMounts: Pick<SandboxReadMounts, "indexRoots" | "siblings">): MountPlan {
     const { analysisId } = coords;
     // `analysisId` becomes the RO mount point `/{analysisId}` even in read-only
     // mode (where `stepTail` — which validates runId/stepId — is not reached).
@@ -311,16 +311,16 @@ export function buildMountPlan(coords: MountPlanCoords, stores: MountPlanStores,
     const recordTail = assertSafeTail(coords.recordTail, "recordTail").join("/");
     // An id is a mount point, thus each id runs the safe-id rule. A sibling never takes the own tree, the project root,
     // or a directory of the image, and an id mounts once.
-    const sourceIds = new Set<string>();
-    const sourceMounts = readMounts.sources
-        .filter((source) => {
-            assertSafeId(source.sourceId, "sourceId");
-            if (sourceIds.has(source.sourceId)) return false;
-            sourceIds.add(source.sourceId);
+    const indexRootIds = new Set<string>();
+    const indexRootMounts = readMounts.indexRoots
+        .filter((indexRoot) => {
+            assertSafeId(indexRoot.indexRootId, "indexRootId");
+            if (indexRootIds.has(indexRoot.indexRootId)) return false;
+            indexRootIds.add(indexRoot.indexRootId);
             return true;
         })
-        .slice(0, MAX_MOUNTED_SOURCES)
-        .map((source) => ({ ...source, containerPath: `${PROJECT_CONTAINER_PATH}/${source.sourceId}` }));
+        .slice(0, MAX_MOUNTED_INDEX_ROOTS)
+        .map((indexRoot) => ({ ...indexRoot, containerPath: `${PROJECT_CONTAINER_PATH}/${indexRoot.indexRootId}` }));
     const siblingIds = new Set<string>([analysisId, PROJECT_CONTAINER_PATH.slice(1), ...IMAGE_ROOT_DIRS]);
     const siblingMounts = readMounts.siblings
         .filter((sibling) => {
@@ -335,7 +335,11 @@ export function buildMountPlan(coords: MountPlanCoords, stores: MountPlanStores,
             containerPath: `/${sibling.analysisId}`,
             privatePath: sibling.hasPrivateDir ? `/${sibling.analysisId}/${HARNESS_PRIVATE_DIR}` : undefined,
         }));
-    const watched = [readonlyTreePath, ...(sourceMounts.length > 0 ? [PROJECT_CONTAINER_PATH] : []), ...siblingMounts.map((sibling) => sibling.containerPath)];
+    const watched = [
+        readonlyTreePath,
+        ...(indexRootMounts.length > 0 ? [PROJECT_CONTAINER_PATH] : []),
+        ...siblingMounts.map((sibling) => sibling.containerPath),
+    ];
     const env: Record<string, string> = { PROVENANCE_WATCH_DIRS: watched.join(","), EXEC_RECORD_DIR: EXEC_RECORDS_CONTAINER_PATH };
     if (stores.libs) Object.assign(env, libStoreEnv(stores.toolchainSource, cache));
 
@@ -349,7 +353,7 @@ export function buildMountPlan(coords: MountPlanCoords, stores: MountPlanStores,
         refsPath: stores.refs ? REFS_CONTAINER_PATH : undefined,
         recordsPath: EXEC_RECORDS_CONTAINER_PATH,
         recordTail,
-        sourceMounts,
+        indexRootMounts,
         siblingMounts,
         env,
     };

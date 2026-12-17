@@ -40,19 +40,19 @@ const ACTIVE_WORKFLOW_STATUSES = new Set(["PENDING", "ENQUEUED", "RUNNING"]);
 
 export type ReconcileDecision = "leave" | "remove" | "remove-if-dead";
 
-/** The last segment of the host root of each source lease: the profile tree of its source. */
-const SOURCE_LEASE_ROOT_TAIL = "/profile";
+/** The last segment of the host root of each index root lease: the profile tree of its index root. */
+const INDEX_ROOT_LEASE_ROOT_TAIL = "/profile";
 
 /**
  * The host directory of the exec records of a lease. A lease of an analysis resolves the root of its analysis. A lease
- * of a source has no session to resolve its root, thus it takes the root that its row records, and that root must be
- * the profile tree of a source, the same as the check of the row.
+ * of an index root has no session to resolve its root, thus it takes the root that its row records, and that root must
+ * be the profile tree of an index root, the same as the check of the row.
  */
 export async function leaseRecordsDirOf(lease: LeaseOwner & { readonly leaseKey: string }, resolveWorkspaceRoot: ResolveWorkspaceRoot): Promise<string> {
     const tail = leaseRecordTail(lease.leaseKey);
     if (lease.analysisId !== undefined) return tailWritePrefix({ workspaceRoot: await resolveWorkspaceRoot(lease.analysisId), tail });
-    if (!lease.rootPath.endsWith(SOURCE_LEASE_ROOT_TAIL)) {
-        throw new Error(`the root of a lease of the source ${lease.sourceId} is not the profile tree of a source`);
+    if (!lease.rootPath.endsWith(INDEX_ROOT_LEASE_ROOT_TAIL)) {
+        throw new Error(`the root of a lease of the index root ${lease.indexRootId} is not the profile tree of an index root`);
     }
     return tailWritePrefix({ workspaceRoot: lease.rootPath, tail });
 }

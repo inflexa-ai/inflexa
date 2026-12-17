@@ -88,6 +88,8 @@ import type { ProvenanceSeam } from "../provenance/seam.js";
 import type { SyncSessionFile } from "../workspace/session-files.js";
 import { createStartReportSessionTool } from "../tools/start-report-session.js";
 import type { Logger } from "../lib/logger.js";
+import { createNoopLogger } from "../lib/console-logger.js";
+import type { AgentSession } from "../auth/types.js";
 import type { CompactionRules } from "../loop/compaction.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
 import type { ScriptRuntime } from "../tools/script/run-script.js";
@@ -99,10 +101,8 @@ import type { KindRegistry } from "../inbox/kinds.js";
 import { createWaitTool } from "../tools/wait.js";
 import { createWatchTool } from "../tools/watch.js";
 import type { AgentInstances } from "./instances.js";
-import { createRunAgentRole, type RunAgentDeps } from "./run-agent-turn.js";
-import { messageRefusalToRun } from "./run-entry.js";
-import { createNoopLogger } from "../lib/console-logger.js";
-import type { ResolveProjectView } from "../workspace/project-view.js";
+import { createRunAgentRole, readRunOf, type RunAgentDeps } from "./run-agent-turn.js";
+import { resolveProjectViewOf, type ResolveProjectView } from "../workspace/project-view.js";
 
 /** Canonical agent id — the single source of truth. */
 export const CONVERSATION_AGENT_ID = "conversation-agent" as const;
@@ -252,6 +252,32 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
  */
 export type ConversationAgent = TurnAgent;
 
+/** The refusal text when a cross-user message to a run agent cannot verify the sender's project read access. */
+export const RUN_MESSAGE_REFUSED = "The run of another person cannot take your message because your project access could not be verified.";
+
+/** Verify that a message into a run agent matches its analysis and project scope, and for another user verifies project read access. */
+export async function admitCrossUserRunMessage(
+    deps: { readonly resolveProjectView: ResolveProjectView; readonly logger: Logger },
+    session: AgentSession,
+    runId: string,
+): Promise<string | undefined> {
+    const { session: runSession } = await readRunOf(runId);
+    if (
+        runSession.scope.kind !== "analysis" ||
+        session.scope.kind !== "analysis" ||
+        runSession.scope.analysisId !== session.scope.analysisId ||
+        runSession.scope.projectId !== session.scope.projectId
+    ) {
+        return RUN_MESSAGE_REFUSED;
+    }
+    if (runSession.identity.user === session.identity.user) return undefined;
+    const view = await resolveProjectViewOf(deps.resolveProjectView, session, undefined, deps.logger);
+    return view.match(
+        () => undefined,
+        () => RUN_MESSAGE_REFUSED,
+    );
+}
+
 /** Make the conversation agent with every tool fully dep-bound. */
 export function createConversationAgent(deps: ConversationAgentDeps): ConversationAgent {
     const {
@@ -380,7 +406,11 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
                           instances: deps.instances,
                           pool,
                           admitToRun: (session, runId) =>
-                              messageRefusalToRun({ resolveProjectView: deps.resolveProjectView, logger: deps.logger ?? createNoopLogger() }, session, runId),
+                              admitCrossUserRunMessage(
+                                  { resolveProjectView: deps.resolveProjectView, logger: deps.logger ?? createNoopLogger() },
+                                  session,
+                                  runId,
+                              ),
                       },
             order: agentCallOrder,
         });

@@ -16,8 +16,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
-import { forgetMigrations, withSchema } from "../../__tests__/setup/postgres.js";
+import { withSchema } from "../../__tests__/setup/postgres.js";
 import { initCortexState } from "../init.js";
+import { forgetMigrationsForReplay } from "./migration-replay.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -58,7 +59,7 @@ describe("cortex_analysis_threads parent and type columns", () => {
         await pool.query("ALTER TABLE cortex_analysis_threads DROP COLUMN parent_seq, DROP COLUMN parent_thread_id, DROP COLUMN thread_type");
         expect(Object.keys(await threadColumns())).not.toContain("thread_type");
 
-        await forgetMigrations(pool);
+        await forgetMigrationsForReplay(pool);
         await initCortexState(pool);
 
         const columns = await threadColumns();
@@ -92,7 +93,7 @@ describe("cortex_analysis_threads parent and type columns", () => {
         await pool.query("DROP INDEX idx_cortex_analysis_threads_parent_fk");
         await pool.query("CREATE INDEX idx_cortex_analysis_threads_parent ON cortex_analysis_threads(parent_thread_id) WHERE deleted_at IS NULL");
 
-        await forgetMigrations(pool);
+        await forgetMigrationsForReplay(pool);
         await initCortexState(pool);
 
         const indexes = await threadIndexes();
@@ -133,7 +134,7 @@ describe("initCortexState and an open transaction on cortex_analysis_threads", (
     });
 
     it("stops a pending migration at the lock timeout, and records nothing", async () => {
-        await forgetMigrations(pool);
+        await forgetMigrationsForReplay(pool);
 
         await withOpenReader(async () => {
             await expect(initCortexState(pool)).rejects.toThrow("lock timeout");
@@ -191,6 +192,7 @@ describe("initCortexState and an open transaction on cortex_analysis_threads", (
             "20261216120500_index_the_files_of_the_projects",
             "20261216120600_keep_the_end_of_an_attempt_of_a_source_profile",
             "20261217120000_add_the_memory_module_tables",
+            "20261217130000_rename_sources_to_index_roots",
         ]);
     }, 20_000);
 });

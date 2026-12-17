@@ -3,7 +3,7 @@ import { randomUUIDv7 } from "bun";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { SourceProfileTrigger } from "@inflexa-ai/harness";
+import type { IndexRootProfileTrigger } from "@inflexa-ai/harness";
 import { errAsync, okAsync, ResultAsync } from "neverthrow";
 
 import { addItems, createProject, deleteProject, removeItem } from "../../db/primary_mutation.ts";
@@ -32,7 +32,7 @@ let profileCalls: number[] = [];
 let removedFarms: string[] = [];
 let gates: { sourceId: string; byPerson: boolean }[] = [];
 let refusal: string | null = null;
-let triggerOutcome: SourceProfileTrigger = "started";
+let triggerOutcome: IndexRootProfileTrigger = "started";
 
 function tmp(prefix: string): string {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
@@ -59,19 +59,19 @@ afterEach(() => {
 });
 
 const profiles: SourceProfilePorts = {
-    triggerSourceProfile: ({ sourceId }) => {
-        triggers.push(sourceId);
+    triggerIndexRootProfile: ({ indexRootId }) => {
+        triggers.push(indexRootId);
         return okAsync(triggerOutcome);
     },
-    removeSourceProfiles: ({ sourceIds }) => {
-        profileCalls.push(sourceIds.length);
-        for (const sourceId of sourceIds) {
+    removeIndexRootProfiles: ({ indexRootIds }) => {
+        profileCalls.push(indexRootIds.length);
+        for (const sourceId of indexRootIds) {
             removedProfiles.push(sourceId);
             store.profiles.delete(sourceId);
         }
         return okAsync(undefined);
     },
-    reconcileSourceProfiles: () => okAsync([]),
+    reconcileIndexRootProfiles: () => okAsync([]),
 };
 
 function optsWith(over: Partial<SourceWorkOpts> = {}): SourceWorkOpts {
@@ -254,7 +254,7 @@ describe("the profile trigger of a source", () => {
     test("a trigger that the harness refuses keeps the mark", async () => {
         const failing: SourceProfilePorts = {
             ...profiles,
-            triggerSourceProfile: () => errAsync({ kind: "store_failed", cause: { type: "query_failed", op: "x", cause: new Error("down") } }),
+            triggerIndexRootProfile: () => errAsync({ kind: "store_failed", cause: { type: "query_failed", op: "x", cause: new Error("down") } }),
         };
         const work = createSourceWork(optsWith());
         await work.start({ store, profiles: failing });
@@ -327,7 +327,7 @@ describe("a throw in the work of a source", () => {
     test("a cleanup whose removal throws settles, and the next work of the source runs", async () => {
         const failing: SourceProfilePorts = {
             ...profiles,
-            removeSourceProfiles: () => {
+            removeIndexRootProfiles: () => {
                 throw new Error("the runtime stopped");
             },
         };
@@ -380,7 +380,7 @@ describe("the delete of a source", () => {
     test("a failed removal of the profile keeps the records, the farm, and the root of the source", async () => {
         const refusing: SourceProfilePorts = {
             ...profiles,
-            removeSourceProfiles: () =>
+            removeIndexRootProfiles: () =>
                 errAsync({ kind: "store_failed", cause: { type: "query_failed", op: "sourceProfiles.remove", cause: new Error("down") } }),
         };
         const work = createSourceWork(optsWith());
@@ -417,7 +417,7 @@ describe("the start sweep", () => {
         store.rows.set(`${stray}\0a.csv`, { path: "a.csv", versionTag: "1:1:1", sizeBytes: 1, sha256: null, stagedAt: null });
         const refusing: SourceProfilePorts = {
             ...profiles,
-            removeSourceProfiles: () =>
+            removeIndexRootProfiles: () =>
                 errAsync({ kind: "store_failed", cause: { type: "query_failed", op: "sourceProfiles.remove", cause: new Error("down") } }),
         };
 

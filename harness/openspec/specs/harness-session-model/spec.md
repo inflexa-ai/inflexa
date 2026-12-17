@@ -33,7 +33,7 @@ Core SHALL model request identity as immutable value objects: `Identity`,
 sub-objects, never as optional fields sprinkled on a flat struct.
 
 `Scope` SHALL be a union of two kinds: `{ kind: "analysis"; analysisId; projectId; threadId? }`
-for the work of an analysis, and `{ kind: "source"; sourceId }` for the profile of one source,
+for the work of an analysis, and `{ kind: "index_root"; indexRootId }` for the profile of one index root,
 which belongs to no analysis and to no project. `projectId` SHALL be required on the analysis kind.
 
 `Identity` SHALL carry `user` and `org` (both required strings) naming who acts
@@ -67,8 +67,8 @@ organization; local hosts (CLI) SHALL set `identity.org` to `"local"`.
 
 #### Scenario: A source scope resolves to a source resource
 
-- **WHEN** a `Scope` of kind `source` is constructed with a `sourceId`
-- **THEN** `scopeResource(scope)` returns `{ resourceType: "source", resourceId: sourceId }`
+- **WHEN** a `Scope` of kind `index_root` is constructed with an `indexRootId`
+- **THEN** `scopeResource(scope)` returns `{ resourceType: "index_root", resourceId: indexRootId }`
 
 ### Requirement: Credential and AuthContext are opaque to core
 
@@ -250,10 +250,10 @@ The embedder SHALL keep the project of an analysis the same while the analysis h
 
 ### Requirement: A stored session of a source scope is read back
 
-A paused row and the input of a workflow body SHALL store and read back a session of the `source` scope with its `sourceId`.
+A paused row and the input of a workflow body SHALL store and read back a session of the `index_root` scope with its `indexRootId`.
 
 #### Scenario: A paused source profile is read back
 
 - **GIVEN** a profile of the source `src1` that waits for a timer retry
 - **WHEN** the harness reads its paused row
-- **THEN** the run session has the scope `{ kind: "source", sourceId: "src1" }`
+- **THEN** the run session has the scope `{ kind: "index_root", indexRootId: "src1" }`

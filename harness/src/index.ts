@@ -401,7 +401,7 @@ export type {
     Identity,
     Scope,
     AnalysisScope,
-    SourceScope,
+    IndexRootScope,
     Credential,
     Provenance,
     RunFrame,
@@ -721,17 +721,17 @@ export type {
     DataProfileSettlement,
     NotifyDataProfileSettled,
 } from "./tasks/data-profile.js";
-// The profile of a source (contract H2). An embedder reaches it through `CoreRuntime.triggerSourceProfile`,
-// `CoreRuntime.removeSourceProfiles`, and `CoreRuntime.reconcileSourceProfiles`. A removal takes at most
-// `SOURCE_PROFILE_REMOVAL_MAX_IDS` ids, thus an embedder with more sources to remove sends them in chunks of that size.
-export { SOURCE_PROFILE_REMOVAL_MAX_IDS } from "./tasks/source-profile.js";
+// The profile of an index root (contract H2). An embedder reaches it through `CoreRuntime.triggerIndexRootProfile`,
+// `CoreRuntime.removeIndexRootProfiles`, and `CoreRuntime.reconcileIndexRootProfiles`. A removal takes at most
+// `INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS` ids, thus an embedder with more index roots to remove sends them in chunks of that size.
+export { INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS } from "./tasks/index-root-profile.js";
 export type {
-    SourceProfileRemovalRefusal,
-    SourceProfileTrigger,
-    SourceProfileTriggerParams,
-    SourceProfileTriggerRefusal,
-    SourceProfileWorkflowInput,
-} from "./tasks/source-profile.js";
+    IndexRootProfileRemovalRefusal,
+    IndexRootProfileTrigger,
+    IndexRootProfileTriggerParams,
+    IndexRootProfileTriggerRefusal,
+    IndexRootProfileWorkflowInput,
+} from "./tasks/index-root-profile.js";
 // The move of the file index of an analysis to another project outside a turn: `CoreRuntime.moveFileIndexToProject`.
 export type { FileIndexProjectMove, FileIndexProjectMoveRefusal } from "./tasks/file-index-move.js";
 /**
@@ -882,16 +882,8 @@ export type { SignableInput } from "./execution/input-signature.js";
 // workspace-root-resolution spec); every harness path derives from it.
 export type { ResolveWorkspaceRoot } from "./workspace/paths.js";
 // The read view of a session: the port of the embedder, its shape, and the checks of the harness.
-export {
-    EMPTY_PROJECT_VIEW,
-    MAX_ASKED_ANALYSES,
-    MAX_LISTED_SIBLINGS,
-    MAX_READABLE_IDS,
-    readableContains,
-    readableHolds,
-    viewContains,
-} from "./workspace/project-view.js";
-export type { ProjectSibling, ProjectSource, ProjectView, ProjectViewAsk, ReadableSet, ResolveProjectView } from "./workspace/project-view.js";
+export { EMPTY_PROJECT_VIEW, MAX_ASKED_ANALYSES, MAX_LISTED_SIBLINGS } from "./workspace/project-view.js";
+export type { ProjectIndexRoot, ProjectSibling, ProjectView, ProjectViewAsk, ResolveProjectView } from "./workspace/project-view.js";
 export { createSandboxClient } from "./sandbox/create-sandbox.js";
 export type { CreateSandboxClientConfig, SandboxBackendConfig } from "./sandbox/create-sandbox.js";
 export type { ExecutorUser, SandboxExecutor } from "./sandbox/workload-identity.js";

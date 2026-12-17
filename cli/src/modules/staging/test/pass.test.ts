@@ -21,7 +21,7 @@ import {
 import { link } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import type { SourceFileRecord } from "@inflexa-ai/harness/state/source-files.js";
+import type { IndexRootFileRecord } from "@inflexa-ai/harness/state/index-root-files.js";
 import { errAsync } from "neverthrow";
 
 import { addItems, clearProfilePending, createProject, removeItem } from "../../../db/primary_mutation.ts";
@@ -107,7 +107,7 @@ function stagedPath(sourceId: string, rel: string): string {
     return join(sourcesDir, sourceId, "files", rel);
 }
 
-function recordOf(sourceId: string, path: string): SourceFileRecord | undefined {
+function recordOf(sourceId: string, path: string): IndexRootFileRecord | undefined {
     return records.rows.get(`${sourceId}\0${path}`);
 }
 

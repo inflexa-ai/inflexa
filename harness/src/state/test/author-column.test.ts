@@ -13,8 +13,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
-import { forgetMigrations, withSchema } from "../../__tests__/setup/postgres.js";
+import { withSchema } from "../../__tests__/setup/postgres.js";
 import { initCortexState } from "../init.js";
+import { forgetMigrationsForReplay } from "./migration-replay.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -51,7 +52,7 @@ describe("messages.author column", () => {
         );
         expect(await authorColumn()).toBeUndefined();
 
-        await forgetMigrations(pool);
+        await forgetMigrationsForReplay(pool);
         await initCortexState(pool);
 
         expect((await authorColumn())?.data_type).toBe("text");

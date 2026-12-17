@@ -29,7 +29,7 @@ import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 import type { ProvenanceCollector } from "../provenance/collector.js";
 import type { InputRef } from "../provenance/types.js";
 import type { Querier } from "../state/db.js";
-import { readSourceFilesStagedBefore } from "../state/source-files.js";
+import { readIndexRootFilesStagedBefore } from "../state/index-root-files.js";
 import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
 import type { ProjectView } from "../workspace/project-view.js";
 import { openOtherAnalysisFile } from "../workspace/read-access.js";
@@ -351,9 +351,9 @@ type BeyondRead = { readonly ref: InputRef; readonly attestation: Record<string,
  * must not give its hash to the step, thus each other read loses its edge with a warning.
  */
 function projectReadsInView(reads: readonly BeyondRead[], view: ProjectView, collector: ProvenanceCollector, agentId: string, logger: Logger): BeyondRead[] {
-    const held = new Set(view.project?.sources.map((source) => source.sourceId));
+    const held = new Set(view.project.indexRoots.map((indexRoot) => indexRoot.indexRootId));
     return reads.filter((read) => {
-        // The canonical path is `/project/{sourceId}/{path in source}`.
+        // The canonical path is `/project/{indexRootId}/{path in index root}`.
         if (held.has(read.ref.path.split("/")[2] ?? "")) return true;
         logger.warn("dropping a project input outside the read view of the step", { ...read.attestation, dropSite: "project-out-of-view" });
         recordLineageInputDropped({ agentId, reason: "project-out-of-view" });
@@ -377,11 +377,11 @@ async function attestProjectReads(
     logger: Logger,
 ): Promise<void> {
     const entries = reads.map((read) => {
-        // The canonical path is `/project/{sourceId}/{path in source}`.
-        const [, , sourceId = "", ...rest] = read.ref.path.split("/");
-        return { read, file: { sourceId, path: rest.join("/") } };
+        // The canonical path is `/project/{indexRootId}/{path in index root}`.
+        const [, , indexRootId = "", ...rest] = read.ref.path.split("/");
+        return { read, file: { indexRootId, path: rest.join("/") } };
     });
-    const records = await readSourceFilesStagedBefore(
+    const records = await readIndexRootFilesStagedBefore(
         pool,
         entries.map((entry) => entry.file),
         step,
@@ -390,9 +390,9 @@ async function attestProjectReads(
         logger.error("cannot attest project inputs — the read of the staging records failed", { throwSite: "project-records", op: records.error.op });
         throw new Error("the staging records of the project inputs could not be read", { cause: records.error });
     }
-    const byFile = new Map(records.value.map((record) => [`${record.sourceId}/${record.path}`, record]));
+    const byFile = new Map(records.value.map((record) => [`${record.indexRootId}/${record.path}`, record]));
     for (const { read, file } of entries) {
-        const record = byFile.get(`${file.sourceId}/${file.path}`);
+        const record = byFile.get(`${file.indexRootId}/${file.path}`);
         if (record === undefined) {
             logger.warn("dropping a project input with no staging record from before the step", { ...read.attestation, dropSite: "project-record" });
             recordLineageInputDropped({ agentId, reason: "project-record" });

@@ -5,8 +5,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
-import { forgetMigrations, withSchema } from "../../__tests__/setup/postgres.js";
+import { withSchema } from "../../__tests__/setup/postgres.js";
 import { initCortexState } from "../init.js";
+import { forgetMigrationsForReplay } from "./migration-replay.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -29,7 +30,7 @@ describe("the migration that counts the seed inputs", () => {
              ('empty', 'active', '[]'::jsonb, NOW(), NOW()),
              ('none', 'active', NULL, NOW(), NOW())`,
         );
-        await forgetMigrations(pool);
+        await forgetMigrationsForReplay(pool);
 
         await initCortexState(pool);
 

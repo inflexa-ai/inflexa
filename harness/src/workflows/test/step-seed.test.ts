@@ -40,7 +40,7 @@ import {
     startSourceProfile,
     viewOfSources,
 } from "../../app/__fixtures__/session-profiles.js";
-import { DATA_PROFILE_ORIENTATION_MAX_CHARS, MAX_PROJECTED_SOURCES } from "../../app/data-profile-orientation.js";
+import { DATA_PROFILE_ORIENTATION_MAX_CHARS, MAX_PROJECTED_INDEX_ROOTS } from "../../app/data-profile-orientation.js";
 
 const ANALYSIS_ID = "an-1";
 const RUN_ID = "run-1";
@@ -384,7 +384,7 @@ describe("composeStepSeed", () => {
 
     it("names each other analysis of the project map by its root and its quoted name", async () => {
         const root = await makeWorkspace();
-        const view = { siblings: [{ analysisId: "B", name: "Cohort B" }], readable: { kind: "all" } } as const;
+        const view = { project: { indexRoots: [] }, siblings: [{ analysisId: "B", name: "Cohort B" }] } as const;
 
         const { prompt } = await composeStepSeed({
             input: input([planStep("T1S1")]),
@@ -406,7 +406,7 @@ describe("composeStepSeed", () => {
             input: input([planStep("T1S1")]),
             stepId: "T1S1",
             runId: RUN_ID,
-            deps: { ...deps(root), resolveProjectView: () => Promise.resolve({ siblings, readable: { kind: "all" } }) },
+            deps: { ...deps(root), resolveProjectView: () => Promise.resolve({ project: { indexRoots: [] }, siblings }) },
         });
 
         expect(prompt.split("\n").filter((line) => line.startsWith("- /b"))).toHaveLength(50);
@@ -1124,9 +1124,9 @@ describe("the seed of a step of a project with profiled sources", () => {
     }
 
     it("keeps the projections within the one bound, and names each other source by its id and its file count", async () => {
-        const ids = Array.from({ length: MAX_PROJECTED_SOURCES + 3 }, (_, index) => `seed-s${index}`);
+        const ids = Array.from({ length: MAX_PROJECTED_INDEX_ROOTS + 3 }, (_, index) => `seed-s${index}`);
         for (const [index, id] of ids.entries()) await completeProfileOfSource(db, id, sourceProfileResult(id, 100 + index));
-        const view = viewOfSources(ids.map((sourceId) => ({ sourceId, name: `Name of ${sourceId}` })));
+        const view = viewOfSources(ids.map((indexRootId) => ({ indexRootId, name: `Name of ${indexRootId}` })));
 
         const { prompt } = await composeStepSeed({
             input: input([planStep("T1S1")]),
@@ -1138,13 +1138,13 @@ describe("the seed of a step of a project with profiled sources", () => {
         const orientation = orientationOf(prompt);
         expect(orientation.length).toBeLessThanOrEqual(DATA_PROFILE_ORIENTATION_MAX_CHARS + 200);
         for (const [index, id] of ids.entries()) {
-            if (index < MAX_PROJECTED_SOURCES) expect(orientation).toContain(`Source /project/${id} "Name of ${id}"`);
+            if (index < MAX_PROJECTED_INDEX_ROOTS) expect(orientation).toContain(`Index root /project/${id} "Name of ${id}"`);
             else {
                 expect(orientation).toContain(`- ${id}: ${100 + index} files`);
-                expect(orientation).not.toContain(`Source /project/${id}`);
+                expect(orientation).not.toContain(`Index root /project/${id}`);
             }
         }
-        expect(orientation.indexOf("Source /project/seed-s0")).toBeLessThan(orientation.indexOf("Source /project/seed-s1"));
+        expect(orientation.indexOf("Index root /project/seed-s0")).toBeLessThan(orientation.indexOf("Index root /project/seed-s1"));
     });
 
     it("projects the analysis profile while the first profile of each source of the view runs", async () => {
@@ -1155,7 +1155,7 @@ describe("the seed of a step of a project with profiled sources", () => {
             input: input([planStep("T1S1")]),
             stepId: "T1S1",
             runId: RUN_ID,
-            deps: dbDeps(await makeWorkspace(), viewOfSources([{ sourceId: "seed-running", name: "Running" }])),
+            deps: dbDeps(await makeWorkspace(), viewOfSources([{ indexRootId: "seed-running", name: "Running" }])),
         });
 
         const orientation = orientationOf(prompt);

@@ -6,8 +6,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
-import { forgetMigrations, withSchema } from "../../__tests__/setup/postgres.js";
+import { withSchema } from "../../__tests__/setup/postgres.js";
 import { initCortexState } from "../init.js";
+import { forgetMigrationsForReplay } from "./migration-replay.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -125,7 +126,7 @@ describe("the person columns", () => {
 
         // With the owner column dropped, no source names a person for the thread, and the migration of the owner stops.
         await pool.query("DELETE FROM cortex_analysis_threads WHERE thread_id = 't1'");
-        await forgetMigrations(pool);
+        await forgetMigrationsForReplay(pool);
         await initCortexState(pool);
 
         for (const spec of COLUMNS) expect((await columnOf(spec))?.data_type).toBe(spec.dataType);

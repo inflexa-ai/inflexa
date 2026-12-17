@@ -14,7 +14,7 @@ const COORDS = { analysisId: "an-1", runId: "run-1", stepId: "step-a", recordTai
 /** A declared write tail: a workspace-relative directory in place of the step directory. */
 const TAIL = "report-sessions/thread-1/derived";
 
-const NO_READ_MOUNTS = { sources: [], siblings: [] };
+const NO_READ_MOUNTS = { indexRoots: [], siblings: [] };
 
 describe("buildMountPlan", () => {
     test("computes container paths from coordinates", () => {
@@ -263,7 +263,7 @@ describe("the declared write tail", () => {
             refsPath: "/mnt/refs",
             recordsPath: "/mnt/exec-records",
             recordTail: RECORD_TAIL,
-            sourceMounts: [],
+            indexRootMounts: [],
             siblingMounts: [],
             env: stepPlan.env,
         });
@@ -286,18 +286,18 @@ describe("sandboxWriteTail", () => {
 });
 
 describe("buildMountPlan read mounts", () => {
-    const source = (sourceId: string) => ({ sourceId, hostPath: `/host/sources/${sourceId}/files` });
+    const source = (indexRootId: string) => ({ indexRootId, hostPath: `/host/sources/${indexRootId}/files` });
     const sibling = (analysisId: string) => ({ analysisId, hostPath: `/host/analyses/${analysisId}`, hasPrivateDir: true });
 
     test("mounts each source under /project and each sibling at its id, in the order of the view", () => {
         const plan = buildMountPlan(
             COORDS,
             { libs: false, refs: false },
-            { sources: [source("s-2"), source("s-1")], siblings: [sibling("an-3"), sibling("an-2")] },
+            { indexRoots: [source("s-2"), source("s-1")], siblings: [sibling("an-3"), sibling("an-2")] },
         );
-        expect(plan.sourceMounts).toEqual([
-            { sourceId: "s-2", hostPath: "/host/sources/s-2/files", containerPath: "/project/s-2" },
-            { sourceId: "s-1", hostPath: "/host/sources/s-1/files", containerPath: "/project/s-1" },
+        expect(plan.indexRootMounts).toEqual([
+            { indexRootId: "s-2", hostPath: "/host/sources/s-2/files", containerPath: "/project/s-2" },
+            { indexRootId: "s-1", hostPath: "/host/sources/s-1/files", containerPath: "/project/s-1" },
         ]);
         expect(plan.siblingMounts).toEqual([
             { analysisId: "an-3", hostPath: "/host/analyses/an-3", containerPath: "/an-3", privatePath: "/an-3/.sandbox" },
@@ -307,7 +307,7 @@ describe("buildMountPlan read mounts", () => {
     });
 
     test("gives no private path to a sibling whose tree holds no .sandbox", () => {
-        const plan = buildMountPlan(COORDS, { libs: false, refs: false }, { sources: [], siblings: [{ ...sibling("an-2"), hasPrivateDir: false }] });
+        const plan = buildMountPlan(COORDS, { libs: false, refs: false }, { indexRoots: [], siblings: [{ ...sibling("an-2"), hasPrivateDir: false }] });
         expect(plan.siblingMounts).toEqual([{ analysisId: "an-2", hostPath: "/host/analyses/an-2", containerPath: "/an-2" }]);
     });
 
@@ -315,9 +315,9 @@ describe("buildMountPlan read mounts", () => {
         const plan = buildMountPlan(
             COORDS,
             { libs: false, refs: false },
-            { sources: [source("s-1"), source("s-1")], siblings: [sibling("an-1"), sibling("project"), sibling("an-2"), sibling("an-2")] },
+            { indexRoots: [source("s-1"), source("s-1")], siblings: [sibling("an-1"), sibling("project"), sibling("an-2"), sibling("an-2")] },
         );
-        expect(plan.sourceMounts.map((mount) => mount.containerPath)).toEqual(["/project/s-1"]);
+        expect(plan.indexRootMounts.map((mount) => mount.containerPath)).toEqual(["/project/s-1"]);
         expect(plan.siblingMounts.map((mount) => mount.containerPath)).toEqual(["/an-2"]);
     });
 
@@ -325,7 +325,7 @@ describe("buildMountPlan read mounts", () => {
         const plan = buildMountPlan(
             COORDS,
             { libs: false, refs: false },
-            { sources: [], siblings: [sibling("etc"), sibling("usr"), sibling("lib"), sibling("tmp"), sibling("mnt"), sibling("an-2")] },
+            { indexRoots: [], siblings: [sibling("etc"), sibling("usr"), sibling("lib"), sibling("tmp"), sibling("mnt"), sibling("an-2")] },
         );
         expect(plan.siblingMounts.map((mount) => mount.containerPath)).toEqual(["/an-2"]);
     });
@@ -334,25 +334,25 @@ describe("buildMountPlan read mounts", () => {
         const plan = buildMountPlan(
             COORDS,
             { libs: false, refs: false },
-            { sources: [], siblings: [sibling(".dockerenv"), sibling(".an-3"), sibling("rocker_scripts"), sibling("an-2")] },
+            { indexRoots: [], siblings: [sibling(".dockerenv"), sibling(".an-3"), sibling("rocker_scripts"), sibling("an-2")] },
         );
         expect(plan.siblingMounts.map((mount) => mount.containerPath)).toEqual(["/an-2"]);
     });
 
     test("mounts the first 64 sources and not the 65th", () => {
-        const sources = Array.from({ length: 65 }, (_, index) => source(`s-${index}`));
-        const plan = buildMountPlan(COORDS, { libs: false, refs: false }, { sources, siblings: [] });
-        expect(plan.sourceMounts).toHaveLength(64);
-        expect(plan.sourceMounts.at(-1)?.sourceId).toBe("s-63");
+        const indexRoots = Array.from({ length: 65 }, (_, index) => source(`s-${index}`));
+        const plan = buildMountPlan(COORDS, { libs: false, refs: false }, { indexRoots, siblings: [] });
+        expect(plan.indexRootMounts).toHaveLength(64);
+        expect(plan.indexRootMounts.at(-1)?.indexRootId).toBe("s-63");
     });
 
     test("refuses an unsafe id of the view", () => {
-        expect(() => buildMountPlan(COORDS, { libs: false, refs: false }, { sources: [source("..")], siblings: [] })).toThrow("Invalid sourceId");
-        expect(() => buildMountPlan(COORDS, { libs: false, refs: false }, { sources: [], siblings: [sibling("a/b")] })).toThrow("Invalid siblingId");
+        expect(() => buildMountPlan(COORDS, { libs: false, refs: false }, { indexRoots: [source("..")], siblings: [] })).toThrow("Invalid indexRootId");
+        expect(() => buildMountPlan(COORDS, { libs: false, refs: false }, { indexRoots: [], siblings: [sibling("a/b")] })).toThrow("Invalid siblingId");
     });
 
     test("keeps the one writable mount inside the own tree", () => {
-        const plan = buildMountPlan(COORDS, { libs: false, refs: false }, { sources: [source("s-1")], siblings: [sibling("an-2")] });
+        const plan = buildMountPlan(COORDS, { libs: false, refs: false }, { indexRoots: [source("s-1")], siblings: [sibling("an-2")] });
         expect(plan.writableStepPath?.startsWith(`${plan.readonlyTreePath}/`)).toBe(true);
     });
 

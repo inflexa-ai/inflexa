@@ -203,7 +203,7 @@ describe("k8s createSandbox", () => {
                 resources: { cpu: 1, memoryGb: 1 },
                 // An embedder whose roots are NOT `{pvcRoot}/{analysisId}`. The pod must mount the
                 // directory the harness pre-creates under this root, not a same-named sibling of it.
-                readMounts: { ownRoot: `${SESSION_PVC_ROOT}/tenants/acme/an-1`, sources: [], siblings: [] },
+                readMounts: { ownRoot: `${SESSION_PVC_ROOT}/tenants/acme/an-1`, indexRoots: [], siblings: [] },
             },
         });
 
@@ -259,7 +259,7 @@ describe("k8s createSandbox", () => {
         // DBOS workflow body, where only a throw records the step as durably failed.
         const attempt = () =>
             spawnSandbox([{ status: { phase: "Running", podIP: "10.0.0.9" }, metadata: { name: "sbx-escape" } }], {
-                spawn: { resources: { cpu: 1, memoryGb: 1 }, readMounts: { ownRoot: "/elsewhere/an-1", sources: [], siblings: [] } },
+                spawn: { resources: { cpu: 1, memoryGb: 1 }, readMounts: { ownRoot: "/elsewhere/an-1", indexRoots: [], siblings: [] } },
             });
         await expect(attempt()).rejects.toThrow("k8s sandbox: the workspace root of an-1 does not live under sessionPvcRoot (/sessions)");
     });
@@ -385,7 +385,7 @@ describe("k8s createSandbox", () => {
 describe("k8s createSandbox — the sources and the sibling analyses", () => {
     const RUNNING: V1Pod[] = [{ status: { phase: "Running", podIP: "10.0.0.5" }, metadata: { name: "sbx-project" } }];
     const OWN_ROOT = `${SESSION_PVC_ROOT}/an-1`;
-    const SOURCE = { sourceId: "src-1", hostPath: `${SESSION_PVC_ROOT}/sources/src-1` };
+    const SOURCE = { indexRootId: "src-1", hostPath: `${SESSION_PVC_ROOT}/sources/src-1` };
     const SIBLING = { analysisId: "an-2", hostPath: `${SESSION_PVC_ROOT}/an-2`, hasPrivateDir: true };
 
     async function podSpecOf(readMounts: SandboxReadMounts) {
@@ -397,7 +397,7 @@ describe("k8s createSandbox — the sources and the sibling analyses", () => {
     }
 
     test("a source and a sibling mount read-only through the session claim, and an empty read-only volume covers the .sandbox of the sibling", async () => {
-        const { volumes, mounts } = await podSpecOf({ ownRoot: OWN_ROOT, sources: [SOURCE], siblings: [SIBLING] });
+        const { volumes, mounts } = await podSpecOf({ ownRoot: OWN_ROOT, indexRoots: [SOURCE], siblings: [SIBLING] });
 
         expect(presentFind(mounts, (m) => m.mountPath === "/project/src-1")).toEqual({
             name: "session",
@@ -418,15 +418,15 @@ describe("k8s createSandbox — the sources and the sibling analyses", () => {
     test("a source outside sessionPvcRoot fails the creation, and the failure names the source", async () => {
         const attempt = () =>
             spawnSandbox(RUNNING, {
-                spawn: { readMounts: { ownRoot: OWN_ROOT, sources: [{ sourceId: "src-1", hostPath: "/elsewhere/src-1" }], siblings: [] } },
+                spawn: { readMounts: { ownRoot: OWN_ROOT, indexRoots: [{ indexRootId: "src-1", hostPath: "/elsewhere/src-1" }], siblings: [] } },
             });
-        await expect(attempt()).rejects.toThrow("k8s sandbox: the source src-1 does not live under sessionPvcRoot (/sessions)");
+        await expect(attempt()).rejects.toThrow("k8s sandbox: the index root src-1 does not live under sessionPvcRoot (/sessions)");
     });
 
     test("a sibling with no .sandbox mounts read-only with no shadow, because its read-only tree has no mountpoint for one", async () => {
         const { volumes, mounts } = await podSpecOf({
             ownRoot: OWN_ROOT,
-            sources: [],
+            indexRoots: [],
             siblings: [{ analysisId: "an-3", hostPath: `${SESSION_PVC_ROOT}/an-3`, hasPrivateDir: false }],
         });
 
@@ -436,7 +436,7 @@ describe("k8s createSandbox — the sources and the sibling analyses", () => {
     });
 
     test("a spawn with no sibling gets no shadow volume", async () => {
-        const { volumes, mounts } = await podSpecOf({ ownRoot: OWN_ROOT, sources: [SOURCE], siblings: [] });
+        const { volumes, mounts } = await podSpecOf({ ownRoot: OWN_ROOT, indexRoots: [SOURCE], siblings: [] });
 
         expect(volumes.map((v) => v.name)).toEqual(["session"]);
         expect(mounts.some((m) => m.name === "shadow")).toBe(false);

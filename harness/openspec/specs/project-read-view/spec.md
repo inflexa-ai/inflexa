@@ -10,14 +10,13 @@ analysis carry a marker wherever the harness gives them.
 
 ### Requirement: The embedder gives the read view of a session through one port
 
-The harness SHALL get the read view of a session from the embedder port `resolveProjectView(session, ask?)`. With read on the project, the view SHALL hold a project part: each source with its id, its name, and its host root. The view SHALL list the newest 50 other analyses that the person can read, and each asked one of the project that the person can read. The harness SHALL read and mount only what the view names or its readable set holds.
+The harness SHALL get the read view of a session from the embedder port `resolveProjectView(session, ask?)`. The view SHALL hold a required `project` part: each index root with its `indexRootId`, its name, and its host root. The view SHALL list the newest 50 other analyses of the project, and each asked analysis of the project. Each analysis of the project is readable. The harness SHALL read and mount only what the view names.
 
-#### Scenario: The view names the sources and the other analyses
+#### Scenario: The view names the index roots and the other analyses
 
-- **GIVEN** a project `P` with the sources `src1` and `src2`, and the analyses `A` and `B`
-- **AND** a person with read on `P` and on `B`
-- **WHEN** the harness resolves the view of a session of that person in analysis `A`
-- **THEN** the view names `src1`, `src2`, and the sibling `B`
+- **GIVEN** a project `P` with the index roots `ir1` and `ir2`, and the analyses `A` and `B`
+- **WHEN** the harness resolves the view of a session in analysis `A`
+- **THEN** the view names `ir1`, `ir2`, and the sibling `B`
 
 #### Scenario: An asked analysis of the project is named
 
@@ -42,31 +41,9 @@ The harness SHALL get the read view of a session from the embedder port `resolve
 - **WHEN** an embedder assembles the runtime with no `resolveProjectView`
 - **THEN** the assembly fails to compile, because the harness ships no default realization
 
-### Requirement: The view gives the readable set
+### Requirement: The view holds only analyses and index roots of the project
 
-The view SHALL give the readable set: each other analysis of the project that the person can read, as `all`, `allExcept` with ids, or `only` with ids. Containment, search, and the entry of a message into a run SHALL use the readable set, never the list.
-
-#### Scenario: The view gives the full readable set
-
-- **GIVEN** a project with 300 other analyses that a person can read, and 2 that the person cannot read
-- **WHEN** the harness resolves the view of a session of that person
-- **THEN** the view lists the newest 50 of the 300, and its readable set is `allExcept` with the 2 ids
-
-### Requirement: The view holds only what the person of the session can read
-
-The embedder SHALL compute the view for the person of the session: the owner of the thread for a turn, and the person who launched a run for a run. Without read on the project, the view SHALL hold no project part. A sibling SHALL be an analysis of the project of the session, and it SHALL be in the view only when the person can read it.
-
-#### Scenario: A guest of one analysis sees no project files
-
-- **GIVEN** a person with read on analysis `A` and no read on its project
-- **WHEN** the harness resolves the view of a turn of that person in `A`
-- **THEN** the view holds no project part, thus it names no source
-
-#### Scenario: A sibling that the person cannot read is absent
-
-- **GIVEN** a person with read on the project, and an analysis `B` of the project that the person cannot read
-- **WHEN** the harness resolves the view of a session of that person
-- **THEN** the view does not name `B`
+The embedder SHALL compute the view for the project of the session. A sibling SHALL be an analysis of the project of the session.
 
 #### Scenario: An analysis of another project is never a sibling
 
@@ -96,45 +73,23 @@ The harness SHALL admit an answer of an ask of a run and a resume of a run only 
 - **WHEN** the launcher answers the ask and resumes the run
 - **THEN** the harness admits both
 
-### Requirement: A message of another person reaches a run agent only with a view that contains the view of the run
-
-The harness SHALL admit a message from a chat thread of a person other than the launcher to the run agent only when the view of the session of that thread contains the view of the run session: it SHALL have the project part when the view of the run has it, it SHALL name each source of the view of the run, and its readable set SHALL hold the readable set of the run. The harness SHALL resolve both views through the port. A message of the launcher SHALL need no check.
-
-#### Scenario: A narrower readable set refuses the message
-
-- **GIVEN** a run whose view has the readable set `all`, and a chat thread of another person whose view has `allExcept` with `B`
-- **WHEN** the chat agent of that thread sends a message to the run agent
-- **THEN** the harness refuses the message
-
-#### Scenario: A wider readable set admits the message
-
-- **GIVEN** a run whose view has the readable set `only` with `B`, and a chat thread of another person whose view names each source of the run and has `allExcept` with `C`
-- **WHEN** the chat agent of that thread sends a message to the run agent
-- **THEN** the harness admits the message
-
 ### Requirement: A refused entry into a run is a value
 
-A refused answer or resume SHALL give a typed refusal to the host, and a refused message SHALL give an error result to the agent that sent it.
-
-#### Scenario: A guest cannot message the run agent of a wider run
-
-- **GIVEN** a run whose launcher can read the project, and a chat thread of a person with read on the analysis only
-- **WHEN** the chat agent of that thread sends a message to the run agent
-- **THEN** the chat agent gets an error result, and the run agent does not get the message
+A refused answer or resume SHALL give a typed refusal to the host.
 
 ### Requirement: The view holds the whole project
 
-The view of an analysis SHALL hold each source of the project, and its readable set SHALL hold each other analysis of the project that the person can read, with no exclusion and no addition. The embedder SHALL list the siblings in the order of their last change, the newest first.
+The view of an analysis SHALL hold each index root of the project, and every other analysis of the project is readable, with no exclusion and no addition. The embedder SHALL list the siblings in the order of their last change, the newest first.
 
 #### Scenario: Another analysis of the project is readable by default
 
-- **GIVEN** analyses `A` and `C` of one project, and a person who can read both
+- **GIVEN** analyses `A` and `C` of one project
 - **WHEN** a read tool of `A` resolves `/C/runs/r1/de/work/output/de.csv`
 - **THEN** it resolves against the tree of `C`, read-only
 
 #### Scenario: An analysis past the list is readable
 
-- **GIVEN** a view whose list does not name the analysis `C` of the project, and whose readable set is `all`
+- **GIVEN** a view whose list does not name the analysis `C` of the project
 - **WHEN** a read tool of `A` resolves `/C/runs/r1/de/work/output/de.csv`
 - **THEN** the harness asks the port for `C`, and the path resolves against the tree of `C`, with the marker of `C`
 
@@ -146,23 +101,23 @@ The view of an analysis SHALL hold each source of the project, and its readable 
 
 ### Requirement: The project files are readable at /project
 
-The harness SHALL make the staged files of each source of the view readable at `/project/{sourceId}/{path in source}` in each frame: in each sandbox as one read-only mount for each source, and on the host through the read tools. `/project/...` SHALL be a canonical, frame-independent path, the same as `/{resourceId}/...`. The harness SHALL mount a source only when its directory of staged files exists. A source without that directory SHALL be absent, the same as a file in flight.
+The harness SHALL make the staged files of each source of the view readable at `/project/{indexRootId}/{path in source}` in each frame: in each sandbox as one read-only mount for each source, and on the host through the read tools. `/project/...` SHALL be a canonical, frame-independent path, the same as `/{resourceId}/...`. The harness SHALL mount a source only when its directory of staged files exists. A source without that directory SHALL be absent, the same as a file in flight.
 
-#### Scenario: A source that is not staged yet is absent
+#### Scenario: An index root that is not staged yet is absent
 
-- **GIVEN** a view that names the source `src3`, whose directory of staged files does not exist yet
+- **GIVEN** a view that names the index root `src3`, whose directory of staged files does not exist yet
 - **WHEN** the harness creates a sandbox
 - **THEN** the sandbox has no mount at `/project/src3`, and a read tool gives `not_found` for `/project/src3/x.csv`
 
 #### Scenario: A script and a read tool name the same byte
 
-- **GIVEN** a staged file `raw/a.fastq` of the source `src1`
+- **GIVEN** a staged file `raw/a.fastq` of the index root `src1`
 - **WHEN** a script opens `/project/src1/raw/a.fastq`, and the conversation agent reads the same path with `read_file`
 - **THEN** both read the same bytes
 
 ### Requirement: A sibling tree is readable at its canonical path
 
-The harness SHALL make the tree of each sibling that the readable set holds readable at its canonical `/{siblingId}/...` path, read-only, through the read tools, and the tree of each listed sibling in each sandbox. A path under an analysis that the view does not name SHALL stay `out_of_scope`.
+The harness SHALL make the tree of each sibling of the project readable at its canonical `/{siblingId}/...` path, read-only, through the read tools, and the tree of each listed sibling in each sandbox. A path under an analysis that the view does not name SHALL stay `out_of_scope`.
 
 #### Scenario: A step reads the output of a sibling
 
@@ -172,7 +127,7 @@ The harness SHALL make the tree of each sibling that the readable set holds read
 
 ### Requirement: Each read root is its own confinement root
 
-A read, a listing, or a stat under `/project/{sourceId}` SHALL stay inside the staged files of that source, and under `/{siblingId}` inside the tree of that sibling, the same as under the own tree. A symlink at the end of a path, and a path whose real path leaves its root, SHALL read as `out_of_scope`. The harness SHALL refuse a source id or a sibling id that is not a safe id.
+A read, a listing, or a stat under `/project/{indexRootId}` SHALL stay inside the staged files of that index root, and under `/{siblingId}` inside the tree of that sibling, the same as under the own tree. A symlink at the end of a path, and a path whose real path leaves its root, SHALL read as `out_of_scope`. The harness SHALL refuse an index root id or a sibling id that is not a safe id.
 
 #### Scenario: A symlink in a sibling cannot reach another project
 
@@ -238,13 +193,13 @@ The mount of each source and each sibling mount SHALL be read-only. A sandbox of
 - **WHEN** a script writes `/B/runs/r1/de/work/output/x.csv`
 - **THEN** the write fails with a read-only file system error
 
-### Requirement: The harness bounds the source mounts and the sibling mounts of a sandbox
+### Requirement: The harness bounds the index root mounts and the sibling mounts of a sandbox
 
-A sandbox SHALL mount at most 64 sources, the first in the order of the view, and each listed sibling. The project map SHALL state the count of the sources that the sandbox does not mount. The read tools SHALL resolve each source of the view and each sibling that the readable set holds.
+A sandbox SHALL mount at most 64 index roots, the first in the order of the view, and each listed sibling. The project map SHALL state the count of the index roots that the sandbox does not mount. The read tools SHALL resolve each index root of the view and each sibling of the project.
 
 #### Scenario: A large project mounts the listed siblings
 
-- **GIVEN** a view that lists 50 siblings and whose readable set is `all`
+- **GIVEN** a view that lists 50 siblings of the project
 - **WHEN** the harness builds the mounts of a sandbox
 - **THEN** it mounts the 50 listed siblings
 - **AND** the project map states that other analyses of the project are readable, and that the search and the read tools reach them
@@ -278,7 +233,7 @@ The harness SHALL give each agent of an analysis session a project map: each mou
 
 ### Requirement: The profile of a source sees that source only
 
-The profile of a source SHALL run under the scope of that source, with a view of that source only and no sibling. Its sandbox SHALL mount that source read-only at `/project/{sourceId}`, and its root at `/{sourceId}`. Its one read-write mount and its host write root SHALL be in that root, and the deletion of its scratch SHALL remove only that root.
+The profile of a source SHALL run under the scope of that source, with a view of that source only and no sibling. Its sandbox SHALL mount that source read-only at `/project/{indexRootId}`, and its root at `/{indexRootId}`. Its one read-write mount and its host write root SHALL be in that root, and the deletion of its scratch SHALL remove only that root.
 
 #### Scenario: The profiler cannot write the staged files
 
@@ -310,7 +265,7 @@ The embedder SHALL give the view of a session of a source scope from its own sta
 
 ### Requirement: The id project is reserved
 
-The harness SHALL refuse the id `project` as an analysis id and as a source id where it takes a session from a host (the open of a chat turn, the launch of a run, and the trigger of a profile), because `/project` is the root of the project files, and a source profile mounts its tree at `/{sourceId}`. Where it takes a view, the harness SHALL drop with a warning each sibling whose id is the own analysis or `project`, each duplicate sibling, and each duplicate source.
+The harness SHALL refuse the id `project` as an analysis id and as a source id where it takes a session from a host (the open of a chat turn, the launch of a run, and the trigger of a profile), because `/project` is the root of the project files, and a source profile mounts its tree at `/{indexRootId}`. Where it takes a view, the harness SHALL drop with a warning each sibling whose id is the own analysis or `project`, each duplicate sibling, and each duplicate source.
 
 #### Scenario: An analysis named project is refused
 
@@ -325,29 +280,23 @@ The harness SHALL refuse the id `project` as an analysis id and as a source id w
 
 ### Requirement: The project map is bounded
 
-The project map SHALL name at most the sources and the siblings that a sandbox mounts, SHALL give the count of the other sources, and SHALL state that other analyses are readable when the list holds 50 siblings or the readable set is `only` with an id that the list does not name.
+The project map SHALL name at most the index roots and the siblings that a sandbox mounts, SHALL give the count of the other index roots, and SHALL state that other analyses are readable when the list holds 50 siblings.
 
 #### Scenario: A view with many siblings keeps the map small
 
-- **GIVEN** a project with 500 other analyses, a view that lists 50 of them, and the readable set `all`
+- **GIVEN** a project with 500 other analyses and a view that lists 50 of them
 - **WHEN** a step starts
 - **THEN** its briefing names 50 siblings, and states that other analyses of the project are readable
 
 #### Scenario: A short list is complete
 
-- **GIVEN** a view that lists 3 siblings and has the readable set `all`
+- **GIVEN** a view that lists 3 siblings
 - **WHEN** a step starts
 - **THEN** its briefing names the 3 siblings, and states no other analysis
 
 ### Requirement: The harness refuses a view past its bounds
 
-The harness SHALL refuse, as a failure of the port, a view whose readable set names more than 1000 ids, a view whose list holds more than 50 siblings plus the count of the ask, and an ask of more than 50 ids. It SHALL drop with a warning each listed sibling that the readable set does not hold.
-
-#### Scenario: An exclusion list past the bound is refused
-
-- **GIVEN** a view whose readable set is `allExcept` with 1001 ids
-- **WHEN** a read tool resolves a path of a sibling
-- **THEN** the tool gives an error result, and the harness does not cut the list
+The harness SHALL refuse, as a failure of the port, a view whose list holds more than 50 siblings plus the count of the ask, and an ask of more than 50 ids.
 
 ### Requirement: On macOS no symlink below a root is followed
 

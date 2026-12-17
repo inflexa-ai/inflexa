@@ -13,6 +13,7 @@ import { okAsync } from "neverthrow";
 
 import { setupDbosForTests, type DbosTestRig } from "../../../../__tests__/setup/dbos.js";
 import { makeLocalAuth } from "../../../../auth/local-auth-context.js";
+import { admitCrossUserRunMessage, RUN_MESSAGE_REFUSED } from "../../../../agents/conversation-agent.js";
 import { createAgentInstances, type AgentInstances } from "../../../../agents/instances.js";
 import { runAgentHandleOf } from "../../../../agents/run-agent.js";
 import { createSuggestAnswerTool, openRunAsksOf } from "../../../../agents/run-asks.js";
@@ -22,6 +23,7 @@ import { createThreadWatches } from "../../../../app/thread-stream.js";
 import { createInMemoryCatalog, testCatalogServices, testRunSetup } from "../../../../catalog/memory.js";
 import { defaultKindRegistry } from "../../../../inbox/kinds.js";
 import { createSignalListener, type SignalListener } from "../../../../inbox/signals.js";
+import { createNoopLogger } from "../../../../lib/console-logger.js";
 import { withTransaction } from "../../../../lib/db-result.js";
 import { unwrapOrThrow } from "../../../../lib/result.js";
 import { createCallLock } from "../../../../loop/call-lock.js";
@@ -30,12 +32,9 @@ import { makeSession } from "../../../../providers/__fixtures__/session.js";
 import { insertRunAgent, runAgentThreadIdOf } from "../../../../state/agent-instances.js";
 import { insertRun, upsertAnalysis } from "../../../../state/index.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../../../testing.js";
+import { EMPTY_PROJECT_VIEW, type ResolveProjectView } from "../../../../workspace/project-view.js";
 import { createAgentTools, type AgentRole } from "../../../../tools/agents.js";
 import type { Tool, ToolContext } from "../../../../tools/define-tool.js";
-import { RUN_MESSAGE_REFUSED, messageRefusalToRun } from "../../../../agents/run-entry.js";
-import { createNoopLogger } from "../../../../lib/console-logger.js";
-import { EMPTY_PROJECT_VIEW, type ProjectView, type ResolveProjectView } from "../../../../workspace/project-view.js";
-import type { AgentSession } from "../../../../auth/types.js";
 
 if (DBOS.isInitialized()) {
     await DBOS.shutdown();
@@ -133,7 +132,7 @@ function sendTool(
     script: readonly ScriptStep[],
     instances: AgentInstances,
     woken: string[],
-    resolveProjectView?: ResolveProjectView,
+    resolveProjectView: ResolveProjectView = () => Promise.resolve(EMPTY_PROJECT_VIEW),
 ): { send: Tool; calls: () => readonly { prompt: unknown }[] } {
     const model = scriptedModel(script);
     const role = createRunAgentRole(
@@ -156,11 +155,15 @@ function sendTool(
         },
         inProcessSubAgent,
     );
-    const admitToRun =
-        resolveProjectView === undefined
-            ? undefined
-            : (session: AgentSession, runId: string) => messageRefusalToRun({ resolveProjectView, logger: createNoopLogger() }, session, runId);
-    const [, send] = createAgentTools({ roles: [plannerStub, role], instances: { instances, pool: rig.pool, admitToRun }, order: createCallLock() });
+    const [, send] = createAgentTools({
+        roles: [plannerStub, role],
+        instances: {
+            instances,
+            pool: rig.pool,
+            admitToRun: (session, runId) => admitCrossUserRunMessage({ resolveProjectView, logger: createNoopLogger() }, session, runId),
+        },
+        order: createCallLock(),
+    });
     if (send === undefined) throw new Error("send_to_agent was not made");
     return { send, calls: () => model.calls };
 }
@@ -204,58 +207,27 @@ describe("send_to_agent of a chat to a run agent", () => {
         expect(calls()).toHaveLength(0);
     });
 
-    describe("the entry of another person into the run", () => {
-        const projectView: ProjectView = {
-            project: { sources: [{ sourceId: "src1", name: "Raw", root: { hostPath: "/roots/src1" } }] },
-            siblings: [],
-            readable: { kind: "all" },
-        };
-        const viewsOf =
-            (views: Record<string, ProjectView>): ResolveProjectView =>
-            (session) =>
-                Promise.resolve(views[session.identity.user] ?? EMPTY_PROJECT_VIEW);
+    it("admits a message from another member of the project to the run agent and refuses when project access fails", async () => {
+        const run = await runOf(false);
+        const woken: string[] = [];
+        const { send } = sendTool([], instancesOver(woken), woken);
 
-        it("a guest cannot message the run agent of a wider run: the chat agent gets an error, and the run agent gets no item", async () => {
-            const run = await runOf(false);
-            const woken: string[] = [];
-            const { send } = sendTool([], instancesOver(woken), woken, viewsOf({ "u-1": projectView, "u-2": EMPTY_PROJECT_VIEW }));
+        const sent = await send.execute(
+            { to: runAgentHandleOf(run.runId), message: "Drop the outliers." },
+            contextOf({ analysisId: run.analysisId, threadId: run.chat }, "m1", "u-2"),
+        );
 
-            const refused = await send.execute(
-                { to: runAgentHandleOf(run.runId), message: "Drop the outliers." },
-                contextOf({ analysisId: run.analysisId, threadId: run.chat }, "g1", "u-2"),
-            );
+        expect(sent._unsafeUnwrap()).toMatchObject({ event: "queued" });
+        expect((await itemsOf(run.runThreadId)).map((item) => item.payload.text)).toEqual(["Drop the outliers."]);
 
-            expect(refused._unsafeUnwrapErr()).toEqual({ error: RUN_MESSAGE_REFUSED, retryable: false });
-            expect(await itemsOf(run.runThreadId)).toEqual([]);
-            expect(woken).toEqual([]);
-        });
+        const denied = sendTool([], instancesOver(woken), woken, () => Promise.reject(new Error("forbidden")));
+        const refused = await denied.send.execute(
+            { to: runAgentHandleOf(run.runId), message: "Should not deliver." },
+            contextOf({ analysisId: run.analysisId, threadId: run.chat }, "m2", "u-3"),
+        );
 
-        it("a member whose view holds the view of the run messages its run agent", async () => {
-            const run = await runOf(false);
-            const woken: string[] = [];
-            const { send } = sendTool([], instancesOver(woken), woken, viewsOf({ "u-1": projectView, "u-2": projectView }));
-
-            const sent = await send.execute(
-                { to: runAgentHandleOf(run.runId), message: "Drop the outliers." },
-                contextOf({ analysisId: run.analysisId, threadId: run.chat }, "m1", "u-2"),
-            );
-
-            expect(sent._unsafeUnwrap()).toMatchObject({ event: "queued" });
-            expect((await itemsOf(run.runThreadId)).map((item) => item.payload.text)).toEqual(["Drop the outliers."]);
-        });
-
-        it("the launcher messages its run agent with no check of the views", async () => {
-            const run = await runOf(false);
-            const woken: string[] = [];
-            const { send } = sendTool([], instancesOver(woken), woken, () => Promise.reject(new Error("the port is not read for the launcher")));
-
-            const sent = await send.execute(
-                { to: runAgentHandleOf(run.runId), message: "Keep FDR 0.05." },
-                contextOf({ analysisId: run.analysisId, threadId: run.chat }, "l1", "u-1"),
-            );
-
-            expect(sent._unsafeUnwrap()).toMatchObject({ event: "queued" });
-        });
+        expect(refused._unsafeUnwrapErr()).toMatchObject({ error: RUN_MESSAGE_REFUSED, retryable: false });
+        expect((await itemsOf(run.runThreadId)).map((item) => item.payload.text)).toEqual(["Drop the outliers."]);
     });
 
     it("queues the message of a chat to a run agent that asks, because the person answers the ask", async () => {

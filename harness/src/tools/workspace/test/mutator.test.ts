@@ -251,13 +251,13 @@ describe("the writes of the profile of a source", () => {
         rmSync(basePath, { recursive: true, force: true });
     });
 
-    /** The mutator of the profiler of a source: its tree is the profile tree of the source, at `/{sourceId}`. */
-    const profilerOf = (sourceId: string) => {
-        const workspaceRoot = join(basePath, "sources", sourceId, "profile");
+    /** The mutator of the profiler of a source: its tree is the profile tree of the source, at `/{indexRootId}`. */
+    const profilerOf = (indexRootId: string) => {
+        const workspaceRoot = join(basePath, "sources", indexRootId, "profile");
         const workingDir = stepWritePrefix({ workspaceRoot, runId: "data-profile", stepId: STEP });
-        return { workingDir, mutator: createWorkspaceMutator({ workspaceRoot, analysisId: sourceId, workingDir }) };
+        return { workingDir, mutator: createWorkspaceMutator({ workspaceRoot, analysisId: indexRootId, workingDir }) };
     };
-    const profileSession = (sourceId: string) => makeSession({ scope: { kind: "source", sourceId } });
+    const profileSession = (indexRootId: string) => makeSession({ scope: { kind: "index_root", indexRootId } });
 
     test("refuses a write into the staged files of the source and into another tree, and writes nothing", async () => {
         mkdirSync(join(basePath, "sources", "s1", "files"), { recursive: true });

@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
 import { captureMetrics } from "../../__tests__/setup/metrics.js";
-import { forgetMigrations, withSchema } from "../../__tests__/setup/postgres.js";
+import { withSchema } from "../../__tests__/setup/postgres.js";
 import { withTransaction } from "../../lib/db-result.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { readAttention } from "../../app/attention.js";
@@ -25,6 +25,7 @@ import {
 } from "../agent-instances.js";
 import { initCortexState } from "../init.js";
 import { decisionsOf, recordRunDecision, recordRunDecisionCounted, type RunDecisionInput } from "../run-decisions.js";
+import { forgetMigrationsForReplay } from "./migration-replay.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -68,7 +69,7 @@ describe("the migration of the run agent", () => {
         const before = await indexes();
         expect(before).toContain("idx_cortex_run_decisions_run");
 
-        await forgetMigrations(pool);
+        await forgetMigrationsForReplay(pool);
         await initCortexState(pool);
 
         expect(await columns()).toEqual(["run_id", "run_outcome"]);

@@ -342,7 +342,7 @@ describe("createSandboxClient — a spawn failure is a value", () => {
                         ownerWorkflowId: "sandboxlease:an-1:run-1-0:1",
                         recordTail: RECORD_TAIL,
                         resources: { cpu: 1, memoryGb: 1 },
-                        readMounts: { ownRoot: root, sources: [], siblings: [] },
+                        readMounts: { ownRoot: root, indexRoots: [], siblings: [] },
                     }),
                     keyedSandboxIdentity("run-1", "lease#1"),
                 )
@@ -387,7 +387,7 @@ describe("createSandboxClient — the executor fact", () => {
     const modeOf = async (p: string): Promise<number> => (await stat(p)).mode & 0o777;
 
     let root: string;
-    const ownSpawn = () => ({ ...SPAWN, readMounts: { ownRoot: root, sources: [], siblings: [] } });
+    const ownSpawn = () => ({ ...SPAWN, readMounts: { ownRoot: root, indexRoots: [], siblings: [] } });
     let captured: dockerClient.DockerClientConfig | null;
     let spy: ReturnType<typeof spyOn<typeof dockerClient, "createDockerSandboxOps">>;
     beforeEach(async () => {
@@ -454,7 +454,7 @@ describe("createSandboxClient — the label hook", () => {
     const REF = { sandboxId: "sbx-1", host: "127.0.0.1", port: 8765, backend: "docker" as const };
 
     let root: string;
-    const ownSpawn = () => ({ ...SPAWN, readMounts: { ownRoot: root, sources: [], siblings: [] } });
+    const ownSpawn = () => ({ ...SPAWN, readMounts: { ownRoot: root, indexRoots: [], siblings: [] } });
     let calls: BackendCall[];
     let spy: ReturnType<typeof spyOn<typeof dockerClient, "createDockerSandboxOps">>;
     beforeEach(async () => {

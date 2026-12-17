@@ -85,7 +85,7 @@ export function createShowFileTool(workspaceFs: WorkspaceFilesystem): Tool<z.inf
                     continue;
                 }
                 // A file of a source has no analysis that a host resolves it in, and a refused path shows nothing.
-                if (decision.kind !== "ok" || decision.root.kind === "source") return ok({ shown: false as const, reason: "invalid_path" as const });
+                if (decision.kind !== "ok" || decision.root.kind === "index_root") return ok({ shown: false as const, reason: "invalid_path" as const });
                 entries.push({ path: decision.relative, caption: file.caption, fromAnalysis: decision.fromAnalysis });
             }
             const card = fileReferenceCard(input.title, entries);

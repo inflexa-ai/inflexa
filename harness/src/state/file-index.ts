@@ -3,7 +3,7 @@
  * an earlier release that a move reads and drops. Each statement that names the index lives in this module, thus a
  * change of the storage form changes this module only.
  *
- * A row has one owner: an analysis or a source. Its natural key is the owner, the type, and the entry. The project of
+ * A row has one owner: an analysis or an index root. Its natural key is the owner, the type, and the entry. The project of
  * an analysis is one row of `cortex_file_index_projects`, the record of the analysis, and no row of the index holds it.
  * Thus a move of an analysis to another project changes one record and no row. Each accessor takes the querier of the
  * caller and opens no transaction. The deletes of the rows of the session files are statement texts that the artifact
@@ -24,7 +24,6 @@ import { presentAt, presentFirst } from "../lib/present.js";
 import { cleanFreeText } from "../lib/text.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord, UnknownRecordSchema } from "../lib/unknown-containers.js";
-import type { ReadableSet } from "../workspace/project-view.js";
 import { searchIndexName } from "../workspace/search-config.js";
 import type { Querier } from "./db.js";
 import { isSqlIdentifier } from "./vector-store.js";
@@ -59,14 +58,14 @@ export type FileIndexOwner =
           /** The project of the scope of the writer. A write records it only for an analysis that has no record yet. */
           readonly projectId: string;
       }
-    | { readonly kind: "source"; readonly sourceId: string };
+    | { readonly kind: "index_root"; readonly indexRootId: string };
 
 /** One row as a writer gives it. The owner comes from the call, thus one call writes the rows of one owner. */
 export type FileIndexRow = {
     readonly type: FileIndexType;
     /** The path relative to the root of the owner for a file, or the key of a pattern. */
     readonly entry: string;
-    /** The owner of a file of an analysis, the same as in `cortex_artifacts`. A row of a source has none. */
+    /** The owner of a file of an analysis, the same as in `cortex_artifacts`. A row of an index root has none. */
     readonly ownerKind?: FileIndexOwnerKind;
     readonly runId?: string;
     readonly stepId?: string;
@@ -88,20 +87,17 @@ export type FileIndexRow = {
 export type FileIndexProfileRow = FileIndexRow & { readonly type: FileIndexProfileType };
 
 /**
- * The rows that the view of a session reads. An analysis scope reads its own rows, the rows of each other analysis of
- * its project that the readable set holds, and the rows of the sources of the view. A source scope reads the rows of
- * its source only.
+ * The rows that the view of a session reads. An analysis scope reads its own rows, the rows of each analysis of
+ * its project, and the rows of the index roots of the view. An index root scope reads the rows of its index root only.
  */
 export type FileIndexReach =
     | {
           readonly kind: "analysis";
           readonly projectId: string;
           readonly analysisId: string;
-          readonly readable: ReadableSet;
-          /** The sources of the view: empty when the view has no project part. */
-          readonly sourceIds: readonly string[];
+          readonly indexRootIds: readonly string[];
       }
-    | { readonly kind: "source"; readonly sourceId: string };
+    | { readonly kind: "index_root"; readonly indexRootId: string };
 
 export type FileIndexQuery = {
     readonly reach: FileIndexReach;
@@ -114,12 +110,14 @@ export type FileIndexQuery = {
     readonly includeRaw?: boolean;
     /** Only rows of these types. Absent: each type. */
     readonly types?: readonly FileIndexType[];
+    /** Analyses whose rows are unavailable to the caller and excluded before ranking and limiting. */
+    readonly excludeAnalysisIds?: readonly string[];
 };
 
 /** How a hit matched: the query equals one of its column names, the query is a part of its entry, or the cosine rank. */
 export type FileIndexMatch = "column" | "path" | "semantic";
 
-export type FileIndexHitOwner = { readonly kind: "analysis"; readonly analysisId: string } | { readonly kind: "source"; readonly sourceId: string };
+export type FileIndexHitOwner = { readonly kind: "analysis"; readonly analysisId: string } | { readonly kind: "index_root"; readonly indexRootId: string };
 
 /** The facts of a row that a hit shows. It never holds the embedding or the column names. */
 export type FileIndexHit = {
@@ -161,7 +159,7 @@ const REFUSED_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e
 
 /**
  * Whether a path obeys the rule of a staged path, the check `cortex_file_index_entry_check` and the check
- * `cortex_source_files_path_check`: at most 1024 bytes of UTF-8, no empty, `.`, or `..` segment (thus no leading and no
+ * `cortex_index_root_files_path_check`: at most 1024 bytes of UTF-8, no empty, `.`, or `..` segment (thus no leading and no
  * trailing slash), and no control character, line or paragraph separator, bidi format character, byte order mark, or
  * backslash. The predicate also refuses NUL and a lone surrogate, because a text value cannot hold them and the
  * statement fails before a check runs.
@@ -248,14 +246,14 @@ const ROW_FIELDS = [
 ] as const;
 
 const ANALYSIS_KEY = "(analysis_id, type, entry) WHERE analysis_id IS NOT NULL";
-const SOURCE_KEY = "(source_id, type, entry) WHERE source_id IS NOT NULL";
+const INDEX_ROOT_KEY = "(index_root_id, type, entry) WHERE index_root_id IS NOT NULL";
 
 const ROW_COLUMNS = `type text, entry text, owner_kind text, run_id text, step_id text, step_title text, bundle text, bundle_title text,
     tier text, description text, data_type text, format text, size_bytes bigint, columns text[], details jsonb, embedding real[]`;
 
 /**
  * The write of one page of the rows of one kind of owner. The values give the owner first, `$1` the analysis and `$2`
- * its project, or `$1` the source, then the rows.
+ * its project, or `$1` the index root, then the rows.
  *
  * A write of the rows of an analysis records the project of the analysis only when the analysis has no record. Thus a
  * writer whose scope started before a move never moves the analysis back. The record and the rows are one statement,
@@ -266,15 +264,15 @@ function insertText(kind: FileIndexOwner["kind"], onConflict: string): string {
     const record = analysis
         ? `WITH record AS (INSERT INTO cortex_file_index_projects (analysis_id, project_id) VALUES ($1, $2) ON CONFLICT (analysis_id) DO NOTHING)\n`
         : "";
-    return `${record}INSERT INTO cortex_file_index (${analysis ? "analysis_id" : "source_id"}, ${ROW_FIELDS.join(", ")}, embedding)
+    return `${record}INSERT INTO cortex_file_index (${analysis ? "analysis_id" : "index_root_id"}, ${ROW_FIELDS.join(", ")}, embedding)
             SELECT $1, ${ROW_FIELDS.map((field) => `r.${field}`).join(", ")}, r.embedding::vector
             FROM json_to_recordset(${analysis ? "$3" : "$2"}::json) AS r(${ROW_COLUMNS})
-            ON CONFLICT ${analysis ? ANALYSIS_KEY : SOURCE_KEY} ${onConflict}`;
+            ON CONFLICT ${analysis ? ANALYSIS_KEY : INDEX_ROOT_KEY} ${onConflict}`;
 }
 
 /** The record of an owner: it holds the newest generation of a replace of the profile rows of the owner. */
 function recordOf(kind: FileIndexOwner["kind"]): { readonly table: string; readonly key: string } {
-    return kind === "analysis" ? { table: "cortex_file_index_projects", key: "analysis_id" } : { table: "cortex_source_profiles", key: "source_id" };
+    return kind === "analysis" ? { table: "cortex_file_index_projects", key: "analysis_id" } : { table: "cortex_index_root_profiles", key: "index_root_id" };
 }
 
 /**
@@ -287,11 +285,11 @@ function recordOf(kind: FileIndexOwner["kind"]): { readonly table: string; reado
 function replacePageText(kind: FileIndexOwner["kind"]): string {
     const analysis = kind === "analysis";
     const { table, key } = recordOf(kind);
-    return `INSERT INTO cortex_file_index (${analysis ? "analysis_id" : "source_id"}, ${ROW_FIELDS.join(", ")}, embedding, generation)
+    return `INSERT INTO cortex_file_index (${analysis ? "analysis_id" : "index_root_id"}, ${ROW_FIELDS.join(", ")}, embedding, generation)
             SELECT $1, ${ROW_FIELDS.map((field) => `r.${field}`).join(", ")}, r.embedding::vector, $3::bigint
             FROM json_to_recordset($2::json) AS r(${ROW_COLUMNS})
             WHERE EXISTS (SELECT FROM ${table} WHERE ${key} = $1 AND index_generation <= $3::bigint FOR SHARE)
-            ON CONFLICT ${analysis ? ANALYSIS_KEY : SOURCE_KEY} DO UPDATE SET
+            ON CONFLICT ${analysis ? ANALYSIS_KEY : INDEX_ROOT_KEY} DO UPDATE SET
               ${ROW_FIELDS.map((field) => `${field} = EXCLUDED.${field}`).join(", ")}, embedding = EXCLUDED.embedding, generation = EXCLUDED.generation, updated_at = now()`;
 }
 
@@ -301,11 +299,11 @@ const UPDATE_EACH_FIELD = `DO UPDATE SET
 const UPSERT_ANALYSIS_ROWS = insertText("analysis", UPDATE_EACH_FIELD);
 const UPSERT_ANALYSIS_ROWS_KEEPING_RUN_ROWS = insertText("analysis", `${UPDATE_EACH_FIELD} WHERE cortex_file_index.owner_kind IS DISTINCT FROM 'run'`);
 const INSERT_ABSENT_ANALYSIS_ROWS = insertText("analysis", "DO NOTHING");
-const UPSERT_SOURCE_ROWS = insertText("source", UPDATE_EACH_FIELD);
-const INSERT_ABSENT_SOURCE_ROWS = insertText("source", "DO NOTHING");
+const UPSERT_INDEX_ROOT_ROWS = insertText("index_root", UPDATE_EACH_FIELD);
+const INSERT_ABSENT_INDEX_ROOT_ROWS = insertText("index_root", "DO NOTHING");
 
 const REPLACE_ANALYSIS_PROFILE_ROWS = replacePageText("analysis");
-const REPLACE_SOURCE_PROFILE_ROWS = replacePageText("source");
+const REPLACE_INDEX_ROOT_PROFILE_ROWS = replacePageText("index_root");
 
 /** How a write treats a row that its key already has. */
 export type FileIndexUpsertOptions = {
@@ -319,11 +317,11 @@ export type FileIndexUpsertOptions = {
 export type FileIndexWritten = { readonly written: number; readonly refused: number };
 
 function ownerValues(owner: FileIndexOwner): string[] {
-    return owner.kind === "analysis" ? [owner.analysisId, owner.projectId] : [owner.sourceId];
+    return owner.kind === "analysis" ? [owner.analysisId, owner.projectId] : [owner.indexRootId];
 }
 
 function upsertStatement(owner: FileIndexOwner, options: FileIndexUpsertOptions): string {
-    if (owner.kind === "source") return options.keepExistingRows === true ? INSERT_ABSENT_SOURCE_ROWS : UPSERT_SOURCE_ROWS;
+    if (owner.kind === "index_root") return options.keepExistingRows === true ? INSERT_ABSENT_INDEX_ROOT_ROWS : UPSERT_INDEX_ROOT_ROWS;
     if (options.keepExistingRows === true) return INSERT_ABSENT_ANALYSIS_ROWS;
     return options.keepRunRows === true ? UPSERT_ANALYSIS_ROWS_KEEPING_RUN_ROWS : UPSERT_ANALYSIS_ROWS;
 }
@@ -374,12 +372,12 @@ export function upsertFileIndexRows(
     return writeRows(querier, ownerValues(owner), rows, upsertStatement(owner, options));
 }
 
-function ownerColumn(owner: FileIndexOwner): "analysis_id" | "source_id" {
-    return owner.kind === "analysis" ? "analysis_id" : "source_id";
+function ownerColumn(owner: FileIndexOwner): "analysis_id" | "index_root_id" {
+    return owner.kind === "analysis" ? "analysis_id" : "index_root_id";
 }
 
 function ownerId(owner: FileIndexOwner): string {
-    return owner.kind === "analysis" ? owner.analysisId : owner.sourceId;
+    return owner.kind === "analysis" ? owner.analysisId : owner.indexRootId;
 }
 
 /** What a replace of the profile rows did: the rows that it wrote and skipped, and the old rows that its end deleted. */
@@ -389,7 +387,7 @@ export type FileIndexReplaced = FileIndexWritten & { readonly deleted: number };
  * The start of a replace: take a generation from the sequence, and set it on the record of the owner when it is newer
  * than the generation that the record holds. One statement does both, thus no replace of the owner takes a generation
  * and sets the record in a different order than another one. A replace of an analysis makes the record of the
- * analysis when it has none (`$2` is the project), and a replace of a source needs the profile row of its source.
+ * analysis when it has none (`$2` is the project), and a replace of an index root needs the profile row of its index root.
  */
 function startReplaceText(owner: FileIndexOwner): string {
     const taken = `WITH taken AS (SELECT nextval('cortex_file_index_generation') AS generation)`;
@@ -402,8 +400,8 @@ function startReplaceText(owner: FileIndexOwner): string {
                 SELECT taken.generation::text AS generation, (SELECT count(*) FROM record)::int AS records FROM taken`;
     }
     return `${taken}, record AS (
-                UPDATE cortex_source_profiles SET index_generation = GREATEST(index_generation, taken.generation)
-                FROM taken WHERE source_id = $1
+                UPDATE cortex_index_root_profiles SET index_generation = GREATEST(index_generation, taken.generation)
+                FROM taken WHERE index_root_id = $1
                 RETURNING 1)
             SELECT taken.generation::text AS generation, (SELECT count(*) FROM record)::int AS records FROM taken`;
 }
@@ -430,14 +428,14 @@ async function replaceProfile(
     const generation = await tryMutation("fileIndex.replaceProfile.start", async () => {
         const { rows } = await querier.query<{ generation: string; records: number }>({
             text: startReplaceText(owner),
-            values: owner.kind === "analysis" ? [owner.analysisId, owner.projectId] : [owner.sourceId],
+            values: owner.kind === "analysis" ? [owner.analysisId, owner.projectId] : [owner.indexRootId],
         });
         const started = presentFirst(rows, "the generation of a replace");
         if (started.records === 0) throw new Error(`the owner of the replace has no record: ${ownerId(owner)}`);
         return started.generation;
     });
     if (generation.isErr()) return err(generation.error);
-    const statement = owner.kind === "analysis" ? REPLACE_ANALYSIS_PROFILE_ROWS : REPLACE_SOURCE_PROFILE_ROWS;
+    const statement = owner.kind === "analysis" ? REPLACE_ANALYSIS_PROFILE_ROWS : REPLACE_INDEX_ROOT_PROFILE_ROWS;
     let written = 0;
     let refused = 0;
     for await (const page of pages) {
@@ -464,7 +462,7 @@ async function replaceProfile(
  *
  * The replace takes a new generation from a sequence, and sets it on the record of its owner at its start, also when it
  * gives no page. The record is the record of the project of an analysis, which the start makes when the analysis has
- * none, and the profile row of a source, which must exist: a source with no profile row gives the error of the start,
+ * none, and the profile row of an index root, which must exist: an index root with no profile row gives the error of the start,
  * and the replace writes nothing. Each row that a page writes holds the generation, and a page writes only while the
  * record holds no newer generation. Thus a page of an older replace, also one that comes after a newer replace ended
  * with no row at all, writes nothing. At the end, one statement deletes each profile row of the owner that is older
@@ -502,11 +500,11 @@ export function deleteFileIndexOfAnalysis(querier: Querier, analysisId: string):
     });
 }
 
-/** Delete each row of a set of sources, in one statement, and give the count. An empty set sends no statement. */
-export function deleteFileIndexOfSources(querier: Querier, sourceIds: readonly string[]): ResultAsync<number, DbError> {
-    if (sourceIds.length === 0) return okAsync(0);
-    return tryMutation("fileIndex.deleteSources", async () => {
-        const { rowCount } = await querier.query({ text: "DELETE FROM cortex_file_index WHERE source_id = ANY($1::text[])", values: [[...sourceIds]] });
+/** Delete each row of a set of index roots, in one statement, and give the count. An empty set sends no statement. */
+export function deleteFileIndexOfIndexRoots(querier: Querier, indexRootIds: readonly string[]): ResultAsync<number, DbError> {
+    if (indexRootIds.length === 0) return okAsync(0);
+    return tryMutation("fileIndex.deleteIndexRoots", async () => {
+        const { rowCount } = await querier.query({ text: "DELETE FROM cortex_file_index WHERE index_root_id = ANY($1::text[])", values: [[...indexRootIds]] });
         return rowCount ?? 0;
     });
 }
@@ -574,7 +572,7 @@ const MATCHES: readonly FileIndexMatch[] = ["column", "path", "semantic"];
 
 const HitRowSchema = z.object({
     analysis_id: z.string().nullable(),
-    source_id: z.string().nullable(),
+    index_root_id: z.string().nullable(),
     type: z.enum(FILE_INDEX_TYPES),
     entry: z.string(),
     owner_kind: z.enum(FILE_INDEX_OWNER_KINDS).nullable(),
@@ -597,7 +595,7 @@ const HitRowSchema = z.object({
 /** The owner of a row. The check `cortex_file_index_owner_check` gives each row exactly one owner. */
 function ownerOf(row: z.infer<typeof HitRowSchema>): FileIndexHitOwner {
     if (row.analysis_id !== null) return { kind: "analysis", analysisId: row.analysis_id };
-    if (row.source_id !== null) return { kind: "source", sourceId: row.source_id };
+    if (row.index_root_id !== null) return { kind: "index_root", indexRootId: row.index_root_id };
     throw new Error("a row of the file index has no owner");
 }
 
@@ -634,35 +632,22 @@ export function fileIndexSearchStatement(query: FileIndexQuery): { readonly text
     const limit = param(query.limit);
 
     const reach: string[] = [];
-    if (query.reach.kind === "source") {
-        reach.push(`f.source_id = ${param(query.reach.sourceId)}`);
+    if (query.reach.kind === "index_root") {
+        reach.push(`f.index_root_id = ${param(query.reach.indexRootId)}`);
     } else {
-        const { projectId, analysisId, readable, sourceIds } = query.reach;
+        const { projectId, analysisId, indexRootIds } = query.reach;
         reach.push(`f.analysis_id = ${param(analysisId)}`);
         // An array of the records, not `IN (SELECT ...)` or `EXISTS`: inside the `OR`, a subquery is a filter on each
         // row, and the planner scans the whole table (a parallel scan of 1,000,000 rows). The array is computed once,
         // and it is the key of one scan of the key of the rows of the analyses.
-        const analysesOfProject = (condition: string): string =>
-            `f.analysis_id = ANY(ARRAY(SELECT p.analysis_id FROM cortex_file_index_projects p WHERE p.project_id = ${param(projectId)}${condition}))`;
-        switch (readable.kind) {
-            case "all":
-                reach.push(analysesOfProject(""));
-                break;
-            case "allExcept":
-                reach.push(analysesOfProject(` AND p.analysis_id <> ALL(${param([...readable.analysisIds])}::text[])`));
-                break;
-            case "only":
-                if (readable.analysisIds.length > 0) reach.push(analysesOfProject(` AND p.analysis_id = ANY(${param([...readable.analysisIds])}::text[])`));
-                break;
-            default: {
-                const exhaustive: never = readable;
-                throw new Error(`unknown readable set: ${String(exhaustive)}`);
-            }
-        }
-        if (sourceIds.length > 0) reach.push(`f.source_id = ANY(${param([...sourceIds])}::text[])`);
+        reach.push(`f.analysis_id = ANY(ARRAY(SELECT p.analysis_id FROM cortex_file_index_projects p WHERE p.project_id = ${param(projectId)}))`);
+        if (indexRootIds.length > 0) reach.push(`f.index_root_id = ANY(${param([...indexRootIds])}::text[])`);
     }
 
     const filters = [`(${reach.join(" OR ")})`, `vector_dims(f.embedding) = vector_dims(${vector}::vector)`];
+    if (query.excludeAnalysisIds !== undefined && query.excludeAnalysisIds.length > 0) {
+        filters.push(`(f.analysis_id IS NULL OR NOT (f.analysis_id = ANY(${param([...query.excludeAnalysisIds])}::text[])))`);
+    }
     if (query.includeRaw !== true) filters.push("f.tier IS DISTINCT FROM 'raw'");
     if (query.types !== undefined) filters.push(`f.type = ANY(${param([...query.types])}::text[])`);
 
@@ -683,7 +668,7 @@ export function fileIndexSearchStatement(query: FileIndexQuery): { readonly text
                       SELECT f.id, ${matchRank} AS match_rank, f.embedding <=> ${vector}::vector AS distance
                       FROM cortex_file_index f
                       WHERE ${filters.join("\n                        AND ")})
-                  SELECT f.analysis_id, f.source_id, f.type, f.entry, f.owner_kind, f.run_id, f.step_id, f.step_title, f.bundle,
+                  SELECT f.analysis_id, f.index_root_id, f.type, f.entry, f.owner_kind, f.run_id, f.step_id, f.step_title, f.bundle,
                          f.bundle_title, f.tier, left(f.description, ${FILE_INDEX_HIT_DESCRIPTION_CHARS}) AS description,
                          f.data_type, f.format, f.size_bytes::text AS size_bytes, f.details, r.match_rank, 1 - r.distance AS score,
                          (SELECT count(*)::int FROM ranked) AS ranked_rows

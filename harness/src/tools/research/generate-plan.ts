@@ -85,11 +85,11 @@ import { buildTemplateDiscovery, pinCustomTemplates, validateCustomTemplates } f
 
 import {
     DATA_PROFILE_ORIENTATION_MAX_CHARS,
-    MAX_PROJECTED_SOURCES,
+    MAX_PROJECTED_INDEX_ROOTS,
     buildDataProfileOrientation,
-    buildSourceProfilesOrientation,
+    buildIndexRootProfilesOrientation,
 } from "../../app/data-profile-orientation.js";
-import { readSessionProfiles, type ProfiledSource, type SessionProfiles } from "../../app/session-profiles.js";
+import { readSessionProfiles, type ProfiledIndexRoot, type SessionProfiles } from "../../app/session-profiles.js";
 import { DEFAULT_SANDBOX_MAX_STEPS } from "../../config/resource-limits.js";
 import { plannerSystemPrompt } from "../../prompts/planner.js";
 import { hydratePlanSteps, PlannerPlanSchema, type GeneratePlanOutput, type PlannerPlan, type PlanningAgentOutput } from "../../schemas/plan-schemas.js";
@@ -442,8 +442,8 @@ export function formatPriorPlan(parentPlanId: string, plan: unknown): string | n
  * planner told nothing plans on facts it cannot know are rotten.
  */
 export type DataGrounding =
-    /** The profiles of the sources of the view, when a source holds one. Each source carries its own qualification. */
-    | { kind: "sources"; sources: readonly ProfiledSource[] }
+    /** The profiles of the index roots of the view, when an index root holds one. Each index root carries its own qualification. */
+    | { kind: "index_roots"; indexRoots: readonly ProfiledIndexRoot[] }
     | { kind: "ready"; result: DataProfileResult }
     /** A profile IS available, but may not describe the analysis's current inputs. */
     | { kind: "provisional"; result: DataProfileResult; reasons: readonly string[] }
@@ -494,7 +494,7 @@ function classifyGrounding(status: DataProfileStatus | null): DataGrounding {
 function groundingOf(profiles: SessionProfiles | null): DataGrounding {
     if (profiles === null) return { kind: "absent" };
     if (profiles.kind === "analysis") return classifyGrounding(profiles.status);
-    return profiles.sources.some((source) => source.hasResult) ? { kind: "sources", sources: profiles.sources } : { kind: "absent" };
+    return profiles.indexRoots.some((indexRoot) => indexRoot.hasResult) ? { kind: "index_roots", indexRoots: profiles.indexRoots } : { kind: "absent" };
 }
 
 /** What a seed says when it has no dataset facts to give the planner. */
@@ -524,15 +524,15 @@ export function renderDataContext(grounding: DataGrounding, analysisId: string):
         case "absent":
             return "";
 
-        case "sources":
+        case "index_roots":
             return [
                 "## Data Context",
                 "",
-                "From the persisted data profiles of the sources of the project — the authoritative record of what the " +
+                "From the persisted data profiles of the index roots of the project — the authoritative record of what the " +
                     "input data is, derived by profiling the files themselves. Nobody typed it; ground your plan in it. " +
-                    "A source marked PROVISIONAL may not describe its current files: plan on it, but keep the plan robust to any fact of it having moved.",
+                    "An index root marked PROVISIONAL may not describe its current files: plan on it, but keep the plan robust to any fact of it having moved.",
                 "",
-                buildSourceProfilesOrientation(grounding.sources, DATA_PROFILE_ORIENTATION_MAX_CHARS) ?? "",
+                buildIndexRootProfilesOrientation(grounding.indexRoots, DATA_PROFILE_ORIENTATION_MAX_CHARS) ?? "",
             ].join("\n");
 
         case "pending":
@@ -1651,7 +1651,7 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
                 const profiles = await readSessionProfiles(
                     { pool: deps.pool, viewOf: (session) => deps.workspace.workspaceFs.readAccess.view(session) },
                     ctx.session,
-                    { fullResults: MAX_PROJECTED_SOURCES },
+                    { fullResults: MAX_PROJECTED_INDEX_ROOTS },
                 ).match(
                     (read) => read,
                     (failure) => {

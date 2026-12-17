@@ -33,9 +33,7 @@ import {
     listAskedSiblings,
     listLegacyInputMoves,
     listLegacyInputMovesOfProject,
-    listMarkedAnalysisIds,
     listProjectSiblings,
-    listUnmarkedSiblingIds,
 } from "../primary_query.ts";
 import { asStr256 } from "../../lib/types.ts";
 import type { Analysis } from "../../types/analysis.ts";
@@ -459,51 +457,16 @@ describe("the siblings of an analysis", () => {
         expect(listAskedSiblings(p1.id, "own", [])._unsafeUnwrap()).toEqual([]);
     });
 
-    test("the marked ids of a project come in the order of the id, whatever the anchor row, at most the limit", () => {
-        anchor("gone", "/data/gone");
-        const p1 = newProject("P1");
-        const p2 = newProject("P2");
-        for (const id of ["m3", "m1", "plain"]) seed(id, "anc", p1.id);
-        seed("m2", "gone", p1.id);
-        seed("x1", "anc", p2.id);
-        conn.run("INSERT INTO legacy_input_moves (analysis_id) VALUES ('m3'), ('m1'), ('m2'), ('x1')");
-        dropAnchorRow("gone");
+    test("the list reads idx_analyses_project_activity with no USE TEMP B-TREE", () => {
+        const plan = planOf(
+            statementOf(() => listProjectSiblings("p", "a", 50)._unsafeUnwrap()),
+            "p",
+            "a",
+            50,
+        );
 
-        expect(listMarkedAnalysisIds(p1.id, 10)._unsafeUnwrap()).toEqual(["m1", "m2", "m3"]);
-        expect(listMarkedAnalysisIds(p1.id, 2)._unsafeUnwrap()).toEqual(["m1", "m2"]);
-        expect(listMarkedAnalysisIds(p2.id, 10)._unsafeUnwrap()).toEqual(["x1"]);
-    });
-
-    test("the unmarked sibling ids are the ids of the list, in its order, at most the limit", () => {
-        anchor("gone", "/data/gone");
-        const p1 = newProject("P1");
-        const p2 = newProject("P2");
-        seed("own", "anc", p1.id, 9_000);
-        seed("b", "anc", p1.id, 3_000);
-        seed("c", "anc", p1.id, 3_000);
-        seed("d", "anc", p1.id, 4_000);
-        seed("marked", "anc", p1.id, 8_000);
-        seed("orphan", "gone", p1.id, 7_000);
-        seed("other", "anc", p2.id, 6_000);
-        conn.run("INSERT INTO legacy_input_moves (analysis_id) VALUES ('marked')");
-        dropAnchorRow("gone");
-
-        expect(listUnmarkedSiblingIds(p1.id, "own", 10)._unsafeUnwrap()).toEqual(["d", "c", "b"]);
-        expect(listUnmarkedSiblingIds(p1.id, "own", 2)._unsafeUnwrap()).toEqual(["d", "c"]);
-        expect(
-            listProjectSiblings(p1.id, "own", 10)
-                ._unsafeUnwrap()
-                .map((s) => s.id),
-        ).toEqual(["d", "c", "b"]);
-    });
-
-    test("the list and the unmarked ids read idx_analyses_project_activity with no USE TEMP B-TREE", () => {
-        for (const call of [() => listProjectSiblings("p", "a", 50)._unsafeUnwrap(), () => listUnmarkedSiblingIds("p", "a", 1001)._unsafeUnwrap()]) {
-            const plan = planOf(statementOf(call), "p", "a", 50);
-
-            expect(plan[0]).toContain("USING INDEX idx_analyses_project_activity (project_id=?)");
-            expect(plan.some((detail) => detail.includes("TEMP B-TREE"))).toBe(false);
-        }
+        expect(plan[0]).toContain("USING INDEX idx_analyses_project_activity (project_id=?)");
+        expect(plan.some((detail) => detail.includes("TEMP B-TREE"))).toBe(false);
     });
 
     test("the asked siblings probe the primary key of analyses for each id, and read no range of the project", () => {
@@ -517,16 +480,6 @@ describe("the siblings of an analysis", () => {
         expect(plan[0]).toStartWith("SCAN j VIRTUAL TABLE");
         expect(plan[1]).toBe("SEARCH a USING INDEX sqlite_autoindex_analyses_1 (id=?)");
         expect(plan.some((detail) => detail.includes("idx_analyses_project_activity"))).toBe(false);
-    });
-
-    test("the marked ids scan the marks and probe the primary key of analyses, with no sort", () => {
-        const plan = planOf(
-            statementOf(() => listMarkedAnalysisIds("p", 1001)._unsafeUnwrap()),
-            "p",
-            1001,
-        );
-
-        expect(plan).toEqual(["SCAN m", "SEARCH a USING INDEX sqlite_autoindex_analyses_1 (id=?)"]);
     });
 });
 

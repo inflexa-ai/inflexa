@@ -432,7 +432,7 @@ describe("the profile and the pending work of a source view", () => {
                 expect(ids).toEqual([sourceId]);
                 return okAsync([
                     {
-                        sourceId,
+                        indexRootId: sourceId,
                         status: "failed",
                         error: "the sandbox stopped",
                         startedAt: null,

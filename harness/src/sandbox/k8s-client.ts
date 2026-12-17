@@ -315,11 +315,11 @@ function buildJobSpec(
             subPath: subPaths.records,
             readOnly: false,
         });
-        for (const source of plan.sourceMounts) {
+        for (const indexRoot of plan.indexRootMounts) {
             volumeMounts.push({
                 name: SESSION_VOLUME_NAME,
-                mountPath: source.containerPath,
-                subPath: sessionSubPathOf(config, source.hostPath, `the source ${source.sourceId}`),
+                mountPath: indexRoot.containerPath,
+                subPath: sessionSubPathOf(config, indexRoot.hostPath, `the index root ${indexRoot.indexRootId}`),
                 readOnly: true,
             });
         }

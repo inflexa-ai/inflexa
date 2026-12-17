@@ -19,6 +19,7 @@ import {
     VERSIONS_LOCK_TIMEOUT_MS,
 } from "../migrations/20261210120000_give_each_artifact_an_owner_and_record_the_time_of_a_version.js";
 import { initCortexState } from "../init.js";
+import { forgetMigrationsFrom } from "./migration-replay.js";
 
 const MIGRATION_NAME = "20261210120000_give_each_artifact_an_owner_and_record_the_time_of_a_version";
 
@@ -49,8 +50,7 @@ async function migrate(): Promise<void> {
 
 /** Run the migration as a host start runs it: through `initCortexState`, in the migrator transaction, with its lock timeout. */
 async function migrateInATransaction(): Promise<void> {
-    // The migrator refuses a history in which a recorded migration sorts after an unrecorded one, thus each later record goes too.
-    await pool.query("DELETE FROM cortex_migration WHERE name >= $1", [MIGRATION_NAME]);
+    await forgetMigrationsFrom(pool, MIGRATION_NAME);
     await initCortexState(pool);
 }
 

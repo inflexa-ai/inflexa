@@ -1217,11 +1217,11 @@ describe("generatePlan loop-driving tool", () => {
             await completeProfileOfSource(pool, "plan-src1", sourceProfileResult("plan-src1", 12));
             const model = blockImmediately();
 
-            const view = viewOfSources([{ sourceId: "plan-src1", name: "Reads" }]);
+            const view = viewOfSources([{ indexRootId: "plan-src1", name: "Reads" }]);
             await awaitOk(toolFor(model.provider, { workspace: workspaceOver(view) }).execute(INPUT, toolContext(analysisId)));
 
             const context = dataContextBlock(plannerSeed(model));
-            expect(context).toContain('Source /project/plan-src1 "Reads"');
+            expect(context).toContain('Index root /project/plan-src1 "Reads"');
             expect(context).toContain("subtype-of-plan-src1");
             expect(context).toContain("Census: 12 files in 1 groups");
             expect(context).toContain("/project/plan-src1/raw/s1.fastq");

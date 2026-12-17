@@ -111,11 +111,11 @@ export type LeaseBinding = {
     /** The spawn session of a run step or of a data profile. It goes into the input of the lease workflow. */
     readonly session: SpawnSession;
     /**
-     * The host root of the profile tree of the source of a source scope, `{root of the source}/profile`. The lease row
-     * records it, because the module and the reconciler remove the exec records of the lease from it with no session.
-     * A lease of an analysis scope resolves the root of its analysis, and it gives none.
+     * The host root of the profile tree of the index root of an index root scope, `{root of the index root}/profile`.
+     * The lease row records it, because the module and the reconciler remove the exec records of the lease from it with
+     * no session. A lease of an analysis scope resolves the root of its analysis, and it gives none.
      */
-    readonly sourceRoot?: string;
+    readonly indexRootPath?: string;
     /** The work of the consumer. A pause of the lease workflow belongs to it. */
     readonly work: { readonly kind: WorkKind; readonly id: string };
     readonly spawn?: LeaseSpawnSpec;
@@ -225,28 +225,30 @@ function sameSize(a: ResourceSpec, b: ResourceSpec): boolean {
     return a.cpu === b.cpu && a.memoryGb === b.memoryGb && (a.gpu?.count ?? 0) === (b.gpu?.count ?? 0);
 }
 
-/** The owner of the lease of a binding: the analysis of its scope, or the source of its scope with the root of the source. */
+/** The owner of the lease of a binding: the analysis of its scope, or the index root of its scope with its profile root. */
 function leaseOwnerOf(binding: LeaseBinding): LeaseOwner {
     const scope = binding.session.scope;
     if (scope.kind === "analysis") return { analysisId: scope.analysisId };
-    if (binding.sourceRoot === undefined) throw new Error(`a lease of the source ${scope.sourceId} needs the root of the profile tree of the source`);
-    return { sourceId: scope.sourceId, rootPath: binding.sourceRoot };
+    if (binding.indexRootPath === undefined) {
+        throw new Error(`a lease of the index root ${scope.indexRootId} needs the root of the profile tree of the index root`);
+    }
+    return { indexRootId: scope.indexRootId, rootPath: binding.indexRootPath };
 }
 
 /** The owner fields of a lease record, with no other field. */
 function ownerOfLease(lease: LeaseRecord): LeaseOwner {
-    return lease.analysisId !== undefined ? { analysisId: lease.analysisId } : { sourceId: lease.sourceId, rootPath: lease.rootPath };
+    return lease.analysisId !== undefined ? { analysisId: lease.analysisId } : { indexRootId: lease.indexRootId, rootPath: lease.rootPath };
 }
 
 /**
- * The id of the lease workflow of one generation. A lease of a source has a prefix of its own, thus the purge of an
- * analysis, which finds the lease workflows of the analysis by the prefix of its id, never finds a lease of a source
+ * The id of the lease workflow of one generation. A lease of an index root has a prefix of its own, thus the purge of an
+ * analysis, which finds the lease workflows of the analysis by the prefix of its id, never finds a lease of an index root
  * whose id is the same text.
  */
 function leaseWorkflowIdOfOwner(owner: LeaseOwner, leaseKey: string, generation: number): string {
     return owner.analysisId !== undefined
         ? leaseWorkflowIdOf(owner.analysisId, leaseKey, generation)
-        : `${LEASE_WORKFLOW_PREFIX}-source:${owner.sourceId}:${leaseKey}:${generation}`;
+        : `${LEASE_WORKFLOW_PREFIX}-index-root:${owner.indexRootId}:${leaseKey}:${generation}`;
 }
 
 /** Run `fn` as a step when the caller is a workflow body, and inline when the caller is a step or no workflow. */

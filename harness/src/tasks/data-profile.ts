@@ -54,7 +54,7 @@ import { unwrapOrThrow } from "../lib/result.js";
 import { defineTool, type Tool, type ToolError } from "../tools/define-tool.js";
 import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
 import type { ResourceSpec } from "../config/resource-limits.js";
-import { renderResources, renderSandbox, renderSourceWorkspace, renderTurnBudget, renderWorkspace } from "../prompts/briefing.js";
+import { renderIndexRootWorkspace, renderResources, renderSandbox, renderTurnBudget, renderWorkspace } from "../prompts/briefing.js";
 import type { BoundLease, SandboxLeases } from "../sandbox/leases.js";
 import { buildPausing, workPause } from "../workflows/pause.js";
 import { clearPausesOfWork, type PauseOwner } from "../state/paused-work.js";
@@ -131,7 +131,7 @@ const SubmitOutcomeSchema = z.discriminatedUnion("status", [
 type SubmitOutcome = z.infer<typeof SubmitOutcomeSchema>;
 
 /** What a profile covers: the staged inputs of an analysis, or the staged files of a source. */
-export type ProfilerSeedFrame = { readonly analysisId: string } | { readonly sourceId: string };
+export type ProfilerSeedFrame = { readonly analysisId: string } | { readonly indexRootId: string };
 
 /**
  * The first message of the profiler. No scheduler composes a briefing for it, thus this message is its briefing: the
@@ -159,8 +159,8 @@ export function composeProfilerSeed(
               }
             : {
                   task: `Profile the staged files of this source: say what the dataset is, so planning can proceed.`,
-                  workspace: renderSourceWorkspace({ sourceId: args.sourceId, workingDir: args.workingDir }),
-                  root: `${PROJECT_ROOT}/${args.sourceId}`,
+                  workspace: renderIndexRootWorkspace({ indexRootId: args.indexRootId, workingDir: args.workingDir }),
+                  root: `${PROJECT_ROOT}/${args.indexRootId}`,
               };
     return [
         frame.task,
@@ -846,7 +846,7 @@ export async function runProfileBody(
         const lease = deps.leases.bind({
             leaseKey: workflowId,
             session: forStep(runSession, DATA_PROFILE_STEP_LITERAL),
-            sourceRoot: leaseRoot,
+            indexRootPath: leaseRoot,
             work: { kind: "profile", id: workflowId },
             emit: (part) => DBOS.writeStream("events", part),
         });

@@ -1125,10 +1125,10 @@ describe("docker createSandbox — mounts and platform", () => {
 });
 
 describe("docker createSandbox — the sources and the sibling analyses", () => {
-    const SOURCE = { sourceId: "src-1", hostPath: "/staged/src-1" };
+    const SOURCE = { indexRootId: "src-1", hostPath: "/staged/src-1" };
     const SIBLING = { analysisId: "an-2", hostPath: "/sessions/an-2", hasPrivateDir: true };
 
-    async function sandboxWith(readMounts: Pick<SandboxReadMounts, "sources" | "siblings">): Promise<CreatedContainer> {
+    async function sandboxWith(readMounts: Pick<SandboxReadMounts, "indexRoots" | "siblings">): Promise<CreatedContainer> {
         const { docker, created } = stubDocker();
         const ops = createDockerSandboxOps({ image: "sandbox-base:latest", farmSource, docker, fetch: okFetch });
         const spawn = { ...META, readMounts: { ownRoot: "/sessions/an-1", ...readMounts } };
@@ -1137,7 +1137,7 @@ describe("docker createSandbox — the sources and the sibling analyses", () => 
     }
 
     test("a source and a sibling bind read-only, and an empty read-only tmpfs covers the .sandbox of the sibling", async () => {
-        const sandbox = await sandboxWith({ sources: [SOURCE], siblings: [SIBLING] });
+        const sandbox = await sandboxWith({ indexRoots: [SOURCE], siblings: [SIBLING] });
 
         expect(sandbox.binds).toEqual([
             "/sessions/an-1:/an-1:ro",
@@ -1151,17 +1151,14 @@ describe("docker createSandbox — the sources and the sibling analyses", () => 
     });
 
     test("a spawn with no sibling gets no tmpfs", async () => {
-        const sandbox = await sandboxWith({ sources: [SOURCE], siblings: [] });
+        const sandbox = await sandboxWith({ indexRoots: [SOURCE], siblings: [] });
 
         expect(sandbox.binds).toContain("/staged/src-1:/project/src-1:ro");
         expect(sandbox.tmpfs).toBeUndefined();
     });
 
     test("a sibling with no .sandbox binds read-only and gets no tmpfs, because its read-only tree has no mountpoint for one", async () => {
-        const sandbox = await sandboxWith({
-            sources: [],
-            siblings: [{ analysisId: "an-3", hostPath: "/sessions/an-3", hasPrivateDir: false }, SIBLING],
-        });
+        const sandbox = await sandboxWith({ indexRoots: [], siblings: [{ analysisId: "an-3", hostPath: "/sessions/an-3", hasPrivateDir: false }, SIBLING] });
 
         expect(sandbox.binds).toContain("/sessions/an-3:/an-3:ro");
         expect(sandbox.tmpfs).toEqual({ "/an-2/.sandbox": "ro,size=4k" });

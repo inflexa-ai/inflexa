@@ -751,14 +751,12 @@ export type InstanceRunner<R> = (instance: AgentInstance, ctx: ToolContext) => P
  */
 export async function callInstance<R>(args: {
     readonly order: CallLock;
-    /**
-     * The instances and the pool of their threads. Absent: a start runs `direct`, and a send is refused. `admitToRun`
-     * gives why a message cannot reach a run agent, or `undefined` when it can.
-     */
+    /** The instances and the pool of their threads. Absent: a start runs `direct`, and a send is refused. */
     readonly target:
         | {
               readonly instances: AgentInstances;
               readonly pool: Querier;
+              /** Refusal message when a cross-user message to a run agent fails project-read verification. */
               readonly admitToRun?: (session: AgentSession, runId: string) => Promise<string | undefined>;
           }
         | undefined;
@@ -808,9 +806,11 @@ export async function callInstance<R>(args: {
                 return { sent: undefined, reply: { kind: "refused" as const, error: `No agent has the handle ${handle}. ${names}` } };
             }
             const { instance } = resolved;
-            if (instance.kind === "run" && instance.runId !== undefined && target.admitToRun !== undefined) {
-                const refused = await target.admitToRun(ctx.session, instance.runId);
-                if (refused !== undefined) return { sent: undefined, reply: { kind: "refused" as const, error: refused } };
+            if (instance.runId !== undefined && target.admitToRun !== undefined) {
+                const refusal = await target.admitToRun(ctx.session, instance.runId);
+                if (refusal !== undefined) {
+                    return { sent: undefined, reply: { kind: "refused" as const, error: refusal } };
+                }
             }
             const outcome = await target.instances.send({ instance, text: args.text(), callId: ctx.invocationId, turnId, fromThread: threadId });
             return { sent: outcome, reply: replyOfSend(outcome) };

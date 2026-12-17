@@ -6,7 +6,7 @@
  * - `analysis`: the analysis. The planner, the executors, the profiler, the run agent, and the reporter read the
  *   catalog of the analysis of the session, because their output belongs to the analysis. Work inside a run also
  *   names the run.
- * - `source`: the source. The profiler of a source reads the catalog of its source, because its profile belongs to
+ * - `index_root`: the index root. The profiler of an index root reads the catalog of its index root, because its profile belongs to
  *   no analysis and to no person.
  *
  * The role of an agent selects the level, and the session gives the ids. Thus no caller names an owner by hand.
@@ -34,9 +34,9 @@ function analysisOwnerOf(session: CatalogSession): AnalysisOwner {
     return runId === undefined ? { kind: "analysis", analysisId } : { kind: "analysis", analysisId, runId };
 }
 
-/** The owner of the catalog of `role` for the work of `session`. The profile of a source reads the catalog of its source. */
+/** The owner of the catalog of `role` for the work of `session`. The profile of an index root reads the catalog of its index root. */
 export function ownerOf(role: AgentRole, session: CatalogSession): CatalogOwner {
-    if (session.scope.kind === "source") return { kind: "source", sourceId: session.scope.sourceId };
+    if (session.scope.kind === "index_root") return { kind: "index_root", indexRootId: session.scope.indexRootId };
     return isUserRole(role) ? userOwnerOf(session) : analysisOwnerOf(session);
 }
 
@@ -45,15 +45,15 @@ export function ownersOf(session: CatalogSession): { readonly user: UserOwner; r
     return { user: userOwnerOf(session), analysis: analysisOwnerOf(session) };
 }
 
-/** The key of the credentials of an owner: the person, the analysis, or the source. A connection of one key never serves another. */
+/** The key of the credentials of an owner: the person, the analysis, or the index root. A connection of one key never serves another. */
 export function credentialOwnerKey(owner: CatalogOwner): string {
     switch (owner.kind) {
         case "user":
             return `user:${owner.userId}`;
         case "analysis":
             return `analysis:${owner.analysisId}`;
-        case "source":
-            return `source:${owner.sourceId}`;
+        case "index_root":
+            return `index_root:${owner.indexRootId}`;
         default: {
             const exhaustive: never = owner;
             throw new Error(`unknown catalog owner: ${String(exhaustive)}`);
@@ -62,11 +62,11 @@ export function credentialOwnerKey(owner: CatalogOwner): string {
 }
 
 /**
- * The level of the owner of a credential, as a pause names it. The profile of a source runs as background work of the
+ * The level of the owner of a credential, as a pause names it. The profile of an index root runs as background work of the
  * organization, thus its credential is a credential of the organization.
  */
 export function credentialOwnerLevel(owner: CatalogOwner): CredentialOwnerLevel {
-    return owner.kind === "source" ? "org" : owner.kind;
+    return owner.kind === "index_root" ? "org" : owner.kind;
 }
 
 /** A host with one catalog for each owner, for example the CLI or a test. */

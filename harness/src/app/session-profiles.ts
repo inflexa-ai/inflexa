@@ -16,19 +16,19 @@ import { okAsync, type ResultAsync } from "neverthrow";
 import type { DbError } from "../lib/db-result.js";
 import type { Querier } from "../state/db.js";
 import { loadDataProfileStatus, type DataProfileStatus } from "../state/data-profile.js";
-import { readBoundedSourceProfiles, type BoundedSourceProfile } from "../state/source-profiles.js";
+import { readBoundedIndexRootProfiles, type BoundedIndexRootProfile } from "../state/index-root-profiles.js";
 import { cleanDisplayName, type ProjectView, type ProjectViewFailure, type ViewSession } from "../workspace/project-view.js";
 
-/** A source of the view with its profile row. */
-export type ProfiledSource = BoundedSourceProfile & {
-    /** The name of the source in the view, cleaned for an agent. */
+/** An index root of the view with its profile row. */
+export type ProfiledIndexRoot = BoundedIndexRootProfile & {
+    /** The name of the index root in the view, cleaned for an agent. */
     readonly name: string;
 };
 
 export type SessionProfiles =
-    /** The rows of the sources of the view, in its order. A source with no row is absent. */
-    | { readonly kind: "sources"; readonly sources: readonly ProfiledSource[] }
-    /** The profile of the analysis of the session: its view has no project part, or no source of it holds a result. */
+    /** The rows of the index roots of the view, in its order. An index root with no row is absent. */
+    | { readonly kind: "index_roots"; readonly indexRoots: readonly ProfiledIndexRoot[] }
+    /** The profile of the analysis of the session: no index root of the view holds a result. */
     | { readonly kind: "analysis"; readonly analysisId: string; readonly status: DataProfileStatus | null };
 
 export type SessionProfilesFailure = { readonly kind: "view"; readonly failure: ProjectViewFailure } | { readonly kind: "db"; readonly error: DbError };
@@ -40,10 +40,10 @@ export type SessionProfilesDeps = {
 };
 
 export type SessionProfilesOptions = {
-    /** How many sources give their full result, the first ones of the view that hold one. Each other source gives its file count. */
+    /** How many index roots give their full result, the first ones of the view that hold one. Each other index root gives its file count. */
     readonly fullResults: number;
-    /** Read this source only, and never the analysis profile. A source that the view does not hold gives no row. */
-    readonly sourceId?: string;
+    /** Read this index root only, and never the analysis profile. An index root that the view does not hold gives no row. */
+    readonly indexRootId?: string;
 };
 
 function dbFailure(error: DbError): SessionProfilesFailure {
@@ -60,21 +60,21 @@ export function readSessionProfiles(
         .viewOf(session)
         .mapErr((failure): SessionProfilesFailure => ({ kind: "view", failure }))
         .andThen((view) => {
-            const asked = (view.project?.sources ?? []).filter((source) => options.sourceId === undefined || source.sourceId === options.sourceId);
-            const names = new Map(asked.map((source) => [source.sourceId, cleanDisplayName(source.name)]));
-            return readBoundedSourceProfiles(
+            const asked = view.project.indexRoots.filter((indexRoot) => options.indexRootId === undefined || indexRoot.indexRootId === options.indexRootId);
+            const names = new Map(asked.map((indexRoot) => [indexRoot.indexRootId, cleanDisplayName(indexRoot.name)]));
+            return readBoundedIndexRootProfiles(
                 deps.pool,
-                asked.map((source) => source.sourceId),
+                asked.map((indexRoot) => indexRoot.indexRootId),
                 options.fullResults,
             )
                 .mapErr(dbFailure)
                 .andThen((rows): ResultAsync<SessionProfiles, SessionProfilesFailure> => {
-                    const sources = rows.map((row) => ({ ...row, name: names.get(row.sourceId) ?? row.sourceId }));
+                    const indexRoots = rows.map((row) => ({ ...row, name: names.get(row.indexRootId) ?? row.indexRootId }));
                     const scope = session.scope;
-                    // A source that completed with no staged file has a profile with no result, and it ends the fallback the same as a result.
-                    const profiled = sources.some((source) => source.hasResult || source.status === "completed");
-                    if (scope.kind === "source" || options.sourceId !== undefined || profiled) {
-                        return okAsync({ kind: "sources", sources });
+                    // An index root that completed with no staged file has a profile with no result, and it ends the fallback the same as a result.
+                    const profiled = indexRoots.some((indexRoot) => indexRoot.hasResult || indexRoot.status === "completed");
+                    if (scope.kind === "index_root" || options.indexRootId !== undefined || profiled) {
+                        return okAsync({ kind: "index_roots", indexRoots });
                     }
                     return loadDataProfileStatus(deps.pool, scope.analysisId)
                         .mapErr(dbFailure)

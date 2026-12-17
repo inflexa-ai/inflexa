@@ -6,7 +6,7 @@ import { unclassifiedResidueGroup, resolvedProfilePartition, subjectDimension, s
 import { parseUnknownRecord } from "../../../lib/unknown-containers.js";
 import { completeDataProfile, failDataProfile, tryRerunDataProfile, tryStartDataProfile, type DataProfileResult } from "../../../state/index.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
-import { createInspectDataProfileTool, MAX_LISTED_SOURCES, MAX_OVERVIEW_SOURCES, type InspectDataProfileOutput } from "../inspect-data-profile.js";
+import { createInspectDataProfileTool, MAX_LISTED_INDEX_ROOTS, MAX_OVERVIEW_INDEX_ROOTS, type InspectDataProfileOutput } from "../inspect-data-profile.js";
 import { presentAt } from "../../../lib/present.js";
 import { completeProfileOfSource, sourceProfileResult, startSourceProfile, viewOfSources } from "../../../app/__fixtures__/session-profiles.js";
 import type { Scope } from "../../../auth/types.js";
@@ -119,7 +119,7 @@ describe("the tool contract", () => {
     it("declares a bounded, paged input surface", () => {
         const schema = parseUnknownRecord(tool.jsonSchema.properties) ?? {};
         expect(tool.id).toBe("inspect_data_profile");
-        expect(Object.keys(schema).sort()).toEqual(["page", "pageSize", "scope", "sourceId"]);
+        expect(Object.keys(schema).sort()).toEqual(["indexRootId", "page", "pageSize", "scope"]);
         // The description must say where the profile lives, because nothing else will.
         expect(tool.description).toContain("authoritative record");
         expect(tool.description).toContain("No data-profile file");
@@ -682,7 +682,7 @@ describe("the profiles of the sources of the view", () => {
 
     beforeEach(async () => {
         await resetLedger();
-        await pool.query("DELETE FROM cortex_source_profiles");
+        await pool.query("DELETE FROM cortex_index_root_profiles");
         view = EMPTY_PROJECT_VIEW;
     });
 
@@ -691,7 +691,7 @@ describe("the profiles of the sources of the view", () => {
     });
 
     /** Call the tool in a session of `scope`. */
-    async function runAs(scope: Scope, input: { scope?: "overview" | "groups" | "files"; sourceId?: string } = {}): Promise<InspectDataProfileOutput> {
+    async function runAs(scope: Scope, input: { scope?: "overview" | "groups" | "files"; indexRootId?: string } = {}): Promise<InspectDataProfileOutput> {
         const { ctx } = makeToolContext();
         return (await tool.execute(input, { ...ctx, session: makeSession({ scope }) }))._unsafeUnwrap();
     }
@@ -700,15 +700,15 @@ describe("the profiles of the sources of the view", () => {
 
     it("gives two analyses, also of a second project that attaches the source, the one profile of the source", async () => {
         await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
-        view = viewOfSources([{ sourceId: "src1", name: "Counts" }]);
+        view = viewOfSources([{ indexRootId: "src1", name: "Counts" }]);
 
         const ofP = await runAs(OWN);
         const ofQ = await runAs(ANALYSIS_OF_Q);
 
         expect(ofP).toMatchObject({
-            state: "sources",
+            state: "index_roots",
             scope: "overview",
-            sources: [{ source: { sourceId: "src1", name: "Counts" }, state: "ready", summary: "The reads of src1.", datasetFileCount: 3 }],
+            indexRoots: [{ indexRoot: { indexRootId: "src1", name: "Counts" }, state: "ready", summary: "The reads of src1.", datasetFileCount: 3 }],
         });
         expect(ofQ).toEqual(ofP);
     });
@@ -717,11 +717,11 @@ describe("the profiles of the sources of the view", () => {
         await seedAnalysis();
         await completeWith(makeResult());
         await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
-        view = viewOfSources([{ sourceId: "src1", name: "Counts" }]);
+        view = viewOfSources([{ indexRootId: "src1", name: "Counts" }]);
 
         const out = await runAs(OWN);
 
-        expect(out).toMatchObject({ state: "sources", sources: [{ source: { sourceId: "src1" } }] });
+        expect(out).toMatchObject({ state: "index_roots", indexRoots: [{ indexRoot: { indexRootId: "src1" } }] });
         expect(JSON.stringify(out)).not.toContain(ANALYSIS_SUMMARY);
     });
 
@@ -729,80 +729,80 @@ describe("the profiles of the sources of the view", () => {
         await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
         await completeProfileOfSource(pool, "src2", sourceProfileResult("src2", 5));
         view = viewOfSources([
-            { sourceId: "src2", name: "Clinical\u2028 tables\u0007" },
-            { sourceId: "src1", name: "Counts" },
+            { indexRootId: "src2", name: "Clinical\u2028 tables\u0007" },
+            { indexRootId: "src1", name: "Counts" },
         ]);
 
         const out = await runAs(OWN, { scope: "overview" });
 
-        if (out.state !== "sources") throw new Error("the overview of the sources is a list");
-        expect(out.sources.map((entry) => entry.source)).toEqual([
-            { sourceId: "src2", name: "Clinical tables" },
-            { sourceId: "src1", name: "Counts" },
+        if (out.state !== "index_roots") throw new Error("the overview of the index roots is a list");
+        expect(out.indexRoots.map((entry) => entry.indexRoot)).toEqual([
+            { indexRootId: "src2", name: "Clinical tables" },
+            { indexRootId: "src1", name: "Counts" },
         ]);
     });
 
-    it("gives the groups of one source, with its patterns under the path of the source", async () => {
+    it("gives the groups of one index root, with its patterns under the path of the index root", async () => {
         await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
         await completeProfileOfSource(pool, "src2", sourceProfileResult("src2", 5));
         view = viewOfSources([
-            { sourceId: "src1", name: "Counts" },
-            { sourceId: "src2", name: "Clinical" },
+            { indexRootId: "src1", name: "Counts" },
+            { indexRootId: "src2", name: "Clinical" },
         ]);
 
-        const out = await runAs(OWN, { scope: "groups", sourceId: "src2" });
+        const out = await runAs(OWN, { scope: "groups", indexRootId: "src2" });
 
         expect(out).toMatchObject({
             state: "ready",
             scope: "groups",
-            source: { sourceId: "src2", name: "Clinical" },
+            indexRoot: { indexRootId: "src2", name: "Clinical" },
             groups: [{ id: "src2-reads", displayPattern: "/project/src2/raw/<id>.fastq" }],
         });
         expect(JSON.stringify(out)).not.toContain("src1");
     });
 
-    it("pages the annotated members of one source under the path of the source", async () => {
+    it("pages the annotated members of one index root under the path of the index root", async () => {
         await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
-        view = viewOfSources([{ sourceId: "src1", name: "Counts" }]);
+        view = viewOfSources([{ indexRootId: "src1", name: "Counts" }]);
 
-        const out = await runAs(OWN, { scope: "files", sourceId: "src1" });
+        const out = await runAs(OWN, { scope: "files", indexRootId: "src1" });
 
         expect(out).toMatchObject({
             scope: "files",
-            source: { sourceId: "src1" },
+            indexRoot: { indexRootId: "src1" },
             total: 1,
             datasetFileCount: 3,
             files: [{ path: "/project/src1/raw/s1.fastq" }],
         });
     });
 
-    it("gives nothing of a source of another project, also when the agent names it", async () => {
+    it("gives nothing of an index root of another project, also when the agent names it", async () => {
         await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
         await completeProfileOfSource(pool, "src2", sourceProfileResult("src2", 5));
-        view = viewOfSources([{ sourceId: "src1", name: "Counts" }]);
+        view = viewOfSources([{ indexRootId: "src1", name: "Counts" }]);
 
         const overview = await runAs(OWN);
         expect(JSON.stringify(overview)).not.toContain("src2");
 
         for (const scope of ["overview", "groups", "files"] as const) {
-            const named = await runAs(OWN, { scope, sourceId: "src2" });
+            const named = await runAs(OWN, { scope, indexRootId: "src2" });
             expect(Object.keys(named).sort()).toEqual(["message", "state"]);
             expect(named.state).toBe("absent");
-            expect(JSON.stringify(named)).toContain("No profile of this source is readable here");
+            expect(JSON.stringify(named)).toContain("No profile of this index root is readable here");
             expect(JSON.stringify(named)).not.toContain("src2");
         }
     });
 
-    it("gives no content of a source profile to a session whose view holds no project part", async () => {
+    it("gives no content of an index root profile when the view holds no index roots", async () => {
         await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
-        view = { siblings: [], readable: { kind: "all" } };
+        view = { project: { indexRoots: [] }, siblings: [] };
 
         const unprofiled = await runAs(OWN);
         expect(unprofiled.state).toBe("absent");
         expect(JSON.stringify(unprofiled)).toContain("No data profile exists for this analysis");
         expect(JSON.stringify(unprofiled)).not.toContain("src1");
 
-        const named = await runAs(OWN, { scope: "groups", sourceId: "src1" });
+        const named = await runAs(OWN, { scope: "groups", indexRootId: "src1" });
         expect(named.state).toBe("absent");
         expect(JSON.stringify(named)).not.toContain("src1");
 
@@ -810,102 +810,108 @@ describe("the profiles of the sources of the view", () => {
         await completeWith(makeResult());
         const analysis = await runAs(OWN);
         expect(analysis).toMatchObject({ state: "ready", scope: "overview", summary: ANALYSIS_SUMMARY });
-        expect(analysis).not.toHaveProperty("source");
+        expect(analysis).not.toHaveProperty("indexRoot");
     });
 
-    it("gives the analysis profile while the first profile of a source of the view runs", async () => {
+    it("gives the analysis profile while the first profile of an index root of the view runs", async () => {
         await seedAnalysis();
         await completeWith(makeResult());
         await startSourceProfile(pool, "src1");
-        view = viewOfSources([{ sourceId: "src1", name: "Counts" }]);
+        view = viewOfSources([{ indexRootId: "src1", name: "Counts" }]);
 
         const out = await runAs(OWN);
 
         expect(out).toMatchObject({ state: "ready", scope: "overview", summary: ANALYSIS_SUMMARY });
-        expect(out).not.toHaveProperty("source");
+        expect(out).not.toHaveProperty("indexRoot");
     });
 
-    it("gives the profiler of a source the row of its own source only, and no analysis profile", async () => {
+    it("gives the profiler of an index root the row of its own index root only, and no analysis profile", async () => {
         await startSourceProfile(pool, "src1");
         await completeProfileOfSource(pool, "src2", sourceProfileResult("src2", 5));
         view = viewOfSources([
-            { sourceId: "src1", name: "src1" },
-            { sourceId: "src2", name: "src2" },
+            { indexRootId: "src1", name: "src1" },
+            { indexRootId: "src2", name: "src2" },
         ]);
 
-        const out = await runAs({ kind: "source", sourceId: "src1" });
+        const out = await runAs({ kind: "index_root", indexRootId: "src1" });
 
-        if (out.state !== "sources") throw new Error("the overview of the sources is a list");
+        if (out.state !== "index_roots") throw new Error("the overview of the index roots is a list");
         expect(out.scope).toBe("overview");
-        expect(out.sources).toHaveLength(1);
-        expect(out.sources[0]).toMatchObject({ source: { sourceId: "src1", name: "src1" }, state: "pending", status: "running" });
+        expect(out.indexRoots).toHaveLength(1);
+        expect(out.indexRoots[0]).toMatchObject({ indexRoot: { indexRootId: "src1", name: "src1" }, state: "pending", status: "running" });
         expect(JSON.stringify(out)).not.toContain("src2");
-        expect((await runAs({ kind: "source", sourceId: "src1" }, { scope: "groups", sourceId: "src2" })).state).toBe("absent");
+        expect((await runAs({ kind: "index_root", indexRootId: "src1" }, { scope: "groups", indexRootId: "src2" })).state).toBe("absent");
     });
 
-    it("serves the groups of the one profiled source, and asks for a source id when two sources hold a profile", async () => {
+    it("serves the groups of the one profiled index root, and asks for an index root id when two index roots hold a profile", async () => {
         await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
         await startSourceProfile(pool, "src2");
         view = viewOfSources([
-            { sourceId: "src1", name: "Counts" },
-            { sourceId: "src2", name: "Clinical" },
+            { indexRootId: "src1", name: "Counts" },
+            { indexRootId: "src2", name: "Clinical" },
         ]);
 
-        expect(await runAs(OWN, { scope: "groups" })).toMatchObject({ scope: "groups", source: { sourceId: "src1" }, groups: [{ id: "src1-reads" }] });
+        expect(await runAs(OWN, { scope: "groups" })).toMatchObject({
+            scope: "groups",
+            indexRoot: { indexRootId: "src1" },
+            groups: [{ id: "src1-reads" }],
+        });
 
         // The claim finds the row of src2 running, thus only the terminal write of its attempt settles it.
         await completeProfileOfSource(pool, "src2", sourceProfileResult("src2", 5));
         const ask = await runAs(OWN, { scope: "files" });
-        if (ask.state !== "sources") throw new Error("two profiled sources give a list");
-        expect(ask.message).toContain("sourceId");
+        if (ask.state !== "index_roots") throw new Error("two profiled index roots give a list");
+        expect(ask.message).toContain("indexRootId");
         expect(ask).toMatchObject({
-            state: "sources",
+            state: "index_roots",
             scope: "files",
-            sources: [
-                { source: { sourceId: "src1" }, datasetFileCount: 3 },
-                { source: { sourceId: "src2" }, datasetFileCount: 5 },
+            indexRoots: [
+                { indexRoot: { indexRootId: "src1" }, datasetFileCount: 3 },
+                { indexRoot: { indexRootId: "src2" }, datasetFileCount: 5 },
             ],
         });
         expect(JSON.stringify(ask)).not.toContain("raw/s1.fastq");
     });
 
-    it("gives the overview of the first sources, and the file count of each other source", async () => {
-        const ids = Array.from({ length: MAX_OVERVIEW_SOURCES + 2 }, (_, index) => `s${index}`);
+    it("gives the overview of the first index roots, and the file count of each other index root", async () => {
+        const ids = Array.from({ length: MAX_OVERVIEW_INDEX_ROOTS + 2 }, (_, index) => `s${index}`);
         for (const [index, id] of ids.entries()) await completeProfileOfSource(pool, id, sourceProfileResult(id, index + 1));
-        view = viewOfSources(ids.map((sourceId) => ({ sourceId, name: sourceId })));
+        view = viewOfSources(ids.map((indexRootId) => ({ indexRootId, name: indexRootId })));
 
         const out = await runAs(OWN);
 
-        if (out.state !== "sources") throw new Error("the overview of the sources is a list");
-        expect(out.sources.filter((entry) => "summary" in entry).map((entry) => entry.source.sourceId)).toEqual(ids.slice(0, MAX_OVERVIEW_SOURCES));
-        const listed = out.sources.slice(MAX_OVERVIEW_SOURCES);
+        if (out.state !== "index_roots") throw new Error("the overview of the index roots is a list");
+        expect(out.indexRoots.filter((entry) => "summary" in entry).map((entry) => entry.indexRoot.indexRootId)).toEqual(
+            ids.slice(0, MAX_OVERVIEW_INDEX_ROOTS),
+        );
+        const listed = out.indexRoots.slice(MAX_OVERVIEW_INDEX_ROOTS);
         expect(listed.map((entry) => ({ ...entry, message: undefined }))).toEqual(
-            ids.slice(MAX_OVERVIEW_SOURCES).map((sourceId, index) => ({
-                source: { sourceId, name: sourceId },
+            ids.slice(MAX_OVERVIEW_INDEX_ROOTS).map((indexRootId, index) => ({
+                indexRoot: { indexRootId, name: indexRootId },
                 state: "ready",
-                datasetFileCount: MAX_OVERVIEW_SOURCES + index + 1,
+                datasetFileCount: MAX_OVERVIEW_INDEX_ROOTS + index + 1,
                 message: undefined,
             })),
         );
-        for (const entry of listed) expect(JSON.stringify(entry)).toContain("with this sourceId");
+        for (const entry of listed) expect(JSON.stringify(entry)).toContain("with this indexRootId");
     });
 
     it("names at most 64 sources in one answer, and counts the others", async () => {
-        const ids = Array.from({ length: MAX_LISTED_SOURCES + 3 }, (_, index) => `s${index}`);
+        const ids = Array.from({ length: MAX_LISTED_INDEX_ROOTS + 3 }, (_, index) => `s${index}`);
         for (const [index, id] of ids.entries()) await completeProfileOfSource(pool, id, sourceProfileResult(id, index + 1));
-        view = viewOfSources(ids.map((sourceId) => ({ sourceId, name: sourceId })));
+        view = viewOfSources(ids.map((indexRootId) => ({ indexRootId, name: indexRootId })));
 
         const out = await runAs(OWN);
 
-        if (out.state !== "sources") throw new Error("the overview of the sources is a list");
-        expect(out.sources).toHaveLength(MAX_LISTED_SOURCES);
-        expect(out.message).toContain("3 more sources hold a profile");
+        if (out.state !== "index_roots") throw new Error("the overview of the sources is a list");
+        expect(out.indexRoots).toHaveLength(MAX_LISTED_INDEX_ROOTS);
+        expect(out.message).toContain("3 more index roots hold a profile");
     });
 
     it("gives no group of a source emptied of its files", async () => {
         await completeProfileOfSource(pool, "src1", null);
-        view = viewOfSources([{ sourceId: "src1", name: "Counts" }]);
+        view = viewOfSources([{ indexRootId: "src1", name: "Counts" }]);
 
-        expect(await runAs(OWN, { scope: "groups", sourceId: "src1" })).toMatchObject({ state: "absent", source: { sourceId: "src1" } });
+        expect(await runAs(OWN, { scope: "groups", indexRootId: "src1" })).toMatchObject({ state: "absent", indexRoot: { indexRootId: "src1" } });
     });
 });

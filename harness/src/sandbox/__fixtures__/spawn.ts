@@ -24,6 +24,6 @@ export function spawnSession(ids: { readonly analysisId: string; readonly runId:
 export function splitSpawn({ analysisId, runId, stepId, readMounts, ...spec }: TestSpawn, rootsDir = "/sessions"): [SpawnSession, SandboxSpec] {
     return [
         spawnSession({ analysisId, runId, stepId }),
-        { ...spec, readMounts: readMounts ?? { ownRoot: join(rootsDir, analysisId), sources: [], siblings: [] } },
+        { ...spec, readMounts: readMounts ?? { ownRoot: join(rootsDir, analysisId), indexRoots: [], siblings: [] } },
     ];
 }

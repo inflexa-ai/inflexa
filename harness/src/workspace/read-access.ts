@@ -6,9 +6,9 @@
  * of a session, the confinement rule of each root, the hidden `.sandbox/` of each root, and the marker of an output of
  * another analysis:
  *
- * - the own tree: `/{analysisId}/...`, or `/{sourceId}/...` for the profile of a source, and each relative path
- * - the staged files of a source of the view: `/project/{sourceId}/...`
- * - the tree of another analysis that the readable set holds: `/{siblingId}/...`, read-only, with its marker
+ * - the own tree: `/{analysisId}/...`, or `/{indexRootId}/...` for the profile of an index root, and each relative path
+ * - the staged files of an index root of the view: `/project/{indexRootId}/...`
+ * - the tree of another analysis of the project: `/{siblingId}/...`, read-only, with its marker
  *
  * A read of the own tree needs no view. Each other read resolves the view of the session through the port, and asks the
  * port for an analysis that the list does not name. Each refusal is one log record with the user, the ids of the scope,
@@ -40,9 +40,8 @@ import { HARNESS_PRIVATE_DIR, isSafeId, toRootedPath, type ResolveWorkspaceRoot 
 import {
     cleanDisplayName,
     MAX_ASKED_ANALYSES,
-    readableHolds,
     resolveProjectViewOf,
-    type ProjectSource,
+    type ProjectIndexRoot,
     type ProjectView,
     type ProjectViewFailure,
     type ResolveProjectView,
@@ -52,7 +51,7 @@ import {
 /** The root of a decided path. */
 export type ReadRoot =
     | { readonly kind: "own" }
-    | { readonly kind: "source"; readonly sourceId: string }
+    | { readonly kind: "index_root"; readonly indexRootId: string }
     | { readonly kind: "sibling"; readonly analysisId: string };
 
 /** The marker of a path of another analysis. */
@@ -68,13 +67,13 @@ export type ReadTarget = {
     readonly relative: string;
     /** The host path, lexically: `hostRoot` joined with `relative`. A read opens it only through the confinement rule. */
     readonly absolute: string;
-    /** The canonical path that an agent names: `/{id}/...` or `/project/{sourceId}/...`. */
+    /** The canonical path that an agent names: `/{id}/...` or `/project/{indexRootId}/...`. */
     readonly canonical: string;
     /** Present for a path under the root of another analysis. */
     readonly fromAnalysis?: FromAnalysis;
 };
 
-/** The project directory itself: `/project`, whose entries are the sources of the view. */
+/** The project directory itself: `/project`, whose entries are the index roots of the view. */
 export type ProjectRootTarget = { readonly kind: "project_root" };
 
 export type ReadDecision = ReadTarget | ProjectRootTarget | { readonly kind: "out_of_scope" };
@@ -140,16 +139,16 @@ export type ReadAccessDeps = {
     readonly logger?: Logger;
 };
 
-/** The project files of each source of a view are below this name in the root of the source. */
-export const SOURCE_FILES_DIR = "files";
-/** The tree of the profile of a source is below this name in the root of the source. */
-export const SOURCE_PROFILE_DIR = "profile";
+/** The project files of each index root of a view are below this name in the root of the index root. */
+export const INDEX_ROOT_FILES_DIR = "files";
+/** The tree of the profile of an index root is below this name in the root of the index root. */
+export const INDEX_ROOT_PROFILE_DIR = "profile";
 /** The container path of the project files. */
 export const PROJECT_ROOT = "/project";
 
-/** A path of the profile of a source in the canonical `/project/{sourceId}/...` form, which each reader whose view holds the source opens. */
-export function toSourceFilePath(sourceId: string, path: string): string {
-    return toRootedPath(`${PROJECT_ROOT}/${sourceId}`, path);
+/** A path of the profile of an index root in the canonical `/project/{indexRootId}/...` form, which each reader whose view holds the index root opens. */
+export function toIndexRootFilePath(indexRootId: string, path: string): string {
+    return toRootedPath(`${PROJECT_ROOT}/${indexRootId}`, path);
 }
 
 const OUT_OF_SCOPE = { kind: "out_of_scope" } as const;
@@ -157,7 +156,7 @@ const OUT_OF_SCOPE = { kind: "out_of_scope" } as const;
 type Parsed =
     | { readonly kind: "relative"; readonly path: string }
     | { readonly kind: "project_root" }
-    | { readonly kind: "source"; readonly sourceId: string; readonly rest: string }
+    | { readonly kind: "index_root"; readonly indexRootId: string; readonly rest: string }
     | { readonly kind: "tree"; readonly id: string; readonly rest: string }
     | { readonly kind: "refused"; readonly reason: string };
 
@@ -166,10 +165,10 @@ function parse(path: string): Parsed {
     if (!path.startsWith("/")) return { kind: "relative", path };
     const [first = "", ...rest] = path.slice(1).split("/");
     if (first === RESERVED_RESOURCE_ID) {
-        const [sourceId = "", ...below] = rest;
-        if (sourceId === "") return { kind: "project_root" };
-        if (!isSafeId(sourceId)) return { kind: "refused", reason: "unsafe_id" };
-        return { kind: "source", sourceId, rest: below.join("/") };
+        const [indexRootId = "", ...below] = rest;
+        if (indexRootId === "") return { kind: "project_root" };
+        if (!isSafeId(indexRootId)) return { kind: "refused", reason: "unsafe_id" };
+        return { kind: "index_root", indexRootId, rest: below.join("/") };
     }
     if (!isSafeId(first)) return { kind: "refused", reason: "unsafe_id" };
     return { kind: "tree", id: first, rest: rest.join("/") };
@@ -193,25 +192,25 @@ function joinHost(root: string, relative: string): string {
     return relative === "" ? root : posix.join(root, relative);
 }
 
-/** The host directory of the staged files of a source: the root of its reads and of its mount. */
-export function sourceFilesRoot(source: ProjectSource): string {
-    return joinHost(source.root.hostPath, SOURCE_FILES_DIR);
+/** The host directory of the staged files of an index root: the root of its reads and of its mount. */
+export function indexRootFilesRoot(indexRoot: ProjectIndexRoot): string {
+    return joinHost(indexRoot.root.hostPath, INDEX_ROOT_FILES_DIR);
 }
 
-/** The id of the own tree of a session: the analysis, or the source of a profile. */
+/** The id of the own tree of a session: the analysis, or the index root of a profile. */
 function ownIdOf(session: AgentSession): string {
-    return session.scope.kind === "analysis" ? session.scope.analysisId : session.scope.sourceId;
+    return session.scope.kind === "analysis" ? session.scope.analysisId : session.scope.indexRootId;
 }
 
-/** The host root of the profile of a source, from the project part of a view of its source scope. */
-function sourceProfileRootOf(view: ProjectView, sourceId: string): string | undefined {
-    const source = view.project?.sources.find((entry) => entry.sourceId === sourceId);
-    return source === undefined ? undefined : joinHost(source.root.hostPath, SOURCE_PROFILE_DIR);
+/** The host root of the profile of an index root, from the project part of a view of its index root scope. */
+function indexRootProfileRootOf(view: ProjectView, indexRootId: string): string | undefined {
+    const indexRoot = view.project.indexRoots.find((entry) => entry.indexRootId === indexRootId);
+    return indexRoot === undefined ? undefined : joinHost(indexRoot.root.hostPath, INDEX_ROOT_PROFILE_DIR);
 }
 
 /**
  * The host root of the own tree of a session: `resolveWorkspaceRoot` of the analysis, or the tree of the profile of the
- * source of a source scope, from the view. The harness never gives a source id to `resolveWorkspaceRoot`.
+ * index root of an index root scope, from the view. The harness never gives an index root id to `resolveWorkspaceRoot`.
  */
 export async function resolveSessionRoot(
     deps: Pick<ReadAccessDeps, "resolveWorkspaceRoot" | "resolveProjectView" | "logger">,
@@ -219,18 +218,18 @@ export async function resolveSessionRoot(
 ): Promise<string> {
     if (session.scope.kind === "analysis") return deps.resolveWorkspaceRoot(session.scope.analysisId);
     const view = await resolveProjectViewOf(deps.resolveProjectView, session, undefined, deps.logger ?? createNoopLogger());
-    if (view.isErr()) throw new Error(`the view of the source ${session.scope.sourceId} could not be resolved`, { cause: view.error });
-    const root = sourceProfileRootOf(view.value, session.scope.sourceId);
-    if (root === undefined) throw new Error(`the view of the source scope does not hold the source ${session.scope.sourceId}`);
+    if (view.isErr()) throw new Error(`the view of the index root ${session.scope.indexRootId} could not be resolved`, { cause: view.error });
+    const root = indexRootProfileRootOf(view.value, session.scope.indexRootId);
+    if (root === undefined) throw new Error(`the view of the index root scope does not hold the index root ${session.scope.indexRootId}`);
     return root;
 }
 
 /**
  * Open a file of another analysis by its canonical path `/{analysisId}/{path}`, under a view that the caller resolved
- * before, with no call of the port. The view must list the analysis, and its readable set must hold it: only the port
- * tells that an unlisted id is an analysis of the project. The path must be below its tree and outside its private
- * directory. Only the attestation of the reads of a step uses it: each such read passed the access of the step already,
- * and the view of the start of the step bounds the reads that it attests.
+ * before, with no call of the port. The view must list the analysis: only the port tells that an unlisted id is an
+ * analysis of the project. The path must be below its tree and outside its private directory. Only the attestation of
+ * the reads of a step uses it: each such read passed the access of the step already, and the view of the start of the
+ * step bounds the reads that it attests.
  */
 export function openOtherAnalysisFile<T>(
     resolveWorkspaceRoot: ResolveWorkspaceRoot,
@@ -239,7 +238,7 @@ export function openOtherAnalysisFile<T>(
     use: (opened: OpenedBelow) => Promise<T>,
 ): ResultAsync<ConfinedOutcome<T>, FsError> {
     const parsed = parse(path);
-    if (parsed.kind !== "tree" || !readableHolds(view.readable, parsed.id)) return okAsync(OUT_OF_SCOPE);
+    if (parsed.kind !== "tree") return okAsync(OUT_OF_SCOPE);
     const { id } = parsed;
     if (!view.siblings.some((sibling) => sibling.analysisId === id)) return okAsync(OUT_OF_SCOPE);
     const relative = below(parsed.rest);
@@ -305,7 +304,7 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
 
     function refuse(session: AgentSession, path: string, root: string, reason: string): typeof OUT_OF_SCOPE {
         const scope = session.scope;
-        const ids = scope.kind === "analysis" ? { analysisId: scope.analysisId, projectId: scope.projectId } : { sourceId: scope.sourceId };
+        const ids = scope.kind === "analysis" ? { analysisId: scope.analysisId, projectId: scope.projectId } : { indexRootId: scope.indexRootId };
         logger.warn("a read is refused", { user: session.identity.user, ...ids, agentId: session.provenance.agentId, root, path, reason });
         return OUT_OF_SCOPE;
     }
@@ -326,7 +325,7 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
             case "project_root": {
                 const view = await frame.viewOf(ask);
                 if (view.isErr()) return err(view.error);
-                return ok(view.value.project === undefined ? refuse(session, path, "project", "no_project_read") : { kind: "project_root" });
+                return ok({ kind: "project_root" });
             }
             case "relative": {
                 const root = await frame.ownRootOf();
@@ -337,15 +336,24 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
                 if (relative === ".." || relative.startsWith("../") || posix.isAbsolute(relative)) return ok(refuse(session, path, "own", "escape"));
                 return ok(targetOf(session, path, { kind: "own" }, root.value, relative, `/${ownId}`));
             }
-            case "source": {
+            case "index_root": {
                 const relative = below(parsed.rest);
-                if (relative === undefined) return ok(refuse(session, path, `source:${parsed.sourceId}`, "escape"));
+                if (relative === undefined) return ok(refuse(session, path, `index_root:${parsed.indexRootId}`, "escape"));
                 const view = await frame.viewOf(ask);
                 if (view.isErr()) return err(view.error);
-                const source = view.value.project?.sources.find((entry) => entry.sourceId === parsed.sourceId);
-                if (source === undefined) return ok(refuse(session, path, `source:${parsed.sourceId}`, "not_in_view"));
-                const hostRoot = sourceFilesRoot(source);
-                return ok(targetOf(session, path, { kind: "source", sourceId: parsed.sourceId }, hostRoot, relative, `${PROJECT_ROOT}/${parsed.sourceId}`));
+                const indexRoot = view.value.project.indexRoots.find((entry) => entry.indexRootId === parsed.indexRootId);
+                if (indexRoot === undefined) return ok(refuse(session, path, `index_root:${parsed.indexRootId}`, "not_in_view"));
+                const hostRoot = indexRootFilesRoot(indexRoot);
+                return ok(
+                    targetOf(
+                        session,
+                        path,
+                        { kind: "index_root", indexRootId: parsed.indexRootId },
+                        hostRoot,
+                        relative,
+                        `${PROJECT_ROOT}/${parsed.indexRootId}`,
+                    ),
+                );
             }
             case "tree": {
                 const relative = below(parsed.rest);
@@ -358,7 +366,6 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
                 if (session.scope.kind !== "analysis") return ok(refuse(session, path, parsed.id, "not_in_view"));
                 const view = await frame.viewOf(ask);
                 if (view.isErr()) return err(view.error);
-                if (!readableHolds(view.value.readable, parsed.id)) return ok(refuse(session, path, parsed.id, "not_readable"));
                 let sibling = view.value.siblings.find((entry) => entry.analysisId === parsed.id);
                 if (sibling === undefined && ask === undefined) {
                     const asked = await frame.viewOf([parsed.id]);
@@ -449,18 +456,17 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
         return new ResultAsync(decide(session, frameOf(session), path, options));
     }
 
-    /** The entries of `/project`: the sources of the view whose staged files exist. */
+    /** The entries of `/project`: the index roots of the view whose staged files exist. */
     function projectEntries(session: AgentSession): ResultAsync<ListOutcome, FsError> {
         return new ResultAsync(
             (async (): Promise<Result<ListOutcome, FsError>> => {
                 const view = await frameOf(session).viewOf();
                 if (view.isErr()) return err(view.error);
-                if (view.value.project === undefined) return ok(OUT_OF_SCOPE);
                 const entries: ListedEntry[] = [];
-                for (const source of view.value.project.sources) {
-                    const files = await openBelow(source.root.hostPath, SOURCE_FILES_DIR, "directory", () => Promise.resolve(true));
+                for (const indexRoot of view.value.project.indexRoots) {
+                    const files = await openBelow(indexRoot.root.hostPath, INDEX_ROOT_FILES_DIR, "directory", () => Promise.resolve(true));
                     if (files.isErr()) return err(files.error);
-                    if (files.value.kind === "ok") entries.push({ name: source.sourceId, type: "directory" });
+                    if (files.value.kind === "ok") entries.push({ name: indexRoot.indexRootId, type: "directory" });
                 }
                 return ok({ kind: "ok", entries });
             })(),

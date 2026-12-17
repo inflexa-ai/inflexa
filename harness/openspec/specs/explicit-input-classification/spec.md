@@ -42,7 +42,7 @@ fail an exec.
 fields (no overloaded `sourceId`):
 
 - `input` reads: `stepId` and `runId` SHALL be absent (analysis inputs are analysis-level, not step-scoped).
-- `project` reads of a staged project file: `stepId`, `runId`, `analysisId`, and `fileId` SHALL be absent. The path `/project/{sourceId}/{path in source}` names the file of the project: a consumer maps it to the path `{sourceId}/{path in source}` of the project files without a lookup, and a consumer that records PROV keeps the canonical path, thus two analyses that read one file record one entity.
+- `project` reads of a staged project file: `stepId`, `runId`, `analysisId`, and `fileId` SHALL be absent. The path `/project/{indexRootId}/{path in index root}` names the file of the project: a consumer maps it to the path `{indexRootId}/{path in index root}` of the project files without a lookup, and a consumer that records PROV keeps the canonical path, thus two analyses that read one file record one entity.
 - `artifact` reads of a step output: `stepId` and `runId` SHALL be the producing step's and run's ids — the current run for a declared dependency, an earlier run for a prior-run read.
 - `artifact` reads of a step output of a sibling analysis: `analysisId` SHALL be the sibling, and `stepId` and `runId` SHALL be the producing step's and run's ids. `analysisId` SHALL be absent on each read of the own analysis.
 - `artifact` reads under `imports/`: `stepId` and `runId` MUST be absent. The clone session event of the file records its source.
@@ -252,7 +252,7 @@ declarations, types, or plumbing absent from the tree.
 
 ### Requirement: A read outside the own tree is classified by its root
 
-A read under `/project/{sourceId}/` SHALL classify as `project`. A read under `runs/{runId}/{stepId}/` of a sibling that the view names SHALL classify as `artifact` with the sibling, the run, and the step. Each other read under the root of such a sibling SHALL classify as `artifact` with the sibling only. Each other read outside the own tree SHALL give no input edge.
+A read under `/project/{indexRootId}/` SHALL classify as `project`. A read under `runs/{runId}/{stepId}/` of a sibling that the view names SHALL classify as `artifact` with the sibling, the run, and the step. Each other read under the root of such a sibling SHALL classify as `artifact` with the sibling only. Each other read outside the own tree SHALL give no input edge.
 
 #### Scenario: A read under an unknown root gives no edge
 
