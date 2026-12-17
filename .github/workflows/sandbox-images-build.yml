@@ -145,7 +145,7 @@ jobs:
       # baked record at /opt/inflexa/image-packages.json. IMAGE_VERSION gives that
       # record the tag of this build, thus the record names its own image.
 
-      - name: "Build + push: sandbox-base"
+      - name: "Build: sandbox-base"
         # TARGETARCH is passed explicitly, although buildx predefines it. The
         # builder left the predefined value empty at the final FROM interpolation,
         # and the build then failed on the stage name `runtime-`. An explicit
@@ -159,6 +159,15 @@ jobs:
             --build-arg "IMAGE_VERSION=${VERSION}" \
             -t "${IMAGE_BASE}:${VERSION}-${ARCH}" \
             .
+
+      # Gate the freshly built image before push: confirm egress confinement,
+      # loopback poll transport, privilege drop, and entrypoint-override
+      # fail-closed behavior on the loaded artifact.
+      - name: "Check egress firewall: sandbox-base"
+        run: scripts/sandbox-check-firewall.sh --image "${IMAGE_BASE}:${VERSION}-${ARCH}"
+
+      - name: "Push: sandbox-base"
+        run: |
           # GHCR sometimes refuses a fresh layer with "unknown blob" when the two
           # arch jobs push an identical-digest layer at the same time. The class
           # is transient, thus three tries with a pause make the push reliable.
