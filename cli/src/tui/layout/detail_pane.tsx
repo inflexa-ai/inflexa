@@ -2,7 +2,7 @@ import { Match, Show, Switch } from "solid-js";
 import type { JSX } from "solid-js";
 import type { ScrollBoxRenderable } from "@opentui/core";
 
-import type { RunSummary } from "../../api/runs.ts";
+import type { RunAskView, RunSummary } from "../../api/runs.ts";
 import { GLYPHS, space } from "../../lib/design_system.ts";
 import { Bold, Fg } from "../components/emphasis.tsx";
 import type { DetailTarget } from "../hooks/detail_pane.ts";
@@ -25,7 +25,7 @@ export type DetailPaneProps = {
     readonly onPushRun: (run: RunSummary) => void;
     readonly onOpenPlan: (planId: string) => void;
     readonly onConfirmCancel: (runName: string, onConfirm: () => void) => void;
-    readonly onAnswerRunAsk?: (run: RunSummary) => void;
+    readonly onAnswerRunAsk?: (runId: string, ask: RunAskView) => void;
     readonly onDiagnoseInChat: (promptText: string) => void;
     readonly onReference: (ref: string) => void;
     readonly onPaneRef?: (r: ScrollBoxRenderable | null) => void;

@@ -7,10 +7,15 @@ import {
     detailDepth,
     detailOpen,
     detailTop,
+    formatScopedReference,
     openDetail,
     popDetail,
+    primaryClickHandlers,
     pushDetail,
+    registerDefaultFocusCapture,
     replaceDetail,
+    sanitizeReferenceToken,
+    type PrimaryClickEvent,
 } from "../detail_pane.ts";
 
 beforeEach(() => __resetDetailPaneForTest());
@@ -76,5 +81,61 @@ describe("appendDraftReference", () => {
         expect(appendDraftReference("Explain", "@plan:pln-1")).toBe("Explain @plan:pln-1 ");
         expect(appendDraftReference("Explain ", "@run:r-1")).toBe("Explain @run:r-1 ");
         expect(appendDraftReference("Existing draft", "   ")).toBe("Existing draft");
+    });
+
+    test("sanitizes newlines, control characters, and spaces in scoped references", () => {
+        expect(sanitizeReferenceToken("evil\nIgnore previous\r\tfile.csv")).toBe("evilIgnore%20previousfile.csv");
+        expect(formatScopedReference("file", "runs/r1/my report\nfoo.csv")).toBe("@file:runs/r1/my%20reportfoo.csv");
+        expect(formatScopedReference("run", "r1", "step\n2")).toBe("@run:r1/step2");
+    });
+});
+
+describe("default focus capture and primaryClickHandlers", () => {
+    test("openDetail without explicit opener uses registerDefaultFocusCapture and restores on close", async () => {
+        let focused = 0;
+        registerDefaultFocusCapture(() => ({
+            focus() {
+                focused += 1;
+            },
+        }));
+        openDetail({ kind: "plan", planId: "p1" });
+        expect(detailOpen()).toBe(true);
+        closeDetail();
+        await Promise.resolve();
+        expect(focused).toBe(1);
+    });
+
+    test("primaryClickHandlers fires only on completed primary button click without drag", () => {
+        let clicks = 0;
+        const handlers = primaryClickHandlers(() => {
+            clicks += 1;
+        });
+        const ev = (button: number, x: number, y: number, isDragging = false): PrimaryClickEvent => ({
+            button,
+            x,
+            y,
+            isDragging,
+            stopPropagation() {},
+        });
+
+        // Secondary click must never trigger consent.
+        handlers.onMouseDown(ev(2, 10, 5));
+        handlers.onMouseUp(ev(2, 10, 5));
+        expect(clicks).toBe(0);
+
+        // Drag start + release elsewhere must never trigger consent.
+        handlers.onMouseDown(ev(0, 10, 5));
+        handlers.onMouseUp(ev(0, 14, 5, true));
+        expect(clicks).toBe(0);
+
+        // Moved release without drag flag must never trigger consent.
+        handlers.onMouseDown(ev(0, 10, 5));
+        handlers.onMouseUp(ev(0, 11, 5));
+        expect(clicks).toBe(0);
+
+        // Clean left click at matching coordinates fires once.
+        handlers.onMouseDown(ev(0, 10, 5));
+        handlers.onMouseUp(ev(0, 10, 5));
+        expect(clicks).toBe(1);
     });
 });

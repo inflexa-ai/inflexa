@@ -1,6 +1,7 @@
 import type { JSX } from "solid-js";
 
 import { theme } from "../theme.ts";
+import type { PrimaryClickEvent } from "../hooks/detail_pane.ts";
 import type { ThemeColors } from "../../lib/design_system.ts";
 
 /*
@@ -68,4 +69,35 @@ export function Reverse(props: { children: JSX.Element }): JSX.Element {
 /** Fg — paint the foreground with a theme color role (never a hex). The one way to color inline. */
 export function Fg(props: { role: keyof ThemeColors; children: JSX.Element }): JSX.Element {
     return <span style={{ fg: theme()[props.role] }}>{props.children}</span>;
+}
+
+/** Non-selectable inline action control that fires only on a completed primary click without drag. */
+export function PrimaryAction(props: {
+    readonly role: keyof ThemeColors;
+    readonly label: string;
+    readonly onActivate: () => void;
+    readonly stopPropagation?: boolean;
+}): JSX.Element {
+    let downAt: { readonly x: number; readonly y: number } | null = null;
+    const handleDown = (e: PrimaryClickEvent): void => {
+        if (e.button !== 0 || e.isDragging === true) {
+            downAt = null;
+            return;
+        }
+        if (props.stopPropagation === true) e.stopPropagation();
+        downAt = { x: e.x, y: e.y };
+    };
+    const handleUp = (e: PrimaryClickEvent): void => {
+        const origin = downAt;
+        downAt = null;
+        if (origin === null || e.button !== 0 || e.isDragging === true) return;
+        if (e.x !== origin.x || e.y !== origin.y) return;
+        if (props.stopPropagation === true) e.stopPropagation();
+        props.onActivate();
+    };
+    return (
+        <text selectable={false} onMouseDown={handleDown} onMouseUp={handleUp}>
+            <Fg role={props.role}>{props.label}</Fg>
+        </text>
+    );
 }

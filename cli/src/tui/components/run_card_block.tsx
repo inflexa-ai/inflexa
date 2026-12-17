@@ -2,7 +2,7 @@ import { createMemo, Show, type Accessor, type JSX } from "solid-js";
 
 import { GLYPHS, space, MARKERS } from "../../lib/design_system.ts";
 import type { ThemeColors } from "../../lib/design_system.ts";
-import { Fg } from "./emphasis.tsx";
+import { Fg, PrimaryAction } from "./emphasis.tsx";
 
 /**
  * How a run card resolves against the ledger right now.
@@ -123,17 +123,11 @@ export function RunCardBlock(props: RunCardBlockProps): JSX.Element {
                 <box flexDirection="row" gap={space.md} paddingLeft={space.md}>
                     <Show when={props.onOpen}>
                         {(onOpen: Accessor<(runId: string) => void>) => (
-                            <text onMouseDown={() => onOpen()(props.runId)}>
-                                <Fg role="accent">{`[Open run ${GLYPHS.arrowUpRight}]`}</Fg>
-                            </text>
+                            <PrimaryAction role="accent" label={`[Open run ${GLYPHS.arrowUpRight}]`} onActivate={() => onOpen()(props.runId)} />
                         )}
                     </Show>
                     <Show when={props.onReference}>
-                        {(onReference: Accessor<() => void>) => (
-                            <text onMouseDown={() => onReference()()}>
-                                <Fg role="fgMuted">{`[@]`}</Fg>
-                            </text>
-                        )}
+                        {(onReference: Accessor<() => void>) => <PrimaryAction role="fgMuted" label="[@]" onActivate={() => onReference()()} />}
                     </Show>
                 </box>
             </Show>

@@ -1,4 +1,5 @@
-import { createEffect, createSignal } from "solid-js";
+import { setTimeout as wait } from "node:timers/promises";
+import { createEffect, createSignal, onCleanup } from "solid-js";
 import type { ResultAsync } from "neverthrow";
 
 import type { ThreadSummary } from "../../api/conversation.ts";
@@ -241,35 +242,42 @@ function clearResolutionOf(analysisId: string): void {
  *     turn rides the same edge, which is also what keeps the title and activity stamp current.
  */
 export function watchOpenThread(workspace: Workspace, opts: ThreadOpts = DEFAULT_THREAD_OPTS): void {
+    const [bindRetryTick, setBindRetryTick] = createSignal(0);
+
     createEffect(() => {
+        bindRetryTick();
         const phase = bootState().phase;
         const analysis = workspace.analysis;
         const bound = workspace.sessionId;
         if (phase !== "ready" || !analysis || bound !== null) return;
         if (resolvingForAnalysisId === analysis.id) return;
         const analysisId = analysis.id;
+        const controller = new AbortController();
+        onCleanup(() => controller.abort());
+        const scheduleRetry = (): void => {
+            if (controller.signal.aborted) return;
+            void wait(2000, undefined, { signal: controller.signal }).then(
+                () => {
+                    if (!controller.signal.aborted) setBindRetryTick((n) => n + 1);
+                },
+                () => undefined,
+            );
+        };
         resolvingForAnalysisId = analysisId;
         void resolveThreadId(analysisId, opts).then(
             (resolved) => {
                 clearResolutionOf(analysisId);
-                if (resolved === null) return;
-                // The listing is a server round-trip, during which the user can swap analyses or a
-                // palette command can bind a thread itself. Both make this resolution stale, and writing it
-                // would swap the user off the chat they just opened — so drop it. The reads here are
-                // deliberately outside the tracking scope (this runs after the effect returned), so they
-                // are a plain snapshot of the live scope, not new dependencies.
+                if (resolved === null) {
+                    scheduleRetry();
+                    return;
+                }
                 const open = workspace.analysis;
                 if (!open || open.id !== analysisId || workspace.sessionId !== null) return;
                 workspace.openSession(resolved, workspace.workingDir, open);
             },
-            // The marker clears on BOTH settlement paths. A throw out of the thread store (its expected
-            // failures ride the Result channel inside `resolveThreadId`, so a rejection here is an
-            // unexpected one) would otherwise leave the marker set forever: every later ready edge would
-            // see this analysis as already resolving and skip, stranding the chat permanently unbound.
-            // The throw itself is absorbed rather than crashing the render root — the next ready edge is
-            // the retry, and the scope simply stays unbound until then.
             () => {
                 clearResolutionOf(analysisId);
+                scheduleRetry();
             },
         );
     });

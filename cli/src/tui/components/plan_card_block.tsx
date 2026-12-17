@@ -2,7 +2,7 @@ import { createMemo, Show } from "solid-js";
 import type { Accessor, JSX } from "solid-js";
 
 import { GLYPHS, space } from "../../lib/design_system.ts";
-import { Fg } from "./emphasis.tsx";
+import { Fg, PrimaryAction } from "./emphasis.tsx";
 import type { PlanCardStepView } from "../../types/session.ts";
 
 /**
@@ -89,27 +89,21 @@ export function PlanCardBlock(props: PlanCardBlockProps): JSX.Element {
                 <box flexDirection="row" gap={space.md} paddingLeft={space.md}>
                     <Show when={props.onView}>
                         {(onView: Accessor<(planId: string) => void>) => (
-                            <text onMouseDown={() => onView()(props.planId)}>
-                                <Fg role="accent">{`[View plan]`}</Fg>
-                            </text>
+                            <PrimaryAction role="accent" label="[View plan]" onActivate={() => onView()(props.planId)} />
                         )}
                     </Show>
                     <Show when={props.runId !== undefined && props.onOpenRun !== undefined}>
-                        <text onMouseDown={() => props.runId !== undefined && props.onOpenRun?.(props.runId)}>
-                            <Fg role="accent">{`[Open run ${GLYPHS.arrowUpRight}]`}</Fg>
-                        </text>
+                        <PrimaryAction
+                            role="accent"
+                            label={`[Open run ${GLYPHS.arrowUpRight}]`}
+                            onActivate={() => props.runId !== undefined && props.onOpenRun?.(props.runId)}
+                        />
                     </Show>
                     <Show when={props.runId === undefined && props.onRun !== undefined}>
-                        <text onMouseDown={() => props.onRun?.(props.planId)}>
-                            <Fg role="success">{`[Run plan]`}</Fg>
-                        </text>
+                        <PrimaryAction role="success" label="[Run plan]" onActivate={() => props.onRun?.(props.planId)} />
                     </Show>
                     <Show when={props.onReference}>
-                        {(onReference: Accessor<() => void>) => (
-                            <text onMouseDown={() => onReference()()}>
-                                <Fg role="fgMuted">{`[@]`}</Fg>
-                            </text>
-                        )}
+                        {(onReference: Accessor<() => void>) => <PrimaryAction role="fgMuted" label="[@]" onActivate={() => onReference()()} />}
                     </Show>
                 </box>
             </Show>

@@ -5,7 +5,7 @@ import { createSignal } from "solid-js";
 import type { CompactionPart } from "@inflexa-ai/harness/contracts/index.js";
 
 import { GLYPHS } from "../../../lib/design_system.ts";
-import { agentNotificationLine, groupTurnParts, MessageBlock } from "../message_block.tsx";
+import { agentNotificationLine, groupTurnParts, MessageBlock, resolvePlanLaunchedRunId } from "../message_block.tsx";
 import { WorkspaceContext } from "../../contexts/workspace.ts";
 import { buildWorkspace } from "../../../test_support/builders.ts";
 import { WithTerminalSize } from "../../../test_support/terminal_size.tsx";
@@ -408,5 +408,24 @@ describe("agentNotificationLine", () => {
             text: "the run-3f9a1c2e reports",
             note: "The synthesis is ready. The full synthesis is at runs/x/synthesis.json.",
         });
+    });
+});
+
+describe("groupTurnParts turn-wide tool grouping", () => {
+    test("folds all non-agent tool calls across one turn into a single tools entry even when prose sits between them", () => {
+        const parts: Part[] = [
+            { type: "tool-call", toolCallId: "t1", toolName: "read_file", detail: "a.csv", outcome: "ok", durationMs: 10 },
+            { type: "text", text: "Checking counts next." },
+            { type: "tool-call", toolCallId: "t2", toolName: "grep", detail: "TP53", outcome: "ok", durationMs: 25 },
+            { type: "text", text: "Done." },
+        ];
+        const grouped = groupTurnParts(parts);
+        const toolEntries = grouped.filter((item) => item.kind === "tools");
+        expect(toolEntries).toHaveLength(1);
+        expect(toolEntries[0]?.kind === "tools" ? toolEntries[0].calls.map((c) => c.toolCallId) : []).toEqual(["t1", "t2"]);
+    });
+
+    test("resolvePlanLaunchedRunId returns undefined when no runs are loaded for that plan", () => {
+        expect(resolvePlanLaunchedRunId("plan-not-launched")).toBeUndefined();
     });
 });

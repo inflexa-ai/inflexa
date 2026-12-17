@@ -9,6 +9,7 @@ import type { ClientError } from "../../../client/api.ts";
 import { DEFAULT_THEME_ID, GLYPHS, themes } from "../../../lib/design_system.ts";
 import { spanFg } from "../../../test_support/tui.ts";
 import { setTheme } from "../../theme.ts";
+import { useKeymapRoot } from "../../keymap.ts";
 import { groupRunSteps, joinRunSteps, RunDetailPane, type RunDetailOpts } from "../run_detail_pane.tsx";
 
 const LIGHT = "github-light";
@@ -131,6 +132,7 @@ function makeOpts(over: Partial<RunDetailOpts> = {}): RunDetailOpts {
         holdPaused: () => okAsync({ workId: "run-12345678", workflows: 1 }),
         answerAsk: () => okAsync({ kind: "applied", text: "ok" }),
         pausedOf: () => undefined,
+        openAskOf: () => undefined,
         refreshPauses: () => Promise.resolve([]),
         openFile: () => undefined,
         notify: () => undefined,
@@ -265,6 +267,74 @@ describe("RunDetailPane", () => {
             await Promise.sleep(20);
             await setup.renderOnce();
             expect(setup.captureCharFrame()).toContain("Run unavailable");
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test("surfaces Answer from openAskOf, requests step_output role, displays step.error, and sanitizes Diagnose prompt", async () => {
+        const artifactQueries: { stepId?: string; role?: string }[] = [];
+        const answeredAskIds: string[] = [];
+        const diagnosedPrompts: string[] = [];
+        const detail = sampleRunDetail({
+            status: "failed",
+            planTitle: "Untrusted\nModel Title",
+            steps: [
+                {
+                    stepId: "s3",
+                    agentId: "pathway",
+                    status: "failed",
+                    startedAt: "2026-12-17T10:01:00.000Z",
+                    completedAt: "2026-12-17T10:01:20.000Z",
+                    durationMs: 20_000,
+                    error: "DESeq2 crashed: matrix singular",
+                    attempts: 1,
+                    blockedReason: null,
+                },
+            ],
+        });
+        const setup = await testRender(
+            () => {
+                useKeymapRoot();
+                return (
+                    <RunDetailPane
+                        analysisId="a1"
+                        runId="run-12345678"
+                        initialStepId="s3"
+                        onConfirmCancel={() => undefined}
+                        onAnswerRunAsk={(_runId, ask) => {
+                            answeredAskIds.push(ask.askId);
+                        }}
+                        onDiagnoseInChat={(prompt) => {
+                            diagnosedPrompts.push(prompt);
+                        }}
+                        onReference={() => undefined}
+                        opts={makeOpts({
+                            loadRun: () => okAsync(detail),
+                            loadArtifacts: (_a, query) => {
+                                artifactQueries.push({ stepId: query.stepId, role: query.role });
+                                return okAsync({ artifacts: [], total: 0, page: 0, perPage: 20, hasMore: false, extensionCounts: [] });
+                            },
+                            openAskOf: () => ({ askId: "ask-77", handle: "run-1", question: "Pick batch column?", options: [] }),
+                        })}
+                    />
+                );
+            },
+            { width: 95, height: 34 },
+        );
+        try {
+            await Promise.sleep(20);
+            await setup.renderOnce();
+            const frame = setup.captureCharFrame();
+            expect(frame).toContain("DESeq2 crashed: matrix singular");
+            expect(frame).toContain("[a] Answer");
+            expect(artifactQueries.some((q) => q.stepId === "s3" && q.role === "step_output")).toBe(true);
+
+            setup.mockInput.pressKey("a");
+            setup.mockInput.pressKey("d");
+            expect(answeredAskIds).toEqual(["ask-77"]);
+            expect(diagnosedPrompts).toEqual(["Diagnose why @run:run-12345678/s3 failed and propose a revised plan or next step."]);
+            expect(diagnosedPrompts[0]).not.toContain("Untrusted");
         } finally {
             setup.renderer.destroy();
         }

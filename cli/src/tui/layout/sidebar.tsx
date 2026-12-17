@@ -35,6 +35,7 @@ import {
     type ActiveRunProgress,
 } from "../hooks/sidebar_live.ts";
 import { chatStatus, type ChatStatus } from "../hooks/status.ts";
+import { openThread } from "../hooks/thread.ts";
 import { theme } from "../theme.ts";
 import { localFilesChanges, LocalFilesRows, type LocalFilesView } from "./local_files.tsx";
 
@@ -48,6 +49,12 @@ export type SidebarProps = {
     onOpenRun?: (runId: string, title?: string) => void;
     /** Answer the open ask of a run agent. */
     onAnswerRun?: (run: RunSummary) => void;
+    /** Focus the docked approval or pause prompt for a thread attention item. */
+    onFocusAttention?: () => void;
+    /** Retry failed package-store transfers from an attention row. */
+    onRetryTransfers?: () => void;
+    /** Return from a spawned report session to its parent analysis conversation. */
+    onOpenParentSession?: () => void;
     /** Open the read-only conversation of one agent instance (wired to the rows of AGENTS). */
     onOpenAgent?: (agent: AgentInstance) => void;
     /** Open the failed-flight detail dialog for one flight id (wired to ATTENTION / PACKAGES). */
@@ -257,11 +264,18 @@ export function buildAttentionItems(input: {
     readonly pausedOf: (analysisId: string | undefined, runId: string) => PausedWork | undefined;
     readonly onAnswerRun?: (run: RunSummary) => void;
     readonly onOpenRun?: (runId: string, title?: string) => void;
+    readonly onFocusAttention?: () => void;
+    readonly onRetryTransfers?: () => void;
     readonly onOpenFailedFlight?: (flightId: string) => void;
 }): AttentionItem[] {
     const items: AttentionItem[] = [];
     if (input.threadAttention !== null && input.threadAttention.reason !== "results") {
-        items.push({ glyph: GLYPHS.warning, role: "warning", text: input.threadAttention.what });
+        items.push({
+            glyph: GLYPHS.warning,
+            role: "warning",
+            text: input.threadAttention.what,
+            onActivate: input.onFocusAttention,
+        });
     }
     for (const run of input.runs) {
         if (run.ask !== undefined) {
@@ -288,6 +302,7 @@ export function buildAttentionItems(input: {
                 glyph: GLYPHS.cross,
                 role: "error",
                 text: `${transferLabel(report.kind)} failed`,
+                onActivate: input.onRetryTransfers,
             });
         }
     }
@@ -482,9 +497,17 @@ export function Sidebar(props: SidebarProps): JSX.Element {
             pausedOf: pausedRunOf,
             onAnswerRun: props.onAnswerRun,
             onOpenRun: props.onOpenRun,
+            onFocusAttention: props.onFocusAttention,
+            onRetryTransfers: props.onRetryTransfers,
             onOpenFailedFlight: props.onOpenFailedFlight,
         }),
     );
+
+    const reportContext = createMemo((): { readonly title: string; readonly parentTitle: string | null } | null => {
+        const snap = openThread();
+        if (snap.kind !== "loaded" || snap.thread.threadType !== "report") return null;
+        return { title: snap.thread.title ?? "Report session", parentTitle: snap.parent?.title ?? null };
+    });
 
     return (
         <box
@@ -514,6 +537,20 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                         {itemCount()} item{itemCount() === 1 ? "" : "s"}
                         {ws.project ? ` ${GLYPHS.middot} proj: ${ws.project.name}` : ""}
                     </text>
+                    <Show when={reportContext()}>
+                        {(report: Accessor<{ readonly title: string; readonly parentTitle: string | null }>) => (
+                            <box flexDirection="column" paddingTop={space.sm}>
+                                <text>
+                                    <Fg role="accent">{`Report: ${report().title}`}</Fg>
+                                </text>
+                                <Show when={props.onOpenParentSession}>
+                                    <text onMouseUp={() => props.onOpenParentSession?.()}>
+                                        <Fg role="fgMuted">{`${GLYPHS.arrowLeft} Back to ${report().parentTitle ?? "analysis"}`}</Fg>
+                                    </text>
+                                </Show>
+                            </box>
+                        )}
+                    </Show>
                     <Show when={localFiles()} keyed>
                         {(view: LocalFilesView) => <LocalFilesRows view={view} />}
                     </Show>

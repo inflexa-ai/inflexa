@@ -16,7 +16,7 @@ import { Bold, Fg } from "../components/emphasis.tsx";
 import { planFlaggedCount, planGroundingLine } from "../components/plan_card_block.tsx";
 import { groupStepsByLayer, type PlanLayer } from "../components/plan_layers.ts";
 import { DetailScrollBody } from "../components/scroll_pane.tsx";
-import type { PlanCardFallback } from "../hooks/detail_pane.ts";
+import { formatScopedReference, primaryClickHandlers, type PlanCardFallback } from "../hooks/detail_pane.ts";
 import { notify } from "../hooks/notice.ts";
 import { KEYS, MODE_BASE, useBindings } from "../keymap.ts";
 import { theme, type Notice } from "../theme.ts";
@@ -25,7 +25,7 @@ import { theme, type Notice } from "../theme.ts";
 export type PlanDetailOpts = {
     readonly loadPlan: (analysisId: string, planId: string) => ResultAsync<PlanView, ClientError>;
     readonly approvePlan: (analysisId: string, planId: string, body: ApprovePlanBody) => ResultAsync<PlanApprovalResult, ClientError>;
-    readonly loadTemplate: (id: string) => ResultAsync<TemplateDetail, ClientError>;
+    readonly loadTemplate: (id: string, version?: number) => ResultAsync<TemplateDetail, ClientError>;
     readonly notify: (notice: Notice) => void;
 };
 
@@ -33,7 +33,7 @@ export type PlanDetailOpts = {
 export const DEFAULT_PLAN_DETAIL_OPTS: PlanDetailOpts = {
     loadPlan: (analysisId, planId) => fetchPlan(analysisId, planId),
     approvePlan: (analysisId, planId, body) => approvePlan(analysisId, planId, body),
-    loadTemplate: (id) => fetchTemplate(id),
+    loadTemplate: (id, version) => fetchTemplate(id, version),
     notify,
 };
 
@@ -100,7 +100,7 @@ const PlanApprovalConflictSchema: z.ZodType<PlanApprovalConflict> = z.union([
     z.object({ reason: z.literal("suspended") }),
 ]);
 
-function parseApprovalConflict(error: ClientError): PlanApprovalConflict | null {
+export function parseApprovalConflict(error: ClientError): PlanApprovalConflict | null {
     if (error.type !== "http" || error.status !== 409) return null;
     const parsed = PlanApprovalConflictSchema.safeParse(error.body.details);
     return parsed.success ? parsed.data : null;
@@ -127,19 +127,44 @@ type PlanLoadState =
     | { readonly kind: "unavailable"; readonly reason: string };
 
 function stepTemplateRef(step: PlanCardStepView): string | null {
-    const raw = (step.grounding?.template ?? step.template ?? "").trim();
+    const raw = (step.template ?? step.grounding?.template ?? "").trim();
     return raw === "" ? null : raw;
 }
 
 function stepTemplateSource(step: PlanCardStepView): "custom" | "knowledge" | null {
     const ref = stepTemplateRef(step);
     if (ref === null) return null;
-    return ref.startsWith("custom:") || step.templateUrl !== undefined ? "custom" : "knowledge";
+    if (step.templateSource !== undefined) return step.templateSource;
+    return ref.startsWith("custom/") || ref.startsWith("custom:") || step.templateUrl !== undefined ? "custom" : "knowledge";
 }
 
-function customTemplateLookupId(ref: string): string {
-    const stripped = ref.startsWith("custom:") ? ref.slice("custom:".length) : ref;
-    return stripped.split("@")[0] ?? stripped;
+/** Parsed custom template lookup key preserving any pinned integer version (`custom/<id>@<n>`). */
+export type CustomTemplateLookup = {
+    readonly key: string;
+    readonly id: string;
+    readonly version?: number;
+};
+
+/**
+ * Parse a step's template reference for the custom template endpoint (`GET /api/v1/templates/:id?version=`).
+ * Returns `null` for knowledge-plane templates or non-integer versions so the custom catalog is never
+ * queried with an unrelated or unpinned identifier.
+ */
+export function parseCustomTemplateLookup(step: PlanCardStepView): CustomTemplateLookup | null {
+    if (stepTemplateSource(step) !== "custom") return null;
+    const ref = stepTemplateRef(step);
+    if (ref === null) return null;
+    const stripped = ref.startsWith("custom/") ? ref.slice("custom/".length) : ref.startsWith("custom:") ? ref.slice("custom:".length) : ref;
+    const at = stripped.lastIndexOf("@");
+    if (at === -1) {
+        return stripped === "" ? null : { key: ref, id: stripped };
+    }
+    const id = stripped.slice(0, at);
+    const rawVersion = stripped.slice(at + 1);
+    if (id === "" || rawVersion === "") return null;
+    const parsedVersion = Number(rawVersion);
+    if (!Number.isInteger(parsedVersion) || parsedVersion < 1) return null;
+    return { key: ref, id, version: parsedVersion };
 }
 
 /**
@@ -161,14 +186,20 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
     const [templateCache, setTemplateCache] = createSignal<ReadonlyMap<string, TemplateDetail | "unavailable">>(new Map());
 
     let scrollRef: ScrollBoxRenderable | null = null;
+    const lifecycleGuard = { mounted: true };
+    onCleanup(() => {
+        lifecycleGuard.mounted = false;
+    });
 
     createEffect(() => {
         const analysisId = props.analysisId;
         const planId = props.planId;
         setLoadState({ kind: "loading" });
+        setApproving(false);
         setApprovalError(null);
         setGroundingOpen(false);
         setCaveatsOpen(false);
+        setSelectedStepId(props.initialStepId ?? null);
         const guard = { active: true };
         onCleanup(() => {
             guard.active = false;
@@ -211,30 +242,29 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
         return (id === null ? undefined : list.find((s) => s.id === id)) ?? list[0] ?? null;
     });
 
-    // Lazily fetch custom template body/slots when a template step is selected.
+    // Lazily fetch custom template body/slots using the exact pinned version (never querying custom catalog for knowledge refs).
     createEffect(() => {
         const step = selectedStep();
         if (step === null) return;
-        const ref = stepTemplateRef(step);
-        if (ref === null) return;
-        const lookupId = customTemplateLookupId(ref);
-        if (templateCache().has(lookupId)) return;
-        let active = true;
+        const lookup = parseCustomTemplateLookup(step);
+        if (lookup === null) return;
+        if (templateCache().has(lookup.key)) return;
+        const guard = { active: true };
         onCleanup(() => {
-            active = false;
+            guard.active = false;
         });
-        void resolvedOpts()
-            .loadTemplate(lookupId)
-            .match(
-                (detail) => {
-                    if (!active) return;
-                    setTemplateCache((prev) => new Map(prev).set(lookupId, detail));
-                },
-                () => {
-                    if (!active) return;
-                    setTemplateCache((prev) => new Map(prev).set(lookupId, "unavailable"));
-                },
-            );
+        void (async () => {
+            const res = await resolvedOpts().loadTemplate(lookup.id, lookup.version);
+            if (!guard.active) return;
+            if (res.isOk()) {
+                const detail = res.value;
+                const versionMatches = lookup.version === undefined || detail.version === lookup.version;
+                const idMatches = detail.id === lookup.id;
+                setTemplateCache((prev) => new Map(prev).set(lookup.key, idMatches && versionMatches ? detail : "unavailable"));
+            } else {
+                setTemplateCache((prev) => new Map(prev).set(lookup.key, "unavailable"));
+            }
+        })();
     });
 
     const lifecycle = createMemo((): PlanLifecycleState | null => {
@@ -272,7 +302,10 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
         const cur = selectedStep();
         const idx = cur === null ? 0 : list.findIndex((s) => s.id === cur.id);
         const next = list[Math.max(0, Math.min(list.length - 1, idx + delta))];
-        if (next !== undefined) setSelectedStepId(next.id);
+        if (next !== undefined) {
+            setSelectedStepId(next.id);
+            scrollRef?.scrollChildIntoView(`plan-step-${next.id}`);
+        }
     }
 
     async function handleApprove(): Promise<void> {
@@ -287,19 +320,24 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
             setApprovalError("Conversation is not ready yet — wait for the chat to connect.");
             return;
         }
+        const originAnalysisId = props.analysisId;
+        const originPlanId = props.planId;
+        const originTitle = title();
+        const opts = resolvedOpts();
         setApproving(true);
         setApprovalError(null);
         const newestRunId = state.view.runIds[0] ?? null;
-        const result = await resolvedOpts().approvePlan(props.analysisId, props.planId, { threadId, newestRunId });
+        const result = await opts.approvePlan(originAnalysisId, originPlanId, { threadId, newestRunId });
+        if (!lifecycleGuard.mounted || props.analysisId !== originAnalysisId || props.planId !== originPlanId) return;
         setApproving(false);
         if (result.isOk()) {
             const approved = result.value;
             if (!approved.started) {
-                resolvedOpts().notify({ kind: "info", text: `Run ${approved.runId} is already active or newer for this plan — opening it.` });
+                opts.notify({ kind: "info", text: `Run ${approved.runId} is already active or newer for this plan — opening it.` });
             } else {
-                resolvedOpts().notify({ kind: "info", text: `Started run ${approved.runId}.` });
+                opts.notify({ kind: "info", text: `Started run ${approved.runId}.` });
             }
-            props.onOpenRun(approved.runId, title());
+            props.onOpenRun(approved.runId, originTitle);
         } else {
             const conflict = parseApprovalConflict(result.error);
             if (conflict !== null) {
@@ -312,7 +350,7 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
 
     function referenceCurrent(): void {
         const step = selectedStep();
-        props.onReference(step === null ? `@plan:${props.planId}` : `@plan:${props.planId}/${step.id}`);
+        props.onReference(formatScopedReference("plan", props.planId, step?.id));
     }
 
     useBindings(() => ({
@@ -410,27 +448,43 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
             {/* Direct actions row */}
             <box flexDirection="row" gap={space.md} paddingBottom={space.sm}>
                 <Show when={canRun()}>
-                    <text onMouseDown={() => void handleApprove()}>
-                        <Fg role="success">{approving() ? `[Starting${GLYPHS.ellipsis}]` : "[r] Run plan"}</Fg>
-                    </text>
+                    {(() => {
+                        const click = primaryClickHandlers(() => void handleApprove());
+                        return (
+                            <text selectable={false} onMouseDown={click.onMouseDown} onMouseUp={click.onMouseUp}>
+                                <Fg role="success">{approving() ? `[Starting${GLYPHS.ellipsis}]` : "[r] Run plan"}</Fg>
+                            </text>
+                        );
+                    })()}
                 </Show>
                 <Show when={launchedLifecycle()}>
-                    {(launched: Accessor<Extract<PlanLifecycleState, { kind: "launched" }>>) => (
-                        <text onMouseDown={() => props.onOpenRun(launched().latestRunId, title())}>
-                            <Fg role="accent">{`[o] Open run ${GLYPHS.arrowUpRight}`}</Fg>
-                        </text>
-                    )}
+                    {(launched: Accessor<Extract<PlanLifecycleState, { kind: "launched" }>>) => {
+                        const click = primaryClickHandlers(() => props.onOpenRun(launched().latestRunId, title()));
+                        return (
+                            <text selectable={false} onMouseDown={click.onMouseDown} onMouseUp={click.onMouseUp}>
+                                <Fg role="accent">{`[o] Open run ${GLYPHS.arrowUpRight}`}</Fg>
+                            </text>
+                        );
+                    }}
                 </Show>
                 <Show when={supersededLifecycle()}>
-                    {(sup: Accessor<Extract<PlanLifecycleState, { kind: "superseded" }>>) => (
-                        <text onMouseDown={() => props.onOpenPlan(sup().supersededBy)}>
-                            <Fg role="warning">{`[s] Open newer plan ${GLYPHS.arrowUpRight}`}</Fg>
-                        </text>
-                    )}
+                    {(sup: Accessor<Extract<PlanLifecycleState, { kind: "superseded" }>>) => {
+                        const click = primaryClickHandlers(() => props.onOpenPlan(sup().supersededBy));
+                        return (
+                            <text selectable={false} onMouseDown={click.onMouseDown} onMouseUp={click.onMouseUp}>
+                                <Fg role="warning">{`[s] Open newer plan ${GLYPHS.arrowUpRight}`}</Fg>
+                            </text>
+                        );
+                    }}
                 </Show>
-                <text onMouseDown={referenceCurrent}>
-                    <Fg role="fgMuted">[@] Reference</Fg>
-                </text>
+                {(() => {
+                    const click = primaryClickHandlers(referenceCurrent);
+                    return (
+                        <text selectable={false} onMouseDown={click.onMouseDown} onMouseUp={click.onMouseUp}>
+                            <Fg role="fgMuted">[@] Reference</Fg>
+                        </text>
+                    );
+                })()}
             </box>
 
             {/* Layered step list */}
@@ -450,14 +504,16 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
                                         const tplRef = stepTemplateRef(step);
                                         const isFlagged = step.grounding?.status === "flagged";
                                         return (
-                                            <text onMouseDown={() => setSelectedStepId(step.id)}>
-                                                <Fg role={active() ? "accent" : "fgSubtle"}>{active() ? `${GLYPHS.chevronRight} ` : "  "}</Fg>
-                                                <Fg role={active() ? "accent" : "fg"}>{step.name}</Fg>
-                                                <Fg role="fgMuted">{` ${GLYPHS.middot} ${tplRef !== null ? `template:${tplRef}` : "open"}`}</Fg>
-                                                <Show when={isFlagged}>
-                                                    <Fg role="warning">{` ${GLYPHS.warning}`}</Fg>
-                                                </Show>
-                                            </text>
+                                            <box id={`plan-step-${step.id}`}>
+                                                <text onMouseDown={() => setSelectedStepId(step.id)}>
+                                                    <Fg role={active() ? "accent" : "fgSubtle"}>{active() ? `${GLYPHS.chevronRight} ` : "  "}</Fg>
+                                                    <Fg role={active() ? "accent" : "fg"}>{step.name}</Fg>
+                                                    <Fg role="fgMuted">{` ${GLYPHS.middot} ${tplRef !== null ? `template:${tplRef}` : "open"}`}</Fg>
+                                                    <Show when={isFlagged}>
+                                                        <Fg role="warning">{` ${GLYPHS.warning}`}</Fg>
+                                                    </Show>
+                                                </text>
+                                            </box>
                                         );
                                     }}
                                 </For>
@@ -472,11 +528,19 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
                 {(step: Accessor<PlanCardStepView>) => {
                     const tplRef = (): string | null => stepTemplateRef(step());
                     const tplSource = (): "custom" | "knowledge" | null => stepTemplateSource(step());
+                    const customLookup = (): CustomTemplateLookup | null => parseCustomTemplateLookup(step());
                     const loadedTemplate = (): TemplateDetail | null => {
-                        const ref = tplRef();
-                        if (ref === null) return null;
-                        const entry = templateCache().get(customTemplateLookupId(ref));
+                        const lookup = customLookup();
+                        if (lookup === null) return null;
+                        const entry = templateCache().get(lookup.key);
                         return entry !== undefined && entry !== "unavailable" ? entry : null;
+                    };
+                    const templatePreviewUnavailable = (): boolean => {
+                        const ref = tplRef();
+                        if (ref === null) return false;
+                        const lookup = customLookup();
+                        if (lookup === null) return true;
+                        return templateCache().get(lookup.key) === "unavailable";
                     };
                     return (
                         <box flexDirection="column" border={["top"]} borderColor={theme().border} paddingTop={space.sm}>
@@ -516,6 +580,9 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
                                                         <text>
                                                             <Fg role="fgMuted">{`${setting.name} = `}</Fg>
                                                             <Fg role="fg">{setting.value}</Fg>
+                                                            <Show when={setting.source !== ""}>
+                                                                <Fg role="fgMuted">{` (${setting.source})`}</Fg>
+                                                            </Show>
                                                         </text>
                                                     )}
                                                 </For>
@@ -527,7 +594,7 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
                                                     const d = detail();
                                                     const lang = d.language !== undefined ? ` (${d.language})` : "";
                                                     const ep = d.entrypoint !== undefined && d.entrypoint !== "" ? ` ${GLYPHS.middot} ${d.entrypoint}` : "";
-                                                    return `Script${lang}${ep}`;
+                                                    return `Script v${d.version}${lang}${ep}`;
                                                 };
                                                 return (
                                                     <box flexDirection="column" paddingTop={space.sm}>
@@ -540,6 +607,15 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
                                                     </box>
                                                 );
                                             }}
+                                        </Show>
+                                        <Show when={templatePreviewUnavailable()}>
+                                            <text paddingLeft={space.sm}>
+                                                <Fg role="fgMuted">
+                                                    {tplSource() === "knowledge"
+                                                        ? "Knowledge template — script preview unavailable locally."
+                                                        : "Pinned template version unavailable for preview."}
+                                                </Fg>
+                                            </text>
                                         </Show>
                                     </box>
                                 )}
@@ -601,6 +677,22 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
                                                 {(rule) => (
                                                     <text>
                                                         <Fg role="fgMuted">{`  rule ${rule.id}${rule.title ? `: ${rule.title}` : ""}`}</Fg>
+                                                    </text>
+                                                )}
+                                            </For>
+                                            <For each={step().grounding?.departures ?? []}>
+                                                {(dep) => (
+                                                    <text>
+                                                        <Fg role="warning">{`  departure ${dep.rule}: ${dep.reason}`}</Fg>
+                                                    </text>
+                                                )}
+                                            </For>
+                                            <For each={step().grounding?.sources ?? []}>
+                                                {(src) => (
+                                                    <text>
+                                                        <Fg role="fgMuted">
+                                                            {`  source: ${src.title} (${src.year})${src.ref ? ` ${GLYPHS.middot} ${src.ref}` : ""}`}
+                                                        </Fg>
                                                     </text>
                                                 )}
                                             </For>

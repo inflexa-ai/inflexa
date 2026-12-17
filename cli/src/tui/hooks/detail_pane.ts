@@ -20,6 +20,23 @@ export type FocusHandle = { focus(): void };
 
 const [stack, setStack] = createSignal<readonly DetailTarget[]>([]);
 let savedFocus: FocusHandle | null = null;
+let defaultFocusCapture: (() => FocusHandle | null) | null = null;
+
+/**
+ * Register the app's active-focus reader so any command or widget calling `openDetail` without an
+ * explicit `returnFocus` handle still captures and restores the opener's focus on close.
+ */
+export function registerDefaultFocusCapture(capture: (() => FocusHandle | null) | null): void {
+    defaultFocusCapture = capture;
+}
+
+function captureOpener(returnFocus?: FocusHandle | null): void {
+    if (returnFocus !== undefined) {
+        savedFocus = returnFocus;
+        return;
+    }
+    savedFocus = defaultFocusCapture?.() ?? null;
+}
 
 function restoreFocus(): void {
     const target = savedFocus;
@@ -43,16 +60,16 @@ export function detailDepth(): number {
     return stack().length;
 }
 
-/** Open a root detail target, replacing any previous stack and saving `returnFocus` when opening from closed. */
+/** Open a root detail target, replacing any previous stack and saving opener focus when opening from closed. */
 export function openDetail(target: DetailTarget, returnFocus?: FocusHandle | null): void {
-    if (stack().length === 0 && returnFocus !== undefined) savedFocus = returnFocus;
+    if (stack().length === 0) captureOpener(returnFocus);
     setStack([target]);
 }
 
 /** Push a nested detail target (for example Runs list -> Run detail, or Plan -> Template). */
 export function pushDetail(target: DetailTarget, returnFocus?: FocusHandle | null): void {
     if (stack().length === 0) {
-        if (returnFocus !== undefined) savedFocus = returnFocus;
+        captureOpener(returnFocus);
         setStack([target]);
         return;
     }
@@ -82,9 +99,36 @@ export function closeDetail(): void {
     restoreFocus();
 }
 
-/** Append an `@` reference token to an existing composer draft without overwriting unsent text. */
+/**
+ * Strip ASCII control characters, newlines, and surrounding whitespace from an identifier or file
+ * reference before placing it into a composer draft, so untrusted names cannot break out of a token.
+ */
+export function sanitizeReferenceToken(raw: string): string {
+    let out = "";
+    for (const ch of raw.trim()) {
+        const code = ch.charCodeAt(0);
+        if (code < 0x20 || code === 0x7f) continue;
+        if (ch === " " || ch === "\t") {
+            out += "%20";
+            continue;
+        }
+        out += ch;
+    }
+    return out;
+}
+
+/** Format a safe, single-token `@` reference for plans, runs, steps, or workspace files. */
+export function formatScopedReference(kind: "plan" | "run" | "file", id: string, subId?: string): string {
+    const safeId = sanitizeReferenceToken(id);
+    if (safeId === "") return "";
+    if (kind === "file") return `@file:${safeId}`;
+    const safeSub = subId !== undefined ? sanitizeReferenceToken(subId) : "";
+    return safeSub !== "" ? `@${kind}:${safeId}/${safeSub}` : `@${kind}:${safeId}`;
+}
+
+/** Append a sanitized `@` reference token to an existing composer draft without overwriting unsent text. */
 export function appendDraftReference(currentText: string, ref: string): string {
-    const token = ref.trim();
+    const token = sanitizeReferenceToken(ref);
     if (token === "") return currentText;
     if (currentText === "") return `${token} `;
     const last = currentText.slice(-1);
@@ -92,8 +136,51 @@ export function appendDraftReference(currentText: string, ref: string): string {
     return `${currentText} ${token} `;
 }
 
+/** Minimal mouse event surface inspected by {@link primaryClickHandlers}. */
+export type PrimaryClickEvent = {
+    readonly button: number;
+    readonly x: number;
+    readonly y: number;
+    readonly isDragging?: boolean;
+    stopPropagation(): void;
+};
+
+/**
+ * Mouse handlers for state-changing controls (plan approval, run recovery, cancel).
+ * Requires a completed primary-button (`button === 0`) click at the same coordinates without a drag,
+ * so secondary clicks, scroll wheels, and text-selection drags never count as consent.
+ */
+export function primaryClickHandlers(
+    onClick: () => void,
+    stopPropagation = false,
+): {
+    readonly onMouseDown: (e: PrimaryClickEvent) => void;
+    readonly onMouseUp: (e: PrimaryClickEvent) => void;
+} {
+    let downAt: { readonly x: number; readonly y: number } | null = null;
+    return {
+        onMouseDown(e: PrimaryClickEvent): void {
+            if (e.button !== 0 || e.isDragging === true) {
+                downAt = null;
+                return;
+            }
+            if (stopPropagation) e.stopPropagation();
+            downAt = { x: e.x, y: e.y };
+        },
+        onMouseUp(e: PrimaryClickEvent): void {
+            const origin = downAt;
+            downAt = null;
+            if (origin === null || e.button !== 0 || e.isDragging === true) return;
+            if (e.x !== origin.x || e.y !== origin.y) return;
+            if (stopPropagation) e.stopPropagation();
+            onClick();
+        },
+    };
+}
+
 /** Reset module state between unit tests. */
 export function __resetDetailPaneForTest(): void {
     setStack([]);
     savedFocus = null;
+    defaultFocusCapture = null;
 }
