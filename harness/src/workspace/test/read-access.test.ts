@@ -34,7 +34,7 @@ const roots: Record<string, string> = {};
 /** A session of analysis A of project P, of the person `user`, with an `auth` that no log may hold. */
 function sessionOf(user = "u-member"): AgentSession {
     return {
-        identity: { user },
+        identity: { user, org: "org-1" },
         scope: { kind: "analysis", analysisId: "A", projectId: "P" },
         provenance: { agentId: "conversation-agent", callPath: ["conversation-agent"] },
         auth: Object.assign(makeLocalAuth(), { token: "secret-token" }),

@@ -78,7 +78,7 @@ afterAll(async () => {
 
 function runSession(analysisId: string): RunSession {
     return {
-        identity: { user: "u-1" },
+        identity: { user: "u-1", org: "org-1" },
         scope: { kind: "analysis", analysisId, projectId: "p1" },
         provenance: { agentId: "data-profiler", callPath: ["data-profiler"] },
         runFrame: { runId: "data-profile", stepId: "profile" },
@@ -159,7 +159,7 @@ describe("the data profile inside a workflow — a stop", () => {
         await waitForPause(analysisId, workflowId);
 
         const surface = createWork({ pool, ...WORK_DEPS, stopProfile: (id, workflow) => stopDataProfile({ pool }, id, workflow) });
-        const session = { identity: { user: "u-1" }, scope: { kind: "analysis" as const, analysisId, projectId: "p1" }, auth: makeLocalAuth() };
+        const session = { identity: { user: "u-1", org: "org-1" }, scope: { kind: "analysis" as const, analysisId, projectId: "p1" }, auth: makeLocalAuth() };
         const elsewhere = { ...session, scope: { kind: "analysis" as const, analysisId: "a-other", projectId: "p1" } };
         expect(await surface.stop(elsewhere, workflowId)).toEqual({ kind: "not_found" });
         expect(await surface.stop(session, workflowId)).toMatchObject({ kind: "stopped", work: { workId: workflowId, kind: "profile" } });
@@ -200,7 +200,7 @@ describe("the data profile inside a workflow — a suspend error of the profiler
         expect((await loadDataProfileStatus(pool, analysisId))._unsafeUnwrap()?.status).toBe("running");
         expect(revoked).toEqual([]);
 
-        const session = { identity: { user: "u-1" }, scope: { kind: "analysis" as const, analysisId, projectId: "p1" }, auth: makeLocalAuth() };
+        const session = { identity: { user: "u-1", org: "org-1" }, scope: { kind: "analysis" as const, analysisId, projectId: "p1" }, auth: makeLocalAuth() };
         expect(await createWork({ pool, ...WORK_DEPS }).resume(session, workflowId)).toEqual({ kind: "resumed", workflows: 1 });
         await handle.getResult();
 

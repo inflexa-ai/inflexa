@@ -452,7 +452,6 @@ export type RunCompletedPart = {
 export type FindingReference = {
     pmid: string;
     citation: string;
-    relevance: string;
     concordance: "supports" | "contradicts" | "extends" | "contextualizes";
 };
 
@@ -460,30 +459,20 @@ export type SynthesizedFinding = {
     stepId: string;
     title: string;
     description: string;
+    verdict: "supported" | "not_supported";
     confidence: "high" | "medium" | "low";
-    noveltyStatus: "novel" | "confirmed" | "partially_confirmed" | "contradicted" | "expected";
-    literatureInterpretation: string;
+    confirmation: string;
     references: FindingReference[];
-};
-
-export type BiologicalTheme = {
-    name: string;
-    findings: { stepId: string; title: string }[];
-    narrative: string;
+    files: string[];
+    deliverables: string[];
 };
 
 export type RunSynthesisPart = {
     type: "data-run-synthesis";
     id: string;
     runId: string;
-    overview: string;
-    conclusions?: string;
     findings: SynthesizedFinding[];
-    themes: BiologicalTheme[];
-    limitations?: string[];
-    keyReferences: { pmid: string; citation: string; description: string }[];
-    /** The sources of the methods of the run, each a `doi:` or a `pmid:` key of a method source of its step. Absent on a synthesis with none. */
-    methodReferences?: { stepId: string; source: string; citation: string; method: string }[];
+    limitations: string[];
 };
 
 // ── Synthesis Progress (reconciling per-run) ────────────────────────

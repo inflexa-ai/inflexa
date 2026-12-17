@@ -18,11 +18,11 @@ import { projectViewOf, type ProjectViewOpts } from "../project.ts";
 const OPTS: ProjectViewOpts = { sourcesDir: "/data-root/sources" };
 
 function session(analysisId: string, projectId: string): ViewSession {
-    return { identity: { user: "local" }, scope: { kind: "analysis", analysisId, projectId }, auth: {} };
+    return { identity: { user: "local", org: "local" }, scope: { kind: "analysis", analysisId, projectId }, auth: {} };
 }
 
 function sourceSession(sourceId: string): ViewSession {
-    return { identity: { user: "local" }, scope: { kind: "source", sourceId }, auth: {} };
+    return { identity: { user: "local", org: "local" }, scope: { kind: "source", sourceId }, auth: {} };
 }
 
 /** The view of `s`, which must also pass the check of the harness with no drop. */

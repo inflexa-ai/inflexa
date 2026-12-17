@@ -9,6 +9,7 @@ import { type Attributes, metrics } from "@opentelemetry/api";
 import { AggregationTemporality, InMemoryMetricExporter, MeterProvider, type MetricData, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 
 import { __resetMetricsForTest } from "../../lib/metrics.js";
+import { __resetMemoryMetricsForTest } from "../../memory/metrics.js";
 import { __resetScriptMetricsForTest } from "../../tools/script/metrics.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 
@@ -25,6 +26,7 @@ export type MetricsCapture = {
 
 export function captureMetrics(): MetricsCapture {
     __resetMetricsForTest();
+    __resetMemoryMetricsForTest();
     __resetScriptMetricsForTest();
     const exporter = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE);
     const provider = new MeterProvider({ readers: [new PeriodicExportingMetricReader({ exporter, exportIntervalMillis: 3_600_000 })] });

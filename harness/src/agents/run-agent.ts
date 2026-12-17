@@ -585,8 +585,8 @@ function createRunSubmitTool(
         id: RUN_SUBMIT_TOOL_ID,
         inline: true,
         description:
-            "Submit the synthesis of the run, after the notification that the steps ended. The call checks what the schema cannot: the step ids, the theme references, " +
-            "the key references that a finding cites, the numeric PMIDs, each PMID that a lookup of this turn returned, and each method reference against the method sources of its step. " +
+            "Submit the extraction synthesis of the run, after the notification that the steps ended. The call checks what the schema cannot: the step ids, " +
+            "the numeric PMIDs, and each PMID that a lookup of this turn returned. " +
             "On success it gives {accepted: true}: stop. On rejection it gives {accepted: false, issues}: fix the fields at each path and submit again. " +
             "An empty findings list is a valid synthesis. The last accepted submission is the synthesis, and it ends the run.",
         inputSchema: SubmitInputSchema,

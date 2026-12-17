@@ -694,7 +694,7 @@ describe("the approval of the composition", () => {
         const runAuthorizer: RunAuthorizer = {
             authorize: () =>
                 okAsync({
-                    identity: { user: "u-1" },
+                    identity: { user: "u-1", org: "org-1" },
                     scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1" },
                     provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
                     runFrame: { runId: "run-assemble" },
@@ -738,7 +738,7 @@ describe("the approval of the composition", () => {
                     threadId: THREAD_ID,
                     planId: PLAN_ID,
                     newestRunId: null,
-                    identity: { user: "person-1" },
+                    identity: { user: "person-1", org: "org-1" },
                     auth: makeLocalAuth(),
                 })
             )._unsafeUnwrap();

@@ -183,7 +183,7 @@ export function evalServices(templates?: TemplateCatalog): CatalogServices {
 const EVAL_ANALYSIS_ID = "analysis-001";
 const EVAL_USER_ID = "eval-user";
 const EVAL_SESSION: CatalogSession = {
-    identity: { user: EVAL_USER_ID },
+    identity: { user: EVAL_USER_ID, org: "local" },
     scope: analysisScope,
     auth: {},
 };

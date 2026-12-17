@@ -33,7 +33,7 @@ import type { KeptToolOutput, ToolOutputStore } from "@inflexa-ai/harness/loop/t
 import { blockerOf } from "@inflexa-ai/harness/tools/sandbox/report-blocker.js";
 import { SUBMIT_FILE_METADATA_TOOL_ID } from "@inflexa-ai/harness/tools/sandbox/submit-file-metadata.js";
 import type { AgentDefinition, LoopMessage } from "@inflexa-ai/harness/loop/types.js";
-import type { WorkingMemoryStore } from "@inflexa-ai/harness/memory/working-memory.js";
+import type { MemoryPort } from "@inflexa-ai/harness/memory/port.js";
 import type { ChatProvider } from "@inflexa-ai/harness/providers/types.js";
 import { errorMessageOf } from "@inflexa-ai/harness/lib/thrown.js";
 import { defaultErrorFields, type Logger } from "@inflexa-ai/harness/lib/logger.js";
@@ -202,11 +202,27 @@ function rosterOf(runs: readonly RunningRun[]): string | undefined {
     );
 }
 
-function workingMemoryOf(render: string): WorkingMemoryStore {
+function memoryPortOf(cardText: string): MemoryPort {
     const unused = (): never => {
-        throw new Error("an eval turn only renders the working memory");
+        throw new Error("an eval turn only renders the memory card");
     };
-    return { load: unused, updateSection: unused, render: () => okAsync(render) };
+    return {
+        write: unused,
+        recall: unused,
+        readView: unused,
+        readTurn: () =>
+            okAsync({
+                records: [
+                    {
+                        kind: "memory-card",
+                        text: cardText.trim().length > 0 ? cardText : "[Analysis memory]\nNo adopted goal yet.",
+                        cursor: 1,
+                        seenEntryIds: [],
+                    },
+                ],
+                cursor: 1,
+            }),
+    };
 }
 
 function userOf(evalCase: EvalCase): string {
@@ -235,12 +251,15 @@ export async function turnInputOf(
     const state = evalCase.state ?? {};
     const records = await contextRecordsFor(
         {
+            threadId: "eval-thread",
             threadType: kind,
             analysisId: ANALYSIS_ID,
+            userId: "eval-user",
+            userInput: evalCase.user ?? "",
             analysisContext: state.analysisContext ?? null,
             projectMapContext: state.projectMap ?? evalProjectMap(),
             rosterContext: rosterOf(state.runningRuns ?? []),
-            workingMemory: workingMemoryOf(state.workingMemory ?? ""),
+            memory: memoryPortOf(state.memoryCard ?? ""),
         },
         history,
     );

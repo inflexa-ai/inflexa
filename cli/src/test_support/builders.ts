@@ -47,7 +47,7 @@ export function buildWorkspace(overrides: Partial<Workspace> = {}): Workspace {
  */
 export function buildAgentSession(overrides: Partial<AgentSession> = {}): AgentSession {
     return {
-        identity: { user: "local" },
+        identity: { user: "local", org: "local" },
         scope: { kind: "analysis", analysisId: "an-test", projectId: "p-test" },
         provenance: { agentId: "test", callPath: ["test"] },
         auth: {},
@@ -61,7 +61,7 @@ export function buildAgentSession(overrides: Partial<AgentSession> = {}): AgentS
  */
 export function buildRunSession(overrides: Partial<RunSession> = {}): RunSession {
     return {
-        identity: { user: "local" },
+        identity: { user: "local", org: "local" },
         scope: { kind: "analysis", analysisId: "an-test", projectId: "p-test" },
         provenance: { agentId: "test", callPath: ["test"] },
         runFrame: { runId: "run-1" },

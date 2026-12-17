@@ -10,6 +10,7 @@ export const addTheMemoryModuleTables: Migration = {
             type TEXT NOT NULL CHECK (type IN ('goal', 'decision', 'constraint', 'hypothesis', 'question', 'finding', 'caveat', 'deliverable')),
             title TEXT,
             text TEXT NOT NULL,
+            verdict TEXT CHECK (verdict IS NULL OR verdict IN ('supported', 'not_supported')),
             confidence TEXT NOT NULL CHECK (confidence IN ('high', 'medium', 'low')),
             origin TEXT NOT NULL CHECK (origin IN ('chat', 'synthesis', 'observer')),
             author_kind TEXT NOT NULL CHECK (author_kind IN ('person', 'agent')),
@@ -30,12 +31,12 @@ export const addTheMemoryModuleTables: Migration = {
             id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
             analysis_id TEXT NOT NULL,
             source_id TEXT NOT NULL,
-            relation TEXT NOT NULL CHECK (relation IN ('supports', 'supersedes', 'refutes', 'answers', 'serves_goal', 'refines', 'drops', 'duplicates', 'from_run', 'quote_turn')),
-            target TEXT NOT NULL,
+            relation TEXT NOT NULL CHECK (relation IN ('supports', 'supersedes', 'refutes', 'answers', 'serves_goal', 'refines', 'drops', 'duplicates', 'from_run', 'quote_turn', 'file', 'deliverable', 'cites')),
+            target TEXT NOT NULL CHECK (octet_length(btrim(target)) > 0),
             target_entry_id TEXT,
             CHECK (
-                (relation IN ('from_run', 'quote_turn') AND target_entry_id IS NULL)
-                OR (relation NOT IN ('from_run', 'quote_turn') AND target_entry_id IS NOT NULL AND target_entry_id = target)
+                (relation IN ('from_run', 'quote_turn', 'file', 'deliverable', 'cites') AND target_entry_id IS NULL)
+                OR (relation NOT IN ('from_run', 'quote_turn', 'file', 'deliverable', 'cites') AND target_entry_id IS NOT NULL AND target_entry_id = target)
             ),
             UNIQUE (analysis_id, source_id, relation, target),
             FOREIGN KEY (analysis_id, source_id) REFERENCES cortex_memory_entries (analysis_id, id) ON DELETE CASCADE,
@@ -124,7 +125,7 @@ export const addTheMemoryModuleTables: Migration = {
             RETURNING id, analysis_id, author_run_id
         )
         INSERT INTO cortex_memory_links (analysis_id, source_id, relation, target, target_entry_id)
-        SELECT analysis_id, id, 'from_run', author_run_id, NULL FROM inserted WHERE author_run_id IS NOT NULL
+        SELECT analysis_id, id, 'from_run', author_run_id, NULL FROM inserted WHERE octet_length(btrim(author_run_id)) > 0
         ON CONFLICT DO NOTHING`.execute(db);
     },
 };

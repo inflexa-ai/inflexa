@@ -263,7 +263,7 @@ function input(steps: readonly AnalysisStep[]): ExecuteAnalysisInput {
         planStepById: Object.fromEntries(steps.map((s) => [s.id, s])),
         agentByStepId: Object.fromEntries(steps.map((s) => [s.id, s.agent ?? "unknown"])),
         runSession: {
-            identity: { user: "u-1" },
+            identity: { user: "u-1", org: "org-1" },
             scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1" },
             provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
             runFrame: { runId: RUN_ID },

@@ -388,7 +388,6 @@ export const RunCompletedPartSchema = z.object({
 export const FindingReferenceSchema = z.object({
     pmid: z.string(),
     citation: z.string(),
-    relevance: z.string(),
     concordance: z.enum(["supports", "contradicts", "extends", "contextualizes"]),
 });
 
@@ -396,35 +395,20 @@ export const SynthesizedFindingSchema = z.object({
     stepId: z.string(),
     title: z.string(),
     description: z.string(),
+    verdict: z.enum(["supported", "not_supported"]),
     confidence: z.enum(["high", "medium", "low"]),
-    noveltyStatus: z.enum(["novel", "confirmed", "partially_confirmed", "contradicted", "expected"]),
-    literatureInterpretation: z.string(),
+    confirmation: z.string(),
     references: z.array(FindingReferenceSchema),
-});
-
-export const BiologicalThemeSchema = z.object({
-    name: z.string(),
-    findings: z.array(z.object({ stepId: z.string(), title: z.string() })),
-    narrative: z.string(),
+    files: z.array(z.string()),
+    deliverables: z.array(z.string()),
 });
 
 export const RunSynthesisPartSchema = z.object({
     type: z.literal("data-run-synthesis"),
     id: z.string(),
     runId: z.string(),
-    overview: z.string(),
-    conclusions: z.string().optional(),
     findings: z.array(SynthesizedFindingSchema),
-    themes: z.array(BiologicalThemeSchema),
-    limitations: z.array(z.string()).optional(),
-    keyReferences: z.array(
-        z.object({
-            pmid: z.string(),
-            citation: z.string(),
-            description: z.string(),
-        }),
-    ),
-    methodReferences: z.array(z.object({ stepId: z.string(), source: z.string(), citation: z.string(), method: z.string() })).optional(),
+    limitations: z.array(z.string()),
 });
 
 // ── Synthesis Progress ─────────────────────────────────────────────

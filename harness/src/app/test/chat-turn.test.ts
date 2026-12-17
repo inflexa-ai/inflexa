@@ -59,7 +59,11 @@ function toolResultParts(message: ModelMessage): ToolResultPart[] {
 
 const ANALYSIS_A = "analysis-a";
 /** The person of each turn of a test: the owner of each thread that a test makes. */
-const PERSON = { identity: { user: "user-001" }, scope: { kind: "analysis", analysisId: ANALYSIS_A, projectId: "project-1" }, auth: makeLocalAuth() } as const;
+const PERSON = {
+    identity: { user: "user-001", org: "org-1" },
+    scope: { kind: "analysis", analysisId: ANALYSIS_A, projectId: "project-1" },
+    auth: makeLocalAuth(),
+} as const;
 
 /** The view of a person who reads no project file and no other analysis. */
 const NO_VIEW = (): Promise<ProjectView> => Promise.resolve(EMPTY_PROJECT_VIEW);
@@ -504,7 +508,7 @@ describe("the person of the thread that a turn opens", () => {
         const result = await prepareChatTurn(
             { pool, resolveProjectView: NO_VIEW },
             { analysisId: ANALYSIS_A, threadId: "t-person", userInput: "hello" },
-            { ...PERSON, identity: { user: "u1" } },
+            { ...PERSON, identity: { user: "u1", org: "org-1" } },
         );
 
         expect(result.kind).toBe("ok");
@@ -515,13 +519,13 @@ describe("the person of the thread that a turn opens", () => {
         await prepareChatTurn(
             { pool, resolveProjectView: NO_VIEW },
             { analysisId: ANALYSIS_A, threadId: "t-two", userInput: "hello" },
-            { ...PERSON, identity: { user: "u1" } },
+            { ...PERSON, identity: { user: "u1", org: "org-1" } },
         );
 
         const second = await prepareChatTurn(
             { pool, resolveProjectView: NO_VIEW },
             { analysisId: ANALYSIS_A, threadId: "t-two", userInput: "and then" },
-            { ...PERSON, identity: { user: "u2" } },
+            { ...PERSON, identity: { user: "u2", org: "org-1" } },
         );
 
         expect(second.kind).toBe("not_thread_owner");

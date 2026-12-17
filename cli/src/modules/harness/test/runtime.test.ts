@@ -1506,9 +1506,9 @@ describe("the source scope of the run authorizer and of the farm", () => {
             await authorizer.authorize({ auth: makeLocalAuth(), scope: { kind: "analysis", analysisId: "a1", projectId: "p1" }, provenance, frame })
         )._unsafeUnwrap();
 
-        expect(source.identity).toEqual({ user: SOURCE_PROFILE_USER });
+        expect(source.identity).toEqual({ user: SOURCE_PROFILE_USER, org: "local" });
         expect(source.scope).toEqual({ kind: "source", sourceId: "s1" });
-        expect(analysis.identity).toEqual({ user: "local" });
+        expect(analysis.identity).toEqual({ user: "local", org: "local" });
     });
 
     test("a source has the farm source-{id} in each channel, and an analysis keeps its id", () => {

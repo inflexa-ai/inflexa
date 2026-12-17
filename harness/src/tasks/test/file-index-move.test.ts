@@ -66,7 +66,7 @@ const revoked: string[] = [];
 const runAuthorizer: RunAuthorizer = {
     authorize: ({ auth, scope, provenance, frame }) => {
         authorized.push(scope.kind === "analysis" ? scope.analysisId : scope.sourceId);
-        return okAsync({ identity: { user: "u-1" }, scope, provenance, runFrame: frame, auth });
+        return okAsync({ identity: { user: "u-1", org: "org-1" }, scope, provenance, runFrame: frame, auth });
     },
     revoke: (_session, reason) => {
         revoked.push(reason);
@@ -96,7 +96,7 @@ afterAll(async () => {
 });
 
 function sessionOf(analysisId: string, projectId = "P") {
-    return { identity: { user: "u-1" }, auth: makeLocalAuth(), scope: { kind: "analysis" as const, analysisId, projectId } };
+    return { identity: { user: "u-1", org: "org-1" }, auth: makeLocalAuth(), scope: { kind: "analysis" as const, analysisId, projectId } };
 }
 
 type OldRow = { readonly id: string; readonly metadata: Record<string, unknown> };

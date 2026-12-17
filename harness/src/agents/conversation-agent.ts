@@ -39,7 +39,7 @@ import { createReadToolOutputTool } from "../tools/read-tool-output.js";
 import type { ExtendAnalysisFarm } from "../sandbox/types.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
-import type { MemoryPort, ResolveOrgId } from "../memory/port.js";
+import type { MemoryPort } from "../memory/port.js";
 import { createPostgresMemory } from "../memory/postgres-memory.js";
 import { findQuotedUserTurn } from "../memory/postgres-store.js";
 import { createEditIntentStore } from "../state/edit-intents.js";
@@ -243,8 +243,6 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
     readonly runAgent?: RunAgentDeps;
     /** Optional memory port shared with turns and runs. Defaults to the Postgres realization over `pool`. */
     readonly memory?: MemoryPort;
-    /** Optional organization id resolver for user-in-organization preference memory. Unbound fails closed. */
-    readonly resolveOrgId?: ResolveOrgId;
 };
 
 /**
@@ -473,12 +471,10 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             // Memory.
             createRememberTool({
                 memory,
-                resolveOrgId: deps.resolveOrgId,
                 findQuotedUserTurn: (args) => findQuotedUserTurn(pool, args),
             }),
             createRecallMemoryTool({
                 memory,
-                resolveOrgId: deps.resolveOrgId,
             }),
             ...Object.values(createSkillTools({ store: equipment.skillStore, skills: equipment.skills })),
             ...equipment.mcp.direct,

@@ -153,7 +153,7 @@ const parent = DBOS.registerWorkflow(
                 agentByStepId: Object.fromEntries(stepIds.map((id) => [id, "analyst"])),
                 synthesisEnabled: current.synthesisEnabled,
                 runSession: {
-                    identity: { user: "u-1" },
+                    identity: { user: "u-1", org: "org-1" },
                     scope: { kind: "analysis", analysisId: input.analysisId, projectId: "p1", threadId: "chat-1" },
                     provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
                     runFrame: { runId },

@@ -643,7 +643,7 @@ function personSession(analysisId: string, agentId: string): Result<AgentSession
             analysis === null
                 ? err((c: Context) => apiError(c, "not_found", "Analysis not found."))
                 : ok({
-                      identity: { user: "local" },
+                      identity: { user: "local", org: "local" },
                       scope: { kind: "analysis" as const, analysisId, projectId: analysis.projectId },
                       provenance: { agentId, callPath: [agentId] },
                       auth: makeLocalAuth(),

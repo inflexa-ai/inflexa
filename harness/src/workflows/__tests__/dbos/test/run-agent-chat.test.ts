@@ -95,7 +95,7 @@ async function runOf(ended: boolean): Promise<{ runId: string; analysisId: strin
             },
         },
         runSession: {
-            identity: { user: "u-1" },
+            identity: { user: "u-1", org: "org-1" },
             scope: { kind: "analysis", analysisId, projectId: "p1", threadId: chat },
             provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
             runFrame: { runId },

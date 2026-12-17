@@ -23,7 +23,7 @@ describe("mutate surface invariants", () => {
         const ctx: ToolContext = {
             invocationId: "tool-call-test",
             session: {
-                identity: { user: "surface-test" },
+                identity: { user: "surface-test", org: "org-1" },
                 scope: { kind: "analysis", analysisId: "surface-test", projectId: "p1" },
                 provenance: { agentId: "surface-test", callPath: [] },
                 auth: {},

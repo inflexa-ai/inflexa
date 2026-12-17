@@ -33,7 +33,7 @@ let pool: Pool;
 let drop: () => Promise<void>;
 
 const session: AgentSession = {
-    identity: { user: "u-1" },
+    identity: { user: "u-1", org: "org-1" },
     scope: { kind: "analysis", analysisId: "A", projectId: "P" },
     provenance: { agentId: "step-agent", callPath: ["step-agent"] },
     auth: makeLocalAuth(),

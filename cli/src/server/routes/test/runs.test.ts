@@ -1030,7 +1030,7 @@ describe("POST {A}/run/:runId/asks/:askId/answer", () => {
         expect(await jsonBody(second)).toMatchObject({ error: "conflict" });
         // The session of the person carries the project of the analysis now, thus the harness checks the launcher.
         const session = {
-            identity: { user: "local" },
+            identity: { user: "local", org: "local" },
             scope: { kind: "analysis", analysisId, projectId: "p1" },
             provenance: { agentId: "run-ask-answer", callPath: ["run-ask-answer"] },
             auth: anyOf(Object),
@@ -1121,20 +1121,20 @@ describe("GET {A}/run/:runId/synthesis", () => {
         type: "data-run-synthesis" as const,
         id: "synthesis-r1",
         runId: "r1",
-        overview: "ov",
         findings: [
             {
                 stepId: "A",
                 title: "Upregulation of FOXP3",
                 description: "FOXP3 is upregulated.",
+                verdict: "supported" as const,
                 confidence: "high" as const,
-                noveltyStatus: "confirmed" as const,
-                literatureInterpretation: "Consistent with prior reports.",
-                references: [{ pmid: "12345678", citation: "Smith 2020", relevance: "directly supports", concordance: "supports" as const }],
+                confirmation: "FDR=0.001 in DE table",
+                references: [{ pmid: "12345678", citation: "Smith 2020", concordance: "supports" as const }],
+                files: ["runs/r1/A/de.tsv"],
+                deliverables: ["runs/r1/A/volcano.png"],
             },
         ],
-        themes: [],
-        keyReferences: [],
+        limitations: [],
     };
 
     test("a produced synthesis gives the status and the part with the references", async () => {
@@ -1234,7 +1234,7 @@ describe("GET {A}/run/:runId/synthesis", () => {
             const root = (await workspaceRootForAnalysisId(analysisId))._unsafeUnwrap();
             mkdirSync(join(root, "runs", "r1"), { recursive: true });
             const { type: _type, id: _id, ...stored } = part;
-            writeFileSync(join(root, "runs", "r1", "synthesis.json"), JSON.stringify({ ...stored, conclusions: "cl", limitations: [] }));
+            writeFileSync(join(root, "runs", "r1", "synthesis.json"), JSON.stringify(stored));
             invalidateWorkspaceRoot();
             return home;
         }
@@ -1244,7 +1244,7 @@ describe("GET {A}/run/:runId/synthesis", () => {
 
             const read = await DEFAULT_RUN_ROUTES_OPTS.readSynthesis("ana-1", "r1");
 
-            expect(read).toMatchObject({ type: "data-run-synthesis", id: "synthesis-r1", runId: "r1", conclusions: "cl" });
+            expect(read).toMatchObject({ type: "data-run-synthesis", id: "synthesis-r1", runId: "r1", limitations: [] });
             expect(read?.findings[0]?.references).toEqual(part.findings[0]?.references);
         });
 
@@ -1436,7 +1436,7 @@ describe("POST {A}/run/:runId/cancel", () => {
         expect(await jsonBody(response)).toEqual(result);
         expect(sessions).toEqual([
             {
-                identity: { user: "local" },
+                identity: { user: "local", org: "local" },
                 scope: { kind: "analysis", analysisId: mine, projectId: "p1" },
                 provenance: { agentId: "run-cancel", callPath: ["run-cancel"] },
                 auth: anything(),
@@ -1626,7 +1626,7 @@ describe("POST {A}/plans/:planId/approve", () => {
         expect(response.status).toBe(201);
         expect(await jsonBody(response)).toEqual(startedApproval);
         expect(inputs).toHaveLength(1);
-        expect(inputs[0]).toMatchObject({ analysisId, threadId: "t1", planId, newestRunId: null, identity: { user: "local" } });
+        expect(inputs[0]).toMatchObject({ analysisId, threadId: "t1", planId, newestRunId: null, identity: { user: "local", org: "local" } });
         expect(present(inputs[0]).auth).toBeDefined();
     });
 
@@ -1858,7 +1858,7 @@ describe("POST {A}/plans/:planId/approve", () => {
             threadId: "t1",
             planId,
             newestRunId: null,
-            identity: { user: "local" },
+            identity: { user: "local", org: "local" },
             auth: {},
         });
 

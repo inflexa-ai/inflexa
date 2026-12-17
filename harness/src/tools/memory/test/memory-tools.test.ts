@@ -31,14 +31,14 @@ afterEach(async () => {
     await drop();
 });
 
-function toolCtx(): ToolContext {
+function toolCtx(org = "local"): ToolContext {
     return {
         invocationId: "tool-call-1",
         session: {
             ...makeSession({
                 scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1", threadId: THREAD_ID },
             }),
-            identity: { user: USER_ID },
+            identity: { user: USER_ID, org },
         },
         signal: new AbortController().signal,
         emit: () => undefined,
@@ -135,29 +135,41 @@ describe("remember and recall_memory tools", () => {
         expect(rawQuoteLink.success).toBe(false);
     });
 
-    it("fails closed on user preference writes and recall when resolveOrgId is unbound, and succeeds when bound", async () => {
+    it("isolates user preferences by session.identity.org and fails closed when org is empty", async () => {
         const memory = createPostgresMemory({ pool });
-        const rememberNoOrg = createRememberTool({ memory });
-        const recallNoOrg = createRecallMemoryTool({ memory });
+        const remember = createRememberTool({ memory });
+        const recall = createRecallMemoryTool({ memory });
 
-        const rememberWithOrg = createRememberTool({ memory, resolveOrgId: () => ORG_ID });
-        const recallWithOrg = createRecallMemoryTool({ memory, resolveOrgId: () => ORG_ID });
+        const orgWrite = (await remember.execute({ scope: "user", text: "Prefer concise bullet summaries", origin: "user" }, toolCtx(ORG_ID)))._unsafeUnwrap();
+        expect(orgWrite.scope).toBe("user");
+        expect(orgWrite.entryIds).toHaveLength(1);
 
-        const okWrite = (await rememberWithOrg.execute({ scope: "user", text: "Prefer concise bullet summaries", origin: "user" }, toolCtx()))._unsafeUnwrap();
-        expect(okWrite.scope).toBe("user");
-        expect(okWrite.entryIds).toHaveLength(1);
+        // Local host (org: "local") stores and recalls preferences separately from ORG_ID.
+        const localBefore = (await recall.execute({ scope: "user", query: "concise", limit: 5, includeInactive: false }, toolCtx("local")))._unsafeUnwrap();
+        expect(localBefore).toEqual({ scope: "user", hits: [] });
 
-        const refusedWrite = await rememberNoOrg.execute({ scope: "user", text: "Prefer concise bullet summaries", origin: "user" }, toolCtx());
-        expect(refusedWrite.isErr()).toBe(true);
-        if (refusedWrite.isErr()) expect(refusedWrite.error.error).toContain("organization scope");
+        const localWrite = (await remember.execute({ scope: "user", text: "Prefer local CSV tables", origin: "user" }, toolCtx("local")))._unsafeUnwrap();
+        expect(localWrite.scope).toBe("user");
+        expect(localWrite.entryIds).toHaveLength(1);
 
-        const failClosedRecall = (await recallNoOrg.execute({ scope: "user", query: "concise", limit: 5, includeInactive: false }, toolCtx()))._unsafeUnwrap();
-        expect(failClosedRecall).toEqual({ scope: "user", hits: [] });
+        const localRecall = (await recall.execute({ scope: "user", query: "CSV", limit: 5, includeInactive: false }, toolCtx("local")))._unsafeUnwrap();
+        expect(localRecall.scope).toBe("user");
+        if (localRecall.scope !== "user") throw new Error("unreachable");
+        expect(localRecall.hits).toHaveLength(1);
+        expect(localRecall.hits[0]?.preference.orgId).toBe("local");
+        expect(localRecall.hits[0]?.preference.text).toBe("Prefer local CSV tables");
 
-        const okRecall = (await recallWithOrg.execute({ scope: "user", query: "concise", limit: 5, includeInactive: false }, toolCtx()))._unsafeUnwrap();
-        expect(okRecall.scope).toBe("user");
-        if (okRecall.scope !== "user") throw new Error("unreachable");
-        expect(okRecall.hits).toHaveLength(1);
-        expect(okRecall.hits[0]?.preference.text).toBe("Prefer concise bullet summaries");
+        const orgRecall = (await recall.execute({ scope: "user", query: "concise", limit: 5, includeInactive: false }, toolCtx(ORG_ID)))._unsafeUnwrap();
+        expect(orgRecall.scope).toBe("user");
+        if (orgRecall.scope !== "user") throw new Error("unreachable");
+        expect(orgRecall.hits).toHaveLength(1);
+        expect(orgRecall.hits[0]?.preference.orgId).toBe(ORG_ID);
+        expect(orgRecall.hits[0]?.preference.text).toBe("Prefer concise bullet summaries");
+
+        // Empty org fails closed.
+        const emptyWrite = await remember.execute({ scope: "user", text: "Should fail", origin: "user" }, toolCtx(""));
+        expect(emptyWrite.isErr()).toBe(true);
+        const emptyRecall = (await recall.execute({ scope: "user", query: "concise", limit: 5, includeInactive: false }, toolCtx("")))._unsafeUnwrap();
+        expect(emptyRecall).toEqual({ scope: "user", hits: [] });
     });
 });

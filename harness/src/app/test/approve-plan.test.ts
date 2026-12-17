@@ -29,7 +29,7 @@ const OTHER_ANALYSIS_ID = "analysis-approve-2";
 const THREAD_ID = "thread-approve-1";
 const PLAN_ID = "pln-0000000a";
 const NEWER_PLAN_ID = "pln-0000000b";
-const IDENTITY = { user: "person-1" };
+const IDENTITY = { user: "person-1", org: "org-1" };
 
 function step(id: string) {
     return {
@@ -78,7 +78,7 @@ function doubles(over: { launchFails?: boolean } = {}) {
         authorize: (input) => {
             authorizations.push(input);
             return okAsync({
-                identity: { user: "u-1" },
+                identity: { user: "u-1", org: "org-1" },
                 scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1" },
                 provenance: { agentId: "approvePlan", callPath: ["approvePlan"] },
                 runFrame: { runId: "run-approve" },

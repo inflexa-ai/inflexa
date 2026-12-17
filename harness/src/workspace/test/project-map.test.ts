@@ -59,12 +59,12 @@ describe("readProjectMap", () => {
     const logger = createNoopLogger();
 
     it("gives no map to a session of a source", async () => {
-        const session = { identity: { user: "u" }, scope: { kind: "source", sourceId: "s1" }, auth } as const;
+        const session = { identity: { user: "u", org: "org-1" }, scope: { kind: "source", sourceId: "s1" }, auth } as const;
         expect(await readProjectMap(() => Promise.resolve({ siblings: [], readable: { kind: "all" } }), session, logger)).toBeUndefined();
     });
 
     it("gives no map when the port fails, thus the turn keeps the map that it stored", async () => {
-        const session = { identity: { user: "u" }, scope: { kind: "analysis", analysisId: "A", projectId: "P" }, auth } as const;
+        const session = { identity: { user: "u", org: "org-1" }, scope: { kind: "analysis", analysisId: "A", projectId: "P" }, auth } as const;
         expect(await readProjectMap(() => Promise.reject(new Error("the service is down")), session, logger)).toBeUndefined();
     });
 });

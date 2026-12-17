@@ -134,7 +134,7 @@ async function seedWork(pool: Pool): Promise<void> {
     (await seedStepExecutions(pool, [{ runId: "run-old", stepId: "s2", analysisId: "a1", wave: 1, agentId: "analyst" }]))._unsafeUnwrap();
     (await insertStepExecution(pool, { runId: "run-old", stepId: "s1", analysisId: "a1", wave: 0, agentId: "analyst" }))._unsafeUnwrap();
     const oldSession = {
-        identity: { user: "u1" },
+        identity: { user: "u1", org: "org-1" },
         scope: { kind: "analysis", analysisId: "a1" },
         provenance: { agentId: "runner", callPath: ["runner"] },
         runFrame: { runId: "run-old" },
@@ -640,7 +640,7 @@ describe("the end of the workflows of the earlier release", () => {
         await seedWork(pool);
         await migrateAgain(pool);
         const session = {
-            identity: { user: "u1" },
+            identity: { user: "u1", org: "org-1" },
             scope: { kind: "analysis", analysisId: "a1", projectId: "p1" },
             provenance: { agentId: "runner", callPath: [] },
             runFrame: { runId: "run-new" },

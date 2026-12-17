@@ -24,7 +24,7 @@ import { indexProfile } from "../data-profile.js";
 const ANALYSIS_ID = "an-index-profile";
 
 const session: RunSession = {
-    identity: { user: "u-1" },
+    identity: { user: "u-1", org: "org-1" },
     scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1" },
     provenance: { agentId: "data-profiler", callPath: ["data-profiler"] },
     runFrame: { runId: "data-profile", stepId: "profile" },

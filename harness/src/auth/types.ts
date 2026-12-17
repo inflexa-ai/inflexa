@@ -2,10 +2,11 @@
  * Request identity — typed value objects and the two lifetime-typed bundles.
  *
  * Per-request identity is decomposed into small immutable value objects
- * (`Identity`, `Scope`, `Credential`, `Provenance`, `RunFrame`) plus an opaque
+ * `Identity`, `Scope`, `Credential`, `Provenance`, `RunFrame` plus an opaque
  * `auth` capability (`AuthContext`), instead of the old flat `Session`
- * grab-bag. The `auth` capability is the sole carrier of credential/org behind
- * a session — there is no top-level `orgId` or `credential` field. Optional
+ * grab-bag. `Identity` carries who acts (`user` and `org`, both `"local"` on
+ * local hosts). The `auth` capability is the sole carrier of credential behind
+ * a session — there is no top-level `credential` field. Optional
  * concerns are whole present-or-absent sub-objects: a `RunFrame` exists or it
  * doesn't; a `Credential` is an opaque bearer capability — never a nullable
  * field. Its concrete shape is a managed refinement; the harness never inspects it.
@@ -21,9 +22,10 @@
  * `providers/request-headers.ts`).
  */
 
-/** Who the request is. Always complete. */
+/** Who the request is. Always complete; local hosts set both `user` and `org` to `"local"`. */
 export type Identity = {
     readonly user: string;
+    readonly org: string;
 };
 
 /**
@@ -144,7 +146,7 @@ export type AgentSession = {
     /**
      * Opaque inward auth capability — the ONLY auth the harness conduit carries.
      * The harness forwards it but never inspects it; managed adapters downcast it via
-     * `getAuth`. The sole source of credential/org behind a session.
+     * `getAuth`. The sole source of credential behind a session.
      */
     readonly auth: AuthContext;
 };

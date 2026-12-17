@@ -16,16 +16,7 @@ import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { tryFs } from "../lib/fs-result.js";
 import { safeParseJsonAs } from "../lib/parse-json.js";
 
-import {
-    RunSynthesisSchema,
-    type BiologicalTheme,
-    type KeyReference,
-    type MethodReference,
-    type RunSynthesis,
-    type SynthesisDraft,
-    type SynthesizedFinding,
-} from "../schemas/run-synthesis.js";
-import { normalizeCitationKey } from "../contracts/report-reference.js";
+import { RunSynthesisSchema, type RunSynthesis, type SynthesisDraft, type SynthesizedFinding } from "../schemas/run-synthesis.js";
 import type { RunStepMethods } from "./run-methods.js";
 import { citationKeyOfSource } from "./step-methods.js";
 import type { RunSynthesisPart } from "../contracts/chat-parts.js";
@@ -145,39 +136,6 @@ function checkFindingStepIds(findings: readonly SynthesizedFinding[], ctx: Synth
     return issues;
 }
 
-function checkThemeReferences(themes: readonly BiologicalTheme[], findings: readonly SynthesizedFinding[]): ValidationIssue[] {
-    const issues: ValidationIssue[] = [];
-    const findingKeys = new Set(findings.map((f) => `${f.stepId}::${f.title}`));
-    for (const [ti, t] of themes.entries()) {
-        for (const [fi, ref] of t.findings.entries()) {
-            if (!findingKeys.has(`${ref.stepId}::${ref.title}`)) {
-                issues.push({
-                    path: `synthesis.themes[${ti}].findings[${fi}]`,
-                    code: "semantic",
-                    message: `theme reference (stepId="${ref.stepId}", title="${ref.title}") ` + `does not match any entry in findings[]`,
-                });
-            }
-        }
-    }
-    return issues;
-}
-
-function checkKeyReferencesCited(keyReferences: readonly KeyReference[], findings: readonly SynthesizedFinding[]): ValidationIssue[] {
-    const issues: ValidationIssue[] = [];
-    const citedPmids = new Set(findings.flatMap((f) => f.references.map((r) => r.pmid)));
-    for (const [i, r] of keyReferences.entries()) {
-        if (!citedPmids.has(r.pmid)) {
-            issues.push({
-                path: `synthesis.keyReferences[${i}].pmid`,
-                code: "semantic",
-                message: `keyReferences pmid "${r.pmid}" does not appear in any finding.references[]`,
-                hint: "Every keyReferences entry must already be cited by at least one finding.",
-            });
-        }
-    }
-    return issues;
-}
-
 function checkFindingPmidFormat(findings: readonly SynthesizedFinding[]): ValidationIssue[] {
     const issues: ValidationIssue[] = [];
     for (const [fi, f] of findings.entries()) {
@@ -194,25 +152,10 @@ function checkFindingPmidFormat(findings: readonly SynthesizedFinding[]): Valida
     return issues;
 }
 
-function checkKeyReferencePmidFormat(keyReferences: readonly KeyReference[]): ValidationIssue[] {
-    const issues: ValidationIssue[] = [];
-    for (const [i, r] of keyReferences.entries()) {
-        if (r.pmid.length === 0 || !isAllDigits(r.pmid)) {
-            issues.push({
-                path: `synthesis.keyReferences[${i}].pmid`,
-                code: "semantic",
-                message: `pmid "${r.pmid}" is not a valid numeric PMID`,
-            });
-        }
-    }
-    return issues;
-}
-
 function checkPmidsLookedUp(synthesis: SynthesisDraft, lookedUp: ReadonlySet<string>): ValidationIssue[] {
-    const cited = [
-        ...synthesis.findings.flatMap((f, fi) => f.references.map((r, ri) => ({ pmid: r.pmid, path: `synthesis.findings[${fi}].references[${ri}].pmid` }))),
-        ...synthesis.keyReferences.map((r, i) => ({ pmid: r.pmid, path: `synthesis.keyReferences[${i}].pmid` })),
-    ];
+    const cited = synthesis.findings.flatMap((f, fi) =>
+        f.references.map((r, ri) => ({ pmid: r.pmid, path: `synthesis.findings[${fi}].references[${ri}].pmid` })),
+    );
     return cited
         .filter(({ pmid }) => pmid.length > 0 && isAllDigits(pmid) && !lookedUp.has(pmid))
         .map(({ pmid, path }) => ({
@@ -223,49 +166,12 @@ function checkPmidsLookedUp(synthesis: SynthesisDraft, lookedUp: ReadonlySet<str
         }));
 }
 
-/**
- * Each method reference must name a step with method sources, and a source that the methods of that step
- * list. The check reads the plan of the run, and not a lookup, thus a method
- * source needs no lookup and a lookup result is not a method source.
- */
-function checkMethodReferences(methodReferences: readonly MethodReference[], methodSources: ReadonlyMap<string, ReadonlySet<string>>): ValidationIssue[] {
-    const issues: ValidationIssue[] = [];
-    for (const [i, reference] of methodReferences.entries()) {
-        const keys = methodSources.get(reference.stepId);
-        if (keys === undefined) {
-            issues.push({
-                path: `synthesis.methodReferences[${i}].stepId`,
-                code: "semantic",
-                message: `step "${reference.stepId}" has no method source`,
-                hint:
-                    methodSources.size > 0
-                        ? `Steps with method sources: ${[...methodSources.keys()].join(", ")}`
-                        : "The run has no method source. Omit methodReferences.",
-            });
-            continue;
-        }
-        if (!keys.has(normalizeCitationKey(reference.source))) {
-            issues.push({
-                path: `synthesis.methodReferences[${i}].source`,
-                code: "semantic",
-                message: `source "${reference.source}" is not a method source of step "${reference.stepId}"`,
-                hint: "Cite a source key as the method sources of the input list it for that step, for example doi:10.1093/bioinformatics/btp616.",
-            });
-        }
-    }
-    return issues;
-}
-
 /** Each semantic issue of a synthesis, in the order of the report. The input schema checks the shape before them. */
 export function checkSynthesis(synthesis: SynthesisDraft, ctx: SynthesisCheckContext): ValidationIssue[] {
     return [
         ...checkFindingStepIds(synthesis.findings, ctx),
-        ...checkThemeReferences(synthesis.themes, synthesis.findings),
-        ...checkKeyReferencesCited(synthesis.keyReferences, synthesis.findings),
         ...checkFindingPmidFormat(synthesis.findings),
-        ...checkKeyReferencePmidFormat(synthesis.keyReferences),
         ...checkPmidsLookedUp(synthesis, ctx.lookedUpPmids),
-        ...checkMethodReferences(synthesis.methodReferences ?? [], ctx.methodSources),
     ];
 }
 
@@ -408,27 +314,18 @@ export async function readRunSynthesis(args: ReadSynthesisInput): Promise<RunSyn
 
 export function formatSynthesisEmbeddingText(synthesis: RunSynthesis): string {
     return [
-        "# Overview",
-        synthesis.overview,
-        "",
-        "# Conclusions",
-        synthesis.conclusions,
-        "",
-        "# Key Findings",
+        "# Findings",
         ...synthesis.findings.flatMap((f) => [
-            `## ${f.title} [${f.noveltyStatus}]`,
+            `## ${f.title} [${f.verdict}, ${f.confidence}]`,
             f.description,
-            f.literatureInterpretation,
+            `Confirmation: ${f.confirmation}`,
+            ...(f.deliverables.length > 0 ? [`Deliverables: ${f.deliverables.join(", ")}`] : []),
+            ...(f.files.length > 0 ? [`Files: ${f.files.join(", ")}`] : []),
             ...(f.references.length > 0 ? f.references.map((r) => `- [PMID:${r.pmid}] ${r.citation} (${r.concordance})`) : []),
             "",
         ]),
-        "# Themes",
-        ...synthesis.themes.flatMap((t) => [`## ${t.name}`, t.narrative, ""]),
         "# Limitations",
         ...synthesis.limitations.map((l) => `- ${l}`),
-        "",
-        "# Key References",
-        ...synthesis.keyReferences.map((r) => `- [PMID:${r.pmid}] ${r.citation} — ${r.description}`),
     ].join("\n");
 }
 
@@ -481,12 +378,7 @@ function runSynthesisPartFields(runId: string, synthesis: RunSynthesis): Omit<Ru
     return {
         id: `synthesis-${runId}`,
         runId,
-        overview: synthesis.overview,
-        conclusions: synthesis.conclusions,
         findings: synthesis.findings,
-        themes: synthesis.themes,
         limitations: synthesis.limitations,
-        keyReferences: synthesis.keyReferences,
-        methodReferences: synthesis.methodReferences,
     };
 }

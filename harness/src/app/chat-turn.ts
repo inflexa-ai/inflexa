@@ -30,7 +30,7 @@ import { conversationRecordTurn, createThreadHistory, type ConversationTurn, typ
 import { createThreadStore, type ThreadType } from "../memory/thread-store.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { extractMemoryFromObservations } from "../memory/observer-extract.js";
-import { resolveOrgIdOf, type MemoryPort, type ResolveOrgId } from "../memory/port.js";
+import type { MemoryPort } from "../memory/port.js";
 import { createPostgresMemory } from "../memory/postgres-memory.js";
 import { findQuotedUserTurn } from "../memory/postgres-store.js";
 import { findProviderError, modelFailureOf } from "../providers/errors.js";
@@ -67,8 +67,6 @@ export type PrepareChatTurnDeps = {
     readonly resolveProjectView: ResolveProjectView;
     /** Optional memory port. Omitted falls back to the Postgres realization over `pool`. */
     readonly memory?: MemoryPort;
-    /** Optional organization id resolver for user-in-organization preference memory. Unbound fails closed. */
-    readonly resolveOrgId?: ResolveOrgId;
 };
 
 export type PrepareChatTurnParams = {
@@ -116,7 +114,7 @@ export async function prepareChatTurn(deps: PrepareChatTurnDeps, params: Prepare
     const { pool } = deps;
     const { analysisId, threadId, userInput } = params;
     const memory = deps.memory ?? createPostgresMemory({ pool, logger: deps.logger });
-    const orgId = await resolveOrgIdOf(deps.resolveOrgId, session);
+    const orgId = session.identity.org.trim() || undefined;
     const assembled = await assembleMessages({
         threadId,
         threadType: opened.threadType,
@@ -625,7 +623,7 @@ function compactionPolicy(
         observer: deps.observer,
         keepFirstTurn: threadType === "report",
         recordsAfter: async (view) => {
-            const orgId = await resolveOrgIdOf(deps.resolveOrgId, session);
+            const orgId = session.identity.org.trim() || undefined;
             return contextRecordsFor(
                 {
                     threadId,
@@ -645,7 +643,7 @@ function compactionPolicy(
             threadType === "report" || !extractsMemory
                 ? undefined
                 : async ({ observations, compactionId }) => {
-                      const orgId = await resolveOrgIdOf(deps.resolveOrgId, session);
+                      const orgId = session.identity.org.trim() || undefined;
                       await extractMemoryFromObservations(
                           {
                               memory,

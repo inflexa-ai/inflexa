@@ -151,7 +151,7 @@ describe("the rows of the paused work", () => {
 
     it("reads back the run session of the pause of a run, with the opaque auth of the host", async () => {
         const runSession = {
-            identity: { user: "u-1" },
+            identity: { user: "u-1", org: "org-1" },
             scope: { kind: "analysis", analysisId: "a1", projectId: "p1" },
             provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
             runFrame: { runId: "run-1", stepId: "step-a" },

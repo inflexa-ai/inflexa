@@ -579,7 +579,7 @@ async function askOf(threadId: string): Promise<{ id: string; status: string } |
 /** A session whose credential holds a secret, thus a test can look for it in the stored input. */
 function sessionWithSecret(token = SECRET) {
     return {
-        identity: { user: "user-1" },
+        identity: { user: "user-1", org: "org-1" },
         scope: { kind: "analysis" as const, analysisId: ANALYSIS, projectId: "p1" },
         auth: Object.assign(makeLocalAuth(), { token }),
     };
@@ -1494,7 +1494,7 @@ describe("a chat turn as a workflow", () => {
         await waitUntil(() => hung);
 
         const other = await turns.open(
-            { ...sessionWithSecret(), identity: { user: "user-2" } },
+            { ...sessionWithSecret(), identity: { user: "user-2", org: "org-1" } },
             { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "from another person" },
         );
 

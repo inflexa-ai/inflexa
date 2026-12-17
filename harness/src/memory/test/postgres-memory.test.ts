@@ -528,22 +528,20 @@ describe("createPostgresMemory", () => {
             join(synthesisDir1, "synthesis.json"),
             JSON.stringify({
                 runId: "run-fold-1",
-                overview: "Initial DE run",
-                conclusions: "KRAS downstream genes are elevated in responders.",
                 findings: [
                     {
                         title: "KRAS pathway active",
                         description: "KRAS downstream genes are upregulated in responders.",
+                        verdict: "supported",
                         confidence: "medium",
-                        noveltyStatus: "novel",
-                        literatureInterpretation: "Consistent with MAPK activation.",
+                        confirmation: "GSEA NES=1.9, FDR=0.03 in discovery cohort",
                         stepId: "T1S1",
-                        references: [],
+                        references: [{ pmid: "31501552", citation: "Doe 2019", concordance: "supports" }],
+                        files: ["runs/run-fold-1/T1S1/output/gsea.tsv"],
+                        deliverables: ["runs/run-fold-1/T1S1/output/kras_enrichment.png"],
                     },
                 ],
-                themes: [],
                 limitations: ["Small sample size (n=8)"],
-                keyReferences: [],
             }),
             "utf8",
         );
@@ -581,22 +579,20 @@ describe("createPostgresMemory", () => {
             join(synthesisDir2, "synthesis.json"),
             JSON.stringify({
                 runId: "run-fold-2",
-                overview: "Validation run",
-                conclusions: "Batch adjustment removes the apparent KRAS signal.",
                 findings: [
                     {
                         title: "KRAS signal disappears after batch adjustment",
                         description: "Batch-adjusted DE shows no KRAS enrichment (FDR=0.72).",
+                        verdict: "not_supported",
                         confidence: "high",
-                        noveltyStatus: "contradicted",
-                        literatureInterpretation: "Contradicts the unadjusted KRAS finding.",
+                        confirmation: "Batch-adjusted limma FDR=0.72",
                         stepId: "T1S1",
                         references: [],
+                        files: ["runs/run-fold-2/T1S1/output/de_batch_adjusted.tsv"],
+                        deliverables: ["runs/run-fold-2/T1S1/output/batch_pca.png"],
                     },
                 ],
-                themes: [],
                 limitations: [],
-                keyReferences: [],
             }),
             "utf8",
         );
@@ -689,22 +685,20 @@ describe("createPostgresMemory", () => {
                     runId: "run-inline-1",
                     synthesis: {
                         runId: "run-inline-1",
-                        overview: "Inline synthesis",
-                        conclusions: "MYC target gene set enriched.",
                         findings: [
                             {
                                 title: "MYC targets enriched",
                                 description: "MYC Hallmark set enriched (NES 2.3, FDR 0.001).",
+                                verdict: "supported",
                                 confidence: "high",
-                                noveltyStatus: "novel",
-                                literatureInterpretation: "Consistent with proliferative subtype.",
+                                confirmation: "fgsea NES=2.3, FDR=0.001",
                                 stepId: "T1S1",
-                                references: [],
+                                references: [{ pmid: "12345678", citation: "Smith 2020", concordance: "supports" }],
+                                files: ["runs/run-inline-1/T1S1/output/fgsea.tsv"],
+                                deliverables: ["runs/run-inline-1/T1S1/output/myc_plot.png"],
                             },
                         ],
-                        themes: [],
                         limitations: [],
-                        keyReferences: [],
                     },
                 },
                 author: { kind: "agent", id: "run-agent", runId: "run-inline-1" },
@@ -712,6 +706,14 @@ describe("createPostgresMemory", () => {
             })
         )._unsafeUnwrap();
         expect(inlineFold.accepted).toBe(true);
+        const evidence = (
+            await memory.readView({ view: "evidence", scope: { kind: "analysis", analysisId: ANALYSIS_A }, viewer: { userId: USER_1 } })
+        )._unsafeUnwrap();
+        const myc = evidence.confirmedFindings.find((f) => f.title === "MYC targets enriched");
+        expect(myc?.verdict).toBe("supported");
+        expect(myc?.links).toContainEqual({ relation: "cites", target: "pmid:12345678" });
+        expect(myc?.links).toContainEqual({ relation: "file", target: "runs/run-inline-1/T1S1/output/fgsea.tsv" });
+        expect(myc?.links).toContainEqual({ relation: "deliverable", target: "runs/run-inline-1/T1S1/output/myc_plot.png" });
 
         // Batch preferences: bad target rolls back the whole batch atomically; valid batch writes and replays idempotently.
         const rejectedBatch = (

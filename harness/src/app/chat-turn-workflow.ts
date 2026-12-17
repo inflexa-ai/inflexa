@@ -28,7 +28,6 @@ import { unwrapOrThrow } from "../lib/result.js";
 import { createConversationDisplayRecorder } from "../memory/conversation-display-recorder.js";
 import { createThreadHistory } from "../memory/thread-history.js";
 import { createThreadStore, type ThreadType } from "../memory/thread-store.js";
-import { resolveOrgIdOf } from "../memory/port.js";
 import { createPostgresMemory } from "../memory/postgres-memory.js";
 import type { PromptCachePolicy } from "../providers/types.js";
 import { closeOpenTurnRecords, recordThreadProject, releaseThreadOfTurn } from "../state/active-turns.js";
@@ -105,6 +104,8 @@ export type ChatTurnInput = {
     /** The user text after the sanitization of the opening. */
     readonly userText: string;
     readonly userId: string;
+    /** Organization id of the person who opened the turn (`session.identity.org`). Absent on wake turns. */
+    readonly orgId?: string;
     readonly author?: string;
     readonly startedAtMs: number;
     readonly promptCache?: PromptCachePolicy;
@@ -605,6 +606,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
                 threadType,
                 userText,
                 userId: session.identity.user,
+                orgId: session.identity.org,
                 author: request.author,
                 startedAtMs,
                 promptCache: request.promptCache,
@@ -831,7 +833,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
     const turnAgent = deps.agents.forThread(input.threadType);
     if (turnAgent.isErr()) throw new Error(`No agent is registered for the thread type "${input.threadType}".`);
     const session: ChatTurnSession = {
-        identity: { user: input.userId },
+        identity: { user: input.userId, org: input.orgId ?? "" },
         scope: { kind: "analysis", analysisId: input.analysisId, projectId: input.projectId, threadId: input.threadId },
         // The credential comes at each read, also through a copy of the session, thus a call after a resume uses the
         // credential that the resume put. A turn with no credential makes no model call, thus no adapter reads the
@@ -853,7 +855,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
                     logger: deps.logger,
                 });
             const agentSession: RequestSession = { ...session, provenance: rootSource };
-            const orgId = await resolveOrgIdOf(deps.resolveOrgId, agentSession);
+            const orgId = agentSession.identity.org.trim() || undefined;
             const assembled = await assembleMessages({
                 threadId: input.threadId,
                 threadType: input.threadType,
@@ -883,7 +885,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
     // Re-authorize any stored or checkpointed `memory-card` preference blocks against the live session's organization
     // outside the prepare step so org changes or revocations across recovery never replay stale preferences.
     const liveAgentSession: RequestSession = { ...session, provenance: rootSource };
-    const liveOrgId = await resolveOrgIdOf(deps.resolveOrgId, liveAgentSession);
+    const liveOrgId = liveAgentSession.identity.org.trim() || undefined;
     const rawView = await loadHistoryView({ threadId: input.threadId, threadType: input.threadType, history, logger: deps.logger, throughSeq: opening.endSeq });
     const view = reauthorizeMemoryCards(rawView, liveOrgId, input.userId);
     const liveContextRecords = reauthorizeMemoryCards(opening.contextRecords, liveOrgId, input.userId);
@@ -992,12 +994,12 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
         announce: (messageId) => writer.write({ type: "message-start", messageId, role: "assistant", source: rootSource }),
         modelMiddleware: [
             credentialGuard(() => turnCredentials.of({ threadId: input.threadId, turnId: input.turnId })),
-            memoryOrgGuard({ resolveOrgId: deps.resolveOrgId, session: liveAgentSession, userId: input.userId }),
+            memoryOrgGuard({ session: liveAgentSession, userId: input.userId }),
             ...(inbox === undefined ? [] : [inbox.preempt]),
         ],
         passMiddleware: [
             credentialGuard(() => turnCredentials.of({ threadId: input.threadId, turnId: input.turnId })),
-            memoryOrgGuard({ resolveOrgId: deps.resolveOrgId, session: liveAgentSession, userId: input.userId }),
+            memoryOrgGuard({ session: liveAgentSession, userId: input.userId }),
         ],
         inboxFor: inbox === undefined ? undefined : (run) => inbox.forRun(run),
         background: inbox === undefined ? undefined : { calls: deps.background, turn: { turnId: input.turnId, threadId: input.threadId, rootSource } },

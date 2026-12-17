@@ -24,7 +24,7 @@ const PARQUET = readFileSync(new URL("../../report-model/__fixtures__/sample.par
 const DOCX = Buffer.from(zipSync({ "docProps/app.xml": new TextEncoder().encode("<Properties><Pages>3</Pages></Properties>") }));
 
 const SESSION: AgentSession = {
-    identity: { user: "tester" },
+    identity: { user: "tester", org: "org-1" },
     scope: { kind: "analysis", analysisId: "analysis-1", projectId: "p1" },
     provenance: { agentId: "enrich", callPath: ["enrich"] },
     auth: {},

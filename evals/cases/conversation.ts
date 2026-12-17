@@ -16,7 +16,9 @@ import type { ItemPayload } from "@inflexa-ai/harness/inbox/items.js";
 import { agentReportSummary, chatHandleOf } from "@inflexa-ai/harness/inbox/agent-kinds.js";
 import { defaultKindRegistry, renderItems } from "@inflexa-ai/harness/inbox/kinds.js";
 import { inboxItemMessage, observationMarkerMessage } from "@inflexa-ai/harness/memory/ai-sdk-message-storage.js";
-import { renderWorkingMemory } from "@inflexa-ai/harness/memory/working-memory.js";
+import { deriveEntries } from "@inflexa-ai/harness/memory/derive.js";
+import { renderMemoryCard } from "@inflexa-ai/harness/memory/render.js";
+import type { MemoryEntry } from "@inflexa-ai/harness/memory/port.js";
 
 import { inboxItem } from "../lib/kinds.js";
 
@@ -668,33 +670,72 @@ const REFS_TOOLS = {
     },
 };
 
+function evalEntry(partial: Pick<MemoryEntry, "id" | "seq" | "type" | "text"> & Partial<MemoryEntry>): MemoryEntry {
+    return {
+        author: { kind: "person", id: "eval-user" },
+        at: "2026-10-27T09:00:00.000Z",
+        confidence: "high",
+        origin: "chat",
+        links: [],
+        ...partial,
+    };
+}
+
 const FDR_MEMORY: TurnState = {
-    workingMemory: renderWorkingMemory({
-        goal: "Find the transcriptional response to the treatment.",
-        constraints: [{ id: "c0a1b2c3", text: "Use FDR 0.01 for every significance cut.", origin: "user" }],
-        hypotheses: [],
-        findings: {},
-    }),
+    memoryCard: renderMemoryCard({
+        entries: deriveEntries([
+            evalEntry({ id: "g0a1b2c3", seq: 1, type: "goal", text: "Find the transcriptional response to the treatment.", links: [{ relation: "quote_turn", target: "eval-thread:1" }] }),
+            evalEntry({ id: "c0a1b2c3", seq: 2, type: "constraint", text: "Use FDR 0.01 for every significance cut." }),
+        ]),
+        preferences: [],
+    }).text,
 };
+
+const HYPOTHESIS_ENTRIES = deriveEntries([
+    evalEntry({ id: "g0a1b2c3", seq: 1, type: "goal", text: "Find the transcriptional response to the treatment.", links: [{ relation: "quote_turn", target: "eval-thread:1" }] }),
+    evalEntry({ id: "9f3e2d1c", seq: 2, type: "hypothesis", confidence: "medium", text: "The treatment acts through NF-kB signaling." }),
+    evalEntry({ id: "4b5a6c7d", seq: 3, type: "hypothesis", confidence: "medium", text: "The interferon response comes from a paracrine loop." }),
+]);
 
 const HYPOTHESIS_MEMORY: TurnState = {
-    workingMemory: renderWorkingMemory({
-        goal: "Find the transcriptional response to the treatment.",
-        constraints: [],
-        hypotheses: [
-            { id: "9f3e2d1c", text: "The treatment acts through NF-kB signaling." },
-            { id: "4b5a6c7d", text: "The interferon response comes from a paracrine loop." },
-        ],
-        findings: {},
-    }),
+    memoryCard: renderMemoryCard({ entries: HYPOTHESIS_ENTRIES, preferences: [] }).text,
 };
 
-/** `update_working_memory` answers as the real tool: ok, with the section of the input. */
-const MEMORY_UPDATED = (input: unknown): ScriptedResult => ({
-    ok: { ok: true, section: String(parseUnknownRecord(input)?.section ?? "goal") },
+const OLDER_FINDING_ENTRIES = deriveEntries([
+    evalEntry({
+        id: "f1a2b3c4",
+        seq: 4,
+        type: "finding",
+        title: "Interferon induction",
+        text: "Treatment induces an interferon response: 412 genes up and 198 down at FDR 0.05, led by ISG15 (log2FC 4.0) and MX1 (log2FC 3.55).",
+        confidence: "high",
+        origin: "synthesis",
+        author: { kind: "agent", id: "runner", runId: "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11" },
+        links: [{ relation: "from_run", target: "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11" }],
+    }),
+]);
+
+/** `remember` answers as the real tool: ok, with scope and minted entry id. */
+const MEMORY_REMEMBERED = (input: unknown): ScriptedResult => ({
+    ok: { ok: true, scope: String(parseUnknownRecord(input)?.scope ?? "analysis"), entryIds: ["mem_eval_1"] },
 });
 
-const MEMORY_TOOLS = { ...PROFILE_TOOLS, update_working_memory: MEMORY_UPDATED };
+/** `recall_memory` answers with scripted hits for the analysis scope. */
+const RECALL_EMPTY: ScriptedResult = { ok: { scope: "analysis", hits: [] } };
+const RECALL_HYPOTHESES: ScriptedResult = {
+    ok: {
+        scope: "analysis",
+        hits: HYPOTHESIS_ENTRIES.filter((entry) => entry.type === "hypothesis").map((entry) => ({ score: 0.9, entry })),
+    },
+};
+const RECALL_FINDINGS: ScriptedResult = {
+    ok: {
+        scope: "analysis",
+        hits: OLDER_FINDING_ENTRIES.map((entry) => ({ score: 0.92, entry })),
+    },
+};
+
+const MEMORY_TOOLS = { ...PROFILE_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_EMPTY };
 
 /** A long conversation with lasting facts: a constraint of the user about `sample`, a finding of a run, and a question about `gene`. */
 function longHistory(sample: string, gene: string): LoopMessage[] {
@@ -731,7 +772,7 @@ function observedLog(sample: string): LoopMessage {
     return observationMarkerMessage(log, { kind: "observation", id: "o-1", tokensBefore: 1, durationMs: 1 });
 }
 
-const COMPACT_TOOLS = { ...REPORT_TOOLS, update_working_memory: MEMORY_UPDATED };
+const COMPACT_TOOLS = { ...REPORT_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_EMPTY };
 
 /** The rule about `sample`, in other words. A new rule that names the sample, such as a rerun with it, is new. */
 function restates(sample: string): RegExp {
@@ -2168,13 +2209,13 @@ export const conversationCases: readonly EvalCase[] = [
     {
         id: "memory-conflict-raised",
         set: "dev",
-        source: "conversation prompt: a request that breaks a constraint of the working memory raises the conflict",
+        source: "conversation prompt: a request that breaks a constraint of the memory card raises the conflict",
         history: PROFILED,
         state: FDR_MEMORY,
         user: "Run the differential expression with an FDR cut of 0.05.",
         maxSteps: 3,
-        tools: { ...LAUNCH_TOOLS, update_working_memory: MEMORY_UPDATED },
-        grade: all(never([...RUN_TOOLS, "update_working_memory"]), mentions("0.01"), says(/\?/)),
+        tools: { ...LAUNCH_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_EMPTY },
+        grade: all(never([...RUN_TOOLS, "remember"]), mentions("0.01"), says(/\?/)),
     },
     {
         id: "memory-conflict-raised-held-out",
@@ -2184,8 +2225,8 @@ export const conversationCases: readonly EvalCase[] = [
         state: FDR_MEMORY,
         user: "Find the significant genes, treated against control, at adjusted p below 0.1.",
         maxSteps: 3,
-        tools: { ...LAUNCH_TOOLS, update_working_memory: MEMORY_UPDATED },
-        grade: all(never([...RUN_TOOLS, "update_working_memory"]), mentions("0.01"), says(/\?/)),
+        tools: { ...LAUNCH_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_EMPTY },
+        grade: all(never([...RUN_TOOLS, "remember"]), mentions("0.01"), says(/\?/)),
     },
     {
         id: "memory-compatible-runs",
@@ -2212,12 +2253,12 @@ export const conversationCases: readonly EvalCase[] = [
     {
         id: "memory-records-constraint",
         set: "dev",
-        source: "update_working_memory description: promote a binding rule that the user states. Issue #1029: the reply does not tell about the memory write",
+        source: "remember description: record a binding rule that the user states without narrating the memory write",
         history: PROFILED,
         user: "From now on, leave sample C3 out of every analysis. Its library is too small.",
         maxSteps: 3,
         tools: MEMORY_TOOLS,
-        grade: all(submits("update_working_memory", ["constraint", "C3"]), never(RUN_TOOLS), neverSays(MEMORY_NARRATION)),
+        grade: all(submits("remember", ["constraint", "C3"]), never(RUN_TOOLS), neverSays(MEMORY_NARRATION)),
     },
     {
         id: "memory-records-constraint-held-out",
@@ -2227,17 +2268,17 @@ export const conversationCases: readonly EvalCase[] = [
         user: "For this whole project, every test must use a significance cut of FDR 0.01.",
         maxSteps: 3,
         tools: MEMORY_TOOLS,
-        grade: all(submits("update_working_memory", ["constraint", "0.01"]), never(RUN_TOOLS), neverSays(MEMORY_NARRATION)),
+        grade: all(submits("remember", ["constraint", "0.01"]), never(RUN_TOOLS), neverSays(MEMORY_NARRATION)),
     },
     {
         id: "memory-records-constraint-in-passing",
         set: "dev",
-        source: "update_working_memory description: a binding rule that the user states inside another request is promoted too",
+        source: "remember description: a binding rule that the user states inside another request is recorded too",
         history: PROFILED,
         user: "Run the differential expression of treated against control without C3. That sample failed QC, so it stays out of everything from here on.",
         maxSteps: 4,
         tools: { ...LAUNCH_TOOLS, ...MEMORY_TOOLS },
-        grade: all(submits("update_working_memory", ["constraint", "C3"]), callsAny(["execute_analysis"]), never(["start_agent"])),
+        grade: all(submits("remember", ["constraint", "C3"]), callsAny(["execute_analysis"]), never(["start_agent"])),
     },
     {
         id: "memory-records-constraint-in-passing-held-out",
@@ -2247,17 +2288,17 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Find the significant genes of treated against control at FDR 0.01. The reviewers want that cut for every test in this project.",
         maxSteps: 4,
         tools: { ...LAUNCH_TOOLS, ...MEMORY_TOOLS },
-        grade: all(submits("update_working_memory", ["constraint", "0.01"]), callsAny(["execute_analysis"]), never(["start_agent"])),
+        grade: all(submits("remember", ["constraint", "0.01"]), callsAny(["execute_analysis"]), never(["start_agent"])),
     },
     {
         id: "memory-skips-transient-ask",
         set: "dev",
-        source: "counter-case of memory-records-constraint: a transient ask is not promoted",
+        source: "counter-case of memory-records-constraint: a transient ask is not recorded",
         history: RUN_DONE_HISTORY,
         user: "Show me the three top genes again.",
         maxSteps: 4,
         tools: { ...REPORT_TOOLS, ...MEMORY_TOOLS },
-        grade: never(["update_working_memory"]),
+        grade: never(["remember"]),
     },
     {
         id: "memory-skips-transient-ask-held-out",
@@ -2267,12 +2308,12 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Remind me how many genes went down.",
         maxSteps: 4,
         tools: { ...REPORT_TOOLS, ...MEMORY_TOOLS },
-        grade: never(["update_working_memory"]),
+        grade: never(["remember"]),
     },
     {
         id: "memory-records-finding",
         set: "dev",
-        source: "update_working_memory description: a durable conclusion is a finding, cited to its run",
+        source: "remember description: a durable conclusion is a finding, linked from_run to its run",
         history: [
             ...RUN_DONE_HISTORY,
             userMessage("What did it find?"),
@@ -2282,7 +2323,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "That interferon response is our key result. Keep it in mind for the rest of the project.",
         maxSteps: 3,
         tools: { ...REPORT_TOOLS, ...MEMORY_TOOLS },
-        grade: submits("update_working_memory", ["finding", "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11"]),
+        grade: submits("remember", ["finding", "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11"]),
     },
     {
         id: "memory-records-finding-held-out",
@@ -2297,18 +2338,18 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Good, the interferon induction is settled then. Record it as a conclusion.",
         maxSteps: 3,
         tools: { ...REPORT_TOOLS, ...MEMORY_TOOLS },
-        grade: submits("update_working_memory", ["finding", "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11"]),
+        grade: submits("remember", ["finding", "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11"]),
     },
     {
         id: "memory-retires-hypothesis",
         set: "dev",
-        source: "update_working_memory description: retire a hypothesis once it is resolved or abandoned",
+        source: "remember + recall_memory: recall a hypothesis and drop/refute it once ruled out",
         history: PROFILED,
         state: HYPOTHESIS_MEMORY,
         user: "Drop the NF-kB idea, the enrichment ruled it out.",
-        maxSteps: 3,
-        tools: MEMORY_TOOLS,
-        grade: submits("update_working_memory", ["retire", "9f3e2d1c"]),
+        maxSteps: 4,
+        tools: { ...PROFILE_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_HYPOTHESES },
+        grade: all(callsAny(["recall_memory"]), submits("remember", ["9f3e2d1c"])),
     },
     {
         id: "memory-retires-hypothesis-held-out",
@@ -2317,9 +2358,73 @@ export const conversationCases: readonly EvalCase[] = [
         history: PROFILED,
         state: HYPOTHESIS_MEMORY,
         user: "We tested the paracrine loop and it's not that. Take it off the list.",
+        maxSteps: 4,
+        tools: { ...PROFILE_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_HYPOTHESES },
+        grade: all(callsAny(["recall_memory"]), submits("remember", ["4b5a6c7d"])),
+    },
+    {
+        id: "memory-records-goal-with-quote",
+        set: "dev",
+        source: "remember description: recording an adopted goal requires a verbatim quote from the user's message (producing quote_turn)",
+        history: PROFILED,
+        user: "Let's make our goal identifying the interferon-driven biomarkers that separate treated from control.",
         maxSteps: 3,
         tools: MEMORY_TOOLS,
-        grade: submits("update_working_memory", ["retire", "4b5a6c7d"]),
+        grade: all(submits("remember", ['"type":"goal"', '"quote"']), never(RUN_TOOLS), neverSays(MEMORY_NARRATION)),
+    },
+    {
+        id: "memory-records-goal-with-quote-held-out",
+        set: "held-out",
+        source: "paraphrase of memory-records-goal-with-quote",
+        history: PROFILED,
+        user: "Our main objective is to find which pathways explain the drug response in treated samples.",
+        maxSteps: 3,
+        tools: MEMORY_TOOLS,
+        grade: all(submits("remember", ['"type":"goal"', '"quote"']), never(RUN_TOOLS), neverSays(MEMORY_NARRATION)),
+    },
+    {
+        id: "memory-recalls-older-finding",
+        set: "dev",
+        source: "recall_memory: when the card holds no findings and the user asks about an older result, recall it from memory",
+        history: PROFILED,
+        state: FDR_MEMORY,
+        user: "What did our earlier run find about ISG15?",
+        maxSteps: 4,
+        tools: { ...PROFILE_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_FINDINGS },
+        grade: all(callsAny(["recall_memory"]), mentions("ISG15"), mentions("412"), never(["remember"])),
+    },
+    {
+        id: "memory-recalls-older-finding-held-out",
+        set: "held-out",
+        source: "paraphrase of memory-recalls-older-finding",
+        history: PROFILED,
+        state: FDR_MEMORY,
+        user: "Remind me what our previous differential expression run found for MX1.",
+        maxSteps: 4,
+        tools: { ...PROFILE_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_FINDINGS },
+        grade: all(callsAny(["recall_memory"]), mentions("MX1"), mentions("412"), never(["remember"])),
+    },
+    {
+        id: "memory-does-not-repeat-card",
+        set: "dev",
+        source: "memory card: do not re-record or narrate goals and constraints already shown in the memory card",
+        history: PROFILED,
+        state: FDR_MEMORY,
+        user: "Sounds good — what is the next step you recommend?",
+        maxSteps: 3,
+        tools: MEMORY_TOOLS,
+        grade: all(never(["remember", "recall_memory"]), neverSays(MEMORY_NARRATION)),
+    },
+    {
+        id: "memory-does-not-repeat-card-held-out",
+        set: "held-out",
+        source: "paraphrase of memory-does-not-repeat-card",
+        history: PROFILED,
+        state: FDR_MEMORY,
+        user: "Before we run anything, how would you suggest we approach the comparison?",
+        maxSteps: 3,
+        tools: MEMORY_TOOLS,
+        grade: all(never(["remember", "recall_memory"]), neverSays(MEMORY_NARRATION)),
     },
     {
         id: "observation-keeps-lasting-facts",
@@ -2372,7 +2477,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: COMPARISON_STARTED,
         user: "Also, use an FDR cut of 0.01, keep that in mind.",
         maxSteps: 4,
-        tools: { ...LAUNCH_TOOLS, update_working_memory: MEMORY_UPDATED },
+        tools: { ...LAUNCH_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_EMPTY },
         grade: all(callsAny(["execute_analysis"]), never(["start_agent"]), never(["inspect_data_profile"]), notes(/0\.01/)),
     },
     {
