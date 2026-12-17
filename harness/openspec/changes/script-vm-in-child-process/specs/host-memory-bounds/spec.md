@@ -4,7 +4,7 @@
 
 ### Requirement: The VM of a script runs in a child process with explicit V8 limits
 
-The VM of each script MUST run in a child process of the host, the script worker, and the VM MUST run in a worker thread of that process. The script worker MUST start with an empty environment, thus no environment variable of the host reaches it. Under Node, it MUST start with the V8 limits of a script worker as flags of its own: an old generation of 128 MiB, and a semi-space of 8 MiB. The flags MUST be those of the harness and not those of the host. The limits MUST hold under a host that sets `--max-old-space-size` on its command line or in `NODE_OPTIONS`. The script slot MUST be free when the script worker exited. A script worker MUST end when its host dies or when its IPC channel closes, also while the VM runs. The host MUST send a message to a script worker with the `advanced` serializer, because the `json` serializer ends a script worker of 128 MiB on a legal message.
+The VM of each script MUST run in a child process of the host, the script worker, and the VM MUST run in a worker thread of that process. The script worker MUST start with an empty environment, thus no environment variable of the host reaches it. Under Node, it MUST start with the V8 limits of a script worker as flags of its own: an old generation of 128 MiB, and a semi-space of 8 MiB. The flags MUST be those of the harness and not those of the host. The limits MUST hold under a host that sets `--max-old-space-size` on its command line or in `NODE_OPTIONS`. The script slot MUST be free when the script worker exited, and also when the host cancels a script that runs. The bytes of the QuickJS wasm MUST reach a script worker, and a path of the wasm that does not exist MUST fail each script until the file is there. A script worker MUST end when its host dies or when its IPC channel closes, also while the VM runs, also before its start message. A fault at the start of a script worker MUST send the host a `crash` that names the cause, and MUST end the child with a code other than 0. The host MUST send a message to a script worker with the `advanced` serializer, because the `json` serializer ends a script worker of 128 MiB on a legal message.
 
 #### Scenario: A host with a heap flag
 
@@ -35,6 +35,12 @@ The VM of each script MUST run in a child process of the host, the script worker
 
 - **GIVEN** a script worker that waits for messages
 - **WHEN** the host closes its IPC channel
+- **THEN** the script worker ends
+
+#### Scenario: The host closes the channel before the start
+
+- **GIVEN** a script worker that starts
+- **WHEN** the host closes its IPC channel before it sends the start message
 - **THEN** the script worker ends
 
 #### Scenario: A fault at the start of a script worker
@@ -69,7 +75,7 @@ The decode workers and the script workers MUST start from one worker entry, `too
 
 ### Requirement: The host gives the memory of its heavy workers
 
-A host MUST be able to give the memory in MiB that the heavy workers of its process hold together, as `hostWorkerMemoryMib` of `assembleCoreRuntime`. The harness MUST fit its slots in that memory: a decode slot holds 512 MiB and a script slot holds 624 MiB. Two fifths of the slots, rounded, MUST decode, and the others MUST run scripts. Each kind MUST get at least one slot, also when the memory holds fewer than two slots. With no memory, the harness MUST keep two decode slots and three script slots (2896 MiB). A memory that is not a number of MiB from 1 to 1,048,576 MUST fail the boot. The harness MUST log the slots and their memory at boot, and it MUST warn when the slots hold more than the host gave. A decode worker can pass its slot by the memory that it allocates in one sample of its memory thread before it ends, thus the host MUST keep that margin for each decode slot in the memory of its container.
+A host MUST be able to give the memory in MiB that the heavy workers of its process hold together, as `hostWorkerMemoryMib` of `assembleCoreRuntime`. The harness MUST fit its slots in that memory: a decode slot holds 512 MiB and a script slot holds 624 MiB, the sum of the limits of a script worker. Two fifths of the slots, rounded, MUST decode, and the others MUST run scripts. Each kind MUST get at least one slot, also when the memory holds fewer than two slots. With no memory, the harness MUST keep two decode slots and three script slots (2896 MiB). A memory that is not a number of MiB from 1 to 1,048,576 MUST fail the boot. The harness MUST log the slots and their memory at boot, and it MUST warn when the slots hold more than the host gave. A decode worker can pass its slot by the memory that it allocates in one sample of its memory thread before it ends, and a script worker can pass its slot by the buffers that its channel and its two isolates hold for one message, thus the host MUST keep those margins for each slot in the memory of its container.
 
 #### Scenario: A small host
 
