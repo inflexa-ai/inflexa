@@ -65,7 +65,7 @@ The system SHALL export a `Project` type with fields `id: ProjectId`, `createdAt
 
 ### Requirement: Analysis entity type
 
-The system SHALL export an `Analysis` type — the primary entity — with fields ordered identity → core → foreign keys: `id: AnalysisId`, `createdAt: number`, `updatedAt: number`, `name: Str256`, `slug: string`, `anchorId: AnchorId`, and `projectId: ProjectId | null`. There SHALL be no `outputDirectory` field (the workspace root is derived from anchor + slug, never stored) and no `goals`, `syncedAnalysisId`, or `archivedAt` fields.
+The system SHALL export an `Analysis` type — the primary entity — with fields ordered identity → core → foreign keys: `id: AnalysisId`, `createdAt: number`, `updatedAt: number`, `name: Str256`, `slug: string`, `anchorId: AnchorId`, and `projectId: ProjectId`. There SHALL be no `outputDirectory` field (the workspace root is derived from anchor + slug, never stored) and no `goals`, `syncedAnalysisId`, or `archivedAt` fields.
 
 #### Scenario: Analysis shape
 
@@ -73,18 +73,8 @@ The system SHALL export an `Analysis` type — the primary entity — with field
 - **THEN** all seven fields above MUST be present with the stated types
 - **AND** `name` MUST be a non-null `Str256` (an analysis always has a validated name)
 - **AND** `anchorId` MUST be non-nullable (an analysis always has a home anchor)
+- **AND** `projectId` MUST be non-nullable (an analysis always has a project)
 - **AND** the foreign keys `anchorId` and `projectId` come last, after the core data
-
-### Requirement: AnalysisInput reference type
-
-The system SHALL export an `AnalysisInput` type representing one referenced path, with fields ordered core → foreign keys and no identity triple: `path: string`, `isDir: boolean`, `analysisId: AnalysisId`, and `anchorId: AnchorId | null`. It SHALL NOT model the row with a nested `data` JSON blob.
-
-#### Scenario: AnalysisInput shape
-
-- **WHEN** code constructs an `AnalysisInput` value
-- **THEN** the four fields above MUST be present with the stated types
-- **AND** `anchorId` being `null` MUST be permitted to indicate that `path` is absolute (not relative to a tracked anchor)
-- **AND** the reference carries no `id`/`createdAt`/`updatedAt` (it is not an entity)
 
 ### Requirement: AnchorMarker on-disk type
 

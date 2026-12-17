@@ -5,107 +5,6 @@
 Define the sticky activity panel the chat shell carries between the message stream and the input: the live surface for whichever long-running **subject** the user is waiting on — an analysis run or the analysis's data profile. It shows one subject at a time, carrying what the sidebar's rail width cannot (step name, owning agent, live activity label), navigates between concurrent subjects, auto-advances off terminated ones, degrades rather than disappearing on a failed read, and renders as opaque docked chrome whose legend carries the region's state and actions.
 
 ## Requirements
-### Requirement: A sticky panel shows the focused run's frontier
-
-The chat shell SHALL carry a activity panel between the message stream and the input,
-showing exactly one **subject** at a time at the chat column's width. A subject is either an
-analysis run or the analysis's data profile — the two kinds of long-running work a user waits
-on — and the panel SHALL render only what is true of the subject it is showing.
-
-For a **run**, the panel's content SHALL be the run's **frontier** — the run's name, its
-completion count and elapsed time, and for the step (or steps) currently running: the step's
-human name, its owning agent, a live activity label, and how long it has been running.
-
-For a **data profile**, the panel's content SHALL be the name `Data profile`, its elapsed time,
-and its live activity label. The name is a constant, not a resolved value: there is one profile
-per analysis and it is always the same operation, and it matches the sidebar's `DATA PROFILE`
-section label so the two surfaces name the same work identically.
-
-The panel SHALL NOT render a completion count or any step rows for a
-profile: a profile is a single agent loop with no step decomposition, so it has no frontier and
-no denominator. A fabricated count SHALL NOT be substituted — the panel's numbers are the
-ledger's, and an invented denominator is worse than none.
-
-The panel SHALL NOT render the run's full step list. The sidebar RUNS section owns that,
-and duplicating it would put the same widget on screen twice. The panel exists to carry
-what the sidebar's rail width cannot: at the rail's fixed column budget a step row cannot
-hold a name, an agent, and an activity label, so those live here.
-
-The activity label SHALL be derived from the harness's run-event stream for the focused
-subject — for a run, the current step-activity the running step reports; for a profile, the
-current activity the profile reports — which the harness emits on every tool call the subject's
-agent makes and which already reads as a human phrase.
-The panel SHALL NOT derive the label from the durability engine's step records. Those
-records describe only *completed* steps, so a label taken from them names whatever finished
-last rather than what is happening, and during the longest operations in a run it names an
-instantaneous internal checkpoint; the engine's own stream-write bookkeeping also lands in
-the same records and would be shown verbatim as the run's activity.
-
-The panel SHALL resolve a profile's stream from the workflow id its ledger row records, and
-SHALL NOT reconstruct that id by pattern-matching the durability engine's workflow table. A
-profile whose row records no id yet SHALL render as a subject with no activity label.
-
-A profile's activity parts carry a constant synthetic run identifier rather than a real one, so
-the panel SHALL NOT filter or key a subject's activity by the identifier carried on the part.
-The subscription is scoped to one workflow, which is what makes the identifier redundant.
-
-When no activity can be resolved — before the first one arrives, or when the stream is
-unavailable — the panel SHALL omit the label and render the rest of the subject rather
-than substituting a placeholder.
-
-The panel SHALL be present only while at least one subject is active, and SHALL take no rows
-when none is active.
-
-#### Scenario: A running step is named, attributed, and described
-
-- **WHEN** a run has a step executing
-- **THEN** the panel shows that step's human name, the agent that owns it, an activity label, and its elapsed time
-
-#### Scenario: The label follows the agent's work
-
-- **GIVEN** the panel is showing a step whose agent is running commands
-- **WHEN** that agent begins a different tool call
-- **THEN** the panel's activity label changes to describe the new call, without waiting for the step to finish
-
-#### Scenario: A running profile reports what it is doing
-
-- **WHEN** a data profile is running and its agent begins a tool call
-- **THEN** the panel shows `Data profile`, its elapsed time, and an activity label describing that call
-
-#### Scenario: A profile carries no count and no step rows
-
-- **WHEN** the panel is showing a data profile
-- **THEN** it renders no completion count and no step rows, and shows only the profile's name, elapsed time, and activity
-
-#### Scenario: A profile's wait for its sandbox is reported
-
-- **WHEN** a profile is provisioning its sandbox, before its agent loop has started
-- **THEN** the panel shows the activity the profile reported for that phase, rather than showing the profile with no activity
-
-#### Scenario: A profile with no recorded workflow id renders without activity
-
-- **WHEN** a profile is running but its ledger row records no workflow id yet
-- **THEN** the panel shows `Data profile` and its elapsed time with no activity line, and no error is surfaced
-
-#### Scenario: Engine internals never reach the label
-
-- **WHEN** the panel resolves its activity label
-- **THEN** the value comes from the run-event stream, and no durability-engine step name or bookkeeping identifier is displayed
-
-#### Scenario: An unresolved activity is omitted
-
-- **WHEN** no activity has been reported for the running step
-- **THEN** the panel renders the step's name, agent, and elapsed time with no activity line
-
-#### Scenario: The panel is absent when nothing is running
-
-- **WHEN** no run and no profile is active
-- **THEN** the panel occupies no rows and the stream and input compose as they do today
-
-#### Scenario: The panel does not repeat the rail's step list
-
-- **WHEN** the panel is showing a run whose steps are listed in the sidebar
-- **THEN** the panel shows the frontier only, and the step list appears exactly once on screen
 
 ### Requirement: The panel degrades rather than disappearing on a failed read
 
@@ -190,7 +89,99 @@ palette, matching how the sidebar's own toggle is exposed.
 - **WHEN** the user invokes the restore keybinding or its palette command while a run is active
 - **THEN** the panel reappears showing an active run
 
-### Requirement: The panel is opaque fixed chrome
+### Requirement: Elapsed readouts advance on their own clock
+
+The panel's elapsed and relative-age readouts SHALL be driven by a periodic clock, independent
+of when its run data is refreshed.
+
+Computing them only as a side effect of a data refresh couples a clock to a feed: if the feed
+stalls, the readouts freeze at their last value and the panel reads as a run that has stopped
+progressing rather than as a view that has stopped updating. Those two states call for opposite
+responses from the reader, so they must not look identical.
+
+#### Scenario: Elapsed advances between data refreshes
+
+- **WHEN** a run is active and no new run data has arrived
+- **THEN** the panel's elapsed readout continues to advance
+
+#### Scenario: A stalled feed is legible as a stalled feed
+
+- **WHEN** the run data feed stops updating while a run is still active
+- **THEN** elapsed keeps advancing, so the reader can distinguish a stalled view from a stalled run
+
+### Requirement: A sticky panel shows the frontier of the focused run, and no data profile
+
+The chat shell SHALL carry a activity panel between the message stream and the input,
+showing exactly one **subject** at a time at the chat column's width. A subject is an analysis
+run or a background call of the open thread, and the panel SHALL render only what is true of the
+subject it is showing. The panel SHALL show no data profile: the TUI hides the data profile, the
+same as the graphical clients.
+
+For a **run**, the panel's content SHALL be the run's **frontier** — the run's name, its
+completion count and elapsed time, and for the step (or steps) currently running: the step's
+human name, its owning agent, a live activity label, and how long it has been running.
+
+The panel SHALL NOT render the run's full step list. The sidebar RUNS section owns that,
+and duplicating it would put the same widget on screen twice. The panel exists to carry
+what the sidebar's rail width cannot: at the rail's fixed column budget a step row cannot
+hold a name, an agent, and an activity label, so those live here.
+
+The activity label SHALL be derived from the harness's run-event stream for the focused
+run — the current step-activity the running step reports — which the harness emits on every
+tool call the subject's agent makes and which already reads as a human phrase.
+The panel SHALL NOT derive the label from the durability engine's step records. Those
+records describe only *completed* steps, so a label taken from them names whatever finished
+last rather than what is happening, and during the longest operations in a run it names an
+instantaneous internal checkpoint; the engine's own stream-write bookkeeping also lands in
+the same records and would be shown verbatim as the run's activity.
+
+The panel SHALL NOT filter or key a subject's activity by the identifier carried on the part.
+The subscription is scoped to one workflow, which is what makes the identifier redundant.
+
+When no activity can be resolved — before the first one arrives, or when the stream is
+unavailable — the panel SHALL omit the label and render the rest of the subject rather
+than substituting a placeholder.
+
+The panel SHALL be present only while at least one subject is active, and SHALL take no rows
+when none is active.
+
+#### Scenario: A running step is named, attributed, and described
+
+- **WHEN** a run has a step executing
+- **THEN** the panel shows that step's human name, the agent that owns it, an activity label, and its elapsed time
+
+#### Scenario: The label follows the agent's work
+
+- **GIVEN** the panel is showing a step whose agent is running commands
+- **WHEN** that agent begins a different tool call
+- **THEN** the panel's activity label changes to describe the new call, without waiting for the step to finish
+
+#### Scenario: A running data profile is not a subject
+
+- **WHEN** the profile of the Local files source of the project runs
+- **THEN** the panel shows no subject for it, and takes no rows when no run and no background call is active
+
+#### Scenario: Engine internals never reach the label
+
+- **WHEN** the panel resolves its activity label
+- **THEN** the value comes from the run-event stream, and no durability-engine step name or bookkeeping identifier is displayed
+
+#### Scenario: An unresolved activity is omitted
+
+- **WHEN** no activity has been reported for the running step
+- **THEN** the panel renders the step's name, agent, and elapsed time with no activity line
+
+#### Scenario: The panel is absent when nothing is running
+
+- **WHEN** no run and no background call is active
+- **THEN** the panel occupies no rows and the stream and input compose as they do today
+
+#### Scenario: The panel does not repeat the rail's step list
+
+- **WHEN** the panel is showing a run whose steps are listed in the sidebar
+- **THEN** the panel shows the frontier only, and the step list appears exactly once on screen
+
+### Requirement: The panel is opaque fixed chrome, with no data profile
 
 The panel SHALL render as a full-width box painted with its own background and SHALL NOT
 shrink below its own height. It sits directly beneath the message stream's scroll region, and
@@ -225,8 +216,7 @@ focus and mode signal, and a state-coloured frame directly above it would read a
 focus ring; subject state belongs to the panel's marker glyph and its words.
 
 A subject's marker SHALL match the marker the sidebar uses for that same work, so one piece of
-work is recognisable as itself across both surfaces — which matters most where a run and a
-profile sit in one navigable set.
+work is recognisable as itself across both surfaces.
 
 Its layout SHALL be verified across a range of terminal heights, because this class of defect
 is size-dependent and a single height hides it.
@@ -254,8 +244,8 @@ is size-dependent and a single height hides it.
 
 #### Scenario: The legend names the focused subject's kind
 
-- **WHEN** the panel is showing a data profile
-- **THEN** the legend's region name identifies it as the profile region, not as the run region
+- **WHEN** the panel is showing a background call
+- **THEN** the legend's region name identifies it as the background region, not as the run region
 
 #### Scenario: The legend degrades rather than vanishing when the panel is narrow
 
@@ -279,33 +269,12 @@ is size-dependent and a single height hides it.
 - **WHEN** the focused subject changes state, including becoming degraded
 - **THEN** the panel's frame colour is unchanged and the state is conveyed by its marker and text
 
-#### Scenario: A profile's marker matches the rail's
+#### Scenario: A run's marker matches the rail's
 
-- **WHEN** a running profile is shown in the panel and in the sidebar at the same time
+- **WHEN** a running run is shown in the panel and in the sidebar at the same time
 - **THEN** both use the same marker glyph and colour role for it
 
-### Requirement: Elapsed readouts advance on their own clock
-
-The panel's elapsed and relative-age readouts SHALL be driven by a periodic clock, independent
-of when its run data is refreshed.
-
-Computing them only as a side effect of a data refresh couples a clock to a feed: if the feed
-stalls, the readouts freeze at their last value and the panel reads as a run that has stopped
-progressing rather than as a view that has stopped updating. Those two states call for opposite
-responses from the reader, so they must not look identical.
-
-#### Scenario: Elapsed advances between data refreshes
-
-- **WHEN** a run is active and no new run data has arrived
-- **THEN** the panel's elapsed readout continues to advance
-
-#### Scenario: A stalled feed is legible as a stalled feed
-
-- **WHEN** the run data feed stops updating while a run is still active
-- **THEN** elapsed keeps advancing, so the reader can distinguish a stalled view from a stalled run
-
-
-### Requirement: Every panel behaviour applies to every subject kind
+### Requirement: Every panel behaviour applies to every subject kind, with no data profile
 
 The panel's navigation, auto-advance, dismissal, and degradation behaviours SHALL apply
 uniformly to every subject kind. None of them SHALL be run-specific.
@@ -314,7 +283,7 @@ This is stated explicitly rather than left to be inferred from each requirement'
 because each was written when a run was the only subject and a reader cannot otherwise tell
 whether "run" in those requirements is the general case or the only case. It is the general case.
 
-Concretely: navigation SHALL cycle through runs and the profile alike, wrapping past the last
+Concretely: navigation SHALL cycle through runs and background calls alike, wrapping past the last
 back to the first; a subject that reaches a terminal state SHALL yield the panel to another
 active subject, and the panel SHALL empty itself when none remains; dismissal SHALL hide the
 panel regardless of which kind is focused and SHALL NOT stop, alter, or hide the underlying
@@ -322,39 +291,20 @@ work; and a failed read behind any subject SHALL leave that subject showing its 
 state in a muted unavailable form rather than removing it, blanking it, or presenting it as
 finished.
 
-#### Scenario: Navigation reaches a profile running beside a run
+#### Scenario: Navigation reaches a background call beside a run
 
-- **GIVEN** one run and one data profile are both active
+- **GIVEN** one run and one background call are both active
 - **WHEN** the user advances the panel
-- **THEN** the panel moves between the run and the profile, and the legend's position indicator reflects a set of two
+- **THEN** the panel moves between the run and the call, and the legend's position indicator reflects a set of two
 
-#### Scenario: A finished profile yields the panel to a live run
+#### Scenario: Dismissing the panel does not touch the work
 
-- **GIVEN** the panel is showing a profile while a run is also active
-- **WHEN** the profile reaches a terminal state
-- **THEN** the panel shows the run, without user action
+- **WHEN** the user dismisses the panel while a run is focused
+- **THEN** the panel hides, the run keeps running, and the sidebar continues to show it
 
-#### Scenario: A profile finishing alone empties the panel
+### Requirement: The panel aborts the focused run behind a confirmation, with no data profile
 
-- **GIVEN** the panel is showing a profile and no run is active
-- **WHEN** the profile reaches a terminal state
-- **THEN** the panel takes no rows
-
-#### Scenario: A failed profile read degrades rather than removing the subject
-
-- **GIVEN** the panel is showing a profile
-- **WHEN** the ledger read behind it fails on a refresh
-- **THEN** the panel keeps showing that profile's last known state, muted and marked unavailable
-- **AND** the subject is not removed and is not presented as finished
-
-#### Scenario: Dismissing a profile does not touch the profile
-
-- **WHEN** the user dismisses the panel while a profile is focused
-- **THEN** the panel hides, the profile keeps running, and the sidebar continues to show it
-
-### Requirement: The panel aborts the focused run behind a confirmation
-
-The panel MUST give an abort action for the run that it shows. The action MUST be live only while the panel is visible and its focused subject is a run. A data profile has no abort, because the run canceler cancels analysis runs only.
+The panel MUST give an abort action for the run that it shows. The action MUST be live only while the panel is visible and its focused subject is a run.
 
 The action MUST first open a confirmation in the danger tone. The confirmation MUST name the run, and its default choice MUST be the choice that keeps the run. A declined or dismissed confirmation MUST change nothing.
 
@@ -371,7 +321,7 @@ The panel MUST report what the cancel really did:
 
 While the cancel request of a run is open, the action MUST NOT open a second confirmation for that run. This rule applies to each run separately: an open request for one run does not stop the abort of a different run.
 
-While the panel shows a run, its legend MUST name the abort chord with the chords that advance and dismiss the panel. The legend sheds the abort chord together with the other chords, as the legend ladder sets. The legend of a profile MUST NOT name the abort chord.
+While the panel shows a run, its legend MUST name the abort chord with the chords that advance and dismiss the panel. The legend sheds the abort chord together with the other chords, as the legend ladder sets.
 
 #### Scenario: A confirmed abort cancels the run
 
@@ -428,16 +378,10 @@ While the panel shows a run, its legend MUST name the abort chord with the chord
 - **THEN** the run-completion notice announces that the run was canceled
 - **AND** the abort raises no notice of its own
 
-#### Scenario: A profile has no abort
-
-- **WHEN** the panel shows a data profile and the user pushes the abort chord
-- **THEN** no confirmation opens, and the profile continues
-
 #### Scenario: The legend names the abort chord for a run only
 
 - **WHEN** the panel shows a run at a width that fits the full legend
 - **THEN** the legend names the abort chord beside the chords that advance and dismiss the panel
-- **AND** when the panel shows a profile, the legend does not name the abort chord
 
 #### Scenario: A pending abort does not open a second confirmation
 
@@ -445,9 +389,9 @@ While the panel shows a run, its legend MUST name the abort chord with the chord
 - **WHEN** the user pushes the abort chord again for that run
 - **THEN** no second confirmation opens
 
-### Requirement: A background call of the open thread is a subject of the panel
+### Requirement: A background call of the open thread is a subject of the panel, with no data profile
 
-Each background call of the open thread that runs MUST be a subject of the panel, after the runs and before the profile. The stream of the thread gives the calls: their list at the open, then each change. The header of the subject MUST give the name of the tool, the words `runs in the background`, and the elapsed time. The legend MUST name the region `BACKGROUND`, and it MUST offer the stop on the abort chord of a run. The stop MUST send `POST {A}/work/:workId/stop`, with no confirmation, and the turn of the call runs on. A call that ended MUST leave the set of subjects. The header of the chat MUST give the count of the background calls that run while no turn runs.
+Each background call of the open thread that runs MUST be a subject of the panel, after the runs. The stream of the thread gives the calls: their list at the open, then each change. The header of the subject MUST give the name of the tool, the words `runs in the background`, and the elapsed time. The legend MUST name the region `BACKGROUND`, and it MUST offer the stop on the abort chord of a run. The stop MUST send `POST {A}/work/:workId/stop`, with no confirmation, and the turn of the call runs on. A call that ended MUST leave the set of subjects. The header of the chat MUST give the count of the background calls that run while no turn runs.
 
 #### Scenario: A background call shows in the panel
 

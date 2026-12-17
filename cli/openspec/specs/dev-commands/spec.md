@@ -7,9 +7,9 @@ The command-channel contract: which CLI commands are dev-only (`chat`, `profile`
 
 ### Requirement: The command surface is channel-gated at registration
 
-The CLI SHALL register its dev/E2E commands — `chat`, `profile`, and `run` — only when the
+The CLI SHALL register its dev/E2E commands — `chat` and `run` — only when the
 development channel is active, so a production build's command surface is the product alone: bare
-`inflexa`, `config`, `new`, `ls`, `resume`, `open`, `status`, `usage`, `inputs`, `serve`, `server`,
+`inflexa`, `config`, `new`, `ls`, `resume`, `open`, `status`, `usage`, `source`, `serve`, `server`,
 `gui`, `analysis`, `project`, `prov`, `repair`, `relocate`, `prune`, `upgrade`, `geo`, `auth`, `up`,
 `down`, `setup`, `refs`, `sandbox`, `store`, and `sbom`. Gating SHALL happen at registration — an absent command: not
 present in help, and invoking the name fails non-zero as an unrecognized argument (commander's root
@@ -18,20 +18,19 @@ error) — never as a runtime refusal inside a registered command.
 
 The local server and its `serve` and `server` commands SHALL be part of the production surface,
 because each product client depends on the server. The dev commands SHALL be clients of the local
-server, the same as the product commands: `chat` runs each turn through the server, `profile` asks
-the server for the profile, and `run --status` reads the runs from the server. `run --plan` SHALL
+server, the same as the product commands: `chat` runs each turn through the server, and `run --status` reads the runs from the server. `run --plan` SHALL
 be the one exception: it boots its own harness runtime, and the runtime lock of the machine refuses
 it while a server holds the runtime.
 
 #### Scenario: Production binary omits the dev commands
 
-- **WHEN** a binary built with the `production` channel runs `--help` or invokes `chat`/`profile`/`run`
-- **THEN** the three commands are absent from help and invoking them exits non-zero as an unrecognized argument
+- **WHEN** a binary built with the `production` channel runs `--help` or invokes `chat`/`run`
+- **THEN** the dev commands are absent from help and invoking them exits non-zero as an unrecognized argument
 
 #### Scenario: The dev runtime keeps them
 
 - **WHEN** the CLI runs from source (`bun run dev`)
-- **THEN** `chat`, `profile`, and `run` are registered and behave per their own specs
+- **THEN** `chat` and `run` are registered and behave per their own specs
 
 #### Scenario: Production binary carries the server commands
 
@@ -45,8 +44,8 @@ it while a server holds the runtime.
 
 #### Scenario: A dev command is a client of the server
 
-- **WHEN** a developer runs `inflexa profile` with no server running
-- **THEN** the command starts the local server in the background, and asks it for the profile
+- **WHEN** a developer runs `inflexa run --status` with no server running
+- **THEN** the command starts the local server in the background, and asks it for the runs
 
 #### Scenario: A plan replay keeps its own runtime
 
@@ -125,7 +124,6 @@ These surfaces serve the dev channel alone, and each one MUST live under
 
 - the `chat` REPL, with the stdout printer that it builds
 - the `run` launcher
-- the `profile` command actions
 - the status readers that only those commands call
 
 The tree MUST then state the channel of a file. It states it beside the registration gate
@@ -160,7 +158,7 @@ registration".
 #### Scenario: The dev surfaces sit under the dev directory
 
 - **WHEN** a reader lists `src/modules/harness/`
-- **THEN** the `chat` REPL, the `run` launcher, and the `profile` command actions are absent from that level
+- **THEN** the `chat` REPL and the `run` launcher are absent from that level
 - **AND** `src/modules/harness/dev/` holds them
 
 #### Scenario: Only the gated registry imports the dev directory
@@ -178,10 +176,10 @@ registration".
 
 #### Scenario: A helper with a product consumer stays outside
 
-- **GIVEN** `seedProfileLedger`, which the product parity trigger `profile_trigger.ts` imports
+- **GIVEN** `planToDag`, which the plan card of the TUI imports
 - **WHEN** the dev surfaces are homed under `dev/`
-- **THEN** `seedProfileLedger` stays outside `dev/`
-- **AND** the dev `profile` command actions import it from there
+- **THEN** `planToDag` stays outside `dev/`
+- **AND** the `chat` REPL imports it from there
 
 #### Scenario: The lint rule refuses a product file's static import
 

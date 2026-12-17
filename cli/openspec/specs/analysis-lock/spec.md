@@ -102,7 +102,7 @@ The system SHALL release each held analysis lock on process exit, the graceful s
 
 The dev `inflexa run --plan` boots a runtime in its own process and writes the provenance of its run there. It SHALL acquire the per-analysis instance lock after the analysis is resolved and before the runtime boots or any state is mutated. A conflict SHALL print a message naming the analysis and the fact that another instance holds it, and exit non-zero without booting. The lock SHALL be released through the exit hook of the process, and the process-liveness reclaim and ownership-checked release requirements apply unchanged to this holder.
 
-A command that is a client of the local server (`inflexa profile`, `inflexa chat`, `inflexa run --status`) SHALL take no analysis lock in its own process. The local server holds the lock for each request that such a command sends.
+A command that is a client of the local server (`inflexa chat`, `inflexa run --status`) SHALL take no analysis lock in its own process. The local server holds the lock for each request that such a command sends.
 
 #### Scenario: A command on a free analysis proceeds
 
@@ -121,7 +121,7 @@ A command that is a client of the local server (`inflexa profile`, `inflexa chat
 
 #### Scenario: A client command takes no lock
 
-- **WHEN** `inflexa profile` or `inflexa chat` runs against an analysis
+- **WHEN** `inflexa chat` or `inflexa run --status` runs against an analysis
 - **THEN** its own process writes no lock file, and the local server holds the lock of the analysis
 
 ### Requirement: An analysis switch reads the target through the local server first
@@ -148,26 +148,17 @@ The swap SHALL release no lock: the server keeps the lock of each analysis that 
 - **WHEN** the user creates a new analysis from within a running TUI
 - **THEN** the lock of the new analysis is always free because the analysis id is freshly minted
 
-### Requirement: Input changes run under the lock of the local server
+### Requirement: A change of the sources of a project takes no analysis lock
 
-The single-writer discipline that keeps an analysis's provenance chain fork-free SHALL extend to each input change. The `inflexa inputs add` and `inflexa inputs remove` subcommands, and the input changes of the TUI, are clients of the local server: their requests pass the analysis check of the server, which holds the lock of the analysis before any input changes. If a different live process holds that lock, the server SHALL refuse with 409 `locked` and SHALL change no input, and the subcommand SHALL print the message and exit non-zero. The process of the subcommand SHALL acquire no lock.
+A change of the sources of a project MUST take no analysis lock. The source routes are under `/api/v1/projects/:projectId/sources`, outside the path prefix of an analysis, thus the analysis check of the server does not run for them. An add or a remove of an item writes no provenance of an analysis (`project-view`, "PROV records project and sibling reads"), thus no signed chain needs the fence. The `inflexa source` commands are clients of the local server, and their process MUST acquire no lock. The `manage_sources` tool runs inside a chat turn in the server process, and it MUST acquire no additional lock.
 
-The input tool of the conversation agent runs inside a chat turn in the server process. It SHALL refuse a change when that process does not hold the lock of the analysis, as a defense in depth: the chat route already passed the analysis check.
+#### Scenario: A source changes while a different process holds an analysis of the project
 
-This preserves the existing invariant that only one process emits a given analysis's provenance at a time. The analysis-creation path is unaffected: it emits under a freshly-minted analysis id no other process can contend, so it needs no lock.
+- **GIVEN** an analysis of project `p1` whose lock a different live process holds, for example `inflexa run --plan`
+- **WHEN** `inflexa source add counts.csv --project p1` runs
+- **THEN** the server adds the item to the Local files source of `p1`, and the command writes no lock file
 
-#### Scenario: A subcommand changes the inputs of a free analysis
+#### Scenario: The agent tool adds an item with no additional lock
 
-- **WHEN** `inflexa inputs add` or `inflexa inputs remove` runs for an analysis that no different live process holds
-- **THEN** the server takes the lock of the analysis and applies the change, and the subcommand writes no lock file
-
-#### Scenario: A subcommand is refused when a different process holds the analysis
-
-- **GIVEN** an analysis whose lock a different live process holds, for example `inflexa run --plan`
-- **WHEN** `inflexa inputs add` or `inflexa inputs remove` targets that analysis through the local server
-- **THEN** the server answers 409 `locked`, the subcommand prints that the analysis is open in another instance and exits non-zero, and no input changes
-
-#### Scenario: The agent tool changes inputs under the lock of the server
-
-- **WHEN** the agent adds or removes inputs inside a chat turn
-- **THEN** the change runs in the server process, which holds the lock of the analysis, and no additional lock is acquired
+- **WHEN** the agent adds an item inside a chat turn, after the approval of the person
+- **THEN** the change runs in the server process, and no additional lock is acquired

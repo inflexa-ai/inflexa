@@ -422,33 +422,6 @@ screen.
 - **WHEN** a turn's last event is a plan card and the engine's `fallbackText` is empty
 - **THEN** no trailing empty text part SHALL be appended
 
-### Requirement: The user can re-trigger profiling manually
-
-The TUI MUST offer a deliberate re-profile action: a command-palette entry, and a keybound action inside the DATA PROFILE details dialog (per `sidebar-live`). The two surfaces MUST use one path: the hold of the transfers, then `POST {A}/data-profile/rerun`. The server forces the stage → seed → trigger sequence with no drift test. A completed row restarts through the CAS of the trigger. A `failed` row is retry-claimed and started. A `running` profile MUST refuse with a notice and start nothing.
-
-Each outcome MUST show as a notice and poke the live store of the sidebar. A refusal of the sandbox gate of the server (409 `conflict`) MUST show as a could-not-start notice with the line of the server. When a re-profile cannot start, each surface degrades in its own way. The palette entry refuses with a notice before the runtime is `ready`, or on an analysis with no resolvable inputs. The dialog action is not offered: no footer hint and no binding (per `sidebar-live`).
-
-#### Scenario: Re-profile restarts a completed profile
-
-- **WHEN** the user invokes "Re-profile data" on an analysis whose profile completed — drifted or not
-- **THEN** the profile workflow restarts, a notice reports it, and the sidebar shows it running
-
-#### Scenario: Re-profile recovers a failed profile
-
-- **WHEN** the user invokes the re-profile action on an analysis whose profile status is `failed`
-- **THEN** the failed row is retry-claimed, the workflow starts, and the failure state clears from the sidebar
-
-#### Scenario: Re-profile while running refuses
-
-- **WHEN** the user invokes the re-profile action while a profile is running
-- **THEN** a notice says a run is already in progress and no duplicate workflow starts
-
-#### Scenario: Re-profile on a machine with no sandbox image
-
-- **GIVEN** an analysis with inputs, and no sandbox image in the engine
-- **WHEN** the user pushes the re-profile key in the DATA PROFILE details dialog
-- **THEN** the server refuses the drive, and a could-not-start notice names `inflexa sandbox pull`
-
 ### Requirement: A finished turn displays what it cost
 
 The TUI SHALL render what the turn consumed on the completed assistant message, alongside the
@@ -645,95 +618,6 @@ can show one analysis.
 
 - **WHEN** a second TUI that uses the same server opens the analysis that the first TUI shows
 - **THEN** the open succeeds, because the server already holds the lock of that analysis
-
-### Requirement: The local server keeps the data profile at parity, and the TUI asks at its edges
-
-The TUI MUST keep the data profile at managed parity with the **current input set** of the analysis. The local server runs each drive. The TUI MUST ask the server for the chat context (`GET {A}/chat-context`), which runs the open drive of `data-profile-launch`, at two edges:
-
-- when the boot store reaches `ready` with an analysis open, and again when the open analysis changes in place. The ask is de-duplicated by the analysis id, thus a repaint or a settled boot phase does not ask again.
-- one time when a profile that the sidebar saw `running` reaches a terminal state for the same analysis. The state is `completed` **or** `failed`, thus the work that the running skip deferred goes out on each outcome.
-
-Each of these drives MUST wait while a transfer is live, per `package-store-transfers`. Then the server decides if a sandbox can start, per `local-server`. A refusal of its gate gives the outcome `failed` with the line of the gate.
-
-The server MUST re-profile after an input change itself, from each writer in its process: an input route of a client, and the `manage_inputs` tool inside a turn. Each change arms a 500 ms trailing debounce for its analysis, thus a batch edit gives one input-change drive. The change waits for the ready runtime and for the sandbox gate, per `local-server`. No TUI edge watches the inputs, and the re-profile runs when no TUI is open. After an input change of this client, the TUI MUST read the sidebar again. The `workPending` flag of the data profile keeps the poll fast until the row shows the drive.
-
-The server MUST **serialize** each drive of one analysis through one queue for each analysis: the open drive, the input-change drive, and the deliberate re-profile. Only one drive runs its materialize → seed → trigger sequence at a time. A drive that arrives while another runs MUST queue behind it and MUST NOT drop, because the edges fire when state changed. The CAS of the ledger runs only after the staging, thus it cannot give this serialization. Concurrent `stageInputs` calls on one workspace tree race the delete of the tree reconciliation. A concurrent clear can also null `seed_input_count` between the seed write and the trigger of a different drive. What a drive decides is the contract of `data-profile-launch`: the materialization, the profile decision, the clear of an emptied set, and the running skip.
-
-Each ask MUST name the open session as its thread (see `local-server`). The deliberate re-profile MUST do the same. The drive MUST take the session that is open at its start, also before the rail loads the row of the session. The server gives no thread for a session with no row.
-
-The TUI MUST map the outcome of a drive that it asked for onto notices. A trigger raises a profiling or re-profiling notice. A clear raises an informational notice that the analysis has no inputs. A failure raises a could-not-start notice with its reason. Each other outcome is silent. A trigger and a clear MUST poke the live store of the sidebar, because they change the ledger outside its own refresh triggers.
-
-The chat MUST NOT wait for the profile state. The server answers when the trigger is dispatched, never at the end of the profile. A drive whose analysis was swapped away during its request MUST drop its notice and its poke of the sidebar. The drive itself completes in the server.
-
-#### Scenario: First open of an analysis with inputs profiles it
-
-- **WHEN** the TUI opens an analysis that has inputs but has never been profiled
-- **THEN** the profile workflow is triggered without blocking the chat, and a notice reports it started
-
-#### Scenario: Chat is never blocked on the profile
-
-- **WHEN** the chat-context drive triggers a profile workflow on chat open
-- **THEN** the chat accepts turns immediately and the server answers as soon as the trigger is dispatched
-
-#### Scenario: Chat is usable while the profile runs
-
-- **WHEN** the profile workflow is still running
-- **THEN** a submitted message runs a normal turn (no gate, no refusal)
-
-#### Scenario: Adding an input to a profiled analysis re-profiles it
-
-- **GIVEN** an analysis whose profile completed, and a server whose runtime is ready
-- **WHEN** an input is added through the file picker, a command, or the `manage_inputs` tool of the agent
-- **THEN** the server re-triggers the profile with no further user action, and the sidebar shows the profile running at its next read
-
-#### Scenario: A burst of input edits gives one drive
-
-- **WHEN** one edit removes some inputs of an analysis
-- **THEN** the server runs one input-change drive after the burst, not one drive for each input
-
-#### Scenario: A run that fails still releases work deferred by the running-skip
-
-- **GIVEN** inputs changed while a profile was running, so the drive skipped
-- **WHEN** that profile reaches `failed` rather than `completed`
-- **THEN** the terminal-state edge asks for the chat context again, and the server materializes the changed input set
-
-#### Scenario: Edits during a running profile are caught at completion
-
-- **WHEN** inputs change while a profile is running
-- **THEN** the drive skips (already running), and when that profile completes the TUI asks again and the server acts on the changed set
-
-#### Scenario: Two drives of one analysis do not race the workspace tree
-
-- **WHEN** an input-change drive and a chat-context drive arrive for one analysis while a drive of that analysis is staging
-- **THEN** the later drives run only after the first completes
-- **AND** `stageInputs` never runs concurrently for one analysis
-
-#### Scenario: A clear cannot wipe a concurrent drive's seed
-
-- **WHEN** one drive observes an emptied input set and clears the ledger while another drive is seeding a non-empty set
-- **THEN** the two do not interleave, and no drive reports a start failure that the clear of the other caused
-
-#### Scenario: Removing every input clears the profile
-
-- **WHEN** the user removes the last input of an analysis with a completed profile
-- **THEN** the server clears the profile, and the DATA PROFILE section returns to "not profiled" at its next read
-
-#### Scenario: A swap drops a stale notice
-
-- **WHEN** the user swaps to a different analysis while a chat-context request for the first analysis is in flight
-- **THEN** the TUI raises no notice and pokes no sidebar read for the first analysis
-
-#### Scenario: A profile that a chat starts reports to the chat
-
-- **GIVEN** an open conversation of an analysis that was never profiled
-- **WHEN** the TUI asks for the chat context
-- **THEN** the ask names the conversation, and the end of the profile is an item of the conversation
-
-#### Scenario: A chat open while the catalog downloads
-
-- **GIVEN** a live catalog transfer, and an analysis with inputs that was never profiled
-- **WHEN** the TUI opens the analysis
-- **THEN** the drive waits with one notice, and it goes to the server when the transfer ends
 
 ### Requirement: The TUI shows the work of a different client on the open thread
 
@@ -935,3 +819,41 @@ In `retrying`, the pause prompt MUST offer `h` hold, between `r` retry now and `
 - **GIVEN** a docked pause prompt in `retrying` that holds the focus
 - **WHEN** the person pushes `h`
 - **THEN** the TUI holds the turn, and the prompt reads "The turn is paused" when the `paused` frame arrives
+
+### Requirement: The TUI asks for the chat context at its edges, which runs the pass of the Local files
+
+The TUI MUST keep the Local files source of the project of the open analysis at parity with the files of its items. The local server runs each pass. The TUI MUST ask the server for the chat context (`GET {A}/chat-context`), which runs a pass of the source of the project of the analysis (`project-sources`), at one edge:
+
+- when the boot store reaches `ready` with an analysis open, and again when the open analysis changes in place. The ask is de-duplicated by the analysis id, thus a repaint, a settled boot phase, or a refresh of the sidebar does not ask again.
+
+The TUI MUST keep this ask, also with no data profile on screen, because the ask starts the pass that stages the files of the items. A pass MUST NOT wait for a transfer. The trigger of a profile waits for the sandbox gate of the server, per `local-server`. After an add, a remove, or a refresh of this client, the TUI MUST read the sidebar again. The sidebar MUST show the Local files of the project with the state of the source and of each item, and no input list of the analysis. The TUI MUST show no data profile, the same as the graphical clients.
+
+#### Scenario: Opening a chat runs the pass
+
+- **GIVEN** a project whose Local files source holds two items
+- **WHEN** the TUI opens an analysis chat of that project with a ready runtime
+- **THEN** the server runs one pass of the source, and the TUI shows the state of each item
+
+#### Scenario: A refresh of the sidebar asks nothing again
+
+- **GIVEN** an open analysis whose chat context the TUI asked for
+- **WHEN** the sidebar reads its data again at its poll
+- **THEN** the TUI does not ask for the chat context again
+
+### Requirement: The user can refresh the Local files
+
+The TUI MUST offer a deliberate refresh action of the Local files source: a command-palette entry, and a keybound action of the item list of the sidebar. The two surfaces MUST use one path: `POST /api/v1/projects/:projectId/sources/:sourceId/refresh`, with no hold of the transfers, because a pass does not wait for a transfer and the trigger of the profile waits for the sandbox gate of the server. The refresh runs a pass, and the pass triggers the profile when a file changed or when the profile is absent or `failed` (`project-sources`). The TUI MUST show the outcome of the pass, and MUST NOT show the state of the profile.
+
+Each outcome MUST show as a notice and poke the live store of the sidebar. A refusal of the sandbox gate of the server (409 `conflict`) MUST show as a could-not-start notice with the line of the server. The palette entry refuses with a notice before the runtime is `ready`, or when the project has no source.
+
+#### Scenario: A refresh stages a changed file
+
+- **GIVEN** an item whose file changed on disk
+- **WHEN** the user runs the refresh action
+- **THEN** the server runs a pass, the item list shows the new counts, and the TUI shows no profile state
+
+#### Scenario: A refresh of a project with no source
+
+- **GIVEN** a project with no Local files source
+- **WHEN** the user runs the refresh palette entry
+- **THEN** the TUI shows a notice that the project has no files, and sends no request

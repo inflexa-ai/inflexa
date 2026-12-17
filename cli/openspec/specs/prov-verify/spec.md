@@ -159,9 +159,9 @@ The system SHALL extend `inflexa prov export` to write an attestation file `prov
 
 #### Scenario: An export includes the newest events
 
-- **GIVEN** a server whose recorder holds an input change that it did not flush yet
+- **GIVEN** a server whose recorder holds a completed step that it did not flush yet
 - **WHEN** `inflexa prov export my-analysis` runs
-- **THEN** the written document holds that input change
+- **THEN** the written document holds that step
 
 #### Scenario: A relative output path is the folder of the command
 

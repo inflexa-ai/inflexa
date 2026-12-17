@@ -9,7 +9,7 @@ How a user reads the recorded token usage of an analysis by session, by run, and
 
 The CLI SHALL provide read paths reporting an analysis's recorded consumption grouped by session, by run, and — within one run — by step. Each SHALL return per-quantity sums and a call count per group, and SHALL preserve the absent-means-not-reported rule: a quantity no row in a group reported SHALL read back as absent, never as zero.
 
-The CLI SHALL additionally provide read paths for: the data profile's own totals; ONE session's totals INCLUDING the runs it launched; one session's consumption grouped by served model and by agent; and per-analysis totals across several analyses in one read, so a picker listing them does not issue a query per row.
+The CLI SHALL additionally provide read paths for: ONE session's totals INCLUDING the runs it launched; one session's consumption grouped by served model and by agent; and per-analysis totals across several analyses in one read, so a picker listing them does not issue a query per row.
 
 These read paths SHALL require no schema change. Every grouping column is already stored, and every query SHALL be constrained to one analysis so the existing scope index remains the selective one.
 
@@ -45,9 +45,9 @@ These read paths SHALL require no schema change. Every grouping column is alread
 
 ### Requirement: The grains partition the analysis total by where the work ran
 
-A call SHALL be attributed to exactly one grain, following the frame it ran in: a chat turn's calls belong to its session, a run's calls belong to that run, a run step's calls additionally belong to that step, and the data profile's calls belong to the data-profile grain rather than to any run. A session's figures SHALL NOT include the runs it launched.
+A call SHALL be attributed to exactly one grain, following the frame it ran in: a chat turn's calls belong to its session, a run's calls belong to that run, a run step's calls additionally belong to that step, and the calls of an earlier analysis profile belong to the unattributed group rather than to any run. The profile of a source records its calls under the scope of the source (`scope_kind = 'source'`), not under an analysis, and the source list shows its cost. A session's figures SHALL NOT include the runs it launched.
 
-The data profile SHALL be excluded from the run grouping wherever runs are grouped. It is not a run: the id it is recorded under is a synthetic literal with no run-ledger row, no run listing shows it, and the sidebar has always treated the data profile and runs as separate entities — only the ledger's single run-id column conflates them, and a profile appearing among runs is a row a reader cannot cross-reference against anything.
+An earlier analysis profile SHALL be excluded from the run grouping wherever runs are grouped. It is not a run: the id it is recorded under is a synthetic literal with no run-ledger row, no run listing shows it, and the sidebar has always treated the data profile and runs as separate entities — only the ledger's single run-id column conflates them, and a profile appearing among runs is a row a reader cannot cross-reference against anything.
 
 The analysis headline SHALL remain the total over every call, so that the grains below it partition that total rather than overlapping it.
 
@@ -63,14 +63,14 @@ This partition is the reading the grain REPORTS use. A surface answering "what h
 
 #### Scenario: The data profile does not appear among the runs
 
-- **GIVEN** an analysis with one run and one completed data profile
+- **GIVEN** an analysis with one run and the usage rows of an earlier analysis profile
 - **WHEN** the run grain renders
-- **THEN** only the run appears, and the profile's figures are reported as the data-profile grain
+- **THEN** only the run appears, and the profile's figures count in the unattributed group
 
 #### Scenario: The grains reconcile with the headline
 
-- **GIVEN** an analysis with chat turns, runs, a data profile, and calls carrying neither a thread nor a run
-- **WHEN** the session, run, data-profile, and unattributed figures are summed per quantity
+- **GIVEN** an analysis with chat turns, runs, the usage rows of an earlier analysis profile, and calls carrying neither a thread nor a run
+- **WHEN** the session, run, and unattributed figures are summed per quantity
 - **THEN** they equal the analysis headline
 
 #### Scenario: Work belonging to no session or run is still shown
