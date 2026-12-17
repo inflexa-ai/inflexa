@@ -1254,12 +1254,19 @@ export function buildProgram(): Command {
             .description("Export an analysis's provenance document as PROV (writes into its workspace folder by default)")
             .argument("<analysis>", "Analysis whose provenance to export, by id or name")
             .option("--format <format>", "json (PROV-JSON) or provn (PROV-N)", "json")
-            .option("--output <file>", "Write to this file instead of the analysis output folder"),
+            .option("--output <file>", "Write to this file instead of the analysis output folder")
+            .option("--deidentify", "Replace user agent ids with an opaque actor id and omit inflexa:email before signing")
+            .option("--actor-id <id>", "Custom opaque actor id to use with --deidentify"),
         "instance",
         { kind: "approval" },
-        async (analysisRef: string, options: { format?: string; output?: string }) => {
+        async (analysisRef: string, options: { format?: string; output?: string; deidentify?: boolean; actorId?: string }) => {
             const { provExport } = await import("../client/commands/prov.ts");
-            await provExport(await provAnalysis(analysisRef), { format: options.format, output: options.output });
+            await provExport(await provAnalysis(analysisRef), {
+                format: options.format,
+                output: options.output,
+                deidentify: options.deidentify,
+                actorId: options.actorId,
+            });
         },
     );
 
@@ -1309,6 +1316,26 @@ export function buildProgram(): Command {
         async (path: string) => {
             const { runVerifyFile } = await import("../modules/prov/verify.ts");
             await runVerifyFile(path);
+        },
+    );
+
+    const collectRepeated = (value: string, prev: string[]): string[] => [...prev, value];
+
+    // Read-only: audits an exported PROV-JSON file for PHI/PII patterns and path allowlists, no database needed.
+    // All three options only shape stdout or filter the read-only inspection.
+    registerAction(
+        prov
+            .command("audit-phi")
+            .description("Audit an exported PROV-JSON file for emails, PHI identifiers, DICOM PHI tags, and non-allowlisted paths (no database needed)")
+            .argument("<path>", "Exported PROV-JSON file to audit")
+            .option("--json", "Print the machine-readable JSON audit report")
+            .option("--allow-path <prefix>", "Allow only paths under this prefix (repeatable)", collectRepeated, [])
+            .option("--forbid-pattern <regex>", "Fail if any plaintext attribute matches this regular expression (repeatable)", collectRepeated, []),
+        "standalone",
+        { kind: "auto", safeFlags: ["json", "allowPath", "forbidPattern"] },
+        async (path: string, options: { json?: boolean; allowPath?: string[]; forbidPattern?: string[] }) => {
+            const { runAuditPhi } = await import("../modules/prov/verify.ts");
+            runAuditPhi(path, options);
         },
     );
 

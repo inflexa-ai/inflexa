@@ -8,7 +8,7 @@ import type { ExportProvenanceResult, LineageFormat } from "../../api/provenance
 import { getAnalysis } from "../../db/primary_query.ts";
 import { getLogger } from "../../lib/log.ts";
 import { isMember } from "../../lib/types.ts";
-import { exportAnalysisProvenance } from "../../modules/prov/export.ts";
+import { DEFAULT_EXPORT_PROVENANCE_OPTS, exportAnalysisProvenance } from "../../modules/prov/export.ts";
 import { walkAnalysisLineage } from "../../modules/prov/lineage.ts";
 import { flushProvenanceAsync } from "../../modules/prov/prov.ts";
 import { verifyAnalysisIntegrity } from "../../modules/prov/verify.ts";
@@ -16,10 +16,17 @@ import type { Analysis } from "../../types/analysis.ts";
 import { apiError, internalError, readBody, type ServerEnv } from "../http.ts";
 import { present } from "../../lib/present.ts";
 
-const exportBody = z.object({
-    format: z.enum(["prov-json", "prov-n"]),
-    output: z.string().refine(isAbsolute, "The output path must be absolute.").optional(),
-});
+const exportBody = z
+    .object({
+        format: z.enum(["prov-json", "prov-n"]),
+        output: z.string().refine(isAbsolute, "The output path must be absolute.").optional(),
+        deidentify: z.boolean().optional(),
+        opaqueActorId: z.string().min(1, "opaqueActorId must not be empty.").optional(),
+    })
+    .refine((v) => v.opaqueActorId === undefined || v.deidentify === true, {
+        message: "opaqueActorId requires deidentify: true.",
+        path: ["opaqueActorId"],
+    });
 
 const LINEAGE_FORMATS = ["tree", "json", "dot", "mermaid"] as const satisfies readonly LineageFormat[];
 
@@ -38,7 +45,10 @@ export function provenanceRoutes(): Hono<ServerEnv> {
         if (analysis.isErr()) return analysis.error;
         await flushRecorder();
         const format = body.value.format === "prov-json" ? "json" : "provn";
-        const exported = await exportAnalysisProvenance(analysis.value, format, body.value.output);
+        const exported = await exportAnalysisProvenance(analysis.value, format, body.value.output, DEFAULT_EXPORT_PROVENANCE_OPTS, {
+            deidentify: body.value.deidentify,
+            opaqueActorId: body.value.opaqueActorId,
+        });
         return exported.match(
             (v) => c.json({ path: v.path, attestationPath: v.attestationPath } satisfies ExportProvenanceResult),
             (e) => {
@@ -47,6 +57,10 @@ export function provenanceRoutes(): Hono<ServerEnv> {
                         return e.error.type === "workspace_unavailable"
                             ? apiError(c, "conflict", `The output folder is not available: ${e.error.message}`)
                             : internalError(c, e.error, "resolve the output folder");
+                    case "deidentify":
+                        return e.error.type === "invalid_actor_id"
+                            ? apiError(c, "validation_error", e.error.detail, { fieldErrors: { opaqueActorId: [e.error.detail] } })
+                            : internalError(c, e.error, "de-identify the provenance document");
                     // A 500 with the signing failure named, not the generic text: the person must know that
                     // nothing was written, because provenance is never exported unsigned.
                     case "signing":

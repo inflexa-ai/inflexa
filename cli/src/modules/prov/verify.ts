@@ -1,8 +1,10 @@
 import { existsSync } from "node:fs";
 import { type Result, err } from "neverthrow";
 import {
+    auditProvPhi,
     buildAttestation as buildAttestationWithSigner,
     createKeypairSigner,
+    formatPhiAuditReport,
     formatVerifyResult,
     verifyProvenance,
     type ProvAttestation,
@@ -10,6 +12,7 @@ import {
 } from "@inflexa-ai/prov-kernel";
 import type { VerifyResult } from "../../types/prov.ts";
 import { getAnalysisIntegrity } from "../../db/primary_query.ts";
+import { readFileResult } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
 import { loadOrGenerateKeypair, loadPublicKey } from "./signing.ts";
 import { fail } from "../../lib/cli.ts";
@@ -69,4 +72,42 @@ export async function runVerifyFile(path: string): Promise<void> {
     console.log(formatVerifyResult(result));
     if (result.status === "tampered" || result.status === "invalid-attestation" || result.status === "invalid-key" || result.status === "verify-error")
         process.exitCode = 1;
+}
+
+/**
+ * CLI action for `inflexa prov audit-phi <path>`: inspect an exported PROV-JSON document for
+ * PHI/PII leaks and optional path-allowlist violations. Read-only, no database required.
+ * Sets `process.exitCode = 1` when any finding is reported.
+ */
+export function runAuditPhi(path: string, options: { json?: boolean; allowPath?: string[]; forbidPattern?: string[] } = {}): void {
+    if (!existsSync(path)) fail(`File not found: ${path}`);
+
+    const provJson = readFileResult(path, "auditPhi:read").match(
+        (text) => text,
+        () => fail(`Could not read provenance file: ${path}`),
+    );
+
+    const report = auditProvPhi(provJson, {
+        allowedPathPrefixes: options.allowPath,
+        forbiddenPatterns: options.forbidPattern,
+    }).match(
+        (r) => r,
+        (e) => {
+            switch (e.type) {
+                case "invalid_json":
+                    return fail(`Invalid JSON in ${path}.`);
+                case "invalid_prov_document":
+                    return fail(`Invalid PROV-JSON document in ${path}: ${e.detail}`);
+                case "invalid_pattern":
+                    return fail(`Invalid --forbid-pattern "${e.pattern}".`);
+                default: {
+                    const exhaustive: never = e;
+                    throw new Error(`unhandled audit error: ${String(exhaustive)}`);
+                }
+            }
+        },
+    );
+
+    console.log(options.json === true ? JSON.stringify(report, null, 2) : formatPhiAuditReport(report));
+    if (!report.passed) process.exitCode = 1;
 }

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyProvEvent, PROV_UNIFY_OPTIONS } from "@inflexa-ai/prov-kernel";
+import { applyProvEvent, auditProvPhi, PROV_UNIFY_OPTIONS } from "@inflexa-ai/prov-kernel";
 import { Hono } from "hono";
 import { z } from "zod";
 
@@ -12,6 +12,7 @@ import { defaultOutputSubdir, invalidateWorkspaceRoot } from "../../../modules/a
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import { provModel, provSubject } from "../../../modules/prov/document.ts";
 import { loadOrGenerateKeypair, resetSigningForTests } from "../../../modules/prov/signing.ts";
+import { verifyExportFile } from "../../../modules/prov/verify_file.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { jsonBody } from "../../../test_support/response_body.ts";
 import type { Analysis } from "../../../types/analysis.ts";
@@ -118,8 +119,32 @@ describe("POST {A}/provenance/export", () => {
         expect(existsSync(`${output}.sig.json`)).toBe(false);
     });
 
-    test("an unknown format or a relative `output` is 400 `validation_error`", async () => {
-        for (const body of [{ format: "xml" }, { format: "prov-json", output: "relative.json" }, {}]) {
+    test("a de-identified PROV-JSON export omits inflexa:email, signs the de-identified bytes, and passes both audit and verify-file", async () => {
+        const user: ProvActor = { kind: "user", id: "researcher@hospital.org", email: "researcher@hospital.org" };
+        const doc = provModel.freshDocument(provSubject(ANALYSIS));
+        applyProvEvent(provModel, doc, { type: "analysis_created", analysisId: ANALYSIS.id, actor: user });
+        updateAnalysisProvenance(ANALYSIS.id, doc.unified(PROV_UNIFY_OPTIONS).serialize("json"), "chain", "sig")._unsafeUnwrap();
+
+        const output = join(home, "zero-phi.json");
+        const response = await post("export", { format: "prov-json", output, deidentify: true });
+
+        expect(response.status).toBe(200);
+        expect(await jsonBody(response)).toEqual({ path: output, attestationPath: `${output}.sig.json` });
+        const exported = readFileSync(output, "utf8");
+        expect(exported).not.toContain("researcher@hospital.org");
+        expect(exported).not.toContain("inflexa:email");
+        expect(auditProvPhi(exported)._unsafeUnwrap().passed).toBe(true);
+        expect(await verifyExportFile(output)).toEqual({ status: "valid" });
+    });
+
+    test("an unknown format, relative `output`, or invalid deidentify options is 400 `validation_error`", async () => {
+        for (const body of [
+            { format: "xml" },
+            { format: "prov-json", output: "relative.json" },
+            { format: "prov-json", opaqueActorId: "analyst-1" },
+            { format: "prov-json", deidentify: true, opaqueActorId: "leak@hospital.org" },
+            {},
+        ]) {
             const response = await post("export", body);
             expect(response.status).toBe(400);
             expect(await response.json()).toMatchObject({ error: "validation_error" });

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ProvAttestation, ProvSigningError } from "@inflexa-ai/prov-kernel";
+import { auditProvPhi, type ProvAttestation, type ProvSigningError } from "@inflexa-ai/prov-kernel";
 import { err, errAsync, ok, okAsync } from "neverthrow";
 import { z } from "zod";
 
@@ -109,5 +109,62 @@ describe("exportAnalysisProvenance", () => {
 
         expect(exported._unsafeUnwrap()).toEqual({ path: output, attestationPath: `${output}.sig.json` });
         expect(readFileSync(output, "utf8")).toBe(DOCUMENT);
+    });
+
+    test("deidentify strips inflexa:email and replaces user agent QName before signing", async () => {
+        const docWithEmail = JSON.stringify({
+            prefix: { inflexa: "https://inflexa.ai/prov#" },
+            entity: { "inflexa:analysis-a1": { "prov:type": "inflexa:Analysis", "inflexa:name": "Study" } },
+            agent: { "inflexa:agent-user-alice_hospital_org": { "prov:type": "prov:Person", "inflexa:email": "alice@hospital.org" } },
+            wasAttributedTo: { "_:id1": { "prov:entity": "inflexa:analysis-a1", "prov:agent": "inflexa:agent-user-alice_hospital_org" } },
+        });
+        let signedDoc = "";
+        const exported = await exportAnalysisProvenance(
+            ANALYSIS,
+            "json",
+            undefined,
+            {
+                resolveOutputDir: () => okAsync<string, WorkspaceError>(out),
+                serializeProvenance: () => ok<string, DbError>(docWithEmail),
+                buildAttestation: (doc) => {
+                    signedDoc = doc;
+                    return Promise.resolve(ok<ProvAttestation, ProvSigningError>(ATTESTATION));
+                },
+            },
+            { deidentify: true },
+        );
+
+        const path = join(out, "provenance.json");
+        expect(exported._unsafeUnwrap()).toEqual({ path, attestationPath: `${path}.sig.json` });
+        const written = readFileSync(path, "utf8");
+        expect(written).toBe(signedDoc);
+        expect(written).not.toContain("alice@hospital.org");
+        expect(written).not.toContain("inflexa:email");
+        expect(written).not.toContain("alice_hospital_org");
+        expect(auditProvPhi(written)._unsafeUnwrap().passed).toBe(true);
+    });
+
+    test("deidentify with an invalid opaqueActorId fails before signing or writing", async () => {
+        let signed = false;
+        const failure = (
+            await exportAnalysisProvenance(
+                ANALYSIS,
+                "json",
+                undefined,
+                {
+                    resolveOutputDir: () => okAsync<string, WorkspaceError>(out),
+                    serializeProvenance: () => ok<string, DbError>(DOCUMENT),
+                    buildAttestation: () => {
+                        signed = true;
+                        return Promise.resolve(ok<ProvAttestation, ProvSigningError>(ATTESTATION));
+                    },
+                },
+                { deidentify: true, opaqueActorId: "bad@example.com" },
+            )
+        )._unsafeUnwrapErr();
+
+        expect(failure.type).toBe("deidentify");
+        expect(signed).toBe(false);
+        expect(existsSync(out)).toBe(false);
     });
 });
