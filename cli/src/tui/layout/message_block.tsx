@@ -172,6 +172,7 @@ function toolStatus(outcome: ToolCallOutcome | undefined): ToolBlockProps["statu
         case "backgrounded":
             return "background";
         case "incomplete":
+            return "interrupted";
         case undefined:
             return "running";
         default: {
@@ -376,9 +377,26 @@ export function groupTurnParts(parts: readonly Part[]): TurnRenderItem[] {
     return items;
 }
 
-/** Format a safe `@` composer reference for an openable entry. */
-function referenceTokenOfEntry(entry: OpenableEntry): string {
-    return formatScopedReference("file", entry.target.kind === "workspace-file" ? entry.target.path : entry.name);
+/**
+ * Format a safe, canonical `@` composer reference for an openable entry.
+ * Uses canonical workspace/materialized paths (preserving cross-analysis leading `/`), never
+ * display titles, and returns empty string for unavailable rows.
+ */
+export function referenceTokenOfEntry(entry: OpenableEntry, resolvedPath?: string | null): string {
+    switch (entry.target.kind) {
+        case "workspace-file":
+            return formatScopedReference("file", entry.target.path);
+        case "echart":
+            return formatScopedReference("file", resolvedPath || entry.target.dataPath || `presentations/${entry.target.presId}.echart.json`);
+        case "svg":
+            return formatScopedReference("file", resolvedPath || `presentations/${entry.target.presId}.svg`);
+        case "unavailable":
+            return "";
+        default: {
+            const _exhaustive: never = entry.target;
+            throw new Error(`unhandled openable target: ${JSON.stringify(_exhaustive)}`);
+        }
+    }
 }
 
 export function MessageBlock(props: MessageBlockProps): JSX.Element {
@@ -785,7 +803,9 @@ function OpenableCard(props: { title?: string; entries: OpenableEntry[]; folderP
                     ? undefined
                     : (index) => {
                           const entry = props.entries[index];
-                          if (entry) props.onReference?.(referenceTokenOfEntry(entry));
+                          if (!entry) return;
+                          const token = referenceTokenOfEntry(entry, resolved()?.[index]?.path);
+                          if (token !== "") props.onReference?.(token);
                       }
             }
             onOpenFolder={props.folderPath ? openFolder : undefined}

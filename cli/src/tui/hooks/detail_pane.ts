@@ -12,8 +12,7 @@ export type PlanCardFallback = {
 export type DetailTarget =
     | { readonly kind: "runs" }
     | { readonly kind: "run"; readonly runId: string; readonly title?: string; readonly selectedStepId?: string }
-    | { readonly kind: "plan"; readonly planId: string; readonly fallback?: PlanCardFallback; readonly selectedStepId?: string }
-    | { readonly kind: "template"; readonly templateRef: string; readonly templateSource?: "custom" | "knowledge"; readonly stepName: string };
+    | { readonly kind: "plan"; readonly planId: string; readonly fallback?: PlanCardFallback; readonly selectedStepId?: string };
 
 /** Minimal focus handle so the hook stays decoupled from OpenTUI renderables and stays unit-testable. */
 export type FocusHandle = { focus(): void };
@@ -111,9 +110,12 @@ export function encodeReferenceSegment(raw: string): string {
 export function formatScopedReference(kind: "plan" | "run" | "file", id: string, subId?: string): string {
     if (id.length === 0) return "";
     if (kind === "file") {
+        // Cross-analysis paths begin with `/<analysisId>/...`; preserve the leading `/` so
+        // cross-analysis references stay distinct from local workspace paths.
+        const leadingSlash = id.startsWith("/") ? "/" : "";
         const segments = id.split("/").filter((seg) => seg.length > 0 && seg !== ".");
         if (segments.length === 0 || segments.some((seg) => seg === "..")) return "";
-        return `@file:${segments.map(encodeReferenceSegment).join("/")}`;
+        return `@file:${leadingSlash}${segments.map(encodeReferenceSegment).join("/")}`;
     }
     const safeId = encodeReferenceSegment(id);
     if (subId !== undefined && subId.length > 0) {

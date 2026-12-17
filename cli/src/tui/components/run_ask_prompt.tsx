@@ -4,7 +4,8 @@ import type { BoxRenderable } from "@opentui/core";
 
 import type { AnswerRunAskBody, RunAskView } from "../../api/runs.ts";
 import { GLYPHS } from "../../lib/design_system.ts";
-import { useBindings, KEYS, MODE_BASE } from "../keymap.ts";
+import { useBindings, KEYS, MODE_BASE, type LayerConfig } from "../keymap.ts";
+import { useDialogBindings, useDialogEntry } from "./dialog/dialog_host.tsx";
 import { PromptFrame } from "./prompt_frame.tsx";
 import { TextInput } from "./text_input.tsx";
 import { Bold, Fg } from "./emphasis.tsx";
@@ -48,6 +49,7 @@ export type RunAskPromptProps = {
  */
 export function RunAskPrompt(props: RunAskPromptProps): JSX.Element {
     const [writing, setWriting] = createSignal(false);
+    const dialog = useDialogEntry();
     let boxRef: BoxRenderable | null = null;
 
     function answer(reply: AnswerRunAskBody): void {
@@ -76,10 +78,8 @@ export function RunAskPrompt(props: RunAskPromptProps): JSX.Element {
         answer({ kind: "answer", text });
     }
 
-    useBindings(() => ({
-        mode: MODE_BASE,
-        target: boxRef,
-        bindings: writing()
+    const promptBindings = (): LayerConfig["bindings"] =>
+        writing()
             ? [{ chord: KEYS.escape, run: stopWriting, desc: "Back", group: "Run ask" }]
             : [
                   ...props.ask.options.map((option, index) => ({
@@ -103,8 +103,21 @@ export function RunAskPrompt(props: RunAskPromptProps): JSX.Element {
                       ? []
                       : [{ chord: { key: "f" }, run: () => answer({ kind: "fallback" }), desc: "Accept the fallback", group: "Run ask" }]),
                   { chord: { key: "c" }, run: () => props.onAskChat(), desc: "Ask the chat", group: "Run ask" },
-              ],
-    }));
+              ];
+
+    if (dialog !== null) {
+        useDialogBindings(() => ({
+            target: writing() ? null : boxRef,
+            priority: 20,
+            bindings: promptBindings(),
+        }));
+    } else {
+        useBindings(() => ({
+            mode: MODE_BASE,
+            target: boxRef,
+            bindings: promptBindings(),
+        }));
+    }
 
     const hint = (key: string, label: string, run: () => void): JSX.Element => (
         <text selectable={false} onMouseUp={() => (props.inert ? undefined : run())}>
@@ -120,6 +133,7 @@ export function RunAskPrompt(props: RunAskPromptProps): JSX.Element {
             inert={props.inert}
             onReady={(r) => {
                 boxRef = r;
+                dialog?.setInitialFocus(r);
                 props.onFocusReady?.(r);
             }}
         >

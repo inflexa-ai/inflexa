@@ -88,6 +88,7 @@ describe("appendDraftReference", () => {
         expect(encodeReferenceSegment("case%20A.csv")).toBe("case%2520A.csv");
         expect(formatScopedReference("file", "case A.csv")).not.toBe(formatScopedReference("file", "case%20A.csv"));
         expect(formatScopedReference("file", "runs/r1/my report\nfoo.csv")).toBe("@file:runs/r1/my%20report%0Afoo.csv");
+        expect(formatScopedReference("file", "/other-analysis/counts.csv")).toBe("@file:/other-analysis/counts.csv");
         expect(formatScopedReference("file", "../escape.csv")).toBe("");
         expect(formatScopedReference("run", "r1", "step\u20282")).toBe("@run:r1/step%E2%80%A82");
     });

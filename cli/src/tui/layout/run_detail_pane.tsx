@@ -6,21 +6,11 @@ import type { ChatPart } from "@inflexa-ai/harness/contracts/index.js";
 
 import type { ArtifactEntry, ArtifactList } from "../../api/artifacts.ts";
 import type { PausedWork, ResumedWork } from "../../api/paused_work.ts";
-import type {
-    AnswerRunAskBody,
-    AnswerRunAskResponse,
-    CancelRunResult,
-    RunAskView,
-    RunDecisionList,
-    RunDetail,
-    RunList,
-    RunMethodsView,
-    RunSummary,
-} from "../../api/runs.ts";
+import type { CancelRunResult, RunAskView, RunDecisionList, RunDetail, RunList, RunMethodsView, RunSummary } from "../../api/runs.ts";
 import { describeClientError, type ClientError } from "../../client/api.ts";
 import { fetchArtifacts, type ArtifactListQuery } from "../../client/artifacts.ts";
 import { holdPausedWork, resumePausedWork } from "../../client/paused_work.ts";
-import { answerRunAsk, cancelRun, fetchRun, fetchRunDecisions, fetchRunMethods, fetchRuns, streamRun } from "../../client/runs.ts";
+import { cancelRun, fetchRun, fetchRunDecisions, fetchRunMethods, fetchRuns, streamRun } from "../../client/runs.ts";
 import { GLYPHS, space } from "../../lib/design_system.ts";
 import type { ThemeColors } from "../../lib/design_system.ts";
 import { isKnownPart } from "../../modules/harness/chat_printer.ts";
@@ -77,7 +67,6 @@ export type RunDetailOpts = {
     readonly cancelRun: (analysisId: string, runId: string) => ResultAsync<CancelRunResult, ClientError>;
     readonly resumePaused: (analysisId: string, workId: string) => ResultAsync<ResumedWork, ClientError>;
     readonly holdPaused: (analysisId: string, workId: string) => ResultAsync<ResumedWork, ClientError>;
-    readonly answerAsk: (analysisId: string, runId: string, askId: string, body: AnswerRunAskBody) => ResultAsync<AnswerRunAskResponse, ClientError>;
     readonly pausedOf: (analysisId: string, runId: string) => PausedWork | undefined;
     readonly openAskOf: (analysisId: string, runId: string) => RunAskView | undefined;
     readonly refreshPauses: (analysisId: string) => Promise<readonly PausedWork[] | null>;
@@ -96,7 +85,6 @@ export const DEFAULT_RUN_DETAIL_OPTS: RunDetailOpts = {
     cancelRun: (analysisId, runId) => cancelRun(analysisId, runId),
     resumePaused: (analysisId, workId) => resumePausedWork(analysisId, workId),
     holdPaused: (analysisId, workId) => holdPausedWork(analysisId, workId),
-    answerAsk: (analysisId, runId, askId, body) => answerRunAsk(analysisId, runId, askId, body),
     pausedOf: (analysisId, runId) => pausedRunOf(analysisId, runId),
     openAskOf: (_analysisId, runId) => {
         const snap = runsSnapshot();
@@ -276,7 +264,7 @@ export function RunsListPane(props: RunsListPaneProps): JSX.Element {
     const [state, setState] = createSignal<{ kind: "loading" } | { kind: "loaded"; runs: readonly RunSummary[] } | { kind: "unavailable"; reason: string }>({
         kind: "loading",
     });
-    const [selectedIndex, setSelectedIndex] = createSignal(0);
+    const [selectedRunId, setSelectedRunId] = createSignal<string | null>(null);
     let scrollRef: ScrollBoxRenderable | null = null;
 
     createEffect(() => {
@@ -292,7 +280,10 @@ export function RunsListPane(props: RunsListPaneProps): JSX.Element {
                 (list) => {
                     if (!active) return;
                     setState({ kind: "loaded", runs: list.runs });
-                    setSelectedIndex((idx) => (list.runs.length === 0 ? 0 : Math.min(idx, list.runs.length - 1)));
+                    setSelectedRunId((cur) => {
+                        if (cur !== null && list.runs.some((run) => run.runId === cur)) return cur;
+                        return list.runs[0]?.runId ?? null;
+                    });
                 },
                 (error) => {
                     if (!active) return;
@@ -309,14 +300,23 @@ export function RunsListPane(props: RunsListPaneProps): JSX.Element {
         const s = state();
         return s.kind === "loaded" ? s.runs : [];
     };
+    const selectedRun = (): RunSummary | undefined => {
+        const list = runs();
+        const id = selectedRunId();
+        return (id === null ? undefined : list.find((run) => run.runId === id)) ?? list[0];
+    };
 
     function move(delta: -1 | 1): void {
         const list = runs();
         if (list.length === 0) return;
-        const nextIdx = Math.max(0, Math.min(list.length - 1, selectedIndex() + delta));
-        setSelectedIndex(nextIdx);
+        const cur = selectedRun();
+        const curIdx = cur === undefined ? 0 : list.findIndex((run) => run.runId === cur.runId);
+        const nextIdx = Math.max(0, Math.min(list.length - 1, curIdx + delta));
         const nextRun = list[nextIdx];
-        if (nextRun !== undefined) scrollRef?.scrollChildIntoView(`run-row-${nextRun.runId}`);
+        if (nextRun !== undefined) {
+            setSelectedRunId(nextRun.runId);
+            scrollRef?.scrollChildIntoView(`run-row-${nextRun.runId}`);
+        }
     }
 
     useBindings(() => ({
@@ -331,7 +331,7 @@ export function RunsListPane(props: RunsListPaneProps): JSX.Element {
             {
                 chord: KEYS.enter,
                 run: () => {
-                    const row = runs()[selectedIndex()];
+                    const row = selectedRun();
                     if (row !== undefined) props.onSelectRun(row);
                 },
                 desc: "Open run",
@@ -340,7 +340,7 @@ export function RunsListPane(props: RunsListPaneProps): JSX.Element {
             {
                 chord: { key: "@" },
                 run: () => {
-                    const row = runs()[selectedIndex()];
+                    const row = selectedRun();
                     if (row !== undefined) props.onReference(formatScopedReference("run", row.runId));
                 },
                 desc: "Reference run",
@@ -370,9 +370,9 @@ export function RunsListPane(props: RunsListPaneProps): JSX.Element {
             <Show when={state().kind === "loaded"}>
                 <Show when={runs().length > 0} fallback={<text fg={theme().fgMuted}>No runs in this analysis yet.</text>}>
                     <For each={runs()}>
-                        {(run, idx) => {
+                        {(run) => {
                             const mark = runMark(run.status);
-                            const active = (): boolean => idx() === selectedIndex();
+                            const active = (): boolean => selectedRun()?.runId === run.runId;
                             const paused = (): PausedWork | undefined => resolvedOpts().pausedOf(props.analysisId, run.runId);
                             const when = RUN_STATUS_TERMINAL[run.status] ? absTimeShort(run.completedAt) : relAge(run.startedAt);
                             return (
@@ -381,7 +381,7 @@ export function RunsListPane(props: RunsListPaneProps): JSX.Element {
                                     flexDirection="column"
                                     paddingBottom={space.sm}
                                     onMouseDown={() => {
-                                        setSelectedIndex(idx());
+                                        setSelectedRunId(run.runId);
                                         props.onSelectRun(run);
                                     }}
                                 >
@@ -448,6 +448,7 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
     const [decisionLines, setDecisionLines] = createSignal<readonly string[]>([]);
     const [filesByStep, setFilesByStep] = createSignal<ReadonlyMap<string, readonly ArtifactEntry[]>>(new Map());
     const [stepLogs, setStepLogs] = createSignal<ReadonlyMap<string, readonly string[]>>(new Map());
+    const [detailRevision, setDetailRevision] = createSignal(0);
     const [actionBusy, setActionBusy] = createSignal(false);
 
     let scrollRef: ScrollBoxRenderable | null = null;
@@ -477,6 +478,7 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
             if (res.isOk()) {
                 const detail = res.value;
                 setLoadState({ kind: "loaded", detail });
+                setDetailRevision((n) => n + 1);
                 const joined = joinRunSteps(detail);
                 const current = untrack(selectedStepId);
                 if (current === null || !joined.some((s) => s.stepId === current)) {
@@ -527,24 +529,23 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
         fetchRunSnapshot(analysisId, runId, `${analysisId}:${runId}`, false);
     });
 
-    // Fetch methods & decisions for the run.
+    // Refresh methods & decisions on mount and whenever run detail updates (live progress and completion).
     createEffect(() => {
+        const rev = detailRevision();
         const analysisId = props.analysisId;
         const runId = props.runId;
-        const guard = { active: true };
-        onCleanup(() => {
-            guard.active = false;
-        });
+        if (rev === 0) return;
+        const gen = scopeGeneration;
         void (async () => {
             const view = await resolvedOpts().loadMethods(analysisId, runId);
-            if (!guard.active) return;
+            if (!isMounted() || gen !== scopeGeneration) return;
             if (view.isOk()) {
                 setMethodsByStep(new Map(view.value.steps.map((s) => [s.stepId, s.methods])));
             }
         })();
         void (async () => {
             const list = await resolvedOpts().loadDecisions(analysisId, runId);
-            if (!guard.active) return;
+            if (!isMounted() || gen !== scopeGeneration) return;
             if (list.isOk()) {
                 setDecisionLines(runDecisionLines(list.value.decisions));
             }

@@ -712,21 +712,21 @@ The run stream MUST deliver the parts of the harness run-event reader, and it MU
 
 The harness makes the id of a turn. The server MUST register a turn that the message opened, and a stop of the server MUST also wait for a turn that still opens. A second send with the same message id MUST give the answer of the first send.
 
-An absent thread MUST NOT be a refusal. The harness makes the thread when the first message on its id opens a turn, thus no other route makes a thread.
+A client MUST NOT create a thread through `POST {T}/chat`. The thread MUST already exist and belong to `analysisId`, and when `threadType` is `conversation` it MUST match the canonical conversation thread resolved by `GET {A}/conversation`.
 
 A refusal MUST be a JSON error:
 
-- 404 for a thread of a different analysis, or for an archived thread
+- 404 for an absent thread, a non-canonical conversation thread, a thread of a different analysis, or an archived thread
 - 409 `conflict` for a message id that names a different message
 - 500 for a turn that cannot prepare or has no agent
 
 At the end of each turn that a message opened, the server MUST record the summary of the turn. It MUST also start the flush of the package adds that the turn queued. A client that disconnects MUST NOT stop a turn.
 
-#### Scenario: The first message makes its thread
+#### Scenario: An absent thread id is refused
 
-- **GIVEN** a thread id that no thread has
+- **GIVEN** a thread id that no thread of the analysis has
 - **WHEN** a client sends `POST {T}/chat` with that id
-- **THEN** the answer is 202 `started`, and the analysis owns a new thread with that id
+- **THEN** the server gives 404 `not_found`, and no thread is created
 
 #### Scenario: A message on an archived thread is refused
 
@@ -748,7 +748,7 @@ At the end of each turn that a message opened, the server MUST record the summar
 
 ### Requirement: The stream of a thread carries its turns across their ends
 
-`GET {T}/stream` MUST give the events of the harness thread stream, live, until the client leaves. The events are `turn-started`, `frame`, `turn-ended`, `item`, `background-item`, `call-part`, and `attention`. A `call-part` event gives one live part of a background call. An `attention` event gives why the thread waits for a person, or `null`. A wake turn, and a turn of each client, MUST come on the same stream. A thread with no row MUST stream, and an archived thread or a thread of a different analysis MUST get 404. A `Last-Event-ID` that is not a cursor of this stream MUST get 400 `validation_error`.
+`GET {T}/stream` MUST give the events of the harness thread stream, live, until the client leaves. The events are `turn-started`, `frame`, `turn-ended`, `item`, `background-item`, `call-part`, and `attention`. A `call-part` event gives one live part of a background call. An `attention` event gives why the thread waits for a person, or `null`. A wake turn, and a turn of each client, MUST come on the same stream. An absent thread, an archived thread, or a thread of a different analysis MUST get 404. A `Last-Event-ID` that is not a cursor of this stream MUST get 400 `validation_error`.
 
 An `item` event MUST carry the source of the item and its display: a title, and a detail when the kind has one. A client draws an item from that display, because the event carries no payload.
 
@@ -780,7 +780,7 @@ The newest page of `GET {T}/messages` MUST carry the cursor of the stream of the
 
 ### Requirement: The server lists the agent instances of a thread
 
-`GET {T}/agents` MUST give the agent instances of the thread in the list shape, with the key `agents`. Each instance MUST carry its handle, its kind, the id of its thread, its state, and its generation. The state is `idle`, `working`, or `asking`. The generation is the count of the reports of the instance. A thread has at most one instance of each kind and key, thus one page MUST hold the whole list. A thread with no row MUST give an empty list. An archived thread or a thread of a different analysis MUST get 404 `not_found`.
+`GET {T}/agents` MUST give the agent instances of the thread in the list shape, with the key `agents`. Each instance MUST carry its handle, its kind, the id of its thread, its state, and its generation. The state is `idle`, `working`, or `asking`. The generation is the count of the reports of the instance. A thread has at most one instance of each kind and key, thus one page MUST hold the whole list. An absent thread, an archived thread, or a thread of a different analysis MUST get 404 `not_found`.
 
 #### Scenario: A planner that asks
 
@@ -788,10 +788,10 @@ The newest page of `GET {T}/messages` MUST carry the cursor of the stream of the
 - **WHEN** a client sends `GET {T}/agents`
 - **THEN** the list holds `planner` with the state `asking` and the id of the planner thread
 
-#### Scenario: A new conversation has no agent
+#### Scenario: An absent thread id is refused on agents
 
-- **WHEN** a client sends `GET {T}/agents` for a thread with no row
-- **THEN** the answer is an empty list
+- **WHEN** a client sends `GET {T}/agents` for a thread id with no row
+- **THEN** the server gives 404 `not_found`
 
 ### Requirement: The server gives the background calls and the inbox of a thread
 
@@ -2651,7 +2651,7 @@ The mark is a fact of this machine, thus SQLite keeps it. SQLite also keeps the 
 
 ### Requirement: A thread on the wire carries its running turn and its open asks
 
-Each thread that a route gives MUST carry `runningTurnId` and `pendingAsks`. The routes are `GET {A}/threads`, `GET {T}`, `PATCH {T}`, `POST {T}/restore`, and the items of `recentThreads` of the attention read.
+Each thread that a route gives MUST carry `runningTurnId` and `pendingAsks`. The routes are `GET {A}/conversation`, `GET {A}/threads`, `GET {T}`, and the items of `recentThreads` of the attention read.
 
 - `runningTurnId` is the id of the newest running turn of the thread in the turn registry. Else it is the turn that holds the thread while its durable workflow is live, or `null`. The newest turn has the latest start, and the greater turn id breaks a tie.
 - `pendingAsks` is the count of the pending asks of the ledger whose thread is that thread.
@@ -3757,22 +3757,6 @@ Each thread of `GET {A}/threads` MUST carry `reportPage`. It MUST be `null` for 
 
 - **WHEN** a client lists the threads of an analysis that holds a conversation
 - **THEN** the item of the conversation carries `reportPage` `null`
-
-### Requirement: A purge that removes the report folders deletes their ledger rows
-
-When `POST {T}/purge` with `files: "remove"` removes the folder of a report session, the server MUST delete the ledger rows of the files under that folder. A folder that stays on disk, because the removal failed or because the body says `keep`, MUST keep its rows. A failed delete of the rows MUST go to the log, and the purge MUST still succeed.
-
-#### Scenario: A purge that removes the files
-
-- **GIVEN** a report session `r-1` with a file of a session under `report-sessions/r-1/`
-- **WHEN** a client purges its thread with `files: "remove"`
-- **THEN** `GET {A}/artifacts` gives no item under `report-sessions/r-1/`
-
-#### Scenario: A purge that keeps the files
-
-- **GIVEN** a report session `r-1` with a file of a session under `report-sessions/r-1/`
-- **WHEN** a client purges its thread with `files: "keep"`
-- **THEN** the folder stays, and the ledger keeps the row of the file with the owner `analysis`
 
 ### Requirement: The server keeps the coordination of the sources that one process needs
 

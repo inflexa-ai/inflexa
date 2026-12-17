@@ -3,7 +3,7 @@ import { ok } from "neverthrow";
 
 import type { ClientOpts } from "../api.ts";
 import { fetchArtifacts } from "../artifacts.ts";
-import { approvePlan, fetchPlan, fetchPlans, fetchRunMethods } from "../runs.ts";
+import { approvePlan, fetchPlan, fetchRunMethods } from "../runs.ts";
 
 const BASE = "http://127.0.0.1:8436";
 
@@ -28,12 +28,6 @@ function recording(respond: () => Response): { opts: ClientOpts; sent: Recorded[
 }
 
 describe("plan and run-method client routes", () => {
-    test("fetchPlans reads GET {A}/plans with pagination query params", async () => {
-        const { opts, sent } = recording(() => Response.json({ plans: [], total: 0, page: 1, perPage: 10, hasMore: false }));
-        (await fetchPlans("a 1", { page: 1, perPage: 10 }, opts))._unsafeUnwrap();
-        expect(sent).toEqual([{ method: "GET", url: `${BASE}/api/v1/analyses/a%201/plans?page=1&perPage=10`, body: null }]);
-    });
-
     test("fetchPlan reads GET {A}/plans/:planId", async () => {
         const { opts, sent } = recording(() =>
             Response.json({

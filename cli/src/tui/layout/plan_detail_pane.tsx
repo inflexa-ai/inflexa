@@ -4,10 +4,10 @@ import type { ScrollBoxRenderable } from "@opentui/core";
 import type { ResultAsync } from "neverthrow";
 import { z } from "zod";
 
-import type { TemplateDetail } from "../../api/customization.ts";
+import type { RenderTemplateRequest, RenderTemplateResponse, TemplateDetail, TemplateFileView } from "../../api/customization.ts";
 import type { ApprovePlanBody, PlanApprovalConflict, PlanApprovalResult, PlanView } from "../../api/runs.ts";
 import { describeClientError, type ClientError } from "../../client/api.ts";
-import { fetchTemplate } from "../../client/customization.ts";
+import { fetchTemplate, fetchTemplateFile, renderTemplate } from "../../client/customization.ts";
 import { approvePlan, fetchPlan } from "../../client/runs.ts";
 import { GLYPHS, space } from "../../lib/design_system.ts";
 import { readPlanCard } from "../../modules/harness/chat_printer.ts";
@@ -26,6 +26,8 @@ export type PlanDetailOpts = {
     readonly loadPlan: (analysisId: string, planId: string) => ResultAsync<PlanView, ClientError>;
     readonly approvePlan: (analysisId: string, planId: string, body: ApprovePlanBody) => ResultAsync<PlanApprovalResult, ClientError>;
     readonly loadTemplate: (id: string, version?: number) => ResultAsync<TemplateDetail, ClientError>;
+    readonly loadTemplateFile: (id: string, path: string, version?: number) => ResultAsync<TemplateFileView, ClientError>;
+    readonly renderTemplate: (body: RenderTemplateRequest) => ResultAsync<RenderTemplateResponse, ClientError>;
     readonly notify: (notice: Notice) => void;
 };
 
@@ -34,6 +36,8 @@ export const DEFAULT_PLAN_DETAIL_OPTS: PlanDetailOpts = {
     loadPlan: (analysisId, planId) => fetchPlan(analysisId, planId),
     approvePlan: (analysisId, planId, body) => approvePlan(analysisId, planId, body),
     loadTemplate: (id, version) => fetchTemplate(id, version),
+    loadTemplateFile: (id, path, version) => fetchTemplateFile(id, path, version),
+    renderTemplate: (body) => renderTemplate(body),
     notify,
 };
 
@@ -165,6 +169,29 @@ export function parseCustomTemplateLookup(step: PlanCardStepView): CustomTemplat
     return { key: ref, id, version: parsedVersion };
 }
 
+type TemplatePreview = {
+    readonly version: number;
+    readonly language?: "R" | "python";
+    readonly entrypoint?: string;
+    readonly script: string | null;
+    readonly resolvedSlots: readonly { readonly name: string; readonly value: string; readonly source: string }[];
+    readonly missingSlots: readonly string[];
+};
+
+function formatSlotValue(value: unknown): string {
+    if (typeof value === "string") return value;
+    if (value === undefined) return "";
+    return JSON.stringify(value);
+}
+
+function stepSlotMap(step: PlanCardStepView): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const setting of step.grounding?.settings ?? []) {
+        out[setting.name] = setting.value;
+    }
+    return out;
+}
+
 /**
  * Plan detail surface inside the common detail pane:
  * - Topological layer list (`L1`, `L2`, ...) at every width with selectable steps.
@@ -181,7 +208,7 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
     const [caveatsOpen, setCaveatsOpen] = createSignal(false);
     const [approving, setApproving] = createSignal(false);
     const [approvalError, setApprovalError] = createSignal<string | null>(null);
-    const [templateCache, setTemplateCache] = createSignal<ReadonlyMap<string, TemplateDetail | "unavailable">>(new Map());
+    const [templateCache, setTemplateCache] = createSignal<ReadonlyMap<string, TemplatePreview | "unavailable">>(new Map());
 
     let scrollRef: ScrollBoxRenderable | null = null;
     const lifecycleGuard = { mounted: true };
@@ -240,28 +267,85 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
         return (id === null ? undefined : list.find((s) => s.id === id)) ?? list[0] ?? null;
     });
 
-    // Lazily fetch custom template body/slots using the exact pinned version (never querying custom catalog for knowledge refs).
+    // Lazily fetch pinned custom template entrypoint script and slot resolution (never rendering TEMPLATE.md as script).
     createEffect(() => {
+        const analysisId = props.analysisId;
         const step = selectedStep();
         if (step === null) return;
         const lookup = parseCustomTemplateLookup(step);
         if (lookup === null) return;
-        if (templateCache().has(lookup.key)) return;
+        const cacheKey = `${analysisId}:${lookup.key}:${step.id}`;
+        if (templateCache().has(cacheKey)) return;
         const guard = { active: true };
+        const isActive = (): boolean => guard.active;
         onCleanup(() => {
             guard.active = false;
         });
+        const opts = resolvedOpts();
+        const providedSlots = stepSlotMap(step);
         void (async () => {
-            const res = await resolvedOpts().loadTemplate(lookup.id, lookup.version);
-            if (!guard.active) return;
-            if (res.isOk()) {
-                const detail = res.value;
-                const versionMatches = detail.version === lookup.version;
-                const idMatches = detail.id === lookup.id;
-                setTemplateCache((prev) => new Map(prev).set(lookup.key, idMatches && versionMatches ? detail : "unavailable"));
-            } else {
-                setTemplateCache((prev) => new Map(prev).set(lookup.key, "unavailable"));
+            const meta = await opts.loadTemplate(lookup.id, lookup.version);
+            if (!isActive()) return;
+            if (meta.isErr() || meta.value.id !== lookup.id || meta.value.version !== lookup.version) {
+                setTemplateCache((prev) => new Map(prev).set(cacheKey, "unavailable"));
+                return;
             }
+            const detail = meta.value;
+            const rendered = await opts.renderTemplate({
+                target: lookup.key,
+                version: lookup.version,
+                analysis: analysisId,
+                slots: providedSlots,
+            });
+            if (!isActive()) return;
+            if (rendered.isOk() && rendered.value.ok) {
+                const value = rendered.value;
+                setTemplateCache((prev) =>
+                    new Map(prev).set(cacheKey, {
+                        version: detail.version,
+                        language: value.language,
+                        entrypoint: value.entrypoint,
+                        script: value.script,
+                        resolvedSlots: value.slots.map((slot) => ({
+                            name: slot.name,
+                            value: formatSlotValue(slot.value),
+                            source: slot.source,
+                        })),
+                        missingSlots: [],
+                    }),
+                );
+                return;
+            }
+            const missingSlots: string[] = [];
+            if (rendered.isOk() && !rendered.value.ok) {
+                for (const issue of rendered.value.issues) {
+                    const name = issue.slot ?? issue.field;
+                    const reason = issue.message ?? issue.reason ?? "missing";
+                    missingSlots.push(name !== undefined && name !== "" ? `${name}: ${reason}` : reason);
+                }
+            }
+            let script: string | null = null;
+            if (detail.entrypoint !== undefined && detail.entrypoint !== "") {
+                const fileRes = await opts.loadTemplateFile(lookup.id, detail.entrypoint, lookup.version);
+                if (!isActive()) return;
+                if (fileRes.isOk() && fileRes.value.id === lookup.id && fileRes.value.version === lookup.version) {
+                    script = fileRes.value.content;
+                }
+            }
+            setTemplateCache((prev) =>
+                new Map(prev).set(cacheKey, {
+                    version: detail.version,
+                    language: detail.language,
+                    entrypoint: detail.entrypoint,
+                    script,
+                    resolvedSlots: (step.grounding?.settings ?? []).map((setting) => ({
+                        name: setting.name,
+                        value: setting.value,
+                        source: setting.source,
+                    })),
+                    missingSlots,
+                }),
+            );
         })();
     });
 
@@ -344,6 +428,9 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
         } else {
             const conflict = parseApprovalConflict(result.error);
             if (conflict !== null) {
+                if (conflict.reason === "superseded") {
+                    setLoadState((prev) => (prev.kind === "loaded" ? { ...prev, view: { ...prev.view, supersededBy: conflict.supersededBy } } : prev));
+                }
                 setApprovalError(describePlanApprovalConflict(conflict));
             } else {
                 setApprovalError(`Could not start run: ${describeClientError(result.error)}`);
@@ -373,8 +460,9 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
                 run: () => {
                     const life = lifecycle();
                     if (life?.kind === "launched") props.onOpenRun(life.latestRunId, title());
+                    else if (life?.kind === "superseded") props.onOpenPlan(life.supersededBy);
                 },
-                desc: "Open run",
+                desc: "Open run or newer plan",
                 group: "Plan",
             },
             {
@@ -520,18 +608,31 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
                     const tplRef = (): string | null => stepTemplateRef(step());
                     const tplSource = (): "custom" | "knowledge" | null => stepTemplateSource(step());
                     const customLookup = (): CustomTemplateLookup | null => parseCustomTemplateLookup(step());
-                    const loadedTemplate = (): TemplateDetail | null => {
+                    const templateCacheKey = (): string | null => {
                         const lookup = customLookup();
-                        if (lookup === null) return null;
-                        const entry = templateCache().get(lookup.key);
+                        return lookup === null ? null : `${props.analysisId}:${lookup.key}:${step().id}`;
+                    };
+                    const loadedTemplate = (): TemplatePreview | null => {
+                        const key = templateCacheKey();
+                        if (key === null) return null;
+                        const entry = templateCache().get(key);
                         return entry !== undefined && entry !== "unavailable" ? entry : null;
                     };
                     const templatePreviewUnavailable = (): boolean => {
                         const ref = tplRef();
                         if (ref === null) return false;
-                        const lookup = customLookup();
-                        if (lookup === null) return true;
-                        return templateCache().get(lookup.key) === "unavailable";
+                        const key = templateCacheKey();
+                        if (key === null) return true;
+                        return templateCache().get(key) === "unavailable";
+                    };
+                    const shownSlots = (): readonly { readonly name: string; readonly value: string; readonly source: string }[] => {
+                        const preview = loadedTemplate();
+                        if (preview !== null && preview.resolvedSlots.length > 0) return preview.resolvedSlots;
+                        return (step().grounding?.settings ?? []).map((setting) => ({
+                            name: setting.name,
+                            value: setting.value,
+                            source: setting.source,
+                        }));
                     };
                     return (
                         <box flexDirection="column" border={["top"]} borderColor={theme().border} paddingTop={space.sm}>
@@ -564,9 +665,9 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
                                             <Fg role="tool">{ref()}</Fg>
                                             <Show when={tplSource()}>{(src: Accessor<"custom" | "knowledge">) => <Fg role="fgMuted">{` (${src()})`}</Fg>}</Show>
                                         </text>
-                                        <Show when={(step().grounding?.settings.length ?? 0) > 0}>
+                                        <Show when={shownSlots().length > 0}>
                                             <box flexDirection="column" paddingLeft={space.sm}>
-                                                <For each={step().grounding?.settings ?? []}>
+                                                <For each={shownSlots()}>
                                                     {(setting) => (
                                                         <text>
                                                             <Fg role="fgMuted">{`${setting.name} = `}</Fg>
@@ -579,10 +680,21 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
                                                 </For>
                                             </box>
                                         </Show>
+                                        <Show when={(loadedTemplate()?.missingSlots.length ?? 0) > 0}>
+                                            <box flexDirection="column" paddingLeft={space.sm}>
+                                                <For each={loadedTemplate()?.missingSlots ?? []}>
+                                                    {(missing) => (
+                                                        <text>
+                                                            <Fg role="warning">{`${GLYPHS.warning} Missing slot: ${missing}`}</Fg>
+                                                        </text>
+                                                    )}
+                                                </For>
+                                            </box>
+                                        </Show>
                                         <Show when={loadedTemplate()}>
-                                            {(detail: Accessor<TemplateDetail>) => {
+                                            {(preview: Accessor<TemplatePreview>) => {
                                                 const scriptLabel = (): string => {
-                                                    const d = detail();
+                                                    const d = preview();
                                                     const lang = d.language !== undefined ? ` (${d.language})` : "";
                                                     const ep = d.entrypoint !== undefined && d.entrypoint !== "" ? ` ${GLYPHS.middot} ${d.entrypoint}` : "";
                                                     return `Script v${d.version}${lang}${ep}`;
@@ -592,9 +704,20 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
                                                         <text>
                                                             <Fg role="fgMuted">{scriptLabel()}</Fg>
                                                         </text>
-                                                        <text>
-                                                            <Fg role="fg">{detail().body.split("\n").slice(0, 12).join("\n")}</Fg>
-                                                        </text>
+                                                        <Show
+                                                            when={preview().script}
+                                                            fallback={
+                                                                <text>
+                                                                    <Fg role="fgMuted">Entrypoint script unavailable for preview.</Fg>
+                                                                </text>
+                                                            }
+                                                        >
+                                                            {(script: Accessor<string>) => (
+                                                                <text>
+                                                                    <Fg role="fg">{script().split("\n").slice(0, 12).join("\n")}</Fg>
+                                                                </text>
+                                                            )}
+                                                        </Show>
                                                     </box>
                                                 );
                                             }}

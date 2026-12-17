@@ -76,6 +76,21 @@ describe("matchChord", () => {
         expect(matchChord({ key: "g", shift: true }, key("g"))).toBe(false);
         expect(matchChord({ key: "g" }, key("g", { shift: true }))).toBe(false);
     });
+
+    test("bare non-letter symbols match shifted and Kitty printable input through matchChord and dispatchKey", () => {
+        expect(matchChord({ key: "@" }, key("@"))).toBe(true);
+        expect(matchChord({ key: "@" }, key("@", { shift: true }))).toBe(true);
+        expect(matchChord({ key: "@" }, { ...key("2", { shift: true }), sequence: "@" })).toBe(true);
+        expect(matchChord({ key: "@" }, key("@", { ctrl: true }))).toBe(false);
+        createRoot((dispose) => {
+            let fired = 0;
+            useBindings(() => ({ mode: MODE_BASE, bindings: [{ chord: { key: "@" }, run: () => fired++ }] }));
+            expect(dispatchKey({ ...key("2", { shift: true }), sequence: "@" })).toBe(true);
+            expect(dispatchKey(key("@", { shift: true }))).toBe(true);
+            expect(fired).toBe(2);
+            dispose();
+        });
+    });
 });
 
 describe("dispatchKey arbitration", () => {

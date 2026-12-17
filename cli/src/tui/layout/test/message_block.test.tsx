@@ -5,7 +5,7 @@ import { createSignal } from "solid-js";
 import type { CompactionPart } from "@inflexa-ai/harness/contracts/index.js";
 
 import { GLYPHS } from "../../../lib/design_system.ts";
-import { agentNotificationLine, groupTurnParts, MessageBlock, resolvePlanLaunchedRunId } from "../message_block.tsx";
+import { agentNotificationLine, groupTurnParts, MessageBlock, referenceTokenOfEntry, resolvePlanLaunchedRunId } from "../message_block.tsx";
 import { WorkspaceContext } from "../../contexts/workspace.ts";
 import { buildWorkspace } from "../../../test_support/builders.ts";
 import { WithTerminalSize } from "../../../test_support/terminal_size.tsx";
@@ -427,5 +427,34 @@ describe("groupTurnParts turn-wide tool grouping", () => {
 
     test("resolvePlanLaunchedRunId returns undefined when no runs are loaded for that plan", () => {
         expect(resolvePlanLaunchedRunId("plan-not-launched")).toBeUndefined();
+    });
+
+    test("referenceTokenOfEntry preserves cross-analysis paths and canonical chart paths and skips unavailable rows", () => {
+        expect(referenceTokenOfEntry({ name: "counts.csv", target: { kind: "workspace-file", path: "/a2/counts.csv" } })).toBe("@file:/a2/counts.csv");
+        expect(
+            referenceTokenOfEntry(
+                { name: "Volcano Plot", target: { kind: "echart", presId: "pres-1", spec: {}, dataPath: "results/de.csv" } },
+                "presentations/pres-1.html",
+            ),
+        ).toBe("@file:presentations/pres-1.html");
+        expect(referenceTokenOfEntry({ name: "Volcano Plot", target: { kind: "echart", presId: "pres-1", spec: {}, dataPath: "results/de.csv" } })).toBe(
+            "@file:results/de.csv",
+        );
+        expect(referenceTokenOfEntry({ name: "Missing", target: { kind: "unavailable", reason: "deleted" } })).toBe("");
+    });
+
+    test("an interrupted (incomplete) tool call renders interrupted and does not suppress completed tool history", async () => {
+        const parts: Part[] = [
+            { type: "tool-call", toolCallId: "t1", toolName: "read_file", detail: "a.csv", outcome: "ok", durationMs: 120 },
+            { type: "tool-call", toolCallId: "t2", toolName: "run_r", detail: "qc.R", outcome: "incomplete" },
+        ];
+        const frame = await frameWith(
+            () => <MessageBlock index={1} role="assistant" interrupted={true} parts={parts} streamPartId={() => null} streamText={() => ""} />,
+            "Ran 1 tool",
+            { width: 80, height: 12 },
+        );
+        expect(frame).toContain("Ran 1 tool");
+        expect(frame).toContain("interrupted");
+        expect(frame).not.toContain("Running: run_r");
     });
 });

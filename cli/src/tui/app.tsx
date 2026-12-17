@@ -62,7 +62,7 @@ import { CommandPalette, runCommand } from "./components/command_palette.tsx";
 import { ResultsDialog } from "./components/dialog/results_dialog.tsx";
 import { ConfirmDialog } from "./components/dialog/confirm_dialog.tsx";
 import { FailedFlightDialog } from "./components/dialog/failed_flight_dialog.tsx";
-import { dialogPush, dialogClose, dialogIsOpen, dialogTop, DialogOverlay } from "./components/dialog/dialog_host.tsx";
+import { claimPendingDialogFocus, dialogPush, dialogClose, dialogIsOpen, dialogTop, DialogOverlay } from "./components/dialog/dialog_host.tsx";
 import {
     useKeymapRoot,
     useBindings,
@@ -919,6 +919,10 @@ export function App(props: AppProps): JSX.Element {
 
     const isWide = (): boolean => dims().width >= size.breakpointWide;
     const currentFocusTarget = (): Renderable | null => {
+        // Claim any pending pre-dialog app focus so opening a detail pane from the command palette
+        // cancels DialogOverlay's deferred refocus to chat and restores the real opener on Esc.
+        const fromDialog = claimPendingDialogFocus();
+        if (fromDialog !== null && fromDialog !== detailPaneRef) return fromDialog;
         const active = renderer.currentFocusedRenderable;
         if (active !== null && active !== detailPaneRef) return active;
         return composerFocused() ? textareaRef : scrollPaneRef;

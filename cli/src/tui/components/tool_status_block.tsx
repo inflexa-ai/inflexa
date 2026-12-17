@@ -40,7 +40,7 @@ export function summarizeToolGroup(calls: readonly ToolCallSummary[]): ToolGroup
     for (const call of calls) {
         if (call.status === "running") {
             running.push(call);
-        } else if (call.status === "error" || call.status === "denied" || call.status === "background") {
+        } else if (call.status === "error" || call.status === "denied" || call.status === "interrupted" || call.status === "background") {
             visible.push(call);
         } else {
             completed.push(call);
