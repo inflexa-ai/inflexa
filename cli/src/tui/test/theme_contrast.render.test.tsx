@@ -23,7 +23,11 @@ import { ActivityPanel } from "../layout/activity_panel.tsx";
 import { ThinkingBlock } from "../components/thinking_block.tsx";
 import { AnalogyReportBlock } from "../components/analogy_report_block.tsx";
 import { ToolBlock } from "../components/tool_block.tsx";
+import { ToolStatusBlock } from "../components/tool_status_block.tsx";
 import { Welcome } from "../components/welcome.tsx";
+import { PlanDetailPane } from "../layout/plan_detail_pane.tsx";
+import { RunDetailPane } from "../layout/run_detail_pane.tsx";
+import { okAsync } from "neverthrow";
 import {
     galleryRun,
     mockAskPrompts,
@@ -32,10 +36,14 @@ import {
     mockFileEdit,
     mockLongRun,
     mockPlanCard,
+    mockPlanView,
     mockRun,
     mockRunCard,
+    mockRunDetailOpts,
+    mockRunningRun,
     mockThinking,
     mockToolCall,
+    mockToolStatusCalls,
 } from "../layout/design_gallery_fixtures.ts";
 
 // End-to-end guard for RENDERED contrast. captureCharFrame() gives characters only, so it cannot see
@@ -328,7 +336,7 @@ const BLOCKS: BlockCase[] = [
             const plan = readPlanCard(mockPlanCard);
             return <PlanCardBlock planId={plan.planId} title={plan.title} steps={plan.steps} />;
         },
-        until: "8f21",
+        until: "Differential expression",
     },
     {
         name: "RunCardBlock",
@@ -359,6 +367,42 @@ const BLOCKS: BlockCase[] = [
         name: "ToolBlock (sub-agent activity)",
         node: () => <ToolBlock name="plan_analysis" status="running" activity="literature-reviewer: fetch_abstract" inlineStatus={true} />,
         until: "fetch_abstract",
+    },
+    {
+        name: "ToolStatusBlock",
+        node: () => <ToolStatusBlock calls={mockToolStatusCalls.withNotable} />,
+        until: "Ran 1 tool",
+    },
+    {
+        name: "PlanDetailPane",
+        node: () => (
+            <PlanDetailPane
+                analysisId="mock-analysis"
+                threadId="mock-thread"
+                planId="plan-8f21"
+                focusOnMount={false}
+                onOpenRun={noop}
+                onOpenPlan={noop}
+                onReference={noop}
+                opts={{ loadPlan: () => okAsync(mockPlanView), notify: noop }}
+            />
+        ),
+        until: "Differential expression",
+    },
+    {
+        name: "RunDetailPane",
+        node: () => (
+            <RunDetailPane
+                analysisId="mock-analysis"
+                runId={mockRunningRun.runId}
+                focusOnMount={false}
+                onConfirmCancel={noop}
+                onDiagnoseInChat={noop}
+                onReference={noop}
+                opts={mockRunDetailOpts}
+            />
+        ),
+        until: "fit-de-model",
     },
     {
         name: "ActivityPanel",
