@@ -464,6 +464,9 @@ function scriptVmLauncher(runtime: ScriptRuntime): VmLauncher {
     };
 }
 
+/** The launcher of the VM for a test of its transport: the start of the worker, the messages, and its end. */
+export const scriptVmLauncherForTest = scriptVmLauncher;
+
 /**
  * The failure of a script, for the metrics. The VM reports an exhausted heap as an error of the script, and a worker
  * past its V8 heap limit as a fault of the sandbox.
