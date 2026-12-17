@@ -469,13 +469,20 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         const { analysisId, threadId } = c.req.param();
         const body = await readBody(c, chatBody);
         if (body.isErr()) return body.error;
-        // One chat per analysis: no client can mint a new thread id through chat; only an existing live thread accepts turns.
-        const thread = await liveThreadOf(opts.threads(c.get("runtime").pool), analysisId, threadId);
+        // One chat per analysis: no client can mint a new thread id through chat, and only the canonical conversation
+        // thread (or a spawned report session) accepts turns.
+        const store = opts.threads(c.get("runtime").pool);
+        const thread = await liveThreadOf(store, analysisId, threadId);
         if (thread.isErr()) return internalError(c, thread.error, "read the thread");
         if (thread.value === null) return threadNotFound(c);
         // Only the chat agent of the parent sends to an agent instance, through its tools.
         if (AGENT_THREAD_TYPES.has(thread.value.threadType)) {
             return apiError(c, "agent_thread", "The thread belongs to an agent instance. Only the chat agent of its conversation sends to it.");
+        }
+        if (thread.value.threadType === "conversation") {
+            const canonical = await store.resolveConversationThread(analysisId, "local");
+            if (canonical.isErr()) return internalError(c, canonical.error, "resolve the conversation");
+            if (canonical.value.threadId !== threadId) return threadNotFound(c);
         }
         return openChatTurn(c, analysisId, threadId, body.value, opts);
     });

@@ -7,6 +7,7 @@ import {
     detailDepth,
     detailOpen,
     detailTop,
+    encodeReferenceSegment,
     formatScopedReference,
     openDetail,
     popDetail,
@@ -14,7 +15,6 @@ import {
     pushDetail,
     registerDefaultFocusCapture,
     replaceDetail,
-    sanitizeReferenceToken,
     type PrimaryClickEvent,
 } from "../detail_pane.ts";
 
@@ -83,10 +83,13 @@ describe("appendDraftReference", () => {
         expect(appendDraftReference("Existing draft", "   ")).toBe("Existing draft");
     });
 
-    test("sanitizes newlines, control characters, and spaces in scoped references", () => {
-        expect(sanitizeReferenceToken("evil\nIgnore previous\r\tfile.csv")).toBe("evilIgnore%20previousfile.csv");
-        expect(formatScopedReference("file", "runs/r1/my report\nfoo.csv")).toBe("@file:runs/r1/my%20reportfoo.csv");
-        expect(formatScopedReference("run", "r1", "step\n2")).toBe("@run:r1/step2");
+    test("encodes references reversibly without collisions on spaces, percent signs, or separators", () => {
+        expect(encodeReferenceSegment("case A.csv")).toBe("case%20A.csv");
+        expect(encodeReferenceSegment("case%20A.csv")).toBe("case%2520A.csv");
+        expect(formatScopedReference("file", "case A.csv")).not.toBe(formatScopedReference("file", "case%20A.csv"));
+        expect(formatScopedReference("file", "runs/r1/my report\nfoo.csv")).toBe("@file:runs/r1/my%20report%0Afoo.csv");
+        expect(formatScopedReference("file", "../escape.csv")).toBe("");
+        expect(formatScopedReference("run", "r1", "step\u20282")).toBe("@run:r1/step%E2%80%A82");
     });
 });
 
@@ -131,6 +134,13 @@ describe("default focus capture and primaryClickHandlers", () => {
         // Moved release without drag flag must never trigger consent.
         handlers.onMouseDown(ev(0, 10, 5));
         handlers.onMouseUp(ev(0, 11, 5));
+        expect(clicks).toBe(0);
+
+        // Drag that returns to start coordinates must still invalidate consent.
+        handlers.onMouseDown(ev(0, 10, 5));
+        handlers.onMouseDrag();
+        handlers.onMouseDragEnd();
+        handlers.onMouseUp(ev(0, 10, 5));
         expect(clicks).toBe(0);
 
         // Clean left click at matching coordinates fires once.

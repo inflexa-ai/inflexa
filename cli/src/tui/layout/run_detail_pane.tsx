@@ -26,11 +26,10 @@ import type { ThemeColors } from "../../lib/design_system.ts";
 import { isKnownPart } from "../../modules/harness/chat_printer.ts";
 import { describePausedWait } from "../../lib/pause_words.ts";
 import { formatTokenFigureLabelled, NOT_REPORTED } from "../../lib/usage_format.ts";
-import { Bold, Fg } from "../components/emphasis.tsx";
-import { runDecisionLines } from "../components/dialog/run_detail_dialog.tsx";
+import { Bold, Fg, PrimaryAction } from "../components/emphasis.tsx";
 import { DetailScrollBody } from "../components/scroll_pane.tsx";
 import { openArtifact } from "../hooks/artifacts.ts";
-import { formatScopedReference, primaryClickHandlers } from "../hooks/detail_pane.ts";
+import { formatScopedReference } from "../hooks/detail_pane.ts";
 import { notify } from "../hooks/notice.ts";
 import { pausedRunOf, pauseWordOf, refreshPausedWork } from "../hooks/pauses.ts";
 import { absTimeShort, idTail, pollTicks, relAge, runLabelOf, runMark, runsSnapshot, RUN_STATUS_TERMINAL, shortRunName } from "../hooks/sidebar_live.ts";
@@ -38,6 +37,34 @@ import { KEYS, MODE_BASE, useBindings } from "../keymap.ts";
 import { theme, type Notice } from "../theme.ts";
 
 type StepMethods = RunMethodsView["steps"][number]["methods"];
+type RunDecision = RunDecisionList["decisions"][number];
+
+const decisionTextOf = (value: RunDecision["detail"][string] | undefined): string | undefined => (typeof value === "string" ? value : undefined);
+
+function departureText(detail: RunDecision["detail"]): string {
+    return `${decisionTextOf(detail.setting) ?? "a setting"} = ${decisionTextOf(detail.value) ?? "?"} (${decisionTextOf(detail.reason) ?? "no reason"})`;
+}
+
+/**
+ * The lines of the decisions that changed what the plan says: each departure of the run agent from the plan, and each
+ * fallback that applied because nobody answered an ask.
+ */
+export function runDecisionLines(decisions: readonly RunDecision[]): string[] {
+    const lines = decisions.flatMap((decision): string[] => {
+        const step = decision.stepId === null ? "" : ` ${decision.stepId}`;
+        switch (decision.kind) {
+            case "departure":
+                return [`departure${step}: ${departureText(decision.detail)}`];
+            case "fallback_applied":
+                return [
+                    `fallback${step}, nobody answered: ${decisionTextOf(decision.detail.kind) === "answer" ? (decisionTextOf(decision.detail.text) ?? "?") : "accept the blocker"}`,
+                ];
+            default:
+                return [];
+        }
+    });
+    return lines.length === 0 ? [] : ["decisions of the run agent", ...lines.map((line) => `  ${line}`)];
+}
 
 /** Injectable server/UI operations for {@link RunsListPane} and {@link RunDetailPane}. */
 export type RunDetailOpts = {
@@ -218,6 +245,9 @@ function runDurationLabel(run: RunSummary): string {
 /** Extract a safe live log line from a run stream part (never returning step summaries per deviations.md #4). */
 function stepLogFromPart(part: ChatPart): { readonly stepId: string; readonly line: string } | null {
     if (!isKnownPart(part)) return null;
+    if (part.type === "data-activity-entry") {
+        return { stepId: part.stepId, line: `${part.phase}: ${part.activity}` };
+    }
     if (part.type === "data-step-activity") {
         return { stepId: part.stepId, line: `${part.phase}: ${part.activity}` };
     }
@@ -427,34 +457,23 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
         lifecycleGuard.mounted = false;
     });
     let activeScopeKey: string | null = null;
+    let scopeGeneration = 0;
+    let pollInFlight: { readonly scopeKey: string; readonly startedAt: number } | null = null;
+    let replayedLogsScope: string | null = null;
+    const POLL_BOUND_MS = 15_000;
 
-    // Fetch run detail initially and refresh on pollTicks while running, resetting on scope change and preserving selectedStepId on same-run polls.
-    createEffect(() => {
-        const analysisId = props.analysisId;
-        const runId = props.runId;
-        const scopeKey = `${analysisId}:${runId}`;
-        const scopeChanged = activeScopeKey !== scopeKey;
-        const tick = pollTicks();
-        if (scopeChanged) {
-            activeScopeKey = scopeKey;
-            setLoadState({ kind: "loading" });
-            setMethodsByStep(new Map());
-            setDecisionLines([]);
-            setFilesByStep(new Map());
-            setStepLogs(new Map());
-            setSelectedStepId(props.initialStepId ?? null);
-            setActionBusy(false);
+    function fetchRunSnapshot(analysisId: string, runId: string, scopeKey: string, scopeChanged: boolean): void {
+        const now = Date.now();
+        if (!scopeChanged && pollInFlight !== null && pollInFlight.scopeKey === scopeKey && now - pollInFlight.startedAt < POLL_BOUND_MS) {
+            return;
         }
-        // Untrack previous state so writing `setLoadState` inside the fetch does not re-trigger this effect.
-        const prev = untrack(loadState);
-        if (!scopeChanged && tick > 0 && prev.kind === "loaded" && RUN_STATUS_TERMINAL[prev.detail.status]) return;
-        const guard = { active: true };
-        onCleanup(() => {
-            guard.active = false;
-        });
+        const gen = scopeGeneration;
+        const claim = { scopeKey, startedAt: now };
+        pollInFlight = claim;
         void (async () => {
             const res = await resolvedOpts().loadRun(analysisId, runId);
-            if (!guard.active) return;
+            if (pollInFlight === claim) pollInFlight = null;
+            if (!isMounted() || gen !== scopeGeneration) return;
             if (res.isOk()) {
                 const detail = res.value;
                 setLoadState({ kind: "loaded", detail });
@@ -476,6 +495,36 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
                 }
             }
         })();
+    }
+
+    // Initial load & full reset whenever (analysisId, runId) changes.
+    createEffect(() => {
+        const analysisId = props.analysisId;
+        const runId = props.runId;
+        const scopeKey = `${analysisId}:${runId}`;
+        activeScopeKey = scopeKey;
+        scopeGeneration += 1;
+        pollInFlight = null;
+        replayedLogsScope = null;
+        setLoadState({ kind: "loading" });
+        setMethodsByStep(new Map());
+        setDecisionLines([]);
+        setFilesByStep(new Map());
+        setStepLogs(new Map());
+        setSelectedStepId(props.initialStepId ?? null);
+        setActionBusy(false);
+        fetchRunSnapshot(analysisId, runId, scopeKey, true);
+    });
+
+    // Bounded poll refresh for live runs without canceling an already in-flight response.
+    createEffect(() => {
+        const tick = pollTicks();
+        if (tick === 0) return;
+        const analysisId = props.analysisId;
+        const runId = props.runId;
+        const prev = untrack(loadState);
+        if (prev.kind === "loaded" && RUN_STATUS_TERMINAL[prev.detail.status]) return;
+        fetchRunSnapshot(analysisId, runId, `${analysisId}:${runId}`, false);
     });
 
     // Fetch methods & decisions for the run.
@@ -502,38 +551,45 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
         })();
     });
 
-    // Live run stream while running: appends step logs without mutating selection.
+    // Live run stream while running, or one-shot persisted activity replay when Logs is opened on a finished run.
     const isRunning = createMemo((): boolean => {
         const s = loadState();
         return s.kind === "loaded" && !RUN_STATUS_TERMINAL[s.detail.status];
     });
+    const shouldLoadLogs = createMemo((): boolean => {
+        const s = loadState();
+        if (s.kind !== "loaded") return false;
+        if (!RUN_STATUS_TERMINAL[s.detail.status]) return true;
+        return logsOpen();
+    });
 
     createEffect(() => {
-        if (!isRunning()) return;
+        if (!shouldLoadLogs()) return;
         const analysisId = props.analysisId;
         const runId = props.runId;
+        const scopeKey = `${analysisId}:${runId}`;
+        if (!isRunning() && replayedLogsScope === scopeKey) return;
+        if (!isRunning()) replayedLogsScope = scopeKey;
         const controller = new AbortController();
+        const isAborted = (): boolean => controller.signal.aborted;
         onCleanup(() => controller.abort());
-        void resolvedOpts()
-            .streamRun(analysisId, runId, controller.signal)
-            .match(
-                async (gen) => {
-                    for await (const item of gen) {
-                        if (controller.signal.aborted) break;
-                        if (item.isErr()) break;
-                        const entry = stepLogFromPart(item.value);
-                        if (entry !== null) {
-                            setStepLogs((prev) => {
-                                const next = new Map(prev);
-                                const existing = next.get(entry.stepId) ?? [];
-                                next.set(entry.stepId, [...existing.slice(-29), entry.line]);
-                                return next;
-                            });
-                        }
-                    }
-                },
-                () => undefined,
-            );
+        void (async () => {
+            const opened = await resolvedOpts().streamRun(analysisId, runId, controller.signal);
+            if (isAborted() || opened.isErr()) return;
+            for await (const item of opened.value) {
+                if (isAborted()) break;
+                if (item.isErr()) break;
+                const entry = stepLogFromPart(item.value);
+                if (entry !== null) {
+                    setStepLogs((prev) => {
+                        const next = new Map(prev);
+                        const existing = next.get(entry.stepId) ?? [];
+                        next.set(entry.stepId, [...existing.slice(-29), entry.line]);
+                        return next;
+                    });
+                }
+            }
+        })();
     });
 
     const detail = (): RunDetail | null => {
@@ -804,59 +860,19 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
                             {/* Direct recovery & reference actions */}
                             <box flexDirection="row" gap={space.md} paddingBottom={space.sm}>
                                 <Show when={paused() !== undefined}>
-                                    {(() => {
-                                        const resumeClick = primaryClickHandlers(() => void handleResume());
-                                        const holdClick = primaryClickHandlers(() => void handleHold());
-                                        return (
-                                            <>
-                                                <text selectable={false} onMouseDown={resumeClick.onMouseDown} onMouseUp={resumeClick.onMouseUp}>
-                                                    <Fg role="success">[r] Resume</Fg>
-                                                </text>
-                                                <text selectable={false} onMouseDown={holdClick.onMouseDown} onMouseUp={holdClick.onMouseUp}>
-                                                    <Fg role="warning">[h] Hold</Fg>
-                                                </text>
-                                            </>
-                                        );
-                                    })()}
+                                    <PrimaryAction role="success" label="[r] Resume" onActivate={() => void handleResume()} />
+                                    <PrimaryAction role="warning" label="[h] Hold" onActivate={() => void handleHold()} />
                                 </Show>
                                 <Show when={openAsk() !== undefined && props.onAnswerRunAsk !== undefined}>
-                                    {(() => {
-                                        const click = primaryClickHandlers(handleAnswerAsk);
-                                        return (
-                                            <text selectable={false} onMouseDown={click.onMouseDown} onMouseUp={click.onMouseUp}>
-                                                <Fg role="accent">[a] Answer</Fg>
-                                            </text>
-                                        );
-                                    })()}
+                                    <PrimaryAction role="accent" label="[a] Answer" onActivate={handleAnswerAsk} />
                                 </Show>
                                 <Show when={!RUN_STATUS_TERMINAL[d().status]}>
-                                    {(() => {
-                                        const click = primaryClickHandlers(handleCancel);
-                                        return (
-                                            <text selectable={false} onMouseDown={click.onMouseDown} onMouseUp={click.onMouseUp}>
-                                                <Fg role="error">[c] Cancel</Fg>
-                                            </text>
-                                        );
-                                    })()}
+                                    <PrimaryAction role="error" label="[c] Cancel" onActivate={handleCancel} />
                                 </Show>
                                 <Show when={canDiagnose()}>
-                                    {(() => {
-                                        const click = primaryClickHandlers(handleDiagnose);
-                                        return (
-                                            <text selectable={false} onMouseDown={click.onMouseDown} onMouseUp={click.onMouseUp}>
-                                                <Fg role="accent">[d] Diagnose / Retry in chat</Fg>
-                                            </text>
-                                        );
-                                    })()}
+                                    <PrimaryAction role="accent" label="[d] Diagnose / Retry in chat" onActivate={handleDiagnose} />
                                 </Show>
-                                {(() => {
-                                    const click = primaryClickHandlers(handleReference);
-                                    return (
-                                        <text selectable={false} onMouseDown={click.onMouseDown} onMouseUp={click.onMouseUp}>
-                                            <Fg role="fgMuted">[@] Reference</Fg>
-                                        </text>
-                                    );
-                                })()}
+                                <PrimaryAction role="fgMuted" label="[@] Reference" onActivate={handleReference} />
                             </box>
 
                             {/* Step groups */}
@@ -974,28 +990,23 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
                                                         <Fg role="fgMuted">{`Files (${selectedStepFiles().length})`}</Fg>
                                                     </text>
                                                     <For each={selectedStepFiles()}>
-                                                        {(file) => {
-                                                            const openClick = primaryClickHandlers(() => resolvedOpts().openFile(props.analysisId, file));
-                                                            const refClick = primaryClickHandlers(() => {
-                                                                const ref = formatScopedReference("file", file.path);
-                                                                if (ref !== "") props.onReference(ref);
-                                                            });
-                                                            return (
-                                                                <box flexDirection="row" gap={space.sm}>
-                                                                    <text
-                                                                        selectable={false}
-                                                                        onMouseDown={openClick.onMouseDown}
-                                                                        onMouseUp={openClick.onMouseUp}
-                                                                    >
-                                                                        <Fg role="accent">{`  ${GLYPHS.arrowUpRight} `}</Fg>
-                                                                        <Fg role="fg">{file.path}</Fg>
-                                                                    </text>
-                                                                    <text selectable={false} onMouseDown={refClick.onMouseDown} onMouseUp={refClick.onMouseUp}>
-                                                                        <Fg role="fgMuted">[@]</Fg>
-                                                                    </text>
-                                                                </box>
-                                                            );
-                                                        }}
+                                                        {(file) => (
+                                                            <box flexDirection="row" gap={space.sm}>
+                                                                <PrimaryAction
+                                                                    role="accent"
+                                                                    label={`  ${GLYPHS.arrowUpRight} ${file.path}`}
+                                                                    onActivate={() => resolvedOpts().openFile(props.analysisId, file)}
+                                                                />
+                                                                <PrimaryAction
+                                                                    role="fgMuted"
+                                                                    label="[@]"
+                                                                    onActivate={() => {
+                                                                        const ref = formatScopedReference("file", file.path);
+                                                                        if (ref !== "") props.onReference(ref);
+                                                                    }}
+                                                                />
+                                                            </box>
+                                                        )}
                                                     </For>
                                                 </box>
                                             </Show>

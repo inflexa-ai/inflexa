@@ -75,6 +75,8 @@ export type ThreadOpts = {
     readonly getThread: (analysisId: string, threadId: string) => ResultAsync<ThreadSummary | null, ClientError>;
     /** Raise a transient toast. Real: {@link notify}. Injected so the degrade path is observable. */
     readonly notify: (notice: Notice) => void;
+    /** Delay before retrying a failed conversation lookup (default 2000 ms). */
+    readonly retryDelayMs?: number;
 };
 
 /**
@@ -205,22 +207,10 @@ export function publishThreadRow(threadId: string, row: ThreadSummary | null): v
     setThreadState({ kind: "loaded", thread: row, parent: carried });
 }
 
-// The analysis whose ready-edge resolution is in flight, so a repaint between the effect firing and
-// its listing resolving cannot start a second one — two mints would race and the loser's id would be
-// silently replaced. Cleared by the resolution that OWNS it (see `clearResolutionOf`).
+// The analysis whose ready-edge resolution is in flight, so a repaint or boot flap between the effect
+// firing and its lookup resolving cannot start a second one — two requests would race and waste work.
+// Cleared only by the resolution that OWNS it (see `clearResolutionOf`).
 let resolvingForAnalysisId: string | null = null;
-
-/**
- * Release the in-flight marker only if it still names this resolution's analysis.
- *
- * An unconditional clear would let a settling resolution for analysis A drop a marker that a later
- * effect run had since re-taken for analysis B, re-opening the double-mint this marker exists to
- * close. Today nothing reaches that interleaving — the scope is never left unbound while `ready`,
- * because the open of an analysis under `ready` resolves a non-null id (`resolveThreadId`), so every
- * `openSession` under `ready` binds one and the effect short-circuits. That invariant lives in other
- * flows and is not this one's to assume: making the release conditional costs a comparison and
- * removes the dependency outright.
- */
 function clearResolutionOf(analysisId: string): void {
     if (resolvingForAnalysisId === analysisId) resolvingForAnalysisId = null;
 }
@@ -243,32 +233,60 @@ function clearResolutionOf(analysisId: string): void {
  */
 export function watchOpenThread(workspace: Workspace, opts: ThreadOpts = DEFAULT_THREAD_OPTS): void {
     const [bindRetryTick, setBindRetryTick] = createSignal(0);
+    // Scoped to the watcher root (not the inner effect) so a boot flap while a lookup is in flight
+    // never aborts the retry timer and strands the chat disconnected.
+    const watcherController = new AbortController();
+    let retryTimerController: AbortController | null = null;
+    const cancelRetryTimer = (): void => {
+        retryTimerController?.abort();
+        retryTimerController = null;
+    };
+    const scheduleRetry = (analysisId: string): void => {
+        if (watcherController.signal.aborted) return;
+        const open = workspace.analysis;
+        if (!open || open.id !== analysisId || workspace.sessionId !== null) return;
+        cancelRetryTimer();
+        const timer = new AbortController();
+        retryTimerController = timer;
+        const delayMs = opts.retryDelayMs ?? 2000;
+        void wait(delayMs, undefined, { signal: timer.signal }).then(
+            () => {
+                if (watcherController.signal.aborted || timer.signal.aborted) return;
+                retryTimerController = null;
+                const current = workspace.analysis;
+                if (current && current.id === analysisId && workspace.sessionId === null) {
+                    setBindRetryTick((n) => n + 1);
+                }
+            },
+            () => undefined,
+        );
+    };
+    onCleanup(() => {
+        watcherController.abort();
+        cancelRetryTimer();
+        const open = workspace.analysis;
+        if (open) clearResolutionOf(open.id);
+    });
 
     createEffect(() => {
         bindRetryTick();
         const phase = bootState().phase;
         const analysis = workspace.analysis;
         const bound = workspace.sessionId;
-        if (phase !== "ready" || !analysis || bound !== null) return;
-        if (resolvingForAnalysisId === analysis.id) return;
+        if (phase !== "ready" || !analysis || bound !== null) {
+            if (bound !== null || !analysis) cancelRetryTimer();
+            return;
+        }
         const analysisId = analysis.id;
-        const controller = new AbortController();
-        onCleanup(() => controller.abort());
-        const scheduleRetry = (): void => {
-            if (controller.signal.aborted) return;
-            void wait(2000, undefined, { signal: controller.signal }).then(
-                () => {
-                    if (!controller.signal.aborted) setBindRetryTick((n) => n + 1);
-                },
-                () => undefined,
-            );
-        };
+        if (resolvingForAnalysisId === analysisId) return;
+        cancelRetryTimer();
         resolvingForAnalysisId = analysisId;
         void resolveThreadId(analysisId, opts).then(
             (resolved) => {
                 clearResolutionOf(analysisId);
+                if (watcherController.signal.aborted) return;
                 if (resolved === null) {
-                    scheduleRetry();
+                    scheduleRetry(analysisId);
                     return;
                 }
                 const open = workspace.analysis;
@@ -277,7 +295,8 @@ export function watchOpenThread(workspace: Workspace, opts: ThreadOpts = DEFAULT
             },
             () => {
                 clearResolutionOf(analysisId);
-                scheduleRetry();
+                if (watcherController.signal.aborted) return;
+                scheduleRetry(analysisId);
             },
         );
     });

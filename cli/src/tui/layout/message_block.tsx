@@ -418,13 +418,39 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
     };
     // Compaction runs quietly behind the scenes — hide compaction-only system messages completely.
     const compactionOnly = (): boolean => props.role === "system" && props.parts.length > 0 && props.parts.every((part) => part.type === "data-compaction");
-    // A part object never changes in place: each edit of the store gives a fresh object, which `<For>`
-    // mounts as a new item. Thus a card reads its part through the shared reader one time, here.
-    const nestedByCall = (): ReadonlyMap<string, NestedCalls> => nestedCallsByCall(props.parts);
+    // A part object never changes in place: cache wrapper objects by part reference so `<For>` never
+    // remounts unchanged cards (which would re-trigger artifact resolution) when later stream parts arrive.
+    const nestedByCall = createMemo((): ReadonlyMap<string, NestedCalls> => nestedCallsByCall(props.parts));
     // A card that repeats an earlier card of the turn shows less, or nothing. See the harness rule of each one.
     const repeatedPlans = createMemo(() => repeatedPlanIndexes(props.parts));
     const supersededFiles = createMemo(() => supersededFileReferences(props.parts));
-    const renderItems = createMemo((): TurnRenderItem[] => groupTurnParts(props.parts));
+    const toolSentinel = { kind: "tools" as const };
+    const groupedParts = createMemo((): readonly TurnRenderItem[] => groupTurnParts(props.parts));
+    // Cache wrappers by `(index, part)` so `<For>` never remounts unchanged cards when later parts append,
+    // while still keeping distinct wrappers if the same part object appears at two different positions.
+    const partWrappers = new Map<number, { readonly kind: "part"; readonly part: Part; readonly index: number }>();
+    const turnToolCalls = createMemo((): readonly LiveToolCallPart[] => {
+        for (const item of groupedParts()) {
+            if (item.kind === "tools") return item.calls;
+        }
+        return [];
+    });
+    const renderItems = createMemo((): readonly ({ readonly kind: "tools" } | { readonly kind: "part"; readonly part: Part; readonly index: number })[] => {
+        const liveIndexes = new Set<number>();
+        const out = groupedParts().map((item) => {
+            if (item.kind === "tools") return toolSentinel;
+            liveIndexes.add(item.index);
+            const cached = partWrappers.get(item.index);
+            if (cached !== undefined && cached.part === item.part) return cached;
+            const fresh = { kind: "part" as const, part: item.part, index: item.index };
+            partWrappers.set(item.index, fresh);
+            return fresh;
+        });
+        for (const key of partWrappers.keys()) {
+            if (!liveIndexes.has(key)) partWrappers.delete(key);
+        }
+        return out;
+    });
     const toolSummaryOf = (part: LiveToolCallPart): ToolCallSummary => ({
         toolCallId: part.toolCallId,
         name: part.toolName,
@@ -446,7 +472,7 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
         <For each={renderItems()}>
             {(item): JSX.Element => {
                 if (item.kind === "tools") {
-                    return <ToolStatusBlock calls={item.calls.map(toolSummaryOf)} />;
+                    return <ToolStatusBlock calls={turnToolCalls().map(toolSummaryOf)} />;
                 }
                 const part = item.part;
                 const index = (): number => item.index;

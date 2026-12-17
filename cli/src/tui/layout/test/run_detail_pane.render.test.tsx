@@ -1,16 +1,18 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { parseColor } from "@opentui/core";
 import { testRender } from "@opentui/solid";
-import { errAsync, okAsync } from "neverthrow";
+import { errAsync, ok, okAsync } from "neverthrow";
 
 import type { PausedWork } from "../../../api/paused_work.ts";
 import type { RunDetail } from "../../../api/runs.ts";
 import type { ClientError } from "../../../client/api.ts";
 import { DEFAULT_THEME_ID, GLYPHS, themes } from "../../../lib/design_system.ts";
+import { streamOf } from "../../../test_support/stream.ts";
 import { spanFg } from "../../../test_support/tui.ts";
 import { setTheme } from "../../theme.ts";
 import { useKeymapRoot } from "../../keymap.ts";
-import { groupRunSteps, joinRunSteps, RunDetailPane, type RunDetailOpts } from "../run_detail_pane.tsx";
+import { groupRunSteps, joinRunSteps, runDecisionLines, RunDetailPane, type RunDetailOpts } from "../run_detail_pane.tsx";
+import { mockRunDecisions } from "../design_gallery_fixtures.ts";
 
 const LIGHT = "github-light";
 
@@ -338,5 +340,72 @@ describe("RunDetailPane", () => {
         } finally {
             setup.renderer.destroy();
         }
+    });
+
+    test("replays persisted data-activity-entry logs on demand when Logs is expanded on a finished run", async () => {
+        let streamOpens = 0;
+        const setup = await testRender(
+            () => {
+                useKeymapRoot();
+                return (
+                    <RunDetailPane
+                        analysisId="a1"
+                        runId="run-done"
+                        initialStepId="s1"
+                        onConfirmCancel={() => undefined}
+                        onDiagnoseInChat={() => undefined}
+                        onReference={() => undefined}
+                        opts={makeOpts({
+                            loadRun: () => okAsync(sampleRunDetail({ runId: "run-done", status: "completed" })),
+                            streamRun: () => {
+                                streamOpens += 1;
+                                return okAsync(
+                                    streamOf([
+                                        ok({
+                                            type: "data-activity-entry" as const,
+                                            id: "ae-1",
+                                            runId: "run-done",
+                                            stepId: "s1",
+                                            phase: "executing" as const,
+                                            activity: "Ran FastQC on 12 libraries",
+                                            at: "2026-12-17T10:00:10.000Z",
+                                        }),
+                                    ]),
+                                );
+                            },
+                        })}
+                    />
+                );
+            },
+            { width: 95, height: 32 },
+        );
+        try {
+            await Promise.sleep(20);
+            await setup.renderOnce();
+            // Finished run does not stream while Logs stays collapsed.
+            expect(streamOpens).toBe(0);
+            setup.mockInput.pressKey("l");
+            await Promise.sleep(25);
+            await setup.renderOnce();
+            expect(streamOpens).toBe(1);
+            expect(setup.captureCharFrame()).toContain("Ran FastQC on 12 libraries");
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+});
+
+describe("runDecisionLines", () => {
+    test("gives the departures and the fallbacks that applied, under one heading, and no ask", () => {
+        expect(runDecisionLines(mockRunDecisions.decisions)).toEqual([
+            "decisions of the run agent",
+            "  fallback deseq2, nobody answered: Use the column run_date.",
+            "  departure pathway: minimum gene set size = 10 (The brief permits a smaller set for a small cohort.)",
+        ]);
+    });
+
+    test("a run with no departure and no applied fallback gives no line", () => {
+        expect(runDecisionLines([])).toEqual([]);
+        expect(runDecisionLines(mockRunDecisions.decisions.slice(0, 1))).toEqual([]);
     });
 });

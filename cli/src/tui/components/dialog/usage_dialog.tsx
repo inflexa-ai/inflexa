@@ -199,7 +199,7 @@ export type UsageDialogProps = {
     analysisName: string | null;
     /**
      * Read the whole snapshot — called ONCE, in the component body, because this is a point-in-time
-     * view (the same contract `RunDetailDialog` gives its run row). The caller reads the server before it
+     * view. The caller reads the server before it
      * opens the dialog. An `Err` renders the unavailable state INSIDE the dialog: a failed read must
      * never be the reason a dialog refuses to open.
      */
