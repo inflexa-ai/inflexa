@@ -256,6 +256,7 @@ const ItemStateRowSchema = z.object({
     kind: z.string().nullable(),
     taken_by_turn: z.string().nullable(),
     text: z.string().nullable(),
+    references: z.json().nullable(),
     withdrawn_cause: z.enum(["stop", "host", "refused", "failed_open"]).nullable(),
 });
 
@@ -268,6 +269,7 @@ export type ItemState = {
     readonly takenByTurn?: string;
     /** The text of a message. Absent for a notification. */
     readonly text?: string;
+    readonly references?: unknown;
     /** Who withdrew a withdrawn item. Absent for an item withdrawn before the cause existed. */
     readonly withdrawnCause?: WithdrawCause;
 };
@@ -276,7 +278,8 @@ export type ItemState = {
 export function readItemState(pool: Querier, itemId: string): ResultAsync<ItemState | null, DbError> {
     return tryQuery("inbox.readItemState", async () => {
         const { rows } = await pool.query(
-            `SELECT ids.thread_id, items.state, items.kind, items.taken_by_turn, items.payload->>'text' AS text, items.withdrawn_cause
+            `SELECT ids.thread_id, items.state, items.kind, items.taken_by_turn, items.payload->>'text' AS text,
+                    items.payload->'references' AS references, items.withdrawn_cause
                FROM cortex_inbox_item_ids ids LEFT JOIN cortex_inbox_items items ON items.item_id = ids.item_id
               WHERE ids.item_id = $1`,
             [itemId],
@@ -290,6 +293,7 @@ export function readItemState(pool: Querier, itemId: string): ResultAsync<ItemSt
             kind: row.kind ?? undefined,
             takenByTurn: row.taken_by_turn ?? undefined,
             text: row.text ?? undefined,
+            references: row.references ?? undefined,
             withdrawnCause: row.withdrawn_cause ?? undefined,
         };
     });

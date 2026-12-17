@@ -61,6 +61,7 @@ import { indexTheFilesOfTheProjects } from "./20261216120500_index_the_files_of_
 import { keepTheEndOfAnAttemptOfASourceProfile } from "./20261216120600_keep_the_end_of_an_attempt_of_a_source_profile.js";
 import { addTheMemoryModuleTables } from "./20261217120000_add_the_memory_module_tables.js";
 import { renameSourcesToIndexRoots } from "./20261217130000_rename_sources_to_index_roots.js";
+import { linkRetriedRuns } from "./20261217140000_link_retried_runs.js";
 
 /** What a host gives the migrations of the state tables. */
 export type CortexStateOpts = {
@@ -128,5 +129,6 @@ export function cortexMigrations(logger: Logger, opts: CortexStateOpts = {}): Re
         "20261216120600_keep_the_end_of_an_attempt_of_a_source_profile": keepTheEndOfAnAttemptOfASourceProfile,
         "20261217120000_add_the_memory_module_tables": addTheMemoryModuleTables,
         "20261217130000_rename_sources_to_index_roots": renameSourcesToIndexRoots,
+        "20261217140000_link_retried_runs": linkRetriedRuns,
     };
 }

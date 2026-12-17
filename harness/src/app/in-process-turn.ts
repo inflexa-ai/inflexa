@@ -78,9 +78,11 @@ export async function openInProcessTurn(
         agent: agent.value,
         run: (run) => {
             const author = run.author === undefined ? {} : { author: run.author };
+            const references = ready.references === undefined ? {} : { references: ready.references };
             const recorder = createConversationDisplayRecorder({
                 userText: userTextOf(ready.userMessage),
                 ...author,
+                ...references,
                 agentId: agent.value.id,
                 sink: run.emit,
             });
@@ -105,8 +107,8 @@ export async function openInProcessTurn(
 
 /** Open a turn in process and run it. */
 export async function runInProcessTurn(deps: RunChatTurnDeps, params: InProcessTurnParams): Promise<InProcessTurnResult> {
-    const { analysisId, threadId, userInput, ...run } = params;
-    const opened = await openInProcessTurn(deps, { analysisId, threadId, userInput }, run.session);
+    const { analysisId, threadId, userInput, references, ...run } = params;
+    const opened = await openInProcessTurn(deps, { analysisId, threadId, userInput, references }, run.session);
     if (opened.kind !== "ready") return opened;
     return opened.run(run);
 }
@@ -166,6 +168,7 @@ export function inProcessChatTurns(deps: RunChatTurnDeps): ChatTurns {
                     analysisId: request.analysisId,
                     threadId: request.threadId,
                     userInput: request.userInput,
+                    references: request.references,
                 },
                 session,
             );

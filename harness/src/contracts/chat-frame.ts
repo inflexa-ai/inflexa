@@ -131,6 +131,7 @@ export function toChatFrame(event: EmitEvent | ChatStreamEvent | ChatDataPart, f
             if (event.author !== undefined) userStart.author = event.author;
             if (event.kind !== undefined) userStart.kind = event.kind;
             if (event.origin !== undefined) userStart.origin = event.origin;
+            if (event.references !== undefined && event.references.length > 0) userStart.references = structuredClone([...event.references]);
             return userStart;
         }
 
@@ -220,6 +221,7 @@ export function applyChatFrame(messages: ChatMessage[], frame: ChatFrame, assist
         }
         const user: ChatMessage = { id: frame.messageId, role: "user", parts: [{ type: "text", text: frame.text }] };
         if (frame.author !== undefined) user.author = frame.author;
+        if (frame.references !== undefined && frame.references.length > 0) user.references = structuredClone(frame.references);
         return { messages: [...messages, user], terminal: null, assistantId, ...origin };
     }
     if (frame.type === "iteration") return { messages, terminal: null, assistantId };

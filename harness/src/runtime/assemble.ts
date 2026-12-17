@@ -20,6 +20,7 @@ import { err, ok, type Result, type ResultAsync } from "neverthrow";
 import { createConversationAgent, type ConversationAgentDeps } from "../agents/conversation-agent.js";
 import { createReportSessionAgent } from "../agents/report-session-agent.js";
 import { approvePlan, type ApprovePlanInput, type ApprovePlanRefusal, type PlanApproval } from "../app/approve-plan.js";
+import { retryRun, type RetryRunInput, type RetryRunRefusal, type RunRetry } from "../app/retry-run.js";
 import { registerChatTurns, type ChatTurns, type OnTurnStarted } from "../app/chat-turn-workflow.js";
 import type { CredentialFor } from "../loop/turn-credentials.js";
 import type { ObserverModel } from "../loop/compaction.js";
@@ -487,6 +488,11 @@ export type CoreRuntime = {
      * a plan the same way.
      */
     readonly approvePlan: (input: ApprovePlanInput) => ResultAsync<PlanApproval, ApprovePlanRefusal>;
+    /**
+     * Retry a failed run directly with the same stored plan and the caller's authorization, linking the new run
+     * to the failed run via `cortex_runs.retried_from_run_id`.
+     */
+    readonly retryRun: (input: RetryRunInput) => ResultAsync<RunRetry, RetryRunRefusal>;
     /** The memory module port wired across conversation turns, tools, report seeds, and run workflows. */
     readonly memory: MemoryPort;
 };
@@ -918,6 +924,21 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
                     extendAnalysisFarm: conversation.extendAnalysisFarm,
                     logger: conversation.logger,
                     provenance: deps.provenance,
+                    runModels,
+                    moveFileIndexToScope: fileIndexMove.moveToScope,
+                },
+                input,
+            ),
+        retryRun: (input) =>
+            retryRun(
+                {
+                    pool: conversation.pool,
+                    services,
+                    executeAnalysisWorkflow: executeAnalysis,
+                    runAuthorizer: conversation.runAuthorizer,
+                    runLauncher: conversation.runLauncher,
+                    extendAnalysisFarm: conversation.extendAnalysisFarm,
+                    logger: conversation.logger,
                     runModels,
                     moveFileIndexToScope: fileIndexMove.moveToScope,
                 },

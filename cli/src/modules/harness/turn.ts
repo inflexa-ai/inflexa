@@ -180,6 +180,9 @@ export async function runChatTurn(args: RunChatTurnArgs, seams: ChatTurnSeams = 
                 // The ids of a local scope are UUIDs, thus a refusal is a defect of the server, and the turn fails its open.
                 getLogger("harness").error({ reason: started.reason }, "chat turn scope refused");
                 return { kind: "prepare_failed", cause: new Error(`the harness refused the scope of the turn: ${started.reason}`) };
+            case "invalid_references":
+                getLogger("harness").error({ reason: started.reason }, "chat turn invalid references");
+                return { kind: "prepare_failed", cause: new Error(`the harness refused the references of the turn: ${started.reason}`) };
             case "queued":
                 return { kind: "queued", turnId: started.turnId, itemId: started.itemId };
             case "started":

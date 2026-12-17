@@ -9,6 +9,7 @@
 
 import type { ToolCallDetail, ToolCallOutcome, ToolCallValue } from "./chat-events.js";
 import type { ChatPart } from "./chat-parts.js";
+import type { TurnReference } from "./turn-references.js";
 import type { TokenUsageRollup } from "./usage.js";
 
 /** A plain assistant/user text run. */
@@ -101,6 +102,11 @@ export type ChatMessage = {
      * Absent means that nothing recorded a sender.
      */
     author?: string;
+    /**
+     * Typed references attached to a `user` message apart from its prose text.
+     * Absent when the message carries no attached references.
+     */
+    references?: TurnReference[];
     /**
      * The item of the inbox that this `system` message shows, for example the end of a background call. Absent on
      * each other message.
