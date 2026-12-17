@@ -75,7 +75,7 @@ import { conversationRecordTurn, createThreadHistory } from "../memory/thread-hi
 import { createThreadStore, type Thread, type ThreadInputError, type ThreadPage, type ThreadType } from "../memory/thread-store.js";
 import type { MemoryPort } from "../memory/port.js";
 import { createPostgresMemory } from "../memory/postgres-memory.js";
-import { renderReportMemorySeed } from "../memory/render.js";
+import { renderReportMemorySeedFromView } from "../memory/render.js";
 import { bindSessionEmit, type ProvenanceSeam } from "../provenance/seam.js";
 import type { EnsureSessionStateResult } from "./report-session-runtime.js";
 
@@ -487,10 +487,23 @@ export function createReportSessionSpawn(deps: ReportSessionSpawnDeps): ReportSe
                     .listThreads({ analysisId: parent.analysisId, type: "report", parentThreadId })
                     .andThen((children): ResultAsync<Thread, DbError | ThreadInputError> =>
                         // The snapshot follows the anchor read, thus the frozen copy of
-                        // analysis memory is the state at the anchor.
+                        // analysis memory is the state at the anchor. Compose from the complete
+                        // `evidence` view plus newest active constraints/decisions so no 50-entry
+                        // recall cap drops goals, findings, or rules.
                         memory
-                            .recall({ scope: { kind: "analysis", analysisId: parent.analysisId }, query: "", includeInactive: true, limit: 50 })
-                            .map((result) => (result.kind === "analysis" ? renderReportMemorySeed(result.hits.map((hit) => hit.entry)) : ""))
+                            .readView({ view: "evidence", scope: { kind: "analysis", analysisId: parent.analysisId }, viewer: { userId } })
+                            .andThen((evidence) =>
+                                memory
+                                    .recall({
+                                        scope: { kind: "analysis", analysisId: parent.analysisId },
+                                        query: "",
+                                        types: ["constraint", "decision"],
+                                        limit: 50,
+                                    })
+                                    .map((rules) =>
+                                        renderReportMemorySeedFromView(evidence, rules.kind === "analysis" ? rules.hits.map((hit) => hit.entry) : []),
+                                    ),
+                            )
                             .mapErr((fault): DbError =>
                                 fault.type === "memory_access_denied" ? { type: "query_failed", op: `${OP}.memory`, cause: new Error(fault.reason) } : fault,
                             )

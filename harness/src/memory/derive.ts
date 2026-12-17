@@ -138,7 +138,7 @@ export function goalChainOf(goal: MemoryEntryWithState, allEntries: readonly Mem
         const parentId = root.links.find((link) => link.relation === "refines")?.target;
         if (parentId === undefined || visited.has(parentId)) break;
         const parent = byId.get(parentId);
-        if (parent === undefined) break;
+        if (parent === undefined || parent.type !== "goal" || parent.confidence === "low") break;
         visited.add(parentId);
         root = parent;
     }
@@ -249,7 +249,7 @@ export function stepMemoryFromEntries(derived: readonly MemoryEntryWithState[]):
         .filter((entry) => entry.type === "constraint" && entry.state === "active" && entry.confidence !== "low" && !isDuplicateEntry(entry))
         .map((entry) => ({
             text: entry.text,
-            origin: entry.author.kind === "person" ? ("user" as const) : ("agent" as const),
+            origin: entry.author.kind === "person" || entry.links.some((link) => link.relation === "quote_turn") ? ("user" as const) : ("agent" as const),
         }));
 
     return { goal, constraints };

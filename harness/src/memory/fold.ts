@@ -252,15 +252,19 @@ export async function foldRunSynthesis(
 
         if (decision !== undefined) {
             const primaryTarget = decision.target ? activeById.get(decision.target) : undefined;
-            if (primaryTarget !== undefined) {
+            // Run-synthesis findings may only duplicate, supersede, or refute other findings or hypotheses —
+            // never an adopted goal, user constraint, decision, question, or deliverable.
+            if (primaryTarget !== undefined && (primaryTarget.type === "finding" || primaryTarget.type === "hypothesis")) {
                 if (decision.relation === "duplicate") addLink("duplicates", primaryTarget.id);
                 else if (decision.relation === "supersedes") addLink("supersedes", primaryTarget.id);
                 else if (decision.relation === "refutes") addLink("refutes", primaryTarget.id);
             }
             for (const supportId of decision.supports) {
                 const target = activeById.get(supportId);
-                // `supports` never targets a goal; goal alignment uses `serves_goal`.
-                if (target !== undefined && target.type !== "goal") addLink("supports", target.id);
+                // `supports` targets only findings or hypotheses; goal alignment uses `serves_goal`.
+                if (target !== undefined && (target.type === "finding" || target.type === "hypothesis")) {
+                    addLink("supports", target.id);
+                }
             }
             for (const answerId of decision.answers) {
                 const target = activeById.get(answerId);

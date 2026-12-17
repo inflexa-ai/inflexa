@@ -88,7 +88,7 @@ import {
 } from "./chat-turn.js";
 import { CHAT_STREAM_KEY, createTurnStreamWriter, readChatTurn, type TurnFrame, type TurnStreamWriter } from "../loop/chat-stream.js";
 import { credentialGuard, liveAuth, turnCredentials, withRootTurn, type CredentialFor } from "../loop/turn-credentials.js";
-import { assembleMessages, loadHistoryView, sanitizedUserMessage } from "./message-assembly.js";
+import { assembleMessages, loadHistoryView, reauthorizeMemoryCards, sanitizedUserMessage } from "./message-assembly.js";
 import { analysisScopeOf, type RequestSession } from "../auth/types.js";
 import type { MoveFileIndexToScope } from "../tasks/file-index-move.js";
 
@@ -880,7 +880,13 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
         { name: "chat-turn.prepare" },
     );
     // The rows up to the turn never change, thus a replay reads the same view, and no checkpoint holds the thread.
-    const view = await loadHistoryView({ threadId: input.threadId, threadType: input.threadType, history, logger: deps.logger, throughSeq: opening.endSeq });
+    // Re-authorize any stored or checkpointed `memory-card` preference blocks against the live session's organization
+    // outside the prepare step so org changes or revocations across recovery never replay stale preferences.
+    const liveAgentSession: RequestSession = { ...session, provenance: rootSource };
+    const liveOrgId = await resolveOrgIdOf(deps.resolveOrgId, liveAgentSession);
+    const rawView = await loadHistoryView({ threadId: input.threadId, threadType: input.threadType, history, logger: deps.logger, throughSeq: opening.endSeq });
+    const view = reauthorizeMemoryCards(rawView, liveOrgId);
+    const liveContextRecords = reauthorizeMemoryCards(opening.contextRecords, liveOrgId);
 
     const userText = userTextOf(opening.userMessage);
     const author = input.author === undefined ? {} : { author: input.author };
@@ -1030,7 +1036,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
             lastActivityAt: opening.lastActivityAt ?? null,
             history: view,
             userMessage: opening.userMessage,
-            contextRecords: opening.contextRecords,
+            contextRecords: liveContextRecords,
             opening: wakeOpening,
         },
         agent,

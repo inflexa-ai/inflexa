@@ -43,6 +43,7 @@ import { createNoopLogger } from "../lib/console-logger.js";
 import { tryMutation, tryQuery, withTransaction, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import { waitForMessageIdBackfill } from "../memory/message-ids.js";
+import type { MemoryPort } from "../memory/port.js";
 import { searchIndexName } from "../workspace/search-config.js";
 import { deleteFileIndexOfAnalysis } from "./file-index.js";
 import { isSqlIdentifier } from "./vector-store.js";
@@ -155,6 +156,8 @@ export type AnalysisPurgeDeps = {
     readonly pool: Pool;
     /** The workflow-ledger seam. Cancellation and deletion by id, engine-agnostic. */
     readonly workflows: WorkflowPurger;
+    /** Optional memory port whose `purgeAnalysis` hook reclaims external adapter storage alongside Postgres rows. */
+    readonly memory?: Pick<MemoryPort, "purgeAnalysis">;
     readonly logger?: Logger;
 };
 
@@ -185,7 +188,7 @@ function deleteRows(client: TransactionQuerier, op: string, text: string, analys
     });
 }
 
-export function createAnalysisPurge({ pool, workflows, logger: injected }: AnalysisPurgeDeps): AnalysisPurge {
+export function createAnalysisPurge({ pool, workflows, memory, logger: injected }: AnalysisPurgeDeps): AnalysisPurge {
     const logger = (injected ?? createNoopLogger()).named("purge-analysis");
 
     /**
@@ -349,6 +352,17 @@ export function createAnalysisPurge({ pool, workflows, logger: injected }: Analy
                 // it: `DROP TABLE` takes an ACCESS EXCLUSIVE lock, and enlisting it would
                 // hold that lock for the duration of every row delete above.
                 .andThen((reclaimed) => dropVectorIndex(indexName).map((vectorIndexDropped) => ({ ...reclaimed, vectorIndexDropped })))
+                .andThen((outcome) => {
+                    const purgeAdapter = memory?.purgeAnalysis;
+                    if (purgeAdapter === undefined) return okAsync(outcome);
+                    return purgeAdapter(analysisId)
+                        .map(() => outcome)
+                        .mapErr((fault): DbError =>
+                            fault.type === "memory_access_denied"
+                                ? { type: "mutation_failed", op: "purgeAnalysis.memoryAdapter", cause: new Error(fault.reason) }
+                                : fault,
+                        );
+                })
                 .map((outcome) => {
                     logger.info("purged analysis", { analysisId, ...outcome });
                     return outcome;

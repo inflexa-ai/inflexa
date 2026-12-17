@@ -32,6 +32,7 @@ import { withTransaction } from "../../../../lib/db-result.js";
 import { unwrapOrThrow } from "../../../../lib/result.js";
 import { createCallLock } from "../../../../loop/call-lock.js";
 import type { LoopOptions } from "../../../../loop/run-loop.js";
+import { createPostgresMemory } from "../../../../memory/postgres-memory.js";
 import { makeSession } from "../../../../providers/__fixtures__/session.js";
 import type { ChatProvider } from "../../../../providers/types.js";
 import type { RunnerBrief } from "../../../../schemas/workflow-state.js";
@@ -675,15 +676,56 @@ describe("the outcome of a run agent", () => {
         expect(await outcomeOf(run)).toMatchObject({ status: "reported", reason });
     });
 
-    it("instructs an ad hoc run with synthesis enabled to write a short synthesis", async () => {
+    it("instructs an ad hoc run with synthesis enabled to write a short synthesis, persists it on submit, and folds its findings into memory", async () => {
         const run = await runOf(FIXED, { synthesisEnabled: true, runMode: "adhoc" });
+        const [relative] = stepSummaryPaths(run.runId, "T2S1");
+        const summaryPath = join(workspaceRoot, relative);
+        await mkdir(dirname(summaryPath), { recursive: true });
+        await writeFile(summaryPath, "# T2S1\n\n- STAT1 is elevated 2.4-fold (FDR 0.004) in responders.");
         await putRunItem(run, "run.steps.ended", { completed: ["T2S1"], failed: [], synthesis: true, runMode: "adhoc", summaries: true, methods: "" });
-        const reason = "Short ad hoc synthesis submitted.";
+        const synthesis = {
+            overview: "Ad hoc STAT1 check confirms elevation in responders.",
+            conclusions: "STAT1 is significantly upregulated in responder samples.",
+            findings: [
+                {
+                    title: "STAT1 elevated in responders",
+                    description: "STAT1 increases 2.4-fold (FDR 0.004) across responder samples.",
+                    confidence: "high" as const,
+                    noveltyStatus: "novel" as const,
+                    literatureInterpretation: "Consistent with interferon activation.",
+                    stepId: "T2S1",
+                    references: [],
+                },
+            ],
+            themes: [],
+            limitations: ["Single ad hoc contrast."],
+            keyReferences: [],
+        };
 
-        await DBOS.retrieveWorkflow(await wakeTurn(run, [callTools(toolCall("r1", "report", { reason }))])).getResult();
+        await DBOS.retrieveWorkflow(await wakeTurn(run, [callTools(toolCall("s1", "submit", { synthesis }))])).getResult();
 
         expect(promptTextOf(current.calls[0])).toContain("## The plan (ad hoc run — write a short synthesis)");
         expect(promptTextOf(current.calls[0])).toContain("short synthesis");
+        expect(await outcomeOf(run)).toMatchObject({ status: "produced", synthesisPath: `runs/${run.runId}/synthesis.json` });
+
+        const memory = createPostgresMemory({ pool: rig.pool, resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot) });
+        const folded = unwrapOrThrow(
+            await memory.write({
+                scope: { kind: "analysis", analysisId: run.analysisId },
+                draft: { kind: "run-ended", runId: run.runId },
+                author: { kind: "agent", id: "run-agent", runId: run.runId },
+                callKey: `run-fold:${run.runId}`,
+            }),
+        );
+        expect(folded.accepted).toBe(true);
+        const evidence = unwrapOrThrow(
+            await memory.readView({
+                view: "evidence",
+                scope: { kind: "analysis", analysisId: run.analysisId },
+                viewer: { userId: "u-1" },
+            }),
+        );
+        expect(evidence.confirmedFindings.map((finding) => finding.title)).toContain("STAT1 elevated in responders");
     });
 });
 

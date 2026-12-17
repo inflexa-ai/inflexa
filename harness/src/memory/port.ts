@@ -10,6 +10,7 @@ import type { ResultAsync } from "neverthrow";
 
 import type { AgentSession } from "../auth/types.js";
 import type { DbError } from "../lib/db-result.js";
+import type { RunSynthesis } from "../schemas/run-synthesis.js";
 import type { ViewSession } from "../workspace/project-view.js";
 
 /** Resolve the organization id of a session from its opaque auth context, or `undefined` when absent. */
@@ -34,18 +35,6 @@ export const MEMORY_LINK_RELATIONS = [
     "quote_turn",
 ] as const;
 export type MemoryLinkRelation = (typeof MEMORY_LINK_RELATIONS)[number];
-
-/** Relations whose target is another entry id in the same analysis log. */
-export const ENTRY_LINK_RELATIONS: ReadonlySet<MemoryLinkRelation> = new Set([
-    "supports",
-    "supersedes",
-    "refutes",
-    "answers",
-    "serves_goal",
-    "refines",
-    "drops",
-    "duplicates",
-]);
 
 export const MEMORY_DERIVED_STATES = ["active", "superseded", "refined", "dropped", "answered", "contested", "refuted"] as const;
 export type MemoryDerivedState = (typeof MEMORY_DERIVED_STATES)[number];
@@ -121,6 +110,11 @@ export type AnalysisEntryDraft = {
     readonly origin?: MemoryEntryOrigin;
 };
 
+export type AnalysisEntriesBatchDraft = {
+    readonly kind: "entries";
+    readonly items: readonly Omit<AnalysisEntryDraft, "kind">[];
+};
+
 export type UserPreferenceDraft = {
     readonly kind: "preference";
     readonly text: string;
@@ -129,12 +123,19 @@ export type UserPreferenceDraft = {
     readonly drops?: string;
 };
 
+export type UserPreferencesBatchDraft = {
+    readonly kind: "preferences";
+    readonly items: readonly Omit<UserPreferenceDraft, "kind">[];
+};
+
 export type RunEndedDraft = {
     readonly kind: "run-ended";
     readonly runId: string;
+    /** Already-validated synthesis submission from the run step; avoids re-reading mutable workspace files when supplied. */
+    readonly synthesis?: RunSynthesis;
 };
 
-export type MemoryDraft = AnalysisEntryDraft | UserPreferenceDraft | RunEndedDraft;
+export type MemoryDraft = AnalysisEntryDraft | AnalysisEntriesBatchDraft | UserPreferenceDraft | UserPreferencesBatchDraft | RunEndedDraft;
 
 export type MemoryWriteInput = {
     readonly scope: MemoryScope;
@@ -176,6 +177,8 @@ export type MemoryContextRecord = {
     readonly text: string;
     readonly cursor: number;
     readonly seenEntryIds: readonly string[];
+    /** Set on `memory-card` when organization-scoped user preferences were rendered into `text`, so replay can re-authorize scope. */
+    readonly orgId?: string;
 };
 
 export type MemoryReadTurnInput = {
@@ -269,6 +272,11 @@ export type AboutMeView = {
 
 export type MemoryView = EvidenceView | CatchingUpView | AboutMeView;
 
+/**
+ * Read-view inputs. Host routes authorize analysis access before requesting
+ * `evidence` or `catching-up`; `about-me` additionally enforces viewer `(orgId, userId)`
+ * equality inside the memory port, and all views refuse an empty `viewer.userId`.
+ */
 export type MemoryReadViewInput =
     | {
           readonly view: "evidence";
@@ -307,6 +315,8 @@ export type MemoryPort = {
     readView(input: Extract<MemoryReadViewInput, { readonly view: "catching-up" }>): ResultAsync<CatchingUpView, MemoryPortError>;
     readView(input: Extract<MemoryReadViewInput, { readonly view: "about-me" }>): ResultAsync<AboutMeView, MemoryPortError>;
     readView(input: MemoryReadViewInput): ResultAsync<MemoryView, MemoryPortError>;
+    /** Optional analysis reclamation hook for non-Postgres adapters invoked by `createAnalysisPurge`. */
+    purgeAnalysis?(analysisId: string): ResultAsync<void, MemoryPortError>;
 };
 
 /** Resolve an optional `ResolveOrgId` hook safely, returning `undefined` when unbound or empty. */

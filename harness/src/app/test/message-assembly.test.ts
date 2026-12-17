@@ -135,6 +135,7 @@ describe("assembleMessages", () => {
     });
 
     test("redacts a secret in the user input", async () => {
+        const seenInputs: MemoryReadTurnInput[] = [];
         const { userMessage } = await assembleMessages({
             threadId: "t",
             threadType: "conversation",
@@ -144,10 +145,13 @@ describe("assembleMessages", () => {
             analysisContext: null,
             rosterContext: ROSTER,
             history: stubHistory([]),
-            memory: stubMemory(),
+            memory: stubMemory({ onReadTurn: (input) => seenInputs.push(input) }),
         });
         expect(userMessage.content).toContain("[REDACTED: AWS Access Key]");
         expect(userMessage.content).not.toContain("AKIAIOSFODNN7EXAMPLE");
+        // Memory recall receives the redacted text, never the raw secret.
+        expect(seenInputs[0]?.userMessage).toContain("[REDACTED: AWS Access Key]");
+        expect(seenInputs[0]?.userMessage).not.toContain("AKIAIOSFODNN7EXAMPLE");
     });
 
     test("does NOT redact a 40-mer in the user input", async () => {
@@ -433,5 +437,45 @@ describe("assembleMessages — context records", () => {
         const { contextRecords } = await assembleMessages(argsOver([], { analysisContext: null }));
 
         expect(kindsOf(contextRecords)).toEqual(["agent-roster", "memory-card"]);
+    });
+
+    test("strips stored preferences from replayed memory-card when orgId changes or becomes undefined", async () => {
+        const orgACardMemory: MemoryPort = {
+            write: () => {
+                throw new Error("unused");
+            },
+            recall: () => {
+                throw new Error("unused");
+            },
+            readView: () => {
+                throw new Error("unused");
+            },
+            readTurn: (input) => {
+                if (input.fresh) {
+                    const text =
+                        input.orgId === "org-a"
+                            ? "[Analysis memory]\nYour preferences:\n- Secret Org A style\nNo adopted goal yet."
+                            : "[Analysis memory]\nNo adopted goal yet.";
+                    return okAsync({
+                        records: [{ kind: "memory-card", text, cursor: 1, seenEntryIds: [], orgId: input.orgId === "org-a" ? "org-a" : undefined }],
+                        cursor: 1,
+                    });
+                }
+                return okAsync({ records: [], cursor: input.cursor ?? 0 });
+            },
+        };
+
+        const windowOrgA = await storedTurn({ orgId: "org-a", memory: orgACardMemory });
+        expect(windowOrgA.map(contentText).join("\n")).toContain("Secret Org A style");
+
+        // Same org keeps the stored card untouched.
+        const sameOrg = await assembleMessages(argsOver(windowOrgA, { orgId: "org-a", memory: orgACardMemory }));
+        expect(sameOrg.history.map(contentText).join("\n")).toContain("Secret Org A style");
+        expect(sameOrg.contextRecords).toEqual([]);
+
+        // Different org (or undefined org) strips Org A preferences from replayed history and emits a fresh card.
+        const switchedOrg = await assembleMessages(argsOver(windowOrgA, { orgId: "org-b", memory: orgACardMemory }));
+        expect(switchedOrg.history.map(contentText).join("\n")).not.toContain("Secret Org A style");
+        expect(kindsOf(switchedOrg.contextRecords)).toEqual(["memory-card"]);
     });
 });

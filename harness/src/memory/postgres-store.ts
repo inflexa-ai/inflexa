@@ -27,9 +27,11 @@ export type AppendUserPreferenceResult =
     | { readonly kind: "ok"; readonly id: string; readonly replayed: boolean; readonly deduplicated: boolean }
     | { readonly kind: "unknown_target"; readonly target: string };
 
-type WriteScope =
-    | { readonly analysisId: string; readonly orgId?: never; readonly userId?: never }
-    | { readonly analysisId?: never; readonly orgId: string; readonly userId: string };
+export type AppendUserPreferencesResult =
+    | { readonly kind: "ok"; readonly ids: readonly string[]; readonly replayed: boolean }
+    | { readonly kind: "unknown_target"; readonly target: string };
+
+type WriteScope = { readonly analysisId?: string; readonly orgId?: string; readonly userId?: string };
 
 type WriteRow = {
     readonly analysis_id: string | null;
@@ -38,7 +40,12 @@ type WriteRow = {
     readonly entry_ids: string[];
 };
 
-function lockAndReadWrite(client: TransactionQuerier, op: string, scope: WriteScope, callKey: string | undefined): ResultAsync<WriteRow | undefined, DbError> {
+function lockAndReadWrite(
+    client: TransactionQuerier,
+    op: string,
+    scope: WriteScope,
+    callKey: string | undefined,
+): ResultAsync<readonly string[] | null, DbError> {
     const { analysisId, orgId, userId } = scope;
     const lockKey = JSON.stringify(["memory", analysisId ?? null, orgId ?? null, userId ?? null]);
     // The global ledger key uses the two-integer advisory lock space, separate from the scope lock.
@@ -49,24 +56,30 @@ function lockAndReadWrite(client: TransactionQuerier, op: string, scope: WriteSc
                     CASE WHEN $2::text IS NOT NULL THEN pg_advisory_xact_lock(1296387407, hashtext($2)) END`,
             [lockKey, callKey ?? null],
         ),
-    ).andThen(() => {
-        if (callKey === undefined) return okAsync(undefined);
-        return tryQuery(`${op}.replay`, async () => {
-            const { rows } = await client.query<WriteRow>("SELECT analysis_id, org_id, user_id, entry_ids FROM cortex_memory_writes WHERE call_key = $1", [
-                callKey,
-            ]);
-            return rows[0];
-        }).andThen((row) => {
-            if (row === undefined || (row.analysis_id === (analysisId ?? null) && row.org_id === (orgId ?? null) && row.user_id === (userId ?? null))) {
-                return okAsync(row);
-            }
-            return errAsync<WriteRow | undefined, DbError>({ type: "mutation_failed", op, cause: new Error("Memory write key belongs to a different scope") });
-        });
+    ).andThen(() => (callKey === undefined ? okAsync(null) : readMemoryWriteReplay(client, { ...scope, callKey })));
+}
+
+export function readMemoryWriteReplay(
+    pool: Querier,
+    { callKey, analysisId, orgId, userId }: WriteScope & { readonly callKey: string },
+): ResultAsync<readonly string[] | null, DbError> {
+    const op = "memory.readMemoryWriteReplay";
+    return tryQuery(op, async () => {
+        const { rows } = await pool.query<WriteRow>("SELECT analysis_id, org_id, user_id, entry_ids FROM cortex_memory_writes WHERE call_key = $1", [callKey]);
+        return rows[0];
+    }).andThen<readonly string[] | null, DbError>((row) => {
+        if (row === undefined) return okAsync(null);
+        if (row.analysis_id === (analysisId ?? null) && row.org_id === (orgId ?? null) && row.user_id === (userId ?? null)) {
+            return okAsync(row.entry_ids);
+        }
+        return errAsync({ type: "mutation_failed", op, cause: new Error("Memory write key belongs to a different scope") });
     });
 }
 
 const GENUINE_USER_MESSAGE = `m.message_envelope->'message'->>'role' = 'user'
     AND m.message_envelope->'message'->'providerOptions'->'${HARNESS_PROVIDER_NAMESPACE}'->>'${SYNTHETIC_MESSAGE_KEY}' IS DISTINCT FROM 'true'`;
+
+const DISPLAY_USER_MESSAGE_ID = `(jsonb_path_query_first(m.display_envelope, '$.messages[*] ? (@.role == "user" && @.id.type() == "string" && @.id != "").id') #>> '{}')`;
 
 function quoteTurnOf(target: string): { threadId: string; seq: string } | undefined {
     const separator = target.lastIndexOf(":");
@@ -121,6 +134,20 @@ function validateAnalysisLinks(
                      SELECT FROM cortex_analysis_threads t
                      JOIN messages m ON m.thread_id = t.thread_id
                      WHERE t.analysis_id = $1 AND t.thread_id = l.thread_id AND m.seq = l.message_seq AND ${GENUINE_USER_MESSAGE}
+                 ) AND NOT EXISTS (
+                     SELECT FROM cortex_analysis_threads t
+                     CROSS JOIN LATERAL (SELECT substr(l.target, length(t.thread_id || ':msg:') + 1) AS message_id) AS quoted
+                     LEFT JOIN cortex_message_ids i ON i.thread_id = t.thread_id AND i.message_id = quoted.message_id
+                     WHERE t.analysis_id = $1 AND starts_with(l.target, t.thread_id || ':msg:') AND quoted.message_id <> ''
+                       AND CASE WHEN i.seq IS NOT NULL THEN EXISTS (
+                           SELECT FROM messages m WHERE m.thread_id = t.thread_id AND m.seq = i.seq AND ${GENUINE_USER_MESSAGE}
+                             AND (${DISPLAY_USER_MESSAGE_ID} IS NULL
+                                  OR m.display_envelope->'messages' @> jsonb_build_array(jsonb_build_object('role', 'user', 'id', quoted.message_id)))
+                       ) ELSE EXISTS (
+                           SELECT FROM messages m
+                           WHERE m.thread_id = t.thread_id AND ${GENUINE_USER_MESSAGE}
+                             AND m.display_envelope->'messages' @> jsonb_build_array(jsonb_build_object('role', 'user', 'id', quoted.message_id))
+                       ) END
                  )
                  WHEN 'from_run' THEN $3 AND NOT EXISTS (
                      SELECT FROM cortex_runs r WHERE r.run_id = l.target AND r.analysis_id = $1
@@ -176,11 +203,12 @@ function insertAnalysisEntries(
                  ORDER BY position
                  RETURNING id
              ), links AS (
-                 INSERT INTO cortex_memory_links (analysis_id, source_id, relation, target)
-                 SELECT $1, l.source_id, l.relation, l.target
+                 INSERT INTO cortex_memory_links (analysis_id, source_id, relation, target, target_entry_id)
+                 SELECT $1, l.source_id, l.relation, l.target, CASE WHEN l.relation IN ('from_run', 'quote_turn') THEN NULL ELSE l.target END
                  FROM jsonb_to_recordset($3::jsonb) AS l(source_id text, relation text, target text, position int)
                  JOIN entries e ON e.id = l.source_id
                  ORDER BY l.position
+                 ON CONFLICT (analysis_id, source_id, relation, target) DO NOTHING
              )
              INSERT INTO cortex_memory_writes (call_key, analysis_id, entry_ids)
              SELECT $4, $1, $5::text[] WHERE $4::text IS NOT NULL`,
@@ -203,7 +231,7 @@ export function appendAnalysisEntries(
     const { analysisId, entries, callKey, validateRunIds } = args;
     return withTransaction(pool, op, (client) =>
         lockAndReadWrite(client, op, { analysisId }, callKey).andThen((replay) => {
-            if (replay !== undefined) return okAsync<AppendAnalysisEntriesResult>({ kind: "ok", entryIds: replay.entry_ids, replayed: true });
+            if (replay !== null) return okAsync<AppendAnalysisEntriesResult>({ kind: "ok", entryIds: replay, replayed: true });
             const links = analysisLinksOf(entries);
             return validateAnalysisLinks(client, analysisId, links, validateRunIds ?? false).andThen((invalid) =>
                 invalid === undefined ? insertAnalysisEntries(client, analysisId, entries, links, callKey) : okAsync(invalid),
@@ -239,48 +267,44 @@ type EntryRow = AuthorRow & {
     readonly confidence: MemoryConfidence;
     readonly origin: MemoryEntryOrigin;
     readonly created_at: Date;
+    readonly links: MemoryLink[];
 };
 
-type LinkRow = MemoryLink & { readonly source_id: string };
+export const MAX_ANALYSIS_MEMORY_ROWS = 2_000;
 
-export function loadAnalysisEntries(pool: Querier, analysisId: string): ResultAsync<MemoryEntry[], DbError> {
-    return tryQuery("memory.loadAnalysisEntries.entries", async () => {
+export function loadAnalysisEntries(pool: Querier, analysisId: string, opts?: { readonly limit?: number }): ResultAsync<MemoryEntry[], DbError> {
+    return tryQuery("memory.loadAnalysisEntries", async () => {
         const { rows } = await pool.query<EntryRow>(
-            `SELECT id, seq::text, type, title, text, confidence, origin, author_kind, author_id, author_chat_id,
-                    author_run_id, author_step_id, created_at
-             FROM cortex_memory_entries WHERE analysis_id = $1 ORDER BY cortex_memory_entries.seq`,
-            [analysisId],
+            `WITH selected AS (
+                 (SELECT * FROM cortex_memory_entries WHERE analysis_id = $1 AND type IN ('goal', 'constraint', 'decision')
+                  ORDER BY seq DESC LIMIT $2)
+                 UNION ALL
+                 (SELECT * FROM cortex_memory_entries WHERE analysis_id = $1 AND type NOT IN ('goal', 'constraint', 'decision')
+                  ORDER BY seq DESC LIMIT $2)
+             )
+             SELECT e.id, e.seq::text, e.type, e.title, e.text, e.confidence, e.origin, e.author_kind, e.author_id,
+                    e.author_chat_id, e.author_run_id, e.author_step_id, e.created_at, COALESCE(links.items, '[]'::jsonb) AS links
+             FROM selected e
+             CROSS JOIN LATERAL (
+                 SELECT jsonb_agg(jsonb_build_object('relation', l.relation, 'target', l.target) ORDER BY l.id) AS items
+                 FROM cortex_memory_links l WHERE l.analysis_id = $1 AND l.source_id = e.id
+             ) links
+             ORDER BY e.seq`,
+            [analysisId, opts?.limit ?? MAX_ANALYSIS_MEMORY_ROWS],
         );
-        return rows;
-    }).andThen((entries) =>
-        tryQuery("memory.loadAnalysisEntries.links", async () => {
-            // Restrict the second read to the first read's entries even if another append has committed.
-            const { rows } = await pool.query<LinkRow>(
-                `SELECT source_id, relation, target FROM cortex_memory_links
-                 WHERE analysis_id = $1 AND source_id = ANY($2::text[]) ORDER BY id`,
-                [analysisId, entries.map((entry) => entry.id)],
-            );
-            const linksByEntry = new Map<string, MemoryLink[]>();
-            for (const { source_id, relation, target } of rows) {
-                const link = { relation, target };
-                const links = linksByEntry.get(source_id);
-                if (links === undefined) linksByEntry.set(source_id, [link]);
-                else links.push(link);
-            }
-            return entries.map((entry) => ({
-                id: entry.id,
-                seq: Number(entry.seq),
-                type: entry.type,
-                title: entry.title ?? undefined,
-                text: entry.text,
-                confidence: entry.confidence,
-                origin: entry.origin,
-                author: authorOf(entry),
-                at: entry.created_at.toISOString(),
-                links: linksByEntry.get(entry.id) ?? [],
-            }));
-        }),
-    );
+        return rows.map((entry) => ({
+            id: entry.id,
+            seq: Number(entry.seq),
+            type: entry.type,
+            title: entry.title ?? undefined,
+            text: entry.text,
+            confidence: entry.confidence,
+            origin: entry.origin,
+            author: authorOf(entry),
+            at: entry.created_at.toISOString(),
+            links: entry.links,
+        }));
+    });
 }
 
 function vectorLiteral(vector: readonly number[]): string {
@@ -310,8 +334,11 @@ export function scoreMemoryEmbeddings(
     analysisId: string,
     queryVector: readonly number[],
     limit: number,
+    eligibleEntryIds?: readonly string[],
 ): ResultAsync<ReadonlyMap<string, number>, DbError> {
-    if (queryVector.length === 0 || limit <= 0) return okAsync(new Map());
+    if (queryVector.length === 0 || limit <= 0 || eligibleEntryIds?.length === 0) return okAsync(new Map());
+    const candidateFilter = eligibleEntryIds === undefined ? "" : "AND entry_id = ANY($4::text[])";
+    const params = [analysisId, vectorLiteral(queryVector), limit];
     return tryQuery("memory.scoreMemoryEmbeddings", async () => {
         const { rows } = await pool.query<{ entry_id: string; similarity: number }>(
             `SELECT entry_id, LEAST(1, GREATEST(0, 1 - NULLIF(distance, 'NaN'::double precision))) AS similarity
@@ -319,10 +346,11 @@ export function scoreMemoryEmbeddings(
                  SELECT entry_id, embedding <=> $2::vector AS distance
                  FROM cortex_memory_embeddings
                  WHERE analysis_id = $1 AND vector_dims(embedding) = vector_dims($2::vector)
+                   ${candidateFilter}
                  ORDER BY distance, entry_id LIMIT $3
              ) AS closest
              ORDER BY distance, entry_id`,
-            [analysisId, vectorLiteral(queryVector), limit],
+            eligibleEntryIds === undefined ? params : [...params, eligibleEntryIds],
         );
         return new Map(rows.map(({ entry_id, similarity }) => [entry_id, similarity]));
     });
@@ -340,76 +368,122 @@ const SCOPED_PREFERENCES = `WITH preferences AS NOT MATERIALIZED (
 
 const PREFERENCE_IS_ACTIVE = "COALESCE(latest_changes.seq <= p.seq, true)";
 
-type NewPreference = {
+type PreferenceItem = {
     readonly id: string;
-    readonly orgId: string;
-    readonly userId: string;
     readonly text: string;
     readonly source: "stated" | "observed";
     readonly author: MemoryAuthor;
     readonly supersedes?: string;
     readonly drops?: string;
+};
+
+type PreferenceScope = {
+    readonly orgId: string;
+    readonly userId: string;
     readonly callKey?: string;
 };
 
-function insertUserPreference(client: TransactionQuerier, args: NewPreference): ResultAsync<AppendUserPreferenceResult, DbError> {
-    return tryMutation("memory.appendUserPreference.insert", async () => {
-        const { rows } = await client.query<{ target: string | null; id: string | null; deduplicated: boolean }>(
-            `${SCOPED_PREFERENCES}, missing AS (
-                 SELECT requested.id
-                 FROM UNNEST(ARRAY[$9::text, $10::text]) WITH ORDINALITY AS requested(id, position)
-                 WHERE requested.id IS NOT NULL AND NOT EXISTS (SELECT FROM preferences p WHERE p.id = requested.id)
-                 ORDER BY requested.position LIMIT 1
-             ), existing AS (
-                 SELECT p.id FROM preferences p LEFT JOIN latest_changes ON latest_changes.id = p.id
-                 WHERE $9 IS NULL AND $10 IS NULL AND lower(btrim(p.text)) = lower(btrim($4)) AND ${PREFERENCE_IS_ACTIVE}
-                 ORDER BY p.seq DESC LIMIT 1
+type PreferenceBatch = PreferenceScope & { readonly items: readonly PreferenceItem[] };
+type PreferenceBatchResult =
+    | { readonly kind: "ok"; readonly ids: readonly string[]; readonly replayed: boolean; readonly inserted: number }
+    | { readonly kind: "unknown_target"; readonly target: string };
+
+function insertUserPreferences(client: TransactionQuerier, op: string, args: PreferenceBatch): ResultAsync<PreferenceBatchResult, DbError> {
+    const data = args.items.map(({ id, text, source, author, supersedes, drops }, position) => ({
+        id,
+        text,
+        source,
+        position,
+        author_kind: author.kind,
+        author_id: author.id,
+        author_chat_id: author.chatId,
+        supersedes_id: supersedes,
+        drops_id: drops,
+    }));
+    // Explicit edits always append. Deduplication must see which preferences an earlier item deactivated.
+    return tryMutation(`${op}.insert`, async () => {
+        const { rows } = await client.query<{ target: string | null; ids: string[]; inserted: number }>(
+            `${SCOPED_PREFERENCES}, items AS (
+                 SELECT r.*, lower(btrim(r.text)) AS normalized_text, (r.supersedes_id IS NOT NULL OR r.drops_id IS NOT NULL) AS changes_state
+                 FROM jsonb_to_recordset($3::jsonb) AS r(
+                     id text, text text, source text, position int, author_kind text, author_id text, author_chat_id text,
+                     supersedes_id text, drops_id text
+                 )
+             ), targets AS (
+                 SELECT i.position, target.id, target.priority
+                 FROM items i
+                 CROSS JOIN LATERAL (VALUES (i.supersedes_id, 0), (i.drops_id, 1)) AS target(id, priority)
+                 WHERE target.id IS NOT NULL
+             ), missing AS (
+                 SELECT t.id FROM targets t WHERE NOT EXISTS (SELECT FROM preferences p WHERE p.id = t.id)
+                 ORDER BY t.position, t.priority LIMIT 1
+             ), first_changes AS (
+                 SELECT id, min(position) AS position FROM targets GROUP BY id
+             ), matches AS (
+                 SELECT i.*, existing.id AS existing_id,
+                        max(i.position) FILTER (WHERE i.changes_state) OVER (PARTITION BY i.normalized_text ORDER BY i.position) AS latest_edit
+                 FROM items i
+                 LEFT JOIN LATERAL (
+                     SELECT p.id
+                     FROM preferences p
+                     LEFT JOIN latest_changes ON latest_changes.id = p.id
+                     LEFT JOIN first_changes f ON f.id = p.id
+                     WHERE NOT i.changes_state AND lower(btrim(p.text)) = i.normalized_text AND ${PREFERENCE_IS_ACTIVE}
+                       AND (f.position IS NULL OR f.position > i.position)
+                     ORDER BY p.seq DESC LIMIT 1
+                 ) existing ON true
+             ), resolved AS (
+                 SELECT m.*, COALESCE(latest_edit, min(position) FILTER (WHERE existing_id IS NULL AND latest_edit IS NULL)
+                     OVER (PARTITION BY normalized_text ORDER BY position)) AS batch_position
+                 FROM matches m
              ), inserted AS (
                  INSERT INTO cortex_user_memory
                      (org_id, user_id, id, text, source, author_kind, author_id, author_chat_id, supersedes_id, drops_id)
-                 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
-                 WHERE NOT EXISTS (SELECT FROM missing) AND NOT EXISTS (SELECT FROM existing)
-                 RETURNING id
-             ), resolved AS (
-                 SELECT id FROM inserted UNION ALL SELECT id FROM existing
+                 SELECT $1, $2, id, text, source, author_kind, author_id, author_chat_id, supersedes_id, drops_id
+                 FROM resolved WHERE position = batch_position AND NOT EXISTS (SELECT FROM missing)
+                 ORDER BY position RETURNING id
+             ), outcome AS (
+                 SELECT ARRAY(
+                     SELECT COALESCE(batch.id, r.existing_id)
+                     FROM resolved r LEFT JOIN items batch ON batch.position = r.batch_position
+                     ORDER BY r.position
+                 ) AS ids
              ), recorded AS (
                  INSERT INTO cortex_memory_writes (call_key, org_id, user_id, entry_ids)
-                 SELECT $11, $1, $2, ARRAY[id] FROM resolved WHERE $11::text IS NOT NULL
+                 SELECT $4, $1, $2, ids FROM outcome WHERE $4::text IS NOT NULL AND NOT EXISTS (SELECT FROM missing)
              )
-             SELECT (SELECT id FROM missing) AS target, (SELECT id FROM resolved) AS id, EXISTS (SELECT FROM existing) AS deduplicated`,
-            [
-                args.orgId,
-                args.userId,
-                args.id,
-                args.text,
-                args.source,
-                args.author.kind,
-                args.author.id,
-                args.author.chatId ?? null,
-                args.supersedes ?? null,
-                args.drops ?? null,
-                args.callKey ?? null,
-            ],
+             SELECT (SELECT id FROM missing) AS target, ids, (SELECT count(*)::int FROM inserted) AS inserted FROM outcome`,
+            [args.orgId, args.userId, JSON.stringify(data), args.callKey ?? null],
         );
-        const { target, id, deduplicated } = presentFirst(rows, "the preference write result");
+        const { target, ids, inserted } = presentFirst(rows, "the preference write result");
         if (target !== null) return { kind: "unknown_target", target };
-        if (id === null) throw new Error("Preference write returned no id");
-        return { kind: "ok", id, replayed: false, deduplicated };
+        return { kind: "ok", ids, replayed: false, inserted };
     });
 }
 
-export function appendUserPreference(pool: Querier & Connectable, args: NewPreference): ResultAsync<AppendUserPreferenceResult, DbError> {
-    const op = "memory.appendUserPreference";
+function writeUserPreferences(pool: Connectable, op: string, args: PreferenceBatch): ResultAsync<PreferenceBatchResult, DbError> {
     return withTransaction(pool, op, (client) =>
-        lockAndReadWrite(client, op, { orgId: args.orgId, userId: args.userId }, args.callKey).andThen<AppendUserPreferenceResult, DbError>((replay) => {
-            if (replay === undefined) return insertUserPreference(client, args);
-            const id = replay.entry_ids[0];
-            if (id === undefined) return errAsync({ type: "mutation_failed", op, cause: new Error("Preference write has no recorded id") });
-            return okAsync({ kind: "ok", id, replayed: true, deduplicated: false });
-        }),
+        lockAndReadWrite(client, op, { orgId: args.orgId, userId: args.userId }, args.callKey).andThen<PreferenceBatchResult, DbError>((replay) =>
+            replay === null ? insertUserPreferences(client, op, args) : okAsync({ kind: "ok", ids: replay, replayed: true, inserted: 0 }),
+        ),
     );
 }
 
+export function appendUserPreferences(pool: Querier & Connectable, args: PreferenceBatch): ResultAsync<AppendUserPreferencesResult, DbError> {
+    return writeUserPreferences(pool, "memory.appendUserPreferences", args).map((outcome) =>
+        outcome.kind === "unknown_target" ? outcome : { kind: "ok", ids: outcome.ids, replayed: outcome.replayed },
+    );
+}
+
+export function appendUserPreference(pool: Querier & Connectable, args: PreferenceScope & PreferenceItem): ResultAsync<AppendUserPreferenceResult, DbError> {
+    const op = "memory.appendUserPreference";
+    return writeUserPreferences(pool, op, { ...args, items: [args] }).andThen<AppendUserPreferenceResult, DbError>((outcome) => {
+        if (outcome.kind === "unknown_target") return okAsync(outcome);
+        const id = outcome.ids[0];
+        if (id === undefined) return errAsync({ type: "mutation_failed", op, cause: new Error("Preference write has no recorded id") });
+        return okAsync({ kind: "ok", id, replayed: outcome.replayed, deduplicated: !outcome.replayed && outcome.inserted === 0 });
+    });
+}
 type PreferenceRow = AuthorRow & {
     readonly id: string;
     readonly seq: string;
@@ -447,26 +521,37 @@ export function findQuotedUserTurn(
     args: { readonly analysisId: string; readonly threadId: string; readonly quote: string },
 ): ResultAsync<string | null, DbError> {
     return tryQuery("memory.findQuotedUserTurn", async () => {
-        const { rows } = await pool.query<{ seq: string }>(
-            `WITH needle AS (SELECT lower(btrim(regexp_replace($3, '[[:space:]]+', ' ', 'g'))) AS quote)
-             SELECT m.seq::text
-             FROM cortex_analysis_threads t JOIN messages m ON m.thread_id = t.thread_id
-             CROSS JOIN needle
-             CROSS JOIN LATERAL (SELECT m.message_envelope->'message'->'content' AS content) AS user_message
-             WHERE t.analysis_id = $1 AND t.thread_id = $2 AND ${GENUINE_USER_MESSAGE} AND needle.quote <> ''
-             AND strpos(lower(btrim(regexp_replace(
-                 CASE json_typeof(user_message.content)
-                     WHEN 'string' THEN user_message.content #>> '{}'
-                     WHEN 'array' THEN (
-                         SELECT string_agg(part->>'text', ' ' ORDER BY position)
-                         FROM json_array_elements(user_message.content) WITH ORDINALITY AS parts(part, position)
-                         WHERE part->>'type' = 'text'
-                     )
-                 END, '[[:space:]]+', ' ', 'g'))), needle.quote) > 0
-             ORDER BY m.seq DESC LIMIT 1`,
+        const { rows } = await pool.query<{ seq: string; message_id: string | null }>(
+            `WITH needle AS (SELECT lower(btrim(regexp_replace($3, '[[:space:]]+', ' ', 'g'))) AS quote),
+             matched AS (
+                 SELECT m.seq, ${DISPLAY_USER_MESSAGE_ID} AS display_id
+                 FROM cortex_analysis_threads t JOIN messages m ON m.thread_id = t.thread_id
+                 CROSS JOIN needle
+                 CROSS JOIN LATERAL (SELECT m.message_envelope->'message'->'content' AS content) AS user_message
+                 WHERE t.analysis_id = $1 AND t.thread_id = $2 AND ${GENUINE_USER_MESSAGE} AND needle.quote <> ''
+                 AND strpos(lower(btrim(regexp_replace(
+                     CASE json_typeof(user_message.content)
+                         WHEN 'string' THEN user_message.content #>> '{}'
+                         WHEN 'array' THEN (
+                             SELECT string_agg(part->>'text', ' ' ORDER BY position)
+                             FROM json_array_elements(user_message.content) WITH ORDINALITY AS parts(part, position)
+                             WHERE part->>'type' = 'text'
+                         )
+                     END, '[[:space:]]+', ' ', 'g'))), needle.quote) > 0
+                 ORDER BY m.seq DESC LIMIT 1
+             )
+             SELECT m.seq::text, CASE WHEN m.display_id IS NULL THEN (
+                 SELECT i.message_id FROM cortex_message_ids i
+                 WHERE i.thread_id = $2 AND i.seq = m.seq AND i.message_id <> ''
+                 ORDER BY i.message_id LIMIT 1
+             ) WHEN NOT EXISTS (
+                 SELECT FROM cortex_message_ids i WHERE i.thread_id = $2 AND i.message_id = m.display_id AND i.seq <> m.seq
+             ) THEN m.display_id END AS message_id
+             FROM matched m`,
             [args.analysisId, args.threadId, args.quote],
         );
         const row = rows[0];
-        return row === undefined ? null : `${args.threadId}:${row.seq}`;
+        if (row === undefined) return null;
+        return row.message_id === null ? `${args.threadId}:${row.seq}` : `${args.threadId}:msg:${row.message_id}`;
     });
 }

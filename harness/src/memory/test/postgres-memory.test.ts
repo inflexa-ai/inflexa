@@ -11,6 +11,8 @@ import type { EmbeddingProvider } from "../../providers/types.js";
 import { insertRun, upsertAnalysis } from "../../state/index.js";
 import { reply, scriptedModel, text } from "../../testing.js";
 import { syntheticUserMessage } from "../ai-sdk-message-storage.js";
+import { createAnalysisPurge } from "../../state/purge-analysis.js";
+import { findQuotedUserTurn } from "../postgres-store.js";
 import { createPostgresMemory } from "../postgres-memory.js";
 import { MEMORY_DELTA_MAX_CHARS } from "../render.js";
 import { createThreadHistory } from "../thread-history.js";
@@ -660,5 +662,277 @@ describe("createPostgresMemory", () => {
             })
         )._unsafeUnwrap();
         expect(missingSynth).toEqual({ accepted: true, entryIds: [] });
+
+        // Replaying run-fold-2 with the same callKey short-circuits BEFORE invoking the observer LLM again.
+        const callsBeforeReplay = foldObserver.calls.length;
+        const replayFold2 = (
+            await memory2.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: { kind: "run-ended", runId: "run-fold-2" },
+                author: { kind: "agent", id: "run-agent", runId: "run-fold-2" },
+                callKey: "run-fold:run-fold-2",
+                session,
+            })
+        )._unsafeUnwrap();
+        expect(replayFold2.accepted).toBe(true);
+        expect(foldObserver.calls.length).toBe(callsBeforeReplay);
+    });
+
+    it("folds inline draft.synthesis without reading disk, batches writes atomically, and enforces blank viewer refusal", async () => {
+        // Inline draft.synthesis works even when resolveWorkspaceRoot is omitted.
+        const memory = createPostgresMemory({ pool });
+        const inlineFold = (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: {
+                    kind: "run-ended",
+                    runId: "run-inline-1",
+                    synthesis: {
+                        runId: "run-inline-1",
+                        overview: "Inline synthesis",
+                        conclusions: "MYC target gene set enriched.",
+                        findings: [
+                            {
+                                title: "MYC targets enriched",
+                                description: "MYC Hallmark set enriched (NES 2.3, FDR 0.001).",
+                                confidence: "high",
+                                noveltyStatus: "novel",
+                                literatureInterpretation: "Consistent with proliferative subtype.",
+                                stepId: "T1S1",
+                                references: [],
+                            },
+                        ],
+                        themes: [],
+                        limitations: [],
+                        keyReferences: [],
+                    },
+                },
+                author: { kind: "agent", id: "run-agent", runId: "run-inline-1" },
+                callKey: "run-fold:run-inline-1",
+            })
+        )._unsafeUnwrap();
+        expect(inlineFold.accepted).toBe(true);
+
+        // Batch preferences: bad target rolls back the whole batch atomically; valid batch writes and replays idempotently.
+        const rejectedBatch = (
+            await memory.write({
+                scope: { kind: "user", orgId: ORG_A, userId: USER_1 },
+                draft: {
+                    kind: "preferences",
+                    items: [
+                        { text: "Prefer volcano plots with gene labels", source: "observed" },
+                        { text: "Drop unknown", source: "observed", drops: "pref_does_not_exist" },
+                    ],
+                },
+                author: { kind: "agent", id: "observer" },
+            })
+        )._unsafeUnwrap();
+        expect(rejectedBatch).toMatchObject({ accepted: false, code: "unknown_link_target" });
+        const afterReject = (
+            await memory.readView({ view: "about-me", scope: { kind: "user", orgId: ORG_A, userId: USER_1 }, viewer: { orgId: ORG_A, userId: USER_1 } })
+        )._unsafeUnwrap();
+        expect(afterReject.preferences).toEqual([]);
+
+        const prefBatch = (
+            await memory.write({
+                scope: { kind: "user", orgId: ORG_A, userId: USER_1 },
+                draft: {
+                    kind: "preferences",
+                    items: [
+                        { text: "Prefer volcano plots with gene labels", source: "observed" },
+                        { text: "Prefer volcano plots with gene labels", source: "observed" },
+                        { text: "Report confidence intervals alongside p-values", source: "observed" },
+                    ],
+                },
+                author: { kind: "agent", id: "observer" },
+                callKey: "pref-batch-1",
+            })
+        )._unsafeUnwrap();
+        expect(prefBatch.accepted).toBe(true);
+        const prefBatchReplay = (
+            await memory.write({
+                scope: { kind: "user", orgId: ORG_A, userId: USER_1 },
+                draft: {
+                    kind: "preferences",
+                    items: [
+                        { text: "Prefer volcano plots with gene labels", source: "observed" },
+                        { text: "Report confidence intervals alongside p-values", source: "observed" },
+                    ],
+                },
+                author: { kind: "agent", id: "observer" },
+                callKey: "pref-batch-1",
+            })
+        )._unsafeUnwrap();
+        expect(prefBatchReplay).toEqual(prefBatch);
+
+        const afterBatch = (
+            await memory.readView({ view: "about-me", scope: { kind: "user", orgId: ORG_A, userId: USER_1 }, viewer: { orgId: ORG_A, userId: USER_1 } })
+        )._unsafeUnwrap();
+        expect(afterBatch.preferences.map((p) => p.text)).toEqual(["Prefer volcano plots with gene labels", "Report confidence intervals alongside p-values"]);
+
+        // Batch analysis entries: atomic write + idempotent replay.
+        const entryBatch = (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: {
+                    kind: "entries",
+                    items: [
+                        { type: "constraint", text: "Exclude samples with RIN < 6" },
+                        { type: "decision", text: "Use DESeq2 with apeglm shrinkage" },
+                    ],
+                },
+                author: { kind: "agent", id: "observer" },
+                callKey: "entry-batch-1",
+            })
+        )._unsafeUnwrap();
+        expect(entryBatch.accepted).toBe(true);
+        if (!entryBatch.accepted) throw new Error("unreachable");
+        expect(entryBatch.entryIds).toHaveLength(2);
+        const entryBatchReplay = (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: { kind: "entries", items: [{ type: "constraint", text: "Exclude samples with RIN < 6" }] },
+                author: { kind: "agent", id: "observer" },
+                callKey: "entry-batch-1",
+            })
+        )._unsafeUnwrap();
+        expect(entryBatchReplay).toEqual(entryBatch);
+
+        // Blank viewer.userId is refused on evidence and catching-up views.
+        const deniedEvidence = (
+            await memory.readView({ view: "evidence", scope: { kind: "analysis", analysisId: ANALYSIS_A }, viewer: { userId: "   " } })
+        )._unsafeUnwrapErr();
+        expect(deniedEvidence.type).toBe("memory_access_denied");
+        const deniedCatchingUp = (
+            await memory.readView({ view: "catching-up", scope: { kind: "analysis", analysisId: ANALYSIS_A }, viewer: { userId: "" } })
+        )._unsafeUnwrapErr();
+        expect(deniedCatchingUp.type).toBe("memory_access_denied");
+    });
+
+    it("filters vector scoring to eligible entries, returns newest entries on empty recall, resolves stable message-id citations, and calls adapter purgeAnalysis", async () => {
+        const embedding: EmbeddingProvider = {
+            dimensions: 3,
+            embed: () => okAsync([[1, 0, 0]]),
+        };
+        const memory = createPostgresMemory({ pool, embedding });
+        const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_A, projectId: "p1", threadId: "t1" } });
+
+        // 25 low-confidence entries all share identical [1, 0, 0] embeddings with 1 eligible high-confidence entry.
+        for (let i = 0; i < 25; i += 1) {
+            (
+                await memory.write({
+                    scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                    draft: { kind: "entry", type: "finding", text: `Low noise signal ${i}`, confidence: "low" },
+                    author: { kind: "agent", id: "run-agent" },
+                    session,
+                })
+            )._unsafeUnwrap();
+        }
+        (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: { kind: "entry", type: "finding", text: "Eligible OXPHOS biomarker finding", confidence: "high" },
+                author: { kind: "agent", id: "run-agent" },
+                session,
+            })
+        )._unsafeUnwrap();
+
+        // Eligible entry must NOT be crowded out of vector top-K by the 25 low-confidence rows.
+        const recalled = (
+            await memory.recall({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                query: "completely unrelated synonym",
+                limit: 2,
+                session,
+            })
+        )._unsafeUnwrap();
+        expect(recalled.kind).toBe("analysis");
+        if (recalled.kind !== "analysis") throw new Error("unreachable");
+        expect(recalled.hits).toHaveLength(1);
+        expect(recalled.hits[0]?.entry.text).toBe("Eligible OXPHOS biomarker finding");
+
+        // Empty-query recall returns the NEWEST `limit` entries rather than oldest.
+        for (let i = 1; i <= 5; i += 1) {
+            (
+                await memory.write({
+                    scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                    draft: { kind: "entry", type: "constraint", text: `Rule number ${i}`, confidence: "high" },
+                    author: { kind: "person", id: USER_1 },
+                })
+            )._unsafeUnwrap();
+        }
+        const latestTwo = (
+            await memory.recall({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                query: "",
+                types: ["constraint"],
+                limit: 2,
+            })
+        )._unsafeUnwrap();
+        expect(latestTwo.kind).toBe("analysis");
+        if (latestTwo.kind !== "analysis") throw new Error("unreachable");
+        expect(latestTwo.hits.map((h) => h.entry.text)).toEqual(["Rule number 4", "Rule number 5"]);
+
+        // Stable `${threadId}:msg:${messageId}` citation is returned when display message carries an id and rejected after retraction.
+        const threads = createThreadStore(pool);
+        (await threads.createThread({ threadId: "chat-stable", analysisId: ANALYSIS_A, title: "Stable", userId: USER_1 }))._unsafeUnwrap();
+        const history = createThreadHistory(pool);
+        (
+            await history.appendTurn("chat-stable", {
+                modelMessages: [{ role: "user", content: "Adopt the biomarker panel goal." }],
+                displayMessages: [{ id: "msg-user-42", role: "user", parts: [{ type: "text", text: "Adopt the biomarker panel goal." }] }],
+            })
+        )._unsafeUnwrap();
+        const citation = (await findQuotedUserTurn(pool, { analysisId: ANALYSIS_A, threadId: "chat-stable", quote: "biomarker panel goal" }))._unsafeUnwrap();
+        expect(citation).toBe("chat-stable:msg:msg-user-42");
+
+        const acceptedGoal = (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: {
+                    kind: "entry",
+                    type: "goal",
+                    text: "Validate biomarker panel",
+                    links: [{ relation: "quote_turn", target: citation ?? "" }],
+                },
+                author: { kind: "agent", id: "conversation-agent", chatId: "chat-stable" },
+            })
+        )._unsafeUnwrap();
+        expect(acceptedGoal.accepted).toBe(true);
+
+        // Retracting the turn invalidates future writes citing that message id.
+        (await history.retractLastTurn("chat-stable"))._unsafeUnwrap();
+        const retractedGoal = (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: {
+                    kind: "entry",
+                    type: "goal",
+                    text: "Should fail after retraction",
+                    links: [{ relation: "quote_turn", target: citation ?? "" }],
+                },
+                author: { kind: "agent", id: "conversation-agent", chatId: "chat-stable" },
+            })
+        )._unsafeUnwrap();
+        expect(retractedGoal).toMatchObject({ accepted: false, code: "invalid_quote_turn" });
+
+        // createAnalysisPurge invokes the optional memory.purgeAnalysis adapter hook.
+        const purgedIds: string[] = [];
+        const purge = createAnalysisPurge({
+            pool,
+            workflows: {
+                findByIdPrefix: () => okAsync([]),
+                cancel: () => okAsync(undefined),
+                deleteWorkflows: () => okAsync(0),
+            },
+            memory: {
+                purgeAnalysis: (id) => {
+                    purgedIds.push(id);
+                    return okAsync(undefined);
+                },
+            },
+        });
+        (await purge.purgeAnalysis(ANALYSIS_A))._unsafeUnwrap();
+        expect(purgedIds).toEqual([ANALYSIS_A]);
     });
 });
