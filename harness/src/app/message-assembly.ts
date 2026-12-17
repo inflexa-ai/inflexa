@@ -14,19 +14,23 @@
  * frozen analysis memory snapshot.
  */
 
-import type { ModelMessage } from "ai";
+import type { LanguageModelV4Prompt } from "@ai-sdk/provider";
+import type { LanguageModelMiddleware, ModelMessage } from "ai";
+import { z } from "zod";
 
 import type { AgentSession } from "../auth/types.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
+import { safeParseJsonAs } from "../lib/parse-json.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import type { LoopMessage } from "../loop/types.js";
 import { contextRecordMessage, contextRecordOf, type ContextKind } from "../memory/ai-sdk-message-storage.js";
-import type { MemoryPort } from "../memory/port.js";
+import { resolveOrgIdOf, type MemoryPort, type ResolveOrgId } from "../memory/port.js";
 import { CARD_PREFERENCES_HEADING, stripPreferencesFromCard } from "../memory/render.js";
 import type { ThreadHistory } from "../memory/thread-history.js";
 import type { ThreadType } from "../memory/thread-store.js";
 import { answerUnansweredToolCalls } from "../memory/tool-call-integrity.js";
+import type { ViewSession } from "../workspace/project-view.js";
 import { normalizeUnicode, redactSecrets } from "../input-sanitization.js";
 
 export type AssembleMessagesArgs = {
@@ -69,44 +73,154 @@ export type AssembledMessages = {
     readonly contextRecords: readonly ModelMessage[];
 };
 
+const RecallUserHitSchema = z.looseObject({
+    preference: z.looseObject({
+        orgId: z.string(),
+        userId: z.string(),
+    }),
+});
+
+const RecallUserOutputSchema = z.looseObject({
+    scope: z.literal("user"),
+    hits: z.array(RecallUserHitSchema),
+});
+
+function reauthorizeCardText(text: string, cardOrgId: string | undefined, normalizedOrg: string | undefined): string | undefined {
+    if (cardOrgId === normalizedOrg) return undefined;
+    if (text.includes(CARD_PREFERENCES_HEADING)) {
+        return stripPreferencesFromCard(text);
+    }
+    // Custom MemoryPort adapters may format preferences under another heading; redact the stale
+    // org-scoped card rather than relying on prose matching. A fresh card for `normalizedOrg` follows.
+    if (cardOrgId !== undefined) {
+        return "[Analysis memory refreshed for current organization]";
+    }
+    return undefined;
+}
+
+function filterRecallUserHits(
+    value: unknown,
+    normalizedOrg: string | undefined,
+    liveUserId: string | undefined,
+): { readonly changed: boolean; readonly value: { readonly scope: "user"; readonly hits: readonly z.infer<typeof RecallUserHitSchema>[] } } | undefined {
+    const parsed = RecallUserOutputSchema.safeParse(value);
+    if (!parsed.success) return undefined;
+    const filtered =
+        normalizedOrg === undefined
+            ? []
+            : parsed.data.hits.filter((hit) => hit.preference.orgId === normalizedOrg && (liveUserId === undefined || hit.preference.userId === liveUserId));
+    if (filtered.length === parsed.data.hits.length) return { changed: false, value: parsed.data };
+    return { changed: true, value: { ...parsed.data, hits: filtered } };
+}
+
+function reauthorizeRecallOutput<T extends { readonly type: string; readonly value?: unknown }>(
+    output: T,
+    normalizedOrg: string | undefined,
+    liveUserId: string | undefined,
+): T {
+    if (output.type === "json") {
+        const filtered = filterRecallUserHits(output.value, normalizedOrg, liveUserId);
+        if (filtered === undefined || !filtered.changed) return output;
+        return { ...output, value: filtered.value };
+    }
+    if (output.type === "text" && typeof output.value === "string") {
+        try {
+            const parsed = safeParseJsonAs(output.value, RecallUserOutputSchema);
+            if (!parsed.success) return output;
+            const filtered = filterRecallUserHits(parsed.data, normalizedOrg, liveUserId);
+            if (filtered === undefined || !filtered.changed) return output;
+            return { ...output, value: JSON.stringify(filtered.value) };
+        } catch {
+            return output;
+        }
+    }
+    return output;
+}
+
 /**
- * Re-authorize stored `memory-card` messages against the live `orgId`.
- * Any card that rendered user preferences under a different (or missing) organization
- * has its `Your preferences:` block stripped before entering a model prompt.
+ * Re-authorize stored `memory-card` messages and `recall_memory` user-scope tool results
+ * against the live `(orgId, userId)`. Any card or recalled user preference belonging to
+ * another organization or user is stripped/redacted before entering a model prompt.
  */
-export function reauthorizeMemoryCards<M extends ModelMessage>(messages: readonly M[], liveOrgId: string | undefined): M[] {
+export function reauthorizeMemoryCards<M extends ModelMessage>(messages: readonly M[], liveOrgId: string | undefined, liveUserId?: string): M[] {
     const normalizedOrg = liveOrgId !== undefined && liveOrgId.trim().length > 0 ? liveOrgId.trim() : undefined;
     return messages.map((message) => {
         const record = contextRecordOf(message);
-        if (record?.kind !== "memory-card" || typeof message.content !== "string") return message;
-        if (record.memoryOrgId === normalizedOrg) return message;
-        if (message.content.includes(CARD_PREFERENCES_HEADING)) {
-            return {
-                ...message,
-                content: stripPreferencesFromCard(message.content),
-            };
+        if (record?.kind === "memory-card" && typeof message.content === "string") {
+            const next = reauthorizeCardText(message.content, record.memoryOrgId, normalizedOrg);
+            return next === undefined ? message : { ...message, content: next };
         }
-        // Custom MemoryPort adapters may format preferences under another heading; redact the stale
-        // org-scoped card rather than relying on prose matching. A fresh card for `normalizedOrg` follows.
-        if (record.memoryOrgId !== undefined) {
-            return {
-                ...message,
-                content: "[Analysis memory refreshed for current organization]",
-            };
+        if (message.role === "tool" && Array.isArray(message.content)) {
+            const nextParts = message.content.map((part) => {
+                if (part.type !== "tool-result" || part.toolName !== "recall_memory") return part;
+                const nextOutput = reauthorizeRecallOutput(part.output, normalizedOrg, liveUserId);
+                return nextOutput === part.output ? part : { ...part, output: nextOutput };
+            });
+            return nextParts.some((part, i) => part !== message.content[i]) ? { ...message, content: nextParts } : message;
         }
         return message;
     });
 }
 
 /**
+ * Re-authorize a provider-level `LanguageModelV4Prompt` against the live `(orgId, userId)`
+ * immediately before every provider dispatch (including after pause/resume credential replacement).
+ */
+export function reauthorizePromptMessages(prompt: LanguageModelV4Prompt, liveOrgId: string | undefined, liveUserId?: string): LanguageModelV4Prompt {
+    const normalizedOrg = liveOrgId !== undefined && liveOrgId.trim().length > 0 ? liveOrgId.trim() : undefined;
+    return prompt.map((message) => {
+        if (message.role === "user") {
+            const record = contextRecordOf(message);
+            if (record?.kind !== "memory-card") return message;
+            const nextContent = message.content.map((part) => {
+                if (part.type !== "text") return part;
+                const next = reauthorizeCardText(part.text, record.memoryOrgId, normalizedOrg);
+                return next === undefined ? part : { ...part, text: next };
+            });
+            return nextContent.some((part, i) => part !== message.content[i]) ? { ...message, content: nextContent } : message;
+        }
+        if (message.role === "tool") {
+            const nextContent = message.content.map((part) => {
+                if (part.type !== "tool-result" || part.toolName !== "recall_memory") return part;
+                const nextOutput = reauthorizeRecallOutput(part.output, normalizedOrg, liveUserId);
+                return nextOutput === part.output ? part : { ...part, output: nextOutput };
+            });
+            return nextContent.some((part, i) => part !== message.content[i]) ? { ...message, content: nextContent } : message;
+        }
+        return message;
+    });
+}
+
+/**
+ * Middleware that re-authorizes memory cards and `recall_memory` user-scope tool results
+ * against `resolveOrgId(session)` on every provider dispatch, closing credential-swap gaps across pause/resume.
+ */
+export function memoryOrgGuard(args: {
+    readonly resolveOrgId?: ResolveOrgId;
+    readonly session: ViewSession;
+    readonly userId: string;
+}): LanguageModelMiddleware {
+    return {
+        specificationVersion: "v4",
+        transformParams: async ({ params }) => {
+            const liveOrgId = await resolveOrgIdOf(args.resolveOrgId, args.session);
+            return {
+                ...params,
+                prompt: reauthorizePromptMessages(params.prompt, liveOrgId, args.userId),
+            };
+        },
+    };
+}
+
+/**
  * Assemble the message array for one chat turn. Async — it reads the view of
- * the thread, re-authorizes any replayed preference cards against the live org,
- * sanitizes the user input once, and queries `MemoryPort.readTurn` with the
- * sanitized text.
+ * the thread, re-authorizes any replayed preference cards and user recall tool results
+ * against the live org, sanitizes the user input once, and queries `MemoryPort.readTurn`
+ * with the sanitized text.
  */
 export async function assembleMessages(args: AssembleMessagesArgs): Promise<AssembledMessages> {
     const rawHistory = await loadHistoryView(args);
-    const history = reauthorizeMemoryCards(rawHistory, args.orgId);
+    const history = reauthorizeMemoryCards(rawHistory, args.orgId, args.userId);
     const userMessage = sanitizedUserMessage(args.userInput);
     const sanitizedText = typeof userMessage.content === "string" ? userMessage.content : "";
     const contextRecords = await contextRecordsFor({ ...args, userInput: sanitizedText }, history);

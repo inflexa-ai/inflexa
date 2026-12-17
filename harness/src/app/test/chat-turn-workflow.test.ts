@@ -727,13 +727,20 @@ describe("a chat turn as a workflow", () => {
 
     it("streams and stores no frame of a quiet memory write, and the write lands", async () => {
         const scripted = scriptedModel([
-            callTools(toolCall("c1", "remember", { scope: "analysis", type: "goal", text: "Find the drivers of resistance", quote: "hello" })),
+            callTools(
+                toolCall("c1", "remember", {
+                    scope: "analysis",
+                    type: "goal",
+                    text: "Find the drivers of resistance",
+                    quote: "find the drivers of resistance",
+                }),
+            ),
             reply([text("Noted.")]),
         ]);
         provider = scripted.provider;
         const threadId = `thread-${rig.nextWorkflowId()}`;
 
-        const turnId = await startTurn(threadId);
+        const turnId = await startTurn(threadId, "Let us find the drivers of resistance.");
         const frames = await readAll(turnId);
 
         expect(textOf(frames)).toBe("Noted.");

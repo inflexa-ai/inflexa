@@ -20,6 +20,7 @@ import type { ObserverModel } from "../loop/compaction.js";
 import { continueLoop, finalText } from "../loop/run-loop.js";
 import type { AgentDefinition } from "../loop/types.js";
 import type { FindQuotedUserTurn } from "../tools/memory/remember.js";
+import { lexicalRelevanceScore } from "./derive.js";
 import { parseJsonObject } from "./fold.js";
 import type { MemoryPort } from "./port.js";
 
@@ -53,6 +54,8 @@ const ExtractionResponseSchema = z.object({
 
 const MAX_PREFS_PER_PASS = 5;
 const MAX_ENTRIES_PER_PASS = 5;
+const MIN_VERIFIED_QUOTE_CHARS = 8;
+const MIN_PREF_QUOTE_OVERLAP = 0.3;
 
 function extractAgent(model: string): AgentDefinition {
     return {
@@ -153,17 +156,24 @@ export async function extractMemoryFromObservations(
         const candidates = extracted.preferences.slice(0, MAX_PREFS_PER_PASS);
         const verifiedPrefs: { readonly text: string; readonly source: "observed" }[] = [];
         for (const pref of candidates) {
+            const trimmedQuote = pref.quote.trim();
+            if (trimmedQuote.length < MIN_VERIFIED_QUOTE_CHARS || lexicalRelevanceScore(pref.text, trimmedQuote) < MIN_PREF_QUOTE_OVERLAP) {
+                logger.debug("dropped ungrounded observer preference (quote too short or unrelated to extracted text)", {
+                    quoteLength: trimmedQuote.length,
+                });
+                continue;
+            }
             const matched = await deps.findQuotedUserTurn({
                 analysisId: args.analysisId,
                 threadId: args.chatId,
-                quote: pref.quote,
+                quote: trimmedQuote,
             });
             if (matched.isErr()) {
                 logger.warn("observer preference quote verification failed", { op: matched.error.op });
                 continue;
             }
             if (matched.value === null) {
-                logger.debug("dropped unverified observer preference (no matching genuine user turn)", { quote: pref.quote.slice(0, 80) });
+                logger.debug("dropped unverified observer preference (no matching genuine user turn)", { quoteLength: trimmedQuote.length });
                 continue;
             }
             verifiedPrefs.push({ text: pref.text, source: "observed" });

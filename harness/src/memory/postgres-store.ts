@@ -48,12 +48,14 @@ function lockAndReadWrite(
 ): ResultAsync<readonly string[] | null, DbError> {
     const { analysisId, orgId, userId } = scope;
     const lockKey = JSON.stringify(["memory", analysisId ?? null, orgId ?? null, userId ?? null]);
-    // The global ledger key uses the two-integer advisory lock space, separate from the scope lock.
+    // Thread locks use signed 32-bit keys in the bigint space. Move scope keys out of that range.
     // Read the ledger in the next statement so its snapshot includes writes committed while the lock was waiting.
     return tryQuery(`${op}.lock`, () =>
         client.query(
-            `SELECT pg_advisory_xact_lock(hashtextextended($1, 0)),
-                    CASE WHEN $2::text IS NOT NULL THEN pg_advisory_xact_lock(1296387407, hashtext($2)) END`,
+            `SELECT pg_advisory_xact_lock(CASE WHEN scope.key BETWEEN -2147483648 AND 2147483647
+                                             THEN scope.key + 4294967296 ELSE scope.key END),
+                    CASE WHEN $2::text IS NOT NULL THEN pg_advisory_xact_lock(1296387407, hashtext($2)) END
+             FROM (SELECT hashtextextended($1, 0) AS key) scope`,
             [lockKey, callKey ?? null],
         ),
     ).andThen(() => (callKey === undefined ? okAsync(null) : readMemoryWriteReplay(client, { ...scope, callKey })));
@@ -80,6 +82,7 @@ const GENUINE_USER_MESSAGE = `m.message_envelope->'message'->>'role' = 'user'
     AND m.message_envelope->'message'->'providerOptions'->'${HARNESS_PROVIDER_NAMESPACE}'->>'${SYNTHETIC_MESSAGE_KEY}' IS DISTINCT FROM 'true'`;
 
 const DISPLAY_USER_MESSAGE_ID = `(jsonb_path_query_first(m.display_envelope, '$.messages[*] ? (@.role == "user" && @.id.type() == "string" && @.id != "").id') #>> '{}')`;
+const DISPLAY_HAS_MESSAGE_ID = `COALESCE(jsonb_path_exists(m.display_envelope, '$.messages[*] ? (@.id.type() == "string" && @.id != "")'), false)`;
 
 function quoteTurnOf(target: string): { threadId: string; seq: string } | undefined {
     const separator = target.lastIndexOf(":");
@@ -118,11 +121,33 @@ function analysisLinksOf(entries: readonly NewAnalysisEntryRow[]): AnalysisLink[
     return links;
 }
 
+function lockQuotedThreads(client: TransactionQuerier, analysisId: string, links: readonly AnalysisLink[]): ResultAsync<string[], DbError> {
+    const quotes = links.filter(({ relation }) => relation === "quote_turn");
+    if (quotes.length === 0) return okAsync([]);
+    // Use the thread history lock and sort by its actual key, including when thread IDs hash to the same value.
+    return tryQuery("memory.appendAnalysisEntries.lockQuotedThreads", async () => {
+        const { rows } = await client.query<{ thread_id: string }>(
+            `SELECT thread_id, pg_advisory_xact_lock_shared(lock_key)
+             FROM (
+                 SELECT DISTINCT t.thread_id, hashtext(t.thread_id) AS lock_key
+                 FROM cortex_analysis_threads t
+                 JOIN jsonb_to_recordset($2::jsonb) AS q(target text, thread_id text)
+                     ON t.thread_id = q.thread_id OR starts_with(q.target, t.thread_id || ':msg:')
+                 WHERE t.analysis_id = $1
+             ) quoted_threads
+             ORDER BY lock_key, thread_id`,
+            [analysisId, JSON.stringify(quotes)],
+        );
+        return rows.map(({ thread_id }) => thread_id);
+    });
+}
+
 function validateAnalysisLinks(
     client: TransactionQuerier,
     analysisId: string,
     links: readonly AnalysisLink[],
     validateRunIds: boolean,
+    lockedThreadIds: readonly string[],
 ): ResultAsync<Exclude<AppendAnalysisEntriesResult, { kind: "ok" }> | undefined, DbError> {
     if (links.length === 0) return okAsync(undefined);
     return tryQuery("memory.appendAnalysisEntries.validateLinks", async () => {
@@ -134,11 +159,14 @@ function validateAnalysisLinks(
                      SELECT FROM cortex_analysis_threads t
                      JOIN messages m ON m.thread_id = t.thread_id
                      WHERE t.analysis_id = $1 AND t.thread_id = l.thread_id AND m.seq = l.message_seq AND ${GENUINE_USER_MESSAGE}
+                       AND t.thread_id = ANY($4::text[]) AND NOT ${DISPLAY_HAS_MESSAGE_ID}
+                       AND NOT EXISTS (SELECT FROM cortex_message_ids i WHERE i.thread_id = m.thread_id AND i.seq = m.seq)
                  ) AND NOT EXISTS (
                      SELECT FROM cortex_analysis_threads t
                      CROSS JOIN LATERAL (SELECT substr(l.target, length(t.thread_id || ':msg:') + 1) AS message_id) AS quoted
                      LEFT JOIN cortex_message_ids i ON i.thread_id = t.thread_id AND i.message_id = quoted.message_id
-                     WHERE t.analysis_id = $1 AND starts_with(l.target, t.thread_id || ':msg:') AND quoted.message_id <> ''
+                     WHERE t.analysis_id = $1 AND t.thread_id = ANY($4::text[])
+                       AND starts_with(l.target, t.thread_id || ':msg:') AND quoted.message_id <> ''
                        AND CASE WHEN i.seq IS NOT NULL THEN EXISTS (
                            SELECT FROM messages m WHERE m.thread_id = t.thread_id AND m.seq = i.seq AND ${GENUINE_USER_MESSAGE}
                              AND (${DISPLAY_USER_MESSAGE_ID} IS NULL
@@ -157,7 +185,7 @@ function validateAnalysisLinks(
                  )
              END
              ORDER BY l.position LIMIT 1`,
-            [analysisId, JSON.stringify(links), validateRunIds],
+            [analysisId, JSON.stringify(links), validateRunIds, lockedThreadIds],
         );
         const invalid = rows[0];
         if (invalid === undefined) return undefined;
@@ -233,9 +261,10 @@ export function appendAnalysisEntries(
         lockAndReadWrite(client, op, { analysisId }, callKey).andThen((replay) => {
             if (replay !== null) return okAsync<AppendAnalysisEntriesResult>({ kind: "ok", entryIds: replay, replayed: true });
             const links = analysisLinksOf(entries);
-            return validateAnalysisLinks(client, analysisId, links, validateRunIds ?? false).andThen((invalid) =>
-                invalid === undefined ? insertAnalysisEntries(client, analysisId, entries, links, callKey) : okAsync(invalid),
-            );
+            // Take a fresh validation snapshot after waiting. Only threads covered by the locks can satisfy a quote.
+            return lockQuotedThreads(client, analysisId, links)
+                .andThen((lockedThreadIds) => validateAnalysisLinks(client, analysisId, links, validateRunIds ?? false, lockedThreadIds))
+                .andThen((invalid) => (invalid === undefined ? insertAnalysisEntries(client, analysisId, entries, links, callKey) : okAsync(invalid)));
         }),
     );
 }
@@ -276,15 +305,23 @@ export function loadAnalysisEntries(pool: Querier, analysisId: string, opts?: { 
     return tryQuery("memory.loadAnalysisEntries", async () => {
         const { rows } = await pool.query<EntryRow>(
             `WITH selected AS (
-                 (SELECT * FROM cortex_memory_entries WHERE analysis_id = $1 AND type IN ('goal', 'constraint', 'decision')
-                  ORDER BY seq DESC LIMIT $2)
+                 SELECT * FROM cortex_memory_entries WHERE analysis_id = $1 AND type IN ('goal', 'constraint', 'decision')
                  UNION ALL
                  (SELECT * FROM cortex_memory_entries WHERE analysis_id = $1 AND type NOT IN ('goal', 'constraint', 'decision')
                   ORDER BY seq DESC LIMIT $2)
+             ), linked_sources AS (
+                 SELECT DISTINCT l.source_id
+                 FROM selected s
+                 JOIN cortex_memory_links l ON l.analysis_id = $1 AND l.target_entry_id = s.id
+                 WHERE NOT EXISTS (SELECT FROM selected already_selected WHERE already_selected.id = l.source_id)
+             ), included AS (
+                 SELECT * FROM selected
+                 UNION ALL
+                 SELECT e.* FROM linked_sources l JOIN cortex_memory_entries e ON e.analysis_id = $1 AND e.id = l.source_id
              )
              SELECT e.id, e.seq::text, e.type, e.title, e.text, e.confidence, e.origin, e.author_kind, e.author_id,
                     e.author_chat_id, e.author_run_id, e.author_step_id, e.created_at, COALESCE(links.items, '[]'::jsonb) AS links
-             FROM selected e
+             FROM included e
              CROSS JOIN LATERAL (
                  SELECT jsonb_agg(jsonb_build_object('relation', l.relation, 'target', l.target) ORDER BY l.id) AS items
                  FROM cortex_memory_links l WHERE l.analysis_id = $1 AND l.source_id = e.id
@@ -521,10 +558,10 @@ export function findQuotedUserTurn(
     args: { readonly analysisId: string; readonly threadId: string; readonly quote: string },
 ): ResultAsync<string | null, DbError> {
     return tryQuery("memory.findQuotedUserTurn", async () => {
-        const { rows } = await pool.query<{ seq: string; message_id: string | null }>(
+        const { rows } = await pool.query<{ seq: string; message_id: string | null; seq_allowed: boolean }>(
             `WITH needle AS (SELECT lower(btrim(regexp_replace($3, '[[:space:]]+', ' ', 'g'))) AS quote),
              matched AS (
-                 SELECT m.seq, ${DISPLAY_USER_MESSAGE_ID} AS display_id
+                 SELECT m.seq, ${DISPLAY_USER_MESSAGE_ID} AS display_id, ${DISPLAY_HAS_MESSAGE_ID} AS has_display_id
                  FROM cortex_analysis_threads t JOIN messages m ON m.thread_id = t.thread_id
                  CROSS JOIN needle
                  CROSS JOIN LATERAL (SELECT m.message_envelope->'message'->'content' AS content) AS user_message
@@ -540,18 +577,21 @@ export function findQuotedUserTurn(
                      END, '[[:space:]]+', ' ', 'g'))), needle.quote) > 0
                  ORDER BY m.seq DESC LIMIT 1
              )
-             SELECT m.seq::text, CASE WHEN m.display_id IS NULL THEN (
-                 SELECT i.message_id FROM cortex_message_ids i
-                 WHERE i.thread_id = $2 AND i.seq = m.seq AND i.message_id <> ''
-                 ORDER BY i.message_id LIMIT 1
-             ) WHEN NOT EXISTS (
+             SELECT m.seq::text, CASE WHEN m.display_id IS NULL THEN NULLIF(indexed.message_id, '') WHEN NOT EXISTS (
                  SELECT FROM cortex_message_ids i WHERE i.thread_id = $2 AND i.message_id = m.display_id AND i.seq <> m.seq
-             ) THEN m.display_id END AS message_id
-             FROM matched m`,
+             ) THEN m.display_id END AS message_id,
+             NOT m.has_display_id AND indexed.message_id IS NULL AS seq_allowed
+             FROM matched m
+             LEFT JOIN LATERAL (
+                 SELECT i.message_id FROM cortex_message_ids i
+                 WHERE i.thread_id = $2 AND i.seq = m.seq
+                 ORDER BY (i.message_id = ''), i.message_id LIMIT 1
+             ) indexed ON true`,
             [args.analysisId, args.threadId, args.quote],
         );
         const row = rows[0];
         if (row === undefined) return null;
-        return row.message_id === null ? `${args.threadId}:${row.seq}` : `${args.threadId}:msg:${row.message_id}`;
+        if (row.message_id !== null) return `${args.threadId}:msg:${row.message_id}`;
+        return row.seq_allowed ? `${args.threadId}:${row.seq}` : null;
     });
 }

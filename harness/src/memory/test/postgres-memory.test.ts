@@ -886,6 +886,23 @@ describe("createPostgresMemory", () => {
         const citation = (await findQuotedUserTurn(pool, { analysisId: ANALYSIS_A, threadId: "chat-stable", quote: "biomarker panel goal" }))._unsafeUnwrap();
         expect(citation).toBe("chat-stable:msg:msg-user-42");
 
+        // Citing a modern row with an immutable message id by its mutable seq is rejected.
+        const latestStableSeq = (await history.latestSeq("chat-stable"))._unsafeUnwrap();
+        if (latestStableSeq === null) throw new Error("missing seq");
+        const rejectedMutableSeq = (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_A },
+                draft: {
+                    kind: "entry",
+                    type: "goal",
+                    text: "Should reject mutable seq when message id exists",
+                    links: [{ relation: "quote_turn", target: `chat-stable:${latestStableSeq}` }],
+                },
+                author: { kind: "agent", id: "conversation-agent", chatId: "chat-stable" },
+            })
+        )._unsafeUnwrap();
+        expect(rejectedMutableSeq).toMatchObject({ accepted: false, code: "invalid_quote_turn" });
+
         const acceptedGoal = (
             await memory.write({
                 scope: { kind: "analysis", analysisId: ANALYSIS_A },

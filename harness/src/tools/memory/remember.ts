@@ -22,6 +22,7 @@ import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 import { durableStepKey } from "../workspace/edit-file.js";
 
 export const MAX_MEMORY_ENTRY_CHARS = 4_000;
+const MIN_VERIFIED_QUOTE_CHARS = 8;
 
 // `quote_turn` is excluded from caller-supplied links; the tool constructs verified
 // `quote_turn` links exclusively from `quote` matched against genuine user messages.
@@ -171,6 +172,13 @@ export function createRememberTool(deps: RememberToolDeps): Tool<Input, Remember
 
             const links: MemoryLink[] = [...(input.links ?? [])];
             if (input.quote !== undefined) {
+                const trimmedQuote = input.quote.trim();
+                if (trimmedQuote.length < MIN_VERIFIED_QUOTE_CHARS) {
+                    return err({
+                        error: `quote must be at least ${MIN_VERIFIED_QUOTE_CHARS} characters from the user's message so it unambiguously cites their statement.`,
+                        retryable: true,
+                    });
+                }
                 if (scope.threadId === undefined || deps.findQuotedUserTurn === undefined) {
                     return err({
                         error: "cannot verify `quote` without an active conversation thread.",
@@ -180,7 +188,7 @@ export function createRememberTool(deps: RememberToolDeps): Tool<Input, Remember
                 const found = await deps.findQuotedUserTurn({
                     analysisId: scope.analysisId,
                     threadId: scope.threadId,
-                    quote: input.quote,
+                    quote: trimmedQuote,
                 });
                 if (found.isErr()) throw toThrowable(found.error);
                 if (found.value === null) {
