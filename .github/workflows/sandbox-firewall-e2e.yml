@@ -1,0 +1,71 @@
+name: Sandbox firewall E2E
+
+# Runs the end-to-end egress firewall checks against the published sandbox-base
+# image on a GitHub-hosted Linux runner with Docker. The path filter keeps this
+# workflow off changes that do not touch the check suite itself; newly built
+# images run the same script before push in sandbox-images-build.yml.
+on:
+  push:
+    branches: [main]
+    paths:
+      - scripts/sandbox-check-firewall.sh
+      - .github/workflows/sandbox-firewall-e2e.yml
+  pull_request:
+    branches: [main]
+    paths:
+      - scripts/sandbox-check-firewall.sh
+      - .github/workflows/sandbox-firewall-e2e.yml
+  workflow_dispatch:
+    inputs:
+      image:
+        description: "Published sandbox-base image reference or digest to check. Empty uses :latest."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  firewall-e2e:
+    name: firewall-e2e (sandbox-base)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    env:
+      DEFAULT_IMAGE: ghcr.io/${{ github.repository_owner }}/sandbox-base:latest
+      INPUT_IMAGE: ${{ inputs.image }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull sandbox-base image
+        id: image
+        run: |
+          set -euo pipefail
+          IMAGE="${INPUT_IMAGE:-$DEFAULT_IMAGE}"
+          for attempt in 1 2 3; do
+            docker pull "$IMAGE" && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::docker pull attempt $attempt failed; trying again"
+            sleep 15
+          done
+          echo "ref=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      - name: Run sandbox egress firewall E2E checks
+        env:
+          SANDBOX_BASE_IMAGE: ${{ steps.image.outputs.ref }}
+        run: scripts/sandbox-check-firewall.sh
