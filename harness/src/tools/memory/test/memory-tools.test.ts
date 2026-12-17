@@ -87,6 +87,10 @@ describe("remember and recall_memory tools", () => {
         expect(syntheticQuote.isErr()).toBe(true);
         if (syntheticQuote.isErr()) expect(syntheticQuote.error.error).toContain("No genuine user message");
 
+        const shortQuote = await remember.execute({ scope: "analysis", type: "goal", text: "Map resistance drivers", quote: "Yes" }, toolCtx());
+        expect(shortQuote.isErr()).toBe(true);
+        if (shortQuote.isErr()) expect(shortQuote.error.error).toContain("at least 8 characters");
+
         const fabricatedQuote = await remember.execute(
             { scope: "analysis", type: "goal", text: "Map resistance drivers", quote: "this sentence was never said" },
             toolCtx(),

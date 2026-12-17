@@ -75,9 +75,10 @@ it("copies legacy working memory and its run citations once at cutover", async (
                 "run-b",
                 [{ relation: "from_run", target: "run-b" }],
             ],
-            ["wm_goal_a1", "goal", "Compare treatment and control", "high", "chat", "person", "legacy-working-memory", undefined, []],
+            ["wm_goal_a1", "hypothesis", "Compare treatment and control", "medium", "chat", "agent", "legacy-working-memory", undefined, []],
             ["wm_hypothesis_a1_batch", "hypothesis", "Batch explains the outlier", "medium", "chat", "agent", "legacy-working-memory", undefined, []],
         ]);
+        expect(entries.find(({ id }) => id === "wm_goal_a1")?.title).toBe("Legacy goal (pending adoption)");
         expect(unwrapOrThrow(await loadAnalysisEntries(pool, "a2"))).toEqual([]);
 
         await migrate();

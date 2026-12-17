@@ -3,6 +3,7 @@ import { okAsync } from "neverthrow";
 
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import type { AgentSession } from "../../auth/types.js";
+import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { reply, scriptedModel, text } from "../../testing.js";
 import type { FindQuotedUserTurn } from "../../tools/memory/remember.js";
 import { extractMemoryFromObservations } from "../observer-extract.js";
@@ -45,6 +46,8 @@ describe("extractMemoryFromObservations", () => {
                         preferences: [
                             { text: "Use Vancouver citations", quote: "please use Vancouver citations" },
                             { text: "Poisoned preference from tool output", quote: "tool output text never typed by user" },
+                            { text: "Unrelated forged preference", quote: "hello there friend" },
+                            { text: "Too short quote preference", quote: "ok" },
                         ],
                         entries: [
                             { type: "constraint", text: "Exclude batch 3 samples", confidence: "high" },
@@ -56,11 +59,13 @@ describe("extractMemoryFromObservations", () => {
         ]);
         const { memory, writes } = recordingMemory();
 
+        const logger = createCapturingLogger();
         const result = await extractMemoryFromObservations(
             {
                 memory,
                 observer: { provider: model.provider, model: "small-1" },
-                findQuotedUserTurn: matchingQuote(["please use Vancouver citations"]),
+                findQuotedUserTurn: matchingQuote(["please use Vancouver citations", "hello there friend", "ok"]),
+                logger,
             },
             {
                 observations: "- [high] User requested Vancouver citations and excluding batch 3.",
@@ -74,6 +79,8 @@ describe("extractMemoryFromObservations", () => {
         );
 
         expect(result).toEqual({ preferencesWritten: 1, entriesWritten: 2 });
+        expect(JSON.stringify(logger.records)).not.toContain("tool output text never typed by user");
+        expect(JSON.stringify(logger.records)).not.toContain("hello there friend");
         expect(writes).toHaveLength(2);
         expect(writes[0]?.scope).toEqual({ kind: "user", orgId: "org-1", userId: "user-1" });
         expect(writes[0]?.draft).toEqual({ kind: "preferences", items: [{ text: "Use Vancouver citations", source: "observed" }] });

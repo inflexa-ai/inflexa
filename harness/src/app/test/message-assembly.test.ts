@@ -1,14 +1,16 @@
 import { describe, test, expect } from "bun:test";
-import type { ModelMessage } from "ai";
+import { wrapLanguageModel, type ModelMessage } from "ai";
 import { okAsync } from "neverthrow";
 
-import { assembleMessages, memoryViewStateOf, type AssembleMessagesArgs } from "../message-assembly.js";
+import { assembleMessages, memoryOrgGuard, memoryViewStateOf, reauthorizeMemoryCards, type AssembleMessagesArgs } from "../message-assembly.js";
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { presentAt, presentFirst, presentLast } from "../../lib/present.js";
 import { contextRecordOf, isSyntheticUserMessage } from "../../memory/ai-sdk-message-storage.js";
 import type { MemoryContextRecord, MemoryPort, MemoryReadTurnInput } from "../../memory/port.js";
 import type { ThreadHistory } from "../../memory/thread-history.js";
 import { NOT_RUN_TOOL_RESULT } from "../../memory/tool-call-integrity.js";
+import { makeSession } from "../../providers/__fixtures__/session.js";
+import { reply, scriptedModel, text } from "../../testing.js";
 
 const CARD_TEXT = "[Analysis memory]\nNo adopted goal yet.";
 const ROSTER = "[Agent Roster]\nThe agents of this conversation. Each one keeps its context between your messages.\n- planner-1: idle, 1 report(s)";
@@ -495,5 +497,99 @@ describe("assembleMessages — context records", () => {
         const customWindow = await storedTurn({ orgId: "org-a", memory: customAdapterMemory });
         const customSwitched = await assembleMessages(argsOver(customWindow, { orgId: "org-b", memory: orgACardMemory }));
         expect(customSwitched.history.map(contentText).join("\n")).not.toContain("Custom Org A secret");
+
+        // Stored `recall_memory` user-scope tool results from org-a are stripped on org-b, other user, or unbound replay.
+        const recallToolMsg: ModelMessage = {
+            role: "tool",
+            content: [
+                {
+                    type: "tool-result",
+                    toolCallId: "tc-recall-1",
+                    toolName: "recall_memory",
+                    output: {
+                        type: "json",
+                        value: {
+                            scope: "user",
+                            hits: [
+                                {
+                                    score: 0.9,
+                                    preference: {
+                                        id: "p1",
+                                        seq: 1,
+                                        orgId: "org-a",
+                                        userId: "user-1",
+                                        text: "Org A recalled preference",
+                                        source: "stated",
+                                        author: { kind: "person", id: "user-1" },
+                                        at: "2026-12-17T00:00:00.000Z",
+                                        active: true,
+                                    },
+                                },
+                            ],
+                        },
+                    },
+                },
+            ],
+        };
+        expect(JSON.stringify(reauthorizeMemoryCards([recallToolMsg], "org-a", "user-1"))).toContain("Org A recalled preference");
+        expect(JSON.stringify(reauthorizeMemoryCards([recallToolMsg], "org-b", "user-1"))).not.toContain("Org A recalled preference");
+        expect(JSON.stringify(reauthorizeMemoryCards([recallToolMsg], "org-a", "user-2"))).not.toContain("Org A recalled preference");
+        expect(JSON.stringify(reauthorizeMemoryCards([recallToolMsg], undefined, "user-1"))).not.toContain("Org A recalled preference");
+
+        // memoryOrgGuard re-authorizes provider-level prompt messages on every dispatch when orgId changes dynamically (e.g., resume).
+        let activeOrg: string | undefined = "org-a";
+        const guardSession = makeSession({
+            user: "user-1",
+            scope: { kind: "analysis", analysisId: "analysis-1", projectId: "proj-1", threadId: "thread-1" },
+        });
+        const guard = memoryOrgGuard({
+            resolveOrgId: () => activeOrg,
+            session: guardSession,
+            userId: "user-1",
+        });
+        const scripted = scriptedModel([reply([text("first")]), reply([text("second")])]);
+        const wrapped = wrapLanguageModel({
+            model: scripted.provider.bind({ session: guardSession, live: false }).model,
+            middleware: guard,
+        });
+        const basePrompt = [
+            {
+                role: "user" as const,
+                content: [{ type: "text" as const, text: "[Analysis memory]\nYour preferences:\n- Live Org A pref\nNo adopted goal yet." }],
+                providerOptions: {
+                    cortex: {
+                        synthetic: true,
+                        contextKind: "memory-card",
+                        contextHash: "hash-1",
+                        memoryOrgId: "org-a",
+                    },
+                },
+            },
+            {
+                role: "tool" as const,
+                content: [
+                    {
+                        type: "tool-result" as const,
+                        toolCallId: "tc-recall-2",
+                        toolName: "recall_memory",
+                        output: {
+                            type: "json" as const,
+                            value: {
+                                scope: "user",
+                                hits: [{ score: 1, preference: { orgId: "org-a", userId: "user-1", text: "Recalled Org A pref" } }],
+                            },
+                        },
+                    },
+                ],
+            },
+        ];
+        await wrapped.doStream({ prompt: basePrompt });
+        expect(JSON.stringify(scripted.calls[0]?.prompt)).toContain("Live Org A pref");
+        expect(JSON.stringify(scripted.calls[0]?.prompt)).toContain("Recalled Org A pref");
+
+        activeOrg = "org-b";
+        await wrapped.doStream({ prompt: basePrompt });
+        expect(JSON.stringify(scripted.calls[1]?.prompt)).not.toContain("Live Org A pref");
+        expect(JSON.stringify(scripted.calls[1]?.prompt)).not.toContain("Recalled Org A pref");
     });
 });

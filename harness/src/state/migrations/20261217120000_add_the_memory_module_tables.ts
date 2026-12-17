@@ -99,12 +99,13 @@ export const addTheMemoryModuleTables: Migration = {
                                     THEN w.data->'findings' ELSE '{}'::jsonb END) AS f(run_id, items)
             ) AS list
         ), legacy_entries AS (
-            SELECT 'wm_goal_' || analysis_id AS id, analysis_id, 'goal' AS type, data->>'goal' AS text,
-                   'high' AS confidence, 'chat' AS origin, 'person' AS author_kind, NULL::text AS run_id, 0 AS position
+            SELECT 'wm_goal_' || analysis_id AS id, analysis_id, 'hypothesis' AS type,
+                   'Legacy goal (pending adoption)' AS title, data->>'goal' AS text,
+                   'medium' AS confidence, 'chat' AS origin, 'agent' AS author_kind, NULL::text AS run_id, 0 AS position
             FROM cortex_working_memory
             UNION ALL
             SELECT concat('wm_', l.type, '_', l.analysis_id, '_', l.run_id || '_', COALESCE(NULLIF(item.elem->>'id', ''), item.position::text)),
-                   l.analysis_id, l.type, item.elem->>'text',
+                   l.analysis_id, l.type, NULL::text, item.elem->>'text',
                    CASE WHEN l.type = 'constraint' THEN 'high' ELSE 'medium' END,
                    CASE WHEN l.type = 'finding' THEN 'synthesis' ELSE 'chat' END,
                    CASE WHEN l.type = 'constraint' AND item.elem->>'origin' = 'user' THEN 'person' ELSE 'agent' END,
@@ -113,8 +114,8 @@ export const addTheMemoryModuleTables: Migration = {
             CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(l.items) = 'array'
                                                         THEN l.items ELSE '[]'::jsonb END) WITH ORDINALITY AS item(elem, position)
         ), inserted AS (
-            INSERT INTO cortex_memory_entries (id, analysis_id, type, text, confidence, origin, author_kind, author_id, author_run_id)
-            SELECT e.id, e.analysis_id, e.type, e.text, e.confidence, e.origin, e.author_kind, 'legacy-working-memory', e.run_id
+            INSERT INTO cortex_memory_entries (id, analysis_id, type, title, text, confidence, origin, author_kind, author_id, author_run_id)
+            SELECT e.id, e.analysis_id, e.type, e.title, e.text, e.confidence, e.origin, e.author_kind, 'legacy-working-memory', e.run_id
             FROM legacy_entries e
             WHERE NULLIF(btrim(e.text), '') IS NOT NULL
               AND NOT EXISTS (SELECT FROM cortex_memory_entries existing WHERE existing.id = e.id)

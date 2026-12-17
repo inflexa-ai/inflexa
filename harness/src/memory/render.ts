@@ -12,6 +12,9 @@ export const MEMORY_CARD_MAX_CHARS = 8_000;
 /** Maximum character budget of one incremental `memory-delta` context record. */
 export const MEMORY_DELTA_MAX_CHARS = 6_000;
 
+/** Maximum character budget of a frozen report-session memory seed (retained across compaction). */
+export const REPORT_MEMORY_SEED_MAX_CHARS = 12_000;
+
 /** Maximum unseen external entries rendered in one delta turn. */
 export const MEMORY_DELTA_MAX_ENTRIES = 20;
 
@@ -282,35 +285,69 @@ export function renderMemoryDelta(args: {
  * so no 50-entry recall cutoff can drop goals, confirmed findings, or contested pairs.
  */
 export function renderReportMemorySeedFromView(evidence: EvidenceView, rules: readonly MemoryEntryWithState[]): string {
-    const sections: string[] = [];
+    const header = "# Analysis Memory\n\n";
+    const blocks: string[] = [];
+    let used = header.length;
+
+    const pushSection = (heading: string, lines: readonly string[], omittedLabel?: string): void => {
+        if (lines.length === 0) return;
+        const prefix = (blocks.length > 0 ? "\n\n" : "") + `## ${heading}\n\n`;
+        const reserveForNote = omittedLabel === undefined ? 0 : 80;
+        if (used + prefix.length + 1 > REPORT_MEMORY_SEED_MAX_CHARS) return;
+
+        const kept: string[] = [];
+        let sectionLen = prefix.length;
+        let omitted = 0;
+        for (let idx = 0; idx < lines.length; idx += 1) {
+            const line = lines[idx];
+            if (line === undefined) continue;
+            const added = (kept.length > 0 ? 1 : 0) + line.length;
+            const moreRemaining = idx < lines.length - 1;
+            const headroom = moreRemaining ? reserveForNote : 0;
+            if (used + sectionLen + added + headroom > REPORT_MEMORY_SEED_MAX_CHARS) {
+                omitted = lines.length - idx;
+                break;
+            }
+            kept.push(line);
+            sectionLen += added;
+        }
+        if (kept.length === 0) return;
+        if (omitted > 0 && omittedLabel !== undefined) {
+            const note = `- ... (+${omitted} older ${omittedLabel} omitted; call recall_memory to inspect)`;
+            if (used + sectionLen + 1 + note.length <= REPORT_MEMORY_SEED_MAX_CHARS) {
+                kept.push(note);
+                sectionLen += 1 + note.length;
+            }
+        }
+        blocks.push(`## ${heading}\n\n${kept.join("\n")}`);
+        used += sectionLen;
+    };
 
     const activeGoals = evidence.goals.filter((g) => g.state === "active");
-    if (activeGoals.length > 0) {
-        const lines = activeGoals.map((g) => (g.refined ? `- ${g.rootText} — now: ${g.currentText}` : `- ${g.currentText}`));
-        sections.push(`## Goal\n\n${lines.join("\n")}`);
-    }
+    pushSection(
+        "Goal",
+        activeGoals.map((g) => (g.refined ? `- ${clampLine(g.rootText, 240)} — now: ${clampLine(g.currentText, 240)}` : `- ${clampLine(g.currentText, 300)}`)),
+    );
 
     const activeRules = rules.filter(
         (entry) =>
             (entry.type === "constraint" || entry.type === "decision") && entry.state === "active" && entry.confidence !== "low" && !isDuplicateEntry(entry),
     );
-    if (activeRules.length > 0) {
-        sections.push(`## Constraints and Decisions\n\n${activeRules.map(formatEntryLine).join("\n")}`);
-    }
+    pushSection("Constraints and Decisions", activeRules.slice().reverse().map(formatEntryLine), "rules");
 
-    if (evidence.confirmedFindings.length > 0) {
-        sections.push(`## Confirmed Findings\n\n${evidence.confirmedFindings.map(formatEntryLine).join("\n")}`);
-    }
+    pushSection(
+        "Contested",
+        evidence.contestedPairs
+            .slice()
+            .reverse()
+            .map((pair) => `- ${clampLine(pair.target.text)} — challenged by: ${pair.challengers.map((c) => clampLine(c.text, 120)).join("; ")}`),
+        "contested pairs",
+    );
 
-    if (evidence.contestedPairs.length > 0) {
-        const lines = evidence.contestedPairs.map(
-            (pair) => `- ${clampLine(pair.target.text)} — challenged by: ${pair.challengers.map((c) => clampLine(c.text, 120)).join("; ")}`,
-        );
-        sections.push(`## Contested\n\n${lines.join("\n")}`);
-    }
+    pushSection("Confirmed Findings", evidence.confirmedFindings.slice().reverse().map(formatEntryLine), "findings");
 
-    if (sections.length === 0) return "";
-    return `# Analysis Memory\n\n${sections.join("\n\n")}\n`;
+    if (blocks.length === 0) return "";
+    return `${header}${blocks.join("\n\n")}\n`;
 }
 
 /**

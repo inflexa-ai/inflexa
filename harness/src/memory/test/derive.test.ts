@@ -5,6 +5,7 @@ import { buildCatchingUpView, buildEvidenceView, deriveEntries, goalChainOf, lex
 import {
     MEMORY_CARD_MAX_CHARS,
     MEMORY_DELTA_MAX_CHARS,
+    REPORT_MEMORY_SEED_MAX_CHARS,
     renderMemoryCard,
     renderMemoryDelta,
     renderReportMemorySeed,
@@ -485,7 +486,7 @@ describe("renderMemoryCard and renderMemoryDelta — bounds, seen tracking, curs
         expect(second.cursor).toBeGreaterThan(first.cursor);
     });
 
-    it("stepMemoryFromEntries maps person or quote_turn-cited constraints to user and uncited agent constraints to agent", () => {
+    it("stepMemoryFromEntries maps only person-authored constraints to user so agent quote links cannot forge user origin", () => {
         const entries = deriveEntries([
             entry({ id: "G1", seq: 1, type: "goal", text: "Root goal", confidence: "high", links: [{ relation: "quote_turn", target: "c:0" }] }),
             entry({ id: "C1", seq: 2, type: "constraint", text: "Person rule", confidence: "high", author: { kind: "person", id: "u1" } }),
@@ -493,7 +494,7 @@ describe("renderMemoryCard and renderMemoryDelta — bounds, seen tracking, curs
                 id: "C1b",
                 seq: 3,
                 type: "constraint",
-                text: "Quoted rule",
+                text: "Quoted agent rule",
                 confidence: "high",
                 author: { kind: "agent", id: "conversation-agent" },
                 links: [{ relation: "quote_turn", target: "c:1" }],
@@ -506,12 +507,12 @@ describe("renderMemoryCard and renderMemoryDelta — bounds, seen tracking, curs
         expect(stepMem.goal).toBe("Root goal");
         expect(stepMem.constraints).toEqual([
             { text: "Person rule", origin: "user" },
-            { text: "Quoted rule", origin: "user" },
+            { text: "Quoted agent rule", origin: "agent" },
             { text: "Agent rule", origin: "agent" },
         ]);
     });
 
-    it("renderReportMemorySeed includes goal chain, constraints/decisions, and confirmed findings", () => {
+    it("renderReportMemorySeed includes goal chain, constraints/decisions, and confirmed findings and bounds oversized seeds", () => {
         const entries = deriveEntries([
             entry({ id: "G1", seq: 1, type: "goal", text: "Root goal", confidence: "high", links: [{ relation: "quote_turn", target: "c:0" }] }),
             entry({ id: "C1", seq: 2, type: "constraint", text: "Use FDR < 0.05", confidence: "high", author: { kind: "person", id: "u1" } }),
@@ -521,6 +522,26 @@ describe("renderMemoryCard and renderMemoryDelta — bounds, seen tracking, curs
         expect(seed).toContain("Root goal");
         expect(seed).toContain("Use FDR < 0.05");
         expect(seed).toContain("STAT1 elevated");
+
+        const largeEntries = deriveEntries([
+            entry({ id: "G1", seq: 1, type: "goal", text: "Preserve primary goal", confidence: "high", links: [{ relation: "quote_turn", target: "c:0" }] }),
+            entry({ id: "C1", seq: 2, type: "constraint", text: "Preserve binding constraint", confidence: "high", author: { kind: "person", id: "u1" } }),
+            ...Array.from({ length: 120 }, (_, i) =>
+                entry({
+                    id: `F${i + 1}`,
+                    seq: i + 3,
+                    type: "finding",
+                    text: `Confirmed finding ${i + 1}: ${"a".repeat(220)}`,
+                    confidence: "high",
+                    links: [{ relation: "from_run", target: `run-${i + 1}` }],
+                }),
+            ),
+        ]);
+        const boundedSeed = renderReportMemorySeed(largeEntries);
+        expect(boundedSeed.length).toBeLessThanOrEqual(REPORT_MEMORY_SEED_MAX_CHARS);
+        expect(boundedSeed).toContain("Preserve primary goal");
+        expect(boundedSeed).toContain("Preserve binding constraint");
+        expect(boundedSeed).toContain("omitted; call recall_memory to inspect");
     });
 
     it("lexicalRelevanceScore ranks matching terms ahead of unrelated text", () => {

@@ -3,7 +3,7 @@ import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { createHash } from "node:crypto";
 
 import { modelMessageSchema, type AssistantModelMessage, type ModelMessage, type UserContent } from "ai";
-import { isJSONValue, type JSONValue } from "@ai-sdk/provider";
+import { isJSONValue, type JSONValue, type LanguageModelV4Prompt } from "@ai-sdk/provider";
 import type { ProviderOptions } from "@ai-sdk/provider-utils";
 import { z } from "zod";
 
@@ -109,7 +109,7 @@ export function contextRecordMessage(kind: ContextKind, text: string, meta?: Con
 }
 
 /** The kind, hash, and optional memory cursor metadata of a context record, or `undefined` for a message that is no record. */
-export function contextRecordOf(message: ModelMessage):
+export function contextRecordOf(message: ModelMessage | LanguageModelV4Prompt[number]):
     | {
           readonly kind: ContextKind;
           readonly hash: string;

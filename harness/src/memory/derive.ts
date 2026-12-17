@@ -249,7 +249,7 @@ export function stepMemoryFromEntries(derived: readonly MemoryEntryWithState[]):
         .filter((entry) => entry.type === "constraint" && entry.state === "active" && entry.confidence !== "low" && !isDuplicateEntry(entry))
         .map((entry) => ({
             text: entry.text,
-            origin: entry.author.kind === "person" || entry.links.some((link) => link.relation === "quote_turn") ? ("user" as const) : ("agent" as const),
+            origin: entry.author.kind === "person" ? ("user" as const) : ("agent" as const),
         }));
 
     return { goal, constraints };

@@ -88,7 +88,7 @@ import {
 } from "./chat-turn.js";
 import { CHAT_STREAM_KEY, createTurnStreamWriter, readChatTurn, type TurnFrame, type TurnStreamWriter } from "../loop/chat-stream.js";
 import { credentialGuard, liveAuth, turnCredentials, withRootTurn, type CredentialFor } from "../loop/turn-credentials.js";
-import { assembleMessages, loadHistoryView, reauthorizeMemoryCards, sanitizedUserMessage } from "./message-assembly.js";
+import { assembleMessages, loadHistoryView, memoryOrgGuard, reauthorizeMemoryCards, sanitizedUserMessage } from "./message-assembly.js";
 import { analysisScopeOf, type RequestSession } from "../auth/types.js";
 import type { MoveFileIndexToScope } from "../tasks/file-index-move.js";
 
@@ -885,8 +885,8 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
     const liveAgentSession: RequestSession = { ...session, provenance: rootSource };
     const liveOrgId = await resolveOrgIdOf(deps.resolveOrgId, liveAgentSession);
     const rawView = await loadHistoryView({ threadId: input.threadId, threadType: input.threadType, history, logger: deps.logger, throughSeq: opening.endSeq });
-    const view = reauthorizeMemoryCards(rawView, liveOrgId);
-    const liveContextRecords = reauthorizeMemoryCards(opening.contextRecords, liveOrgId);
+    const view = reauthorizeMemoryCards(rawView, liveOrgId, input.userId);
+    const liveContextRecords = reauthorizeMemoryCards(opening.contextRecords, liveOrgId, input.userId);
 
     const userText = userTextOf(opening.userMessage);
     const author = input.author === undefined ? {} : { author: input.author };
@@ -992,9 +992,13 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
         announce: (messageId) => writer.write({ type: "message-start", messageId, role: "assistant", source: rootSource }),
         modelMiddleware: [
             credentialGuard(() => turnCredentials.of({ threadId: input.threadId, turnId: input.turnId })),
+            memoryOrgGuard({ resolveOrgId: deps.resolveOrgId, session: liveAgentSession, userId: input.userId }),
             ...(inbox === undefined ? [] : [inbox.preempt]),
         ],
-        passMiddleware: [credentialGuard(() => turnCredentials.of({ threadId: input.threadId, turnId: input.turnId }))],
+        passMiddleware: [
+            credentialGuard(() => turnCredentials.of({ threadId: input.threadId, turnId: input.turnId })),
+            memoryOrgGuard({ resolveOrgId: deps.resolveOrgId, session: liveAgentSession, userId: input.userId }),
+        ],
         inboxFor: inbox === undefined ? undefined : (run) => inbox.forRun(run),
         background: inbox === undefined ? undefined : { calls: deps.background, turn: { turnId: input.turnId, threadId: input.threadId, rootSource } },
         release: inbox === undefined ? undefined : (client, mode) => releaseThreadWith(client, input.threadId, input.turnId, mode),
