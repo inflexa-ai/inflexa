@@ -105,9 +105,9 @@ export const StoredSynthesizedFindingSchema = z.object({
     verdict: z.enum(["supported", "not_supported"]).default("supported"),
     confidence: z.enum(["high", "medium", "low"]),
     confirmation: z.string().default(""),
-    references: z.array(LiteratureReferenceSchema).max(MAX_EVIDENCE_LINKS_PER_KIND).default([]),
-    files: z.array(z.string().max(MAX_EVIDENCE_PATH_BYTES)).max(MAX_EVIDENCE_LINKS_PER_KIND).default([]),
-    deliverables: z.array(z.string().max(MAX_EVIDENCE_PATH_BYTES)).max(MAX_EVIDENCE_LINKS_PER_KIND).default([]),
+    references: z.array(LiteratureReferenceSchema).default([]),
+    files: z.array(z.string()).default([]),
+    deliverables: z.array(z.string()).default([]),
 });
 
 export const StoredRunSynthesisSchema = z.object({
