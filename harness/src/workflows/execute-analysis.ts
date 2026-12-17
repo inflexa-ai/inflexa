@@ -761,18 +761,26 @@ export async function gatherStepPackage(args: { input: ExecuteAnalysisInput; ste
         ),
     );
     // A failed memory read leaves the section out: the step runs without the copy of the memory, not without a seed.
-    // `includeInactive: true` keeps refined goal ancestors so `stepMemoryFromEntries` preserves the full goal chain.
-    const memoryRead = await deps.memory.recall({
+    // Query goals (`includeInactive: true` for refined ancestors) separately from active constraints so newer constraints cannot crowd out active goals.
+    const goalsRead = await deps.memory.recall({
         scope: { kind: "analysis", analysisId },
         query: "",
-        types: ["goal", "constraint"],
+        types: ["goal"],
         includeInactive: true,
         limit: 50,
     });
-    if (memoryRead.isErr()) {
+    const constraintsRead = await deps.memory.recall({
+        scope: { kind: "analysis", analysisId },
+        query: "",
+        types: ["constraint"],
+        includeInactive: false,
+        limit: 50,
+    });
+    const memoryReadError = goalsRead.isErr() ? goalsRead.error : constraintsRead.isErr() ? constraintsRead.error : undefined;
+    if (memoryReadError !== undefined) {
         const log = (deps.logger ?? createNoopLogger()).named("executeAnalysis.seed");
-        const errorText = memoryRead.error.type === "memory_access_denied" ? memoryRead.error.reason : describeDbError(memoryRead.error);
-        const extra = memoryRead.error.type === "memory_access_denied" ? {} : log.errorFields(memoryRead.error.cause);
+        const errorText = memoryReadError.type === "memory_access_denied" ? memoryReadError.reason : describeDbError(memoryReadError);
+        const extra = memoryReadError.type === "memory_access_denied" ? {} : log.errorFields(memoryReadError.cause);
         log.warn("the analysis-memory read failed, thus the seed has no memory section", {
             analysisId,
             stepId,
@@ -780,8 +788,11 @@ export async function gatherStepPackage(args: { input: ExecuteAnalysisInput; ste
             ...extra,
         });
     }
-    const memory =
-        memoryRead.isOk() && memoryRead.value.kind === "analysis" ? stepMemoryFromEntries(memoryRead.value.hits.map((hit) => hit.entry)) : emptyStepMemory();
+    const seedEntries = [
+        ...(goalsRead.isOk() && goalsRead.value.kind === "analysis" ? goalsRead.value.hits.map((hit) => hit.entry) : []),
+        ...(constraintsRead.isOk() && constraintsRead.value.kind === "analysis" ? constraintsRead.value.hits.map((hit) => hit.entry) : []),
+    ];
+    const memory = memoryReadError === undefined ? stepMemoryFromEntries(seedEntries) : emptyStepMemory();
 
     const upstream = await collectUpstreamHandoffs({
         analysisId,

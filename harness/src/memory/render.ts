@@ -120,12 +120,10 @@ export function renderMemoryCard(args: {
     };
 
     const activePrefs = preferences.filter((pref) => pref.active).slice(-MAX_CARD_PREFERENCES);
-    let renderedPreferences = false;
     if (activePrefs.length > 0) {
         if (tryPush(CARD_PREFERENCES_HEADING)) {
             for (const pref of activePrefs) {
                 if (!tryPush(`- ${clampLine(pref.text)}`)) break;
-                renderedPreferences = true;
             }
         }
     }
@@ -161,7 +159,7 @@ export function renderMemoryCard(args: {
         cursor: latestSeq,
         seenEntryIds,
     };
-    if (renderedPreferences && orgId !== undefined && orgId.trim().length > 0) {
+    if (orgId !== undefined && orgId.trim().length > 0) {
         record.orgId = orgId.trim();
     }
     return record;

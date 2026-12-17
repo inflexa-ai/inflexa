@@ -78,13 +78,23 @@ export function reauthorizeMemoryCards<M extends ModelMessage>(messages: readonl
     const normalizedOrg = liveOrgId !== undefined && liveOrgId.trim().length > 0 ? liveOrgId.trim() : undefined;
     return messages.map((message) => {
         const record = contextRecordOf(message);
-        if (record?.kind !== "memory-card") return message;
-        if (typeof message.content !== "string" || !message.content.includes(CARD_PREFERENCES_HEADING)) return message;
-        if (record.memoryOrgId !== undefined && record.memoryOrgId === normalizedOrg) return message;
-        return {
-            ...message,
-            content: stripPreferencesFromCard(message.content),
-        };
+        if (record?.kind !== "memory-card" || typeof message.content !== "string") return message;
+        if (record.memoryOrgId === normalizedOrg) return message;
+        if (message.content.includes(CARD_PREFERENCES_HEADING)) {
+            return {
+                ...message,
+                content: stripPreferencesFromCard(message.content),
+            };
+        }
+        // Custom MemoryPort adapters may format preferences under another heading; redact the stale
+        // org-scoped card rather than relying on prose matching. A fresh card for `normalizedOrg` follows.
+        if (record.memoryOrgId !== undefined) {
+            return {
+                ...message,
+                content: "[Analysis memory refreshed for current organization]",
+            };
+        }
+        return message;
     });
 }
 
@@ -142,9 +152,7 @@ export function memoryViewStateOf(
         const record = contextRecordOf(message);
         if (record === undefined) continue;
         if (record.kind === "memory-card") {
-            // A card whose preferences belonged to another org was stripped; if the live session
-            // belongs to a new org, request a fresh card so the live org's preferences appear.
-            const orgChanged = record.memoryOrgId !== undefined && record.memoryOrgId !== normalizedOrg;
+            const orgChanged = record.memoryOrgId !== normalizedOrg;
             hasCard = !orgChanged;
         }
         if (record.kind === "memory-card" || record.kind === "memory-delta") {
@@ -209,12 +217,13 @@ export async function contextRecordsFor(
                 session: args.session,
             }),
         );
+        const normalizedOrg = args.orgId !== undefined && args.orgId.trim().length > 0 ? args.orgId.trim() : undefined;
         for (const memRecord of turnRead.records) {
             records.push(
                 contextRecordMessage(memRecord.kind, memRecord.text, {
                     memoryCursor: memRecord.cursor,
                     seenEntryIds: memRecord.seenEntryIds,
-                    memoryOrgId: memRecord.orgId,
+                    memoryOrgId: memRecord.kind === "memory-card" ? (memRecord.orgId ?? normalizedOrg) : memRecord.orgId,
                 }),
             );
         }
