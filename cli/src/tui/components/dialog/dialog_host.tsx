@@ -52,6 +52,22 @@ let overlayRenderer: ReturnType<typeof useRenderer> | null = null;
 // dialogPush (synchronously, BEFORE the new entry mounts) so a mount-time focus grab by the
 // dialog's own input can never be mistaken for the app's focus.
 let savedAppFocus: Renderable | null = null;
+// Deferred app focus target waiting for DialogOverlay's N→0 restore timer. Another surface opening
+// from a dialog command (e.g. DetailPane opened from CommandPalette) claims this via
+// `claimPendingDialogFocus()` so the dialog teardown does not steal focus back to chat.
+let pendingAppRestore: Renderable | null = null;
+
+/**
+ * Claim the app focus target saved before a dialog opened (or awaiting deferred restore after a
+ * dialog just closed). Cancels DialogOverlay's deferred restore so a surface opened from a dialog
+ * command keeps focus and restores the real pre-dialog opener when it later closes.
+ */
+export function claimPendingDialogFocus(): Renderable | null {
+    const claimed = pendingAppRestore ?? savedAppFocus;
+    pendingAppRestore = null;
+    savedAppFocus = null;
+    return claimed;
+}
 
 // True while onClose callbacks are being dispatched. Caller-supplied onCancel/onClose bodies
 // historically end with `ws.closeDialog()`; when the funnel itself invoked them, that nested
@@ -359,10 +375,13 @@ export function DialogOverlay(): JSX.Element {
     // Restore the app's focus when the last dialog closes.
     createEffect(() => {
         if (stack.length !== 0 || savedAppFocus === null) return;
-        const target = savedAppFocus;
+        pendingAppRestore = savedAppFocus;
         savedAppFocus = null;
         // Defer so the unmounting dialog's cleanup runs first.
         runAfter(1, () => {
+            const target = pendingAppRestore;
+            if (target === null) return;
+            pendingAppRestore = null;
             // A dialog opened during the deferred gap — the close-then-open command chain (the
             // palette closes, then the selected command pushes its own dialog in the same tick).
             // That dialog's initial focus wins; restoring here would steal it 1ms after it landed.

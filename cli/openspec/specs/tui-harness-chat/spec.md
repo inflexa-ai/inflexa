@@ -58,10 +58,10 @@ Ctrl+C at each boot stage MUST quit the TUI through the graceful shutdown path, 
 - **WHEN** the boot store reaches `ready` and the most-recently-active thread of the analysis is a report child
 - **THEN** the launch resolves the most-recent conversation instead, and the report child opens through the report surfaces alone
 
-#### Scenario: No threads yet means an empty chat, no row
+#### Scenario: No threads yet resolves the canonical conversation from the server
 
-- **WHEN** the boot store reaches `ready` for an analysis with no live threads
-- **THEN** a fresh thread id is minted, the chat renders empty, and no thread row exists until the first message's turn creates it
+- **WHEN** the boot store reaches `ready` for an analysis with no prior conversation thread
+- **THEN** `GET /api/v1/analyses/:analysisId/conversation` resolves and binds the canonical server-owned conversation thread, and the client mints no local UUIDv7 thread id
 
 #### Scenario: A server that crashed while the chat was open
 

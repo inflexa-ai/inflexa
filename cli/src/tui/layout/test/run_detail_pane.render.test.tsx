@@ -11,7 +11,8 @@ import { streamOf } from "../../../test_support/stream.ts";
 import { spanFg } from "../../../test_support/tui.ts";
 import { setTheme } from "../../theme.ts";
 import { useKeymapRoot } from "../../keymap.ts";
-import { groupRunSteps, joinRunSteps, runDecisionLines, RunDetailPane, type RunDetailOpts } from "../run_detail_pane.tsx";
+import { groupRunSteps, joinRunSteps, runDecisionLines, RunDetailPane, RunsListPane, type RunDetailOpts } from "../run_detail_pane.tsx";
+import { __setPollTicksForTest } from "../../hooks/sidebar_live.ts";
 import { mockRunDecisions } from "../design_gallery_fixtures.ts";
 
 const LIGHT = "github-light";
@@ -132,7 +133,6 @@ function makeOpts(over: Partial<RunDetailOpts> = {}): RunDetailOpts {
             }),
         resumePaused: () => okAsync({ workId: "run-12345678", workflows: 1 }),
         holdPaused: () => okAsync({ workId: "run-12345678", workflows: 1 }),
-        answerAsk: () => okAsync({ kind: "applied", text: "ok" }),
         pausedOf: () => undefined,
         openAskOf: () => undefined,
         refreshPauses: () => Promise.resolve([]),
@@ -390,6 +390,155 @@ describe("RunDetailPane", () => {
             expect(streamOpens).toBe(1);
             expect(setup.captureCharFrame()).toContain("Ran FastQC on 12 libraries");
         } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test("refreshes methods and decisions as a live run progresses and completes", async () => {
+        let phase: "running" | "completed" = "running";
+        const setup = await testRender(
+            () => (
+                <RunDetailPane
+                    analysisId="a1"
+                    runId="run-live"
+                    initialStepId="s2"
+                    onConfirmCancel={() => undefined}
+                    onDiagnoseInChat={() => undefined}
+                    onReference={() => undefined}
+                    opts={makeOpts({
+                        loadRun: () =>
+                            okAsync(
+                                sampleRunDetail({
+                                    runId: "run-live",
+                                    status: phase,
+                                    completedAt: phase === "completed" ? "2026-12-17T10:05:00.000Z" : null,
+                                }),
+                            ),
+                        loadMethods: () =>
+                            okAsync({
+                                steps:
+                                    phase === "completed"
+                                        ? [
+                                              {
+                                                  stepId: "s2",
+                                                  methods: {
+                                                      text: "Ran DESeq2 v1.44 with apeglm shrinkage.",
+                                                      templates: [
+                                                          {
+                                                              id: "de",
+                                                              version: "1",
+                                                              ref: "custom/de@1",
+                                                              label: "DESeq2 apeglm shrinkage",
+                                                              method: { id: "deseq2", label: "DESeq2" },
+                                                              script: "de.R",
+                                                          },
+                                                      ],
+                                                      claims: [],
+                                                      sources: [],
+                                                  },
+                                              },
+                                          ]
+                                        : [],
+                            }),
+                        loadDecisions: () => okAsync(phase === "completed" ? mockRunDecisions : { decisions: [] }),
+                    })}
+                />
+            ),
+            { width: 95, height: 34 },
+        );
+        try {
+            __setPollTicksForTest(0);
+            await Promise.sleep(20);
+            await setup.renderOnce();
+            expect(setup.captureCharFrame()).not.toContain("apeglm shrinkage");
+
+            phase = "completed";
+            __setPollTicksForTest(1);
+            await Promise.sleep(25);
+            await setup.renderOnce();
+            const after = setup.captureCharFrame();
+            expect(after).toContain("apeglm shrinkage");
+            expect(after).toContain("decisions of the run agent");
+        } finally {
+            __setPollTicksForTest(0);
+            setup.renderer.destroy();
+        }
+    });
+
+    test("RunsListPane preserves selection by runId when a new run prepends on refresh", async () => {
+        let runsList = [
+            {
+                runId: "run-b",
+                threadId: "t1",
+                planId: "plan-1",
+                workflowName: "executeAnalysis",
+                workflowId: "run-b",
+                status: "completed" as const,
+                startedAt: "2026-12-17T09:00:00.000Z",
+                completedAt: "2026-12-17T09:05:00.000Z",
+                error: null,
+            },
+            {
+                runId: "run-a",
+                threadId: "t1",
+                planId: "plan-1",
+                workflowName: "executeAnalysis",
+                workflowId: "run-a",
+                status: "completed" as const,
+                startedAt: "2026-12-17T08:00:00.000Z",
+                completedAt: "2026-12-17T08:05:00.000Z",
+                error: null,
+            },
+        ];
+        const selected: string[] = [];
+        const setup = await testRender(
+            () => {
+                useKeymapRoot();
+                return (
+                    <RunsListPane
+                        analysisId="a1"
+                        onSelectRun={(run) => selected.push(run.runId)}
+                        onReference={() => undefined}
+                        opts={makeOpts({
+                            loadRuns: () => okAsync({ runs: runsList, total: runsList.length, page: 1, perPage: 100, hasMore: false }),
+                        })}
+                    />
+                );
+            },
+            { width: 90, height: 24 },
+        );
+        try {
+            __setPollTicksForTest(0);
+            await Promise.sleep(20);
+            await setup.renderOnce();
+            // Move selection from run-b (index 0) to run-a (index 1).
+            setup.mockInput.pressKey("j");
+            await setup.renderOnce();
+
+            // Prepend a brand-new run-c at index 0 and refresh via poll tick.
+            runsList = [
+                {
+                    runId: "run-c",
+                    threadId: "t1",
+                    planId: "plan-2",
+                    workflowName: "executeAnalysis",
+                    workflowId: "run-c",
+                    status: "completed" as const,
+                    startedAt: "2026-12-17T10:00:00.000Z",
+                    completedAt: "2026-12-17T10:02:00.000Z",
+                    error: null,
+                },
+                ...runsList,
+            ];
+            __setPollTicksForTest(1);
+            await Promise.sleep(25);
+            await setup.renderOnce();
+
+            // Pressing Enter must still open run-a, not run-b which shifted into index 1.
+            setup.mockInput.pressEnter();
+            expect(selected).toEqual(["run-a"]);
+        } finally {
+            __setPollTicksForTest(0);
             setup.renderer.destroy();
         }
     });

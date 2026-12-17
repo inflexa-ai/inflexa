@@ -54,7 +54,7 @@ export type ToolBlockProps = {
     /** Source filetype for syntax highlighting of `result` (e.g. `ts`). Absent for live harness tool events. */
     filetype?: string;
     /** Lifecycle of the call. `background`: a message moved the call out of its turn, and {@link ToolBlockProps.background} tells its state. */
-    status: "running" | "ok" | "error" | "denied" | "background";
+    status: "running" | "ok" | "error" | "denied" | "interrupted" | "background";
     /**
      * The state of a call with the status `background`: `running` until the call ends, then its end state. Absent: the
      * call runs. `endedTurn` is the number of the turn that took the end of the call, when the transcript shows it.
@@ -111,6 +111,7 @@ function statusView(
     // A refused approval takes the soft glyph, not the cross: nothing failed, the user declined.
     // Painting a decision as a fault tells them their own choice went wrong.
     if (status === "denied") return { glyph: GLYPHS.warning, role: "warning", label: "denied" };
+    if (status === "interrupted") return { glyph: GLYPHS.warning, role: "warning", label: "interrupted" };
     if (status === "running") return { glyph: GLYPHS.triangleRight, role: "warning", label: "running" };
     return { glyph: GLYPHS.check, role: "success", label: "ok" };
 }

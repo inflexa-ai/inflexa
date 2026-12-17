@@ -87,8 +87,25 @@ function makeOpts(over: Partial<PlanDetailOpts> = {}): PlanDetailOpts {
                 versions: [],
                 directory: "/tpl",
                 gaps: [],
-                body: "pca <- prcomp(counts)",
+                body: "# TEMPLATE.md documentation only",
                 files: ["qc.R"],
+            }),
+        loadTemplateFile: () =>
+            okAsync({
+                id: "qc-pca",
+                version: 1,
+                path: "qc.R",
+                content: "pca <- prcomp(counts)",
+            }),
+        renderTemplate: () =>
+            okAsync({
+                ok: true as const,
+                ref: "custom/qc-pca@1",
+                language: "R" as const,
+                entrypoint: "qc.R",
+                script: "pca <- prcomp(counts)",
+                files: [{ path: "qc.R", content: "pca <- prcomp(counts)" }],
+                slots: [{ name: "min_counts", value: "10", source: "plan", adaptable: false, lines: [1] }],
             }),
         notify: () => undefined,
         ...over,
@@ -147,6 +164,7 @@ describe("PlanDetailPane", () => {
             expect(frame).toContain("custom/qc-pca@1");
             expect(frame).toContain("min_counts = 10");
             expect(frame).toContain("pca <- prcomp(counts)");
+            expect(frame).not.toContain("TEMPLATE.md documentation only");
             expect(frame).toContain("[r] Run plan");
             // Grounding and caveats disclosures stay closed by default.
             expect(frame).toContain(`${GLYPHS.triangleRight} [g] Grounding`);
@@ -317,5 +335,87 @@ describe("PlanDetailPane", () => {
         resolveApproval();
         await Promise.sleep(20);
         expect(openedRun).toBe(false);
+    });
+
+    test("shows missing slots and pinned entrypoint file when template render reports unresolved slots", async () => {
+        const setup = await testRender(
+            () => (
+                <PlanDetailPane
+                    analysisId="a1"
+                    threadId="t1"
+                    planId="plan-1"
+                    onOpenRun={() => undefined}
+                    onOpenPlan={() => undefined}
+                    onReference={() => undefined}
+                    opts={makeOpts({
+                        renderTemplate: () =>
+                            okAsync({
+                                ok: false as const,
+                                message: "Missing required slot",
+                                issues: [{ slot: "counts_path", reason: "required", message: "counts_path is required" }],
+                            }),
+                    })}
+                />
+            ),
+            { width: 95, height: 42 },
+        );
+        try {
+            await Promise.sleep(25);
+            await setup.renderOnce();
+            const frame = setup.captureCharFrame();
+            expect(frame).toContain("Missing slot: counts_path: counts_path is required");
+            expect(frame).toContain("pca <- prcomp(counts)");
+            expect(frame).not.toContain("TEMPLATE.md documentation only");
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test("updates lifecycle to superseded and opens successor on o when approval returns 409 superseded", async () => {
+        const openedPlans: string[] = [];
+        const setup = await testRender(
+            () => {
+                useKeymapRoot();
+                return (
+                    <PlanDetailPane
+                        analysisId="a1"
+                        threadId="t1"
+                        planId="plan-1"
+                        onOpenRun={() => undefined}
+                        onOpenPlan={(id) => openedPlans.push(id)}
+                        onReference={() => undefined}
+                        opts={makeOpts({
+                            approvePlan: () =>
+                                errAsync({
+                                    type: "http" as const,
+                                    status: 409,
+                                    body: {
+                                        error: "conflict",
+                                        message: "Plan superseded",
+                                        details: { reason: "superseded", supersededBy: "plan-next" },
+                                    },
+                                }),
+                        })}
+                    />
+                );
+            },
+            { width: 95, height: 34 },
+        );
+        try {
+            await Promise.sleep(20);
+            await setup.renderOnce();
+            expect(setup.captureCharFrame()).toContain("[r] Run plan");
+            setup.mockInput.pressKey("r");
+            await Promise.sleep(25);
+            await setup.renderOnce();
+            const after = setup.captureCharFrame();
+            expect(after).toContain("Superseded by plan plan-next");
+            expect(after).toContain("[s] Open newer plan");
+            expect(after).not.toContain("[r] Run plan");
+            setup.mockInput.pressKey("o");
+            expect(openedPlans).toEqual(["plan-next"]);
+        } finally {
+            setup.renderer.destroy();
+        }
     });
 });

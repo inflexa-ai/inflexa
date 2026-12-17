@@ -41,8 +41,6 @@ function targetHeading(target: DetailTarget): string {
             return "RUN";
         case "plan":
             return "PLAN";
-        case "template":
-            return "TEMPLATE";
         default: {
             const _exhaustive: never = target;
             throw new Error(`unhandled detail target: ${JSON.stringify(_exhaustive)}`);
@@ -149,19 +147,6 @@ export function DetailPane(props: DetailPaneProps): JSX.Element {
                                 onPaneRef={setRef}
                                 opts={props.planOpts}
                             />
-                        )}
-                    </Match>
-                    <Match when={props.target.kind === "template" ? props.target : undefined} keyed>
-                        {(target) => (
-                            <box flexDirection="column" paddingLeft={space.sm} paddingRight={space.sm} paddingTop={space.sm}>
-                                <text>
-                                    <Fg role="tool">{target.templateRef}</Fg>
-                                    <Show when={target.templateSource}>{(src) => <Fg role="fgMuted">{` (${src()})`}</Fg>}</Show>
-                                </text>
-                                <text>
-                                    <Fg role="fgMuted">{`Step: ${target.stepName}`}</Fg>
-                                </text>
-                            </box>
                         )}
                     </Match>
                 </Switch>

@@ -753,4 +753,10 @@ export function watchSidebarData(workspace: Workspace, seams: WatchSeams = realW
  */
 export function __resetSidebarLiveForTest(): void {
     resetSnapshots();
+    setPollTick(0);
+}
+
+/** Test hook: advance the poll tick counter to drive poll-reactive detail panes in unit tests. */
+export function __setPollTicksForTest(value: number): void {
+    setPollTick(value);
 }

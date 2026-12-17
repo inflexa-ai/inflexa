@@ -62,6 +62,8 @@ export type KeyLike = {
     option: boolean;
     /** Shift held (opentui reports a capital letter as its lowercase name with this set). */
     shift: boolean;
+    /** Raw printable sequence delivered by the terminal, when present (e.g. `"@"` under Kitty keyboard protocol). */
+    sequence?: string;
 };
 
 /** The opentui key event the root handler receives: a {@link KeyLike} plus dispatch controls. */
@@ -74,9 +76,26 @@ type KeyEventLike = KeyLike & {
 
 // --- chord comparison -----------------------------------------------------------------------
 
+function isAsciiLetter(key: string): boolean {
+    if (key.length !== 1) return false;
+    const lower = key.toLowerCase();
+    return lower >= "a" && lower <= "z";
+}
+
 /** The {@link Chord} a key event represents (Alt folded from either option or meta). */
 function eventChord(ev: KeyLike): Chord {
-    return { key: ev.name, ctrl: ev.ctrl, alt: ev.option || ev.meta, shift: ev.shift };
+    const alt = ev.option || ev.meta;
+    // Printable non-letter symbols (such as `@`) arrive with `shift: true` or `name: "2", sequence: "@"`
+    // under Kitty keyboard protocol; normalize them to the bare symbol when no Ctrl/Alt modifier is held.
+    if (!ev.ctrl && !alt) {
+        if (ev.sequence !== undefined && ev.sequence.length === 1 && !isAsciiLetter(ev.sequence) && ev.sequence > " ") {
+            return { key: ev.sequence, ctrl: false, alt: false, shift: false };
+        }
+        if (ev.name.length === 1 && !isAsciiLetter(ev.name) && ev.name > " ") {
+            return { key: ev.name, ctrl: false, alt: false, shift: false };
+        }
+    }
+    return { key: ev.name, ctrl: ev.ctrl, alt, shift: ev.shift };
 }
 
 /** Structural equality of two chords, treating an absent modifier as false. */

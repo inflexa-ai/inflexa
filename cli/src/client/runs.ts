@@ -9,7 +9,6 @@ import type {
     ChatContext,
     FarmHealResult,
     PlanApprovalResult,
-    PlanList,
     PlanView,
     RunDecisionList,
     RunDetail,
@@ -79,19 +78,6 @@ export function fetchRunMethods(
     for (const id of stepIds ?? []) params.append("stepId", id);
     const search = params.size === 0 ? "" : `?${params.toString()}`;
     return request<RunMethodsView>("GET", `${analysisPath(analysisId)}/run/${encodeURIComponent(runId)}/methods${search}`, {}, opts);
-}
-
-/** `GET {A}/plans`: one page of the plans of the analysis, newest first. */
-export function fetchPlans(
-    analysisId: string,
-    query: { page?: number; perPage?: number } = {},
-    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
-): ResultAsync<PlanList, ClientError> {
-    const params = new URLSearchParams();
-    if (query.page !== undefined) params.set("page", String(query.page));
-    if (query.perPage !== undefined) params.set("perPage", String(query.perPage));
-    const search = params.size === 0 ? "" : `?${params.toString()}`;
-    return request<PlanList>("GET", `${analysisPath(analysisId)}/plans${search}`, {}, opts);
 }
 
 /** `GET {A}/plans/:planId`: one plan with its lineage and run ids. */
