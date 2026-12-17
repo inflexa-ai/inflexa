@@ -31,6 +31,7 @@ const DIRECT_READERS: Readonly<Record<string, string>> = {
     "tools/sandbox/list-available-refs.ts": "the reference store, which has its own confinement and is not a part of the project view",
     "tools/sandbox/ref-mounts.ts": "the reference store, which has its own confinement and is not a part of the project view",
     "tools/script/archive.ts": "the extraction of an archive into the scratch directory of a script: it opens its targets for a write",
+    "tools/script/run-script.ts": "the QuickJS wasm of the VM, at the path that the embedder gives as `ScriptRuntime.wasmPath`",
     "tools/script/scratch.ts": "the listing of the scratch directory of a conversation, at a path that the harness builds",
     "tools/workspace/mutator.ts": "the landing of a confined write: it opens its staging file for a write",
 };
