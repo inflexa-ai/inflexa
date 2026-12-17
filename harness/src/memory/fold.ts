@@ -19,7 +19,8 @@ import { safeParseJsonAs } from "../lib/parse-json.js";
 import type { ObserverModel } from "../loop/compaction.js";
 import { continueLoop, finalText } from "../loop/run-loop.js";
 import type { AgentDefinition } from "../loop/types.js";
-import type { RunSynthesis } from "../schemas/run-synthesis.js";
+import { isAllDigits } from "../lib/text.js";
+import { isSafeEvidencePath, MAX_EVIDENCE_LINKS_PER_KIND, MAX_PMID_CHARS, type RunSynthesis } from "../schemas/run-synthesis.js";
 import { recordMemoryFold, type MemoryFoldResult } from "./metrics.js";
 import type { MemoryAuthor, MemoryEntryWithState, MemoryFindingVerdict, MemoryLink } from "./port.js";
 
@@ -272,11 +273,13 @@ export async function foldRunSynthesis(
                 else if (decision.relation === "supersedes") addLink("supersedes", primaryTarget.id);
                 else if (decision.relation === "refutes") addLink("refutes", primaryTarget.id);
             }
-            for (const supportId of decision.supports) {
-                const target = activeById.get(supportId);
-                // `supports` targets only findings or hypotheses; goal alignment uses `serves_goal`.
-                if (target !== undefined && (target.type === "finding" || target.type === "hypothesis")) {
-                    addLink("supports", target.id);
+            if (finding.verdict !== "not_supported") {
+                for (const supportId of decision.supports) {
+                    const target = activeById.get(supportId);
+                    // `supports` targets only findings or hypotheses; goal alignment uses `serves_goal`.
+                    if (target !== undefined && (target.type === "finding" || target.type === "hypothesis")) {
+                        addLink("supports", target.id);
+                    }
                 }
             }
             for (const answerId of decision.answers) {
@@ -295,22 +298,38 @@ export async function foldRunSynthesis(
             addLink("answers", extraAnswerId);
         }
         // Data from the synthesis goes into the entry and its links by code, never through the fold model.
+        let citesCount = 0;
         for (const ref of finding.references) {
+            if (citesCount >= MAX_EVIDENCE_LINKS_PER_KIND) break;
             const pmid = ref.pmid.trim();
-            if (pmid.length > 0) addLink("cites", `pmid:${pmid}`);
+            if (pmid.length > 0 && pmid.length <= MAX_PMID_CHARS && isAllDigits(pmid)) {
+                addLink("cites", `pmid:${pmid}`);
+                citesCount += 1;
+            }
         }
+        let fileCount = 0;
         for (const filePath of finding.files) {
+            if (fileCount >= MAX_EVIDENCE_LINKS_PER_KIND) break;
             const trimmed = filePath.trim();
-            if (trimmed.length > 0) addLink("file", trimmed);
+            if (isSafeEvidencePath(trimmed)) {
+                addLink("file", trimmed);
+                fileCount += 1;
+            }
         }
+        let deliverableCount = 0;
         for (const deliverablePath of finding.deliverables) {
+            if (deliverableCount >= MAX_EVIDENCE_LINKS_PER_KIND) break;
             const trimmed = deliverablePath.trim();
-            if (trimmed.length > 0) addLink("deliverable", trimmed);
+            if (isSafeEvidencePath(trimmed)) {
+                addLink("deliverable", trimmed);
+                deliverableCount += 1;
+            }
         }
 
         const confirmation = finding.confirmation.trim();
         const description = finding.description.trim();
-        const text = confirmation.length > 0 && !description.includes(confirmation) ? `${description} (Confirmed by: ${confirmation})` : description;
+        const confirmationLabel = finding.verdict === "not_supported" ? "Basis" : "Confirmed by";
+        const text = confirmation.length > 0 && !description.includes(confirmation) ? `${description} (${confirmationLabel}: ${confirmation})` : description;
 
         drafts.push({
             id: mintId(),

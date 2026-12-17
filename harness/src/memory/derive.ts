@@ -103,7 +103,7 @@ export function deriveEntries(entries: readonly MemoryEntry[]): MemoryEntryWithS
     // Index non-low `supports` edges by target for O(N) confirmation derivation.
     const supportersByTarget = new Map<string, MemoryEntry[]>();
     for (const item of ordered) {
-        if (item.confidence === "low") continue;
+        if (item.confidence === "low" || item.verdict === "not_supported") continue;
         for (const link of item.links) {
             if (link.relation !== "supports") continue;
             const list = supportersByTarget.get(link.target);
@@ -120,12 +120,12 @@ export function deriveEntries(entries: readonly MemoryEntry[]): MemoryEntryWithS
 }
 
 function isConfirmedFinding(entry: MemoryEntry, state: MemoryDerivedState, supporters: readonly MemoryEntry[]): boolean {
-    if (entry.type !== "finding" || state !== "active" || entry.confidence === "low") return false;
+    if (entry.type !== "finding" || state !== "active" || entry.confidence === "low" || entry.verdict === "not_supported") return false;
     if (isDuplicateEntry(entry)) return false;
     if (entry.confidence === "high") return true;
     const entryRun = runIdOfEntry(entry);
     return supporters.some((supporter) => {
-        if (supporter.confidence === "low") return false;
+        if (supporter.confidence === "low" || supporter.verdict === "not_supported") return false;
         if (supporter.author.kind === "person") return true;
         const supporterRun = runIdOfEntry(supporter);
         return supporterRun !== undefined && supporterRun !== entryRun;

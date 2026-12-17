@@ -62,6 +62,19 @@ async function seedRun(analysisId: string, runId: string): Promise<void> {
     )._unsafeUnwrap();
 }
 
+async function seedIndexedFiles(analysisId: string, runId: string, entries: readonly string[]): Promise<void> {
+    await pool.query(`INSERT INTO cortex_file_index_projects (analysis_id, project_id) VALUES ($1, 'proj-test') ON CONFLICT (analysis_id) DO NOTHING`, [
+        analysisId,
+    ]);
+    for (const entry of entries) {
+        await pool.query(
+            `INSERT INTO cortex_file_index (analysis_id, type, entry, owner_kind, run_id, description, embedding)
+             VALUES ($1, 'output', $2, 'run', $3, 'test artifact', array_fill(0::real, ARRAY[1536])::vector)`,
+            [analysisId, entry, runId],
+        );
+    }
+}
+
 describe("createPostgresMemory", () => {
     it("enforces verified quote_turn on goal writes across missing, fabricated, synthetic, and cross-analysis targets", async () => {
         const memory = createPostgresMemory({ pool });
@@ -518,6 +531,8 @@ describe("createPostgresMemory", () => {
         tempDirs.push(root);
         await seedRun(ANALYSIS_A, "run-fold-1");
         await seedRun(ANALYSIS_A, "run-fold-2");
+        await seedIndexedFiles(ANALYSIS_A, "run-fold-1", ["runs/run-fold-1/T1S1/output/gsea.tsv", "runs/run-fold-1/T1S1/output/kras_enrichment.png"]);
+        await seedIndexedFiles(ANALYSIS_A, "run-fold-2", ["runs/run-fold-2/T1S1/output/de_batch_adjusted.tsv", "runs/run-fold-2/T1S1/output/batch_pca.png"]);
 
         const synthesisDir1 = join(root, "runs", "run-fold-1");
         const synthesisDir2 = join(root, "runs", "run-fold-2");
@@ -635,7 +650,8 @@ describe("createPostgresMemory", () => {
         expect(evidence.contestedPairs[0]?.target.id).toBe(firstFindingId);
         expect(evidence.contestedPairs[0]?.target.state).toBe("contested");
         expect(evidence.openQuestions.map((q) => q.text)).toContain("Which batch covariate explains the KRAS shift?");
-        expect(evidence.confirmedFindings.some((f) => f.title === "KRAS signal disappears after batch adjustment")).toBe(true);
+        expect(evidence.contestedPairs[0]?.challengers[0]?.verdict).toBe("not_supported");
+        expect(evidence.confirmedFindings.some((f) => f.title === "KRAS signal disappears after batch adjustment")).toBe(false);
 
         const catchingUp = (
             await memory2.readView({
@@ -645,9 +661,9 @@ describe("createPostgresMemory", () => {
             })
         )._unsafeUnwrap();
         expect(catchingUp.runCount).toBe(2);
-        expect(catchingUp.confirmedCount).toBe(1);
+        expect(catchingUp.confirmedCount).toBe(0);
         expect(catchingUp.openQuestionCount).toBe(1);
-        expect(catchingUp.latestConfirmed?.title).toBe("KRAS signal disappears after batch adjustment");
+        expect(catchingUp.latestConfirmed).toBeNull();
 
         // Missing synthesis.json degrades cleanly.
         const missingSynth = (
@@ -676,6 +692,7 @@ describe("createPostgresMemory", () => {
 
     it("folds inline draft.synthesis without reading disk, batches writes atomically, and enforces blank viewer refusal", async () => {
         // Inline draft.synthesis works even when resolveWorkspaceRoot is omitted.
+        await seedIndexedFiles(ANALYSIS_A, "run-inline-1", ["runs/run-inline-1/T1S1/output/fgsea.tsv", "runs/run-inline-1/T1S1/output/myc_plot.png"]);
         const memory = createPostgresMemory({ pool });
         const inlineFold = (
             await memory.write({

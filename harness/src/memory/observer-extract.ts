@@ -10,11 +10,13 @@
  * personal preference memory.
  */
 
+import type { ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import type { AgentSession } from "../auth/types.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
 import { createNoopLogger } from "../lib/console-logger.js";
+import type { DbError } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import type { ObserverModel } from "../loop/compaction.js";
 import { continueLoop, finalText } from "../loop/run-loop.js";
@@ -67,10 +69,18 @@ function extractAgent(model: string): AgentDefinition {
     };
 }
 
+export type FindQuotedUserTurns = (args: {
+    readonly analysisId: string;
+    readonly threadId: string;
+    readonly quotes: readonly string[];
+}) => ResultAsync<readonly (string | null)[], DbError>;
+
 export type ObserverExtractDeps = {
     readonly memory: MemoryPort;
     readonly observer: ObserverModel;
-    /** Verifies that an extracted preference quote matches a genuine non-synthetic user message in the thread. Unbound fails closed for preference extraction. */
+    /** Verifies a batch of extracted preference quotes in one query against genuine non-synthetic user messages. */
+    readonly findQuotedUserTurns?: FindQuotedUserTurns;
+    /** Single-quote verifier fallback (used when `findQuotedUserTurns` is not provided). Unbound fails closed for preference extraction. */
     readonly findQuotedUserTurn?: FindQuotedUserTurn;
     readonly usageRecorder?: UsageRecorder;
     readonly logger?: Logger;
@@ -152,9 +162,9 @@ export async function extractMemoryFromObservations(
     let preferencesWritten = 0;
     let entriesWritten = 0;
 
-    if (args.orgId !== undefined && args.orgId.trim().length > 0 && deps.findQuotedUserTurn !== undefined) {
+    if (args.orgId !== undefined && args.orgId.trim().length > 0 && (deps.findQuotedUserTurns !== undefined || deps.findQuotedUserTurn !== undefined)) {
         const candidates = extracted.preferences.slice(0, MAX_PREFS_PER_PASS);
-        const verifiedPrefs: { readonly text: string; readonly source: "observed" }[] = [];
+        const eligible: { readonly text: string; readonly quote: string }[] = [];
         for (const pref of candidates) {
             const trimmedQuote = pref.quote.trim();
             if (trimmedQuote.length < MIN_VERIFIED_QUOTE_CHARS || lexicalRelevanceScore(pref.text, trimmedQuote) < MIN_PREF_QUOTE_OVERLAP) {
@@ -163,20 +173,43 @@ export async function extractMemoryFromObservations(
                 });
                 continue;
             }
-            const matched = await deps.findQuotedUserTurn({
+            eligible.push({ text: pref.text, quote: trimmedQuote });
+        }
+        const verifiedPrefs: { readonly text: string; readonly source: "observed" }[] = [];
+        if (eligible.length > 0 && deps.findQuotedUserTurns !== undefined) {
+            const matched = await deps.findQuotedUserTurns({
                 analysisId: args.analysisId,
                 threadId: args.chatId,
-                quote: trimmedQuote,
+                quotes: eligible.map((item) => item.quote),
             });
             if (matched.isErr()) {
                 logger.warn("observer preference quote verification failed", { op: matched.error.op });
-                continue;
+            } else {
+                for (const [i, item] of eligible.entries()) {
+                    if (matched.value[i] === null || matched.value[i] === undefined) {
+                        logger.debug("dropped unverified observer preference (no matching genuine user turn)", { quoteLength: item.quote.length });
+                        continue;
+                    }
+                    verifiedPrefs.push({ text: item.text, source: "observed" });
+                }
             }
-            if (matched.value === null) {
-                logger.debug("dropped unverified observer preference (no matching genuine user turn)", { quoteLength: trimmedQuote.length });
-                continue;
+        } else if (eligible.length > 0 && deps.findQuotedUserTurn !== undefined) {
+            for (const item of eligible) {
+                const matched = await deps.findQuotedUserTurn({
+                    analysisId: args.analysisId,
+                    threadId: args.chatId,
+                    quote: item.quote,
+                });
+                if (matched.isErr()) {
+                    logger.warn("observer preference quote verification failed", { op: matched.error.op });
+                    continue;
+                }
+                if (matched.value === null) {
+                    logger.debug("dropped unverified observer preference (no matching genuine user turn)", { quoteLength: item.quote.length });
+                    continue;
+                }
+                verifiedPrefs.push({ text: item.text, source: "observed" });
             }
-            verifiedPrefs.push({ text: pref.text, source: "observed" });
         }
         if (verifiedPrefs.length > 0) {
             const written = await deps.memory.write({

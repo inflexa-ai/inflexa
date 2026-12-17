@@ -5,6 +5,7 @@ import type { AgentSession } from "../../auth/types.js";
 import type { RunSynthesis } from "../../schemas/run-synthesis.js";
 import { reply, scriptedModel, text } from "../../testing.js";
 import { deriveEntries } from "../derive.js";
+import { renderReportMemorySeed } from "../render.js";
 import { foldRunSynthesis } from "../fold.js";
 import type { MemoryEntry } from "../port.js";
 
@@ -203,5 +204,83 @@ describe("foldRunSynthesis", () => {
             { relation: "deliverable", target: "runs/run-2/S1/output/stat1_volcano.png" },
         ]);
         expect(findings[1]?.links).toEqual([{ relation: "from_run", target: "run-2" }]);
+    });
+
+    it("never marks a high-confidence not_supported finding as confirmed or supporting, and drops unsafe evidence targets", async () => {
+        const model = scriptedModel([
+            reply([
+                text(
+                    JSON.stringify({
+                        findings: [{ k: 0, relation: "new", target: null, supports: ["F1"], answers: [], serves_goal: null }],
+                        open_questions: [],
+                        answered_questions: [],
+                    }),
+                ),
+            ]),
+        ]);
+
+        const refutedSynthesis: RunSynthesis = {
+            runId: "run-3",
+            findings: [
+                {
+                    stepId: "S1",
+                    title: "KRAS mutation does not predict response",
+                    description: "KRAS mutation shows no association with response (p = 0.71).",
+                    verdict: "not_supported",
+                    confidence: "high",
+                    confirmation: "Logistic regression p = 0.71 across n = 120 samples",
+                    references: [
+                        { pmid: "99887766", citation: "Lee 2023", concordance: "supports" },
+                        { pmid: "not-a-pmid", citation: "Bad", concordance: "supports" },
+                    ],
+                    files: ["../escape.tsv", "/etc/passwd", "runs/run-3/S1/output/kras.tsv"],
+                    deliverables: ["x".repeat(600), "runs/run-3/S1/output/kras_roc.png"],
+                },
+            ],
+            limitations: [],
+        };
+
+        const drafts = await foldRunSynthesis(
+            { observer: { provider: model.provider, model: "small-1" }, newId: () => "F_NS" },
+            {
+                runId: "run-3",
+                synthesis: refutedSynthesis,
+                activeEntries: deriveEntries(existing),
+                author: { kind: "agent", id: "runner", runId: "run-3" },
+                session,
+            },
+        );
+
+        const finding = drafts.find((d) => d.type === "finding");
+        expect(finding?.verdict).toBe("not_supported");
+        expect(finding?.text).toContain("(Basis: Logistic regression p = 0.71 across n = 120 samples)");
+        expect(finding?.text).not.toContain("Confirmed by:");
+        expect(finding?.links).toEqual([
+            { relation: "from_run", target: "run-3" },
+            { relation: "cites", target: "pmid:99887766" },
+            { relation: "file", target: "runs/run-3/S1/output/kras.tsv" },
+            { relation: "deliverable", target: "runs/run-3/S1/output/kras_roc.png" },
+        ]);
+
+        const derived = deriveEntries([
+            ...existing,
+            {
+                id: "F_NS",
+                seq: 99,
+                type: "finding",
+                title: finding?.title,
+                text: finding?.text ?? "",
+                verdict: "not_supported",
+                confidence: "high",
+                origin: "synthesis",
+                author: { kind: "agent", id: "runner", runId: "run-3" },
+                at: "2026-12-17T10:00:00Z",
+                links: finding?.links ?? [],
+            },
+        ]);
+        const derivedNotSupported = derived.find((e) => e.id === "F_NS");
+        expect(derivedNotSupported?.confirmed).toBe(false);
+        const seed = renderReportMemorySeed(derived);
+        expect(seed).not.toContain("KRAS mutation does not predict response");
     });
 });

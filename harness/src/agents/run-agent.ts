@@ -28,8 +28,7 @@ import type { LoopStep } from "../loop/run-loop.js";
 import { recordedInputOf } from "../loop/tool-adapter.js";
 import type { StepSummary } from "../schemas/step-summary.js";
 import { SynthesisDraftSchema, type SynthesisDraft } from "../schemas/run-synthesis.js";
-import { checkSynthesis, methodSourcesOf, recordingPmids } from "../execution/run-synthesis.js";
-import type { RunStepMethods } from "../execution/run-methods.js";
+import { checkSynthesis, recordingPmids } from "../execution/run-synthesis.js";
 import { stepEventPassed, stepStatusOf, subscribersOf, watchStep } from "../state/run-subscriptions.js";
 import type { Querier } from "../state/db.js";
 import { stepInstanceOf, stepThreadIdOf, type AgentInstance } from "../state/agent-instances.js";
@@ -565,10 +564,10 @@ async function outcomeRefusal(pool: Querier, turn: RunAgentTurnContext): Promise
     return undefined;
 }
 
-/** The step summaries and the method sources that the check of a synthesis reads, read when the steps ended. */
+/** The step summaries and indexed run files that the check of a synthesis reads, read when the steps ended. */
 export type SynthesisInputs = {
     readonly summaries: readonly StepSummary[];
-    readonly methods: readonly RunStepMethods[];
+    readonly knownFiles?: ReadonlySet<string>;
 };
 
 const SubmitOutputSchema = z.object({ accepted: z.boolean() });
@@ -601,7 +600,7 @@ function createRunSubmitTool(
             const issues = checkSynthesis(input.synthesis, {
                 knownStepIds: new Set(read.summaries.map((summary) => summary.stepId)),
                 lookedUpPmids,
-                methodSources: methodSourcesOf(read.methods),
+                knownFiles: read.knownFiles,
             });
             return ok(issues.length > 0 ? { accepted: false, issues } : { accepted: true });
         },

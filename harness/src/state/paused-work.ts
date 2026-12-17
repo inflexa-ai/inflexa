@@ -67,7 +67,7 @@ const PauseRowSchema = z.object({
     paused_at: z.date(),
     run_session: z
         .object({
-            identity: z.object({ user: z.string(), org: z.string() }),
+            identity: z.object({ user: z.string(), org: z.string().default("") }),
             scope: ScopeSchema,
             provenance: z.object({ agentId: z.string(), callPath: z.array(z.string()) }),
             runFrame: z.object({ runId: z.string(), stepId: z.string().optional() }),

@@ -362,7 +362,7 @@ export function createWork(deps: WorkDeps): WorkSurface {
             const threadOfTurn = records.find(
                 (record) => (record.workKind === "turn" || record.workKind === "call") && record.threadId !== undefined,
             )?.threadId;
-            if (threadOfTurn !== undefined) turnCredentials.put(threadOfTurn, session.auth);
+            if (threadOfTurn !== undefined) turnCredentials.put(threadOfTurn, session.auth, session.identity);
             // One send for each waiting workflow of the work. The key of the send is the topic of its pause, thus a
             // second resume of the same pause sends nothing new.
             await Promise.all(records.map((record) => DBOS.send(record.workflowId, RESUME_MESSAGE, record.topic, record.topic)));

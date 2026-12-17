@@ -14,7 +14,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { LanguageModelMiddleware } from "ai";
 import { z } from "zod";
 
-import type { AuthContext } from "../auth/types.js";
+import type { AuthContext, Identity } from "../auth/types.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 import { errorNameOf } from "../lib/thrown.js";
@@ -36,22 +36,35 @@ export type CredentialFor = (key: CredentialKey) => AuthContext | undefined | Pr
 const KEPT_THREAD_CREDENTIALS = 1_000;
 
 const credentials = new Map<string, AuthContext>();
+const identities = new Map<string, Identity>();
 let hostCredential: CredentialFor | undefined;
 let logger: Logger = createNoopLogger();
 const rootTurn = new AsyncLocalStorage<string>();
 
 export const turnCredentials = {
-    /** Keep the credential of a request for its thread. A later put of the thread replaces it. */
-    put(threadId: string, auth: AuthContext): void {
+    /** Keep the credential (and optional live identity) of a request for its thread. A later put of the thread replaces it. */
+    put(threadId: string, auth: AuthContext, identity?: Identity): void {
         credentials.delete(threadId);
         credentials.set(threadId, auth);
+        if (identity !== undefined) {
+            identities.delete(threadId);
+            identities.set(threadId, identity);
+        }
         if (credentials.size > KEPT_THREAD_CREDENTIALS) {
             const oldest = credentials.keys().next();
-            if (oldest.done !== true) credentials.delete(oldest.value);
+            if (oldest.done !== true) {
+                credentials.delete(oldest.value);
+                identities.delete(oldest.value);
+            }
         }
     },
     drop(threadId: string): void {
         credentials.delete(threadId);
+        identities.delete(threadId);
+    },
+    /** The live identity kept for this thread, if a request opened or resumed it in this process. */
+    identityOf(threadId: string): Identity | undefined {
+        return identities.get(threadId);
     },
     /**
      * The credential of a thread: the live one of this process, else the one that a sync function of the host gives.
@@ -107,6 +120,26 @@ export function liveAuth(current: () => AuthContext | undefined): AuthContext {
             ownKeys: () => Reflect.ownKeys(credential()),
             getOwnPropertyDescriptor: (_shell, key) => {
                 const descriptor = Reflect.getOwnPropertyDescriptor(credential(), key);
+                // A proxy can report a key that its shell does not hold only as configurable.
+                return descriptor === undefined ? undefined : { ...descriptor, configurable: true };
+            },
+        },
+    );
+}
+
+/**
+ * The `identity` of a session whose principal can be replaced on resume: each property read goes to `current`,
+ * so copies of the session (`{ ...session, provenance }`) see the live user and org after `work.resume`.
+ */
+export function liveIdentity(current: () => Identity): Identity {
+    return new Proxy(
+        { user: "", org: "" },
+        {
+            get: (_shell, key): unknown => Reflect.get(current(), key),
+            has: (_shell, key) => Reflect.has(current(), key),
+            ownKeys: () => Reflect.ownKeys(current()),
+            getOwnPropertyDescriptor: (_shell, key) => {
+                const descriptor = Reflect.getOwnPropertyDescriptor(current(), key);
                 // A proxy can report a key that its shell does not hold only as configurable.
                 return descriptor === undefined ? undefined : { ...descriptor, configurable: true };
             },

@@ -319,6 +319,31 @@ describe("the migration of the paused work", () => {
 
         expect(await workflowsOf("run-1")).toEqual(["wf-1"]);
     });
+
+    it("decodes a legacy paused row whose run_session.identity lacks org, defaulting org to empty string", async () => {
+        await pool.query(
+            `INSERT INTO cortex_paused_work (
+                workflow_id, work_id, work_kind, analysis_id, user_id, state, cause, attempt, topic, paused_at, run_session
+            ) VALUES (
+                'wf-legacy', 'run-legacy', 'run', 'a1', 'u1', 'paused',
+                '{"kind":"host","reason":"payment_required"}'::jsonb, 1, 'pause:wf-legacy', '2026-10-28T10:00:00.000Z',
+                $1::jsonb
+            )`,
+            [
+                JSON.stringify({
+                    identity: { user: "u1" },
+                    scope: { kind: "analysis", analysisId: "a1", projectId: "p1", threadId: "t1" },
+                    provenance: { agentId: "runner", callPath: ["runner"] },
+                    runFrame: { runId: "run-legacy" },
+                    auth: {},
+                }),
+            ],
+        );
+
+        const rows = (await queryPauses(pool, "a1"))._unsafeUnwrap();
+        expect(rows).toHaveLength(1);
+        expect(rows[0]?.runSession?.identity).toEqual({ user: "u1", org: "" });
+    });
 });
 
 describe("the migration that ends the suspended runs", () => {

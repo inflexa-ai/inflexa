@@ -13,8 +13,34 @@
 
 import { z } from "zod";
 
+/** Maximum UTF-8 byte length of one evidence path (`file` or `deliverable`) so btree index keys stay bounded. */
+export const MAX_EVIDENCE_PATH_BYTES = 512;
+
+/** Maximum number of external links of one kind (`references`, `files`, `deliverables`) per finding. */
+export const MAX_EVIDENCE_LINKS_PER_KIND = 50;
+
+/** Maximum character length of a numeric PMID string. */
+export const MAX_PMID_CHARS = 32;
+
+/**
+ * Whether a workspace-relative evidence path (`file` or `deliverable`) is non-empty, within the byte bound,
+ * relative, free of control characters, and free of `..` traversal segments.
+ */
+export function isSafeEvidencePath(value: string): boolean {
+    if (value.length === 0 || Buffer.byteLength(value, "utf8") > MAX_EVIDENCE_PATH_BYTES) return false;
+    if (value.startsWith("/") || value.startsWith("\\")) return false;
+    for (let i = 0; i < value.length; i += 1) {
+        const code = value.charCodeAt(i);
+        if (code < 0x20 || code === 0x7f) return false;
+    }
+    return !value
+        .replaceAll("\\", "/")
+        .split("/")
+        .some((segment) => segment === "..");
+}
+
 export const LiteratureReferenceSchema = z.object({
-    pmid: z.string().describe("Numeric PubMed ID, from a lookup result of this run."),
+    pmid: z.string().max(MAX_PMID_CHARS).describe("Numeric PubMed ID, from a lookup result of this run."),
     citation: z.string().describe('Short citation for the paper, e.g. "Smith 2020".'),
     concordance: z
         .enum(["supports", "contradicts", "extends", "contextualizes"])
@@ -41,10 +67,19 @@ export const SynthesizedFindingSchema = z.object({
         ),
     references: z
         .array(LiteratureReferenceSchema)
+        .max(MAX_EVIDENCE_LINKS_PER_KIND)
         .default([])
         .describe("PubMed citations supporting, contradicting, extending, or contextualizing this finding."),
-    files: z.array(z.string()).default([]).describe("Workspace-relative file paths backing this finding (tables, intermediate outputs)."),
-    deliverables: z.array(z.string()).default([]).describe("Workspace-relative deliverable paths produced for this finding (figures, final tables, reports)."),
+    files: z
+        .array(z.string().max(MAX_EVIDENCE_PATH_BYTES))
+        .max(MAX_EVIDENCE_LINKS_PER_KIND)
+        .default([])
+        .describe("Workspace-relative file paths backing this finding (tables, intermediate outputs)."),
+    deliverables: z
+        .array(z.string().max(MAX_EVIDENCE_PATH_BYTES))
+        .max(MAX_EVIDENCE_LINKS_PER_KIND)
+        .default([])
+        .describe("Workspace-relative deliverable paths produced for this finding (figures, final tables, reports)."),
 });
 
 export const RunSynthesisSchema = z.object({
@@ -57,6 +92,28 @@ export const RunSynthesisSchema = z.object({
     limitations: z
         .array(z.string())
         .describe("Concrete methodological caveats and unresolved gaps from which open questions can be extracted — not generic disclaimers."),
+});
+
+/**
+ * Permissive reader for stored `synthesis.json` files on disk, decoding both current extraction syntheses and
+ * historical records written before `verdict`, `confirmation`, `files`, and `deliverables` were required.
+ */
+export const StoredSynthesizedFindingSchema = z.object({
+    stepId: z.string(),
+    title: z.string(),
+    description: z.string(),
+    verdict: z.enum(["supported", "not_supported"]).default("supported"),
+    confidence: z.enum(["high", "medium", "low"]),
+    confirmation: z.string().default(""),
+    references: z.array(LiteratureReferenceSchema).max(MAX_EVIDENCE_LINKS_PER_KIND).default([]),
+    files: z.array(z.string().max(MAX_EVIDENCE_PATH_BYTES)).max(MAX_EVIDENCE_LINKS_PER_KIND).default([]),
+    deliverables: z.array(z.string().max(MAX_EVIDENCE_PATH_BYTES)).max(MAX_EVIDENCE_LINKS_PER_KIND).default([]),
+});
+
+export const StoredRunSynthesisSchema = z.object({
+    runId: z.string(),
+    findings: z.array(StoredSynthesizedFindingSchema).default([]),
+    limitations: z.array(z.string()).default([]),
 });
 
 export type RunSynthesis = z.infer<typeof RunSynthesisSchema>;

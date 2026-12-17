@@ -49,8 +49,9 @@ function clampLine(text: string, limit = MAX_LINE_TEXT_CHARS): string {
 function formatEntryLine(entry: MemoryEntryWithState): string {
     const runId = runIdOfEntry(entry);
     const runTag = runId === undefined ? "" : `, run ${runId.slice(0, 8)}`;
+    const verdictTag = entry.type === "finding" && entry.verdict !== undefined ? `, ${entry.verdict}` : "";
     const confTag = entry.type === "finding" ? `, ${entry.confidence}` : "";
-    const tag = `${entry.type} ${entry.id}${runTag}${confTag}`;
+    const tag = `${entry.type} ${entry.id}${runTag}${verdictTag}${confTag}`;
     const body = entry.title !== undefined && entry.title.trim().length > 0 ? `${entry.title.trim()}: ${entry.text}` : entry.text;
     const stateLinks = entry.links
         .filter(

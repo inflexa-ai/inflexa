@@ -32,7 +32,7 @@ import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { extractMemoryFromObservations } from "../memory/observer-extract.js";
 import type { MemoryPort } from "../memory/port.js";
 import { createPostgresMemory } from "../memory/postgres-memory.js";
-import { findQuotedUserTurn } from "../memory/postgres-store.js";
+import { findQuotedUserTurns } from "../memory/postgres-store.js";
 import { findProviderError, modelFailureOf } from "../providers/errors.js";
 import { CONVERSATION_PROMPT_CACHE } from "../providers/prompt-cache.js";
 import type { ChatProvider, PromptCachePolicy } from "../providers/types.js";
@@ -648,7 +648,7 @@ function compactionPolicy(
                           {
                               memory,
                               observer: deps.observer,
-                              findQuotedUserTurn: (args) => findQuotedUserTurn(deps.pool, args),
+                              findQuotedUserTurns: (args) => findQuotedUserTurns(deps.pool, args),
                               usageRecorder: deps.usageRecorder,
                               logger: deps.logger,
                           },
