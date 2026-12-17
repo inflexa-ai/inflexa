@@ -35,6 +35,7 @@
         "lint": "bun --bun oxlint",
         "start": "bun run src/index.ts",
         "test": "bun test",
+        "test:crash-recovery": "bun scripts/crash_recovery/run.ts",
         "typecheck": "inflexa-typecheck",
         "wipe": "bun scripts/wipe.ts"
     },
