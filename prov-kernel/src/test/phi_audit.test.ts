@@ -352,8 +352,20 @@ describe("deidentifyProvDocument", () => {
         expect(report.passed).toBe(true);
     });
 
-    test("rejects an opaqueActorId that contains an email address", () => {
-        const bad = deidentifyProvDocument(GOLDEN_JSON, { opaqueActorId: "leak@example.com" });
-        expect(bad._unsafeUnwrapErr().type).toBe("invalid_actor_id");
+    test("rejects an opaqueActorId that contains an email address or trims to empty", () => {
+        const badEmail = deidentifyProvDocument(GOLDEN_JSON, { opaqueActorId: "leak@example.com" });
+        expect(badEmail._unsafeUnwrapErr().type).toBe("invalid_actor_id");
+
+        const badPunct = deidentifyProvDocument(GOLDEN_JSON, { opaqueActorId: "___///___" });
+        expect(badPunct._unsafeUnwrapErr().type).toBe("invalid_actor_id");
+    });
+
+    test("trims leading/trailing underscores in opaqueActorId in linear time on repeated underscores", () => {
+        const padded = deidentifyProvDocument(GOLDEN_JSON, { opaqueActorId: "___analyst/07___" })._unsafeUnwrap();
+        expect(padded).toContain("inflexa:agent-user-analyst_07");
+
+        const longUnderscores = `a${"_".repeat(50_000)}b`;
+        const deid = deidentifyProvDocument(GOLDEN_JSON, { opaqueActorId: `___${longUnderscores}___` })._unsafeUnwrap();
+        expect(deid).toContain(`inflexa:agent-user-${longUnderscores}`);
     });
 });
