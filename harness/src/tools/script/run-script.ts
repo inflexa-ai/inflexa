@@ -1,7 +1,8 @@
 /**
  * `run_script` — the agent writes one JavaScript script that calls its script tools as functions.
  *
- * The script runs in QuickJS (`@earendil-works/pi-codemode`), a WASM VM in a worker thread. The VM has no files, no
+ * The script runs in QuickJS (`@earendil-works/pi-codemode`), a WASM VM in a worker thread of a child process of the host
+ * (`lib/host-workers.ts`). The VM has no files, no
  * network, and no timers. Its only capability is a call of a script tool, and each call runs the `execute` of that
  * tool with the context of the `run_script` call. Only what the script prints or returns reaches the model, thus a
  * script can join and filter large lookup results and tables before the model reads them.
@@ -14,18 +15,10 @@
  * the user in one file card with the script, and the files that the script read and wrote reach provenance.
  */
 
-import {
-    CodemodeSandboxBase,
-    loadQuickJSWasm,
-    renderToolSample,
-    renderToolSignature,
-    schemaToType,
-    type CodemodeError,
-    type CodemodeTool,
-    type CodemodeWasmModule,
-} from "@earendil-works/pi-codemode";
+import { CodemodeSandboxBase, renderToolSample, renderToolSignature, schemaToType, type CodemodeError, type CodemodeTool } from "@earendil-works/pi-codemode";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { Worker } from "node:worker_threads";
+import type { ChildProcess } from "node:child_process";
+import { readFile } from "node:fs/promises";
 
 import { ok, type Result } from "neverthrow";
 import { z } from "zod";
@@ -33,7 +26,7 @@ import { z } from "zod";
 import type { ChatFrame, ChatPartFrame, EventSource } from "../../contracts/chat-events.js";
 import { createSubAgentActivityTracker } from "../../contracts/subagent-activity.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
-import { acquireScriptSlot, hostWorkerEntry, SCRIPT_VM_MEMORY_MIB, SCRIPT_WORKER_HEAP_MIB, workerLimits } from "../../lib/host-workers.js";
+import { acquireScriptSlot, holdOpen, SCRIPT_VM_MEMORY_MIB, startScriptWorker } from "../../lib/host-workers.js";
 import { measureJson } from "../../lib/json-size.js";
 import { errorMessageOf, errorNameOf } from "../../lib/thrown.js";
 import type { Logger } from "../../lib/logger.js";
@@ -408,56 +401,82 @@ type VmLauncher = ConstructorParameters<typeof CodemodeSandboxBase>[1];
 const reported = z.custom<unknown>((value) => value !== undefined);
 const WatchReportSchema = z.union([z.looseObject({ "watch:import": reported }), z.looseObject({ "watch:require": reported })]);
 
-/** The message of a worker that passed its V8 heap limit. */
-const WORKER_HEAP_MESSAGE = "reaching memory limit";
-
 /**
- * The launcher of the VM of a script. It waits for a script slot of the process (`lib/host-workers.ts`), and it starts
- * the worker from the harness entry with a V8 heap limit. The slot is free when the worker exits. pi-codemode 1.4.0
- * starts its own worker with no `resourceLimits` and with a synchronous capacity hook only, thus the harness owns the
- * worker, with the same interrupt flag, stop, and failures as the pi launcher.
+ * The launcher of the VM of a script. It waits for a script slot of the process (`lib/host-workers.ts`), then it starts
+ * a script worker, a child process with the V8 limits of a script worker as its own flags, and it sends the start data
+ * of the VM with the bytes of its wasm module. The child relays each message to the VM in a thread of its own. A heap
+ * flag of the host does not reach the child, thus its limits hold. The slot is free when the child exited, also when it
+ * never started. pi-codemode 1.4.0 starts its own worker with no limits and with a synchronous capacity hook only, thus
+ * the harness owns the worker, with the same stop and failures as the pi launcher. `stop()` ends the child with
+ * `SIGKILL`, thus the VM needs no interrupt flag: a thread that spins in wasm can outlive `terminate()` on Bun, and no
+ * process outlives `SIGKILL`.
  */
 function scriptVmLauncher(runtime: ScriptRuntime): VmLauncher {
-    const wasm: Promise<CodemodeWasmModule> | undefined = runtime.wasmPath === undefined ? undefined : loadQuickJSWasm(runtime.wasmPath);
+    /** The bytes of the module from `wasmPath`, read at the first launch and kept for the next scripts. A read that fails clears them, thus the next script reads again. */
+    let wasm: Promise<Buffer> | undefined;
+    const wasmBytes = (): Promise<Buffer> | undefined => {
+        if (runtime.wasmPath === undefined) return undefined;
+        wasm ??= readFile(runtime.wasmPath).catch((error: unknown) => {
+            wasm = undefined;
+            throw error;
+        });
+        return wasm;
+    };
     return async (data, events) => {
-        let module: CodemodeWasmModule;
+        let bytes: Buffer | undefined;
         try {
-            module = await (wasm ?? loadQuickJSWasm());
+            bytes = await wasmBytes();
         } catch (error) {
             throw new Error(`Failed to load QuickJS: ${errorMessageOf(error) ?? "an unknown fault"}`, { cause: error });
         }
         const free = await acquireScriptSlot();
-        const interrupt = new SharedArrayBuffer(4);
-        let worker: Worker;
+        let child: ChildProcess;
         try {
-            worker = new Worker(runtime.workerUrl ?? hostWorkerEntry(), {
-                workerData: { ...data, wasm: module, interrupt },
-                resourceLimits: workerLimits(SCRIPT_WORKER_HEAP_MIB),
-            });
+            child = startScriptWorker(runtime.workerUrl);
         } catch (error) {
             free();
-            throw new Error(`Failed to start worker: ${errorMessageOf(error) ?? "an unknown fault"}`, { cause: error });
+            throw new Error(`Failed to start the script worker: ${errorMessageOf(error) ?? "an unknown fault"}`, { cause: error });
         }
-        worker.once("exit", free);
-        worker.on("message", (message: unknown) => {
+        const fault = (message: string, name?: string): void => {
+            events.failure({ kind: "sandbox", name, message });
+            // A child that never started, or one that exited, sends no more `exit`, thus its slot frees here. Each other
+            // child ends, and its `exit` frees the slot.
+            if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) free();
+            else {
+                holdOpen(child, false);
+                child.kill("SIGKILL");
+            }
+        };
+        const send = (message: object, what: string): void => {
+            if (!child.connected) return;
+            try {
+                child.send(message, (error) => {
+                    if (error !== null) fault(`${what}: ${errorMessageOf(error) ?? "an unknown fault"}`);
+                });
+            } catch (error) {
+                fault(`${what}: ${errorMessageOf(error) ?? "an unknown fault"}`);
+            }
+        };
+        child.once("exit", free);
+        child.on("message", (message: unknown) => {
             if (WatchReportSchema.safeParse(message).success) return;
             events.message(message);
         });
-        worker.on("error", (error) => {
+        child.on("error", (error) => fault(`The script worker failed: ${errorMessageOf(error) ?? "an unknown fault"}`, errorNameOf(error)));
+        // The channel closes with the child, thus `close` comes after the last message of the child, and a `crash` that
+        // names a fault comes before the exit.
+        child.on("close", (code, signal) =>
             events.failure({
                 kind: "sandbox",
-                name: errorNameOf(error),
-                message: errorMessageOf(error) ?? "an unknown fault",
-            });
-        });
-        worker.on("exit", (code) => events.failure({ kind: "sandbox", message: `Worker exited with code ${String(code)} before the script settled` }));
+                message: `The script worker exited with ${signal === null ? `code ${String(code)}` : `signal ${signal}`} before the script settled`,
+            }),
+        );
+        send({ ...data, wasm: bytes }, "The script worker took no start");
         return {
-            post: (message) => worker.postMessage(message),
+            post: (message) => send(message, "The script worker took no message"),
             stop: () => {
-                // Bun's terminate() cannot stop a thread that spins in wasm, thus the VM polls the flag first.
-                Atomics.store(new Int32Array(interrupt), 0, 1);
-                void worker.terminate().catch(() => undefined);
-                worker.unref();
+                holdOpen(child, false);
+                child.kill("SIGKILL");
                 return Promise.resolve();
             },
         };
@@ -468,12 +487,11 @@ function scriptVmLauncher(runtime: ScriptRuntime): VmLauncher {
 export const scriptVmLauncherForTest = scriptVmLauncher;
 
 /**
- * The failure of a script, for the metrics. The VM reports an exhausted heap as an error of the script, and a worker
- * past its V8 heap limit as a fault of the sandbox.
+ * The failure of a script, for the metrics. The VM reports an exhausted heap as an error of the script. A script worker
+ * that passes its V8 heap aborts, and its exit is a fault of the sandbox.
  */
 function failureOf(error: CodemodeError): ScriptFailure {
     if (error.kind === "script") return error.message.includes("out of memory") ? "memory" : "script";
-    if (error.kind === "sandbox" && error.message.includes(WORKER_HEAP_MESSAGE)) return "memory";
     return error.kind;
 }
 
