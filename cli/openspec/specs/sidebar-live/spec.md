@@ -94,101 +94,6 @@ read cleanly on the previous refresh stops advertising itself as fresh.
 - **WHEN** a later refresh reads the profile successfully
 - **THEN** the entry is republished from the fresh read and is no longer marked stale
 
-### Requirement: The sidebar reports the open session's token usage
-
-The sidebar SHALL render a USAGE section carrying the token figures recorded for the open SESSION — every call stamped with the open thread, INCLUDING the runs that session launched. It SHALL show input and output, and beneath input the cache-write and cache-read quantities as parts of it, per the `usage-figure-rendering` capability. It SHALL NOT render a combined total.
-
-The section SHALL use the LABELLED form. Consumption is what this section is FOR — it is the only rail section whose entire subject is a number, and it is read deliberately rather than scanned — so it can afford the words and gains nothing from terseness. The compact form is reserved for the figures DECORATING the RUNS rows, whose subject is the entity and where a labelled figure would crowd the name it annotates.
-
-Its two arms SHALL share one row at the section's opposite edges, with the cache quantities indented beneath input, per `usage-figure-rendering`. The section SHALL NOT stack the arms: a rail row is the scarcest thing it spends, and the nesting that has to be preserved is the one BETWEEN an arm and its parts, not one between the two arms.
-
-Runs are included deliberately. A conversation's own calls can be a small fraction of what it caused — a chat turn that launches a run may itself spend a few thousand tokens while the run spends hundreds of thousands — and a headline reporting only the former immediately after the user launched the latter understates by orders of magnitude. The rail shows the run's own figure directly above, so the containment is visible rather than concealed. This is a different reading from the session GRAIN reported by `usage-breakdown`, which excludes runs so the grains partition the analysis total; each surface SHALL make clear which reading it shows.
-
-The section's source is the local usage ledger, read through the usage route of the local server, not the harness ledger behind the booted runtime. That route needs no harness runtime, so the figure is readable before the runtime is `ready` and after a failed boot. The section SHALL NOT gate itself on boot state.
-
-An analysis with no open session, and a session with no recorded usage, SHALL each render a muted absence distinguished by tone from a zero. A read failure SHALL render an unavailable state and SHALL NOT crash the sidebar or suppress the sections around it, matching how every other section degrades.
-
-#### Scenario: The two arms share a row
-
-- **WHEN** the USAGE section renders a figure carrying cache quantities
-- **THEN** input and output sit on one row at the section's two edges, with the cache quantities indented on the rows beneath
-
-#### Scenario: The session figure includes the run it launched
-
-- **GIVEN** a conversation whose own calls reported far less than the run it launched
-- **WHEN** the USAGE section renders
-- **THEN** it reports both together, not the conversation's calls alone
-
-#### Scenario: Background work outside every session is excluded
-
-- **GIVEN** a source of the project whose profile ran with no thread stamped on its calls
-- **WHEN** the USAGE section renders
-- **THEN** the profile's figures are absent from it, and no section of the sidebar shows them
-
-#### Scenario: The figures are readable before the runtime boots
-
-- **GIVEN** a session with recorded usage and a runtime of the local server that has not reached `ready`
-- **WHEN** the sidebar renders
-- **THEN** the USAGE section shows the session's figures rather than a pre-ready placeholder
-
-#### Scenario: A session with no recorded usage is not shown as zero
-
-- **WHEN** the open session has no ledger rows
-- **THEN** the section renders a muted absence rather than a zero figure
-
-#### Scenario: A failed read degrades to unavailable
-
-- **GIVEN** a usage read that fails
-- **WHEN** the sidebar renders
-- **THEN** the USAGE section shows an unavailable state and every other section renders normally
-
-### Requirement: The profile and run detail dialogs report usage as a property, and the run's steps report their own
-
-The data-profile details view and the run-detail dialog SHALL each carry the entity's recorded figures as one more property line, in the same `label value` vocabulary as the timings above it and in the LABELLED form — a full-width panel being read deliberately, unlike the rail's decorations. The run-detail dialog SHALL additionally carry the run's call count beside its figures, which is the only thing distinguishing a run whose provider reported nothing from a run that made no calls at all.
-
-Each STEP listed in the run-detail dialog SHALL carry that step's own recorded figures, in the COMPACT form, matching what the rail's live run block shows while the run is in flight — a finished run reviewed here must read the same as it did while it was running, or the reader learns two layouts for one thing.
-
-A step's figure SHALL join that row's other facts in the one separated sequence the row already reads in — the owning agent, the elapsed age, the retry count — on EVERY mount, and SHALL NOT be flushed to the row's trailing edge or given a line of its own.
-
-Not flushed, because flushing aligns a comparable column only while the row's left side is stable, and it is not: a running step gains an age, a retried one a count, an expanded one its agent. The gap then breathes as the run progresses and the figure reads as detached from the step it belongs to — worst while the run is being watched live. Comparing steps against each other belongs to the surfaces built for it; this row reports ONE step's facts.
-
-No line of its own either, and no narrow-rail exception. That exception existed, justified by a measurement that a trailing figure soft-wraps the rail's row — a measurement taken against short identifier-shaped labels. Real plan step labels are sentences, so the row wraps whether or not it carries a figure, and the separate line was not preventing a wrap: it was adding a third line to a row already taking two.
-
-#### Scenario: A step's figure stays with the step's other facts
-
-- **GIVEN** two steps whose labels differ in length, each carrying a figure
-- **WHEN** the step list renders
-- **THEN** each figure follows its own step's facts rather than aligning to a shared trailing column
-
-#### Scenario: A wrapping label costs the same rows with a figure as without
-
-- **GIVEN** a step whose label is long enough to wrap the rail's width
-- **WHEN** it renders with a figure and without one
-- **THEN** it occupies the same number of rows in both cases
-
-The step figures SHALL be read once for the OPENED run rather than batched across every row the picker drew: a picker lists many runs and the reader opens one, so batching would query every listed run's steps to serve the one that gets picked. The read SHALL be handed to the dialog as data, keeping it pure and drivable offline by the design gallery.
-
-A step the ledger has nothing for SHALL carry no figure — never a zeroed one — and SHALL still render its row. A failed usage read SHALL leave the dialog fully rendered without figures; a missing decoration SHALL never remove the record it decorates.
-
-The steps' figures SHALL NOT be presented as summing to the run's own figure. A run spends tokens outside any step (planning, synthesis dispatch), so the step rows are a partial view of the run's total by construction.
-
-#### Scenario: The profile's spend reads as one of its properties
-
-- **WHEN** the data-profile details view opens on a profile whose calls were recorded
-- **THEN** it carries a `usage` line in the labelled form, among the status and timing lines
-
-#### Scenario: A run's steps each report their own spend
-
-- **GIVEN** an opened run whose steps have recorded calls
-- **WHEN** the run-detail dialog renders its step list
-- **THEN** each step carries its own compact figure, beneath its own row
-
-#### Scenario: A step the ledger has nothing for keeps its row
-
-- **GIVEN** a run one of whose steps made no calls, and another whose calls reported no quantity
-- **WHEN** the step list renders
-- **THEN** both steps render without a figure, and neither shows a zero
-
 ### Requirement: Active-run step views carry each step's recorded usage
 
 The active-run progress the store publishes SHALL carry, per step, that step's recorded figures, fetched inside the same generation-token guard as the step read it accompanies and keyed by the same run id.
@@ -214,43 +119,6 @@ When no run is active, no step usage read SHALL run, preserving the idle-costs-n
 - **GIVEN** no active run
 - **WHEN** a refresh runs
 - **THEN** no step usage query is issued
-
-### Requirement: The usage figure refreshes on turn completion and at each poll tick
-
-The USAGE section MUST read the usage again when the chat status leaves its busy state, at the completion of a turn. It MUST also read the usage one time at each tick of the poll that finds the server. It MUST NOT depend on the message count of the conversation.
-
-The message count is not a signal of turn completion. The assistant message goes into the store when the turn STARTS, thus a read at that edge comes before the turn records its calls. The count also stops at the message cap of the store, and a memo on it then never fires again. The move of the chat status out of busy states the completion directly.
-
-No second timer MUST exist. The section reads the count of the poll ticks, not the snapshots of the ledger. A tick writes the snapshots two times, and a tick whose ledger read a newer refresh superseded writes them zero times. The poll runs at its idle cadence when no work is active. Thus a turn of a different client shows at the next tick, at most 15 s later.
-
-#### Scenario: A completed turn advances the figure
-
-- **WHEN** a turn completes and its calls are recorded
-- **THEN** the section's figures reflect them without any timer elapsing
-
-#### Scenario: A long-running turn advances the figure before it ends
-
-- **GIVEN** a turn that has been running long enough for the poll to tick
-- **WHEN** the poll fires
-- **THEN** the section reflects the calls recorded so far
-
-#### Scenario: The figure keeps refreshing past the message cap
-
-- **GIVEN** a conversation whose stored message count has reached its cap and stopped changing
-- **WHEN** a further turn completes
-- **THEN** the section's figures still advance
-
-#### Scenario: An idle rail reads the usage once for each tick
-
-- **GIVEN** no active run, no pending profile, and no turn in flight
-- **WHEN** the idle poll ticks
-- **THEN** the section reads the usage one time for that tick
-
-#### Scenario: The turn of a different client shows in the figure
-
-- **GIVEN** a different client that completes a turn on the open session
-- **WHEN** the next tick of the poll finds the server
-- **THEN** the section shows the calls of that turn
 
 ### Requirement: The sidebar shows the agent instances of the open thread
 
@@ -455,46 +323,6 @@ The ANALYSIS section MUST show the Local files source of the project of the anal
 - **WHEN** the sidebar renders
 - **THEN** the ANALYSIS section shows the size alert on the source
 
-### Requirement: The runs details open from the sidebar
-
-The RUNS section SHALL open a details flow, both by mouse activation on the section and by a leader keybinding (documented in which-key). The flow SHALL be a picker → detail pair. Activating the RUNS section (click or keybind) SHALL
-open a searchable runs picker — a `SelectDialog` over the analysis's runs fetched fresh at open
-(newest-first, capped at 100; the cap SHALL be stated visibly when exactly 100 rows return, so
-truncation is never silent). Picker rows SHALL show the run's short name, id tail, status, and
-absolute started time. Selecting a run SHALL push a run-detail dialog OVER the picker (the picker
-stays mounted beneath, so dismissing the detail returns to browsing). The run-detail dialog SHALL
-show the run's metadata — status, absolute started/completed times, a duration via the shared
-formatter (a still-running run shows elapsed time instead), and the error when failed — plus the
-run's full step list (from the step ledger, fetched once at open) through the design system's run
-block with no step window, including a failed-step state. Because a details view presents a durable, referenced record, its timestamps SHALL render as absolute local date-times. Both dialogs SHALL follow the dialog
-subsystem's rules (host-owned escape, cancel wiring, inert showcase) and SHALL be gallery-showcased. No section and no key SHALL open a data profile view.
-
-#### Scenario: Activating RUNS opens the searchable picker
-
-- **WHEN** the user activates the RUNS section (click or keybind) on an analysis with runs
-- **THEN** a `SelectDialog` lists the analysis's runs newest-first (fetched fresh, capped at 100) with short name, id tail, status, and absolute started time, filterable by typing
-
-#### Scenario: Selecting a run opens its detail over the picker
-
-- **WHEN** the user selects a run in the picker
-- **THEN** a run-detail dialog opens showing status, absolute started/completed times, a duration (or elapsed for a running run), the error when failed, and the full step list with per-step state (done / running / failed / queued)
-- **AND** dismissing the detail returns to the still-mounted picker
-
-#### Scenario: The cap is visible, never silent
-
-- **WHEN** the picker's fresh fetch returns exactly 100 runs
-- **THEN** the picker states that only the newest 100 are listed
-
-#### Scenario: Details views degrade pre-ready
-
-- **WHEN** the runs flow is opened before the runtime is ready
-- **THEN** it renders the same muted not-ready state instead of querying
-
-#### Scenario: No key opens a data profile
-
-- **WHEN** the user presses the leader key and then `d`
-- **THEN** no data profile view opens, and which-key lists no data profile entry
-
 ### Requirement: Each run reports its own token usage
 
 Each run row in the RUNS section SHALL carry the recorded figures of its run, in the COMPACT form: the figure decorates a row whose subject is the entity, so it must annotate without competing with the name it sits under. The figure SHALL join the facts its row already carries, separated in the same vocabulary — never on a line of its own. An entity whose calls reported nothing SHALL render a muted absence rather than a zero, and a failed usage read SHALL leave the row intact — a missing figure SHALL never remove the entity it decorates. The sidebar SHALL show no figure of a data profile.
@@ -515,3 +343,29 @@ Each run row in the RUNS section SHALL carry the recorded figures of its run, in
 - **GIVEN** a usage read that fails for a run
 - **WHEN** the RUNS section renders
 - **THEN** the run row still renders with its status and progress, without its figure
+
+### Requirement: Sidebar runs open the common detail pane
+
+Clicking a run row in the sidebar `RUNS` section MUST open that run directly in the common detail pane. Clicking the `RUNS` section header MUST open the analysis runs list in the detail pane. Active runs in the rail MUST render compact summary rows without an embedded `RunBlock` step list.
+
+#### Scenario: Clicking a run row opens that run in the detail pane
+
+- **GIVEN** the sidebar renders a row for run `run-7`
+- **WHEN** the user clicks that row
+- **THEN** the detail pane opens on `run-7`
+
+### Requirement: Live run detail view with step groups, step inspector, and recovery
+
+The Run detail view MUST join `detail.plan.steps` and `detail.steps` by `stepId`, show semantic names and elapsed time, keep `Active` and `Failed & blocked` groups open and `Completed` collapsed by default, preserve step selection across live updates, inspect blocker/methods/files with logs and usage under disclosure (never step summaries), and provide direct `Resume`/`Hold`, `Answer`, `Cancel`, and draft `Diagnose / Retry in chat` recovery actions.
+
+#### Scenario: Run detail joins plan and step rows and preserves selection on live refresh
+
+- **GIVEN** a running run with planned steps `s1` (completed), `s2` (running), and `s3` (pending)
+- **WHEN** the user selects `s2` in the Run detail view and a live update marks `s2` completed and `s3` running
+- **THEN** `s2` remains the selected step and all three steps display their semantic names and updated states
+
+#### Scenario: Run detail hides step summaries and keeps logs and usage under disclosure
+
+- **GIVEN** a loaded run detail with step outputs, activity logs, and token usage
+- **WHEN** the Run detail view opens on a selected step
+- **THEN** the view shows status, blocker/error, methods, and files first, keeps logs and usage collapsed until toggled, and never renders a step summary
