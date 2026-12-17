@@ -1,7 +1,21 @@
 import type { Result, ResultAsync } from "neverthrow";
 import type { ChatPart } from "@inflexa-ai/harness/contracts/index.js";
 
-import type { AnswerRunAskBody, AnswerRunAskResponse, CancelRunResult, ChatContext, FarmHealResult, RunDecisionList, RunDetail, RunList } from "../api/runs.ts";
+import type {
+    AnswerRunAskBody,
+    AnswerRunAskResponse,
+    ApprovePlanBody,
+    CancelRunResult,
+    ChatContext,
+    FarmHealResult,
+    PlanApprovalResult,
+    PlanList,
+    PlanView,
+    RunDecisionList,
+    RunDetail,
+    RunList,
+    RunMethodsView,
+} from "../api/runs.ts";
 import { DEFAULT_CLIENT_OPTS, request, streamRequest, type ClientError, type ClientOpts } from "./api.ts";
 
 /** The query of `GET {A}/runs`. Each field is optional: the server pages with its defaults. */
@@ -52,6 +66,47 @@ export function streamRun(
 /** `GET {A}/run/:runId/decisions`: the decisions of the run agent and of its steps, in their order. 404 `not_found` for a run of a different analysis. */
 export function fetchRunDecisions(analysisId: string, runId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<RunDecisionList, ClientError> {
     return request<RunDecisionList>("GET", `${analysisPath(analysisId)}/run/${encodeURIComponent(runId)}/decisions`, {}, opts);
+}
+
+/** `GET {A}/run/:runId/methods`: the methods of the steps of a run (optionally narrowed to `stepIds`). */
+export function fetchRunMethods(
+    analysisId: string,
+    runId: string,
+    stepIds?: readonly string[],
+    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): ResultAsync<RunMethodsView, ClientError> {
+    const params = new URLSearchParams();
+    for (const id of stepIds ?? []) params.append("stepId", id);
+    const search = params.size === 0 ? "" : `?${params.toString()}`;
+    return request<RunMethodsView>("GET", `${analysisPath(analysisId)}/run/${encodeURIComponent(runId)}/methods${search}`, {}, opts);
+}
+
+/** `GET {A}/plans`: one page of the plans of the analysis, newest first. */
+export function fetchPlans(
+    analysisId: string,
+    query: { page?: number; perPage?: number } = {},
+    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): ResultAsync<PlanList, ClientError> {
+    const params = new URLSearchParams();
+    if (query.page !== undefined) params.set("page", String(query.page));
+    if (query.perPage !== undefined) params.set("perPage", String(query.perPage));
+    const search = params.size === 0 ? "" : `?${params.toString()}`;
+    return request<PlanList>("GET", `${analysisPath(analysisId)}/plans${search}`, {}, opts);
+}
+
+/** `GET {A}/plans/:planId`: one plan with its lineage and run ids. */
+export function fetchPlan(analysisId: string, planId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<PlanView, ClientError> {
+    return request<PlanView>("GET", `${analysisPath(analysisId)}/plans/${encodeURIComponent(planId)}`, {}, opts);
+}
+
+/** `POST {A}/plans/:planId/approve`: approve a stored plan and start its run. */
+export function approvePlan(
+    analysisId: string,
+    planId: string,
+    body: ApprovePlanBody,
+    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): ResultAsync<PlanApprovalResult, ClientError> {
+    return request<PlanApprovalResult>("POST", `${analysisPath(analysisId)}/plans/${encodeURIComponent(planId)}/approve`, { body }, opts);
 }
 
 /**
