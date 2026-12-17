@@ -21,7 +21,7 @@ The CLI SHALL group authentication under a parent `auth` command, exposing `logi
 
 ### Requirement: Login command
 
-`inflexa auth login` SHALL run the device authorization flow: print the verification URL (`verification_uri_complete`) and user code, best-effort open the URL in the default browser (`open`/`xdg-open`/`cmd /c start` by platform; failures ignored silently), poll until completion, persist the tokens, and print a success message with the access token expiry. The printed URL and code SHALL always be shown regardless of whether the browser opened.
+`inflexa auth login` SHALL run the device authorization flow: print the verification URL (`verification_uri_complete`) and user code, best-effort open the URL in the default browser through the shared helper of `artifact-open` (failures ignored silently), poll until completion, persist the tokens, and print a success message with the access token expiry. The printed URL and code SHALL always be shown regardless of whether the browser opened.
 
 #### Scenario: Successful login
 

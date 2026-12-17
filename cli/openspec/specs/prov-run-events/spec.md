@@ -28,7 +28,7 @@ cancels, because no replay fires them again:
   ProvFileKey[]; inputs: ProvCommandInputRef[] }`, where `ProvFileKey` is the
   `(path, hash)` pick of
   `ProvFileRef` and `ProvCommandInputRef` is `{ path, hash, source: "input" |
-  "artifact" | "own", fileId? }` — `"own"` marks a resolved intra-step
+  "project" | "artifact" | "own", fileId?, analysisId? }` — `"own"` marks a resolved intra-step
   self-read (a chain edge the step-level vocabulary never carries). The
   `kind: "command"` discriminator literal stays for wire stability. A file-tool
   write is not a command event. It rides `prov.file_written` with the `call`
@@ -45,9 +45,12 @@ cancels, because no replay fires them again:
   recorder never infers it across events. A step-scoped
   `path` SHALL be analysis-scoped (`runs/{runId}/{stepId}/…`).
 - `prov.input_used` — carries the reading `step: ProvStepRef` and `input:
-  ProvUsedInputRef { path, hash, source, fileId? }` with `source ∈ "input" |
-  "artifact"` — the STEP-level attested-inputs registry, unchanged by the
+  ProvUsedInputRef { path, hash, source, fileId?, analysisId? }` with `source ∈ "input" |
+  "project" | "artifact"` — the STEP-level attested-inputs registry, unchanged by the
   command-level edges (deliberate redundancy; see the builders requirement).
+  In both input refs, `analysisId` names the analysis that produced a file of a sibling
+  read, and the `path` is relative to that analysis (P1 of the harness). A read of the
+  own tree or of a project file carries no `analysisId`.
 
 `ProvModelId` SHALL be the vendor-qualified `{provider}/{model}` name (the
 convention model ecosystems use — e.g. `anthropic/claude-opus-4-8`,
@@ -71,6 +74,12 @@ the tool of a call + the model id.
 
 - **WHEN** a step's registration contains a producer group for `Rscript scripts/de.R` (exit 0) that read one data input and wrote two files
 - **THEN** the bus receives one `prov.command_executed` whose `command` variant carries the command string, exit code, the script path, both outputs as `(path, hash)` keys, the command-scoped input refs, and the model that drove the step — and no observation timestamp
+
+#### Scenario: A sibling read names its producer
+
+- **GIVEN** analyses `a1` and `a2` of one project
+- **WHEN** a step of `a1` reads `/a2/runs/r1/s1/output/x.csv`
+- **THEN** the `prov.input_used` event carries `path` `runs/r1/s1/output/x.csv` and `analysisId` `a2`
 
 #### Scenario: A file-tool write is a call-generation file event, not a command
 

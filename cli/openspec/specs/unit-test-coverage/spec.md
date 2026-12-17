@@ -2,7 +2,9 @@
 
 ## Purpose
 The unit tests of the pure helpers of the CLI. The tests cover the value types, the global extensions, the auth and chat helpers, the analysis boundary, the config schema, and the container builders.
+
 ## Requirements
+
 ### Requirement: String value-type validation is tested
 The suite SHALL verify `str256`/`asStr256` (`lib/types.ts`): trimming, code-point counting
 (multi-code-point emoji count once), and the boundaries empty / 256-ok / 257-too-long.
@@ -75,8 +77,8 @@ dropped) and `pickDefaultModel` (preference order `claude>gpt>gemini>qwen`, fall
 ### Requirement: Analysis pure helpers are tested
 The suite SHALL verify `contains`/`canWrite`/`canRead` (`analysis/boundary.ts`, boundary-safe
 containment so `/a/bc` is not inside `/a/b`), `makeBaseSlug` (NFKD kebab + symbol-only fallback),
-`describeContext`/`plural` (per `ResolvedContext` variant), and `openerArgv` (darwin/win32/xdg incl.
-the empty Windows title arg).
+`describeContext`/`plural` (per `ResolvedContext` variant), and `openerArgv` (darwin, WSL, and xdg; win32 has no argv,
+because it calls `ShellExecuteW`), with the argv `open -R` of a reveal on darwin.
 
 #### Scenario: containment is boundary-safe
 - **WHEN** `contains("/a/b", "/a/bc")` is evaluated
@@ -107,4 +109,3 @@ The suite SHALL verify `runtimes.*.mountArg` (docker `host:ctr` vs podman `host:
 #### Scenario: podman appends the :z mount flag
 - **WHEN** the podman runtime builds a mount arg
 - **THEN** the result ends in `:z` and the docker runtime's does not
-

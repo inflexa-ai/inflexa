@@ -2,7 +2,9 @@
 
 ## Purpose
 How the CLI connects the provenance of the harness to its own provenance bus. One bridge maps each run event and each session event of the harness onto a bus event. An artifact registry adapter changes the registration of a step into command and file events, and the bridge reads the stored document with an attestation.
+
 ## Requirements
+
 ### Requirement: The artifact-registry bus adapter translates registration into provenance events
 
 The cli SHALL provide an `ArtifactRegistry` realization (the bus adapter, in
@@ -37,7 +39,8 @@ settlement:
   is the final manifest entry, or a version already emitted, SHALL emit nothing.
 - **Command-scoped inputs**: the group's `inputs` are its record's per-command reads
   with `source ∈ "input" | "artifact"` passed through (container paths
-  stripped to analysis-relative), and `source: "own"` reads — the step's own
+  stripped to analysis-relative), `source: "project"` reads passed through with
+  their canonical path `/project/{sourceId}/{path in source}`, and `source: "own"` reads — the step's own
   prior outputs — RESOLVED to their analysis-scoped `runs/{runId}/{stepId}/…` form
   and included ONLY when that path is present in the reconciled manifest (a read of
   a written-then-deleted phantom is dropped: its entity was never registered and the

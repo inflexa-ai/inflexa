@@ -123,7 +123,7 @@ recursing — answering "what was derived from this file?".
 
 #### Scenario: Forward from a staged input reaches the outputs
 
-- **WHEN** `data/inputs/counts.csv` was read by command A which wrote `de_results.csv`, later read by command B which wrote `heatmap.png`, and forward lineage is asked for `counts.csv`
+- **WHEN** `/project/s1/counts.csv` was read by command A which wrote `de_results.csv`, later read by command B which wrote `heatmap.png`, and forward lineage is asked for `counts.csv`
 - **THEN** the walk shows A among its readers, `de_results.csv` beneath A, B beneath that, and `heatmap.png` at the leaf
 
 #### Scenario: A step-level reader surfaces only step-grain outputs
