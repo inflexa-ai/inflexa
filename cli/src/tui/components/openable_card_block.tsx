@@ -28,6 +28,8 @@ export type OpenableCardBlockProps = {
     folderLabel?: string;
     /** Open the entry at `index` (wired to a row click). */
     onOpen: (index: number) => void;
+    /** Insert a `@` reference for the entry at `index` into the composer. */
+    onReference?: (index: number) => void;
     /** Reveal the containing folder (wired to the folder affordance click). */
     onOpenFolder?: () => void;
 };
@@ -67,14 +69,21 @@ export function OpenableCardBlock(props: OpenableCardBlockProps): JSX.Element {
             <box paddingLeft={space.md} flexDirection="column">
                 <For each={props.rows}>
                     {(row, index) => (
-                        <box flexDirection="column" onMouseDown={() => props.onOpen(index())}>
-                            <text>
-                                <Fg role={row.degraded ? "error" : "accent"}>{`${row.degraded ? GLYPHS.cross : GLYPHS.arrowUpRight} `}</Fg>
-                                <Fg role={row.degraded ? "fgMuted" : "fg"}>{row.name}</Fg>
-                                <Show when={row.from}>{(from) => <Fg role="fgMuted">{` from ${from()}`}</Fg>}</Show>
-                                <Show when={row.caption}>{(caption) => <Fg role="fgMuted">{` ${GLYPHS.middot} ${caption()}`}</Fg>}</Show>
-                            </text>
-                            <text paddingLeft={space.md}>
+                        <box flexDirection="column">
+                            <box flexDirection="row" gap={space.sm}>
+                                <text onMouseDown={() => props.onOpen(index())}>
+                                    <Fg role={row.degraded ? "error" : "accent"}>{`${row.degraded ? GLYPHS.cross : GLYPHS.arrowUpRight} `}</Fg>
+                                    <Fg role={row.degraded ? "fgMuted" : "fg"}>{row.name}</Fg>
+                                    <Show when={row.from}>{(from) => <Fg role="fgMuted">{` from ${from()}`}</Fg>}</Show>
+                                    <Show when={row.caption}>{(caption) => <Fg role="fgMuted">{` ${GLYPHS.middot} ${caption()}`}</Fg>}</Show>
+                                </text>
+                                <Show when={!row.degraded && props.onReference !== undefined}>
+                                    <text onMouseDown={() => props.onReference?.(index())}>
+                                        <Fg role="fgMuted">{`[@]`}</Fg>
+                                    </text>
+                                </Show>
+                            </box>
+                            <text paddingLeft={space.md} onMouseDown={() => props.onOpen(index())}>
                                 <Fg role={row.degraded ? "error" : "fgMuted"}>
                                     <Underline>{row.path ?? (row.degraded ? "unavailable" : "path could not be resolved")}</Underline>
                                 </Fg>

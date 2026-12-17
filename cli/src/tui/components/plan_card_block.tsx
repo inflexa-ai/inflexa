@@ -1,24 +1,14 @@
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import type { Accessor, JSX } from "solid-js";
 
-import { theme } from "../theme.ts";
-import { GLYPHS, size, space } from "../../lib/design_system.ts";
-import { planToDag } from "../../modules/harness/plan_dag.ts";
+import { GLYPHS, space } from "../../lib/design_system.ts";
 import { Fg } from "./emphasis.tsx";
-import { ScrollPane } from "./scroll_pane.tsx";
-import { useTerminalSize } from "../contexts/terminal_size.ts";
 import type { PlanCardStepView } from "../../types/session.ts";
-
-// Label widths tried from roomiest to tightest when fitting the DAG to the terminal. The first that
-// fits the content budget wins; if even the tightest overflows, the card degrades to the vertical
-// step list (which is one step per line, so it fits any width). Mirrors plan_dag's own 24 default at
-// the top so a wide terminal keeps full names.
-const DAG_NAME_WIDTHS = [24, 18, 14, 10, 8] as const;
 
 /**
  * The one-line grounding summary of a plan: the count of the grounded steps, the count of the flagged
- * steps, and the knowledge release when the steps name one. Null when no step has a grounding, thus a
- * plan that the planner made with no knowledge service shows no line. The step dialog shows the detail.
+ * steps, and the knowledge release when the steps name one. Null when no step has a grounding.
+ * Used inside the Plan detail pane's Grounding disclosure.
  */
 export function planGroundingLine(steps: readonly PlanCardStepView[]): string | null {
     const groundings = steps.flatMap((step) => (step.grounding === undefined ? [] : [step.grounding]));
@@ -34,96 +24,95 @@ export function planGroundingLine(steps: readonly PlanCardStepView[]): string | 
     return line;
 }
 
+/** Count of steps whose grounding status is `flagged`. */
+export function planFlaggedCount(steps: readonly PlanCardStepView[]): number {
+    return steps.filter((step) => step.grounding?.status === "flagged").length;
+}
+
 /** Props for {@link PlanCardBlock}. */
 export type PlanCardBlockProps = {
-    /** The stored plan's id — shown beside the title (and as the heading when the title is empty). */
+    /** The stored plan's id — shown as the heading when the title is empty. */
     planId: string;
     /** Plan title; falls back to the id when the harness card carries none. */
     title: string;
-    /** Ordered plan steps, each rendered as one line. */
+    /** Ordered plan steps. */
     steps: PlanCardStepView[];
+    /** When this plan already launched a run, its id so the card offers `Open run`. */
+    runId?: string;
+    /** Open the plan in the common detail pane. */
+    onView?: (planId: string) => void;
+    /** Approve and launch this plan directly from the card. */
+    onRun?: (planId: string) => void;
+    /** Open the already-launched run in the common detail pane. */
+    onOpenRun?: (runId: string) => void;
+    /** Insert a `@` reference to this plan into the chat composer. */
+    onReference?: () => void;
 };
 
 /**
- * The plan-card block: a `●` marker with the plan title and id, then the plan body indented beneath.
- * The body is the dependency graph when it fits the terminal, otherwise one line per step
- * (`id name [agent]`). Responsive: the graph re-renders at the widest label size that fits and
- * degrades to the flat list on a narrow terminal (see {@link DAG_NAME_WIDTHS}). The card carries only
- * the primitive fields the harness `readPlanCard` reader extracts; it never holds a harness object.
+ * Compact plan card in chat: semantic title, step count, flagged-only grounding cue, and direct
+ * actions (`View plan`, `Run plan` or `Open run`, and `@`). No ASCII DAG renders in chat —
+ * inspecting the full layered plan opens the common detail pane.
  */
 export function PlanCardBlock(props: PlanCardBlockProps): JSX.Element {
-    const dims = useTerminalSize();
     const heading = (): string => props.title || props.planId;
-    // Columns the DAG may occupy: the terminal width less the (possibly open) sidebar rail, this
-    // card's own indent, and the stream gutter. Reserved conservatively so a graph that would overflow
-    // degrades to the list instead of spilling past the viewport — a closed sidebar just leaves slack,
-    // and under-budgeting only ever shortens labels or falls back early, never overflows.
-    const contentWidth = (): number => Math.max(24, dims().width - size.railWidth - space.md - size.gutter);
-    // The widest label size whose rendered graph fits `contentWidth`, or null when even the tightest
-    // overflows (→ the vertical list fallback). Re-rendering the DAG per candidate keeps the fit
-    // decision here and leaves plan_dag oblivious to the viewport; the grids are small, so the few
-    // extra passes are cheap and only recompute when the steps or terminal width change.
-    const graph = createMemo((): string | null => {
-        if (props.steps.length === 0) return null;
-        const budget = contentWidth();
-        for (const maxNameLength of DAG_NAME_WIDTHS) {
-            const rendered = planToDag(props.steps, { maxNameLength }).match(
-                (value) => value || null,
-                () => null,
-            );
-            if (!rendered) return null;
-            const widest = Math.max(0, ...rendered.split("\n").map((line) => line.length));
-            if (widest <= budget) return rendered;
-        }
-        return null;
+    const summaryMeta = createMemo((): string => {
+        const total = props.steps.length;
+        const stepWord = `${total} ${total === 1 ? "step" : "steps"}`;
+        const templates = props.steps.filter((step) => (step.grounding?.template ?? "").trim() !== "").length;
+        if (templates === 0) return stepWord;
+        const open = total - templates;
+        return open === 0 ? `${stepWord} ${GLYPHS.middot} ${templates} template` : `${stepWord} ${GLYPHS.middot} ${open} open, ${templates} template`;
     });
-    const graphHeight = (): number => (graph()?.split("\n").length ?? 0) + 1;
-    const grounding = createMemo((): string | null => planGroundingLine(props.steps));
+    const flagged = createMemo((): number => planFlaggedCount(props.steps));
+    const hasActions = (): boolean =>
+        props.onView !== undefined ||
+        (props.runId !== undefined && props.onOpenRun !== undefined) ||
+        (props.runId === undefined && props.onRun !== undefined) ||
+        props.onReference !== undefined;
+
     return (
         <box flexDirection="column" paddingBottom={space.sm}>
             <text>
                 <Fg role="accent">{`${GLYPHS.circle} `}</Fg>
                 <Fg role="fg">{heading()}</Fg>
-                {/* Show the id beside the title only when the title is what's already displayed —
-                    otherwise the heading IS the id and repeating it is noise. */}
-                <Show when={props.title}>
-                    <Fg role="fgMuted">{` ${GLYPHS.middot} ${props.planId}`}</Fg>
-                </Show>
+                <Fg role="fgMuted">{` ${GLYPHS.middot} ${summaryMeta()}`}</Fg>
             </text>
-            <box paddingLeft={space.md} flexDirection="column">
-                <Show
-                    when={graph()}
-                    fallback={
-                        <For each={props.steps}>
-                            {(step) => (
-                                <text>
-                                    <Fg role="fgMuted">{`${step.id} `}</Fg>
-                                    <Fg role="fg">{step.name}</Fg>
-                                    <Fg role="tool">{` [${step.agent}]`}</Fg>
-                                </text>
-                            )}
-                        </For>
-                    }
-                >
-                    {(value: Accessor<string>) => (
-                        <ScrollPane focusOnMount={false} height={graphHeight()} width="100%" scrollX scrollY={false}>
-                            {/* The graph is one text blob (frame + labels), so it takes a single color.
-                                theme().fg is the AA-safe choice — plain text on every theme; leaving fg
-                                unset fell through to opentui's #FFFFFF, invisible on light themes. */}
-                            <text wrapMode="none" fg={theme().fg}>
-                                {value()}
+            <Show when={flagged() > 0}>
+                <box paddingLeft={space.md}>
+                    <text>
+                        <Fg role="warning">{`${GLYPHS.warning} ${flagged()} ${flagged() === 1 ? "step" : "steps"} flagged`}</Fg>
+                    </text>
+                </box>
+            </Show>
+            <Show when={hasActions()}>
+                <box flexDirection="row" gap={space.md} paddingLeft={space.md}>
+                    <Show when={props.onView}>
+                        {(onView: Accessor<(planId: string) => void>) => (
+                            <text onMouseDown={() => onView()(props.planId)}>
+                                <Fg role="accent">{`[View plan]`}</Fg>
                             </text>
-                        </ScrollPane>
-                    )}
-                </Show>
-                <Show when={grounding()}>
-                    {(line: Accessor<string>) => (
-                        <text>
-                            <Fg role="fgMuted">{line()}</Fg>
+                        )}
+                    </Show>
+                    <Show when={props.runId !== undefined && props.onOpenRun !== undefined}>
+                        <text onMouseDown={() => props.runId !== undefined && props.onOpenRun?.(props.runId)}>
+                            <Fg role="accent">{`[Open run ${GLYPHS.arrowUpRight}]`}</Fg>
                         </text>
-                    )}
-                </Show>
-            </box>
+                    </Show>
+                    <Show when={props.runId === undefined && props.onRun !== undefined}>
+                        <text onMouseDown={() => props.onRun?.(props.planId)}>
+                            <Fg role="success">{`[Run plan]`}</Fg>
+                        </text>
+                    </Show>
+                    <Show when={props.onReference}>
+                        {(onReference: Accessor<() => void>) => (
+                            <text onMouseDown={() => onReference()()}>
+                                <Fg role="fgMuted">{`[@]`}</Fg>
+                            </text>
+                        )}
+                    </Show>
+                </box>
+            </Show>
         </box>
     );
 }

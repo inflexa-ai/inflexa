@@ -9,14 +9,14 @@ import { syntaxStyle, theme } from "../theme.ts";
 import { space, GLYPHS, MARKERS, type ThemeColors } from "../../lib/design_system.ts";
 import { formatTokenFigureLabelled } from "../../lib/usage_format.ts";
 import { ThinkingBlock } from "../components/thinking_block.tsx";
-import { ToolBlock, type NestedCallView, type ToolBlockProps } from "../components/tool_block.tsx";
+import type { NestedCallView, ToolBlockProps } from "../components/tool_block.tsx";
+import { ToolStatusBlock, type ToolCallSummary } from "../components/tool_status_block.tsx";
 import { DiffBlock } from "../components/diff_block.tsx";
 import { PlanCardBlock } from "../components/plan_card_block.tsx";
 import { RunCardBlock, type RunCardState } from "../components/run_card_block.tsx";
 import { PresentationBlock } from "../components/presentation_block.tsx";
 import { OpenableCardBlock, type OpenableRowView } from "../components/openable_card_block.tsx";
 import { ReportSessionBlock } from "../components/report_session_block.tsx";
-import { CompactionBlock } from "../components/compaction_block.tsx";
 import { ReportRenderedBlock } from "../components/report_rendered_block.tsx";
 import { AnalogyReportBlock, type AnalogyReportView } from "../components/analogy_report_block.tsx";
 import { Bold, Fg, Italic } from "../components/emphasis.tsx";
@@ -30,7 +30,7 @@ import { resolveArtifacts } from "../../client/artifacts.ts";
 import { openArtifact, openArtifactFolder } from "../hooks/artifacts.ts";
 import { activeRunProgress, runsSnapshot, RUN_STATUS_TERMINAL } from "../hooks/sidebar_live.ts";
 import type { ThreadSummary } from "../../api/conversation.ts";
-import type { LiveAskPart, LiveToolCallPart, MessageDelivery, OpenableEntry, Part } from "../../types/session.ts";
+import type { LiveAskPart, LiveToolCallPart, MessageDelivery, OpenableEntry, Part, PlanCardStepView } from "../../types/session.ts";
 
 /**
  * Resolve a run card's settled state from the sidebar's ledger snapshots, by the `runId` the card
@@ -129,6 +129,14 @@ export type MessageBlockProps = {
     streamPartId: Accessor<string | null>;
     /** The live streaming text for the streaming part — read reactively. */
     streamText: Accessor<string>;
+    /** Open a plan card directly in the common detail pane. */
+    onOpenPlan?: (planId: string, fallback: { readonly title: string; readonly steps: PlanCardStepView[] }) => void;
+    /** Approve and launch a plan directly from its card. */
+    onRunPlan?: (planId: string) => void;
+    /** Open a run directly in the common detail pane. */
+    onOpenRun?: (runId: string, title?: string) => void;
+    /** Insert a `@` reference from a card into the chat composer. */
+    onReference?: (ref: string) => void;
 };
 
 /**
@@ -322,6 +330,51 @@ export function agentNotificationLine(notification: ChatMessage["notification"],
  * The streaming text part renders from the live stream accessors and flips to the stored text once
  * the part completes.
  */
+/** One grouped item rendered inside a turn: either a single non-tool part or a consecutive run of non-agent tool calls. */
+export type TurnRenderItem =
+    { readonly kind: "part"; readonly part: Part; readonly index: number } | { readonly kind: "tools"; readonly calls: readonly LiveToolCallPart[] };
+
+function isSilentSideChannelPart(part: Part): boolean {
+    if (!isKnownPart(part)) return false;
+    return (
+        part.type === "data-subagent-activity" ||
+        part.type === "data-tool-progress" ||
+        part.type === "data-model-retry" ||
+        part.type === "data-pause" ||
+        part.type === "data-compaction"
+    );
+}
+
+/** Group consecutive non-agent tool calls in one turn while keeping all other parts in turn order. */
+export function groupTurnParts(parts: readonly Part[]): TurnRenderItem[] {
+    const items: TurnRenderItem[] = [];
+    let pendingTools: LiveToolCallPart[] = [];
+    const flushTools = (): void => {
+        if (pendingTools.length > 0) {
+            items.push({ kind: "tools", calls: pendingTools });
+            pendingTools = [];
+        }
+    };
+    for (let index = 0; index < parts.length; index += 1) {
+        const part = parts[index];
+        if (part === undefined) continue;
+        if (isSilentSideChannelPart(part)) continue;
+        if (!isKnownPart(part) && part.type === "tool-call" && agentCallLine(part) === undefined) {
+            pendingTools.push(part);
+            continue;
+        }
+        flushTools();
+        items.push({ kind: "part", part, index });
+    }
+    flushTools();
+    return items;
+}
+
+/** Format a `@` composer reference for an openable entry. */
+function referenceTokenOfEntry(entry: OpenableEntry): string {
+    return entry.target.kind === "workspace-file" ? `@${entry.target.path}` : `@${entry.name}`;
+}
+
 export function MessageBlock(props: MessageBlockProps): JSX.Element {
     // `· #N`, plus `· <dur>` and `· <in> in · <out> out` for a completed assistant turn, through the
     // shared Date.formatDuration and token-figure vocabularies. User turns carry no figure — the cost
@@ -357,17 +410,40 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
         const withdraw = keys.withdraw === undefined ? "" : ` ${GLYPHS.middot} ${keys.withdraw} withdraws`;
         return `${sendNow}${withdraw}`;
     };
-    // A reloaded compaction divider spans the transcript on its own, thus it takes no event rule.
-    const dividerOnly = (): boolean => props.role === "system" && props.parts.length === 1 && props.parts[0]?.type === "data-compaction";
+    // Compaction runs quietly behind the scenes — hide compaction-only system messages completely.
+    const compactionOnly = (): boolean => props.role === "system" && props.parts.length > 0 && props.parts.every((part) => part.type === "data-compaction");
     // A part object never changes in place: each edit of the store gives a fresh object, which `<For>`
     // mounts as a new item. Thus a card reads its part through the shared reader one time, here.
     const nestedByCall = (): ReadonlyMap<string, NestedCalls> => nestedCallsByCall(props.parts);
     // A card that repeats an earlier card of the turn shows less, or nothing. See the harness rule of each one.
     const repeatedPlans = createMemo(() => repeatedPlanIndexes(props.parts));
     const supersededFiles = createMemo(() => supersededFileReferences(props.parts));
+    const renderItems = createMemo((): TurnRenderItem[] => groupTurnParts(props.parts));
+    const toolSummaryOf = (part: LiveToolCallPart): ToolCallSummary => ({
+        toolCallId: part.toolCallId,
+        name: part.toolName,
+        detail: part.detail,
+        status: toolStatus(part.outcome),
+        background:
+            part.outcome === "backgrounded"
+                ? {
+                      state: part.backgroundState ?? "running",
+                      endedTurn: part.backgroundEndedInTurnId === undefined ? undefined : props.turnNumberOf?.(part.backgroundEndedInTurnId),
+                  }
+                : undefined,
+        durationMs: part.durationMs,
+        activity: part.activity,
+        nested: nestedByCall().get(part.toolCallId)?.nested,
+        nestedDropped: nestedByCall().get(part.toolCallId)?.dropped,
+    });
     const parts = (): JSX.Element => (
-        <For each={props.parts}>
-            {(part, index): JSX.Element => {
+        <For each={renderItems()}>
+            {(item): JSX.Element => {
+                if (item.kind === "tools") {
+                    return <ToolStatusBlock calls={item.calls.map(toolSummaryOf)} />;
+                }
+                const part = item.part;
+                const index = (): number => item.index;
                 // The parts the part registry does not hold — the core text and tool-call parts, the mock
                 // parts, and a newer emitter's `data-*` record. The registry guard runs BEFORE the
                 // discriminant switch, because every known part is also assignable to the passthrough record
@@ -386,28 +462,7 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                         case "tool-call": {
                             const agentLine = agentCallLine(part);
                             if (agentLine !== undefined) return <AgentLine view={agentLine} />;
-                            return (
-                                <ToolBlock
-                                    name={part.toolName}
-                                    detail={part.detail}
-                                    status={toolStatus(part.outcome)}
-                                    background={
-                                        part.outcome === "backgrounded"
-                                            ? {
-                                                  state: part.backgroundState ?? "running",
-                                                  endedTurn:
-                                                      part.backgroundEndedInTurnId === undefined
-                                                          ? undefined
-                                                          : props.turnNumberOf?.(part.backgroundEndedInTurnId),
-                                              }
-                                            : undefined
-                                    }
-                                    durationMs={part.durationMs}
-                                    activity={part.activity}
-                                    nested={nestedByCall().get(part.toolCallId)?.nested}
-                                    nestedDropped={nestedByCall().get(part.toolCallId)?.dropped}
-                                />
-                            );
+                            return <ToolStatusBlock calls={[toolSummaryOf(part)]} />;
                         }
                         case "file-edit":
                             return <DiffBlock path={part.path} diff={part.diff} added={part.added} removed={part.removed} />;
@@ -420,12 +475,31 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                         const plan = readPlanCard(part);
                         return (
                             <Show when={!repeatedPlans().has(index())}>
-                                <PlanCardBlock planId={plan.planId} title={plan.title} steps={plan.steps} />
+                                <PlanCardBlock
+                                    planId={plan.planId}
+                                    title={plan.title}
+                                    steps={plan.steps}
+                                    onView={
+                                        props.onOpenPlan === undefined ? undefined : (id) => props.onOpenPlan?.(id, { title: plan.title, steps: plan.steps })
+                                    }
+                                    onRun={props.onRunPlan}
+                                    onOpenRun={props.onOpenRun}
+                                    onReference={props.onReference === undefined ? undefined : () => props.onReference?.(`@plan:${plan.planId}`)}
+                                />
                             </Show>
                         );
                     }
                     case "data-run-card":
-                        return <RunCardBlock runId={part.runId} title={part.title} stepCount={part.stepCount} state={resolveRunCardState(part.runId)} />;
+                        return (
+                            <RunCardBlock
+                                runId={part.runId}
+                                title={part.title}
+                                stepCount={part.stepCount}
+                                state={resolveRunCardState(part.runId)}
+                                onOpen={props.onOpenRun === undefined ? undefined : (id) => props.onOpenRun?.(id, part.title)}
+                                onReference={props.onReference === undefined ? undefined : () => props.onReference?.(`@run:${part.runId}`)}
+                            />
+                        );
                     case "data-plan-approval":
                         return <MarkdownBody content={`Approved ${part.planId}.`} paddingLeft={bodyPadLeft()} />;
                     case "data-presentation": {
@@ -435,7 +509,7 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                         return view.shape === "inline" ? (
                             <PresentationBlock title={view.title} body={view.body} />
                         ) : (
-                            <OpenableCard title={view.title} entries={[view.entry]} />
+                            <OpenableCard title={view.title} entries={[view.entry]} onReference={props.onReference} />
                         );
                     }
                     case "data-analogy-report":
@@ -456,7 +530,9 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                         });
                         return (
                             <Show when={view()}>
-                                {(v): JSX.Element => <OpenableCard title={v().title} entries={v().entries} folderPath={v().folderPath} />}
+                                {(v): JSX.Element => (
+                                    <OpenableCard title={v().title} entries={v().entries} folderPath={v().folderPath} onReference={props.onReference} />
+                                )}
                             </Show>
                         );
                     }
@@ -469,14 +545,7 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                             <MarkdownBody content={mention(part.type)} paddingLeft={bodyPadLeft()} />
                         );
                     case "data-compaction":
-                        return (
-                            <CompactionBlock
-                                status={part.status}
-                                tokensBefore={part.tokensBefore}
-                                tokensAfter={part.tokensAfter}
-                                durationMs={part.durationMs}
-                            />
-                        );
+                        return null;
                     // The docked pause prompt is the surface of a pause, and the latest part of a wait that
                     // ended reads `running`, which has nothing to show. Thus the transcript shows no pause.
                     case "data-pause":
@@ -528,56 +597,47 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
         return props.role === "system" && first?.type === "text" ? agentNotificationLine(props.notification, first.text) : undefined;
     };
     return (
-        <Show when={agentNotice() === undefined} fallback={<Show when={agentNotice()}>{(view: Accessor<AgentLineView>) => <AgentLine view={view()} />}</Show>}>
-            <box width="100%" flexDirection="column" paddingBottom={space.sm}>
-                {/* An event entry carries NEITHER turn marker and no turn number: it is not a turn, and the
-            transcript's turn-scoped affordances must not count it. Its whole body renders behind a
-            subtle rule — the visual register of "the system noted this", distinct at a glance from the
-            user's bordered quote and the assistant's unindented prose, so nobody can read it as either
-            party speaking. A `<Show>` rather than an early return: Solid components run once, and an
-            early return would break the block's reactivity outright. */}
-                <Show
-                    when={props.role === "system"}
-                    fallback={
-                        <>
-                            <text fg={theme()[props.role === "user" ? MARKERS.you.role : MARKERS.assistant.role]}>
-                                <Bold>{props.role === "user" ? `${MARKERS.you.glyph} You` : `${MARKERS.assistant.glyph} Inflexa`}</Bold>
-                                <Fg role="fgMuted">{meta()}</Fg>
-                                {/* Muted suffix marking a turn the user interrupted after it began streaming. It rides the
-                            header row, never the fixed gutter, so its separator can be the same registry middot the
-                            meta uses; the enclosing <text> already resolves an explicit fg. */}
-                                <Show when={props.interrupted}>
-                                    <Fg role="fgMuted">{` ${GLYPHS.middot} interrupted`}</Fg>
+        <Show when={!compactionOnly()}>
+            <Show
+                when={agentNotice() === undefined}
+                fallback={<Show when={agentNotice()}>{(view: Accessor<AgentLineView>) => <AgentLine view={view()} />}</Show>}
+            >
+                <box width="100%" flexDirection="column" paddingBottom={space.sm}>
+                    <Show
+                        when={props.role === "system"}
+                        fallback={
+                            <>
+                                <text fg={theme()[props.role === "user" ? MARKERS.you.role : MARKERS.assistant.role]}>
+                                    <Bold>{props.role === "user" ? `${MARKERS.you.glyph} You` : `${MARKERS.assistant.glyph} Inflexa`}</Bold>
+                                    <Fg role="fgMuted">{meta()}</Fg>
+                                    <Show when={props.interrupted}>
+                                        <Fg role="fgMuted">{` ${GLYPHS.middot} interrupted`}</Fg>
+                                    </Show>
+                                    <Show when={props.origin === "notification"}>
+                                        <Fg role="fgMuted">{` ${GLYPHS.middot} started by a notification`}</Fg>
+                                    </Show>
+                                    <Show when={props.delivery}>
+                                        {(delivery: Accessor<MessageDelivery>) => (
+                                            <Fg
+                                                role={delivery() === "not_delivered" ? "error" : "fgMuted"}
+                                            >{` ${GLYPHS.middot} ${DELIVERY_LABEL[delivery()]}${queuedHint(delivery())}`}</Fg>
+                                        )}
+                                    </Show>
+                                </text>
+                                <Show when={props.role === "user"} fallback={parts()}>
+                                    <box flexDirection="column" border={["left"]} borderColor={theme().user}>
+                                        {parts()}
+                                    </box>
                                 </Show>
-                                <Show when={props.origin === "notification"}>
-                                    <Fg role="fgMuted">{` ${GLYPHS.middot} started by a notification`}</Fg>
-                                </Show>
-                                <Show when={props.delivery}>
-                                    {(delivery: Accessor<MessageDelivery>) => (
-                                        <Fg
-                                            role={delivery() === "not_delivered" ? "error" : "fgMuted"}
-                                        >{` ${GLYPHS.middot} ${DELIVERY_LABEL[delivery()]}${queuedHint(delivery())}`}</Fg>
-                                    )}
-                                </Show>
-                            </text>
-                            {/* The user turn's body rides a left border rule in the user color (the quoted-content idiom
-                        shared with the thinking / plan-card / run blocks). The header sits OUTSIDE this box so its
-                        gutter marker column never shifts; only the body is indented under the rule. */}
-                            <Show when={props.role === "user"} fallback={parts()}>
-                                <box flexDirection="column" border={["left"]} borderColor={theme().user}>
-                                    {parts()}
-                                </box>
-                            </Show>
-                        </>
-                    }
-                >
-                    <Show when={!dividerOnly()} fallback={parts()}>
+                            </>
+                        }
+                    >
                         <box flexDirection="column" border={["left"]} borderColor={theme().fgSubtle} paddingLeft={space.sm}>
                             {parts()}
                         </box>
                     </Show>
-                </Show>
-            </box>
+                </box>
+            </Show>
         </Show>
     );
 }
@@ -640,7 +700,7 @@ export function ReportSessionEntry(props: { threadId: string }): JSX.Element {
  * no path shows: a row reads "path could not be resolved", and only an `unavailable` entry is degraded,
  * because that is the one fact the reference itself holds.
  */
-function OpenableCard(props: { title?: string; entries: OpenableEntry[]; folderPath?: string }): JSX.Element {
+function OpenableCard(props: { title?: string; entries: OpenableEntry[]; folderPath?: string; onReference?: (ref: string) => void }): JSX.Element {
     const ws = useWorkspace();
     const analysisId = (): string => ws.analysis?.id ?? "";
     const [resolved, setResolved] = createSignal<readonly (ResolvedArtifact | null | undefined)[] | null>(null);
@@ -685,6 +745,14 @@ function OpenableCard(props: { title?: string; entries: OpenableEntry[]; folderP
                 const entry = props.entries[index];
                 if (entry) openArtifact(analysisId(), entry);
             }}
+            onReference={
+                props.onReference === undefined
+                    ? undefined
+                    : (index) => {
+                          const entry = props.entries[index];
+                          if (entry) props.onReference?.(referenceTokenOfEntry(entry));
+                      }
+            }
             onOpenFolder={props.folderPath ? openFolder : undefined}
         />
     );

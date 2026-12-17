@@ -1,7 +1,10 @@
-import { describe, expect, test } from "bun:test";
-import { renderFrame } from "../../../test_support/tui.ts";
-import { WithTerminalSize } from "../../../test_support/terminal_size.tsx";
+import { afterEach, describe, expect, test } from "bun:test";
+import { parseColor } from "@opentui/core";
+import { testRender } from "@opentui/solid";
 
+import { DEFAULT_THEME_ID, GLYPHS, themes } from "../../../lib/design_system.ts";
+import { setTheme } from "../../theme.ts";
+import { renderFrame, spanFg } from "../../../test_support/tui.ts";
 import { PlanCardBlock, planGroundingLine } from "../plan_card_block.tsx";
 import type { PlanCardGroundingView, PlanCardStepView } from "../../../types/session.ts";
 
@@ -20,85 +23,116 @@ function step(id: string, depends_on: string[] = [], name = id): PlanCardStepVie
     };
 }
 
+function grounding(status: string, template = "", snapshot = "sha256:71ac"): PlanCardGroundingView {
+    return {
+        status,
+        snapshot,
+        template,
+        reason: "r",
+        rules: [],
+        settings: [],
+        departures: [],
+        sources: [],
+    };
+}
+
 describe("PlanCardBlock", () => {
-    for (const width of [80, 100, 120]) {
-        test(`renders a branching graph without overlap at width ${width}`, async () => {
+    afterEach(() => setTheme(DEFAULT_THEME_ID));
+
+    test("renders a compact card without any ASCII graph box-drawing at every width", async () => {
+        for (const width of [72, 100, 120]) {
             const frame = await renderFrame(
                 () => (
-                    <WithTerminalSize>
-                        <PlanCardBlock planId="plan-1" title="Branching plan" steps={[step("A"), step("B", ["A"]), step("C", ["A"])]} />
-                    </WithTerminalSize>
+                    <PlanCardBlock
+                        planId="plan-1"
+                        title="Differential expression"
+                        steps={[{ ...step("A"), grounding: grounding("grounded", "deseq2-qc") }, step("B", ["A"]), step("C", ["A"])]}
+                        onView={() => undefined}
+                        onRun={() => undefined}
+                        onReference={() => undefined}
+                    />
                 ),
-                { width, height: 14 },
+                { width, height: 8 },
             );
-            expect(frame).toContain("Branching plan");
-            expect(frame).toContain("┌");
-            expect(frame).toContain("┴");
-        });
-    }
+            expect(frame).toContain("Differential expression");
+            expect(frame).toContain("3 steps");
+            expect(frame).toContain("2 open, 1 template");
+            expect(frame).toContain("[View plan]");
+            expect(frame).toContain("[Run plan]");
+            expect(frame).toContain("[@]");
+            expect(frame).not.toContain("┌");
+            expect(frame).not.toContain("┴");
+        }
+    });
 
-    test("an empty plan degrades to the flat empty state", async () => {
+    test("shows Open run instead of Run plan when a runId is present", async () => {
         const frame = await renderFrame(
             () => (
-                <WithTerminalSize>
-                    <PlanCardBlock planId="plan-empty" title="Empty plan" steps={[]} />
-                </WithTerminalSize>
+                <PlanCardBlock
+                    planId="plan-1"
+                    title="Differential expression"
+                    steps={[step("A")]}
+                    runId="run-42"
+                    onView={() => undefined}
+                    onRun={() => undefined}
+                    onOpenRun={() => undefined}
+                />
             ),
             { width: 80, height: 6 },
         );
-        expect(frame).toContain("Empty plan");
-        expect(frame).not.toContain("┌");
+        expect(frame).toContain("[View plan]");
+        expect(frame).toContain(`[Open run ${GLYPHS.arrowUpRight}]`);
+        expect(frame).not.toContain("[Run plan]");
     });
 
-    test("a renderer error degrades to the flat step list", async () => {
-        const broken = [step("A", [], "Fallback step")];
-        // Test-only fault injection: planToDag calls `map`; Solid's For fallback reads array indices.
-        broken.map = (): never => {
-            throw new Error("render failed");
-        };
-        const frame = await renderFrame(
+    test("surfaces a grounding cue only when steps are flagged", async () => {
+        const clean = await renderFrame(
+            () => <PlanCardBlock planId="plan-1" title="Clean plan" steps={[{ ...step("A"), grounding: grounding("grounded") }]} />,
+            { width: 80, height: 6 },
+        );
+        expect(clean).not.toContain("flagged");
+        expect(clean).not.toContain("grounding:");
+
+        const flagged = await renderFrame(
             () => (
-                <WithTerminalSize>
-                    <PlanCardBlock planId="plan-broken" title="Broken plan" steps={broken} />
-                </WithTerminalSize>
+                <PlanCardBlock
+                    planId="plan-1"
+                    title="Flagged plan"
+                    steps={[
+                        { ...step("A"), grounding: grounding("grounded") },
+                        { ...step("B", ["A"]), grounding: grounding("flagged") },
+                    ]}
+                />
             ),
             { width: 80, height: 6 },
         );
-        expect(frame).toContain("Fallback step");
-        expect(frame).toContain("[analyst]");
+        expect(flagged).toContain(`${GLYPHS.warning} 1 step flagged`);
     });
 
-    test("shows one grounding line under the plan: the grounded and flagged counts, and the knowledge release", async () => {
-        const grounding = (status: string): PlanCardGroundingView => ({
-            status,
-            snapshot: "sha256:71ac",
-            template: "",
-            reason: "r",
-            rules: [],
-            settings: [],
-            departures: [],
-            sources: [],
-        });
-        const steps = [{ ...step("A"), grounding: grounding("grounded") }, { ...step("B", ["A"]), grounding: grounding("flagged") }, step("C", ["B"])];
-
-        const frame = await renderFrame(
-            () => (
-                <WithTerminalSize>
-                    <PlanCardBlock planId="plan-1" title="Grounded plan" steps={steps} />
-                </WithTerminalSize>
-            ),
-            { width: 100, height: 30 },
-        );
-
-        expect(frame).toContain("grounding: 1 of 3 steps grounded · 1 flagged · knowledge release sha256:71ac");
-    });
-
-    test("gives no grounding line to a plan with no grounded step, and counts the releases when the steps name more than one", () => {
+    test("planGroundingLine summarizes grounded counts and knowledge releases for detail disclosures", () => {
         expect(planGroundingLine([step("A"), step("B")])).toBeNull();
-        const withRelease = (snapshot: string): PlanCardStepView => ({
-            ...step(snapshot),
-            grounding: { status: "grounded", snapshot, template: "", reason: "r", rules: [], settings: [], departures: [], sources: [] },
-        });
-        expect(planGroundingLine([withRelease("sha256:71ac"), withRelease("sha256:ffff")])).toBe("grounding: 2 of 2 steps grounded · 2 knowledge releases");
+        expect(
+            planGroundingLine([
+                { ...step("A"), grounding: grounding("grounded", "", "sha256:71ac") },
+                { ...step("B"), grounding: grounding("grounded", "", "sha256:ffff") },
+            ]),
+        ).toBe("grounding: 2 of 2 steps grounded · 2 knowledge releases");
+    });
+
+    test("paints explicit light-theme foreground colors on card title and actions", async () => {
+        setTheme("github-light");
+        const setup = await testRender(
+            () => <PlanCardBlock planId="plan-1" title="Light plan" steps={[step("A")]} onView={() => undefined} onRun={() => undefined} />,
+            { width: 80, height: 6 },
+        );
+        try {
+            await setup.renderOnce();
+            const titleFg = spanFg(setup, "Light plan");
+            const actionFg = spanFg(setup, "[View plan]");
+            expect(titleFg && parseColor(themes["github-light"].colors.fg).equals(titleFg)).toBe(true);
+            expect(actionFg && parseColor(themes["github-light"].colors.accent).equals(actionFg)).toBe(true);
+        } finally {
+            setup.renderer.destroy();
+        }
     });
 });
