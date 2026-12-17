@@ -301,6 +301,8 @@ dependencies, tools, and documents.
   `cd prov-kernel`. Then use the scripts of that subsystem.
 - Read the `CLAUDE.md` of that subsystem before you start. Each subsystem has its
   own conventions. The root has no shared set of conventions.
+- Run `scripts/provenance-bench/run.sh --image <ref>` from the root to measure
+  the precision and recall of sandbox provenance capture against `strace`.
 
 ## The boundary between the CLI and the harness
 
