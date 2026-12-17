@@ -1,11 +1,11 @@
-import { createEffect, createMemo, createSignal, on, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js";
 import type { Accessor, JSX } from "solid-js";
 import type { BoxRenderable, CliRenderer, Renderable, TextareaRenderable, ScrollBoxRenderable } from "@opentui/core";
 import { useRenderer, useTerminalDimensions } from "@opentui/solid";
 import type { AskReply } from "../api/conversation.ts";
 import { describeClientError } from "../client/api.ts";
 import { answerAsk as answerAskOnServer } from "../client/conversation.ts";
-import { answerRunAsk, approvePlan, fetchPlan } from "../client/runs.ts";
+import { answerRunAsk, approvePlan } from "../client/runs.ts";
 import { fetchSetupStatus } from "../client/setup.ts";
 import type { EngineProbe, PostgresJob } from "../api/setup.ts";
 import type { ContainerRuntimeId } from "../lib/container.ts";
@@ -100,10 +100,12 @@ import {
     openDetail,
     popDetail,
     pushDetail,
+    registerDefaultFocusCapture,
     replaceDetail,
     type DetailTarget,
     type PlanCardFallback,
 } from "./hooks/detail_pane.ts";
+import { describePlanApprovalConflict, parseApprovalConflict } from "./layout/plan_detail_pane.tsx";
 import { WorkspaceContext, createWorkspace } from "./contexts/workspace.ts";
 import { TerminalSizeContext } from "./contexts/terminal_size.ts";
 import { watchProfileParity } from "./hooks/profile_parity.ts";
@@ -933,6 +935,21 @@ export function App(props: AppProps): JSX.Element {
         openDetail({ kind: "plan", planId, fallback }, currentFocusTarget());
     }
 
+    let previousAnalysisId: string | null | undefined = undefined;
+    createEffect(() => {
+        const nextId = workspace.analysis?.id ?? null;
+        if (previousAnalysisId !== undefined && nextId !== previousAnalysisId) {
+            closeDetail();
+            setFocusedRunAskId(null);
+        }
+        previousAnalysisId = nextId;
+    });
+
+    createEffect(() => {
+        registerDefaultFocusCapture(() => currentFocusTarget());
+        onCleanup(() => registerDefaultFocusCapture(null));
+    });
+
     async function runPlanFromCard(planId: string): Promise<void> {
         if (renderer.getSelection()?.getSelectedText()) return;
         const analysis = workspace.analysis;
@@ -941,19 +958,11 @@ export function App(props: AppProps): JSX.Element {
             notify({ kind: "info", text: "Wait for the conversation to connect before running a plan." });
             return;
         }
-        const plan = await fetchPlan(analysis.id, planId);
-        if (plan.isErr()) {
-            notify({ kind: "error", text: `Could not read plan: ${describeClientError(plan.error)}` });
-            openDetail({ kind: "plan", planId }, currentFocusTarget());
-            return;
-        }
-        if (plan.value.supersededBy !== null) {
-            notify({ kind: "warn", text: `Superseded by ${plan.value.supersededBy} — opening plan details.` });
-            openDetail({ kind: "plan", planId }, currentFocusTarget());
-            return;
-        }
-        const newestRunId = plan.value.runIds[0] ?? null;
-        const approved = await approvePlan(analysis.id, planId, { threadId, newestRunId });
+        const originAnalysisId = analysis.id;
+        // Proposed cards have shown zero runs; send `newestRunId: null` so the server rejects stale approvals
+        // and redirects to the active/newer run rather than launching a duplicate.
+        const approved = await approvePlan(originAnalysisId, planId, { threadId, newestRunId: null });
+        if (workspace.analysis?.id !== originAnalysisId) return;
         if (approved.isOk()) {
             const res = approved.value;
             notify({
@@ -963,7 +972,9 @@ export function App(props: AppProps): JSX.Element {
             openDetail({ kind: "run", runId: res.runId }, currentFocusTarget());
         } else {
             const e = approved.error;
-            notify({ kind: "error", text: e.type === "http" ? e.body.message : describeClientError(e) });
+            const conflict = parseApprovalConflict(e);
+            const message = conflict !== null ? describePlanApprovalConflict(conflict) : e.type === "http" ? e.body.message : describeClientError(e);
+            notify({ kind: "error", text: message });
             openDetail({ kind: "plan", planId }, currentFocusTarget());
         }
     }
@@ -1049,10 +1060,26 @@ export function App(props: AppProps): JSX.Element {
         if (renderer.getSelection()?.getSelectedText()) return;
         openAgentConversation(agent);
     }
-    /** Focus the docked ask of a run agent, thus the person answers it with its keys. */
-    function answerRunFromSidebar(): void {
+    /** Focus the docked ask of a specific run agent so the person answers that exact question. */
+    function answerSpecificRunAsk(ask?: RunAskView): void {
         if (renderer.getSelection()?.getSelectedText()) return;
+        if (ask !== undefined) setFocusedRunAskId(ask.askId);
+        if (!isWide() && detailOpen()) closeDetail();
         queueMicrotask(() => runAskPromptRef?.focus());
+    }
+    function answerRunFromSidebar(run?: RunSummary): void {
+        answerSpecificRunAsk(run?.ask);
+    }
+    function focusThreadAttentionFromSidebar(): void {
+        if (renderer.getSelection()?.getSelectedText()) return;
+        if (!isWide() && detailOpen()) closeDetail();
+        queueMicrotask(() => (promptRef ?? pausePromptRef ?? runAskPromptRef)?.focus());
+    }
+    function retryTransfersFromSidebar(): void {
+        if (renderer.getSelection()?.getSelectedText()) return;
+        void retryTerminalTransfers().then((started) =>
+            notify(started > 0 ? { kind: "info", text: `${started} transfer(s) started again.` } : { kind: "info", text: "No failed transfer to retry." }),
+        );
     }
     function openRunsFromSidebar(): void {
         if (renderer.getSelection()?.getSelectedText()) return;
@@ -1225,6 +1252,7 @@ export function App(props: AppProps): JSX.Element {
     // the slot. The person answers it here, and no chat answers it. It takes no focus by itself, thus the chat stays
     // usable while the run waits. An answered ask hides at once, before the next read of the runs drops it.
     const [answeredRunAsks, setAnsweredRunAsks] = createSignal<ReadonlySet<string>>(new Set());
+    const [focusedRunAskId, setFocusedRunAskId] = createSignal<string | null>(null);
     const [runAskBusy, setRunAskBusy] = createSignal(false);
     // The countdown of a fallback reads the clock at each read of the runs, thus it needs no timer of its own.
     const clockMs = createMemo(() => {
@@ -1237,8 +1265,16 @@ export function App(props: AppProps): JSX.Element {
         if (snap.kind !== "loaded") return [];
         return snap.runs.flatMap((run) => (run.ask === undefined || answeredRunAsks().has(run.ask.askId) ? [] : [{ runId: run.runId, ask: run.ask }]));
     };
-    const shownRunAsk = (): { readonly runId: string; readonly ask: RunAskView } | null =>
-        activeAsk() === null && shownPause() === null ? (openRunAsks()[0] ?? null) : null;
+    const shownRunAsk = (): { readonly runId: string; readonly ask: RunAskView } | null => {
+        if (activeAsk() !== null || shownPause() !== null) return null;
+        const asks = openRunAsks();
+        const pinned = focusedRunAskId();
+        if (pinned !== null) {
+            const match = asks.find((entry) => entry.ask.askId === pinned);
+            if (match !== undefined) return match;
+        }
+        return asks[0] ?? null;
+    };
     // Each read of the runs makes new objects, thus the dock keys on the id of the ask and keeps its mode.
     const shownRunAskId = createMemo(() => shownRunAsk()?.ask.askId);
     function answerDockedRunAsk(runId: string, ask: RunAskView, reply: AnswerRunAskBody): void {
@@ -1922,7 +1958,7 @@ export function App(props: AppProps): JSX.Element {
                                     onPushRun={(run: RunSummary) => pushDetail({ kind: "run", runId: run.runId, title: run.planTitle })}
                                     onOpenPlan={(planId) => replaceDetail({ kind: "plan", planId })}
                                     onConfirmCancel={confirmDetailRunCancel}
-                                    onAnswerRunAsk={answerRunFromSidebar}
+                                    onAnswerRunAsk={(_runId, ask) => answerSpecificRunAsk(ask)}
                                     onDiagnoseInChat={insertDiagnosePrompt}
                                     onReference={insertDraftReference}
                                     onPaneRef={(r) => (detailPaneRef = r)}
@@ -1937,6 +1973,9 @@ export function App(props: AppProps): JSX.Element {
                                 onOpenRuns={openRunsFromSidebar}
                                 onOpenRun={openRunInDetail}
                                 onAnswerRun={answerRunFromSidebar}
+                                onFocusAttention={focusThreadAttentionFromSidebar}
+                                onRetryTransfers={retryTransfersFromSidebar}
+                                onOpenParentSession={() => void openParentSession(workspace)}
                                 onOpenAgent={openAgentFromSidebar}
                                 onOpenFailedFlight={(flightId) => void openFailedFlightFromSidebar(flightId)}
                             />

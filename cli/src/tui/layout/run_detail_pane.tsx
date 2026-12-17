@@ -10,6 +10,7 @@ import type {
     AnswerRunAskBody,
     AnswerRunAskResponse,
     CancelRunResult,
+    RunAskView,
     RunDecisionList,
     RunDetail,
     RunList,
@@ -29,9 +30,10 @@ import { Bold, Fg } from "../components/emphasis.tsx";
 import { runDecisionLines } from "../components/dialog/run_detail_dialog.tsx";
 import { DetailScrollBody } from "../components/scroll_pane.tsx";
 import { openArtifact } from "../hooks/artifacts.ts";
+import { formatScopedReference, primaryClickHandlers } from "../hooks/detail_pane.ts";
 import { notify } from "../hooks/notice.ts";
 import { pausedRunOf, pauseWordOf, refreshPausedWork } from "../hooks/pauses.ts";
-import { absTimeShort, idTail, pollTicks, relAge, runLabelOf, runMark, RUN_STATUS_TERMINAL, shortRunName } from "../hooks/sidebar_live.ts";
+import { absTimeShort, idTail, pollTicks, relAge, runLabelOf, runMark, runsSnapshot, RUN_STATUS_TERMINAL, shortRunName } from "../hooks/sidebar_live.ts";
 import { KEYS, MODE_BASE, useBindings } from "../keymap.ts";
 import { theme, type Notice } from "../theme.ts";
 
@@ -50,6 +52,7 @@ export type RunDetailOpts = {
     readonly holdPaused: (analysisId: string, workId: string) => ResultAsync<ResumedWork, ClientError>;
     readonly answerAsk: (analysisId: string, runId: string, askId: string, body: AnswerRunAskBody) => ResultAsync<AnswerRunAskResponse, ClientError>;
     readonly pausedOf: (analysisId: string, runId: string) => PausedWork | undefined;
+    readonly openAskOf: (analysisId: string, runId: string) => RunAskView | undefined;
     readonly refreshPauses: (analysisId: string) => Promise<readonly PausedWork[] | null>;
     readonly openFile: (analysisId: string, entry: ArtifactEntry) => void;
     readonly notify: (notice: Notice) => void;
@@ -68,6 +71,10 @@ export const DEFAULT_RUN_DETAIL_OPTS: RunDetailOpts = {
     holdPaused: (analysisId, workId) => holdPausedWork(analysisId, workId),
     answerAsk: (analysisId, runId, askId, body) => answerRunAsk(analysisId, runId, askId, body),
     pausedOf: (analysisId, runId) => pausedRunOf(analysisId, runId),
+    openAskOf: (_analysisId, runId) => {
+        const snap = runsSnapshot();
+        return snap.kind === "loaded" ? snap.runs.find((r) => r.runId === runId)?.ask : undefined;
+    },
     refreshPauses: (analysisId) => refreshPausedWork(analysisId),
     openFile: (analysisId, entry) => openArtifact(analysisId, { name: entry.path, target: { kind: "workspace-file", path: entry.path } }),
     notify,
@@ -79,6 +86,7 @@ export type JoinedRunStep = {
     readonly name: string;
     readonly status: string;
     readonly attempts: number;
+    readonly error: string | null;
     readonly blockedReason: string | null;
     readonly startedAt: string | null;
     readonly completedAt: string | null;
@@ -110,6 +118,7 @@ export function joinRunSteps(detail: RunDetail): JoinedRunStep[] {
             name: planStep.name || planStep.id,
             status: runtime?.status ?? "pending",
             attempts: runtime?.attempts ?? 0,
+            error: runtime?.error ?? null,
             blockedReason: runtime?.blockedReason ?? null,
             startedAt: runtime?.startedAt ?? null,
             completedAt: runtime?.completedAt ?? null,
@@ -125,6 +134,7 @@ export function joinRunSteps(detail: RunDetail): JoinedRunStep[] {
             name: runtime.stepId,
             status: runtime.status,
             attempts: runtime.attempts,
+            error: runtime.error ?? null,
             blockedReason: runtime.blockedReason,
             startedAt: runtime.startedAt,
             completedAt: runtime.completedAt,
@@ -273,7 +283,10 @@ export function RunsListPane(props: RunsListPaneProps): JSX.Element {
     function move(delta: -1 | 1): void {
         const list = runs();
         if (list.length === 0) return;
-        setSelectedIndex((idx) => Math.max(0, Math.min(list.length - 1, idx + delta)));
+        const nextIdx = Math.max(0, Math.min(list.length - 1, selectedIndex() + delta));
+        setSelectedIndex(nextIdx);
+        const nextRun = list[nextIdx];
+        if (nextRun !== undefined) scrollRef?.scrollChildIntoView(`run-row-${nextRun.runId}`);
     }
 
     useBindings(() => ({
@@ -298,7 +311,7 @@ export function RunsListPane(props: RunsListPaneProps): JSX.Element {
                 chord: { key: "@" },
                 run: () => {
                     const row = runs()[selectedIndex()];
-                    if (row !== undefined) props.onReference(`@run:${row.runId}`);
+                    if (row !== undefined) props.onReference(formatScopedReference("run", row.runId));
                 },
                 desc: "Reference run",
                 group: "Runs",
@@ -334,6 +347,7 @@ export function RunsListPane(props: RunsListPaneProps): JSX.Element {
                             const when = RUN_STATUS_TERMINAL[run.status] ? absTimeShort(run.completedAt) : relAge(run.startedAt);
                             return (
                                 <box
+                                    id={`run-row-${run.runId}`}
                                     flexDirection="column"
                                     paddingBottom={space.sm}
                                     onMouseDown={() => {
@@ -372,7 +386,7 @@ export type RunDetailPaneProps = {
     readonly title?: string;
     readonly initialStepId?: string;
     readonly onConfirmCancel: (runName: string, onConfirm: () => void) => void;
-    readonly onAnswerRunAsk?: (run: RunSummary) => void;
+    readonly onAnswerRunAsk?: (runId: string, ask: RunAskView) => void;
     readonly onDiagnoseInChat: (promptText: string) => void;
     readonly onReference: (ref: string) => void;
     readonly onPaneRef?: (r: ScrollBoxRenderable) => void;
@@ -402,73 +416,90 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
     const [usageOpen, setUsageOpen] = createSignal(false);
     const [methodsByStep, setMethodsByStep] = createSignal<ReadonlyMap<string, StepMethods>>(new Map());
     const [decisionLines, setDecisionLines] = createSignal<readonly string[]>([]);
-    const [stepFiles, setStepFiles] = createSignal<readonly ArtifactEntry[]>([]);
+    const [filesByStep, setFilesByStep] = createSignal<ReadonlyMap<string, readonly ArtifactEntry[]>>(new Map());
     const [stepLogs, setStepLogs] = createSignal<ReadonlyMap<string, readonly string[]>>(new Map());
     const [actionBusy, setActionBusy] = createSignal(false);
 
     let scrollRef: ScrollBoxRenderable | null = null;
+    const lifecycleGuard = { mounted: true };
+    const isMounted = (): boolean => lifecycleGuard.mounted;
+    onCleanup(() => {
+        lifecycleGuard.mounted = false;
+    });
+    let activeScopeKey: string | null = null;
 
-    // Fetch run detail initially and refresh on pollTicks while running, preserving selectedStepId.
+    // Fetch run detail initially and refresh on pollTicks while running, resetting on scope change and preserving selectedStepId on same-run polls.
     createEffect(() => {
         const analysisId = props.analysisId;
         const runId = props.runId;
+        const scopeKey = `${analysisId}:${runId}`;
+        const scopeChanged = activeScopeKey !== scopeKey;
         const tick = pollTicks();
-        // Untrack previous state so writing `setLoadState` inside `.match` does not re-trigger this effect.
+        if (scopeChanged) {
+            activeScopeKey = scopeKey;
+            setLoadState({ kind: "loading" });
+            setMethodsByStep(new Map());
+            setDecisionLines([]);
+            setFilesByStep(new Map());
+            setStepLogs(new Map());
+            setSelectedStepId(props.initialStepId ?? null);
+            setActionBusy(false);
+        }
+        // Untrack previous state so writing `setLoadState` inside the fetch does not re-trigger this effect.
         const prev = untrack(loadState);
-        if (tick > 0 && prev.kind === "loaded" && RUN_STATUS_TERMINAL[prev.detail.status]) return;
-        let active = true;
+        if (!scopeChanged && tick > 0 && prev.kind === "loaded" && RUN_STATUS_TERMINAL[prev.detail.status]) return;
+        const guard = { active: true };
         onCleanup(() => {
-            active = false;
+            guard.active = false;
         });
-        void resolvedOpts()
-            .loadRun(analysisId, runId)
-            .match(
-                (detail) => {
-                    if (!active) return;
-                    setLoadState({ kind: "loaded", detail });
-                    const joined = joinRunSteps(detail);
-                    const current = untrack(selectedStepId);
-                    if (current === null || !joined.some((s) => s.stepId === current)) {
-                        const preferred =
-                            joined.find((s) => s.status === "running") ?? joined.find((s) => s.status === "failed" || s.status === "blocked") ?? joined[0];
-                        setSelectedStepId(preferred?.stepId ?? null);
-                    }
-                },
-                (error) => {
-                    if (!active) return;
-                    if (untrack(loadState).kind !== "loaded") {
-                        setLoadState({ kind: "unavailable", reason: describeClientError(error) });
-                    }
-                },
-            );
+        void (async () => {
+            const res = await resolvedOpts().loadRun(analysisId, runId);
+            if (!guard.active) return;
+            if (res.isOk()) {
+                const detail = res.value;
+                setLoadState({ kind: "loaded", detail });
+                const joined = joinRunSteps(detail);
+                const current = untrack(selectedStepId);
+                if (current === null || !joined.some((s) => s.stepId === current)) {
+                    const preferred =
+                        joined.find((s) => s.status === "running") ?? joined.find((s) => s.status === "failed" || s.status === "blocked") ?? joined[0];
+                    setSelectedStepId(preferred?.stepId ?? null);
+                }
+            } else {
+                const err = res.error;
+                if (scopeChanged || untrack(loadState).kind !== "loaded" || (err.type === "http" && err.status === 404)) {
+                    setMethodsByStep(new Map());
+                    setDecisionLines([]);
+                    setFilesByStep(new Map());
+                    setStepLogs(new Map());
+                    setLoadState({ kind: "unavailable", reason: describeClientError(err) });
+                }
+            }
+        })();
     });
 
     // Fetch methods & decisions for the run.
     createEffect(() => {
         const analysisId = props.analysisId;
         const runId = props.runId;
-        let active = true;
+        const guard = { active: true };
         onCleanup(() => {
-            active = false;
+            guard.active = false;
         });
-        void resolvedOpts()
-            .loadMethods(analysisId, runId)
-            .match(
-                (view) => {
-                    if (!active) return;
-                    setMethodsByStep(new Map(view.steps.map((s) => [s.stepId, s.methods])));
-                },
-                () => undefined,
-            );
-        void resolvedOpts()
-            .loadDecisions(analysisId, runId)
-            .match(
-                (list) => {
-                    if (!active) return;
-                    setDecisionLines(runDecisionLines(list.decisions));
-                },
-                () => undefined,
-            );
+        void (async () => {
+            const view = await resolvedOpts().loadMethods(analysisId, runId);
+            if (!guard.active) return;
+            if (view.isOk()) {
+                setMethodsByStep(new Map(view.value.steps.map((s) => [s.stepId, s.methods])));
+            }
+        })();
+        void (async () => {
+            const list = await resolvedOpts().loadDecisions(analysisId, runId);
+            if (!guard.active) return;
+            if (list.isOk()) {
+                setDecisionLines(runDecisionLines(list.value.decisions));
+            }
+        })();
     });
 
     // Live run stream while running: appends step logs without mutating selection.
@@ -536,32 +567,33 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
         return (id === null ? undefined : all.find((s) => s.stepId === id)) ?? all[0] ?? null;
     });
 
-    // Fetch artifacts for the selected step.
+    // Fetch step_output artifacts for the selected step, keyed strictly by (analysisId, runId, stepId).
     createEffect(() => {
         const step = selectedStep();
-        if (step === null) {
-            setStepFiles([]);
-            return;
-        }
+        if (step === null) return;
         const analysisId = props.analysisId;
         const runId = props.runId;
-        let active = true;
+        const stepId = step.stepId;
+        const key = `${analysisId}:${runId}:${stepId}`;
+        const guard = { active: true };
         onCleanup(() => {
-            active = false;
+            guard.active = false;
         });
-        void resolvedOpts()
-            .loadArtifacts(analysisId, { runId, stepId: step.stepId, perPage: 20 })
-            .match(
-                (list) => {
-                    if (active) setStepFiles(list.artifacts);
-                },
-                () => {
-                    if (active) setStepFiles([]);
-                },
-            );
+        void (async () => {
+            const res = await resolvedOpts().loadArtifacts(analysisId, { runId, stepId, role: "step_output", perPage: 20 });
+            if (!guard.active) return;
+            setFilesByStep((prev) => new Map(prev).set(key, res.isOk() ? res.value.artifacts : []));
+        })();
+    });
+
+    const selectedStepFiles = createMemo((): readonly ArtifactEntry[] => {
+        const step = selectedStep();
+        if (step === null) return [];
+        return filesByStep().get(`${props.analysisId}:${props.runId}:${step.stepId}`) ?? [];
     });
 
     const paused = createMemo((): PausedWork | undefined => resolvedOpts().pausedOf(props.analysisId, props.runId));
+    const openAsk = createMemo((): RunAskView | undefined => detail()?.ask ?? resolvedOpts().openAskOf(props.analysisId, props.runId));
 
     const runTitle = (): string => {
         const d = detail();
@@ -576,37 +608,48 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
         const idx = cur === null ? 0 : list.findIndex((s) => s.stepId === cur.stepId);
         const start = idx === -1 ? 0 : idx;
         const next = list[Math.max(0, Math.min(list.length - 1, start + delta))];
-        if (next !== undefined) setSelectedStepId(next.stepId);
+        if (next !== undefined) {
+            setSelectedStepId(next.stepId);
+            scrollRef?.scrollChildIntoView(`run-step-${next.stepId}`);
+        }
     }
 
     async function handleResume(): Promise<void> {
         const p = paused();
         if (p === undefined || actionBusy()) return;
+        const originAnalysisId = props.analysisId;
+        const originRunId = props.runId;
         const title = runTitle();
+        const opts = resolvedOpts();
         setActionBusy(true);
-        const res = await resolvedOpts().resumePaused(props.analysisId, p.workId);
+        const res = await opts.resumePaused(originAnalysisId, p.workId);
+        if (!isMounted() || props.analysisId !== originAnalysisId || props.runId !== originRunId) return;
         if (res.isOk()) {
-            resolvedOpts().notify({ kind: "info", text: `Resumed ${title}.` });
+            opts.notify({ kind: "info", text: `Resumed ${title}.` });
         } else {
-            resolvedOpts().notify({ kind: "error", text: `Could not resume: ${describeClientError(res.error)}` });
+            opts.notify({ kind: "error", text: `Could not resume: ${describeClientError(res.error)}` });
         }
-        await resolvedOpts().refreshPauses(props.analysisId);
-        setActionBusy(false);
+        await opts.refreshPauses(originAnalysisId);
+        if (isMounted() && props.analysisId === originAnalysisId && props.runId === originRunId) setActionBusy(false);
     }
 
     async function handleHold(): Promise<void> {
         const p = paused();
         if (p === undefined || actionBusy()) return;
+        const originAnalysisId = props.analysisId;
+        const originRunId = props.runId;
         const title = runTitle();
+        const opts = resolvedOpts();
         setActionBusy(true);
-        const res = await resolvedOpts().holdPaused(props.analysisId, p.workId);
+        const res = await opts.holdPaused(originAnalysisId, p.workId);
+        if (!isMounted() || props.analysisId !== originAnalysisId || props.runId !== originRunId) return;
         if (res.isOk()) {
-            resolvedOpts().notify({ kind: "info", text: `Held ${title}.` });
+            opts.notify({ kind: "info", text: `Held ${title}.` });
         } else {
-            resolvedOpts().notify({ kind: "error", text: `Could not hold: ${describeClientError(res.error)}` });
+            opts.notify({ kind: "error", text: `Could not hold: ${describeClientError(res.error)}` });
         }
-        await resolvedOpts().refreshPauses(props.analysisId);
-        setActionBusy(false);
+        await opts.refreshPauses(originAnalysisId);
+        if (isMounted() && props.analysisId === originAnalysisId && props.runId === originRunId) setActionBusy(false);
     }
 
     function handleCancel(): void {
@@ -616,10 +659,13 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
         const opts = resolvedOpts();
         const analysisId = props.analysisId;
         const runId = props.runId;
+        const scopeMatches = (): boolean => lifecycleGuard.mounted && activeScopeKey === `${analysisId}:${runId}`;
         props.onConfirmCancel(title, () => {
+            if (!scopeMatches()) return;
             setActionBusy(true);
             void (async () => {
                 const res = await opts.cancelRun(analysisId, runId);
+                if (!scopeMatches()) return;
                 if (res.isOk()) {
                     opts.notify({ kind: "info", text: `Cancel requested for ${title}.` });
                 } else {
@@ -631,18 +677,28 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
     }
 
     function handleDiagnose(): void {
+        const d = detail();
+        if (d === null || d.runId !== props.runId) return;
         const step = selectedStep();
-        const ref = step === null ? `@run:${props.runId}` : `@run:${props.runId}/${step.stepId}`;
+        const ref = formatScopedReference("run", props.runId, step?.stepId);
+        if (ref === "") return;
+        // Omit model-generated titles and step names so untrusted strings are never interpolated into instructions.
         const prompt =
             step !== null && (step.status === "failed" || step.status === "blocked")
-                ? `Diagnose why ${ref} (${step.name}) ${step.status} and propose a revised plan or next step.`
-                : `Diagnose ${ref} (${runTitle()}) and help me decide how to proceed.`;
+                ? `Diagnose why ${ref} ${step.status} and propose a revised plan or next step.`
+                : `Diagnose ${ref} and help me decide how to proceed.`;
         props.onDiagnoseInChat(prompt);
     }
 
     function handleReference(): void {
         const step = selectedStep();
-        props.onReference(step === null ? `@run:${props.runId}` : `@run:${props.runId}/${step.stepId}`);
+        const ref = formatScopedReference("run", props.runId, step?.stepId);
+        if (ref !== "") props.onReference(ref);
+    }
+
+    function handleAnswerAsk(): void {
+        const ask = openAsk();
+        if (ask !== undefined) props.onAnswerRunAsk?.(props.runId, ask);
     }
 
     const canDiagnose = (): boolean => {
@@ -666,15 +722,7 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
             { chord: { key: "u" }, run: () => setUsageOpen((open) => !open), desc: "Toggle usage", group: "Run" },
             { chord: { key: "r" }, run: () => void handleResume(), desc: "Resume paused run", group: "Run" },
             { chord: { key: "h" }, run: () => void handleHold(), desc: "Hold paused run", group: "Run" },
-            {
-                chord: { key: "a" },
-                run: () => {
-                    const d = detail();
-                    if (d?.ask !== undefined) props.onAnswerRunAsk?.(d);
-                },
-                desc: "Answer run ask",
-                group: "Run",
-            },
+            { chord: { key: "a" }, run: handleAnswerAsk, desc: "Answer run ask", group: "Run" },
             { chord: { key: "c" }, run: handleCancel, desc: "Cancel run", group: "Run" },
             { chord: { key: "d" }, run: handleDiagnose, desc: "Diagnose / Retry in chat", group: "Run" },
             { chord: { key: "@" }, run: handleReference, desc: "Reference in composer", group: "Run" },
@@ -737,8 +785,8 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
                                         </box>
                                     )}
                                 </Show>
-                                <Show when={d().ask}>
-                                    {(ask) => (
+                                <Show when={openAsk()}>
+                                    {(ask: Accessor<RunAskView>) => (
                                         <text>
                                             <Fg role="warning">{`${GLYPHS.warning} ${ask().handle} asks: ${ask().question}`}</Fg>
                                         </text>
@@ -756,31 +804,59 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
                             {/* Direct recovery & reference actions */}
                             <box flexDirection="row" gap={space.md} paddingBottom={space.sm}>
                                 <Show when={paused() !== undefined}>
-                                    <text onMouseDown={() => void handleResume()}>
-                                        <Fg role="success">[r] Resume</Fg>
-                                    </text>
-                                    <text onMouseDown={() => void handleHold()}>
-                                        <Fg role="warning">[h] Hold</Fg>
-                                    </text>
+                                    {(() => {
+                                        const resumeClick = primaryClickHandlers(() => void handleResume());
+                                        const holdClick = primaryClickHandlers(() => void handleHold());
+                                        return (
+                                            <>
+                                                <text selectable={false} onMouseDown={resumeClick.onMouseDown} onMouseUp={resumeClick.onMouseUp}>
+                                                    <Fg role="success">[r] Resume</Fg>
+                                                </text>
+                                                <text selectable={false} onMouseDown={holdClick.onMouseDown} onMouseUp={holdClick.onMouseUp}>
+                                                    <Fg role="warning">[h] Hold</Fg>
+                                                </text>
+                                            </>
+                                        );
+                                    })()}
                                 </Show>
-                                <Show when={d().ask !== undefined && props.onAnswerRunAsk !== undefined}>
-                                    <text onMouseDown={() => props.onAnswerRunAsk?.(d())}>
-                                        <Fg role="accent">[a] Answer</Fg>
-                                    </text>
+                                <Show when={openAsk() !== undefined && props.onAnswerRunAsk !== undefined}>
+                                    {(() => {
+                                        const click = primaryClickHandlers(handleAnswerAsk);
+                                        return (
+                                            <text selectable={false} onMouseDown={click.onMouseDown} onMouseUp={click.onMouseUp}>
+                                                <Fg role="accent">[a] Answer</Fg>
+                                            </text>
+                                        );
+                                    })()}
                                 </Show>
                                 <Show when={!RUN_STATUS_TERMINAL[d().status]}>
-                                    <text onMouseDown={handleCancel}>
-                                        <Fg role="error">[c] Cancel</Fg>
-                                    </text>
+                                    {(() => {
+                                        const click = primaryClickHandlers(handleCancel);
+                                        return (
+                                            <text selectable={false} onMouseDown={click.onMouseDown} onMouseUp={click.onMouseUp}>
+                                                <Fg role="error">[c] Cancel</Fg>
+                                            </text>
+                                        );
+                                    })()}
                                 </Show>
                                 <Show when={canDiagnose()}>
-                                    <text onMouseDown={handleDiagnose}>
-                                        <Fg role="accent">[d] Diagnose / Retry in chat</Fg>
-                                    </text>
+                                    {(() => {
+                                        const click = primaryClickHandlers(handleDiagnose);
+                                        return (
+                                            <text selectable={false} onMouseDown={click.onMouseDown} onMouseUp={click.onMouseUp}>
+                                                <Fg role="accent">[d] Diagnose / Retry in chat</Fg>
+                                            </text>
+                                        );
+                                    })()}
                                 </Show>
-                                <text onMouseDown={handleReference}>
-                                    <Fg role="fgMuted">[@] Reference</Fg>
-                                </text>
+                                {(() => {
+                                    const click = primaryClickHandlers(handleReference);
+                                    return (
+                                        <text selectable={false} onMouseDown={click.onMouseDown} onMouseUp={click.onMouseUp}>
+                                            <Fg role="fgMuted">[@] Reference</Fg>
+                                        </text>
+                                    );
+                                })()}
                             </box>
 
                             {/* Step groups */}
@@ -810,17 +886,19 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
                                                             const active = (): boolean => selectedStep()?.stepId === step.stepId;
                                                             const dur = stepDurationLabel(step);
                                                             return (
-                                                                <text onMouseDown={() => setSelectedStepId(step.stepId)}>
-                                                                    <Fg role={active() ? "accent" : "fgSubtle"}>
-                                                                        {active() ? `${GLYPHS.chevronRight} ` : "  "}
-                                                                    </Fg>
-                                                                    <Fg role={sm.role}>{`${sm.glyph} `}</Fg>
-                                                                    <Fg role={active() ? "accent" : "fg"}>{step.name}</Fg>
-                                                                    <Show when={step.attempts > 1}>
-                                                                        <Fg role="fgMuted">{` ${GLYPHS.multiply}${step.attempts}`}</Fg>
-                                                                    </Show>
-                                                                    <Show when={dur}>{(d) => <Fg role="fgMuted">{` ${GLYPHS.middot} ${d()}`}</Fg>}</Show>
-                                                                </text>
+                                                                <box id={`run-step-${step.stepId}`}>
+                                                                    <text onMouseDown={() => setSelectedStepId(step.stepId)}>
+                                                                        <Fg role={active() ? "accent" : "fgSubtle"}>
+                                                                            {active() ? `${GLYPHS.chevronRight} ` : "  "}
+                                                                        </Fg>
+                                                                        <Fg role={sm.role}>{`${sm.glyph} `}</Fg>
+                                                                        <Fg role={active() ? "accent" : "fg"}>{step.name}</Fg>
+                                                                        <Show when={step.attempts > 1}>
+                                                                            <Fg role="fgMuted">{` ${GLYPHS.multiply}${step.attempts}`}</Fg>
+                                                                        </Show>
+                                                                        <Show when={dur}>{(d) => <Fg role="fgMuted">{` ${GLYPHS.middot} ${d()}`}</Fg>}</Show>
+                                                                    </text>
+                                                                </box>
                                                             );
                                                         }}
                                                     </For>
@@ -844,6 +922,14 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
                                                 </Fg>
                                                 <Fg role="fgMuted">{` ${GLYPHS.middot} ${step().status}${step().attempts > 1 ? ` ${GLYPHS.middot} ${step().attempts} attempts` : ""}`}</Fg>
                                             </text>
+
+                                            <Show when={step().error}>
+                                                {(errText: Accessor<string>) => (
+                                                    <text>
+                                                        <Fg role="error">{`${GLYPHS.cross} Error: ${errText()}`}</Fg>
+                                                    </text>
+                                                )}
+                                            </Show>
 
                                             <Show when={step().blockedReason}>
                                                 {(reason: Accessor<string>) => (
@@ -882,23 +968,34 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
                                             </Show>
 
                                             {/* Step files */}
-                                            <Show when={stepFiles().length > 0}>
+                                            <Show when={selectedStepFiles().length > 0}>
                                                 <box flexDirection="column" paddingTop={space.sm}>
                                                     <text>
-                                                        <Fg role="fgMuted">{`Files (${stepFiles().length})`}</Fg>
+                                                        <Fg role="fgMuted">{`Files (${selectedStepFiles().length})`}</Fg>
                                                     </text>
-                                                    <For each={stepFiles()}>
-                                                        {(file) => (
-                                                            <box flexDirection="row" gap={space.sm}>
-                                                                <text onMouseDown={() => resolvedOpts().openFile(props.analysisId, file)}>
-                                                                    <Fg role="accent">{`  ${GLYPHS.arrowUpRight} `}</Fg>
-                                                                    <Fg role="fg">{file.path}</Fg>
-                                                                </text>
-                                                                <text onMouseDown={() => props.onReference(`@${file.path}`)}>
-                                                                    <Fg role="fgMuted">[@]</Fg>
-                                                                </text>
-                                                            </box>
-                                                        )}
+                                                    <For each={selectedStepFiles()}>
+                                                        {(file) => {
+                                                            const openClick = primaryClickHandlers(() => resolvedOpts().openFile(props.analysisId, file));
+                                                            const refClick = primaryClickHandlers(() => {
+                                                                const ref = formatScopedReference("file", file.path);
+                                                                if (ref !== "") props.onReference(ref);
+                                                            });
+                                                            return (
+                                                                <box flexDirection="row" gap={space.sm}>
+                                                                    <text
+                                                                        selectable={false}
+                                                                        onMouseDown={openClick.onMouseDown}
+                                                                        onMouseUp={openClick.onMouseUp}
+                                                                    >
+                                                                        <Fg role="accent">{`  ${GLYPHS.arrowUpRight} `}</Fg>
+                                                                        <Fg role="fg">{file.path}</Fg>
+                                                                    </text>
+                                                                    <text selectable={false} onMouseDown={refClick.onMouseDown} onMouseUp={refClick.onMouseUp}>
+                                                                        <Fg role="fgMuted">[@]</Fg>
+                                                                    </text>
+                                                                </box>
+                                                            );
+                                                        }}
                                                     </For>
                                                 </box>
                                             </Show>

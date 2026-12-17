@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { parseColor } from "@opentui/core";
 import { testRender } from "@opentui/solid";
-import { errAsync, okAsync } from "neverthrow";
+import { errAsync, okAsync, ResultAsync } from "neverthrow";
 
 import type { PlanView } from "../../../api/runs.ts";
 import type { ClientError } from "../../../client/api.ts";
 import { DEFAULT_THEME_ID, GLYPHS, themes } from "../../../lib/design_system.ts";
 import { spanFg } from "../../../test_support/tui.ts";
 import { setTheme } from "../../theme.ts";
-import { describePlanApprovalConflict, PlanDetailPane, planLifecycleState, type PlanDetailOpts } from "../plan_detail_pane.tsx";
+import { describePlanApprovalConflict, parseCustomTemplateLookup, PlanDetailPane, planLifecycleState, type PlanDetailOpts } from "../plan_detail_pane.tsx";
 
 const LIGHT = "github-light";
 
@@ -36,7 +36,7 @@ function samplePlanView(over: Partial<PlanView> = {}): PlanView {
                     grounding: {
                         status: "grounded",
                         snapshot: "sha256:71ac",
-                        template: "custom:qc-pca@1",
+                        template: "custom/qc-pca@1",
                         reason: "Matches RNA-seq QC rule",
                         claims: ["R-10"],
                         settings: [{ step: "s1", name: "min_counts", value: "10", source: "rule" }],
@@ -143,7 +143,7 @@ describe("PlanDetailPane", () => {
             expect(frame).toContain("L2");
             expect(frame).toContain("Quality control");
             expect(frame).toContain("DESeq2 contrast");
-            expect(frame).toContain("custom:qc-pca@1");
+            expect(frame).toContain("custom/qc-pca@1");
             expect(frame).toContain("min_counts = 10");
             expect(frame).toContain("pca <- prcomp(counts)");
             expect(frame).toContain("[r] Run plan");
@@ -210,5 +210,62 @@ describe("PlanDetailPane", () => {
         } finally {
             setup.renderer.destroy();
         }
+    });
+
+    test("parseCustomTemplateLookup preserves pinned integer versions and rejects knowledge refs", () => {
+        const baseStep = {
+            id: "s1",
+            name: "Step",
+            agent: "analyst",
+            question: "q",
+            acceptance_criteria: [],
+            constraints: [],
+            caveats: [],
+            depends_on: [],
+            track: "t",
+            step_type: "analysis",
+        };
+        expect(parseCustomTemplateLookup({ ...baseStep, template: "tpl-deseq2@1.0.0", templateSource: "knowledge" })).toBeNull();
+        expect(parseCustomTemplateLookup({ ...baseStep, template: "custom/my-de@2", templateSource: "custom" })).toEqual({
+            key: "custom/my-de@2",
+            id: "my-de",
+            version: 2,
+        });
+        expect(parseCustomTemplateLookup({ ...baseStep, template: "custom/my-de@notanumber", templateSource: "custom" })).toBeNull();
+    });
+
+    test("ignores late approval completion after unmount", async () => {
+        let resolveApproval!: () => void;
+        let openedRun = false;
+        const pendingApproval = new Promise<void>((resolve) => {
+            resolveApproval = resolve;
+        });
+        const setup = await testRender(
+            () => (
+                <PlanDetailPane
+                    analysisId="a1"
+                    threadId="t1"
+                    planId="plan-1"
+                    onOpenRun={() => {
+                        openedRun = true;
+                    }}
+                    onOpenPlan={() => undefined}
+                    onReference={() => undefined}
+                    opts={makeOpts({
+                        approvePlan: () =>
+                            ResultAsync.fromSafePromise(pendingApproval.then(() => ({ planId: "plan-1", runId: "run-99", started: true, message: null }))),
+                    })}
+                />
+            ),
+            { width: 90, height: 30 },
+        );
+        await Promise.sleep(20);
+        await setup.renderOnce();
+        setup.mockInput.pressKey("r");
+        await Promise.sleep(10);
+        setup.renderer.destroy();
+        resolveApproval();
+        await Promise.sleep(20);
+        expect(openedRun).toBe(false);
     });
 });

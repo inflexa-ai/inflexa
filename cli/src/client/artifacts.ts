@@ -1,12 +1,13 @@
 import type { ResultAsync } from "neverthrow";
 
-import type { ArtifactList, ArtifactSort, ResolveArtifactsRequest, ResolvedArtifacts } from "../api/artifacts.ts";
+import type { ArtifactEntry, ArtifactList, ArtifactSort, ResolveArtifactsRequest, ResolvedArtifacts } from "../api/artifacts.ts";
 import { DEFAULT_CLIENT_OPTS, request, type ClientError, type ClientOpts } from "./api.ts";
 
 /** Filters for `GET {A}/artifacts`. */
 export type ArtifactListQuery = {
     page?: number;
     perPage?: number;
+    role?: ArtifactEntry["role"];
     runId?: string;
     stepId?: string;
     q?: string;
@@ -22,6 +23,7 @@ export function fetchArtifacts(
     const params = new URLSearchParams();
     if (query.page !== undefined) params.set("page", String(query.page));
     if (query.perPage !== undefined) params.set("perPage", String(query.perPage));
+    if (query.role !== undefined) params.set("role", query.role);
     if (query.runId !== undefined) params.set("runId", query.runId);
     if (query.stepId !== undefined) params.set("stepId", query.stepId);
     if (query.q !== undefined) params.set("q", query.q);

@@ -487,6 +487,17 @@ describe("the thread routes", () => {
         expect(again.id).toBe(created.id);
     });
 
+    test("GET {A}/conversation still resolves the canonical thread if auxiliary ask lookup fails", async () => {
+        const brokenGateway: AskGateway = {
+            ...fakeGateway([]),
+            pending: () => Promise.reject(new Error("ask store temporarily unavailable")),
+        };
+        const routes = routesWith({ boot: readyBoot(brokenGateway) });
+        const summary = threadSummary.parse(await jsonBody(routes.request(`/${A}/conversation`)));
+        expect(summary.id).toBe(T);
+        expect(summary.pendingAsks).toBe(0);
+    });
+
     test("removed session mutation routes return 404", async () => {
         const routes = routesWith();
         expect((await routes.request(`/${A}/threads/${T}`, json("PATCH", { title: "New" }))).status).toBe(404);
@@ -580,11 +591,7 @@ describe("the thread routes", () => {
                 liveTurns: () => errAsync(new Error("workflow table down")),
             });
 
-            for (const response of [
-                await routes.request(`/${A}/threads`),
-                await routes.request(`/${A}/threads/${T}`),
-                await routes.request(`/${A}/conversation`),
-            ]) {
+            for (const response of [await routes.request(`/${A}/threads`), await routes.request(`/${A}/threads/${T}`)]) {
                 expect(response.status).toBe(500);
                 expect(await response.json()).toMatchObject({ error: "internal_error" });
             }
@@ -610,15 +617,11 @@ describe("the thread routes", () => {
             expect(reads).toBe(1);
         });
 
-        test("a rejected ask read gives 500 on each route that gives a thread", async () => {
+        test("a rejected ask read gives 500 on each thread-list and thread-read route", async () => {
             const store = memoryStore([conversationThread()]);
             const routes = routesWith({ store, boot: readyBoot(ledgerDown()) });
 
-            for (const response of [
-                await routes.request(`/${A}/threads`),
-                await routes.request(`/${A}/threads/${T}`),
-                await routes.request(`/${A}/conversation`),
-            ]) {
+            for (const response of [await routes.request(`/${A}/threads`), await routes.request(`/${A}/threads/${T}`)]) {
                 expect(response.status).toBe(500);
                 expect(await response.json()).toMatchObject({ error: "internal_error" });
             }

@@ -28,6 +28,7 @@ import { isKnownPart, readFileReference, readPlanCard, readPresentation, type Fi
 import type { ResolvedArtifact } from "../../api/artifacts.ts";
 import { resolveArtifacts } from "../../client/artifacts.ts";
 import { openArtifact, openArtifactFolder } from "../hooks/artifacts.ts";
+import { formatScopedReference } from "../hooks/detail_pane.ts";
 import { activeRunProgress, runsSnapshot, RUN_STATUS_TERMINAL } from "../hooks/sidebar_live.ts";
 import type { ThreadSummary } from "../../api/conversation.ts";
 import type { LiveAskPart, LiveToolCallPart, MessageDelivery, OpenableEntry, Part, PlanCardStepView } from "../../types/session.ts";
@@ -68,6 +69,14 @@ export function resolveRunCardState(runId: string): RunCardState | undefined {
         durationMs: Number.isNaN(start) || Number.isNaN(end) ? null : end - start,
         error: row.error,
     };
+}
+
+/** Resolve the newest known run id for a plan from the live runs snapshot so launched cards show Open run. */
+export function resolvePlanLaunchedRunId(planId: string): string | undefined {
+    const snap = runsSnapshot();
+    if (snap.kind !== "loaded") return undefined;
+    const row = snap.runs.find((r) => r.planId === planId);
+    return row?.runId;
 }
 
 /** The header suffix of each delivery state of a message. */
@@ -345,34 +354,31 @@ function isSilentSideChannelPart(part: Part): boolean {
     );
 }
 
-/** Group consecutive non-agent tool calls in one turn while keeping all other parts in turn order. */
+/** Group all non-agent tool calls across one turn into a single compact status block at the first call site. */
 export function groupTurnParts(parts: readonly Part[]): TurnRenderItem[] {
+    const allTools: LiveToolCallPart[] = [];
     const items: TurnRenderItem[] = [];
-    let pendingTools: LiveToolCallPart[] = [];
-    const flushTools = (): void => {
-        if (pendingTools.length > 0) {
-            items.push({ kind: "tools", calls: pendingTools });
-            pendingTools = [];
-        }
-    };
+    let toolSlotInserted = false;
     for (let index = 0; index < parts.length; index += 1) {
         const part = parts[index];
         if (part === undefined) continue;
         if (isSilentSideChannelPart(part)) continue;
         if (!isKnownPart(part) && part.type === "tool-call" && agentCallLine(part) === undefined) {
-            pendingTools.push(part);
+            allTools.push(part);
+            if (!toolSlotInserted) {
+                items.push({ kind: "tools", calls: allTools });
+                toolSlotInserted = true;
+            }
             continue;
         }
-        flushTools();
         items.push({ kind: "part", part, index });
     }
-    flushTools();
     return items;
 }
 
-/** Format a `@` composer reference for an openable entry. */
+/** Format a safe `@` composer reference for an openable entry. */
 function referenceTokenOfEntry(entry: OpenableEntry): string {
-    return entry.target.kind === "workspace-file" ? `@${entry.target.path}` : `@${entry.name}`;
+    return formatScopedReference("file", entry.target.kind === "workspace-file" ? entry.target.path : entry.name);
 }
 
 export function MessageBlock(props: MessageBlockProps): JSX.Element {
@@ -479,12 +485,15 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                                     planId={plan.planId}
                                     title={plan.title}
                                     steps={plan.steps}
+                                    runId={resolvePlanLaunchedRunId(plan.planId)}
                                     onView={
                                         props.onOpenPlan === undefined ? undefined : (id) => props.onOpenPlan?.(id, { title: plan.title, steps: plan.steps })
                                     }
                                     onRun={props.onRunPlan}
                                     onOpenRun={props.onOpenRun}
-                                    onReference={props.onReference === undefined ? undefined : () => props.onReference?.(`@plan:${plan.planId}`)}
+                                    onReference={
+                                        props.onReference === undefined ? undefined : () => props.onReference?.(formatScopedReference("plan", plan.planId))
+                                    }
                                 />
                             </Show>
                         );
@@ -497,7 +506,7 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                                 stepCount={part.stepCount}
                                 state={resolveRunCardState(part.runId)}
                                 onOpen={props.onOpenRun === undefined ? undefined : (id) => props.onOpenRun?.(id, part.title)}
-                                onReference={props.onReference === undefined ? undefined : () => props.onReference?.(`@run:${part.runId}`)}
+                                onReference={props.onReference === undefined ? undefined : () => props.onReference?.(formatScopedReference("run", part.runId))}
                             />
                         );
                     case "data-plan-approval":

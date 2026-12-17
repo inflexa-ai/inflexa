@@ -210,14 +210,13 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         const resolved = await opts.threads(pool).resolveConversationThread(analysisId, "local");
         if (resolved.isErr()) return internalError(c, resolved.error, "resolve the conversation");
         const thread = resolved.value;
-        const askRead = readPendingAsks(c.get("runtime").askGateway);
-        const turnRead = opts.liveTurns(pool, [thread.threadId]);
-        const attentionRead = readThreadAttention(c.get("runtime").work, [analysisId]);
-        return Result.combine(await Promise.all([askRead, turnRead, attentionRead])).match(
-            ([pending, live, attention]) =>
-                c.json<ThreadSummary>(toThreadSummary(thread, threadActivityOf(pending, runningTurnsOf(live), attention)(thread.threadId))),
-            (e) => internalError(c, e, "read the conversation"),
-        );
+        // Conversation binding must succeed even if auxiliary activity reads fail transiently.
+        const [pending, live, attention] = await Promise.all([
+            readPendingAsks(c.get("runtime").askGateway).unwrapOr([]),
+            opts.liveTurns(pool, [thread.threadId]).map(runningTurnsOf).unwrapOr(new Map<string, string>()),
+            readThreadAttention(c.get("runtime").work, [analysisId]).unwrapOr(new Map<string, ThreadAttention>()),
+        ]);
+        return c.json<ThreadSummary>(toThreadSummary(thread, threadActivityOf(pending, live, attention)(thread.threadId)));
     });
 
     routes.get("/:analysisId/threads", runtime, async (c) => {

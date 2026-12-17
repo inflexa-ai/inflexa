@@ -4,7 +4,7 @@ import { TextareaRenderable } from "@opentui/core";
 import { useRenderer } from "@opentui/solid";
 import { err, ok, okAsync } from "neverthrow";
 
-import { GLYPHS, size, space } from "../../lib/design_system.ts";
+import { GLYPHS, space } from "../../lib/design_system.ts";
 import { formatTokenFigure } from "../../lib/usage_format.ts";
 import { theme } from "../theme.ts";
 import { KEYS, chordLabel, interruptHintLabel, keybindLabel, leaderKeybind, sequenceLabel } from "../keymap.ts";
@@ -16,7 +16,6 @@ import { AlertDialog } from "../components/dialog/alert_dialog.tsx";
 import { FailedFlightDialog } from "../components/dialog/failed_flight_dialog.tsx";
 import { ResultsDialog } from "../components/dialog/results_dialog.tsx";
 import { ExportOptionsDialog } from "../components/dialog/export_options_dialog.tsx";
-import { PlanStepDetailDialog } from "../components/dialog/plan_step_detail_dialog.tsx";
 import { Welcome } from "../components/welcome.tsx";
 import { ThinkingBlock } from "../components/thinking_block.tsx";
 import { ThinkingIndicator } from "../components/thinking_indicator.tsx";
@@ -32,7 +31,6 @@ import { OpenableCardBlock } from "../components/openable_card_block.tsx";
 import { ReportRenderedBlock } from "../components/report_rendered_block.tsx";
 import { ReportSessionBlock } from "../components/report_session_block.tsx";
 import { AnalogyReportBlock } from "../components/analogy_report_block.tsx";
-import { CompactionBlock } from "../components/compaction_block.tsx";
 import { PlanCardBlock } from "../components/plan_card_block.tsx";
 import { AskPrompt } from "../components/ask_prompt.tsx";
 import { PausePrompt } from "../components/pause_prompt.tsx";
@@ -54,7 +52,6 @@ import { ScrollPane } from "../components/scroll_pane.tsx";
 import { FixedList } from "../components/fixed_list.tsx";
 import { SelectDialog } from "../components/dialog/select_dialog.tsx";
 import { FilePicker } from "../components/dialog/file_picker.tsx";
-import { RunDetailDialog } from "../components/dialog/run_detail_dialog.tsx";
 import { UsageDialog, type SessionUsageSnapshot } from "../components/dialog/usage_dialog.tsx";
 import type { ClientError } from "../../client/api.ts";
 import { absTime, absTimeShort, idTail, shortRunName, type ActiveRunProgress, type PanelSubject } from "../hooks/sidebar_live.ts";
@@ -66,10 +63,8 @@ import {
     mockToolCall,
     mockFileEdit,
     mockRun,
-    mockLongRun,
     mockPlanCard,
     mockFlaggedPlanSteps,
-    mockPlanStepDetail,
     mockPlanView,
     mockToolStatusCalls,
     mockRunCard,
@@ -82,8 +77,6 @@ import {
     mockPausedWaits,
     mockCortexRuns,
     mockRunningRun,
-    mockRunDecisions,
-    mockRunDetail,
     mockUsageSnapshot,
     mockUsageSnapshotInputOnly,
     mockUsageSnapshotNoFigures,
@@ -146,7 +139,6 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
     // `usageFigure` rides through as the pre-rendered string the block's contract asks for — the
     // fixtures wrote it with the shared formatter, so no figure is ever spelled at this call site.
     const runSteps = mockRun.steps.map((s) => ({ label: s.label, state: s.state, startedAt: s.startedAt, usageFigure: s.usageFigure }));
-    const longRunSteps = mockLongRun.steps.map((s) => ({ label: s.label, state: s.state, usageFigure: s.usageFigure }));
     // The live interrupt + abort chords, so the footer-hint exhibits below name the real keys (esc in
     // NORMAL, the one-press ctrl+c in INSERT) rather than hardcoded ones.
     const interruptKey = keybindLabel("app.interrupt");
@@ -305,10 +297,6 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                             onConfirm={noop}
                             onCancel={noop}
                         />
-                    </DialogShowcase>
-                    <text fg={theme().fgMuted}>PlanStepDetailDialog — copied plan-step fields:</text>
-                    <DialogShowcase>
-                        <PlanStepDetailDialog step={mockPlanStepDetail} onClose={noop} />
                     </DialogShowcase>
                 </State>
                 <State n="12" label="select lists — FixedList / DynamicList / SelectDialog (inert exhibits)">
@@ -673,23 +661,6 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                             onCancel={noop}
                         />
                     </DialogShowcase>
-                    {/* `usage` rides the picked run row — the picker's one read carries it on each row,
-                        which is what keeps `runDetailLines` pure and this dialog showcaseable with no
-                        server in sight; the steps and their figures arrive with the detail fetch. The call
-                        count rides beside the figure because it is the only thing separating a run whose
-                        provider reported nothing from a run that made no calls at all. */}
-                    <text fg={theme().fgMuted}>
-                        RunDetailDialog — one picked run's metadata (its usage property line in the LONG form) + full step list (done / running / failed /
-                        queued), each step carrying its own compact figure:
-                    </text>
-                    <DialogShowcase>
-                        <RunDetailDialog
-                            run={mockRunningRun}
-                            loadDetail={() => okAsync(mockRunDetail)}
-                            loadDecisions={() => okAsync(mockRunDecisions)}
-                            onClose={noop}
-                        />
-                    </DialogShowcase>
                     {/* The USAGE section's dialog, narrowed to the two cuts with no entity of their own —
                         the model that answered and the agent that spent it. Every other grain now reports
                         on the thing itself (the rail's session figure, a run row, a step in the run
@@ -763,29 +734,6 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                             onClose={noop}
                         />
                     </DialogShowcase>
-                </State>
-                <State n="18" label="sidebar RUNS progress embed — bounded step window, no heading">
-                    {/* The sidebar RUNS section renders the newest non-terminal run's progress under
-                        that run's own row: heading suppressed (the row above names the run), the same
-                        frontier-positioned step window (the rail step cap) the section passes, while
-                        the bar and done/total reflect the full run. The elision markers above and below
-                        the window name the hidden counts, so the rows on screen always reconcile against
-                        done/total — and each one is a click target that slides the window a step its way.
-                        Driven from the long-run fixture. */}
-                    <text fg={theme().fgMuted}>
-                        under the newest run row in the sidebar while it is non-terminal; long runs window their steps behind counted elision markers — click
-                        one to slide the window a step (rail step cap, heading off). Step labels here are sentences, so a row wraps whether or not it carries a
-                        figure — which is why the figure is inline on this mount too, and why `maxSteps` caps STEPS, never rows:
-                    </text>
-                    <RunBlock
-                        name={mockLongRun.name}
-                        tag={mockLongRun.tag}
-                        done={mockLongRun.done}
-                        total={mockLongRun.total}
-                        steps={longRunSteps}
-                        maxSteps={size.railStepRows}
-                        heading={false}
-                    />
                 </State>
                 <State n="19" label="inline presentation — text-shaped show_user (markdown / code / table)">
                     {/* Text-shaped `show_user` content rendered inline through the <markdown> renderable. */}
@@ -1179,18 +1127,6 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                         scope={{ word: "REPORT", accent: true }}
                         interruptHint={{ label: interruptHintLabel(interruptKey, false), armed: false }}
                     />
-                </State>
-                <State n="27" label="compaction — the harness summarizes the earlier conversation">
-                    {/* One part moves through these states in place. A reload shows the stored divider alone,
-                        as an event entry with no left rule. */}
-                    <text fg={theme().fgMuted}>running — one muted line while the harness summarizes:</text>
-                    <CompactionBlock status="running" tokensBefore={162_000} />
-                    <text fg={theme().fgMuted}>done — the divider with the two token figures and the duration:</text>
-                    <CompactionBlock status="done" tokensBefore={162_000} tokensAfter={14_000} durationMs={21_000} />
-                    <text fg={theme().fgMuted}>failed with a drop — the oldest turns left the context:</text>
-                    <CompactionBlock status="failed" tokensBefore={170_000} tokensAfter={90_000} durationMs={3_000} />
-                    <text fg={theme().fgMuted}>failed with no drop — the turn failed, and the next turn compacts again:</text>
-                    <CompactionBlock status="failed" tokensBefore={170_000} durationMs={3_000} />
                 </State>
                 <State n="28" label="pause prompt — a paused turn docks above the chat bar (paused / retrying)">
                     {/* The docked PausePrompt in the slot and the form of the ask prompt, rendered inert: no

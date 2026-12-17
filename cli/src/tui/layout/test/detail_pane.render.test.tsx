@@ -77,6 +77,7 @@ const mockRunOpts: RunDetailOpts = {
     holdPaused: () => okAsync({ workId: "run-abcd1234", workflows: 1 }),
     answerAsk: () => okAsync({ kind: "applied", text: "ok" }),
     pausedOf: () => undefined,
+    openAskOf: () => undefined,
     refreshPauses: () => Promise.resolve([]),
     openFile: () => undefined,
     notify: () => undefined,
