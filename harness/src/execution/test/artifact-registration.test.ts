@@ -54,7 +54,7 @@ const run = async (result: ExternalRegistrationResult) => {
 const accepted = { registered: [{ path: OUT, externalId: "a-1" }], failed: [], failedCount: 0 };
 
 const session: AgentSession = {
-    identity: { user: "tester" },
+    identity: { user: "tester", org: "org-1" },
     scope: { kind: "analysis", analysisId: "analysis-1", projectId: "p1" },
     provenance: { agentId: "artifact-registration", callPath: ["artifact-registration"] },
     auth: {},

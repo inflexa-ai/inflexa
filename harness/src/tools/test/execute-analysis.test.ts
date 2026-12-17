@@ -175,7 +175,7 @@ function recordingAuthorizer(): {
         authorize: (input) => {
             inputs.push(input);
             return okAsync<RunSession, GateFailure>({
-                identity: { user: "u-1" },
+                identity: { user: "u-1", org: "org-1" },
                 scope: { kind: "analysis", analysisId: "a1", projectId: "p1" },
                 provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
                 runFrame: { runId: "run-test" },
@@ -245,7 +245,7 @@ function toolWithWorkflow(
 
 function fakeContext(invocationId = "tool-call-1", emitted: unknown[] = []): ToolContext {
     const session: RequestSession = {
-        identity: { user: "user-1" },
+        identity: { user: "user-1", org: "org-1" },
         scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1", threadId: "thread-1" },
         provenance: { agentId: "conversation-agent", callPath: [] },
         auth: makeLocalAuth(),

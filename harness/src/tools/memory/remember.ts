@@ -17,7 +17,7 @@ import { z } from "zod";
 import { analysisScopeOf } from "../../auth/types.js";
 import type { DbError } from "../../lib/db-result.js";
 import { toThrowable } from "../../lib/result.js";
-import { MEMORY_CONFIDENCES, MEMORY_ENTRY_TYPES, resolveOrgIdOf, type MemoryLink, type MemoryPort, type ResolveOrgId } from "../../memory/port.js";
+import { MEMORY_CONFIDENCES, MEMORY_ENTRY_TYPES, type MemoryLink, type MemoryPort } from "../../memory/port.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 import { durableStepKey } from "../workspace/edit-file.js";
 
@@ -99,7 +99,6 @@ export type FindQuotedUserTurn = (args: {
 
 export type RememberToolDeps = {
     readonly memory: MemoryPort;
-    readonly resolveOrgId?: ResolveOrgId;
     readonly findQuotedUserTurn?: FindQuotedUserTurn;
     readonly stepKey?: () => string | undefined;
 };
@@ -139,10 +138,10 @@ export function createRememberTool(deps: RememberToolDeps): Tool<Input, Remember
             const author = { kind: "agent" as const, id: ctx.session.provenance.agentId, chatId: scope.threadId };
 
             if (input.scope === "user") {
-                const orgId = await resolveOrgIdOf(deps.resolveOrgId, ctx.session);
-                if (orgId === undefined) {
+                const orgId = ctx.session.identity.org.trim();
+                if (orgId.length === 0) {
                     return err({
-                        error: "user-level preference memory is unavailable because this runtime has no organization scope configured.",
+                        error: "user-level preference memory is unavailable because this session carries no organization id.",
                         retryable: false,
                     });
                 }

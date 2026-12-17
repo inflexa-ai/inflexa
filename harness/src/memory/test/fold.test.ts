@@ -9,7 +9,7 @@ import { foldRunSynthesis } from "../fold.js";
 import type { MemoryEntry } from "../port.js";
 
 const session: AgentSession = {
-    identity: { user: "user-1" },
+    identity: { user: "user-1", org: "org-1" },
     scope: { kind: "analysis", analysisId: "ana-1", projectId: "proj-1", threadId: "chat-1" },
     provenance: { agentId: "memory-run-fold", callPath: ["memory-run-fold"] },
     auth: makeLocalAuth(),
@@ -17,36 +17,36 @@ const session: AgentSession = {
 
 const synthesis: RunSynthesis = {
     runId: "run-2",
-    overview: "Validation cohort evaluated STAT1 and AIMP1.",
-    conclusions: "STAT1 replicated; AIMP1 reversed direction.",
     findings: [
         {
             stepId: "S1",
             title: "STAT1 replicates in validation",
             description: "STAT1 remains elevated in responders (log2FC=1.8, FDR=0.002).",
+            verdict: "supported",
             confidence: "high",
-            noveltyStatus: "confirmed",
-            literatureInterpretation: "Matches prior interferon signature.",
-            references: [],
+            confirmation: "FDR=0.002 in validation cohort and concordant with PMID:12345678",
+            references: [{ pmid: "12345678", citation: "Smith 2020", concordance: "supports" }],
+            files: ["runs/run-2/S1/output/de_results.tsv"],
+            deliverables: ["runs/run-2/S1/output/stat1_volcano.png"],
         },
         {
             stepId: "S1",
             title: "AIMP1 higher in PBMC",
             description: "AIMP1 shows increased expression in validation PBMC.",
+            verdict: "not_supported",
             confidence: "high",
-            noveltyStatus: "contradicted",
-            literatureInterpretation: "Opposite to discovery cohort.",
+            confirmation: "Wilcoxon p=0.004 across n=42 PBMC samples",
             references: [],
+            files: [],
+            deliverables: [],
         },
     ],
-    themes: [],
     limitations: [
         "Cohort size is modest (n=42).",
         "No longitudinal post-treatment samples.",
         "Batch effect across platforms.",
         "Fourth limitation ignored for open questions.",
     ],
-    keyReferences: [],
 };
 
 const existing: MemoryEntry[] = [
@@ -125,12 +125,18 @@ describe("foldRunSynthesis", () => {
         const caveats = drafts.filter((d) => d.type === "caveat");
 
         expect(findings).toHaveLength(2);
-        // `supports` targeting goal G1 and nonexistent NOPE must both be stripped; answers Q1 and serves_goal G1 stay.
+        // `supports` targeting goal G1 and nonexistent NOPE must both be stripped; answers Q1, serves_goal G1, and deterministic cites/file/deliverable links stay.
+        expect(findings[0]?.verdict).toBe("supported");
         expect(findings[0]?.links).toEqual([
             { relation: "from_run", target: "run-2" },
             { relation: "answers", target: "Q1" },
             { relation: "serves_goal", target: "G1" },
+            { relation: "cites", target: "pmid:12345678" },
+            { relation: "file", target: "runs/run-2/S1/output/de_results.tsv" },
+            { relation: "deliverable", target: "runs/run-2/S1/output/stat1_volcano.png" },
         ]);
+        expect(findings[0]?.text).toContain("Confirmed by: FDR=0.002 in validation cohort");
+        expect(findings[1]?.verdict).toBe("not_supported");
         expect(findings[1]?.links).toEqual([
             { relation: "from_run", target: "run-2" },
             { relation: "refutes", target: "F1" },
@@ -192,6 +198,9 @@ describe("foldRunSynthesis", () => {
         expect(findings[0]?.links).toEqual([
             { relation: "from_run", target: "run-2" },
             { relation: "serves_goal", target: "G1" },
+            { relation: "cites", target: "pmid:12345678" },
+            { relation: "file", target: "runs/run-2/S1/output/de_results.tsv" },
+            { relation: "deliverable", target: "runs/run-2/S1/output/stat1_volcano.png" },
         ]);
         expect(findings[1]?.links).toEqual([{ relation: "from_run", target: "run-2" }]);
     });

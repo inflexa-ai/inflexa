@@ -125,7 +125,7 @@ describe("the started arm", () => {
         await seedConversation("p1", "Parent");
         const ctx = ctxForThread("p1");
 
-        const result = await run(INPUT, { ...ctx, session: { ...ctx.session, identity: { user: "u-caller" } } });
+        const result = await run(INPUT, { ...ctx, session: { ...ctx.session, identity: { user: "u-caller", org: "org-1" } } });
 
         if (result.outcome !== "started") throw new Error("the session did not start");
         expect((await store.getThread(result.threadId))._unsafeUnwrap()?.userId).toBe("u-caller");

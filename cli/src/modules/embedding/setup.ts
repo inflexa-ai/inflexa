@@ -262,7 +262,7 @@ export async function acquireModel(): Promise<Result<void, EmbeddingSetupError>>
 /** The identity-less session of a one-shot setup probe: the embed call requires a complete session, and no request headers hook reads it. */
 function buildProbeSession(): AgentSession {
     return {
-        identity: { user: "local" },
+        identity: { user: "local", org: "local" },
         scope: { kind: "analysis", analysisId: "embedding-setup-verify", projectId: "embedding-probe" },
         provenance: { agentId: "embedding-setup-verify", callPath: ["embedding-setup-verify"] },
         auth: makeLocalAuth(),

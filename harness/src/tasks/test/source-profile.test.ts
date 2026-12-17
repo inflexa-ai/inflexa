@@ -183,7 +183,7 @@ const resolveProjectView: ResolveProjectView = (session) => {
 
 /** The run authorizer of the background work of the embedder: the run session names that work, not a person. */
 const runAuthorizer: RunAuthorizer = {
-    authorize: ({ auth, scope, provenance, frame }) => okAsync({ identity: { user: BACKGROUND_USER }, scope, provenance, runFrame: frame, auth }),
+    authorize: ({ auth, scope, provenance, frame }) => okAsync({ identity: { user: BACKGROUND_USER, org: "org-1" }, scope, provenance, runFrame: frame, auth }),
     revoke: () => okAsync(undefined),
     revokeByMandateId: () => okAsync(undefined),
     suspend: () => okAsync(undefined),
@@ -248,7 +248,7 @@ function fastq(sample: string): string {
 /** The menu id of the set of the staged tree whose template holds `fragment`, as the body scans it. */
 async function setIdOf(sourceId: string, fragment: string): Promise<string> {
     const session: AgentSession = {
-        identity: { user: BACKGROUND_USER },
+        identity: { user: BACKGROUND_USER, org: "org-1" },
         scope: { kind: "source", sourceId },
         provenance: { agentId: "test", callPath: ["test"] },
         auth: makeLocalAuth(),
@@ -384,7 +384,7 @@ describe("the profile of a source", () => {
         for (const path of recorded) expect(path.startsWith(`/project/${sourceId}/`)).toBe(true);
 
         expect((await DBOS.getWorkflowStatus(workflowId))?.input?.[0]).toMatchObject({
-            runSession: { scope: { kind: "source", sourceId }, identity: { user: BACKGROUND_USER } },
+            runSession: { scope: { kind: "source", sourceId }, identity: { user: BACKGROUND_USER, org: "org-1" } },
         });
     }, 30_000);
 
@@ -662,7 +662,7 @@ describe("the profile of a source", () => {
         projects.set(projectQ, [sourceId]);
         const read = async (projectId: string): Promise<SourceProfile[]> => {
             const view = await resolveProjectView({
-                identity: { user: "u-1" },
+                identity: { user: "u-1", org: "org-1" },
                 scope: { kind: "analysis", analysisId: rig.nextWorkflowId("an-"), projectId },
                 auth: makeLocalAuth(),
             });

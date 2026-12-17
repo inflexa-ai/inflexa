@@ -308,19 +308,19 @@ describe("the finding of the run synthesis part", () => {
         stepId: "A",
         title: "Upregulation of FOXP3",
         description: "FOXP3 is upregulated.",
+        verdict: "supported" as const,
         confidence: "high" as const,
-        noveltyStatus: "confirmed" as const,
-        literatureInterpretation: "Consistent with prior reports.",
-        references: [{ pmid: "12345678", citation: "Smith 2020", relevance: "directly supports", concordance: "supports" as const }],
+        confirmation: "FDR=0.001 in DE table",
+        references: [{ pmid: "12345678", citation: "Smith 2020", concordance: "supports" as const }],
+        files: ["runs/r1/A/de.tsv"],
+        deliverables: ["runs/r1/A/volcano.png"],
     };
     const part = {
         type: "data-run-synthesis" as const,
         id: "synthesis-r1",
         runId: "r1",
-        overview: "ov",
         findings: [finding],
-        themes: [],
-        keyReferences: [],
+        limitations: [],
     };
 
     test("a parse keeps the references of each finding", () => {

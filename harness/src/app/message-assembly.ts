@@ -25,7 +25,7 @@ import { safeParseJsonAs } from "../lib/parse-json.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import type { LoopMessage } from "../loop/types.js";
 import { contextRecordMessage, contextRecordOf, type ContextKind } from "../memory/ai-sdk-message-storage.js";
-import { resolveOrgIdOf, type MemoryPort, type ResolveOrgId } from "../memory/port.js";
+import type { MemoryPort } from "../memory/port.js";
 import { CARD_PREFERENCES_HEADING, stripPreferencesFromCard } from "../memory/render.js";
 import type { ThreadHistory } from "../memory/thread-history.js";
 import type { ThreadType } from "../memory/thread-store.js";
@@ -42,7 +42,7 @@ export type AssembleMessagesArgs = {
     readonly analysisId: string;
     /** The person of the turn — keys user-in-organization preferences together with `orgId`. */
     readonly userId: string;
-    /** Resolved organization id of the session, or `undefined` when unavailable (fail-closed for user memory). */
+    /** Organization id of the session (from `session.identity.org`). */
     readonly orgId?: string;
     /** Optional session forwarded to `MemoryPort.readTurn` for embedding recall. */
     readonly session?: AgentSession;
@@ -193,21 +193,17 @@ export function reauthorizePromptMessages(prompt: LanguageModelV4Prompt, liveOrg
 
 /**
  * Middleware that re-authorizes memory cards and `recall_memory` user-scope tool results
- * against `resolveOrgId(session)` on every provider dispatch, closing credential-swap gaps across pause/resume.
+ * against `session.identity` on every provider dispatch, closing scope gaps across pause/resume.
  */
-export function memoryOrgGuard(args: {
-    readonly resolveOrgId?: ResolveOrgId;
-    readonly session: ViewSession;
-    readonly userId: string;
-}): LanguageModelMiddleware {
+export function memoryOrgGuard(args: { readonly session: ViewSession; readonly userId?: string }): LanguageModelMiddleware {
     return {
         specificationVersion: "v4",
-        transformParams: async ({ params }) => {
-            const liveOrgId = await resolveOrgIdOf(args.resolveOrgId, args.session);
-            return {
+        transformParams: ({ params }) => {
+            const liveOrgId = args.session.identity.org.trim() || undefined;
+            return Promise.resolve({
                 ...params,
-                prompt: reauthorizePromptMessages(params.prompt, liveOrgId, args.userId),
-            };
+                prompt: reauthorizePromptMessages(params.prompt, liveOrgId, args.userId ?? args.session.identity.user),
+            });
         },
     };
 }

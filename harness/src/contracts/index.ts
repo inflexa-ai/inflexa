@@ -33,7 +33,6 @@ export type {
     StepBlockedPart,
     FindingReference,
     SynthesizedFinding,
-    BiologicalTheme,
     RunSynthesisPart,
     SynthesisPhase,
     SynthesisProgressPart,

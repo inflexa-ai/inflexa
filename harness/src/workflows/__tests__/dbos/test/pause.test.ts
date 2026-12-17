@@ -165,7 +165,11 @@ afterAll(async () => {
     await rig.drop();
 });
 
-const session = { identity: { user: "u-1" }, scope: { kind: "analysis" as const, analysisId: ANALYSIS_ID, projectId: "p1" }, auth: makeLocalAuth() };
+const session = {
+    identity: { user: "u-1", org: "org-1" },
+    scope: { kind: "analysis" as const, analysisId: ANALYSIS_ID, projectId: "p1" },
+    auth: makeLocalAuth(),
+};
 
 function start(
     script: readonly ScriptStep[],
@@ -476,7 +480,7 @@ describe("the paused work of an analysis", () => {
 
 function runSessionOf(runId: string): RunSession {
     return {
-        identity: { user: "u-1" },
+        identity: { user: "u-1", org: "org-1" },
         scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1" },
         provenance: { agentId: "pause-agent", callPath: ["pause-agent"] },
         runFrame: { runId },

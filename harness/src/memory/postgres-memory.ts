@@ -23,6 +23,7 @@ import type { Querier } from "../state/db.js";
 import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
 import { buildCatchingUpView, buildEvidenceView, deriveEntries, isDuplicateEntry, lexicalRelevanceScore } from "./derive.js";
 import { foldRunSynthesis } from "./fold.js";
+import { recordMemoryEntryWritten, recordMemoryFold, recordMemoryRecall, recordMemoryTurnInjectedChars } from "./metrics.js";
 import {
     appendAnalysisEntries,
     appendUserPreferences,
@@ -195,6 +196,7 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
             title: item.title?.trim() || undefined,
             text,
             confidence,
+            verdict: item.verdict,
             origin,
             author,
             links,
@@ -239,6 +241,9 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
             });
         }
         if (!appended.value.replayed) {
+            for (const row of args.rows) {
+                recordMemoryEntryWritten(row.type, row.origin);
+            }
             await bestEffortEmbedEntries(args.analysisId, args.rows, args.session);
         }
         return ok({ accepted: true, entryIds: appended.value.entryIds });
@@ -302,6 +307,11 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
                     reason: `No preference "${written.value.target}" exists for this user in this organization.`,
                 });
             }
+            if (!written.value.replayed) {
+                for (const item of items) {
+                    recordMemoryEntryWritten("preference", item.source);
+                }
+            }
             return ok({ accepted: true, entryIds: written.value.ids });
         }
 
@@ -336,6 +346,7 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
         }
 
         // `run-ended`: short-circuit already-folded runs before calling the fold LLM, then fold synthesis and persist idempotently.
+        const foldStartMs = performance.now();
         const foldKey = callKey ?? `run-fold:${draft.runId}`;
         const replay = await readMemoryWriteReplay(deps.pool, { analysisId: scope.analysisId, callKey: foldKey });
         if (replay.isErr()) return err(replay.error);
@@ -347,11 +358,13 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
         if (synthesis === undefined) {
             if (deps.resolveWorkspaceRoot === undefined) {
                 logger.warn("run-ended fold skipped: no resolveWorkspaceRoot configured", { analysisId: scope.analysisId, runId: draft.runId });
+                recordMemoryFold("skipped", performance.now() - foldStartMs);
                 return ok({ accepted: true, entryIds: [] });
             }
             const workspaceRoot = await deps.resolveWorkspaceRoot(scope.analysisId);
             const rawSynthesis = await readSynthesisText({ workspaceRoot, runId: draft.runId });
             if (rawSynthesis === undefined) {
+                recordMemoryFold("skipped", performance.now() - foldStartMs);
                 return ok({ accepted: true, entryIds: [] });
             }
             let parsed: ReturnType<typeof safeParseJsonAs<import("../schemas/run-synthesis.js").RunSynthesis>>;
@@ -359,10 +372,12 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
                 parsed = safeParseJsonAs(rawSynthesis, RunSynthesisSchema);
             } catch {
                 logger.warn("run-ended fold skipped: synthesis.json is not valid JSON", { analysisId: scope.analysisId, runId: draft.runId });
+                recordMemoryFold("skipped", performance.now() - foldStartMs);
                 return ok({ accepted: true, entryIds: [] });
             }
             if (!parsed.success) {
                 logger.warn("run-ended fold skipped: synthesis.json failed schema validation", { analysisId: scope.analysisId, runId: draft.runId });
+                recordMemoryFold("skipped", performance.now() - foldStartMs);
                 return ok({ accepted: true, entryIds: [] });
             }
             synthesis = parsed.data;
@@ -395,6 +410,9 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
             return ok({ accepted: true, entryIds: [] });
         }
         if (!appended.value.replayed) {
+            for (const row of folded) {
+                recordMemoryEntryWritten(row.type, row.origin);
+            }
             await bestEffortEmbedEntries(scope.analysisId, folded, session);
         }
         return ok({ accepted: true, entryIds: appended.value.entryIds });
@@ -433,6 +451,7 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
                 preferences = loadedPrefs.value;
             }
             const card = renderMemoryCard({ entries: derived, preferences, orgId });
+            recordMemoryTurnInjectedChars("card", card.text.length);
             return ok({ records: [card], cursor: card.cursor });
         }
 
@@ -447,8 +466,10 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
             recalled,
         });
         if (delta === null) {
+            recordMemoryTurnInjectedChars("delta", 0);
             return ok({ records: [], cursor });
         }
+        recordMemoryTurnInjectedChars("delta", delta.text.length);
         return ok({ records: [delta], cursor: delta.cursor });
     }
 
@@ -458,19 +479,25 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
 
         if (input.scope.kind === "user") {
             const orgId = input.scope.orgId.trim();
-            if (orgId.length === 0) return ok({ kind: "user", hits: [] });
+            if (orgId.length === 0) {
+                recordMemoryRecall("user", 0);
+                return ok({ kind: "user", hits: [] });
+            }
             const loaded = await loadUserPreferences(deps.pool, orgId, input.scope.userId);
             if (loaded.isErr()) return err(loaded.error);
             const filtered = includeInactive ? loaded.value : loaded.value.filter((pref) => pref.active);
             const trimmedQuery = input.query.trim();
             if (trimmedQuery.length === 0) {
-                return ok({ kind: "user", hits: filtered.slice(-limit).map((preference) => ({ preference, score: 1 })) });
+                const hits = filtered.slice(-limit).map((preference) => ({ preference, score: 1 }));
+                recordMemoryRecall("user", hits.length);
+                return ok({ kind: "user", hits });
             }
             const hits = filtered
                 .map((preference) => ({ preference, score: lexicalRelevanceScore(trimmedQuery, preference.text) }))
                 .filter((hit) => hit.score > 0)
                 .sort((a, b) => b.score - a.score || b.preference.seq - a.preference.seq)
                 .slice(0, limit);
+            recordMemoryRecall("user", hits.length);
             return ok({ kind: "user", hits });
         }
 
@@ -486,6 +513,7 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
             limit,
             session: input.session,
         });
+        recordMemoryRecall("analysis", hits.length);
         return ok({ kind: "analysis", hits });
     }
 

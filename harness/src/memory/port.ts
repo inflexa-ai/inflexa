@@ -11,16 +11,15 @@ import type { ResultAsync } from "neverthrow";
 import type { AgentSession } from "../auth/types.js";
 import type { DbError } from "../lib/db-result.js";
 import type { RunSynthesis } from "../schemas/run-synthesis.js";
-import type { ViewSession } from "../workspace/project-view.js";
-
-/** Resolve the organization id of a session from its opaque auth context, or `undefined` when absent. */
-export type ResolveOrgId = (session: ViewSession) => string | undefined | Promise<string | undefined>;
 
 export const MEMORY_ENTRY_TYPES = ["goal", "decision", "constraint", "hypothesis", "question", "finding", "caveat", "deliverable"] as const;
 export type MemoryEntryType = (typeof MEMORY_ENTRY_TYPES)[number];
 
 export const MEMORY_CONFIDENCES = ["high", "medium", "low"] as const;
 export type MemoryConfidence = (typeof MEMORY_CONFIDENCES)[number];
+
+export const MEMORY_FINDING_VERDICTS = ["supported", "not_supported"] as const;
+export type MemoryFindingVerdict = (typeof MEMORY_FINDING_VERDICTS)[number];
 
 export const MEMORY_LINK_RELATIONS = [
     "supports",
@@ -33,6 +32,9 @@ export const MEMORY_LINK_RELATIONS = [
     "duplicates",
     "from_run",
     "quote_turn",
+    "file",
+    "deliverable",
+    "cites",
 ] as const;
 export type MemoryLinkRelation = (typeof MEMORY_LINK_RELATIONS)[number];
 
@@ -51,7 +53,7 @@ export type MemoryAuthor = {
 
 export type MemoryLink = {
     readonly relation: MemoryLinkRelation;
-    /** Entry id for entry-to-entry links, run id for `from_run`, or `<threadId>:<seq>` for `quote_turn`. */
+    /** Entry id, run id, quoted turn, or an external file, deliverable, or citation reference. */
     readonly target: string;
 };
 
@@ -61,6 +63,7 @@ export type MemoryEntry = {
     readonly type: MemoryEntryType;
     readonly title?: string;
     readonly text: string;
+    readonly verdict?: MemoryFindingVerdict;
     readonly author: MemoryAuthor;
     readonly at: string;
     readonly confidence: MemoryConfidence;
@@ -105,6 +108,7 @@ export type AnalysisEntryDraft = {
     readonly type: MemoryEntryType;
     readonly title?: string;
     readonly text: string;
+    readonly verdict?: MemoryFindingVerdict;
     readonly confidence?: MemoryConfidence;
     readonly links?: readonly MemoryLink[];
     readonly origin?: MemoryEntryOrigin;
@@ -318,12 +322,3 @@ export type MemoryPort = {
     /** Optional analysis reclamation hook for non-Postgres adapters invoked by `createAnalysisPurge`. */
     purgeAnalysis?(analysisId: string): ResultAsync<void, MemoryPortError>;
 };
-
-/** Resolve an optional `ResolveOrgId` hook safely, returning `undefined` when unbound or empty. */
-export async function resolveOrgIdOf(resolve: ResolveOrgId | undefined, session: ViewSession): Promise<string | undefined> {
-    if (resolve === undefined) return undefined;
-    const raw = await resolve(session);
-    if (raw === undefined) return undefined;
-    const trimmed = raw.trim();
-    return trimmed.length > 0 ? trimmed : undefined;
-}

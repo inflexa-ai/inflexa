@@ -25,7 +25,6 @@ export {
     StepBlockedPartSchema,
     FindingReferenceSchema,
     SynthesizedFindingSchema,
-    BiologicalThemeSchema,
     RunSynthesisPartSchema,
     SynthesisPhaseSchema,
     SynthesisProgressPartSchema,

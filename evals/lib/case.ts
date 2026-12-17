@@ -90,7 +90,7 @@ export type TurnState = {
     /** The Project Map record. Absent: the map of the eval project (`lib/project.ts`). */
     readonly projectMap?: string;
     readonly runningRuns?: readonly RunningRun[];
-    readonly workingMemory?: string;
+    readonly memoryCard?: string;
 };
 
 export type EvalCase = {

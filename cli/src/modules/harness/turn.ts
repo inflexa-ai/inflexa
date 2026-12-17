@@ -132,7 +132,7 @@ const realTurnSeams: ChatTurnSeams = { readAuthor: currentUserEmail };
 export function buildChatSession(analysisId: string, projectId: string, threadId?: string): ChatTurnSession {
     const scope: ChatTurnSession["scope"] =
         threadId === undefined ? { kind: "analysis", analysisId, projectId } : { kind: "analysis", analysisId, projectId, threadId };
-    return { identity: { user: "local" }, scope, auth: makeLocalAuth() };
+    return { identity: { user: "local", org: "local" }, scope, auth: makeLocalAuth() };
 }
 
 /**

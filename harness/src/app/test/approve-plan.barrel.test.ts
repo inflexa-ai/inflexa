@@ -28,7 +28,7 @@ describe("the exports of the plan approval", () => {
             threadId: "t1",
             planId: "pln-0000000a",
             newestRunId: null,
-            identity: { user: "u1" },
+            identity: { user: "u1", org: "org-1" },
             auth: {},
         };
         const launch: PlanLaunch = { runId: "r1", started: true };

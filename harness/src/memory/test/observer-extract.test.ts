@@ -10,7 +10,7 @@ import { extractMemoryFromObservations } from "../observer-extract.js";
 import type { MemoryPort, MemoryWriteInput } from "../port.js";
 
 const session: AgentSession = {
-    identity: { user: "user-1" },
+    identity: { user: "user-1", org: "org-1" },
     scope: { kind: "analysis", analysisId: "ana-1", projectId: "proj-1", threadId: "chat-1" },
     provenance: { agentId: "conversation-agent", callPath: ["conversation-agent"] },
     auth: makeLocalAuth(),

@@ -88,6 +88,9 @@ export function deriveEntries(entries: readonly MemoryEntry[]): MemoryEntryWithS
                 case "duplicates":
                 case "from_run":
                 case "quote_turn":
+                case "file":
+                case "deliverable":
+                case "cites":
                     break;
                 default: {
                     const exhaustive: never = link.relation;

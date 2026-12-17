@@ -429,11 +429,15 @@ async function deliver(
             const synthesis: RunSynthesis = { runId: run.runId, ...found.synthesis };
             const path = await keepSynthesis(deps, run, synthesis, session);
             const findings = synthesis.findings.map((finding) => ({ title: finding.title, confidence: finding.confidence }));
+            const summary =
+                synthesis.findings.length === 0
+                    ? "No findings recorded."
+                    : `${synthesis.findings.length} finding(s): ${synthesis.findings.map((finding) => finding.title).join("; ")}.`;
             await sendOutcome(deps, instance.threadId, run.runId, {
                 status: "produced",
                 findings,
                 synthesisPath: path,
-                text: `The synthesis is ready. ${synthesis.overview} The full synthesis is at ${path}.`,
+                text: `The synthesis is ready. ${summary} The full synthesis is at ${path}.`,
             });
         },
         { name: "run-agent.deliver" },

@@ -392,7 +392,7 @@ async function probeEmbeddingProvider(provider: EmbeddingProvider): Promise<Resu
     // headers hook is wired, but the provider (correctly) refuses calls without
     // a session.
     const probeSession: AgentSession = {
-        identity: { user: "local" },
+        identity: { user: "local", org: "local" },
         scope: { kind: "analysis", analysisId: "embedding-boot-probe", projectId: "embedding-probe" },
         provenance: { agentId: "embedding-boot-probe", callPath: ["embedding-boot-probe"] },
         auth: makeLocalAuth(),
@@ -836,7 +836,7 @@ export function cliRunAuthorizer(): RunAuthorizer {
     return {
         ...local,
         authorize: (input) =>
-            local.authorize(input).map((session) => (input.scope.kind === "source" ? { ...session, identity: { user: SOURCE_PROFILE_USER } } : session)),
+            local.authorize(input).map((session) => (input.scope.kind === "source" ? { ...session, identity: { user: SOURCE_PROFILE_USER, org: "local" } } : session)),
     };
 }
 

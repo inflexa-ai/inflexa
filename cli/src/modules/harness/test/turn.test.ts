@@ -113,7 +113,7 @@ describe("buildChatSession", () => {
         const s = buildChatSession("an-9", "p-9", "t-9");
         expect("provenance" in s).toBe(false);
         expect(s.scope).toEqual({ kind: "analysis", analysisId: "an-9", projectId: "p-9", threadId: "t-9" });
-        expect(s.identity).toEqual({ user: "local" });
+        expect(s.identity).toEqual({ user: "local", org: "local" });
     });
 
     test("the scope carries the thread key when a thread is named", () => {

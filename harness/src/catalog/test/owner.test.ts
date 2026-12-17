@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { credentialOwnerKey, credentialOwnerLevel, ownerOf, ownersOf } from "../owner.js";
 import { AGENT_ROLES, type AgentRole, type CatalogOwner, type CatalogSession } from "../types.js";
 
-const session: CatalogSession = { identity: { user: "u1" }, scope: { kind: "analysis", analysisId: "a1", projectId: "p1" }, auth: {} };
+const session: CatalogSession = { identity: { user: "u1", org: "org-1" }, scope: { kind: "analysis", analysisId: "a1", projectId: "p1" }, auth: {} };
 
 describe("ownerOf", () => {
     it("gives the chat and the analogy agent the person of the session, and each other role the analysis", () => {

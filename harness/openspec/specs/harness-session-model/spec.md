@@ -12,11 +12,12 @@ filesystem/no-op defaults, and core never branches on which realization is
 bound. The session reflects that line. `Credential` and `AuthContext` are opaque
 branded values whose concrete shape is an embedder refinement — core forwards
 them but never inspects, downcasts, or pattern-matches on them, so the "never
-branch on credential kind" promise is type-enforced. The session carries no
-top-level `orgId` or `credential` field: the opaque `auth` capability is the
-*sole* carrier of credential/org behind a session, and an embedder reads it via
-a single contained `getAuth` cast per adapter while the OSS build supplies a
-trivial empty `auth` (`makeLocalAuth`). The one place credential kind matters —
+branch on credential kind" promise is type-enforced. `Identity` carries `user`
+and `org` (the organization is part of who acts; local hosts set both to
+`"local"`). The session carries no top-level `credential`
+field: the opaque `auth` capability is the *sole* carrier of credential behind a
+session, and an embedder reads it via a single contained `getAuth` cast per
+adapter while the OSS build supplies a trivial empty `auth` (`makeLocalAuth`). The one place credential kind matters —
 minting a fresh run credential versus reusing an existing one — lives at the
 `RunAuthorizer` seam, not in core tools. Request headers live on no session.
 The provider gets them at the call site from the optional
@@ -34,6 +35,20 @@ sub-objects, never as optional fields sprinkled on a flat struct.
 `Scope` SHALL be a union of two kinds: `{ kind: "analysis"; analysisId; projectId; threadId? }`
 for the work of an analysis, and `{ kind: "source"; sourceId }` for the profile of one source,
 which belongs to no analysis and to no project. `projectId` SHALL be required on the analysis kind.
+
+`Identity` SHALL carry `user` and `org` (both required strings) naming who acts
+and in which organization. Managed hosts SHALL set `identity.org` to the user's
+organization; local hosts (CLI) SHALL set `identity.org` to `"local"`.
+
+#### Scenario: Managed session carries organization on Identity
+
+- **WHEN** a managed host builds a session for user `u1` in organization `org-a`
+- **THEN** `session.identity` holds `{ user: "u1", org: "org-a" }`
+
+#### Scenario: Local session sets local organization on Identity
+
+- **WHEN** a local host builds a session
+- **THEN** `session.identity` holds `{ user: "local", org: "local" }`
 
 #### Scenario: An analysis scope resolves to an analysis resource
 

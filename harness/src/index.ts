@@ -526,7 +526,7 @@ export type { ConversationDisplayMetadata, ConversationUIData, ConversationUIMes
 export { storedMessagesToChat } from "./memory/conversation-display-replay.js";
 
 // Memory module port and shipped Postgres realization.
-export { MEMORY_CONFIDENCES, MEMORY_DERIVED_STATES, MEMORY_ENTRY_TYPES, MEMORY_LINK_RELATIONS, resolveOrgIdOf } from "./memory/port.js";
+export { MEMORY_CONFIDENCES, MEMORY_DERIVED_STATES, MEMORY_ENTRY_TYPES, MEMORY_FINDING_VERDICTS, MEMORY_LINK_RELATIONS } from "./memory/port.js";
 export type {
     AboutMeView,
     AnalysisEntriesBatchDraft,
@@ -546,6 +546,7 @@ export type {
     MemoryEntryOrigin,
     MemoryEntryType,
     MemoryEntryWithState,
+    MemoryFindingVerdict,
     MemoryLink,
     MemoryLinkRelation,
     MemoryPort,
@@ -562,7 +563,6 @@ export type {
     MemoryWriteInput,
     MemoryWriteRejected,
     MemoryWriteResult,
-    ResolveOrgId,
     RunEndedDraft,
     UserMemoryScope,
     UserPreference,
@@ -642,7 +642,6 @@ export type {
     RunSynthesisPart,
     FindingReference,
     SynthesizedFinding,
-    BiologicalTheme,
     SynthesisProgressPart,
     SynthesisPhase,
     RunCompletedPart,

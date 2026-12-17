@@ -73,7 +73,7 @@ afterAll(async () => {
 });
 
 function sessionOf(analysisId: string, user = "u-1"): Parameters<typeof work.resume>[0] {
-    return { identity: { user }, scope: { kind: "analysis", analysisId, projectId: "p1" }, auth: makeLocalAuth() };
+    return { identity: { user, org: "org-1" }, scope: { kind: "analysis", analysisId, projectId: "p1" }, auth: makeLocalAuth() };
 }
 
 async function startWaiting(spec: Waiting): Promise<string> {

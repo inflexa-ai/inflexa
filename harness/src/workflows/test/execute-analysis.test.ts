@@ -639,7 +639,7 @@ function input(steps: Array<{ id: string; depends_on?: readonly string[] }>, syn
         agentByStepId: Object.fromEntries(ids.map((id) => [id, "agent-x"])),
         synthesisEnabled,
         runSession: {
-            identity: { user: "u-1" },
+            identity: { user: "u-1", org: "org-1" },
             scope: { kind: "analysis", analysisId: "a1", projectId: "p1" },
             provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
             runFrame: { runId: "run-test" },
@@ -2469,22 +2469,20 @@ describe("run and step outcome metrics", () => {
 /** A synthesis of the step A that the checks of `submit_synthesis` accept. It cites no PMID, thus it needs no lookup. */
 function synthesisOfStepA(): SynthesisDraft {
     return {
-        overview: "A test run analyzed gene expression.",
-        conclusions: "The analysis establishes a signature.",
         findings: [
             {
                 stepId: "A",
                 title: "Upregulation of FOXP3",
                 description: "FOXP3 is upregulated.",
+                verdict: "supported",
                 confidence: "high",
-                noveltyStatus: "confirmed",
-                literatureInterpretation: "Consistent with prior reports.",
+                confirmation: "FDR=0.001 in DE table",
                 references: [],
+                files: ["runs/run-test/A/de.tsv"],
+                deliverables: ["runs/run-test/A/volcano.png"],
             },
         ],
-        themes: [{ name: "Regulatory program", findings: [{ stepId: "A", title: "Upregulation of FOXP3" }], narrative: "FOXP3 marks the program." }],
         limitations: ["Single cohort."],
-        keyReferences: [],
     };
 }
 
@@ -2503,7 +2501,7 @@ describe("the synthesis part of a run", () => {
             expect(result.status).toBe("completed");
             const part = dbosState.emittedParts.find((p) => p.type === "data-run-synthesis");
             expect(part).not.toHaveProperty("data");
-            expect(part).toMatchObject({ id: "synthesis-run-test", runId: "run-test", overview: synthesis.overview });
+            expect(part).toMatchObject({ id: "synthesis-run-test", runId: "run-test", limitations: synthesis.limitations });
             expect(RunSynthesisPartSchema.safeParse(part).success).toBe(true);
         } finally {
             await rm(base, { recursive: true, force: true });

@@ -46,41 +46,26 @@ const RUN_ID = "run-001";
  */
 function validSynthesisPayload(): SynthesisDraft {
     return {
-        overview: "A test run analyzed gene expression in T-cells.",
-        conclusions: "The analysis establishes a novel signature.",
         findings: [
             {
                 stepId: "T1S1",
                 title: "Upregulation of FOXP3",
                 description: "FOXP3 is upregulated in stimulated cells.",
+                verdict: "supported",
                 confidence: "high",
-                noveltyStatus: "confirmed",
-                literatureInterpretation: "Consistent with prior reports.",
+                confirmation: "FDR=0.001 in DE table and concordant with PMID:12345678",
                 references: [
                     {
                         pmid: "12345678",
                         citation: "Smith 2020",
-                        relevance: "directly supports",
                         concordance: "supports",
                     },
                 ],
-            },
-        ],
-        themes: [
-            {
-                name: "Regulatory T-cell program",
-                findings: [{ stepId: "T1S1", title: "Upregulation of FOXP3" }],
-                narrative: "FOXP3 expression marks the regulatory program.",
+                files: ["runs/run-001/T1S1/output/de.tsv"],
+                deliverables: ["runs/run-001/T1S1/output/foxp3_volcano.png"],
             },
         ],
         limitations: ["Single cohort; n=24."],
-        keyReferences: [
-            {
-                pmid: "12345678",
-                citation: "Smith 2020",
-                description: "Established FOXP3 as the master regulator.",
-            },
-        ],
     };
 }
 
@@ -138,52 +123,16 @@ describe("checkSynthesis", () => {
     it("reports every semantic issue, in the order of the checks", () => {
         const bad = unknownStepPayload();
         presentAt(presentAt(bad.findings, 0).references, 0).pmid = "PMC1";
-        presentAt(bad.keyReferences, 0).pmid = "PMC2";
 
         const issues = issuesOf(bad);
 
         expect(issues.every((i) => i.code === "semantic")).toBe(true);
-        expect(issues.map((i) => i.path)).toEqual([
-            "synthesis.findings[0].stepId",
-            "synthesis.themes[0].findings[0]",
-            "synthesis.keyReferences[0].pmid",
-            "synthesis.findings[0].references[0].pmid",
-            "synthesis.keyReferences[0].pmid",
-        ]);
+        expect(issues.map((i) => i.path)).toEqual(["synthesis.findings[0].stepId", "synthesis.findings[0].references[0].pmid"]);
     });
 
     it("refuses a numeric PMID that no lookup of the run returned", () => {
         expect(issuesOf(validSynthesisPayload(), { lookedUpPmids: new Set(["99999999"]) }).map((i) => [i.path, i.message])).toEqual([
             ["synthesis.findings[0].references[0].pmid", `pmid "${CITED_PMID}" is in no lookup result of this run`],
-            ["synthesis.keyReferences[0].pmid", `pmid "${CITED_PMID}" is in no lookup result of this run`],
-        ]);
-    });
-
-    function withMethodReferences(...methodReferences: SynthesisDraft["methodReferences"] & object): SynthesisDraft {
-        return { ...validSynthesisPayload(), methodReferences };
-    }
-
-    it("accepts a method reference to a method source of its step with no lookup, in any case of the DOI, also past the display list", () => {
-        const synthesis = withMethodReferences(
-            { stepId: "T1S1", source: "doi:10.1093/BIOINFORMATICS/BTP616", citation: "Robinson 2010", method: "edgeR quasi-likelihood F-test" },
-            { stepId: "T1S1", source: "pmid:27008025", citation: "Chen 2016", method: "the filter of low counts" },
-        );
-
-        expect(issuesOf(synthesis, { lookedUpPmids: new Set([CITED_PMID]), methods: METHODS })).toEqual([]);
-    });
-
-    it("refuses a method reference to a source that the step does not list, and to a step with no method source", () => {
-        const synthesis = withMethodReferences(
-            { stepId: "T1S1", source: `pmid:${CITED_PMID}`, citation: "Smith 2020", method: "edgeR" },
-            { stepId: "T1S1", source: "url:https://example.org", citation: "A manual", method: "edgeR" },
-            { stepId: "T1S9", source: "pmid:27008025", citation: "Chen 2016", method: "edgeR" },
-        );
-
-        // A PMID that a lookup returned is not a method source: the check reads the methods, not the lookups.
-        expect(issuesOf(synthesis, { lookedUpPmids: new Set([CITED_PMID]), methods: METHODS }).map((i) => i.path)).toEqual([
-            "synthesis.methodReferences[0].source",
-            "synthesis.methodReferences[1].source",
-            "synthesis.methodReferences[2].stepId",
         ]);
     });
 
@@ -247,14 +196,10 @@ describe("persistSynthesis", () => {
     it("writes synthesis.json under the run directory", async () => {
         const tempDir = await mkdtemp(join(tmpdir(), "cortex-synthesis-"));
         try {
-            const synthesis = {
+            const synthesis: RunSynthesis = {
                 runId: RUN_ID,
-                overview: "ov",
-                conclusions: "cl",
                 findings: [],
-                themes: [],
                 limitations: [],
-                keyReferences: [],
             };
             const path = await persistSynthesis({
                 workspaceRoot: join(tempDir, "analysis-001"),
@@ -272,14 +217,10 @@ describe("persistSynthesis", () => {
 
 describe("buildRunSynthesisPart + formatSynthesisEmbeddingText", () => {
     it("emits a data-run-synthesis chat part with the synthesis fields", () => {
-        const synthesis = {
+        const synthesis: RunSynthesis = {
             runId: RUN_ID,
-            overview: "ov",
-            conclusions: "cl",
             findings: [],
-            themes: [],
             limitations: [],
-            keyReferences: [],
         };
         const part = buildRunSynthesisPart(RUN_ID, synthesis);
         expect(part.type).toBe("data-run-synthesis");
@@ -288,29 +229,29 @@ describe("buildRunSynthesisPart + formatSynthesisEmbeddingText", () => {
         expect(data?.runId).toBe(RUN_ID);
     });
 
-    it("carries the method references of a synthesis in the part, and the part schema admits them", () => {
-        const methodReferences = [{ stepId: "T1S2", source: "doi:10.1093/bioinformatics/btp616", citation: "Robinson 2010", method: "edgeR" }];
-        const synthesis = { runId: RUN_ID, overview: "ov", conclusions: "cl", findings: [], themes: [], limitations: [], keyReferences: [], methodReferences };
-
-        const part = RunSynthesisPartSchema.parse(flattenDataPart(buildRunSynthesisPart(RUN_ID, synthesis)));
-
-        expect(part.methodReferences).toEqual(methodReferences);
-    });
-
     it("formats the embedding text with the expected sections", () => {
         const text = formatSynthesisEmbeddingText({
             runId: RUN_ID,
-            overview: "ov",
-            conclusions: "cl",
-            findings: [],
-            themes: [],
+            findings: [
+                {
+                    stepId: "T1S1",
+                    title: "FOXP3 up",
+                    description: "FOXP3 elevated.",
+                    verdict: "supported",
+                    confidence: "high",
+                    confirmation: "FDR=0.001",
+                    references: [{ pmid: "1", citation: "c1", concordance: "supports" }],
+                    files: ["runs/r1/de.tsv"],
+                    deliverables: ["runs/r1/fig1.png"],
+                },
+            ],
             limitations: ["lim1"],
-            keyReferences: [{ pmid: "1", citation: "c1", description: "d1" }],
         });
-        expect(text).toContain("# Overview");
-        expect(text).toContain("# Conclusions");
+        expect(text).toContain("# Findings");
+        expect(text).toContain("Confirmation: FDR=0.001");
+        expect(text).toContain("Deliverables: runs/r1/fig1.png");
+        expect(text).toContain("Files: runs/r1/de.tsv");
         expect(text).toContain("# Limitations");
-        expect(text).toContain("# Key References");
         expect(text).toContain("PMID:1");
     });
 });
@@ -327,23 +268,20 @@ describe("readRunSynthesis", () => {
 
     const synthesis: RunSynthesis = {
         runId: RUN_ID,
-        overview: "ov",
-        conclusions: "cl",
         findings: [
             {
                 stepId: "A",
                 title: "Upregulation of FOXP3",
                 description: "FOXP3 is upregulated.",
+                verdict: "supported",
                 confidence: "high",
-                noveltyStatus: "confirmed",
-                literatureInterpretation: "Consistent with prior reports.",
-                references: [{ pmid: "12345678", citation: "Smith 2020", relevance: "directly supports", concordance: "supports" }],
-                translationalRelevance: { stage: "discovery", rationale: "No clinical path yet." },
+                confirmation: "FDR=0.001 in DE table",
+                references: [{ pmid: "12345678", citation: "Smith 2020", concordance: "supports" }],
+                files: ["runs/run-001/A/de.tsv"],
+                deliverables: ["runs/run-001/A/volcano.png"],
             },
         ],
-        themes: [],
         limitations: ["Single cohort."],
-        keyReferences: [{ pmid: "12345678", citation: "Smith 2020", description: "Established FOXP3." }],
     };
 
     async function writeRecord(runId: string, text: string): Promise<void> {
@@ -368,15 +306,15 @@ describe("readRunSynthesis", () => {
         expect(await readRunSynthesis({ workspaceRoot: root, runId: "run-absent" })).toBeNull();
     });
 
-    it("gives null for a record whose findings have no references", async () => {
-        const finding = { ...presentAt(synthesis.findings, 0, "the first finding"), references: undefined };
-        await writeRecord("run-no-refs", JSON.stringify({ ...synthesis, runId: "run-no-refs", findings: [finding] }));
+    it("gives null for a record whose findings have no confirmation", async () => {
+        const finding = { ...presentAt(synthesis.findings, 0, "the first finding"), confirmation: undefined };
+        await writeRecord("run-no-confirm", JSON.stringify({ ...synthesis, runId: "run-no-confirm", findings: [finding] }));
 
-        expect(await readRunSynthesis({ workspaceRoot: root, runId: "run-no-refs" })).toBeNull();
+        expect(await readRunSynthesis({ workspaceRoot: root, runId: "run-no-confirm" })).toBeNull();
     });
 
     it("gives null for a record over the cap", async () => {
-        await writeRecord("run-huge", JSON.stringify({ ...synthesis, runId: "run-huge", overview: "x".repeat(1024 * 1024 + 64) }));
+        await writeRecord("run-huge", JSON.stringify({ ...synthesis, runId: "run-huge", limitations: ["x".repeat(1024 * 1024 + 64)] }));
 
         expect(await readRunSynthesis({ workspaceRoot: root, runId: "run-huge" })).toBeNull();
     });

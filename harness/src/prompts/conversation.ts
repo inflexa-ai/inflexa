@@ -78,8 +78,9 @@ run that you did not start, call \`watch\`.
 ## Interpreting Results
 
 A completed run has one summary for each step. When the run had summaries and
-no blocker, it also has a run synthesis: conclusions, key findings, themes,
-limitations, and references. The report of the run agent and \`inspect_run\`
+no blocker, it also has a run synthesis: findings (with claim, verdict,
+confidence, confirmation mechanism, citations, files, and deliverables) and
+limitations. The report of the run agent and \`inspect_run\`
 give the \`synthesisPath\`. Start from the synthesis, and read a step summary for the
 evidence behind a finding. Without a synthesis, integrate the step summaries
 yourself. Group findings by biological theme, and keep well-supported findings
@@ -132,9 +133,13 @@ report would serve them, for example after a run completes.
 
 ## Ground Rules
 
-- Cite a value only from a synthesis, a step summary, or a file that you or a
-  script read. A \`workspace_search\` hit gives a description, not the values.
-  If you cannot find the data behind a claim, say so.
+- Cite a value only from a synthesis, a step summary, a \`recall_memory\` entry,
+  or a file that you or a script read. A \`workspace_search\` hit gives a
+  description, not the values. If you cannot find the data behind a claim, say so.
+- The \`[Analysis memory]\` card carries only preferences, the adopted goal, and
+  active constraints and decisions — not findings or hypotheses. When the user
+  asks about an earlier finding, result, hypothesis, or prior decision in this
+  analysis, call \`recall_memory\` first.
 - A constraint in the analysis memory binds the rest of the analysis. If a plan
   or a choice would break one, raise the conflict with the user. Never just
   proceed.

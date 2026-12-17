@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import { scopeResource } from "../../auth/types.js";
 import { toThrowable } from "../../lib/result.js";
-import { MEMORY_ENTRY_TYPES, resolveOrgIdOf, type MemoryEntryWithState, type MemoryPort, type ResolveOrgId, type UserPreference } from "../../memory/port.js";
+import { MEMORY_ENTRY_TYPES, type MemoryEntryWithState, type MemoryPort, type UserPreference } from "../../memory/port.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 
 const inputSchema = z.object({
@@ -41,10 +41,7 @@ export type RecallMemoryOutput =
           readonly hits: readonly { readonly score: number; readonly preference: UserPreference }[];
       };
 
-export function createRecallMemoryTool(deps: {
-    readonly memory: MemoryPort;
-    readonly resolveOrgId?: ResolveOrgId;
-}): Tool<z.infer<typeof inputSchema>, RecallMemoryOutput> {
+export function createRecallMemoryTool(deps: { readonly memory: MemoryPort }): Tool<z.infer<typeof inputSchema>, RecallMemoryOutput> {
     return defineTool({
         id: "recall_memory",
         inline: true,
@@ -64,8 +61,8 @@ export function createRecallMemoryTool(deps: {
         },
         execute: async (input, ctx): Promise<Result<RecallMemoryOutput, ToolError>> => {
             if (input.scope === "user") {
-                const orgId = await resolveOrgIdOf(deps.resolveOrgId, ctx.session);
-                if (orgId === undefined) {
+                const orgId = ctx.session.identity.org.trim();
+                if (orgId.length === 0) {
                     return ok({ scope: "user", hits: [] });
                 }
                 const recalled = await deps.memory.recall({

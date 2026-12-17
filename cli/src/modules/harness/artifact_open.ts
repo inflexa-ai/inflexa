@@ -166,7 +166,7 @@ export function readSessionOf(analysisId: string): AgentSession | null {
     }
     if (analysis.value === null) return null;
     return {
-        identity: { user: "local" },
+        identity: { user: "local", org: "local" },
         scope: { kind: "analysis", analysisId, projectId: analysis.value.projectId },
         provenance: { agentId: "artifact-resolve", callPath: ["artifact-resolve"] },
         auth: makeLocalAuth(),

@@ -142,7 +142,7 @@ const RUN_ID = "run-leases";
 
 function sessionOf(analysisId: string): SpawnSession {
     return {
-        identity: { user: "u-1" },
+        identity: { user: "u-1", org: "org-1" },
         scope: { kind: "analysis", analysisId, projectId: "p1" },
         provenance: { agentId: "test-agent", callPath: ["test-agent"] },
         runFrame: { runId: RUN_ID, stepId: "s1" },
@@ -458,7 +458,7 @@ describe("the label gate", () => {
             runCanceler: { cancel: () => Promise.reject(new Error("no run stops in this file")) },
             stopProfile: () => Promise.reject(new Error("no profile stops in this file")),
         });
-        const session = { identity: { user: "u-1" }, scope: { kind: "analysis" as const, analysisId, projectId: "p1" }, auth: makeLocalAuth() };
+        const session = { identity: { user: "u-1", org: "org-1" }, scope: { kind: "analysis" as const, analysisId, projectId: "p1" }, auth: makeLocalAuth() };
         expect(await work.resume(session, RUN_ID)).toEqual({ kind: "resumed", workflows: 1 });
 
         expect(await run.result).toEqual({ kind: "granted", size: SMALL });

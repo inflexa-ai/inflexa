@@ -9,7 +9,7 @@ import { presentFind } from "../../lib/present.js";
 import { ownTarget, refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
 
 const SESSION: AgentSession = {
-    identity: { user: "scan-test" },
+    identity: { user: "scan-test", org: "org-1" },
     scope: { kind: "analysis", analysisId: "a1", projectId: "p1" },
     provenance: { agentId: "scan-test", callPath: [] },
     auth: {},

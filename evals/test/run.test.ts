@@ -81,7 +81,7 @@ describe("turnInputOf", () => {
             "[Project Map]\nProject files, read-only, under /project:\n- /project/src-cohort \"Cohort data\"",
             "[Agent Roster]\nThe agents of this conversation. Each one keeps its context between your messages.\n" +
                 "- run-0193f7a2: run 0193f7a2-0000-7000-8000-000000000001, working, 1 of 3 steps",
-            "[Working Memory]\nThe working memory is empty.",
+            "[Analysis memory]\nNo adopted goal yet.",
         ]);
     });
 
@@ -91,7 +91,7 @@ describe("turnInputOf", () => {
             "Hi",
             "[Analysis Context]\nA treatment study.",
             "[Project Map]\nProject files, read-only, under /project:\n- /project/src-cohort \"Cohort data\"",
-            "[Working Memory]\nThe working memory is empty.",
+            "[Analysis memory]\nNo adopted goal yet.",
         ]);
     });
 });

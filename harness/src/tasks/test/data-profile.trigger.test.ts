@@ -525,7 +525,7 @@ describe("triggerDataProfile: the person of the profile", () => {
 
     function authorizerOf(user: string): DataProfileTriggerDeps["runAuthorizer"] {
         return {
-            authorize: ({ auth, scope, provenance, frame }) => okAsync({ identity: { user }, scope, provenance, runFrame: frame, auth }),
+            authorize: ({ auth, scope, provenance, frame }) => okAsync({ identity: { user, org: "org-1" }, scope, provenance, runFrame: frame, auth }),
             revoke: () => okAsync(undefined),
             revokeByMandateId: () => okAsync(undefined),
             suspend: () => okAsync(undefined),

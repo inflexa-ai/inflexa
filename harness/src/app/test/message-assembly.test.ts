@@ -536,21 +536,23 @@ describe("assembleMessages — context records", () => {
         expect(JSON.stringify(reauthorizeMemoryCards([recallToolMsg], "org-a", "user-2"))).not.toContain("Org A recalled preference");
         expect(JSON.stringify(reauthorizeMemoryCards([recallToolMsg], undefined, "user-1"))).not.toContain("Org A recalled preference");
 
-        // memoryOrgGuard re-authorizes provider-level prompt messages on every dispatch when orgId changes dynamically (e.g., resume).
-        let activeOrg: string | undefined = "org-a";
-        const guardSession = makeSession({
-            user: "user-1",
-            scope: { kind: "analysis", analysisId: "analysis-1", projectId: "proj-1", threadId: "thread-1" },
-        });
-        const guard = memoryOrgGuard({
-            resolveOrgId: () => activeOrg,
-            session: guardSession,
-            userId: "user-1",
-        });
+        // memoryOrgGuard re-authorizes provider-level prompt messages against session.identity.org.
+        const guardSessionOrgA = {
+            ...makeSession({
+                user: "user-1",
+                scope: { kind: "analysis", analysisId: "analysis-1", projectId: "proj-1", threadId: "thread-1" },
+            }),
+            identity: { user: "user-1", org: "org-a" },
+        };
+        const guardSessionOrgB = { ...guardSessionOrgA, identity: { user: "user-1", org: "org-b" } };
         const scripted = scriptedModel([reply([text("first")]), reply([text("second")])]);
-        const wrapped = wrapLanguageModel({
-            model: scripted.provider.bind({ session: guardSession, live: false }).model,
-            middleware: guard,
+        const wrappedOrgA = wrapLanguageModel({
+            model: scripted.provider.bind({ session: guardSessionOrgA, live: false }).model,
+            middleware: memoryOrgGuard({ session: guardSessionOrgA, userId: "user-1" }),
+        });
+        const wrappedOrgB = wrapLanguageModel({
+            model: scripted.provider.bind({ session: guardSessionOrgB, live: false }).model,
+            middleware: memoryOrgGuard({ session: guardSessionOrgB, userId: "user-1" }),
         });
         const basePrompt = [
             {
@@ -583,12 +585,11 @@ describe("assembleMessages — context records", () => {
                 ],
             },
         ];
-        await wrapped.doStream({ prompt: basePrompt });
+        await wrappedOrgA.doStream({ prompt: basePrompt });
         expect(JSON.stringify(scripted.calls[0]?.prompt)).toContain("Live Org A pref");
         expect(JSON.stringify(scripted.calls[0]?.prompt)).toContain("Recalled Org A pref");
 
-        activeOrg = "org-b";
-        await wrapped.doStream({ prompt: basePrompt });
+        await wrappedOrgB.doStream({ prompt: basePrompt });
         expect(JSON.stringify(scripted.calls[1]?.prompt)).not.toContain("Live Org A pref");
         expect(JSON.stringify(scripted.calls[1]?.prompt)).not.toContain("Recalled Org A pref");
     });

@@ -23,7 +23,7 @@ The harness MUST declare one `MemoryPort` interface with four operations: `write
 
 ### Requirement: User preferences are strictly isolated by organization
 
-User preferences MUST live in the `user` scope keyed by `(orgId, userId)`. Every write, recall, turn read, and `about-me` view read MUST filter by both `orgId` and `userId` and MUST never cross organizations or users. When `resolveOrgId` is unbound or empty, user-scope reads MUST return empty and writes MUST reject with `org_required`. Replayed `memory-card` messages MUST strip `Your preferences:` when the live `orgId` differs.
+User preferences MUST live in the `user` scope keyed by `(identity.org, identity.user)`. Every write, recall, turn read, and `about-me` view read MUST filter by both `orgId` and `userId` and MUST never cross organizations or users. Local hosts (CLI) set `identity.org` to `"local"`. When `orgId` is empty, user-scope reads MUST return empty and writes MUST reject with `org_required`. Replayed `memory-card` messages and `recall_memory` user-scope results MUST strip/redact preferences when the live `(orgId, userId)` differs.
 
 #### Scenario: Preferences never cross organizations
 
@@ -31,9 +31,9 @@ User preferences MUST live in the `user` scope keyed by `(orgId, userId)`. Every
 - **WHEN** `readTurn`, `recall`, or `readView("about-me")` runs for `(org-b, u1)`
 - **THEN** the preference from `org-a` is not returned
 
-#### Scenario: Missing organization scope fails closed
+#### Scenario: Empty organization scope fails closed
 
-- **GIVEN** `resolveOrgId` is absent or returns `undefined`
+- **GIVEN** a session or write with an empty `orgId`
 - **WHEN** a write targets the `user` scope
 - **THEN** the write is rejected with `org_required` and nothing is stored
 
@@ -61,7 +61,7 @@ Analysis memory MUST store immutable entries with `id`, monotonic `seq`, `type`,
 
 ### Requirement: Entry links are typed and validated within one analysis
 
-Link relations MUST be `supports`, `supersedes`, `refutes`, `answers`, `serves_goal`, `refines`, `drops`, `duplicates`, `from_run`, and `quote_turn`. Every entry-to-entry link MUST reference an existing entry in the same analysis, and any unknown or cross-analysis target MUST reject the write with `unknown_link_target`.
+Link relations MUST be `supports`, `supersedes`, `refutes`, `answers`, `serves_goal`, `refines`, `drops`, `duplicates`, `from_run`, `quote_turn`, `file`, `deliverable`, and `cites`. Every entry-to-entry link MUST reference an existing entry in the same analysis, and any unknown or cross-analysis target MUST reject the write with `unknown_link_target`. External reference links (`file`, `deliverable`, `cites`) MUST attach backing files, deliverables, and citations to finding entries so Evidence and Results views can show what confirms a finding.
 
 #### Scenario: Unknown link target is rejected
 
@@ -128,7 +128,7 @@ A finding MUST derive as confirmed only when it is `active`, carries no `duplica
 
 ### Requirement: Run synthesis folds automatically into analysis memory
 
-When `write` receives `{ kind: "run-ended", runId }`, the module MUST read `runs/{runId}/synthesis.json`, fold findings and limitations against active entries via one small-model call, enforce deterministic post-rules (duplicate links, confidence-gated supersedes, contested refutes, at most 3 open questions, caveats from all limitations), and deduplicate via `callKey`. On model failure, it MUST still append findings as `new` and limitations as `caveat`.
+Run synthesis is structured for extraction (not shown directly to a person) and MUST carry only `runId`, `findings` (each with `stepId`, `title`, `description`, `verdict`, `confidence`, `confirmation`, `references`, `files`, and `deliverables`), and `limitations` for both plan and ad hoc runs. When `write` receives `{ kind: "run-ended", runId }`, the module MUST read `runs/{runId}/synthesis.json` (or use the passed `synthesis`), fold findings and limitations against active entries via one small-model call that only places and links entries and extracts open questions, copy the finding claim, verdict, confidence, confirmation, and `from_run`, `file`, `deliverable`, and `cites` links deterministically by code, enforce deterministic post-rules (duplicate links, confidence-gated supersedes, contested refutes, at most 3 open questions, caveats from all limitations), and deduplicate via `callKey`. On model failure, it MUST still append findings as `new` and limitations as `caveat`.
 
 #### Scenario: Completed run synthesis folds into typed entries
 
@@ -241,3 +241,7 @@ Observation-log compaction MUST remain the memory of one chat without changing i
 - **GIVEN** the silent extraction model call fails during compaction
 - **WHEN** the compaction pass completes
 - **THEN** the observation marker is still appended, a warning is logged, and the turn continues
+
+### Requirement: Memory module emits OpenTelemetry metrics
+
+The memory module MUST emit OpenTelemetry metrics on the `cortex.harness.memory` meter: `cortex.harness.memory.entries_written` (by `type` and `origin`), `cortex.harness.memory.fold.calls` and `cortex.harness.memory.fold.duration` (by `result`: `model`, `fallback`, or `skipped`), `cortex.harness.memory.recall.calls` and `cortex.harness.memory.recall.hits` (by `scope`), and `cortex.harness.memory.turn.injected_chars` (by `kind`: `card` or `delta`).

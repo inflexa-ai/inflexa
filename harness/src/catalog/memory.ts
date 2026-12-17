@@ -135,7 +135,7 @@ export function equipmentOf(
 
 /** The session of a test that reads a catalog. */
 export function testCatalogSession(analysisId = "analysis-1", userId = "user-1"): CatalogSession {
-    return { identity: { user: userId }, scope: { kind: "analysis", analysisId, projectId: "project-1" }, auth: {} };
+    return { identity: { user: userId, org: "org-1" }, scope: { kind: "analysis", analysisId, projectId: "project-1" }, auth: {} };
 }
 
 /** The turn of a test that builds a chat agent. */

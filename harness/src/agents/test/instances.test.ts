@@ -279,7 +279,7 @@ describe("the planner instance", () => {
         const scope = await conversation();
         const turnDeps = { pool, resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) };
         const session = {
-            identity: { user: "u-1" },
+            identity: { user: "u-1", org: "org-1" },
             scope: { kind: "analysis", analysisId: scope.analysisId, projectId: "project-1" },
             auth: makeLocalAuth(),
         } as const;

@@ -13,7 +13,7 @@ export type TestSpawn = Omit<SandboxSpec, "readMounts"> & {
 
 export function spawnSession(ids: { readonly analysisId: string; readonly runId: string; readonly stepId: string }): SpawnSession {
     return {
-        identity: { user: "u-test" },
+        identity: { user: "u-test", org: "org-test" },
         scope: { kind: "analysis", analysisId: ids.analysisId, projectId: "p1" },
         provenance: { agentId: "test-agent", callPath: ["test-agent"] },
         runFrame: { runId: ids.runId, stepId: ids.stepId },

@@ -17,7 +17,7 @@ export function createLocalRunAuthorizer(): RunAuthorizer {
     return {
         authorize({ auth, scope, provenance, frame }: AuthorizeRunInput) {
             const runSession: RunSession = {
-                identity: { user: "local" },
+                identity: { user: "local", org: "local" },
                 scope,
                 provenance,
                 runFrame: frame,

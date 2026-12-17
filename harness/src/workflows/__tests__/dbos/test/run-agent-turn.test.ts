@@ -164,7 +164,7 @@ async function runOf(brief: RunnerBrief, options: { readonly synthesisEnabled?: 
         synthesisEnabled: options.synthesisEnabled ?? true,
         runMode: options.runMode,
         runSession: {
-            identity: { user: "u-1" },
+            identity: { user: "u-1", org: "org-1" },
             scope: { kind: "analysis", analysisId, projectId: "p1", threadId: chat },
             provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
             runFrame: { runId },
@@ -610,12 +610,8 @@ describe("the outcome of a run agent", () => {
         await writeFile(summaryPath, "# T2S1\n\n- 42 DE genes at FDR 0.05.");
         await stepsEnded(run, ["T2S1"]);
         const synthesis = {
-            overview: "Treatment changes 42 genes.",
-            conclusions: "The response is modest.",
             findings: [],
-            themes: [],
             limitations: ["One batch."],
-            keyReferences: [],
         };
 
         await DBOS.retrieveWorkflow(await wakeTurn(run, [callTools(toolCall("s1", "submit", { synthesis }))])).getResult();
@@ -629,7 +625,7 @@ describe("the outcome of a run agent", () => {
             [run.analysisId],
         );
         expect(rows).toMatchObject([{ type: "synthesis", entry: `runs/${run.runId}/synthesis.json`, project_id: "p1", owner_kind: "run", run_id: run.runId }]);
-        expect(rows[0]?.description).toContain("Treatment changes 42 genes.");
+        expect(rows[0]?.description).toContain("One batch.");
     });
 
     it("gives a turn with no outcome after the steps ended its salvage, then sends failed", async () => {
@@ -684,22 +680,20 @@ describe("the outcome of a run agent", () => {
         await writeFile(summaryPath, "# T2S1\n\n- STAT1 is elevated 2.4-fold (FDR 0.004) in responders.");
         await putRunItem(run, "run.steps.ended", { completed: ["T2S1"], failed: [], synthesis: true, runMode: "adhoc", summaries: true, methods: "" });
         const synthesis = {
-            overview: "Ad hoc STAT1 check confirms elevation in responders.",
-            conclusions: "STAT1 is significantly upregulated in responder samples.",
             findings: [
                 {
                     title: "STAT1 elevated in responders",
                     description: "STAT1 increases 2.4-fold (FDR 0.004) across responder samples.",
+                    verdict: "supported" as const,
                     confidence: "high" as const,
-                    noveltyStatus: "novel" as const,
-                    literatureInterpretation: "Consistent with interferon activation.",
+                    confirmation: "DESeq2 FDR 0.004 in responder contrast",
                     stepId: "T2S1",
                     references: [],
+                    files: ["runs/r1/T2S1/output/de.tsv"],
+                    deliverables: ["runs/r1/T2S1/output/stat1.png"],
                 },
             ],
-            themes: [],
             limitations: ["Single ad hoc contrast."],
-            keyReferences: [],
         };
 
         await DBOS.retrieveWorkflow(await wakeTurn(run, [callTools(toolCall("s1", "submit", { synthesis }))])).getResult();

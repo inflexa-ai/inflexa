@@ -306,7 +306,7 @@ function makeProvider(usage: ChatUsage | undefined): ChatProvider {
 
 function makeRunSession(): SpawnSession {
     return {
-        identity: { user: "u-1" },
+        identity: { user: "u-1", org: "org-1" },
         scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1" },
         provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
         runFrame: { runId: USAGE_RUN_ID, stepId: USAGE_STEP_ID },

@@ -20,7 +20,8 @@ import type { ObserverModel } from "../loop/compaction.js";
 import { continueLoop, finalText } from "../loop/run-loop.js";
 import type { AgentDefinition } from "../loop/types.js";
 import type { RunSynthesis } from "../schemas/run-synthesis.js";
-import type { MemoryAuthor, MemoryEntryWithState, MemoryLink } from "./port.js";
+import { recordMemoryFold, type MemoryFoldResult } from "./metrics.js";
+import type { MemoryAuthor, MemoryEntryWithState, MemoryFindingVerdict, MemoryLink } from "./port.js";
 
 export const MAX_FOLD_OPEN_QUESTIONS = 3;
 
@@ -77,6 +78,7 @@ export type FoldedEntryDraft = {
     readonly title?: string;
     readonly text: string;
     readonly confidence: "high" | "medium" | "low";
+    readonly verdict?: MemoryFindingVerdict;
     readonly origin: "synthesis";
     readonly author: MemoryAuthor;
     readonly links: readonly MemoryLink[];
@@ -135,8 +137,12 @@ function buildFoldPayload(active: readonly MemoryEntryWithState[], synthesis: Ru
         k,
         title: finding.title,
         description: finding.description.slice(0, 450),
+        verdict: finding.verdict,
         confidence: finding.confidence,
-        novelty: finding.noveltyStatus,
+        confirmation: finding.confirmation.slice(0, 200),
+        citations: finding.references.map((r) => `pmid:${r.pmid} (${r.concordance})`),
+        files: finding.files,
+        deliverables: finding.deliverables,
         step: finding.stepId,
     }));
     const limitations = synthesis.limitations.map((text, i) => ({
@@ -171,12 +177,17 @@ export async function foldRunSynthesis(
     },
 ): Promise<FoldedEntryDraft[]> {
     const { runId, synthesis, activeEntries, author, session } = args;
-    if (synthesis.findings.length === 0 && synthesis.limitations.length === 0) return [];
+    const startMs = performance.now();
+    if (synthesis.findings.length === 0 && synthesis.limitations.length === 0) {
+        recordMemoryFold("skipped", performance.now() - startMs);
+        return [];
+    }
 
     const logger = (deps.logger ?? createNoopLogger()).named("memory.fold").with({ runId });
     const mintId = deps.newId ?? (() => `mem_${randomUUID().slice(0, 12)}`);
 
     let parsed: FoldResponse = emptyFoldResponse();
+    let foldResult: MemoryFoldResult = "fallback";
     if (deps.observer !== undefined && session !== undefined) {
         try {
             const payload = buildFoldPayload(activeEntries, synthesis);
@@ -205,6 +216,7 @@ export async function foldRunSynthesis(
                 const candidate = parseJsonObject(text, FoldResponseSchema);
                 if (candidate.success) {
                     parsed = candidate.data;
+                    foldResult = "model";
                 } else {
                     logger.warn("run synthesis fold output failed schema validation; using deterministic append", {
                         issues: candidate.error.issues.map((i) => i.message),
@@ -217,6 +229,7 @@ export async function foldRunSynthesis(
             logger.warn("run synthesis fold model call failed; using deterministic append", logger.errorFields(cause));
         }
     }
+    recordMemoryFold(foldResult, performance.now() - startMs);
 
     const activeById = new Map<string, MemoryEntryWithState>();
     for (const entry of activeEntries) {
@@ -281,13 +294,31 @@ export async function foldRunSynthesis(
         for (const extraAnswerId of answeredByFinding.get(k) ?? []) {
             addLink("answers", extraAnswerId);
         }
+        // Data from the synthesis goes into the entry and its links by code, never through the fold model.
+        for (const ref of finding.references) {
+            const pmid = ref.pmid.trim();
+            if (pmid.length > 0) addLink("cites", `pmid:${pmid}`);
+        }
+        for (const filePath of finding.files) {
+            const trimmed = filePath.trim();
+            if (trimmed.length > 0) addLink("file", trimmed);
+        }
+        for (const deliverablePath of finding.deliverables) {
+            const trimmed = deliverablePath.trim();
+            if (trimmed.length > 0) addLink("deliverable", trimmed);
+        }
+
+        const confirmation = finding.confirmation.trim();
+        const description = finding.description.trim();
+        const text = confirmation.length > 0 && !description.includes(confirmation) ? `${description} (Confirmed by: ${confirmation})` : description;
 
         drafts.push({
             id: mintId(),
             type: "finding",
             title: finding.title,
-            text: finding.description,
+            text,
             confidence: finding.confidence,
+            verdict: finding.verdict,
             origin: "synthesis",
             author: { ...author, runId, stepId: finding.stepId },
             links,

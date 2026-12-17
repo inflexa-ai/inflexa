@@ -217,7 +217,7 @@ const parent = DBOS.registerWorkflow(
                 agentByStepId: Object.fromEntries(current.stepIds.map((id) => [id, AGENT_ID])),
                 synthesisEnabled: false,
                 runSession: {
-                    identity: { user: "u-1" },
+                    identity: { user: "u-1", org: "org-1" },
                     scope: { kind: "analysis", analysisId: input.analysisId, projectId: "p1" },
                     provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
                     runFrame: { runId },
@@ -326,7 +326,7 @@ async function analysisStatus(analysisId: string): Promise<string | undefined> {
 }
 
 function sessionOf(analysisId: string): Parameters<ReturnType<typeof createWork>["resume"]>[0] {
-    return { identity: { user: "u-1" }, scope: { kind: "analysis", analysisId, projectId: "p1" }, auth: makeLocalAuth() };
+    return { identity: { user: "u-1", org: "org-1" }, scope: { kind: "analysis", analysisId, projectId: "p1" }, auth: makeLocalAuth() };
 }
 
 async function resume(current: RunCase, runId: string): Promise<void> {
@@ -385,7 +385,7 @@ describe("the pause of a run", () => {
         expect(current.ends).toEqual([]);
 
         // Only the launcher resumes a run: a second person is refused, and the step still waits.
-        const other = { ...sessionOf(current.analysisId), identity: { user: "u-2" } };
+        const other = { ...sessionOf(current.analysisId), identity: { user: "u-2", org: "org-1" } };
         expect(await createWork({ pool: rig.pool, ...WORK_DEPS }).resume(other, runId)).toEqual({
             kind: "refused",
             reason: "only the person who launched the run resumes it",

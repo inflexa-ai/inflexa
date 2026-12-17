@@ -30,7 +30,7 @@ if (DBOS.isInitialized()) {
 }
 
 const session: AgentSession = {
-    identity: { user: "tester" },
+    identity: { user: "tester", org: "org-1" },
     scope: { kind: "analysis", analysisId: "analysis-1", projectId: "p1" },
     provenance: { agentId: "cancel-route", callPath: ["cancel-route"] },
     auth: {},

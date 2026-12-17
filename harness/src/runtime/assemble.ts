@@ -68,7 +68,7 @@ import { createCitationResolver, type CitationResolverConfig } from "../citation
 import type { CitationResolver } from "../citations/types.js";
 import type { AgentSession } from "../auth/types.js";
 import { createThreadStore } from "../memory/thread-store.js";
-import type { MemoryPort, ResolveOrgId } from "../memory/port.js";
+import type { MemoryPort } from "../memory/port.js";
 import { createPostgresMemory } from "../memory/postgres-memory.js";
 import { createArtifactReadStore, createProductionResolver, type OpenArtifact } from "../report-model/production-resolver.js";
 import { configureHostWorkers } from "../lib/host-workers.js";
@@ -168,7 +168,6 @@ export type ConversationAssemblyDeps = Omit<
     | "runModels"
     | "runAgent"
     | "memory"
-    | "resolveOrgId"
 > & {
     /** The web-search engine of the host. The `web-search` connector uses it when its settings name no endpoint. */
     readonly webSearch?: WebSearchEngine;
@@ -333,8 +332,6 @@ export type CoreRuntimeDeps = {
     readonly runAskFallbackSeconds?: number;
     /** Optional swappable memory port realization. Omitted defaults to `createPostgresMemory`. */
     readonly memory?: MemoryPort;
-    /** Optional organization id resolver for user-in-organization preference memory. Unbound fails closed. */
-    readonly resolveOrgId?: ResolveOrgId;
 };
 
 /**
@@ -731,7 +728,6 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         resolveProjectView: deps.resolveProjectView,
         runAgent: runAgentDeps,
         memory,
-        resolveOrgId: deps.resolveOrgId,
     });
 
     // The report agent is a singleton over the conversation deps, the same way the
@@ -831,7 +827,6 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         runAgentTurns,
         moveFileIndexToScope: fileIndexMove.moveToScope,
         memory,
-        resolveOrgId: deps.resolveOrgId,
     });
 
     threadWaker.wake = wakeThread;

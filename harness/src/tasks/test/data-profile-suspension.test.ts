@@ -75,7 +75,7 @@ function statementPool(): { pool: Querier & Connectable; statements: Array<{ tex
 
 function runSession(analysisId = ANALYSIS_ID): RunSession {
     return {
-        identity: { user: "u-1" },
+        identity: { user: "u-1", org: "org-1" },
         scope: { kind: "analysis", analysisId, projectId: "p1" },
         provenance: { agentId: "data-profiler", callPath: ["data-profiler"] },
         runFrame: { runId: "data-profile", stepId: "profile" },

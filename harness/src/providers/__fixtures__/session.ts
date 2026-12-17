@@ -11,6 +11,7 @@ import type { AuthContext, RequestSession, Scope } from "../../auth/types.js";
 
 export type SessionOverrides = {
     user?: string;
+    org?: string;
     scope?: Scope;
     agentId?: string;
     callPath?: readonly string[];
@@ -20,7 +21,7 @@ export type SessionOverrides = {
 /** Build a fully-populated harness `RequestSession` for tests, with per-field overrides. */
 export function makeSession(overrides: SessionOverrides = {}): RequestSession {
     return {
-        identity: { user: overrides.user ?? "user-001" },
+        identity: { user: overrides.user ?? "user-001", org: overrides.org ?? "org-001" },
         scope: overrides.scope ?? { kind: "analysis", analysisId: "analysis-001", projectId: "p1" },
         provenance: {
             agentId: overrides.agentId ?? "conversation-agent",

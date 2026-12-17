@@ -4,13 +4,23 @@ import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError,
 import type { Querier } from "../state/db.js";
 import { presentFirst } from "../lib/present.js";
 import { HARNESS_PROVIDER_NAMESPACE, SYNTHETIC_MESSAGE_KEY } from "./ai-sdk-message-storage.js";
-import type { MemoryAuthor, MemoryConfidence, MemoryEntry, MemoryEntryOrigin, MemoryEntryType, MemoryLink, UserPreference } from "./port.js";
+import type {
+    MemoryAuthor,
+    MemoryConfidence,
+    MemoryEntry,
+    MemoryEntryOrigin,
+    MemoryEntryType,
+    MemoryFindingVerdict,
+    MemoryLink,
+    UserPreference,
+} from "./port.js";
 
 export type NewAnalysisEntryRow = {
     readonly id: string;
     readonly type: MemoryEntryType;
     readonly title?: string;
     readonly text: string;
+    readonly verdict?: MemoryFindingVerdict;
     readonly confidence: MemoryConfidence;
     readonly origin: MemoryEntryOrigin;
     readonly author: MemoryAuthor;
@@ -97,6 +107,7 @@ type AnalysisLink = MemoryLink & {
     readonly source_id: string;
     readonly position: number;
     readonly earlier: boolean;
+    readonly blank_target: boolean;
     readonly thread_id?: string;
     readonly message_seq?: string;
 };
@@ -112,6 +123,7 @@ function analysisLinksOf(entries: readonly NewAnalysisEntryRow[]): AnalysisLink[
                 source_id: entry.id,
                 position: links.length,
                 earlier: earlierIds.has(link.target),
+                blank_target: link.target.trim().length === 0,
                 thread_id: quote?.threadId,
                 message_seq: quote?.seq,
             });
@@ -153,9 +165,9 @@ function validateAnalysisLinks(
     return tryQuery("memory.appendAnalysisEntries.validateLinks", async () => {
         const { rows } = await client.query<MemoryLink>(
             `SELECT l.relation, l.target
-             FROM jsonb_to_recordset($2::jsonb) AS l(relation text, target text, position int, earlier boolean, thread_id text, message_seq bigint)
-             WHERE CASE l.relation
-                 WHEN 'quote_turn' THEN NOT EXISTS (
+             FROM jsonb_to_recordset($2::jsonb) AS l(relation text, target text, position int, earlier boolean, blank_target boolean, thread_id text, message_seq bigint)
+             WHERE CASE
+                 WHEN l.relation = 'quote_turn' THEN NOT EXISTS (
                      SELECT FROM cortex_analysis_threads t
                      JOIN messages m ON m.thread_id = t.thread_id
                      WHERE t.analysis_id = $1 AND t.thread_id = l.thread_id AND m.seq = l.message_seq AND ${GENUINE_USER_MESSAGE}
@@ -177,9 +189,10 @@ function validateAnalysisLinks(
                              AND m.display_envelope->'messages' @> jsonb_build_array(jsonb_build_object('role', 'user', 'id', quoted.message_id))
                        ) END
                  )
-                 WHEN 'from_run' THEN $3 AND NOT EXISTS (
+                 WHEN l.relation = 'from_run' THEN $3 AND NOT EXISTS (
                      SELECT FROM cortex_runs r WHERE r.run_id = l.target AND r.analysis_id = $1
                  )
+                 WHEN l.relation IN ('file', 'deliverable', 'cites') THEN l.blank_target
                  ELSE NOT l.earlier AND NOT EXISTS (
                      SELECT FROM cortex_memory_entries e WHERE e.analysis_id = $1 AND e.id = l.target
                  )
@@ -204,11 +217,12 @@ function insertAnalysisEntries(
 ): ResultAsync<AppendAnalysisEntriesResult, DbError> {
     const entryIds = entries.map((entry) => entry.id);
     if (entries.length === 0 && callKey === undefined) return okAsync({ kind: "ok", entryIds, replayed: false });
-    const data = entries.map(({ author, id, type, title, text, confidence, origin }, position) => ({
+    const data = entries.map(({ author, id, type, title, text, verdict, confidence, origin }, position) => ({
         id,
         type,
         title,
         text,
+        verdict,
         confidence,
         origin,
         position,
@@ -222,17 +236,18 @@ function insertAnalysisEntries(
         await client.query(
             `WITH entries AS (
                  INSERT INTO cortex_memory_entries
-                     (id, analysis_id, type, title, text, confidence, origin, author_kind, author_id, author_chat_id, author_run_id, author_step_id)
-                 SELECT id, $1, type, title, text, confidence, origin, author_kind, author_id, author_chat_id, author_run_id, author_step_id
+                     (id, analysis_id, type, title, text, verdict, confidence, origin, author_kind, author_id, author_chat_id, author_run_id, author_step_id)
+                 SELECT id, $1, type, title, text, verdict, confidence, origin, author_kind, author_id, author_chat_id, author_run_id, author_step_id
                  FROM jsonb_to_recordset($2::jsonb) AS e(
-                     id text, type text, title text, text text, confidence text, origin text, position int,
+                     id text, type text, title text, text text, verdict text, confidence text, origin text, position int,
                      author_kind text, author_id text, author_chat_id text, author_run_id text, author_step_id text
                  )
                  ORDER BY position
                  RETURNING id
              ), links AS (
                  INSERT INTO cortex_memory_links (analysis_id, source_id, relation, target, target_entry_id)
-                 SELECT $1, l.source_id, l.relation, l.target, CASE WHEN l.relation IN ('from_run', 'quote_turn') THEN NULL ELSE l.target END
+                 SELECT $1, l.source_id, l.relation, l.target,
+                        CASE WHEN l.relation IN ('from_run', 'quote_turn', 'file', 'deliverable', 'cites') THEN NULL ELSE l.target END
                  FROM jsonb_to_recordset($3::jsonb) AS l(source_id text, relation text, target text, position int)
                  JOIN entries e ON e.id = l.source_id
                  ORDER BY l.position
@@ -293,6 +308,7 @@ type EntryRow = AuthorRow & {
     readonly type: MemoryEntryType;
     readonly title: string | null;
     readonly text: string;
+    readonly verdict: MemoryFindingVerdict | null;
     readonly confidence: MemoryConfidence;
     readonly origin: MemoryEntryOrigin;
     readonly created_at: Date;
@@ -319,7 +335,7 @@ export function loadAnalysisEntries(pool: Querier, analysisId: string, opts?: { 
                  UNION ALL
                  SELECT e.* FROM linked_sources l JOIN cortex_memory_entries e ON e.analysis_id = $1 AND e.id = l.source_id
              )
-             SELECT e.id, e.seq::text, e.type, e.title, e.text, e.confidence, e.origin, e.author_kind, e.author_id,
+             SELECT e.id, e.seq::text, e.type, e.title, e.text, e.verdict, e.confidence, e.origin, e.author_kind, e.author_id,
                     e.author_chat_id, e.author_run_id, e.author_step_id, e.created_at, COALESCE(links.items, '[]'::jsonb) AS links
              FROM included e
              CROSS JOIN LATERAL (
@@ -335,6 +351,7 @@ export function loadAnalysisEntries(pool: Querier, analysisId: string, opts?: { 
             type: entry.type,
             title: entry.title ?? undefined,
             text: entry.text,
+            verdict: entry.verdict ?? undefined,
             confidence: entry.confidence,
             origin: entry.origin,
             author: authorOf(entry),
