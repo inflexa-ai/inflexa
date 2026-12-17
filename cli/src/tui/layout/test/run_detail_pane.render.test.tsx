@@ -1,0 +1,272 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { parseColor } from "@opentui/core";
+import { testRender } from "@opentui/solid";
+import { errAsync, okAsync } from "neverthrow";
+
+import type { PausedWork } from "../../../api/paused_work.ts";
+import type { RunDetail } from "../../../api/runs.ts";
+import type { ClientError } from "../../../client/api.ts";
+import { DEFAULT_THEME_ID, GLYPHS, themes } from "../../../lib/design_system.ts";
+import { spanFg } from "../../../test_support/tui.ts";
+import { setTheme } from "../../theme.ts";
+import { groupRunSteps, joinRunSteps, RunDetailPane, type RunDetailOpts } from "../run_detail_pane.tsx";
+
+const LIGHT = "github-light";
+
+function sampleRunDetail(over: Partial<RunDetail> = {}): RunDetail {
+    return {
+        runId: "run-12345678",
+        threadId: "t1",
+        planId: "plan-1",
+        workflowId: "run-12345678",
+        workflowName: "executeAnalysis",
+        planTitle: "Differential expression",
+        status: "running",
+        startedAt: "2026-12-17T10:00:00.000Z",
+        completedAt: null,
+        error: null,
+        plan: {
+            planId: "plan-1",
+            steps: [
+                { id: "s1", name: "Quality control", agent: "analyst", level: 0, dependsOn: [] },
+                { id: "s2", name: "DESeq2 contrast", agent: "analyst", level: 1, dependsOn: ["s1"] },
+                { id: "s3", name: "Pathway enrichment", agent: "analyst", level: 2, dependsOn: ["s2"] },
+                { id: "s4", name: "Synthesis report", agent: "analyst", level: 3, dependsOn: ["s3"] },
+            ],
+        },
+        steps: [
+            {
+                stepId: "s1",
+                agentId: "analyst",
+                status: "completed",
+                startedAt: "2026-12-17T10:00:00.000Z",
+                completedAt: "2026-12-17T10:00:20.000Z",
+                durationMs: 20_000,
+                error: null,
+                attempts: 1,
+                blockedReason: null,
+            },
+            {
+                stepId: "s2",
+                agentId: "analyst",
+                status: "running",
+                startedAt: "2026-12-17T10:00:21.000Z",
+                completedAt: null,
+                durationMs: null,
+                error: null,
+                attempts: 1,
+                blockedReason: null,
+                usage: { calls: 2, inputTokens: 4000, outputTokens: 800, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, reasoningTokens: 0 },
+            },
+            {
+                stepId: "s3",
+                agentId: "analyst",
+                status: "blocked",
+                startedAt: "2026-12-17T10:00:25.000Z",
+                completedAt: null,
+                durationMs: null,
+                error: null,
+                attempts: 2,
+                blockedReason: "Missing gene-set file",
+            },
+        ],
+        unattributedUsage: null,
+        ...over,
+    };
+}
+
+function makeOpts(over: Partial<RunDetailOpts> = {}): RunDetailOpts {
+    return {
+        loadRuns: () => okAsync({ runs: [], total: 0, page: 0, perPage: 20, hasMore: false }),
+        loadRun: () => okAsync(sampleRunDetail()),
+        loadMethods: () =>
+            okAsync({
+                steps: [
+                    {
+                        stepId: "s2",
+                        methods: {
+                            templates: [{ id: "deseq2", version: "1", label: "DESeq2 Wald", script: "tpl-deseq2.R" }],
+                            claims: [{ id: "R-28@d560", title: "Use Wald test for pairwise contrasts" }],
+                            sources: [],
+                        },
+                    },
+                ],
+            }),
+        loadDecisions: () => okAsync({ decisions: [] }),
+        loadArtifacts: () =>
+            okAsync({
+                artifacts: [
+                    {
+                        path: "runs/run-12345678/deseq2_results.csv",
+                        absolutePath: "/ws/runs/run-12345678/deseq2_results.csv",
+                        size: 2048,
+                        fileType: "text/csv",
+                        kind: "table",
+                        language: "csv",
+                        role: "step_output",
+                        ownerKind: "run",
+                        runId: "run-12345678",
+                        stepId: "s2",
+                        threadId: null,
+                        createdAt: "2026-12-17T10:00:30.000Z",
+                        template: null,
+                    },
+                ],
+                total: 1,
+                page: 0,
+                perPage: 20,
+                hasMore: false,
+                extensionCounts: [],
+            }),
+        streamRun: () => okAsync((async function* () {})()),
+        cancelRun: () =>
+            okAsync({
+                runId: "run-12345678",
+                workflowId: "run-12345678",
+                outcome: "canceled",
+                finalStatus: "canceled",
+                converged: { steps: true, charge: true, mandate: true },
+            }),
+        resumePaused: () => okAsync({ workId: "run-12345678", workflows: 1 }),
+        holdPaused: () => okAsync({ workId: "run-12345678", workflows: 1 }),
+        answerAsk: () => okAsync({ kind: "applied", text: "ok" }),
+        pausedOf: () => undefined,
+        refreshPauses: () => Promise.resolve([]),
+        openFile: () => undefined,
+        notify: () => undefined,
+        ...over,
+    };
+}
+
+describe("joinRunSteps and groupRunSteps", () => {
+    test("joins plan step names onto runtime rows and groups into Active, Failed & blocked, Queued, Completed", () => {
+        const joined = joinRunSteps(sampleRunDetail());
+        expect(joined.map((s) => [s.stepId, s.name, s.status])).toEqual([
+            ["s1", "Quality control", "completed"],
+            ["s2", "DESeq2 contrast", "running"],
+            ["s3", "Pathway enrichment", "blocked"],
+            ["s4", "Synthesis report", "pending"],
+        ]);
+
+        const groups = groupRunSteps(joined);
+        expect(groups.map((g) => [g.key, g.steps.map((s) => s.stepId)])).toEqual([
+            ["active", ["s2"]],
+            ["attention", ["s3"]],
+            ["queued", ["s4"]],
+            ["completed", ["s1"]],
+        ]);
+    });
+});
+
+describe("RunDetailPane", () => {
+    afterEach(() => setTheme(DEFAULT_THEME_ID));
+
+    test("shows Active and Failed & blocked open, collapses Completed by default, and renders selected step methods and files", async () => {
+        setTheme(LIGHT);
+        const setup = await testRender(
+            () => (
+                <RunDetailPane
+                    analysisId="a1"
+                    runId="run-12345678"
+                    onConfirmCancel={() => undefined}
+                    onDiagnoseInChat={() => undefined}
+                    onReference={() => undefined}
+                    opts={makeOpts()}
+                />
+            ),
+            { width: 95, height: 32 },
+        );
+        try {
+            await Promise.sleep(20);
+            await setup.renderOnce();
+            const frame = setup.captureCharFrame();
+            expect(frame).toContain("Differential expression");
+            expect(frame).toContain("Active (1)");
+            expect(frame).toContain("DESeq2 contrast");
+            expect(frame).toContain("Failed & blocked (1)");
+            expect(frame).toContain("Pathway enrichment");
+            // Completed group is collapsed by default.
+            expect(frame).toContain(`${GLYPHS.triangleRight} Completed (1)`);
+            expect(frame).not.toContain("Quality control");
+            // Selected step methods & files visible; logs & usage collapsed.
+            expect(frame).toContain("DESeq2 Wald");
+            expect(frame).toContain("runs/run-12345678/deseq2_results.csv");
+            expect(frame).toContain(`${GLYPHS.triangleRight} [l] Logs (0)`);
+            expect(frame).toContain(`${GLYPHS.triangleRight} [u] Usage`);
+            expect(frame).toContain("[c] Cancel");
+            const titleFg = spanFg(setup, "Differential expression");
+            expect(titleFg && parseColor(themes[LIGHT].colors.fg).equals(titleFg)).toBe(true);
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test("surfaces Resume and Hold when paused, and Diagnose / Retry in chat on failed runs", async () => {
+        const pausedWork: PausedWork = {
+            kind: "run",
+            workId: "run-12345678",
+            analysisId: "a1",
+            userId: "local",
+            waiting: [
+                {
+                    workflowId: "wf-1",
+                    state: "paused",
+                    cause: { kind: "outage" },
+                    pausedAt: "2026-12-17T10:01:00.000Z",
+                    attempt: 1,
+                },
+            ],
+        };
+        const setup = await testRender(
+            () => (
+                <RunDetailPane
+                    analysisId="a1"
+                    runId="run-12345678"
+                    onConfirmCancel={() => undefined}
+                    onDiagnoseInChat={() => undefined}
+                    onReference={() => undefined}
+                    opts={makeOpts({
+                        loadRun: () => okAsync(sampleRunDetail({ status: "failed", error: "Container OOM killed" })),
+                        pausedOf: () => pausedWork,
+                    })}
+                />
+            ),
+            { width: 95, height: 28 },
+        );
+        try {
+            await Promise.sleep(20);
+            await setup.renderOnce();
+            const frame = setup.captureCharFrame();
+            expect(frame).toContain("Container OOM killed");
+            expect(frame).toContain("[r] Resume");
+            expect(frame).toContain("[h] Hold");
+            expect(frame).toContain("[d] Diagnose / Retry in chat");
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test("renders unavailable state cleanly when the run cannot be read", async () => {
+        const err: ClientError = { type: "http", status: 404, body: { error: "not_found", message: "Run not found." } };
+        const setup = await testRender(
+            () => (
+                <RunDetailPane
+                    analysisId="a1"
+                    runId="run-missing"
+                    onConfirmCancel={() => undefined}
+                    onDiagnoseInChat={() => undefined}
+                    onReference={() => undefined}
+                    opts={makeOpts({ loadRun: () => errAsync(err) })}
+                />
+            ),
+            { width: 80, height: 12 },
+        );
+        try {
+            await Promise.sleep(20);
+            await setup.renderOnce();
+            expect(setup.captureCharFrame()).toContain("Run unavailable");
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+});

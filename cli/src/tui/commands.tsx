@@ -1,7 +1,6 @@
 import { createSignal, Show, type JSX } from "solid-js";
-import { randomUUIDv7 } from "bun";
 import { sep } from "node:path";
-import { errAsync, okAsync, ResultAsync } from "neverthrow";
+import type { ResultAsync } from "neverthrow";
 // Type-only — erased at compile time, so it does NOT pull tsprov/verify into the TUI's startup path.
 import type { BuiltinProvFormat } from "@inflexa-ai/tsprov";
 import type { VerifyResult } from "../types/prov.ts";
@@ -11,43 +10,30 @@ import { PromptDialog } from "./components/dialog/prompt_dialog.tsx";
 import { ResultsDialog } from "./components/dialog/results_dialog.tsx";
 import { SelectDialog } from "./components/dialog/select_dialog.tsx";
 import type { SelectItem } from "./components/list_core.tsx";
-import { PlanStepDetailDialog } from "./components/dialog/plan_step_detail_dialog.tsx";
-import { RunDetailDialog } from "./components/dialog/run_detail_dialog.tsx";
 import { FilePicker } from "./components/dialog/file_picker.tsx";
 import { ConfigApp } from "./app_config.tsx";
 import { DesignGallery } from "./layout/design_gallery.tsx";
 import { setTheme, theme, type Notice } from "./theme.ts";
 import { dismissNotice, notify } from "./hooks/notice.ts";
 import { FailedFlightDialog } from "./components/dialog/failed_flight_dialog.tsx";
+import { UsageDialog, readSessionUsage } from "./components/dialog/usage_dialog.tsx";
 import { customizeCommands } from "./customize_commands.tsx";
 import { storeFlightLines } from "./hooks/sandbox_gate.tsx";
 
 import { agentModels, bootState, offerSetupAgain, refreshAgentModels, type BootState } from "./hooks/boot.ts";
-import { refreshOpenThread, resolveThreadId } from "./hooks/thread.ts";
+import { resolveThreadId } from "./hooks/thread.ts";
 import { latestPlanCard, sessionOpenables, type SessionOpenable } from "./hooks/conversation.ts";
 import { openArtifact } from "./hooks/artifacts.ts";
 import { describeClientError, DEFAULT_CLIENT_OPTS, type ClientError, type ClientOpts } from "../client/api.ts";
 import { resolveArtifacts } from "../client/artifacts.ts";
 import { createProvenanceExport, fetchProvenanceVerification } from "../client/provenance.ts";
-import { fetchRun, fetchRunDecisions, fetchRuns } from "../client/runs.ts";
-import type { RunSummary } from "../api/runs.ts";
-import {
-    absTime,
-    absTimeShort,
-    idTail,
-    refreshSidebarData,
-    runLabelOf,
-    runsSnapshot,
-    shortRunName,
-    shortSessionId,
-    type RunsSnapshot,
-} from "./hooks/sidebar_live.ts";
-import { pausedRunOf, pauseWordOf, refreshPausedWork } from "./hooks/pauses.ts";
+import { absTime, absTimeShort, idTail, refreshSidebarData, runLabelOf, runsSnapshot, shortSessionId, type RunsSnapshot } from "./hooks/sidebar_live.ts";
+import { openDetail } from "./hooks/detail_pane.ts";
+import { pauseWordOf, refreshPausedWork } from "./hooks/pauses.ts";
 import type { PausedWork, ResumedWork } from "../api/paused_work.ts";
 import { resumePausedWork } from "../client/paused_work.ts";
 import { describePausedWait } from "../lib/pause_words.ts";
 import { restoreActivityPanel } from "./hooks/activity_panel.ts";
-import { chatStatus } from "./hooks/status.ts";
 import { KEYS, chordLabel, keybindLabel, type Chord } from "./keymap.ts";
 import { useWorkspace, type Workspace } from "./contexts/workspace.ts";
 import { GLYPHS, themes, themeIds, type ThemeId } from "../lib/design_system.ts";
@@ -77,8 +63,8 @@ import {
 import type { ItemView } from "../api/sources.ts";
 import { displayPath } from "../lib/project_name.ts";
 import { DEFAULT_PER_PAGE, MAX_PER_PAGE } from "../api/common.ts";
-import type { ListedThreadSummary, PurgedThread, ReportPageFate, ReportSessionAccess, ThreadList, ThreadSummary } from "../api/conversation.ts";
-import { deleteThread, fetchThread, fetchThreads, mintReportSessionAccess, purgeThread, restoreThread, updateThread } from "../client/conversation.ts";
+import type { ReportSessionAccess, ThreadList, ThreadSummary } from "../api/conversation.ts";
+import { fetchThread, fetchThreads, mintReportSessionAccess } from "../client/conversation.ts";
 import type { ProjectSummary } from "../api/projects.ts";
 import { openByHandHint, openUrl, revealExternal, type OpenExternalError } from "../lib/open_external.ts";
 import type { AgentEffort, AgentName, ListedModelView as ListedModel, MeView, ModelList, PutAgentRequest } from "../api/machine.ts";
@@ -153,90 +139,27 @@ async function workspaceBusyReason(analysisId: string): Promise<string | null> {
 }
 
 /**
- * How the restore picker walks the widened thread listing. The size is the thread store's own
- * per-request ceiling, so it is the fewest round trips the store will serve; the page cap bounds the
- * walk against a store that never stops reporting more, at a reach far past any real analysis.
- */
-const ARCHIVED_PAGE_SIZE = 200;
-const ARCHIVED_PAGE_LIMIT = 25;
-
-/**
- * How the session flows (switch / rename / delete) and the in-place analysis open reach the server and
- * the screen. Tests replace each one, so each flow runs offline — no server, no toast overlay.
- * Production callers omit the argument.
+ * How the report-session flows and the in-place analysis open reach the server and the screen. Tests replace
+ * each one, so each flow runs offline — no server, no toast overlay. Production callers omit the argument.
  */
 export type SessionOpts = {
     /** True when the server runtime is ready to read the threads. Real: the boot phase is `ready`. */
     readonly ready: () => boolean;
     /**
-     * An analysis's live conversations, most-recently-active first. The listing narrows on the
-     * `conversation` type, thus a report child stays out of it. A report is reached from the
-     * conversation that spawned it, and never as a session of its own in this list.
-     * Real: `GET {A}/threads?type=conversation`, one page of the server default.
-     */
-    readonly listThreads: (analysisId: string) => ResultAsync<ThreadList, ClientError>;
-    /**
      * The report children of ONE conversation, most-recently-active first. The listing narrows on the
      * parent thread and on the `report` type. Thus a report of a different parent, and a child of a
      * different type, both stay out. Real: `GET {A}/threads?type=report&parentThreadId=`.
-     *
-     * The read gives the LIVE children alone. The store hides a tombstoned row until `includeArchived`
-     * widens the listing, and this read never widens it. An archive stamps the whole subtree, thus one
-     * archive removes a child from each surface at the same time.
      */
     readonly listReportChildren: (analysisId: string, parentThreadId: string) => ResultAsync<ThreadList, ClientError>;
     /** One thread's row, or `null` when absent/archived. Real: {@link fetchThread}. */
     readonly getThread: (analysisId: string, threadId: string) => ResultAsync<ThreadSummary | null, ClientError>;
-    /** Retitle a thread; `null` when the row is gone. Real: `PATCH {T}`. */
-    readonly updateTitle: (analysisId: string, threadId: string, title: string) => ResultAsync<ThreadSummary | null, ClientError>;
-    /**
-     * One page of an analysis's CONVERSATIONS widened to include the archived ones — the store widens
-     * the set rather than switching to an archived-only one, so a caller wanting the tombstoned rows
-     * alone narrows on `archivedAt` itself. Real: `GET {A}/threads?type=conversation&includeArchived=true`.
-     *
-     * The type narrow keeps a report session out of the restore picker. An archive stamps the whole
-     * subtree, thus archiving one conversation tombstones each report session under it. The restore
-     * lifts ONE row, thus a report session restored on its own would sit live under a parent that is
-     * still hidden, and no live listing reaches such a row. A row that leads nowhere does not belong in
-     * a picker.
-     *
-     * The page index is a parameter because the caller must be able to walk the whole set: the widened
-     * listing orders by activity, and archiving leaves `updated_at` where the last turn put it, so the
-     * tombstoned rows sort BEHIND every live one and a single page can hold none of them.
-     */
-    readonly listThreadsWithArchived: (analysisId: string, page: number) => ResultAsync<ThreadList, ClientError>;
-    /**
-     * Archive a thread: stamp its tombstone so it stops listing, keeping the row and every message. A
-     * thread that is already gone archives nothing and succeeds. Real: `DELETE {T}`.
-     */
-    readonly archiveThread: (analysisId: string, threadId: string) => ResultAsync<void, ClientError>;
-    /** Lift a thread's tombstone so it lists again. A thread that is gone restores nothing and succeeds. Real: `POST {T}/restore`. */
-    readonly unarchiveThread: (analysisId: string, threadId: string) => ResultAsync<void, ClientError>;
-    /**
-     * Erase a thread: its metadata row AND every one of its messages, with nothing left to restore,
-     * then keep or remove the report page folder of each erased thread. The one thread verb the archive
-     * cannot undo. Real: `POST {T}/purge`.
-     *
-     * The server erases first and names the folders after, because the purge gives the id of each
-     * thread that it took, and the folder of a report session takes the name of its thread id. Thus the
-     * flow asks the user about the files before the erase.
-     */
-    readonly purgeThread: (analysisId: string, threadId: string, files: "keep" | "remove") => ResultAsync<PurgedThread, ClientError>;
-    /**
-     * Whether a chat turn is streaming into the open conversation right now. The harness's thread store
-     * cannot observe a host's in-flight turns, so refusing an unrecoverable thread write while one is
-     * running is the client's obligation. Real: `chatStatus() === "busy"`.
-     */
-    readonly chatBusy: () => boolean;
-    /** Pick the thread to open for an analysis — most recent, else a fresh mint. Real: {@link resolveThreadId}. */
+    /** Resolve the canonical conversation thread id for an analysis. Real: {@link resolveThreadId}. */
     readonly resolveThreadId: (analysisId: string) => Promise<string | null>;
     /**
      * An analysis's live working directory, or `null` after a notice when the open must not happen (the
      * instance lock of a different process). Real: {@link workingDirFor}, which reads `GET {A}`.
      */
     readonly workingDirFor: (a: Analysis) => string | null | Promise<string | null>;
-    /** Re-read the open thread's row into the sidebar snapshot. Real: {@link refreshOpenThread}. */
-    readonly refreshThread: (analysisId: string, threadId: string) => void;
     /** Ask the server for a fresh grant on the page of a report session. Real: `POST {A}/report-sessions/{T}/access`. */
     readonly mintReportPageAccess: (analysisId: string, threadId: string) => ResultAsync<ReportSessionAccess, ClientError>;
     /** Open a URL in the default browser of the machine. Real: {@link openUrl}. */
@@ -246,48 +169,16 @@ export type SessionOpts = {
 };
 
 /**
- * The value of a write on a thread, with an absent thread (404) read as `absent`. The thread store
- * treats a write on a missing row as a no-op, and the flows keep that reading.
- */
-function absentOn404<T>(result: ResultAsync<T, ClientError>, absent: T): ResultAsync<T, ClientError> {
-    return result.orElse((e) => (e.type === "http" && e.status === 404 ? okAsync(absent) : errAsync(e)));
-}
-
-/**
  * The production {@link SessionOpts}.
  *
- * Exported so a test can observe the narrowing, which lives HERE and nowhere else: `listThreads` and
- * `listReportChildren` differ only by the filters they send, and a replacement shows what the FAKE was
- * told rather than what the real one asks the server for.
+ * Exported so a test can observe the narrowing, which lives HERE and nowhere else.
  */
 export const DEFAULT_SESSION_OPTS: SessionOpts = {
     ready: () => bootState().phase === "ready",
-    listThreads: (analysisId) => fetchThreads(analysisId, { type: "conversation" }, { page: 0, perPage: DEFAULT_PER_PAGE }),
     listReportChildren: (analysisId, parentThreadId) => fetchThreads(analysisId, { type: "report", parentThreadId }, { page: 0, perPage: DEFAULT_PER_PAGE }),
     getThread: (analysisId, threadId) => fetchThread(analysisId, threadId),
-    updateTitle: (analysisId, threadId, title) =>
-        absentOn404(
-            updateThread(analysisId, threadId, { title }).map((thread): ThreadSummary | null => thread),
-            null,
-        ),
-    listThreadsWithArchived: (analysisId, page) =>
-        fetchThreads(analysisId, { type: "conversation", includeArchived: true }, { page, perPage: ARCHIVED_PAGE_SIZE }),
-    archiveThread: (analysisId, threadId) =>
-        absentOn404(
-            deleteThread(analysisId, threadId).map(() => undefined),
-            undefined,
-        ),
-    unarchiveThread: (analysisId, threadId) =>
-        absentOn404(
-            restoreThread(analysisId, threadId).map(() => undefined),
-            undefined,
-        ),
-    purgeThread: (analysisId, threadId, files) =>
-        absentOn404(purgeThread(analysisId, threadId, { files }), { purged: [], pages: files === "keep" ? { kind: "kept" } : { kind: "removed" } }),
-    chatBusy: () => chatStatus() === "busy",
     resolveThreadId,
     workingDirFor,
-    refreshThread: (analysisId, threadId) => void refreshOpenThread(analysisId, threadId),
     mintReportPageAccess: (analysisId, threadId) => mintReportSessionAccess(analysisId, threadId),
     openUrl: (url) => openUrl(url),
     notify,
@@ -1053,129 +944,6 @@ async function readGuardedOpenThread(
     return { analysis, threadId, thread: read.kind === "row" ? read.thread : null };
 }
 
-/**
- * Start a fresh conversation in the open analysis: mint a thread id and swap the chat onto it in place.
- * The row that id names is not written until the first turn creates it (typed `conversation` by the
- * harness default, its title seeded from the message), so nothing is persisted here — which is why
- * re-running from an already-empty chat is a harmless no-op needing no guard, and why rapid repeats that
- * mint several identities cost nothing.
- *
- * Synchronous by construction. Unlike {@link openSwitchSession} there is no Postgres round trip before
- * the swap, so the open scope cannot change mid-body and the stale-analysis re-check that guards the
- * picker's async gap has nothing to guard here.
- *
- * The pre-`ready` refusal speaks rather than no-ops, exactly as {@link openSwitchSession}'s does: the
- * palette hides this command until `ready`, but a dispatch by id skips that predicate, so this path is
- * reachable while the runtime is still booting. Binding a mint pre-`ready` would also suppress the
- * ready-edge resolution that opens the most-recent thread — a surprising loss for a command dispatched
- * early by accident — so it refuses instead.
- */
-export function newSessionFlow(ctx: Workspace, opts: SessionOpts = DEFAULT_SESSION_OPTS): void {
-    const analysis = ctx.analysis;
-    if (!analysis) return;
-    const phase = bootState().phase;
-    if (phase !== "ready") {
-        // `failed` is terminal, so "still booting" would promise a wait that never ends and contradict
-        // the status bar the user is looking at. Every other non-ready phase IS a wait (`refuseBeforeReady`).
-        opts.notify(phase === "failed" ? { kind: "warn", text: "The harness did not start — conversations are unavailable." } : refuseBeforeReady(phase));
-        return;
-    }
-    ctx.openSession(randomUUIDv7(), ctx.workingDir, analysis);
-}
-
-/**
- * The Switch-session picker's creation row carries this sentinel as its `value`, distinct by identity
- * from every {@link ThreadSummary} the server returns, so the select handler branches "start fresh" from "reopen
- * this thread" without a marker field on either.
- */
-const NEW_SESSION = Symbol("new-session");
-
-/** A Switch-session pick: an existing thread to reopen, or the pinned creation row. */
-type SwitchSessionChoice = ThreadSummary | typeof NEW_SESSION;
-
-/**
- * The Switch-session picker's rows: the analysis's live conversations (most-recently-active first), followed
- * by a pinned "Start a new session" row. The creation row comes LAST so the default selection stays the
- * most-recent thread — this picker is for switching, and the create action is the escape hatch out of
- * the list, not its headline. Being pinned, the row survives any filter query and an empty thread set,
- * so the picker is never empty and the create action is always one keystroke away; last-placement also
- * keeps it put, since a query matching no conversation re-appends dropped pinned rows at the end.
- */
-export function switchSessionItems(threads: ThreadSummary[]): SelectItem<SwitchSessionChoice>[] {
-    return [
-        // Durable-record rule: a listed conversation is a referenced record, so its last-activity stamp
-        // is an absolute local time rather than a compact age.
-        ...threads.map((t) => ({ value: t, title: threadLabel(t), description: new Date(t.updatedAt).toLocaleString() })),
-        { value: NEW_SESSION, title: "Start a new session", pinned: true },
-    ];
-}
-
-/**
- * Dispatch a Switch-session pick. The pinned sentinel runs the shared new-session mint-and-swap — the
- * one {@link newSessionFlow} the palette command also runs, never a second copy of the mint — while any
- * other row reopens that thread under the analysis captured when the picker opened. The dialog closes
- * first either way.
- */
-export function selectSwitchSession(ctx: Workspace, choice: SwitchSessionChoice, analysis: Analysis, opts: SessionOpts): void {
-    ctx.closeDialog();
-    if (choice === NEW_SESSION) {
-        newSessionFlow(ctx, opts);
-        return;
-    }
-    ctx.openSession(choice.id, ctx.workingDir, analysis);
-}
-
-/**
- * Open the session picker over the analysis's live conversations (most-recently-active first). Fetched
- * BEFORE the dialog opens — the thread store is an async server read, so the dialog cannot pull it
- * from its own body — mirroring `openRunsPicker`. A read failure degrades to an empty picker rather
- * than a crash.
- *
- * The pre-ready refusal speaks rather than no-ops: the palette hides this command until `ready`, but
- * its leader chord dispatches by id and bypasses that predicate, so this path IS reachable while the
- * runtime is still booting (the same shape as `analysis.reprofile`).
- */
-export async function openSwitchSession(ctx: Workspace, opts: SessionOpts = DEFAULT_SESSION_OPTS): Promise<void> {
-    const analysis = ctx.analysis;
-    if (!analysis) return;
-    const phase = bootState().phase;
-    if (phase !== "ready" || !opts.ready()) {
-        // `failed` is terminal, so "still booting" would promise a wait that never ends and contradict
-        // the status bar the user is looking at. Every other non-ready phase IS a wait (`refuseBeforeReady`).
-        opts.notify(phase === "failed" ? { kind: "warn", text: "The harness did not start — conversations are unavailable." } : refuseBeforeReady(phase));
-        return;
-    }
-    const threads = (await opts.listThreads(analysis.id)).match(
-        (page) => page.threads,
-        (): ThreadSummary[] => {
-            opts.notify({ kind: "warn", text: "Could not list this analysis's conversations." });
-            return [];
-        },
-    );
-    // The listing is a server round trip and NOTHING is modal across it — the picker has not opened
-    // yet, so the analysis-switch keys are still live. Opening the picker anyway would list the
-    // previous analysis's conversations, and selecting one would bind that thread beside the working
-    // directory of the analysis now open: a scope naming two different analyses at once. Once the
-    // picker IS open it holds the modal mode, which is what freezes the scope for as long as it lives.
-    if (ctx.analysis?.id !== analysis.id) {
-        opts.notify({ kind: "info", text: "Analysis changed — reopen the session picker for this one." });
-        return;
-    }
-    ctx.openDialog(() => (
-        <SelectDialog
-            title="Switch session"
-            placeholder={`Search sessions${GLYPHS.ellipsis}`}
-            items={switchSessionItems(threads)}
-            // The pinned "Start a new session" row keeps this list non-empty in every real case, so this
-            // text is the contract for an items-empty render rather than a line a user reaches: a fresh
-            // chat with no other conversation still sees that row, not this.
-            emptyText="No other conversations — send a message to start one, or switch analysis first"
-            onCancel={() => ctx.closeDialog()}
-            onSelect={(choice: SwitchSessionChoice) => selectSwitchSession(ctx, choice, analysis, opts)}
-        />
-    ));
-}
-
 const REPORT_LIST_FAILED = "Could not list the report sessions of this conversation.";
 const OPEN_SESSION_UNREADABLE = "Could not read this session — nothing was opened.";
 const NO_REPORT_CHILD = "No report session in this conversation — ask the agent to start one.";
@@ -1693,62 +1461,8 @@ function DeleteAnalysisFilesDialog(props: { analysis: Analysis; onDecided: (disp
     );
 }
 
-/**
- * Second step of deleting a session: what happens to its files. A report session writes its page into a
- * directory that takes the name of its thread id. The erase reaches the open thread and each descendant
- * of it, thus after it no surface can name those directories again.
- *
- * The copy names no conversation. The open thread can be a report session itself, and that delete takes
- * one thread and one page.
- *
- * The question comes on each delete, and it tests no directory first. The erase gives back the threads
- * that it took, and it gives them only after it runs. Thus a question that spoke of the directories
- * that are really there would have to come after the point of no return.
- *
- * Keeping is the default, as it is for an analysis. A page is the work of the user, and a removal of it
- * cannot be undone.
- */
-function DeleteSessionFilesDialog(props: { sessionName: string; onDecided: (files: "keep" | "remove") => void }): JSX.Element {
-    const ws = useWorkspace();
-    return (
-        <SelectDialog
-            title={`Delete "${props.sessionName}" — keep its report files?`}
-            items={[
-                {
-                    value: "keep" as const,
-                    title: "Keep the files",
-                    description: "Leave the page of each report that this delete erases on disk — the messages are erased either way",
-                },
-                {
-                    value: "remove" as const,
-                    title: "Delete the files permanently",
-                    description: "Remove the page directory of each report that this delete erases, with each staged asset in it. This cannot be undone",
-                },
-            ]}
-            emptyText="No options"
-            onCancel={() => ws.closeDialog()}
-            onSelect={(files) => {
-                ws.closeDialog();
-                props.onDecided(files);
-            }}
-        />
-    );
-}
-
-/**
- * Why deletion is refused without a booted harness, raised both at the palette gate (before the user
- * spends a confirmation on it) and again inside the ladder, which cannot obtain a pool either way.
- * One string so the two refusals can never drift into telling the user different things.
- */
 const DELETE_NEEDS_HARNESS =
     "Cannot delete while the harness is not running — deleting also reclaims this analysis's conversations and run history, which live in the harness's database.";
-
-/**
- * Why the thread verbs cannot run without a booted harness: thread metadata lives only in Postgres,
- * so before `ready` there is nothing to remove, restore, or erase. One string so the flows that raise
- * it cannot drift into describing the same unavailability two ways.
- */
-const SESSION_NEEDS_HARNESS = "The harness is not running — this analysis's conversations are unavailable until it starts.";
 
 /** What the delete of an analysis drives in the client. Tests replace each one, thus the flow runs offline. */
 export type AnalysisDeleteOpts = {
@@ -2107,453 +1821,6 @@ function RenameAnalysisDialog(): JSX.Element {
 }
 
 /**
- * Open the session rename prompt, pre-filled with the thread's current pg title. The title is
- * pg-owned, so the current value is an async read taken before the dialog opens (as
- * {@link openSwitchSession} does).
- *
- * That read is also the refusal point: the row is created by the FIRST turn, so a conversation that
- * has not had one has nothing to retitle — refusing here costs the user nothing, where opening an
- * empty field and refusing on submit spends their typing on a write that can never land. A read that
- * FAILED refuses too, with no title to pre-fill and no proof the write has a target — but in its own
- * words, per {@link ThreadRead}: a transient fault is not the user's cue to go send a message.
- */
-export async function openRenameSession(ctx: Workspace, opts: SessionOpts = DEFAULT_SESSION_OPTS): Promise<void> {
-    const analysis = ctx.analysis;
-    const threadId = ctx.sessionId;
-    // Reachable only through the palette, whose `enabled` already requires both — this restates the
-    // gate for the narrowing rather than handling a state the user can actually reach.
-    if (!analysis || !opts.ready() || threadId === null) return;
-    const read = await readOpenThread(analysis.id, threadId, opts);
-    if (read.kind === "unreadable") {
-        opts.notify({ kind: "error", text: "Could not read this conversation — its title was not changed." });
-        return;
-    }
-    if (read.kind === "none") {
-        opts.notify({ kind: "warn", text: "Send a message first — this conversation has no saved title yet." });
-        return;
-    }
-    // Same window as {@link openSwitchSession}: the row read precedes the prompt, so the session-switch
-    // keys are live across it. "Rename session" means the one the user is looking at — opening a prompt
-    // pre-filled from the conversation they just left would retitle it under a heading claiming to be
-    // about the current one.
-    if (ctx.sessionId !== threadId) {
-        opts.notify({ kind: "info", text: "Session changed — reopen rename for this one." });
-        return;
-    }
-    // A row can legitimately predate its title (pg seeds it from the first user message), so the
-    // field opens empty rather than on a placeholder the user would have to clear.
-    const current = read.thread.title ?? "";
-    ctx.openDialog(() => (
-        <PromptDialog
-            title="Rename session"
-            placeholder="New title"
-            value={current}
-            onCancel={() => ctx.closeDialog()}
-            onSubmit={(raw) => {
-                ctx.closeDialog();
-                void commitSessionRename(ctx, analysis.id, threadId, raw, opts);
-            }}
-        />
-    ));
-}
-
-/**
- * Write a session's new title and report the outcome. Lives beside the prompt rather than inside its
- * `onSubmit` so the whole decision ladder is testable headlessly (the {@link runModelCommit} shape);
- * the dialog supplies only the raw text and owns its own close.
- *
- * A `null` row here is the concurrent-delete backstop, NOT the "no row yet" case
- * ({@link openRenameSession} already refused that before the prompt opened): the thread was deleted
- * between the prompt opening and this submit, so the write found nothing to land on.
- *
- * Takes the workspace only to re-check what is bound when the write lands — the rename targets a
- * thread id captured when the prompt opened, and the user is free to move off it while the write is
- * in flight.
- */
-export async function commitSessionRename(
-    ctx: Workspace,
-    analysisId: string,
-    threadId: string,
-    raw: string,
-    opts: SessionOpts = DEFAULT_SESSION_OPTS,
-): Promise<void> {
-    const title = raw.trim();
-    if (!title) {
-        opts.notify({ kind: "warn", text: "A title is required." });
-        return;
-    }
-    await opts.updateTitle(analysisId, threadId, title).match(
-        (thread) => {
-            if (thread === null) {
-                opts.notify({ kind: "warn", text: "This conversation is no longer saved — its title was not changed." });
-                return;
-            }
-            opts.notify({ kind: "info", text: `Session renamed to "${title}"` });
-            // The write changes the row without changing the bound id, so no reactive edge would
-            // re-read it — poke the snapshot so the sidebar shows the new title.
-            //
-            // Only while that id is still the bound one. A session switch during the write (the
-            // prompt closes on submit, so the palette is reachable again immediately) leaves this
-            // poke aimed at a thread the rail no longer describes, and `refreshOpenThread` would
-            // dutifully load it — painting the renamed conversation's title over the open one until
-            // some later edge happened to correct it. The rename itself still landed, so the notice
-            // above stands either way.
-            if (ctx.sessionId === threadId) opts.refreshThread(analysisId, threadId);
-        },
-        (e) => opts.notify({ kind: "error", text: `Failed: ${describeClientError(e)}` }),
-    );
-}
-
-/**
- * Remove the open session: confirm by name, tombstone the thread, then land the user on whatever this
- * analysis has left (its next most-recent thread, else a freshly minted empty chat) so the chat is
- * never left bound to a conversation that no longer lists.
- *
- * `DELETE {T}` archives: it sets `deleted_at`, so the row and every message survive and the thread merely
- * stops appearing anywhere — {@link openRestoreSession} is the way back. Every word the user reads
- * therefore says REMOVE, not delete — the confirm ritual (danger chrome, type the name back) is the app's
- * strongest irreversibility signal, and spending it on an action that keeps the transcript, and that
- * the user can undo from the palette, would teach them to distrust it where it is telling the truth.
- */
-export async function deleteSessionFlow(ctx: Workspace, opts: SessionOpts = DEFAULT_SESSION_OPTS): Promise<void> {
-    // Both refusals below share one cause — no name to confirm against, and asking the user to type a
-    // fiction is not a confirmation — but they are not the same fact, so they do not get the same words.
-    const open = await readGuardedOpenThread(
-        ctx,
-        opts,
-        // A server that is not ready is the one reachable miss, because the leader chord dispatches by
-        // command id and never consults `enabled` — so it speaks rather than swallowing the keystroke,
-        // exactly as {@link openRestoreSession} does for the same bypass.
-        () => (opts.ready() ? null : { kind: "warn", text: SESSION_NEEDS_HARNESS }),
-        { kind: "error", text: "Could not read this conversation — nothing was removed." },
-    );
-    if (open === undefined) return;
-    const { analysis, threadId, thread } = open;
-    if (thread === null) {
-        opts.notify({ kind: "info", text: "This conversation has nothing saved yet — there is nothing to remove." });
-        return;
-    }
-    // Same window as {@link openSwitchSession}, and the costliest of the three to get wrong: the
-    // confirmation would name the conversation the user just left, and confirming it both tombstones
-    // that one and re-lands the chat — yanking the user off the session they had switched to, for a
-    // removal they did not ask for there.
-    if (ctx.sessionId !== threadId) {
-        opts.notify({ kind: "info", text: "Session changed — reopen remove for this one." });
-        return;
-    }
-    const name = threadLabel(thread);
-    ctx.openDialog(() => (
-        <ConfirmDeleteDialog
-            entityLabel="session"
-            entityName={name}
-            verb="Remove"
-            description={() => <text fg={theme().fgMuted}>It stops appearing in this analysis. The transcript is kept — nothing is erased.</text>}
-            onConfirm={() => void confirmSessionDelete(ctx, analysis, threadId, opts)}
-        />
-    ));
-}
-
-/**
- * Archive the confirmed thread, then land the user on whatever the analysis has left. Lives beside
- * the confirmation rather than inside its `onConfirm` so the post-confirm ladder is testable
- * headlessly (the {@link runModelCommit} shape); the dialog owns only the name match and its close.
- *
- * The success notice reports the reach of the write and stops there. Claiming a deletion would be the
- * one statement this flow cannot back up: the transcript is still in Postgres (see {@link deleteSessionFlow}).
- */
-export async function confirmSessionDelete(ctx: Workspace, analysis: Analysis, threadId: string, opts: SessionOpts = DEFAULT_SESSION_OPTS): Promise<void> {
-    await opts.archiveThread(analysis.id, threadId).match(
-        async () => {
-            opts.notify({ kind: "info", text: "Session removed — it no longer appears in this analysis." });
-            // Unbind BEFORE the landing, which is another server round trip. Across that window the
-            // scope would otherwise still name the tombstone, and a turn submitted into it passes every
-            // gate: the id is non-null, the thread store's create is a no-op against the existing
-            // (soft-deleted) row, and the messages persist onto a thread that lists nowhere — the user's
-            // message lands where they can never see it again. `null` routes that same submit through
-            // the existing `unbound` refusal instead, which keeps the typed text for the next send.
-            //
-            // The cost is that the ready-edge watcher sees an unbound scope and starts a resolution of
-            // its own beside this one. They converge — both pick the surviving thread, or both mint an
-            // identity that nothing has written — so the loser is discarded at no charge but one listing.
-            ctx.openSession(null, ctx.workingDir, analysis);
-            // Re-enter through the analysis-open path: it performs exactly the landing this
-            // needs — bind the surviving most-recent thread, else a fresh mint.
-            await openAnalysis(ctx, analysis, opts);
-        },
-        // The thread is still bound and still lists, so nothing is re-landed — leaving the user
-        // exactly where they were is the truthful outcome of a removal that did not happen.
-        (e) => opts.notify({ kind: "error", text: `Failed: ${describeClientError(e)}` }),
-    );
-}
-
-/**
- * Erase the open session: confirm by name under the danger ritual, hard-delete the thread and every
- * message it holds, then land the user on whatever this analysis has left.
- *
- * Structurally the removal flow above, and deliberately so — the gate, the read, the changed-thread
- * refusal and the unbind-before-landing tail are the same facts about the same scope, and letting the
- * two drift would make one of them wrong. What differs is the confirmation: removal declines the
- * danger ritual because it erases nothing and restore undoes it, while this is the first thread action
- * that cannot be taken back, so it spends the ritual and says outright that the transcript is gone.
- * Reading the two commands side by side in the palette has to be enough to tell them apart, because a
- * user who mistakes this one for the other has no way back.
- */
-export async function purgeSessionFlow(ctx: Workspace, opts: SessionOpts = DEFAULT_SESSION_OPTS): Promise<void> {
-    // Absence and unreadability are different facts about the user's data, so they get different words
-    // — the same split the removal flow makes, and for the same reason.
-    const open = await readGuardedOpenThread(
-        ctx,
-        opts,
-        () => {
-            // A turn streaming into this very thread is the one state that makes the purge destructive
-            // beyond what the user asked for. A turn writes its messages with no foreign key and tolerates a
-            // missing thread row, so a turn committing after the purge lands rows under a `thread_id` that
-            // resolves to no analysis — reachable by nothing, since the only route from an analysis to its
-            // messages is a join through the thread row this deleted. The harness states the precondition
-            // and cannot enforce it, because it cannot see a host's in-flight turns, and the server leaves
-            // it to the client (draft 2.3); this is where it is met.
-            //
-            // The narrower check rather than the analysis-wide busy gate: a running data profile or
-            // workflow writes nothing into `messages`, so refusing a conversation delete for one would
-            // block the user over state that cannot be harmed. `chatStatus` is already thread-scoped
-            // here, because this flow only ever purges the OPEN thread. Checked once, before the dialog
-            // opens — the modal blocks the composer, so no turn can start between the check and the
-            // confirmation.
-            //
-            // Removal deliberately has no such gate: a turn landing after an archive leaves its messages
-            // on a tombstoned row that Restore brings back intact, which is a recoverable outcome, not a
-            // loss.
-            if (!opts.ready()) return { kind: "warn", text: SESSION_NEEDS_HARNESS };
-            if (opts.chatBusy()) {
-                return { kind: "warn", text: "Cannot delete this conversation while a chat turn is running — wait for it to finish, or stop it first." };
-            }
-            return null;
-        },
-        { kind: "error", text: "Could not read this conversation — nothing was deleted." },
-    );
-    if (open === undefined) return;
-    const { analysis, threadId, thread } = open;
-    if (thread === null) {
-        opts.notify({ kind: "info", text: "This conversation has nothing saved yet — there is nothing to delete." });
-        return;
-    }
-    // The costliest window in the app to get wrong: the confirmation would name the conversation the
-    // user just left, and typing that name would erase it — irrecoverably, for a conversation they were
-    // not even looking at.
-    if (ctx.sessionId !== threadId) {
-        opts.notify({ kind: "info", text: "Session changed — reopen delete for this one." });
-        return;
-    }
-    const name = threadLabel(thread);
-    ctx.openDialog(() => (
-        <ConfirmDeleteDialog
-            entityLabel="session"
-            entityName={name}
-            // No `verb`: the default IS "Delete", and this is the action that word was reserved for.
-            description={() => <text fg={theme().fgMuted}>Every message in it is erased. This cannot be undone — Restore session cannot bring it back.</text>}
-            // The files question stacks over the name confirmation, exactly as the analysis delete
-            // stacks its own. The two steps ask different things: the first names what goes from the
-            // stores, and the second decides what happens to the files that the stores can no longer
-            // name.
-            onConfirm={() => {
-                ctx.openDialog(() => (
-                    <DeleteSessionFilesDialog sessionName={name} onDecided={(files) => void confirmSessionPurge(ctx, analysis, threadId, files, opts)} />
-                ));
-            }}
-        />
-    ));
-}
-
-/**
- * The tail of the delete notice, which gives the fate of the files in the words of {@link ReportPageFate}.
- *
- * Each line states the outcome on disk, and none of them counts a page. A forced removal cannot report
- * whether a directory was there, and the common delete is a conversation that owns no page at all. Thus
- * a line that said "its pages are removed" would name work that never ran.
- *
- * `unlocatable` is the one line that names a cause. The server cannot locate the workspace, and the user
- * can act on that fact alone. An empty `stayed` list is the guard arm: an id that the path helper
- * refused leaves a page with no name to print, and the workspace resolved, thus that line must not
- * blame the workspace.
- */
-function describeReportPageFate(fate: ReportPageFate): string {
-    switch (fate.kind) {
-        case "kept":
-            return "no report page was removed";
-        case "removed":
-            return "no report page remains";
-        case "unlocatable":
-            return "its report pages stayed, because its workspace did not resolve";
-        case "stayed":
-            return fate.dirs.length === 0 ? "its report pages stayed, and nothing can name them" : `these report pages stayed: ${fate.dirs.join(", ")}`;
-    }
-}
-
-/**
- * Hard-delete the confirmed thread with the file choice of the user, then land the user on whatever the
- * analysis has left. Lives beside the confirmation rather than inside its `onConfirm` so the post-confirm
- * ladder is testable headlessly (the {@link confirmSessionDelete} shape); the dialog owns only the name
- * match and its close.
- *
- * The server erases first and handles the files after, because the erase gives the id of each thread
- * that it took and nothing else can. A failed erase leaves each file where it is, because a page whose
- * rows survive is still reachable.
- *
- * The unbind runs before the landing, which is a server round trip. The scope names an erased id across
- * that window, and the composer is open, thus a turn submitted into it would mint the row back.
- */
-export async function confirmSessionPurge(
-    ctx: Workspace,
-    analysis: Analysis,
-    threadId: string,
-    files: "keep" | "remove",
-    opts: SessionOpts = DEFAULT_SESSION_OPTS,
-): Promise<void> {
-    const purged = await opts.purgeThread(analysis.id, threadId, files);
-    if (purged.isErr()) {
-        // The thread is still there and still lists, so nothing is re-landed — leaving the user exactly
-        // where they were is the truthful outcome of a deletion that did not happen.
-        opts.notify({ kind: "error", text: `Failed: ${describeClientError(purged.error)}` });
-        return;
-    }
-
-    // Unbind BEFORE the landing's round trip. Across that window the scope would otherwise still name a
-    // thread id whose row no longer exists, and a turn submitted into it passes every gate: the id is
-    // non-null, and the thread store's create would mint the row back — resurrecting, as an empty
-    // conversation, the very thing the user just erased.
-    ctx.openSession(null, ctx.workingDir, analysis);
-
-    const fate = purged.value.pages;
-    // One notice carries the erase and the fate of the files. A page that stayed warns and never reads
-    // as a failed delete, because the rows are gone and nothing can restore one.
-    opts.notify({
-        kind: fate.kind === "kept" || fate.kind === "removed" ? "info" : "warn",
-        text: `Session deleted — its transcript is gone, and ${describeReportPageFate(fate)}.`,
-    });
-    // Re-enter through the analysis-open path: it performs exactly the landing this needs —
-    // bind the surviving most-recent thread, else a fresh mint.
-    await openAnalysis(ctx, analysis, opts);
-}
-
-/**
- * A thread whose archive tombstone is known to be set, so the picker can render the moment it left
- * view without a non-null assertion on a field that is absent for every live row.
- */
-type ArchivedThread = ListedThreadSummary & { readonly archivedAt: string };
-
-/** What one walk of the widened listing found, and whether it reached the end of the set. */
-type ArchivedListing = { readonly kind: "read"; readonly threads: ArchivedThread[]; readonly truncated: boolean } | { readonly kind: "unreadable" };
-
-/**
- * Every archived conversation in the analysis, walked page by page.
- *
- * Walking rather than reading one page is what makes the result trustworthy. The listing is widened,
- * not switched — a deliberate store decision, since a caller can narrow a widened set but cannot widen
- * an archived-only one — so the live threads come back beside the tombstoned ones, ordered by activity.
- * Archiving leaves `updated_at` where the last turn put it, so every archived row sorts BEHIND every
- * live one that has been used since: on an analysis with more conversations than a page holds, the
- * first page can contain no archived rows at all, and the picker would then state outright that there
- * are none. Being told nothing was removed is worse than a slow picker, and this is a rare, deliberate
- * action, so it pays the round trips.
- *
- * A failed page abandons the whole walk. A partial set here is indistinguishable from a complete one at
- * the call site, and the empty state it feeds makes a positive claim about the user's data.
- */
-async function collectArchivedThreads(analysisId: string, opts: SessionOpts): Promise<ArchivedListing> {
-    const threads: ArchivedThread[] = [];
-    for (let page = 0; page < ARCHIVED_PAGE_LIMIT; page += 1) {
-        const read = await opts.listThreadsWithArchived(analysisId, page);
-        if (read.isErr()) return { kind: "unreadable" };
-        // The predicate narrows the row type as it filters, which is what lets the picker read
-        // `archivedAt` as a string rather than assert on a field absent for every live row.
-        threads.push(...read.value.threads.filter((t: ListedThreadSummary): t is ArchivedThread => t.archivedAt !== undefined));
-        if (!read.value.hasMore) return { kind: "read", threads, truncated: false };
-    }
-    return { kind: "read", threads, truncated: true };
-}
-
-/**
- * Open the restore picker over the analysis's archived conversations. Fetched BEFORE the dialog opens
- * for the same reason the switch picker's listing is — the thread store is an async server read that
- * a dialog body cannot pull from itself.
- *
- * A separate command rather than a toggle inside the switch picker: that picker composes a list whose
- * items are fixed for the dialog's lifetime, so a keystroke inside it could not re-render the rows,
- * and rebuilding it on a reactive list would be design-system work for a rare, deliberate action that
- * a palette entry already makes discoverable by search.
- *
- * The pre-ready refusal speaks rather than no-ops, as {@link openSwitchSession}'s does: the palette
- * hides this command until `ready`, but the leader chord dispatches by id and bypasses that predicate.
- */
-export async function openRestoreSession(ctx: Workspace, opts: SessionOpts = DEFAULT_SESSION_OPTS): Promise<void> {
-    const analysis = ctx.analysis;
-    if (!analysis) return;
-    const phase = bootState().phase;
-    if (phase !== "ready" || !opts.ready()) {
-        // `failed` is terminal, so "still booting" would promise a wait that never ends and contradict
-        // the status bar the user is looking at. Every other non-ready phase IS a wait (`refuseBeforeReady`).
-        opts.notify(
-            phase === "failed" ? { kind: "warn", text: "The harness did not start — archived conversations are unavailable." } : refuseBeforeReady(phase),
-        );
-        return;
-    }
-    const listed = await collectArchivedThreads(analysis.id, opts);
-    if (listed.kind === "unreadable") {
-        opts.notify({ kind: "warn", text: "Could not list this analysis's archived conversations." });
-        return;
-    }
-    const archived = listed.threads;
-    // The listing is a server round trip and NOTHING is modal across it, exactly as in
-    // {@link openSwitchSession}: the analysis-switch keys are still live, so a picker opened anyway
-    // would offer the previous analysis's archived conversations under the current analysis's heading.
-    if (ctx.analysis?.id !== analysis.id) {
-        opts.notify({ kind: "info", text: "Analysis changed — reopen restore for this one." });
-        return;
-    }
-    // After the changed-analysis refusal, not before it: the toast channel shows one notice at a time,
-    // so a caveat about a listing that is no longer being offered would only displace the refusal.
-    if (listed.truncated) {
-        opts.notify({ kind: "warn", text: "This analysis has more conversations than the picker can walk — some archived ones are not listed." });
-    }
-    ctx.openDialog(() => (
-        <SelectDialog
-            title="Restore session"
-            placeholder={`Search archived sessions${GLYPHS.ellipsis}`}
-            // Durable-record rule: a listed conversation is a referenced record, so its stamp is an
-            // absolute local time. The tombstone rather than the activity clock, because what tells two
-            // archived conversations apart is when each one was removed — the archive leaves
-            // `updatedAt` on the last turn, which can predate the removal by weeks.
-            items={archived.map((t) => ({ value: t, title: threadLabel(t), description: `Removed ${new Date(t.archivedAt).toLocaleString()}` }))}
-            // Removal is the only thing that puts a row here, so the empty state names it rather than
-            // leaving the user to guess what this picker is ever supposed to hold.
-            emptyText="No archived conversations — removing one from this analysis puts it here"
-            onCancel={() => ctx.closeDialog()}
-            onSelect={(t: ArchivedThread) => {
-                ctx.closeDialog();
-                void commitSessionRestore(analysis.id, t, opts);
-            }}
-        />
-    ));
-}
-
-/**
- * Lift the chosen conversation's tombstone and report the outcome. Lives beside the picker rather than
- * inside its `onSelect` so the outcome ladder is testable headlessly (the {@link commitSessionRename}
- * shape); the dialog owns only the choice and its close.
- *
- * The restored thread is deliberately NOT bound to the chat. Restoring is a recovery of something the
- * user may only want back in the listing, and yanking them off the conversation they are reading to
- * land on it would be a navigation they never asked for. The notice therefore claims only what the
- * write did — the thread lists again — leaving the switch picker to open it.
- */
-export async function commitSessionRestore(analysisId: string, thread: ThreadSummary, opts: SessionOpts = DEFAULT_SESSION_OPTS): Promise<void> {
-    await opts.unarchiveThread(analysisId, thread.id).match(
-        () => opts.notify({ kind: "info", text: `Session restored — "${threadLabel(thread)}" appears in this analysis again.` }),
-        (e) => opts.notify({ kind: "error", text: `Failed: ${describeClientError(e)}` }),
-    );
-}
-
-/**
  * Export an analysis's provenance into its output folder through the server — the document, and the signed
  * attestation beside a JSON export — then notify the destination. The server flushes the recorder first,
  * and it builds the attestation BEFORE either file is written, thus a signing failure writes nothing.
@@ -2574,90 +1841,6 @@ export async function exportProvenanceToFile(a: Analysis, format: BuiltinProvFor
             return false;
         },
     );
-}
-
-/**
- * How many runs the picker's fresh fetch pulls. A deliberate cap, not pagination — the picker's
- * fuzzy filter narrows within it, no analysis is expected to approach it, and when a fetch comes
- * back exactly at the cap the picker's title says "newest 100" so the truncation is never silent.
- */
-const RUNS_PICKER_LIMIT = 100;
-
-/**
- * Open the searchable runs picker → run-detail flow. The SINGLE open path behind all three entry
- * points (the `runs.show` palette command, the sidebar RUNS section click, and its leader chord —
- * the app routes the latter two through the command), so every door shows the identical picker.
- *
- * Fetches fresh at open (newest-first, {@link RUNS_PICKER_LIMIT}) rather than reading the sidebar
- * store's snapshot: the rail's snapshot is capped small for the poll loop, and investigation needs
- * history. Pre-ready (or on a read failure) it degrades to the muted placeholder dialog without
- * a request — the same not-ready vocabulary the rail uses. Each row carries its plan title and its
- * figure from the same read. Selecting a run STACKS the detail dialog over the picker (no
- * close-then-open, diverging from `plan.explore-steps`' one-shot lookup): dismissing the detail
- * lands back in the still-mounted picker, the right shape for inspecting several runs in a row.
- */
-async function openRunsPicker(ctx: Workspace): Promise<void> {
-    const analysis = ctx.analysis;
-    const title = analysis ? `Runs ${GLYPHS.emDash} ${analysis.name}` : "Runs";
-    if (bootState().phase !== "ready" || !analysis) {
-        ctx.openDialog(() => <ResultsDialog title={title} lines={["runtime not ready"]} emptyText="runtime not ready" onClose={() => ctx.closeDialog()} />);
-        return;
-    }
-    const rows = (await fetchRuns(analysis.id, { perPage: RUNS_PICKER_LIMIT })).match(
-        (list): RunSummary[] | null => list.runs,
-        () => null,
-    );
-    if (rows === null) {
-        ctx.openDialog(() => <ResultsDialog title={title} lines={["runs unavailable"]} emptyText="runs unavailable" onClose={() => ctx.closeDialog()} />);
-        return;
-    }
-    const atCap = rows.length === RUNS_PICKER_LIMIT;
-    ctx.openDialog(() => (
-        <SelectDialog
-            title={atCap ? `${title} (newest ${RUNS_PICKER_LIMIT})` : title}
-            placeholder={`Search runs${GLYPHS.ellipsis}`}
-            items={rows.map((run) => {
-                // Title first, id tail always appended: two runs of the SAME plan share a title, so
-                // the tail is what tells them apart. A run whose plan is gone or predates titles falls
-                // back to the workflow-name label.
-                const label = run.planTitle ?? shortRunName(run);
-                // A run with no ledger rows contributes NO segment rather than a zeroed one — the same
-                // absent-means-not-reported rule the ledger keeps all the way down from its NULL sums.
-                const figure = run.usage ? formatTokenFigure(run.usage) : "";
-                return {
-                    value: run,
-                    // Title alone on its own (wrapping) line — plan titles run long (up to 80 chars).
-                    title: label,
-                    // Id tail + status + compact started date as a left-aligned second line (`meta`, not
-                    // an inline `hint`): the long title would otherwise collide with the metadata mid-wrap.
-                    // The id tail lives here (not the title) so two runs of one plan differ on this line.
-                    // Durable-record rule — the picker lists referenced records, so absolute times; the
-                    // detail line below expands the focused row to full seconds-bearing started/finished.
-                    // The figure joins this line rather than claiming an inline `hint`: a row carrying
-                    // `meta` ignores `hint` by contract, and the figure belongs with the run's other
-                    // per-row facts anyway.
-                    meta: `${idTail(run.runId)} ${GLYPHS.middot} ${run.status} ${GLYPHS.middot} ${absTimeShort(run.startedAt)}${figure ? ` ${GLYPHS.middot} ${figure}` : ""}`,
-                    description: `started ${absTime(run.startedAt)}${run.completedAt ? ` ${GLYPHS.middot} finished ${absTime(run.completedAt)}` : ""}`,
-                };
-            })}
-            emptyText="no runs"
-            onCancel={() => ctx.closeDialog()}
-            onSelect={(run: RunSummary) => {
-                // The steps and their figures are read at SELECT, not with the rows above: this is one
-                // request per run the user actually opens, where hoisting it would read every drawn
-                // row's steps to serve the one row that gets picked.
-                ctx.openDialog(() => (
-                    <RunDetailDialog
-                        run={run}
-                        loadDetail={(runId) => fetchRun(analysis.id, runId)}
-                        loadDecisions={(runId) => fetchRunDecisions(analysis.id, runId)}
-                        paused={pausedRunOf(analysis.id, run.runId)}
-                        onClose={() => ctx.closeDialog()}
-                    />
-                ));
-            }}
-        />
-    ));
 }
 
 /** What waits, in the words of the rail: a run by its plan title from the runs snapshot, else by its id tail. */
@@ -3059,26 +2242,12 @@ export const commands: Command[] = [
             notify({ kind: noticeKindFor(result), text: kernel.formatVerifyResult(result) });
         },
     },
-    // The session commands are boot-gated: thread metadata lives only in Postgres, so before `ready`
-    // there is nothing to list, retitle, remove, restore, or erase — offering them then would promise a
-    // surface that cannot answer. Rename, remove and delete additionally need a bound thread to act on;
-    // restore acts on a thread the user picks, so an unbound scope is no obstacle to it.
-    {
-        id: "session.switch",
-        title: "Switch session",
-        description: "Switch to another session in this analysis",
-        category: "Session",
-        enabled: (ctx) => ctx.analysis !== null && bootState().phase === "ready",
-        run: (ctx) => openSwitchSession(ctx),
-    },
+    // Report session navigation and session id copy. Each analysis has one canonical conversation thread.
     {
         id: "session.report-switch",
         title: "Switch report session",
         description: "Switch to a report session this conversation spawned",
         category: "Session",
-        // Gated with its siblings, and for their reason: thread metadata lives only in Postgres. The
-        // bound thread is deliberately NOT part of the gate — the flow names an unbound scope itself,
-        // where hiding the command would leave a user who searched for it with no answer at all.
         enabled: (ctx) => ctx.analysis !== null && bootState().phase === "ready",
         run: (ctx) => openSwitchReportSession(ctx),
     },
@@ -3087,74 +2256,20 @@ export const commands: Command[] = [
         title: "Open report page",
         description: "Open the page of this report session in the browser",
         category: "Session",
-        // Gated with its siblings, and for their reason: the thread row lives only in Postgres. The bound
-        // thread is not part of the gate — the flow names a thread that is no report session itself.
         enabled: (ctx) => ctx.analysis !== null && bootState().phase === "ready",
         run: (ctx) => openReportPage(ctx),
-    },
-    {
-        id: "session.new",
-        title: "New session",
-        description: "Start a new conversation in this analysis",
-        category: "Session",
-        // Gated like its siblings, but for its own reason: the mint needs nothing from Postgres, yet a
-        // pre-`ready` chat cannot send the turn that gives the fresh id a row, and binding a mint early
-        // would suppress the ready-edge resolution that opens the most-recent thread.
-        enabled: (ctx) => ctx.analysis !== null && bootState().phase === "ready",
-        run: (ctx) => newSessionFlow(ctx),
-    },
-    {
-        id: "session.rename",
-        title: "Rename session",
-        description: "Change the current session's title",
-        category: "Session",
-        enabled: (ctx) => ctx.sessionId !== null && bootState().phase === "ready",
-        run: (ctx) => openRenameSession(ctx),
     },
     {
         id: "session.copy-id",
         title: "Copy session id",
         description: "Copy the open session's full id to the clipboard",
         category: "Session",
-        // The one session command with no boot gate, and it needs none: the id is minted into the
-        // workspace scope, so a bound thread is the whole precondition and Postgres is not consulted.
-        // The SESSION chip is the same act by mouse; this is its keyboard door.
         enabled: (ctx) => ctx.sessionId !== null,
         run: async (ctx) => {
             const threadId = ctx.sessionId;
             if (threadId === null) return;
-            // In the words the chip uses, so one act reads as one act.
             if ((await writeClipboard(threadId)).isOk()) notify({ kind: "info", text: "Copied to clipboard" });
         },
-    },
-    {
-        id: "session.delete",
-        // Titled for what it does, while the id stays `session.delete` — the id is the stable handle
-        // keybinds and tests bind to, and re-keying it to match the copy would break them for nothing.
-        title: "Remove session",
-        description: "Remove the current session from this analysis's conversations (the transcript is kept)",
-        category: "Session",
-        enabled: (ctx) => ctx.analysis !== null && ctx.sessionId !== null && bootState().phase === "ready",
-        run: (ctx) => deleteSessionFlow(ctx),
-    },
-    {
-        id: "session.restore",
-        title: "Restore session",
-        description: "Bring a removed session back into this analysis's conversations",
-        category: "Session",
-        enabled: (ctx) => ctx.analysis !== null && bootState().phase === "ready",
-        run: (ctx) => openRestoreSession(ctx),
-    },
-    {
-        id: "session.purge",
-        // The description carries the whole weight of telling this apart from "Remove session", which
-        // sits beside it under the same category: the titles differ by one word, and only one of these
-        // two actions can be undone.
-        title: "Delete session",
-        description: "Permanently erase the current session and every message in it — this cannot be undone",
-        category: "Session",
-        enabled: (ctx) => ctx.analysis !== null && ctx.sessionId !== null && bootState().phase === "ready",
-        run: (ctx) => purgeSessionFlow(ctx),
     },
     {
         id: "project.new",
@@ -3217,6 +2332,19 @@ export const commands: Command[] = [
         },
     },
     {
+        id: "view.usage",
+        title: "Show usage",
+        description: "Show token usage for the open conversation by model and agent",
+        category: "View",
+        enabled: (ctx) => ctx.analysis !== null,
+        run: async (ctx) => {
+            const analysis = ctx.analysis;
+            if (!analysis) return;
+            const usage = await readSessionUsage(analysis.id, ctx.sessionId);
+            ctx.openDialog(() => <UsageDialog analysisName={analysis.name} loadUsage={() => usage} onClose={() => ctx.closeDialog()} />);
+        },
+    },
+    {
         id: "view.theme",
         title: "Change theme",
         description: "Pick a color theme",
@@ -3274,37 +2402,30 @@ export const commands: Command[] = [
     },
     {
         id: "plan.explore-steps",
-        title: "Explore plan steps…",
-        description: "Inspect the latest plan's questions and constraints",
+        title: "Inspect latest plan",
+        description: "Open the latest plan in the detail pane",
         category: "View",
         keybind: keybindLabel("plan.explore-steps"),
         enabled: () => latestPlanCard() !== null,
-        run: (ctx) => {
+        run: () => {
             const plan = latestPlanCard();
             if (!plan) return;
-            ctx.openDialog(() => (
-                <SelectDialog
-                    title="Plan steps"
-                    items={plan.steps.map((step) => ({ value: step, title: `${step.id} ${step.name}`, hint: step.agent }))}
-                    emptyText="No plan steps"
-                    onCancel={ctx.closeDialog}
-                    onSelect={(step) => {
-                        ctx.closeDialog();
-                        ctx.openDialog(() => <PlanStepDetailDialog step={step} onClose={ctx.closeDialog} />);
-                    }}
-                />
-            ));
+            openDetail({ kind: "plan", planId: plan.planId, fallback: { title: plan.title, steps: plan.steps } });
         },
     },
     {
         id: "runs.show",
         title: "Show runs",
-        description: "Pick a run to inspect its status, timing, and steps",
+        description: "Open the runs list in the detail pane",
         category: "View",
-        // Gated on the booted runtime: the picker's fresh fetch needs the runtime of the server. The open
-        // path itself still degrades pre-ready (the sidebar entry points bypass this predicate).
         enabled: (ws) => bootState().phase === "ready" && ws.analysis !== null,
-        run: (ctx) => void openRunsPicker(ctx),
+        run: (ctx) => {
+            if (bootState().phase !== "ready" || ctx.analysis === null) {
+                notify({ kind: "info", text: "Runs are available once the runtime is ready." });
+                return;
+            }
+            openDetail({ kind: "runs" });
+        },
     },
     {
         id: "work.resume-paused",

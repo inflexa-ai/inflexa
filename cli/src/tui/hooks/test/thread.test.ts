@@ -3,7 +3,7 @@ import { errAsync, okAsync, ResultAsync } from "neverthrow";
 import { createRoot } from "solid-js";
 import { createStore } from "solid-js/store";
 
-import type { ThreadList, ThreadSummary } from "../../../api/conversation.ts";
+import type { ThreadSummary } from "../../../api/conversation.ts";
 import type { ClientError } from "../../../client/api.ts";
 import type { Workspace } from "../../contexts/workspace.ts";
 import type { Notice } from "../../theme.ts";
@@ -15,7 +15,6 @@ import { __resetBootForTest, __setBootStateForTest, type BootState } from "../bo
 import { setChatStatus } from "../status.ts";
 import { __resetOpenThreadForTest, openThread, refreshOpenThread, resolveThreadId, watchOpenThread, type ThreadOpts } from "../thread.ts";
 import { present } from "../../../lib/present.ts";
-import { isLowerHex } from "../../../test_support/text_shapes.ts";
 
 // The open-thread store is a module singleton (one chat screen at a time) and so are the boot phase
 // and the chat status the watch reads, so every case resets all three — otherwise an in-flight
@@ -35,52 +34,31 @@ const ANALYSIS = buildAnalysis({ id: "analysis-alpha" });
 // "resolved again".
 const OTHER_ANALYSIS = buildAnalysis({ id: "analysis-beta", name: asStr256("Beta") });
 
-// UUIDv7 by construction: version nibble 7 and the RFC 4122 variant bits. `resolveThreadId` mints an
-// identity whose VALUE is random, so a fresh mint can only be asserted by SHAPE — and the shape is
-// what carries the time-sortable ordering the thread listing depends on.
-function isUuidV7(text: string): boolean {
-    const [time, middle, version, variant, node, ...extra] = text.split("-");
-    return (
-        extra.length === 0 &&
-        isLowerHex(time ?? "", 8) &&
-        isLowerHex(middle ?? "", 4) &&
-        isLowerHex(version ?? "", 4) &&
-        version?.startsWith("7") === true &&
-        isLowerHex(variant ?? "", 4) &&
-        "89ab".includes(variant?.charAt(0) ?? "") &&
-        isLowerHex(node ?? "", 12)
-    );
-}
-
 function threadRow(over: Partial<ThreadSummary> = {}): ThreadSummary {
     // The resolver and the rail read only live rows, so the fixture carries no tombstone.
     return conversationSummary({ id: "thread-1", resourceId: ANALYSIS.id, ...over });
 }
 
-function threadPage(threads: ThreadSummary[]): ThreadList {
-    return { threads: threads.map((thread) => ({ ...thread, reportPage: null })), total: threads.length, page: 0, perPage: 20, hasMore: false };
-}
-
 /**
- * Options plus recorders for every request the resolution/read sends: the listing calls it saw (the
+ * Options plus recorders for every request the resolution/read sends: the conversation resolves it saw (the
  * analysis id), the row reads (the thread id, and the analysis that scopes it), and the notices it raised.
  */
 function makeOpts(over: Partial<ThreadOpts> = {}): {
     opts: ThreadOpts;
-    listings: string[];
+    resolutions: string[];
     reads: string[];
     readScopes: string[];
     notices: Notice[];
 } {
-    const listings: string[] = [];
+    const resolutions: string[] = [];
     const reads: string[] = [];
     const readScopes: string[] = [];
     const notices: Notice[] = [];
     const base: ThreadOpts = {
         ready: () => true,
-        listThreads: (analysisId) => {
-            listings.push(analysisId);
-            return okAsync(threadPage([]));
+        resolveConversation: (analysisId) => {
+            resolutions.push(analysisId);
+            return okAsync(threadRow({ id: `thread-${analysisId}`, resourceId: analysisId }));
         },
         getThread: (analysisId, threadId) => {
             readScopes.push(analysisId);
@@ -91,86 +69,38 @@ function makeOpts(over: Partial<ThreadOpts> = {}): {
             notices.push(n);
         },
     };
-    // A recording base with per-case overrides: an overridden `listThreads`/`getThread` records
-    // nothing, so cases that assert call counts keep the base and vary only what it returns.
-    return { opts: { ...base, ...over }, listings, reads, readScopes, notices };
+    return { opts: { ...base, ...over }, resolutions, reads, readScopes, notices };
 }
 
 describe("resolveThreadId", () => {
-    test("picks the most-recently-active thread from the listing page, minting nothing", async () => {
-        // `listThreads` orders newest-updated first, so the head of the page IS the resume target; the
-        // older row exists so "took the head" is distinguishable from "took whatever single row there was".
-        const newest = threadRow({ id: "thread-newest", updatedAt: "2026-07-08T09:00:00.000Z" });
-        const older = threadRow({ id: "thread-older", updatedAt: "2026-07-01T09:00:00.000Z" });
-        const t = makeOpts({ listThreads: () => okAsync(threadPage([newest, older])) });
+    test("resolves the canonical conversation id from the server for the analysis", async () => {
+        const t = makeOpts({ resolveConversation: () => okAsync(threadRow({ id: "thread-canonical" })) });
 
-        expect(await resolveThreadId(ANALYSIS.id, t.opts)).toBe("thread-newest");
-        expect(t.notices).toEqual([]); // a clean resume is silent
-    });
-
-    test("an empty page mints a fresh UUIDv7 identity and asks the store for this analysis", async () => {
-        const t = makeOpts();
-        const resolved = await resolveThreadId(ANALYSIS.id, t.opts);
-
-        expect(isUuidV7(resolved ?? "")).toBe(true);
-        // The listing is scoped to the open analysis.
-        expect(t.listings).toEqual([ANALYSIS.id]);
-        // Minting an identity writes nothing — the row is the first turn's job.
+        expect(await resolveThreadId(ANALYSIS.id, t.opts)).toBe("thread-canonical");
         expect(t.notices).toEqual([]);
     });
 
-    test("two empty-page resolutions mint DIFFERENT ids (an identity, not a constant)", async () => {
+    test("scopes the conversation resolution to the requested analysis", async () => {
         const t = makeOpts();
-        const first = await resolveThreadId(ANALYSIS.id, t.opts);
-        const second = await resolveThreadId(ANALYSIS.id, t.opts);
-        expect(first).not.toBe(second);
+        expect(await resolveThreadId(ANALYSIS.id, t.opts)).toBe(`thread-${ANALYSIS.id}`);
+        expect(t.resolutions).toEqual([ANALYSIS.id]);
+        expect(t.notices).toEqual([]);
     });
 
-    test("a server that is not ready resolves to null and issues NO listing", async () => {
+    test("a server that is not ready resolves to null and issues NO request", async () => {
         const t = makeOpts({ ready: () => false });
         expect(await resolveThreadId(ANALYSIS.id, t.opts)).toBeNull();
-        expect(t.listings).toEqual([]);
+        expect(t.resolutions).toEqual([]);
     });
 
-    test("a failed listing degrades to a fresh mint plus a warn notice, never an error", async () => {
-        const t = makeOpts({ listThreads: () => errAsync(serverGone) });
+    test("a failed resolution returns null and raises a warn notice instead of minting an id", async () => {
+        const t = makeOpts({ resolveConversation: () => errAsync(serverGone) });
         const resolved = await resolveThreadId(ANALYSIS.id, t.opts);
 
-        // The user still gets a working chat; the unread threads stay recoverable through the picker.
-        expect(isUuidV7(resolved ?? "")).toBe(true);
+        expect(resolved).toBeNull();
         expect(t.notices).toHaveLength(1);
         expect(t.notices[0]?.kind).toBe("warn");
-        expect(t.notices[0]?.text).toContain("new one");
-    });
-
-    // A report child rides the same activity clock as a conversation, so a child spawned a moment ago
-    // sits at the head of an unnarrowed listing. The narrow itself lives in the real option, which sends
-    // `type=conversation` to the server — the option takes an analysis id and nothing else, so an
-    // injected one cannot report the filter it applied. The fakes below therefore model the server:
-    // the fixture is the analysis's WHOLE thread set and the fake answers with the narrowed slice of it,
-    // the same faithful stand-in shape the page slicing in `conversation.test.ts` uses.
-    const analysisThreads = (all: ThreadSummary[]): ThreadList => threadPage(all.filter((t) => t.threadType === "conversation"));
-
-    test("an analysis whose newest thread is a report child launches on the newest CONVERSATION", async () => {
-        const child = reportSummary({ resourceId: ANALYSIS.id, id: "thread-report-newest", updatedAt: "2026-07-09T09:00:00.000Z" });
-        const newest = conversationSummary({ resourceId: ANALYSIS.id, id: "thread-newest", updatedAt: "2026-07-08T09:00:00.000Z" });
-        const older = conversationSummary({ resourceId: ANALYSIS.id, id: "thread-older", updatedAt: "2026-07-01T09:00:00.000Z" });
-        const t = makeOpts({ listThreads: () => okAsync(analysisThreads([child, newest, older])) });
-
-        // A launch that landed on the child would hand the first message the user types to the report
-        // agent, in a chat that names itself the conversation.
-        expect(await resolveThreadId(ANALYSIS.id, t.opts)).toBe("thread-newest");
-        expect(t.notices).toEqual([]);
-    });
-
-    test("an analysis holding report children only starts a fresh conversation, never resumes one of them", async () => {
-        const child = reportSummary({ resourceId: ANALYSIS.id, id: "thread-report-only" });
-        const t = makeOpts({ listThreads: () => okAsync(analysisThreads([child])) });
-
-        const resolved = await resolveThreadId(ANALYSIS.id, t.opts);
-
-        expect(isUuidV7(resolved ?? "")).toBe(true);
-        expect(resolved).not.toBe(child.id);
+        expect(t.notices[0]?.text).toContain("Could not open this analysis's conversation");
     });
 });
 
@@ -545,7 +475,7 @@ function ready(): BootState {
 
 describe("watchOpenThread — the ready-edge bind", () => {
     test("ready + an open analysis + no bound thread resolves exactly once into the scope", async () => {
-        const t = makeOpts({ listThreads: () => okAsync(threadPage([threadRow({ id: "thread-resumed" })])) });
+        const t = makeOpts({ resolveConversation: () => okAsync(threadRow({ id: "thread-resumed" })) });
         const w = reactiveWorkspace(ANALYSIS, null);
         const dispose = mountWatch(w.ws, t.opts);
         try {
@@ -561,8 +491,8 @@ describe("watchOpenThread — the ready-edge bind", () => {
         }
     });
 
-    test("a thread already bound at the ready edge is left alone — no listing is even issued", async () => {
-        const t = makeOpts({ listThreads: () => okAsync(threadPage([threadRow({ id: "thread-from-store" })])) });
+    test("a thread already bound at the ready edge is left alone — no request is even issued", async () => {
+        const t = makeOpts({ resolveConversation: () => okAsync(threadRow({ id: "thread-from-store" })) });
         const w = reactiveWorkspace(ANALYSIS, "thread-palette-bound");
         const dispose = mountWatch(w.ws, t.opts);
         try {
@@ -577,45 +507,42 @@ describe("watchOpenThread — the ready-edge bind", () => {
     });
 
     test("a thread bound WHILE the resolution is in flight is not overwritten by it", async () => {
-        // The listing is a server round-trip; a palette swap can bind a thread inside that window, and
-        // writing the stale resolution on top would swap the user off the chat they just opened.
         let release!: () => void;
         const gate = new Promise<void>((r) => {
             release = r;
         });
         const t = makeOpts({
-            listThreads: () => ResultAsync.fromSafePromise(gate.then(() => threadPage([threadRow({ id: "thread-stale" })]))),
+            resolveConversation: () => ResultAsync.fromSafePromise(gate.then(() => threadRow({ id: "thread-stale" }))),
         });
         const w = reactiveWorkspace(ANALYSIS, null);
         const dispose = mountWatch(w.ws, t.opts);
         try {
             __setBootStateForTest(ready());
             await settle();
-            expect(w.ws.sessionId).toBeNull(); // still parked on the gated listing
+            expect(w.ws.sessionId).toBeNull();
 
-            w.ws.openSession("thread-palette-bound", "/work", ANALYSIS); // the palette binds its own
+            w.ws.openSession("thread-palette-bound", "/work", ANALYSIS);
 
             release();
             await settle();
 
             expect(w.ws.sessionId).toBe("thread-palette-bound");
-            expect(w.bound).toEqual(["thread-palette-bound"]); // the stale resolution never landed
+            expect(w.bound).toEqual(["thread-palette-bound"]);
         } finally {
             dispose();
         }
     });
 
     test("a ready flap during the resolution does not start a second one", async () => {
-        // Two concurrent resolutions would each mint, and the loser's id would be silently replaced.
         let release!: () => void;
         const gate = new Promise<void>((r) => {
             release = r;
         });
-        let listings = 0;
+        let calls = 0;
         const t = makeOpts({
-            listThreads: () => {
-                listings += 1;
-                return ResultAsync.fromSafePromise(gate.then(() => threadPage([threadRow({ id: "thread-once" })])));
+            resolveConversation: () => {
+                calls += 1;
+                return ResultAsync.fromSafePromise(gate.then(() => threadRow({ id: "thread-once" })));
             },
         });
         const w = reactiveWorkspace(ANALYSIS, null);
@@ -623,12 +550,12 @@ describe("watchOpenThread — the ready-edge bind", () => {
         try {
             __setBootStateForTest(ready());
             await settle();
-            expect(listings).toBe(1);
+            expect(calls).toBe(1);
 
             __setBootStateForTest({ phase: "booting" });
             __setBootStateForTest(ready());
             await settle();
-            expect(listings).toBe(1); // the in-flight marker swallowed the flap
+            expect(calls).toBe(1);
 
             release();
             await settle();
@@ -640,20 +567,12 @@ describe("watchOpenThread — the ready-edge bind", () => {
     });
 
     test("a settling resolution releases only its OWN in-flight marker", async () => {
-        // The marker is a single slot. An unconditional clear would let analysis A's resolution drop a
-        // marker a later effect run had re-taken for B, and B could then resolve twice — two mints
-        // racing, the loser's id silently replaced. Production cannot reach this interleaving (the scope
-        // is never left unbound while `ready`, because the open of an analysis under `ready` resolves a
-        // non-null id), but that invariant lives in other flows, so the guard is pinned here rather than
-        // inherited.
         const gates = new Map<string, () => void>();
-        const listed: string[] = [];
+        const called: string[] = [];
         const t = makeOpts({
-            listThreads: (analysisId) => {
-                listed.push(analysisId);
-                return ResultAsync.fromSafePromise(
-                    new Promise<void>((r) => gates.set(analysisId, r)).then(() => threadPage([threadRow({ id: `thread-${analysisId}` })])),
-                );
+            resolveConversation: (analysisId) => {
+                called.push(analysisId);
+                return ResultAsync.fromSafePromise(new Promise<void>((r) => gates.set(analysisId, r)).then(() => threadRow({ id: `thread-${analysisId}` })));
             },
         });
         const w = reactiveWorkspace(ANALYSIS, null);
@@ -661,22 +580,19 @@ describe("watchOpenThread — the ready-edge bind", () => {
         try {
             __setBootStateForTest(ready());
             await settle();
-            expect(listed).toEqual([ANALYSIS.id]);
+            expect(called).toEqual([ANALYSIS.id]);
 
-            // The open analysis changes before its listing lands, with no thread bound — so the effect
-            // re-fires and the marker is re-taken for the new analysis.
             w.setAnalysis(OTHER_ANALYSIS);
             await settle();
-            expect(listed).toEqual([ANALYSIS.id, OTHER_ANALYSIS.id]);
+            expect(called).toEqual([ANALYSIS.id, OTHER_ANALYSIS.id]);
 
-            present(gates.get(ANALYSIS.id))(); // the stale resolution settles
+            present(gates.get(ANALYSIS.id))();
             await settle();
 
-            // Any repaint while the live resolution is still in flight must find the marker intact.
             __setBootStateForTest({ phase: "booting" });
             __setBootStateForTest(ready());
             await settle();
-            expect(listed).toEqual([ANALYSIS.id, OTHER_ANALYSIS.id]);
+            expect(called).toEqual([ANALYSIS.id, OTHER_ANALYSIS.id]);
 
             present(gates.get(OTHER_ANALYSIS.id))();
             await settle();
@@ -687,16 +603,13 @@ describe("watchOpenThread — the ready-edge bind", () => {
     });
 
     test("a resolution that THROWS does not wedge the analysis — the next ready edge tries again", async () => {
-        // The store's expected failures ride the Result channel, so a rejection is an unexpected throw
-        // out of it. The in-flight marker must still clear: were it left set, every later ready edge
-        // would read this analysis as already resolving and skip, stranding the chat unbound forever.
         let attempts = 0;
         const t = makeOpts({
-            listThreads: () => {
+            resolveConversation: () => {
                 attempts += 1;
                 return attempts === 1
-                    ? ResultAsync.fromSafePromise<ThreadList, ClientError>(Promise.reject(new Error("the client blew up")))
-                    : okAsync(threadPage([threadRow({ id: "thread-second-try" })]));
+                    ? ResultAsync.fromSafePromise<ThreadSummary, ClientError>(Promise.reject(new Error("the client blew up")))
+                    : okAsync(threadRow({ id: "thread-second-try" }));
             },
         });
         const w = reactiveWorkspace(ANALYSIS, null);
@@ -705,7 +618,7 @@ describe("watchOpenThread — the ready-edge bind", () => {
             __setBootStateForTest(ready());
             await settle();
             expect(attempts).toBe(1);
-            expect(w.bound).toEqual([]); // nothing to bind — the throw carried no id
+            expect(w.bound).toEqual([]);
 
             __setBootStateForTest({ phase: "booting" });
             __setBootStateForTest(ready());
@@ -719,14 +632,14 @@ describe("watchOpenThread — the ready-edge bind", () => {
     });
 
     test("ready with no analysis open binds nothing", async () => {
-        const t = makeOpts({ listThreads: () => okAsync(threadPage([threadRow()])) });
+        const t = makeOpts({ resolveConversation: () => okAsync(threadRow()) });
         const w = reactiveWorkspace(null, null);
         const dispose = mountWatch(w.ws, t.opts);
         try {
             __setBootStateForTest(ready());
             await settle();
             expect(w.bound).toEqual([]);
-            expect(t.listings).toEqual([]);
+            expect(t.resolutions).toEqual([]);
         } finally {
             dispose();
         }
@@ -750,7 +663,7 @@ describe("watchOpenThread — the ready-edge bind", () => {
 describe("watchOpenThread — the row tracker", () => {
     test("the bound thread's row lands in the snapshot once boot is ready", async () => {
         const t = makeOpts({
-            listThreads: () => okAsync(threadPage([threadRow({ id: "thread-resumed", title: "Pathway enrichment" })])),
+            resolveConversation: () => okAsync(threadRow({ id: "thread-resumed", title: "Pathway enrichment" })),
             getThread: () => okAsync(threadRow({ id: "thread-resumed", title: "Pathway enrichment" })),
         });
         const w = reactiveWorkspace(ANALYSIS, null);

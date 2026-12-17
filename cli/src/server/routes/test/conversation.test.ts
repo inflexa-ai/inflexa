@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { join } from "node:path";
 
-import { err, errAsync, ok, okAsync, ResultAsync } from "neverthrow";
+import { err, errAsync, ok, okAsync, type ResultAsync } from "neverthrow";
 import {
     envelopeDisplayMessages,
     type AnswerOutcome,
@@ -158,7 +157,17 @@ function memoryStore(rows: Thread[], pages: ReadonlyMap<string, ReportPageState>
             };
             return okAsync(page);
         },
-        resolveConversationThread: () => errAsync(UNUSED),
+        resolveConversationThread: (analysisId, userId) => {
+            const existing = rows.find((r) => r.analysisId === analysisId && r.threadType === "conversation" && r.deletedAt === null);
+            if (existing !== undefined) return okAsync(existing);
+            const created = conversationThread({
+                threadId: `canon-${analysisId}-${userId}`,
+                analysisId,
+                title: null,
+            });
+            rows.push(created);
+            return okAsync(created);
+        },
         listRecentThreads: () => errAsync(UNUSED),
     };
     return Object.assign(store, { listed, purged });
@@ -300,16 +309,12 @@ function routesWith(o: Options = {}): ReturnType<typeof conversationRoutes<Queri
         threads: () => store,
         loadPage: () => okAsync({ turns: [], before: null }),
         retract: () => okAsync({ kind: "retracted", messages: 2 }),
-        threadAnalysisId: (_pool, id) => okAsync(id === T ? A : null),
         activeTurnId: () => okAsync(null),
         liveTurns: () => okAsync([]),
         runTurn: () => Promise.resolve({ kind: "ok", opened: true, finishReason: "stop", fallbackText: "" }),
         connection: () => ({ provider: "anthropic", mode: "direct" }),
         readCredentialVerdict: () => Promise.resolve(err({ type: "no_key" })),
         flushPendingAdds: () => undefined,
-        workspaceRoot: () => Promise.resolve({ kind: "absent" }),
-        removeDir: () => okAsync(undefined),
-        deleteSessionArtifactsUnder: () => okAsync(undefined),
         sse: { pingMs: 60_000, headers: {} },
         ...o,
     });
@@ -469,17 +474,25 @@ describe("the thread routes", () => {
         }
     });
 
-    test("PATCH {T} trims the title, refuses a blank one, and gives 404 for a thread that is gone", async () => {
+    test("GET {A}/conversation returns the existing canonical conversation or creates one once", async () => {
+        const existing = routesWith();
+        const first = threadSummary.parse(await jsonBody(existing.request(`/${A}/conversation`)));
+        expect(first.id).toBe(T);
+
+        const emptyStore = memoryStore([]);
+        const fresh = routesWith({ store: emptyStore });
+        const created = threadSummary.parse(await jsonBody(fresh.request(`/${A}/conversation`)));
+        const again = threadSummary.parse(await jsonBody(fresh.request(`/${A}/conversation`)));
+        expect(created.id).toBe(`canon-${A}-local`);
+        expect(again.id).toBe(created.id);
+    });
+
+    test("removed session mutation routes return 404", async () => {
         const routes = routesWith();
-        const renamed = await routes.request(`/${A}/threads/${T}`, json("PATCH", { title: "  New name " }));
-        expect(renamed.status).toBe(200);
-        expect(threadSummary.parse(await jsonBody(renamed)).title).toBe("New name");
-
-        const blank = await routes.request(`/${A}/threads/${T}`, json("PATCH", { title: "   " }));
-        expect(blank.status).toBe(400);
-        expect(await blank.json()).toMatchObject({ error: "validation_error" });
-
-        expect((await routes.request(`/${A}/threads/missing`, json("PATCH", { title: "x" }))).status).toBe(404);
+        expect((await routes.request(`/${A}/threads/${T}`, json("PATCH", { title: "New" }))).status).toBe(404);
+        expect((await routes.request(`/${A}/threads/${T}`, { method: "DELETE" })).status).toBe(404);
+        expect((await routes.request(`/${A}/threads/${T}/restore`, { method: "POST" })).status).toBe(404);
+        expect((await routes.request(`/${A}/threads/${T}/purge`, json("POST", { files: "keep" }))).status).toBe(404);
     });
 
     describe("the turn and ask fields of a thread", () => {
@@ -556,14 +569,11 @@ describe("the thread routes", () => {
 
             const single = threadSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}`)));
             expect(single.runningTurnId).toBe("turn-recovered");
-            const renamed = threadSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}`, json("PATCH", { title: "New" }))));
-            expect(renamed.runningTurnId).toBe("turn-recovered");
-            await routes.request(`/${A}/threads/${T}`, { method: "DELETE" });
-            const restored = threadSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}/restore`, { method: "POST" })));
-            expect(restored.runningTurnId).toBe("turn-recovered");
+            const canonical = threadSummary.parse(await jsonBody(routes.request(`/${A}/conversation`)));
+            expect(canonical.runningTurnId).toBe("turn-recovered");
         });
 
-        test("a failed read of the live turns gives 500 `internal_error` and does not rename", async () => {
+        test("a failed read of the live turns gives 500 `internal_error`", async () => {
             const store = memoryStore([conversationThread()]);
             const routes = routesWith({
                 store,
@@ -573,29 +583,11 @@ describe("the thread routes", () => {
             for (const response of [
                 await routes.request(`/${A}/threads`),
                 await routes.request(`/${A}/threads/${T}`),
-                await routes.request(`/${A}/threads/${T}`, json("PATCH", { title: "New" })),
+                await routes.request(`/${A}/conversation`),
             ]) {
                 expect(response.status).toBe(500);
                 expect(await response.json()).toMatchObject({ error: "internal_error" });
             }
-            expect((await store.getThread(T))._unsafeUnwrap()?.title).toBe("Cohort survival questions");
-        });
-
-        test("PATCH {T} and POST {T}/restore carry the fields too", async () => {
-            startTurn({ turnId: "turn-1", threadId: T, analysisId: A }, new Date("2026-10-02T10:00:00.000Z"), new AbortController());
-            const store = memoryStore([conversationThread()]);
-            const routes = routesWith({ store, boot: readyBoot(fakeGateway([openAsk("k1", T)])) });
-
-            const renamed = threadSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}`, json("PATCH", { title: "New" }))));
-            expect(renamed).toMatchObject({
-                title: "New",
-                runningTurnId: "turn-1",
-                pendingAsks: 1,
-            });
-
-            await routes.request(`/${A}/threads/${T}`, { method: "DELETE" });
-            const restored = threadSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}/restore`, { method: "POST" })));
-            expect(restored).toMatchObject({ id: T, runningTurnId: "turn-1", pendingAsks: 1 });
         });
 
         test("the list reads the asks one time, whatever the count of threads", async () => {
@@ -618,173 +610,19 @@ describe("the thread routes", () => {
             expect(reads).toBe(1);
         });
 
-        test("a rejected ask read gives 500 on each route that gives a thread, and PATCH changes no title", async () => {
+        test("a rejected ask read gives 500 on each route that gives a thread", async () => {
             const store = memoryStore([conversationThread()]);
             const routes = routesWith({ store, boot: readyBoot(ledgerDown()) });
 
-            for (const response of [await routes.request(`/${A}/threads`), await routes.request(`/${A}/threads/${T}`)]) {
+            for (const response of [
+                await routes.request(`/${A}/threads`),
+                await routes.request(`/${A}/threads/${T}`),
+                await routes.request(`/${A}/conversation`),
+            ]) {
                 expect(response.status).toBe(500);
                 expect(await response.json()).toMatchObject({ error: "internal_error" });
             }
-
-            const patched = await routes.request(`/${A}/threads/${T}`, json("PATCH", { title: "Changed" }));
-            expect(patched.status).toBe(500);
-            expect(await patched.json()).toMatchObject({ error: "internal_error" });
-            expect((await store.getThread(T))._unsafeUnwrap()?.title).toBe("Cohort survival questions");
         });
-
-        test("a rejected ask read leaves an archived thread archived on POST {T}/restore", async () => {
-            const store = memoryStore([conversationThread({ deletedAt: new Date("2026-07-09T00:00:00.000Z") })]);
-
-            const response = await routesWith({ store, boot: readyBoot(ledgerDown()) }).request(`/${A}/threads/${T}/restore`, { method: "POST" });
-
-            expect(response.status).toBe(500);
-            expect((await store.getThread(T))._unsafeUnwrap()).toBeNull();
-        });
-    });
-
-    test("DELETE {T} archives the thread; it then reads as absent until POST {T}/restore brings it back", async () => {
-        const routes = routesWith();
-        const deleted = await routes.request(`/${A}/threads/${T}`, { method: "DELETE" });
-        expect(await deleted.json()).toEqual({ deleted: true });
-        expect((await routes.request(`/${A}/threads/${T}`)).status).toBe(404);
-        expect((await routes.request(`/${A}/threads/${T}`, { method: "DELETE" })).status).toBe(404);
-
-        const restored = await routes.request(`/${A}/threads/${T}/restore`, { method: "POST" });
-        expect(restored.status).toBe(200);
-        expect(threadSummary.parse(await jsonBody(restored)).id).toBe(T);
-        expect((await routes.request(`/${A}/threads/${T}`)).status).toBe(200);
-    });
-
-    test("POST {T}/restore gives 404 for a thread of a different analysis", async () => {
-        const response = await routesWith().request(`/other/threads/${T}/restore`, {
-            method: "POST",
-        });
-        expect(response.status).toBe(404);
-    });
-
-    test("POST {T}/purge erases the subtree and keeps the page folders and their ledger rows when asked", async () => {
-        const store = memoryStore([conversationThread(), reportThread()]);
-        const removed: string[] = [];
-        const forgotten: (readonly string[])[] = [];
-        const routes = routesWith({
-            store,
-            removeDir: (dir) => {
-                removed.push(dir);
-                return okAsync(undefined);
-            },
-            deleteSessionArtifactsUnder: (_pool, _analysisId, dirs) => {
-                forgotten.push(dirs);
-                return okAsync(undefined);
-            },
-        });
-        const response = await routes.request(`/${A}/threads/${T}/purge`, json("POST", { files: "keep" }));
-        expect(response.status).toBe(200);
-        expect(await response.json()).toEqual({
-            purged: [T, "thread-report"],
-            pages: { kind: "kept" },
-        });
-        expect(store.purged).toEqual([T]);
-        expect(removed).toEqual([]);
-        expect(forgotten).toEqual([]);
-    });
-
-    test("POST {T}/purge with files remove deletes the ledger rows of each removed report folder, and keeps the rows of a folder that stayed", async () => {
-        const store = memoryStore([conversationThread(), reportThread(), reportThread({ threadId: "thread-report-2" })]);
-        const forgotten: { analysisId: string; dirs: readonly string[] }[] = [];
-        const routes = routesWith({
-            store,
-            workspaceRoot: () => Promise.resolve({ kind: "root", root: "/ws" }),
-            removeDir: (dir) => (dir.endsWith("thread-report-2") ? errAsync({ type: "io_failed", op: "test", cause: "EACCES" }) : okAsync(undefined)),
-            deleteSessionArtifactsUnder: (_pool, analysisId, dirs) => {
-                forgotten.push({ analysisId, dirs });
-                return okAsync(undefined);
-            },
-        });
-
-        const response = await routes.request(`/${A}/threads/${T}/purge`, json("POST", { files: "remove" }));
-
-        expect(response.status).toBe(200);
-        expect(forgotten).toEqual([{ analysisId: A, dirs: [`report-sessions/${T}`, "report-sessions/thread-report"] }]);
-    });
-
-    test("POST {T}/purge with files remove deletes the ledger rows of each report folder of an analysis with no workspace folder", async () => {
-        const store = memoryStore([conversationThread(), reportThread()]);
-        const deleted: { analysisId: string; dirs: readonly string[] }[] = [];
-        const routes = routesWith({
-            store,
-            deleteSessionArtifactsUnder: (_pool, analysisId, dirs) => {
-                deleted.push({ analysisId, dirs });
-                return okAsync(undefined);
-            },
-        });
-
-        const body = await jsonBody(routes.request(`/${A}/threads/${T}/purge`, json("POST", { files: "remove" })));
-
-        expect(body).toEqual({ purged: [T, "thread-report"], pages: { kind: "removed" } });
-        expect(deleted).toEqual([{ analysisId: A, dirs: [`report-sessions/${T}`, "report-sessions/thread-report"] }]);
-    });
-
-    test("POST {T}/purge succeeds and reports the folders when the delete of the ledger rows fails", async () => {
-        const store = memoryStore([conversationThread(), reportThread()]);
-        const routes = routesWith({
-            store,
-            workspaceRoot: () => Promise.resolve({ kind: "root", root: "/ws" }),
-            deleteSessionArtifactsUnder: () => errAsync({ type: "mutation_failed", op: "test.forget", cause: "the database is down" }),
-        });
-
-        const response = await routes.request(`/${A}/threads/${T}/purge`, json("POST", { files: "remove" }));
-
-        expect(response.status).toBe(200);
-        expect(await response.json()).toEqual({ purged: [T, "thread-report"], pages: { kind: "removed" } });
-    });
-
-    test("POST {T}/purge removes the page folder of each erased thread, and names each folder that stayed", async () => {
-        const store = memoryStore([conversationThread(), reportThread()]);
-        const routes = routesWith({
-            store,
-            workspaceRoot: () => Promise.resolve({ kind: "root", root: "/ws" }),
-            removeDir: (dir) => (dir.endsWith("thread-report") ? errAsync({ type: "io_failed", op: "test", cause: "EACCES" }) : okAsync(undefined)),
-        });
-        const body = await jsonBody(routes.request(`/${A}/threads/${T}/purge`, json("POST", { files: "remove" })));
-        expect(body).toHaveProperty("pages", {
-            kind: "stayed",
-            dirs: [join("/ws", "report-sessions", "thread-report")],
-        });
-    });
-
-    test("POST {T}/purge waits for a slow remove of a page folder, and holds no other request meanwhile", async () => {
-        const store = memoryStore([conversationThread(), reportThread()]);
-        let release = (): void => undefined;
-        const removing = new Promise<void>((resolve) => {
-            release = resolve;
-        });
-        const routes = routesWith({
-            store,
-            workspaceRoot: () => Promise.resolve({ kind: "root", root: "/ws" }),
-            removeDir: () => ResultAsync.fromSafePromise(removing),
-        });
-        let purged = false;
-        const purging = Promise.resolve(routes.request(`/${A}/threads/${T}/purge`, json("POST", { files: "remove" }))).then((response) => {
-            purged = true;
-            return response;
-        });
-
-        expect((await routes.request(`/${A}/threads/${T}/turns`)).status).toBe(200);
-        await Promise.sleep(20);
-        expect(purged).toBe(false);
-
-        release();
-        expect(await jsonBody(purging)).toHaveProperty("pages", { kind: "removed" });
-    });
-
-    test("POST {T}/purge reports a workspace that does not resolve, and refuses a body with no `files`", async () => {
-        const unlocatable = routesWith({
-            workspaceRoot: () => Promise.resolve({ kind: "unlocatable" }),
-        });
-        const body = await jsonBody(unlocatable.request(`/${A}/threads/${T}/purge`, json("POST", { files: "remove" })));
-        expect(body).toHaveProperty("pages", { kind: "unlocatable" });
-        expect((await routesWith().request(`/${A}/threads/${T}/purge`, json("POST", {}))).status).toBe(400);
     });
 
     test("GET {T}/messages gives the newest turns, in chat order, with a cursor for the next older page", async () => {
@@ -1303,7 +1141,6 @@ describe("POST {T}/chat to an agent instance", () => {
         let opened = 0;
         const routes = routesWith({
             store: memoryStore([conversationThread(), planner]),
-            threadAnalysisId: (_pool, id) => okAsync(id === T || id === "planner-1" ? A : null),
             runTurn: () => {
                 opened += 1;
                 return Promise.resolve({ kind: "agent_unresolved", threadType: "planner" });
@@ -1313,6 +1150,11 @@ describe("POST {T}/chat to an agent instance", () => {
         expect(response.status).toBe(409);
         expect(await response.json()).toMatchObject({ error: "agent_thread" });
         expect(opened).toBe(0);
+    });
+
+    test("404 for an unknown thread id on POST {T}/chat (clients cannot mint new threads)", async () => {
+        const response = await routesWith().request(`/${A}/threads/unknown-thread/chat`, json("POST", { messageId: "m1", message: "hello" }));
+        expect(response.status).toBe(404);
     });
 });
 
@@ -1408,15 +1250,13 @@ describe("GET {T}/stream", () => {
         expect((await routes.request(`/${A}/threads/${T}/inbox/m-new`, { method: "DELETE" })).status).toBe(404);
     });
 
-    test("a thread of a different analysis gives 404, and a thread with no row streams", async () => {
+    test("a thread of a different analysis or with no row gives 404 on stream", async () => {
         const routes = routesWith({
             boot: readyBoot(fakeGateway([]), { events }),
-            threadAnalysisId: (_pool, id) => okAsync(id === T ? "other" : null),
+            store: memoryStore([conversationThread({ analysisId: "other" })]),
         });
         expect((await routes.request(`/${A}/threads/${T}/stream`)).status).toBe(404);
-        const fresh = await routes.request(`/${A}/threads/new-thread/stream`);
-        expect(fresh.status).toBe(200);
-        await sseText(fresh);
+        expect((await routes.request(`/${A}/threads/new-thread/stream`)).status).toBe(404);
     });
 
     test("`from=start` reads from before the first event, and `Last-Event-ID` wins over it", async () => {
@@ -1460,7 +1300,6 @@ describe("GET {T}/stream", () => {
         const routes = routesWith({
             boot: readyBoot(fakeGateway([]), { events }),
             store: memoryStore([conversationThread(), planner]),
-            threadAnalysisId: (_pool, id) => okAsync(id === T || id === "planner-1" ? A : null),
         });
         const frames = await framesOf(await routes.request(`/${A}/threads/planner-1/stream?from=start`));
         expect(frames).toHaveLength(events.length);
@@ -1491,18 +1330,12 @@ describe("GET {T}/agents", () => {
         });
     });
 
-    test("a thread with no row has no agent, and a thread of a different analysis gives 404", async () => {
+    test("a thread with no row or of a different analysis gives 404", async () => {
         const routes = routesWith({
             boot: readyBoot(fakeGateway([]), { agents: [planner] }),
-            threadAnalysisId: (_pool, id) => okAsync(id === T ? "other" : null),
+            store: memoryStore([conversationThread({ analysisId: "other" })]),
         });
-        expect(await (await routes.request(`/${A}/threads/new-thread/agents`)).json()).toEqual({
-            agents: [],
-            total: 0,
-            page: 0,
-            perPage: 0,
-            hasMore: false,
-        });
+        expect((await routes.request(`/${A}/threads/new-thread/agents`)).status).toBe(404);
         expect((await routes.request(`/${A}/threads/${T}/agents`)).status).toBe(404);
     });
 });
@@ -1514,9 +1347,10 @@ describe("DELETE {T}/inbox/:messageId", () => {
         expect(await (await routes.request(`/${A}/threads/${T}/inbox/m-taken`, { method: "DELETE" })).json()).toEqual({ kind: "not_new" });
     });
 
-    test("a thread of a different analysis gives 404", async () => {
-        const routes = routesWith({ threadAnalysisId: () => okAsync("other") });
+    test("a thread of a different analysis or with no row gives 404", async () => {
+        const routes = routesWith({ store: memoryStore([conversationThread({ analysisId: "other" })]) });
         expect((await routes.request(`/${A}/threads/${T}/inbox/m-new`, { method: "DELETE" })).status).toBe(404);
+        expect((await routes.request(`/${A}/threads/unknown-thread/inbox/m-new`, { method: "DELETE" })).status).toBe(404);
     });
 });
 

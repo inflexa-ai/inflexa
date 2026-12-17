@@ -5,11 +5,11 @@ import { useRenderer, useTerminalDimensions } from "@opentui/solid";
 import type { AskReply } from "../api/conversation.ts";
 import { describeClientError } from "../client/api.ts";
 import { answerAsk as answerAskOnServer } from "../client/conversation.ts";
-import { answerRunAsk } from "../client/runs.ts";
+import { answerRunAsk, approvePlan, fetchPlan } from "../client/runs.ts";
 import { fetchSetupStatus } from "../client/setup.ts";
 import type { EngineProbe, PostgresJob } from "../api/setup.ts";
 import type { ContainerRuntimeId } from "../lib/container.ts";
-import type { AnswerRunAskBody, RunAskView } from "../api/runs.ts";
+import type { AnswerRunAskBody, RunAskView, RunSummary } from "../api/runs.ts";
 import { holdPausedWork, resumePausedWork } from "../client/paused_work.ts";
 import { GLYPHS, size, zIndex } from "../lib/design_system.ts";
 import { describePauseCause, nextRetryOf } from "../lib/pause_words.ts";
@@ -59,7 +59,6 @@ import { CommandPalette, runCommand } from "./components/command_palette.tsx";
 import { ResultsDialog } from "./components/dialog/results_dialog.tsx";
 import { ConfirmDialog } from "./components/dialog/confirm_dialog.tsx";
 import { FailedFlightDialog } from "./components/dialog/failed_flight_dialog.tsx";
-import { UsageDialog, readSessionUsage } from "./components/dialog/usage_dialog.tsx";
 import { dialogPush, dialogClose, dialogIsOpen, dialogTop, DialogOverlay } from "./components/dialog/dialog_host.tsx";
 import {
     useKeymapRoot,
@@ -89,8 +88,22 @@ import { PausePrompt } from "./components/pause_prompt.tsx";
 import { seedTextareaText } from "./components/text_area.tsx";
 import { ChatBar } from "./layout/chat_bar.tsx";
 import { ActivityPanel } from "./layout/activity_panel.tsx";
+import { DetailPane } from "./layout/detail_pane.tsx";
 import { Sidebar } from "./layout/sidebar.tsx";
 import { WhichKey } from "./layout/which_key.tsx";
+import {
+    appendDraftReference,
+    closeDetail,
+    detailDepth,
+    detailOpen,
+    detailTop,
+    openDetail,
+    popDetail,
+    pushDetail,
+    replaceDetail,
+    type DetailTarget,
+    type PlanCardFallback,
+} from "./hooks/detail_pane.ts";
 import { WorkspaceContext, createWorkspace } from "./contexts/workspace.ts";
 import { TerminalSizeContext } from "./contexts/terminal_size.ts";
 import { watchProfileParity } from "./hooks/profile_parity.ts";
@@ -658,6 +671,7 @@ export function App(props: AppProps): JSX.Element {
     // focus to it on ask-active and restores the textarea on drain).
     let textareaRef: TextareaRenderable | null = null;
     let scrollPaneRef: ScrollBoxRenderable | null = null;
+    let detailPaneRef: ScrollBoxRenderable | null = null;
     // The docked approval prompt's focusable box, handed back via its onFocusReady. Null while no ask
     // is pending (the prompt is unmounted).
     let promptRef: BoxRenderable | null = null;
@@ -898,42 +912,98 @@ export function App(props: AppProps): JSX.Element {
         }
     });
 
-    // Open the RUNS flow — the runs picker → run-detail pair. Routed through the `runs.show`
-    // command so the sidebar click, the leader chord, and the palette all share ONE open path
-    // (the command's helper owns the fresh fetch and its pre-ready degrade).
+    const isWide = (): boolean => dims().width >= size.breakpointWide;
+    const currentFocusTarget = (): ScrollBoxRenderable | TextareaRenderable | null => (composerFocused() ? textareaRef : scrollPaneRef);
+
     function openRuns(): void {
-        runCommandById("runs.show");
+        if (bootState().phase !== "ready" || workspace.analysis === null) {
+            notify({ kind: "info", text: "Runs are available once the runtime is ready." });
+            return;
+        }
+        openDetail({ kind: "runs" }, currentFocusTarget());
     }
 
-    // Open the TURN ERROR details view: the full cause of the last failed turn (stack, nested
-    // `.cause`, the whole structured object) the one-line banner collapses. Snapshots the retained
-    // cause as of open, mirroring `openRuns`. Opening with nothing stored is fine — the
-    // dialog shows its empty text. No footer action: this is a read-only inspection surface.
+    function openRunInDetail(runId: string, title?: string): void {
+        if (renderer.getSelection()?.getSelectedText()) return;
+        openDetail({ kind: "run", runId, title }, currentFocusTarget());
+    }
+
+    function openPlanInDetail(planId: string, fallback?: PlanCardFallback): void {
+        if (renderer.getSelection()?.getSelectedText()) return;
+        openDetail({ kind: "plan", planId, fallback }, currentFocusTarget());
+    }
+
+    async function runPlanFromCard(planId: string): Promise<void> {
+        if (renderer.getSelection()?.getSelectedText()) return;
+        const analysis = workspace.analysis;
+        const threadId = workspace.sessionId;
+        if (analysis === null || threadId === null) {
+            notify({ kind: "info", text: "Wait for the conversation to connect before running a plan." });
+            return;
+        }
+        const plan = await fetchPlan(analysis.id, planId);
+        if (plan.isErr()) {
+            notify({ kind: "error", text: `Could not read plan: ${describeClientError(plan.error)}` });
+            openDetail({ kind: "plan", planId }, currentFocusTarget());
+            return;
+        }
+        if (plan.value.supersededBy !== null) {
+            notify({ kind: "warn", text: `Superseded by ${plan.value.supersededBy} — opening plan details.` });
+            openDetail({ kind: "plan", planId }, currentFocusTarget());
+            return;
+        }
+        const newestRunId = plan.value.runIds[0] ?? null;
+        const approved = await approvePlan(analysis.id, planId, { threadId, newestRunId });
+        if (approved.isOk()) {
+            const res = approved.value;
+            notify({
+                kind: "info",
+                text: res.started ? `Started run ${res.runId}.` : `Run ${res.runId} is already active or newer — opening it.`,
+            });
+            openDetail({ kind: "run", runId: res.runId }, currentFocusTarget());
+        } else {
+            const e = approved.error;
+            notify({ kind: "error", text: e.type === "http" ? e.body.message : describeClientError(e) });
+            openDetail({ kind: "plan", planId }, currentFocusTarget());
+        }
+    }
+
+    function insertDraftReference(ref: string): void {
+        if (!textareaRef) return;
+        const next = appendDraftReference(textareaRef.editBuffer.getText(), ref);
+        seedTextareaText(textareaRef, next);
+        if (!isWide() && detailOpen()) closeDetail();
+        queueMicrotask(() => textareaRef?.focus());
+    }
+
+    function insertDiagnosePrompt(promptText: string): void {
+        if (!textareaRef) return;
+        const current = textareaRef.editBuffer.getText();
+        const next = current.trim() === "" ? promptText : `${current.trimEnd()}\n${promptText}`;
+        seedTextareaText(textareaRef, next);
+        if (!isWide() && detailOpen()) closeDetail();
+        queueMicrotask(() => textareaRef?.focus());
+    }
+
+    function confirmDetailRunCancel(runName: string, onConfirm: () => void): void {
+        confirmRunAbort({ runId: "", name: runName }, (confirmed) => {
+            if (confirmed) onConfirm();
+        });
+    }
+
+    function toggleDetailPaneFocus(): void {
+        if (!detailOpen() || !isWide()) return;
+        if (detailPaneRef?.focused) {
+            (textareaRef ?? scrollPaneRef)?.focus();
+        } else {
+            detailPaneRef?.focus();
+        }
+    }
+
     function openTurnError(): void {
         dialogPush(() => (
             <ResultsDialog title="Turn error" lines={conversation.lastTurnFailure() ?? []} emptyText="no recent turn error" onClose={() => dialogClose()} />
         ));
-    }
-
-    // Open the USAGE breakdown: what the OPEN SESSION has consumed, by model and by agent. Reads the
-    // usage ledger of the server, which is SQLite, so it opens with the durable engine, its Postgres, and
-    // the model proxy all cold — the same property the rail section that launches it has, and the reason
-    // there is no boot gate here (unlike `openRuns`, whose picker needs the live pool).
-    //
-    // Scoped to the session, matching the section it opens from, so the dialog explains the number the
-    // reader just clicked rather than a wider one. Every other grain the dialog used to stack up —
-    // sessions, runs, steps — now rides the entity that owns it (the rail's run rows, the run detail,
-    // the run block's steps), and two sources for one figure is how they come to disagree.
-    //
-    // The read comes before the push: the dialog is a point-in-time view that reads its snapshot once.
-    async function openUsage(): Promise<void> {
-        const analysis = workspace.analysis;
-        if (!analysis) return;
-        // `sessionId` is null before a thread is bound; the dialog reports that as its own state rather
-        // than silently widening to the analysis, which would answer a question the reader did not ask
-        // under a label that says otherwise.
-        const usage = await readSessionUsage(analysis.id, workspace.sessionId);
-        dialogPush(() => <UsageDialog analysisName={analysis.name} loadUsage={() => usage} onClose={() => dialogClose()} />);
     }
 
     // A text-selection drag released over a Sidebar Section fires its `onMouseUp` (→ open dialog) on the
@@ -997,10 +1067,6 @@ export function App(props: AppProps): JSX.Element {
         const flight = storeFlightLines().find((entry) => entry.id === flightId && entry.state === "failed");
         if (flight === undefined) return;
         dialogPush(() => <FailedFlightDialog flight={flight} onClose={() => dialogClose()} />);
-    }
-    function openUsageFromSidebar(): void {
-        if (renderer.getSelection()?.getSelectedText()) return;
-        void openUsage();
     }
 
     // The single root keyboard handler that drives the keymap engine. Every binding below is a
@@ -1337,6 +1403,7 @@ export function App(props: AppProps): JSX.Element {
             { chord: leaderSeq("a"), run: () => runCommandById("analysis.switch"), desc: "Switch analysis", group: "Analysis" },
             { chord: leaderSeq("n"), run: () => runCommandById("analysis.new"), desc: "New analysis", group: "Analysis" },
             { chord: leaderSeq("r"), run: openRuns, desc: "Runs", group: "Analysis" },
+            { chord: leaderSeq("d"), run: toggleDetailPaneFocus, desc: "Toggle detail pane focus", group: "View" },
             { chord: leaderSeq("g"), run: () => openAgentConversation(), desc: "Agent conversation", group: "View" },
             // The retry of a transfer row: the sidebar renders a terminal
             // failure row, and this key starts that transfer again through the
@@ -1356,7 +1423,6 @@ export function App(props: AppProps): JSX.Element {
                 desc: "Retry failed transfers",
                 group: "App",
             },
-            { chord: leaderSeq("s"), run: () => runCommandById("session.switch"), desc: "Switch session", group: "Session" },
             // The pair walks between a conversation and the report session it spawned — one chord back to
             // the parent, the other forward to a child. `leaderKeybind` and not `leaderSeq`, which takes a
             // literal suffix and would bypass the user's remap of the id.
@@ -1674,14 +1740,15 @@ export function App(props: AppProps): JSX.Element {
                     {/* Main row: the chat column beside the full-height sidebar. Showing the sidebar
                 shrinks the chat column (stream + input together) — the opencode layout. */}
                     <box flexDirection="row" flexGrow={1} minHeight={0} width="100%">
-                        <box flexDirection="column" flexGrow={1} minHeight={0}>
-                            {/* The live conversation: stream + error banner, all state in hooks/conversation.ts.
-                        Live run progress renders in the sidebar RUNS section (not chat chrome) — a hidden
-                        sidebar deliberately shows no live progress. */}
-                            {/* The chat stays mounted under the conversation of an agent, thus its stream and its
-                        scroll position stay. The view of an agent is read-only, and the input stays the chat's. */}
+                        <box flexDirection="column" flexGrow={1} minHeight={0} visible={!detailOpen() || isWide()}>
                             <box flexDirection="column" flexGrow={1} minHeight={0} visible={viewedAgent() === null}>
-                                <Chat onScrollPaneRef={(r: ScrollBoxRenderable) => (scrollPaneRef = r)} />
+                                <Chat
+                                    onScrollPaneRef={(r: ScrollBoxRenderable) => (scrollPaneRef = r)}
+                                    onOpenPlan={openPlanInDetail}
+                                    onRunPlan={(planId) => void runPlanFromCard(planId)}
+                                    onOpenRun={openRunInDetail}
+                                    onReference={insertDraftReference}
+                                />
                             </box>
                             <Show when={viewedAgent()}>
                                 {(agent: Accessor<AgentInstance>) => (
@@ -1710,6 +1777,7 @@ export function App(props: AppProps): JSX.Element {
                                     dismissKeyLabel={keybindLabel("app.activity-panel-toggle")}
                                     abortKeyLabel={sequenceLabel(leaderKeybind("app.activity-panel-abort"))}
                                     onNext={focusNextSubject}
+                                    onOpenRun={openRunInDetail}
                                 />
                             </Show>
 
@@ -1839,14 +1907,37 @@ export function App(props: AppProps): JSX.Element {
                             </Show>
                         </box>
 
-                        {/* Full-height sidebar: spans both the stream and the input; ctrl+b toggles it. */}
-                        <Show when={sidebarOpen()}>
+                        {/* Common detail pane: beside chat on wide terminals (replacing sidebar slot), full-width on narrow terminals. */}
+                        <Show when={detailTop()}>
+                            {(target: Accessor<DetailTarget>) => (
+                                <DetailPane
+                                    analysisId={workspace.analysis?.id ?? ""}
+                                    threadId={workspace.sessionId}
+                                    target={target()}
+                                    depth={detailDepth()}
+                                    wide={isWide()}
+                                    onBack={popDetail}
+                                    onClose={closeDetail}
+                                    onOpenRun={(runId, title) => replaceDetail({ kind: "run", runId, title })}
+                                    onPushRun={(run: RunSummary) => pushDetail({ kind: "run", runId: run.runId, title: run.planTitle })}
+                                    onOpenPlan={(planId) => replaceDetail({ kind: "plan", planId })}
+                                    onConfirmCancel={confirmDetailRunCancel}
+                                    onAnswerRunAsk={answerRunFromSidebar}
+                                    onDiagnoseInChat={insertDiagnosePrompt}
+                                    onReference={insertDraftReference}
+                                    onPaneRef={(r) => (detailPaneRef = r)}
+                                />
+                            )}
+                        </Show>
+
+                        {/* Full-height analysis rail: spans both the stream and the input; ctrl+b toggles it. Hidden while detail pane occupies the slot. */}
+                        <Show when={sidebarOpen() && !detailOpen()}>
                             <Sidebar
                                 messageCount={conversation.messageCount}
                                 onOpenRuns={openRunsFromSidebar}
+                                onOpenRun={openRunInDetail}
                                 onAnswerRun={answerRunFromSidebar}
                                 onOpenAgent={openAgentFromSidebar}
-                                onOpenUsage={openUsageFromSidebar}
                                 onOpenFailedFlight={(flightId) => void openFailedFlightFromSidebar(flightId)}
                             />
                         </Show>

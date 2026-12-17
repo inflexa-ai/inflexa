@@ -1,0 +1,214 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { parseColor } from "@opentui/core";
+import { testRender } from "@opentui/solid";
+import { errAsync, okAsync } from "neverthrow";
+
+import type { PlanView } from "../../../api/runs.ts";
+import type { ClientError } from "../../../client/api.ts";
+import { DEFAULT_THEME_ID, GLYPHS, themes } from "../../../lib/design_system.ts";
+import { spanFg } from "../../../test_support/tui.ts";
+import { setTheme } from "../../theme.ts";
+import { describePlanApprovalConflict, PlanDetailPane, planLifecycleState, type PlanDetailOpts } from "../plan_detail_pane.tsx";
+
+const LIGHT = "github-light";
+
+function samplePlanView(over: Partial<PlanView> = {}): PlanView {
+    return {
+        plan: {
+            type: "data-plan",
+            id: "plan-part-1",
+            planId: "plan-1",
+            title: "Differential expression",
+            claims: [{ id: "R-10", snapshot: "sha256:71ac", strength: "recommended", title: "Inspect PCA", statement: "Check PCA", evidence: [] }],
+            steps: [
+                {
+                    id: "s1",
+                    name: "Quality control",
+                    agent: "analyst",
+                    question: "Verify sample library sizes and PCA clustering.",
+                    acceptance_criteria: ["No outlier samples missed"],
+                    constraints: ["Use log2 CPM"],
+                    caveats: ["Low sequencing depth in replicate 3"],
+                    depends_on: [],
+                    track: "qc",
+                    step_type: "analysis",
+                    maxSteps: 10,
+                    grounding: {
+                        status: "grounded",
+                        snapshot: "sha256:71ac",
+                        template: "custom:qc-pca@1",
+                        reason: "Matches RNA-seq QC rule",
+                        claims: ["R-10"],
+                        settings: [{ step: "s1", name: "min_counts", value: "10", source: "rule" }],
+                        departures: [],
+                    },
+                },
+                {
+                    id: "s2",
+                    name: "DESeq2 contrast",
+                    agent: "analyst",
+                    question: "Estimate fold changes between treated and control.",
+                    acceptance_criteria: ["FDR < 0.05 reported"],
+                    constraints: [],
+                    caveats: [],
+                    depends_on: ["s1"],
+                    track: "de",
+                    step_type: "analysis",
+                    maxSteps: 10,
+                },
+            ],
+        },
+        parentPlanId: null,
+        supersededBy: null,
+        runIds: [],
+        hasMoreRuns: false,
+        ...over,
+    };
+}
+
+function makeOpts(over: Partial<PlanDetailOpts> = {}): PlanDetailOpts {
+    return {
+        loadPlan: () => okAsync(samplePlanView()),
+        approvePlan: () => okAsync({ planId: "plan-1", runId: "run-99", started: true, message: null }),
+        loadTemplate: () =>
+            okAsync({
+                id: "qc-pca",
+                version: 1,
+                ref: "custom:qc-pca@1",
+                label: "QC PCA",
+                description: "PCA check",
+                language: "R",
+                realizes: [],
+                packages: [],
+                entrypoint: "qc.R",
+                invalid: false,
+                pinned: false,
+                versions: [],
+                directory: "/tpl",
+                gaps: [],
+                body: "pca <- prcomp(counts)",
+                files: ["qc.R"],
+            }),
+        notify: () => undefined,
+        ...over,
+    };
+}
+
+describe("planLifecycleState & conflict text", () => {
+    test("classifies proposed, launched, and superseded plan views", () => {
+        expect(planLifecycleState(samplePlanView())).toEqual({ kind: "proposed" });
+        expect(planLifecycleState(samplePlanView({ runIds: ["run-2", "run-1"] }))).toEqual({
+            kind: "launched",
+            latestRunId: "run-2",
+            runCount: 2,
+        });
+        expect(planLifecycleState(samplePlanView({ supersededBy: "plan-2", runIds: ["run-1"] }))).toEqual({
+            kind: "superseded",
+            supersededBy: "plan-2",
+        });
+    });
+
+    test("formats every PlanApprovalConflict reason clearly", () => {
+        expect(describePlanApprovalConflict({ reason: "superseded", supersededBy: "plan-2" })).toContain("plan-2");
+        expect(describePlanApprovalConflict({ reason: "packages_missing", missing: ["DESeq2"], collisions: [] })).toContain("DESeq2");
+        expect(describePlanApprovalConflict({ reason: "suspended" })).toContain("suspended");
+    });
+});
+
+describe("PlanDetailPane", () => {
+    afterEach(() => setTheme(DEFAULT_THEME_ID));
+
+    test("renders layered L1/L2 steps, template slots/script, and keeps grounding and caveats collapsed by default", async () => {
+        setTheme(LIGHT);
+        const setup = await testRender(
+            () => (
+                <PlanDetailPane
+                    analysisId="a1"
+                    threadId="t1"
+                    planId="plan-1"
+                    onOpenRun={() => undefined}
+                    onOpenPlan={() => undefined}
+                    onReference={() => undefined}
+                    opts={makeOpts()}
+                />
+            ),
+            { width: 90, height: 42 },
+        );
+        try {
+            await Promise.sleep(20);
+            await setup.renderOnce();
+            const frame = setup.captureCharFrame();
+            expect(frame).toContain("Differential expression");
+            expect(frame).toContain("L1");
+            expect(frame).toContain("L2");
+            expect(frame).toContain("Quality control");
+            expect(frame).toContain("DESeq2 contrast");
+            expect(frame).toContain("custom:qc-pca@1");
+            expect(frame).toContain("min_counts = 10");
+            expect(frame).toContain("pca <- prcomp(counts)");
+            expect(frame).toContain("[r] Run plan");
+            // Grounding and caveats disclosures stay closed by default.
+            expect(frame).toContain(`${GLYPHS.triangleRight} [g] Grounding`);
+            expect(frame).toContain(`${GLYPHS.triangleRight} [c] Caveats (1)`);
+            expect(frame).not.toContain("Matches RNA-seq QC rule");
+            expect(frame).not.toContain("Low sequencing depth in replicate 3");
+            const titleFg = spanFg(setup, "Differential expression");
+            expect(titleFg && parseColor(themes[LIGHT].colors.fg).equals(titleFg)).toBe(true);
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test("renders superseded state with newer-plan action and hides Run plan", async () => {
+        const setup = await testRender(
+            () => (
+                <PlanDetailPane
+                    analysisId="a1"
+                    threadId="t1"
+                    planId="plan-1"
+                    onOpenRun={() => undefined}
+                    onOpenPlan={() => undefined}
+                    onReference={() => undefined}
+                    opts={makeOpts({ loadPlan: () => okAsync(samplePlanView({ supersededBy: "plan-2" })) })}
+                />
+            ),
+            { width: 90, height: 24 },
+        );
+        try {
+            await Promise.sleep(20);
+            await setup.renderOnce();
+            const frame = setup.captureCharFrame();
+            expect(frame).toContain("superseded by plan-2");
+            expect(frame).toContain("[s] Open newer plan");
+            expect(frame).not.toContain("[r] Run plan");
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test("renders unavailable state cleanly when the plan fetch fails", async () => {
+        const err: ClientError = { type: "http", status: 404, body: { error: "not_found", message: "Plan not found." } };
+        const setup = await testRender(
+            () => (
+                <PlanDetailPane
+                    analysisId="a1"
+                    threadId="t1"
+                    planId="plan-missing"
+                    onOpenRun={() => undefined}
+                    onOpenPlan={() => undefined}
+                    onReference={() => undefined}
+                    opts={makeOpts({ loadPlan: () => errAsync(err) })}
+                />
+            ),
+            { width: 90, height: 14 },
+        );
+        try {
+            await Promise.sleep(20);
+            await setup.renderOnce();
+            const frame = setup.captureCharFrame();
+            expect(frame).toContain("Plan unavailable from server");
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+});

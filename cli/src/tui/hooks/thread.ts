@@ -1,10 +1,9 @@
-import { randomUUIDv7 } from "bun";
 import { createEffect, createSignal } from "solid-js";
 import type { ResultAsync } from "neverthrow";
 
-import type { ThreadList, ThreadSummary } from "../../api/conversation.ts";
+import type { ThreadSummary } from "../../api/conversation.ts";
 import type { ClientError } from "../../client/api.ts";
-import { fetchThread, fetchThreads } from "../../client/conversation.ts";
+import { fetchConversation, fetchThread } from "../../client/conversation.ts";
 import type { Workspace } from "../contexts/workspace.ts";
 import type { Notice } from "../theme.ts";
 import { bootState } from "./boot.ts";
@@ -64,13 +63,10 @@ export type ThreadOpts = {
     /** True when the server runtime is ready to read the threads. Real: the boot phase is `ready`. */
     readonly ready: () => boolean;
     /**
-     * An analysis's live conversations, most-recently-active first. The listing narrows on the
-     * `conversation` type, and the narrow is necessary: the store orders by last activity, thus a
-     * report child spawned a moment ago sorts ahead of every conversation. Without the narrow the next
-     * launch would open that report child, and the report agent would answer the first message the
-     * user types. Real: `GET {A}/threads?type=conversation&perPage=1`.
+     * Resolve the single canonical live conversation thread of an analysis (`GET {A}/conversation`).
+     * The server creates the thread row when none exists yet; the client never mints a thread id.
      */
-    readonly listThreads: (analysisId: string) => ResultAsync<ThreadList, ClientError>;
+    readonly resolveConversation: (analysisId: string) => ResultAsync<ThreadSummary, ClientError>;
     /**
      * One thread's row, or `null` when absent/archived. The refresh reads the bound thread through it,
      * and then the parent of a report child through the same call. Real: {@link fetchThread}.
@@ -82,39 +78,27 @@ export type ThreadOpts = {
 
 /**
  * The production {@link ThreadOpts}.
- *
- * Exported so a test can observe the narrowing, which lives HERE and nowhere else: `resolveThreadId`
- * applies no filter of its own, and a replacement shows what the FAKE was told rather than what the
- * real one asks the server for.
  */
 export const DEFAULT_THREAD_OPTS: ThreadOpts = {
     ready: () => bootState().phase === "ready",
-    listThreads: (analysisId) => fetchThreads(analysisId, { type: "conversation" }, { page: 0, perPage: 1 }),
+    resolveConversation: (analysisId) => fetchConversation(analysisId),
     getThread: (analysisId, threadId) => fetchThread(analysisId, threadId),
     notify,
 };
 
 /**
- * Pick the conversation thread to open for an analysis: its most-recently-active live conversation,
- * else a freshly minted id. A mint is an IDENTITY, not a row — nothing is written here, and the row is
- * created by the first turn, so opening a chat and typing nothing persists nothing anywhere.
+ * Resolve the single canonical conversation thread for an analysis from the local server.
  *
- * Returns `null` when the server is not ready: the thread store lives in Postgres, which has no
- * pre-`ready` source, so the caller leaves the scope unbound and {@link watchOpenThread} binds one at
- * the ready edge. Minting eagerly there would strand the user on an empty chat while their existing
- * threads sat unread.
- *
- * A failed listing degrades to a fresh mint with a toast rather than an error: the user still gets a
- * working chat, and the unread conversations are recoverable through the session picker once the read
- * succeeds again.
+ * Returns `null` when the server is not ready or when the lookup fails: the server owns thread
+ * identity, so the client never mints a local UUIDv7.
  */
 export async function resolveThreadId(analysisId: string, opts: ThreadOpts = DEFAULT_THREAD_OPTS): Promise<string | null> {
     if (!opts.ready()) return null;
-    return (await opts.listThreads(analysisId)).match(
-        (page) => page.threads[0]?.id ?? randomUUIDv7(),
+    return (await opts.resolveConversation(analysisId)).match(
+        (thread) => thread.id,
         () => {
-            opts.notify({ kind: "warn", text: "Could not list this analysis's conversations — starting a new one." });
-            return randomUUIDv7();
+            opts.notify({ kind: "warn", text: "Could not open this analysis's conversation." });
+            return null;
         },
     );
 }
