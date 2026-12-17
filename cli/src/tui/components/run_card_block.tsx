@@ -123,11 +123,18 @@ export function RunCardBlock(props: RunCardBlockProps): JSX.Element {
                 <box flexDirection="row" gap={space.md} paddingLeft={space.md}>
                     <Show when={props.onOpen}>
                         {(onOpen: Accessor<(runId: string) => void>) => (
-                            <PrimaryAction role="accent" label={`[Open run ${GLYPHS.arrowUpRight}]`} onActivate={() => onOpen()(props.runId)} />
+                            <PrimaryAction
+                                role="accent"
+                                label={`[Open run ${GLYPHS.arrowUpRight}]`}
+                                focusable={true}
+                                onActivate={() => onOpen()(props.runId)}
+                            />
                         )}
                     </Show>
                     <Show when={props.onReference}>
-                        {(onReference: Accessor<() => void>) => <PrimaryAction role="fgMuted" label="[@]" onActivate={() => onReference()()} />}
+                        {(onReference: Accessor<() => void>) => (
+                            <PrimaryAction role="fgMuted" label="[@]" focusable={true} onActivate={() => onReference()()} />
+                        )}
                     </Show>
                 </box>
             </Show>

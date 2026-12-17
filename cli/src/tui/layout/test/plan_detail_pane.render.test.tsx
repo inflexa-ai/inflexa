@@ -491,4 +491,83 @@ describe("PlanDetailPane", () => {
             setup.renderer.destroy();
         }
     });
+
+    test("disables approval when stored plan body is null and keeps first setting value on duplicates", async () => {
+        const approveCalls: string[] = [];
+        const setupNull = await testRender(
+            () => {
+                useKeymapRoot();
+                return (
+                    <PlanDetailPane
+                        analysisId="a1"
+                        threadId="t1"
+                        planId="plan-null"
+                        fallback={{ title: "Chat fallback", steps: [] }}
+                        onOpenRun={() => undefined}
+                        onOpenPlan={() => undefined}
+                        onReference={() => undefined}
+                        opts={makeOpts({
+                            loadPlan: () => okAsync(samplePlanView({ plan: null })),
+                            approvePlan: () => {
+                                approveCalls.push("called");
+                                return okAsync({ planId: "plan-null", runId: "run-x", started: true, message: null });
+                            },
+                        })}
+                    />
+                );
+            },
+            { width: 95, height: 24 },
+        );
+        try {
+            await Promise.sleep(20);
+            await setupNull.renderOnce();
+            expect(setupNull.captureCharFrame()).not.toContain("[r] Run plan");
+            setupNull.mockInput.pressKey("r");
+            await Promise.sleep(15);
+            expect(approveCalls).toEqual([]);
+        } finally {
+            setupNull.renderer.destroy();
+        }
+
+        const seenSlots: Record<string, unknown>[] = [];
+        const dupPlan = samplePlanView();
+        const firstStep = dupPlan.plan?.steps?.[0];
+        if (firstStep?.grounding?.settings) {
+            firstStep.grounding.settings.push({ step: "s1", name: "min_counts", value: 99, source: "later" });
+        }
+        const setupDup = await testRender(
+            () => (
+                <PlanDetailPane
+                    analysisId="a1"
+                    threadId="t1"
+                    planId="plan-dup"
+                    onOpenRun={() => undefined}
+                    onOpenPlan={() => undefined}
+                    onReference={() => undefined}
+                    opts={makeOpts({
+                        loadPlan: () => okAsync(dupPlan),
+                        renderTemplate: (body) => {
+                            seenSlots.push(body.slots);
+                            return okAsync({
+                                ok: true as const,
+                                ref: body.target,
+                                language: "R" as const,
+                                entrypoint: "qc.R",
+                                script: "pca <- prcomp(counts)",
+                                files: [],
+                                slots: [],
+                            });
+                        },
+                    })}
+                />
+            ),
+            { width: 95, height: 30 },
+        );
+        try {
+            await Promise.sleep(25);
+            expect(seenSlots).toEqual([{ min_counts: 10 }]);
+        } finally {
+            setupDup.renderer.destroy();
+        }
+    });
 });

@@ -238,20 +238,26 @@ function runDurationLabel(run: RunSummary): string {
     return GLYPHS.emDash;
 }
 
-/** Extract a safe live log line from a run stream part (never returning step summaries per deviations.md #4). */
-function stepLogFromPart(part: ChatPart): { readonly stepId: string; readonly line: string } | null {
+type StepLogEntry = { readonly id: string; readonly stepId: string; readonly line: string };
+
+/** Extract a safe, deduplicatable live log line from a run stream part (never returning step summaries per deviations.md #4). */
+function stepLogFromPart(part: ChatPart): StepLogEntry | null {
     if (!isKnownPart(part)) return null;
     if (part.type === "data-activity-entry") {
-        return { stepId: part.stepId, line: `${part.phase}: ${part.activity}` };
+        const line = `${part.phase}: ${part.activity}`;
+        return { id: part.id, stepId: part.stepId, line };
     }
     if (part.type === "data-step-activity") {
-        return { stepId: part.stepId, line: `${part.phase}: ${part.activity}` };
+        const line = `${part.phase}: ${part.activity}`;
+        return { id: `activity:${part.stepId}:${line}`, stepId: part.stepId, line };
     }
     if (part.type === "data-step-output") {
-        return { stepId: part.stepId, line: `produced ${part.artifactCount} artifact(s) in ${Date.formatDuration(part.durationMs)}` };
+        const line = `produced ${part.artifactCount} artifact(s) in ${Date.formatDuration(part.durationMs)}`;
+        return { id: `output:${part.stepId}:${line}`, stepId: part.stepId, line };
     }
     if (part.type === "data-step-blocked") {
-        return { stepId: part.stepId, line: `blocked: ${part.reason}` };
+        const line = `blocked: ${part.reason}`;
+        return { id: `blocked:${part.stepId}:${line}`, stepId: part.stepId, line };
     }
     return null;
 }
@@ -278,19 +284,33 @@ export function RunsListPane(props: RunsListPaneProps): JSX.Element {
     const [filterOpen, setFilterOpen] = createSignal(false);
     const [filterQuery, setFilterQuery] = createSignal("");
     let scrollRef: ScrollBoxRenderable | null = null;
+    const listGuard = { mounted: true };
+    const isListMounted = (): boolean => listGuard.mounted;
+    onCleanup(() => {
+        listGuard.mounted = false;
+    });
+    let listScopeGeneration = 0;
+    let listRequestSeq = 0;
+    let latestAppliedListSeq = 0;
+    let listInFlight: { readonly analysisId: string; readonly startedAt: number } | null = null;
+    const LIST_POLL_BOUND_MS = 15_000;
 
-    createEffect(() => {
-        pollTicks();
-        const analysisId = props.analysisId;
-        let active = true;
-        onCleanup(() => {
-            active = false;
-        });
+    function fetchRunsPage(analysisId: string, scopeChanged: boolean): void {
+        const now = Date.now();
+        if (!scopeChanged && listInFlight !== null && listInFlight.analysisId === analysisId && now - listInFlight.startedAt < LIST_POLL_BOUND_MS) {
+            return;
+        }
+        const gen = listScopeGeneration;
+        const reqSeq = ++listRequestSeq;
+        const claim = { analysisId, startedAt: now };
+        listInFlight = claim;
         void resolvedOpts()
             .loadRuns(analysisId)
             .match(
                 (list) => {
-                    if (!active) return;
+                    if (listInFlight === claim) listInFlight = null;
+                    if (!isListMounted() || gen !== listScopeGeneration || reqSeq < latestAppliedListSeq) return;
+                    latestAppliedListSeq = reqSeq;
                     setState({ kind: "loaded", runs: list.runs, total: list.total, hasMore: list.hasMore });
                     setSelectedRunId((cur) => {
                         if (cur !== null && list.runs.some((run) => run.runId === cur)) return cur;
@@ -298,10 +318,32 @@ export function RunsListPane(props: RunsListPaneProps): JSX.Element {
                     });
                 },
                 (error) => {
-                    if (!active) return;
-                    setState({ kind: "unavailable", reason: describeClientError(error) });
+                    if (listInFlight === claim) listInFlight = null;
+                    if (!isListMounted() || gen !== listScopeGeneration || reqSeq < latestAppliedListSeq) return;
+                    latestAppliedListSeq = reqSeq;
+                    if (scopeChanged || untrack(state).kind !== "loaded") {
+                        setState({ kind: "unavailable", reason: describeClientError(error) });
+                    }
                 },
             );
+    }
+
+    // Initial load & reset only when analysisId changes.
+    createEffect(() => {
+        const analysisId = props.analysisId;
+        listScopeGeneration += 1;
+        listRequestSeq += 1;
+        latestAppliedListSeq = listRequestSeq;
+        listInFlight = null;
+        setState({ kind: "loading" });
+        fetchRunsPage(analysisId, true);
+    });
+
+    // Bounded poll refresh that never cancels an in-flight slow response.
+    createEffect(() => {
+        const tick = pollTicks();
+        if (tick === 0) return;
+        fetchRunsPage(props.analysisId, false);
     });
 
     const unavailableList = (): { kind: "unavailable"; reason: string } | undefined => {
@@ -519,9 +561,10 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
     const [methodsByStep, setMethodsByStep] = createSignal<ReadonlyMap<string, StepMethods>>(new Map());
     const [decisionLines, setDecisionLines] = createSignal<readonly string[]>([]);
     const [filesByStep, setFilesByStep] = createSignal<ReadonlyMap<string, readonly ArtifactEntry[]>>(new Map());
-    const [stepLogs, setStepLogs] = createSignal<ReadonlyMap<string, readonly string[]>>(new Map());
+    const [stepLogs, setStepLogs] = createSignal<ReadonlyMap<string, readonly StepLogEntry[]>>(new Map());
     const [detailRevision, setDetailRevision] = createSignal(0);
     const [actionBusy, setActionBusy] = createSignal(false);
+    const [actionError, setActionError] = createSignal<string | null>(null);
 
     let scrollRef: ScrollBoxRenderable | null = null;
     const lifecycleGuard = { mounted: true };
@@ -597,6 +640,7 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
         setStepLogs(new Map());
         setSelectedStepId(props.initialStepId ?? null);
         setActionBusy(false);
+        setActionError(null);
         fetchRunSnapshot(analysisId, runId, scopeKey, true);
     });
 
@@ -697,9 +741,10 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
                 const entry = stepLogFromPart(item.value);
                 if (entry !== null) {
                     setStepLogs((prev) => {
+                        const existing = prev.get(entry.stepId) ?? [];
+                        if (existing.some((item) => item.id === entry.id || item.line === entry.line)) return prev;
                         const next = new Map(prev);
-                        const existing = next.get(entry.stepId) ?? [];
-                        next.set(entry.stepId, [...existing.slice(-29), entry.line]);
+                        next.set(entry.stepId, [...existing.slice(-29), entry]);
                         return next;
                     });
                 }
@@ -793,12 +838,15 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
         const title = runTitle();
         const opts = resolvedOpts();
         setActionBusy(true);
+        setActionError(null);
         const res = await opts.resumePaused(originAnalysisId, p.workId);
         if (!isMounted() || props.analysisId !== originAnalysisId || props.runId !== originRunId) return;
         if (res.isOk()) {
             opts.notify({ kind: "info", text: `Resumed ${title}.` });
         } else {
-            opts.notify({ kind: "error", text: `Could not resume: ${describeClientError(res.error)}` });
+            const msg = `Could not resume: ${describeClientError(res.error)}`;
+            setActionError(msg);
+            opts.notify({ kind: "error", text: msg });
         }
         await opts.refreshPauses(originAnalysisId);
         if (isMounted() && props.analysisId === originAnalysisId && props.runId === originRunId) setActionBusy(false);
@@ -812,12 +860,15 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
         const title = runTitle();
         const opts = resolvedOpts();
         setActionBusy(true);
+        setActionError(null);
         const res = await opts.holdPaused(originAnalysisId, p.workId);
         if (!isMounted() || props.analysisId !== originAnalysisId || props.runId !== originRunId) return;
         if (res.isOk()) {
             opts.notify({ kind: "info", text: `Held ${title}.` });
         } else {
-            opts.notify({ kind: "error", text: `Could not hold: ${describeClientError(res.error)}` });
+            const msg = `Could not hold: ${describeClientError(res.error)}`;
+            setActionError(msg);
+            opts.notify({ kind: "error", text: msg });
         }
         await opts.refreshPauses(originAnalysisId);
         if (isMounted() && props.analysisId === originAnalysisId && props.runId === originRunId) setActionBusy(false);
@@ -834,13 +885,16 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
         props.onConfirmCancel(title, () => {
             if (!scopeMatches()) return;
             setActionBusy(true);
+            setActionError(null);
             void (async () => {
                 const res = await opts.cancelRun(analysisId, runId);
                 if (!scopeMatches()) return;
                 if (res.isOk()) {
                     opts.notify({ kind: "info", text: `Cancel requested for ${title}.` });
                 } else {
-                    opts.notify({ kind: "error", text: `Could not cancel run: ${describeClientError(res.error)}` });
+                    const msg = `Could not cancel run: ${describeClientError(res.error)}`;
+                    setActionError(msg);
+                    opts.notify({ kind: "error", text: msg });
                 }
                 setActionBusy(false);
             })();
@@ -970,6 +1024,13 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
                                         </text>
                                     )}
                                 </Show>
+                                <Show when={actionError()}>
+                                    {(errText: Accessor<string>) => (
+                                        <text>
+                                            <Fg role="error">{`${GLYPHS.cross} ${errText()}`}</Fg>
+                                        </text>
+                                    )}
+                                </Show>
                             </box>
 
                             {/* Direct recovery & reference actions */}
@@ -1044,7 +1105,7 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
                             <Show when={selectedStep()}>
                                 {(step: Accessor<JoinedRunStep>) => {
                                     const methods = (): StepMethods | undefined => methodsByStep().get(step().stepId);
-                                    const logs = (): readonly string[] => stepLogs().get(step().stepId) ?? [];
+                                    const logs = (): readonly StepLogEntry[] => stepLogs().get(step().stepId) ?? [];
                                     return (
                                         <box flexDirection="column" border={["top"]} borderColor={theme().border} paddingTop={space.sm}>
                                             <text>
@@ -1137,9 +1198,9 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
                                                     <box flexDirection="column" paddingLeft={space.md}>
                                                         <Show when={logs().length > 0} fallback={<text fg={theme().fgMuted}>No live log lines captured.</text>}>
                                                             <For each={logs()}>
-                                                                {(line) => (
+                                                                {(entry) => (
                                                                     <text>
-                                                                        <Fg role="fgMuted">{line}</Fg>
+                                                                        <Fg role="fgMuted">{entry.line}</Fg>
                                                                     </text>
                                                                 )}
                                                             </For>

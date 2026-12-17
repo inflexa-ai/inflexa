@@ -66,8 +66,7 @@ import type { LiveToolCallPart, MessageDelivery, OpenableEntry, Part, PlanCardSt
 // The chat's hot state — the message list, the in-flight streaming buffer, and the last error —
 // held here (not inside `app.tsx`) so the holder of the state is decoupled from its renderer, the
 // same split as `status.ts`. The `Chat` component (`tui/components/chat.tsx`) renders it and drives
-// the load on session/boot changes; the `Sidebar` reads `messageCount`; `app.tsx` only composes
-// them. The transcript arrives two ways, BOTH writing this store directly: `loadMessages` mounts the
+// the load on session/boot changes; `app.tsx` only composes them. The transcript arrives two ways, BOTH writing this store directly: `loadMessages` mounts the
 // transcript that the server replays, then the stream of the open thread (`openConversation`) is the one
 // writer of the live state. It feeds each frame through `applyServerFrame`, which builds the live message
 // with the shared translation path of the harness. `send` only posts a message. One chat screen is mounted
@@ -168,11 +167,6 @@ export function watchServerStateErrors(): void {
             },
         ),
     );
-}
-
-/** The current message count — reactive on the store length. */
-export function messageCount(): number {
-    return messages.length;
 }
 
 /**

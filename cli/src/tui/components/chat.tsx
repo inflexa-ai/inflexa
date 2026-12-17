@@ -22,7 +22,7 @@ import type { PlanCardFallback } from "../hooks/detail_pane.ts";
  * The live conversation: the sticky message stream plus the error banner. State (the message store,
  * the streaming buffer, the error) lives in `hooks/conversation.ts`; the transcript arrives through
  * that store's adapter of the turn stream of the server, and this component owns only the reactive
- * transcript load tied to the open session and the server boot. The `Sidebar` reads the same store's `messageCount`, so the store is shared rather than private here.
+ * transcript load tied to the open session and the server boot. The store lives in `hooks/conversation.ts` so `Chat` and `app.tsx` share one transcript authority.
  */
 export type ChatProps = {
     /**

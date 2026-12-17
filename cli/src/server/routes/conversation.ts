@@ -235,9 +235,12 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         const resolved = await withConversationResolveLock(analysisId, async () => {
             const store = opts.threads(pool);
             const existing = await store.listThreads({ analysisId, type: "conversation", page: 1, perPage: 1 });
-            const existedBefore = existing.isOk() ? existing.value.total > 0 : null;
+            // Never insert blindly if we cannot determine whether a conversation row already exists:
+            // otherwise a newly created session could escape signed create-session provenance.
+            if (existing.isErr()) return existing;
+            const existedBefore = existing.value.total > 0;
             const threadResult = await store.resolveConversationThread(analysisId, "local");
-            if (threadResult.isOk() && existedBefore === false && !recordedCreatedThreads.has(threadResult.value.threadId)) {
+            if (threadResult.isOk() && !existedBefore && !recordedCreatedThreads.has(threadResult.value.threadId)) {
                 recordedCreatedThreads.add(threadResult.value.threadId);
                 emitSession({
                     type: "create-session",

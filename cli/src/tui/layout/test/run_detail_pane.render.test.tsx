@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { parseColor } from "@opentui/core";
 import { testRender } from "@opentui/solid";
-import { errAsync, ok, okAsync } from "neverthrow";
+import { errAsync, ok, okAsync, ResultAsync } from "neverthrow";
 
 import type { PausedWork } from "../../../api/paused_work.ts";
 import type { RunDetail } from "../../../api/runs.ts";
@@ -637,6 +637,117 @@ describe("RunDetailPane", () => {
             expect(setup.captureCharFrame()).toContain("Showing newest 1 of 142 runs");
         } finally {
             setup.renderer.destroy();
+        }
+    });
+
+    test("RunsListPane keeps a slow initial load alive across poll ticks and RunDetailPane deduplicates log entries", async () => {
+        let releaseRuns!: () => void;
+        const runsGate = new Promise<void>((resolve) => {
+            releaseRuns = resolve;
+        });
+        let loadRunsCalls = 0;
+        const setupList = await testRender(
+            () => (
+                <RunsListPane
+                    analysisId="a1"
+                    onSelectRun={() => undefined}
+                    onReference={() => undefined}
+                    opts={makeOpts({
+                        loadRuns: () => {
+                            loadRunsCalls += 1;
+                            return ResultAsync.fromSafePromise(
+                                runsGate.then(() => ({
+                                    runs: [
+                                        {
+                                            runId: "run-slow",
+                                            threadId: "t1",
+                                            planId: "p1",
+                                            workflowName: "executeAnalysis",
+                                            workflowId: "run-slow",
+                                            planTitle: "Slow run",
+                                            status: "completed" as const,
+                                            startedAt: "2026-12-17T09:00:00.000Z",
+                                            completedAt: "2026-12-17T09:05:00.000Z",
+                                            error: null,
+                                        },
+                                    ],
+                                    total: 1,
+                                    page: 1,
+                                    perPage: 100,
+                                    hasMore: false,
+                                })),
+                            );
+                        },
+                    })}
+                />
+            ),
+            { width: 90, height: 18 },
+        );
+        try {
+            __setPollTicksForTest(0);
+            await Promise.sleep(10);
+            __setPollTicksForTest(1);
+            await Promise.sleep(10);
+            expect(loadRunsCalls).toBe(1);
+            releaseRuns();
+            await Promise.sleep(25);
+            await setupList.renderOnce();
+            expect(setupList.captureCharFrame()).toContain("Slow run");
+        } finally {
+            __setPollTicksForTest(0);
+            setupList.renderer.destroy();
+        }
+
+        const setupLogs = await testRender(
+            () => {
+                useKeymapRoot();
+                return (
+                    <RunDetailPane
+                        analysisId="a1"
+                        runId="run-dup-logs"
+                        initialStepId="s1"
+                        onConfirmCancel={() => undefined}
+                        onDiagnoseInChat={() => undefined}
+                        onReference={() => undefined}
+                        opts={makeOpts({
+                            loadRun: () => okAsync(sampleRunDetail({ runId: "run-dup-logs", status: "completed" })),
+                            streamRun: () =>
+                                okAsync(
+                                    streamOf([
+                                        ok({
+                                            type: "data-activity-entry" as const,
+                                            id: "ae-dup",
+                                            runId: "run-dup-logs",
+                                            stepId: "s1",
+                                            phase: "executing" as const,
+                                            activity: "Ran FastQC once",
+                                            at: "2026-12-17T10:00:10.000Z",
+                                        }),
+                                        ok({
+                                            type: "data-step-activity" as const,
+                                            stepId: "s1",
+                                            phase: "executing" as const,
+                                            activity: "Ran FastQC once",
+                                        }),
+                                    ]),
+                                ),
+                        })}
+                    />
+                );
+            },
+            { width: 95, height: 32 },
+        );
+        try {
+            await Promise.sleep(20);
+            await setupLogs.renderOnce();
+            setupLogs.mockInput.pressKey("l");
+            await Promise.sleep(25);
+            await setupLogs.renderOnce();
+            const frame = setupLogs.captureCharFrame();
+            expect(frame).toContain("[l] Logs (1)");
+            expect(frame.split("Ran FastQC once").length - 1).toBe(1);
+        } finally {
+            setupLogs.renderer.destroy();
         }
     });
 });

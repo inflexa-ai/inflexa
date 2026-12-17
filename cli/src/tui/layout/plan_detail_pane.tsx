@@ -184,6 +184,8 @@ function stepSlotMap(step: PlanCardStepView): Record<string, unknown> {
     const out: Record<string, unknown> = {};
     for (const setting of step.grounding?.settings ?? []) {
         if (setting.source.startsWith("not applied:")) continue;
+        // Match harness template-binding precedence: keep the first applicable value for a slot.
+        if (Object.prototype.hasOwnProperty.call(out, setting.name)) continue;
         out[setting.name] = setting.rawValue !== undefined ? setting.rawValue : setting.value;
     }
     return out;
@@ -217,6 +219,7 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
         const analysisId = props.analysisId;
         const planId = props.planId;
         setLoadState({ kind: "loading" });
+        setTemplateCache(new Map());
         setApproving(false);
         setApprovalError(null);
         setGroundingOpen(false);
@@ -264,14 +267,17 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
         return (id === null ? undefined : list.find((s) => s.id === id)) ?? list[0] ?? null;
     });
 
-    // Lazily fetch pinned custom template entrypoint script and slot resolution (never rendering TEMPLATE.md as script).
+    // Lazily fetch pinned custom template entrypoint script and slot resolution strictly from the
+    // canonical loaded stored plan (never from unverified chat-card fallback steps).
     createEffect(() => {
+        const state = loadState();
+        if (state.kind !== "loaded" || state.view.plan === null) return;
         const analysisId = props.analysisId;
         const step = selectedStep();
         if (step === null) return;
         const lookup = parseCustomTemplateLookup(step);
         if (lookup === null) return;
-        const cacheKey = `${analysisId}:${lookup.key}:${step.id}`;
+        const cacheKey = `${analysisId}:${props.planId}:${lookup.key}:${step.id}`;
         if (templateCache().has(cacheKey)) return;
         const guard = { active: true };
         const isActive = (): boolean => guard.active;
@@ -373,7 +379,7 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
     const canRun = (): boolean => {
         const state = loadState();
         if (state.kind !== "loaded" || approving()) return false;
-        return state.view.supersededBy === null && state.view.runIds.length === 0 && props.threadId !== null;
+        return state.view.plan !== null && state.view.supersededBy === null && state.view.runIds.length === 0 && props.threadId !== null;
     };
 
     function moveSelection(delta: -1 | 1): void {
@@ -392,6 +398,10 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
         const state = loadState();
         const threadId = props.threadId;
         if (state.kind !== "loaded" || approving()) return;
+        if (state.view.plan === null) {
+            setApprovalError("Stored plan details are unavailable — cannot approve without canonical steps.");
+            return;
+        }
         if (state.view.supersededBy !== null) {
             setApprovalError(`Superseded by plan ${state.view.supersededBy}.`);
             return;
@@ -405,6 +415,7 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
             return;
         }
         const originAnalysisId = props.analysisId;
+        const originThreadId = threadId;
         const originPlanId = props.planId;
         const originTitle = title();
         const opts = resolvedOpts();
@@ -412,8 +423,8 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
         setApprovalError(null);
         // Approval is strictly for proposed plans (zero prior runs); always send `newestRunId: null`
         // so the server rejects or redirects any race where another run already launched.
-        const result = await opts.approvePlan(originAnalysisId, originPlanId, { threadId, newestRunId: null });
-        if (!lifecycleGuard.mounted || props.analysisId !== originAnalysisId || props.planId !== originPlanId) return;
+        const result = await opts.approvePlan(originAnalysisId, originPlanId, { threadId: originThreadId, newestRunId: null });
+        if (!lifecycleGuard.mounted || props.analysisId !== originAnalysisId || props.planId !== originPlanId || props.threadId !== originThreadId) return;
         setApproving(false);
         if (result.isOk()) {
             const approved = result.value;
@@ -609,7 +620,7 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
                     const customLookup = (): CustomTemplateLookup | null => parseCustomTemplateLookup(step());
                     const templateCacheKey = (): string | null => {
                         const lookup = customLookup();
-                        return lookup === null ? null : `${props.analysisId}:${lookup.key}:${step().id}`;
+                        return lookup === null ? null : `${props.analysisId}:${props.planId}:${lookup.key}:${step().id}`;
                     };
                     const loadedTemplate = (): TemplatePreview | null => {
                         const key = templateCacheKey();

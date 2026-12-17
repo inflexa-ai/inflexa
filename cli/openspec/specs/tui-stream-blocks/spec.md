@@ -80,13 +80,10 @@ harness-sourced kinds render live data: the tool-call block renders real tool ac
 running/finished/error outcome, duration), and the run-card block renders the run's identity
 together with its **live lifecycle state**, resolved by looking the run up by the `runId` the part
 already carries rather than from any new persisted field. The plan-card block
-renders plan id, title, and a hand-rolled ASCII dependency graph of its steps — steps laid out by
-topological depth, one box per step, edges drawn from each step's `depends_on` — composed as a
-string and rendered through a `<text>` renderable (no custom cell drawing); it falls back to a flat
-per-step list when `steps` is empty/absent or graph rendering fails (a `Result`), and its steps are
-openable to a detail view. The graph SHALL depict dependency structure only and SHALL carry no run
-status: independent steps drawn side by side assert that neither depends on the other, never that
-they run concurrently (the harness resource-budget scheduler may serialize them). The presentation block renders text-shaped
+renders a compact card carrying the plan id, semantic title, step count, a flagged-only grounding
+cue, and direct actions (`View plan`, `Run plan` or `Open run`, and `@`) without any ASCII
+dependency graph; opening the plan inspects its topological layers (`L1`, `L2`, …) and step details
+in the common detail pane. The presentation block renders text-shaped
 `show_user` content inline through the existing `<markdown>` renderable (`markdown` bodies
 directly; `code` as a fenced block; `table` as a markdown table). The openable-card block renders
 pixel-shaped content as a card: optional title, one row per entry (the open-affordance marker from
