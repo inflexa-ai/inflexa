@@ -105,4 +105,22 @@ describe("a file of another analysis", () => {
         expect(lineWith(frame, "DE table")).toContain("from qc");
         expect(lineWith(frame, "Own table")).not.toContain("from");
     });
+
+    test("shows [@] reference action on openable rows when onReference is wired, and omits it on degraded rows", async () => {
+        const frame = await renderFrame(
+            () => (
+                <OpenableCardBlock
+                    rows={[
+                        { name: "Volcano figure", path: "/ws/volcano.png", degraded: false },
+                        { name: "Missing table", path: null, degraded: true },
+                    ]}
+                    onOpen={() => undefined}
+                    onReference={() => undefined}
+                />
+            ),
+            { width: 80, height: 10 },
+        );
+        expect(lineWith(frame, "Volcano figure")).toContain("[@]");
+        expect(lineWith(frame, "Missing table")).not.toContain("[@]");
+    });
 });

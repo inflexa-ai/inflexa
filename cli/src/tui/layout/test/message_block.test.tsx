@@ -5,7 +5,7 @@ import { createSignal } from "solid-js";
 import type { CompactionPart } from "@inflexa-ai/harness/contracts/index.js";
 
 import { GLYPHS } from "../../../lib/design_system.ts";
-import { agentNotificationLine, MessageBlock } from "../message_block.tsx";
+import { agentNotificationLine, groupTurnParts, MessageBlock } from "../message_block.tsx";
 import { WorkspaceContext } from "../../contexts/workspace.ts";
 import { buildWorkspace } from "../../../test_support/builders.ts";
 import { WithTerminalSize } from "../../../test_support/terminal_size.tsx";
@@ -90,7 +90,7 @@ describe("MessageBlock user-turn left rule alignment", () => {
     });
 });
 
-describe("MessageBlock compaction divider", () => {
+describe("MessageBlock quiet compaction", () => {
     const divider: CompactionPart = {
         type: "data-compaction",
         id: "c-1",
@@ -100,13 +100,14 @@ describe("MessageBlock compaction divider", () => {
         durationMs: 21_000,
     };
 
-    test("a system entry whose only part is a compaction part renders the divider with no left rule", async () => {
+    test("a system entry whose only part is a compaction part renders nothing", async () => {
         const frame = await frameWith(
             () => <MessageBlock index={1} role="system" parts={[divider]} streamPartId={() => null} streamText={() => ""} />,
             "Summarized",
+            { width: 60, height: 6 },
+            60,
         );
-        const row = frame.split("\n").find((line) => line.includes("Summarized")) ?? "";
-        expect(row.startsWith(GLYPHS.lineHorizontal)).toBe(true);
+        expect(frame).not.toContain("Summarized");
         expect(frame).not.toContain("│");
     });
 
@@ -156,30 +157,41 @@ describe("MessageBlock plan approval", () => {
     });
 });
 
-// A live call has no outcome while it runs, and a reload gives `incomplete` to a call that the turn cut
-// off. Both render as running; a finished call renders its outcome and its duration.
-describe("MessageBlock tool-call outcomes", () => {
-    const calls: Part[] = [
-        { type: "tool-call", toolCallId: "t1", toolName: "live_call" },
-        { type: "tool-call", toolCallId: "t2", toolName: "cut_call", outcome: "incomplete" },
-        { type: "tool-call", toolCallId: "t3", toolName: "ok_call", outcome: "ok", durationMs: 14 },
+describe("MessageBlock compact tool status", () => {
+    const liveCalls: Part[] = [
+        { type: "tool-call", toolCallId: "t1", toolName: "ok_call", outcome: "ok", durationMs: 14 },
+        { type: "tool-call", toolCallId: "t2", toolName: "live_call", detail: "qc.R" },
         { type: "tool-call", toolCallId: "t4", toolName: "failed_call", outcome: "error", detail: "out/report.html" },
         { type: "tool-call", toolCallId: "t5", toolName: "denied_call", outcome: "denied" },
     ];
 
-    test("each outcome renders its status, and a finished call its duration", async () => {
+    test("shows one live tool line while running and keeps error and denied calls visible", async () => {
         const frame = await frameWith(
-            () => <MessageBlock index={1} role="assistant" parts={calls} streamPartId={() => null} streamText={() => ""} />,
+            () => <MessageBlock index={1} role="assistant" parts={liveCalls} streamPartId={() => null} streamText={() => ""} />,
             "denied_call",
-            { width: 80, height: 20 },
+            { width: 80, height: 14 },
         );
+        expect(frame).toContain(`${GLYPHS.circleHalf} Running: live_call qc.R`);
+        expect(frame).not.toContain("ok_call");
         const row = (name: string): string => frame.split("\n").find((line) => line.includes(name)) ?? "";
-        expect(row("live_call")).toContain("running");
-        expect(row("cut_call")).toContain("running");
-        expect(row("ok_call")).toContain(`ok ${GLYPHS.middot} 14ms`);
         expect(row("failed_call")).toContain("error");
         expect(row("failed_call")).toContain("out/report.html");
         expect(row("denied_call")).toContain("denied");
+    });
+
+    test("collapses completed ok calls into one per-turn disclosure line", async () => {
+        const doneCalls: Part[] = [
+            { type: "tool-call", toolCallId: "t1", toolName: "read_file", outcome: "ok", durationMs: 14 },
+            { type: "tool-call", toolCallId: "t2", toolName: "list_files", outcome: "ok", durationMs: 26 },
+        ];
+        const frame = await frameWith(
+            () => <MessageBlock index={1} role="assistant" parts={doneCalls} streamPartId={() => null} streamText={() => ""} />,
+            "Ran 2 tools",
+            { width: 80, height: 10 },
+        );
+        expect(frame).toContain(`${GLYPHS.triangleRight} Ran 2 tools ${GLYPHS.middot} 40ms`);
+        expect(frame).not.toContain("read_file");
+        expect(frame).not.toContain("list_files");
     });
 });
 
@@ -259,8 +271,8 @@ describe("MessageBlock analogy report", () => {
     });
 });
 
-describe("MessageBlock nested calls", () => {
-    test("the activity part draws under its root call, and not as a part of its own", async () => {
+describe("MessageBlock nested calls and grouping", () => {
+    test("skips data-subagent-activity when grouping consecutive tool calls and never renders it as an unknown part", async () => {
         const parts: Part[] = [
             { type: "tool-call", toolCallId: "tc-1", toolName: "run_script", outcome: "ok", durationMs: 1100 },
             {
@@ -280,14 +292,19 @@ describe("MessageBlock nested calls", () => {
                 ],
                 dropped: 0,
             },
+            { type: "tool-call", toolCallId: "tc-2", toolName: "read_file", outcome: "ok", durationMs: 100 },
         ];
+        const grouped = groupTurnParts(parts);
+        expect(grouped).toHaveLength(1);
+        expect(grouped[0]?.kind).toBe("tools");
+        if (grouped[0]?.kind === "tools") expect(grouped[0].calls.map((c) => c.toolCallId)).toEqual(["tc-1", "tc-2"]);
+
         const frame = await frameWith(
             () => <MessageBlock index={1} role="assistant" parts={parts} streamPartId={() => null} streamText={() => ""} />,
-            "get_pubmed_articles",
+            "Ran 2 tools",
             { width: 80, height: 10 },
         );
-        expect(frame).toContain("get_pubmed_articles GSE12345");
-        expect(frame).toContain("400ms");
+        expect(frame).toContain(`Ran 2 tools ${GLYPHS.middot} 1.2s`);
         expect(frame).not.toContain("part:data-subagent-activity");
     });
 });
@@ -329,7 +346,7 @@ describe("MessageBlock repeated cards", () => {
             { width: 80, height: 20 },
         );
 
-        expect(frame).toContain("show_plan");
+        expect(frame).toContain("Ran 1 tool");
         expect(occurrences(frame, "Interferon plan")).toBe(1);
     });
 
@@ -378,7 +395,10 @@ describe("agentNotificationLine", () => {
     });
 
     test("the progress of a run agent is a line, and the progress of a planner shows on its call", () => {
-        expect(line("agent.progress", "run-3f9a1c2e works\nThe normalization is done.")).toEqual({ way: "in", text: "the run-3f9a1c2e: The normalization is done." });
+        expect(line("agent.progress", "run-3f9a1c2e works\nThe normalization is done.")).toEqual({
+            way: "in",
+            text: "the run-3f9a1c2e: The normalization is done.",
+        });
         expect(line("agent.progress", "planner-1 works\nReads the profile.")).toBeNull();
     });
 
