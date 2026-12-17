@@ -1,7 +1,34 @@
 import type { ResultAsync } from "neverthrow";
 
-import type { ResolveArtifactsRequest, ResolvedArtifacts } from "../api/artifacts.ts";
+import type { ArtifactList, ArtifactSort, ResolveArtifactsRequest, ResolvedArtifacts } from "../api/artifacts.ts";
 import { DEFAULT_CLIENT_OPTS, request, type ClientError, type ClientOpts } from "./api.ts";
+
+/** Filters for `GET {A}/artifacts`. */
+export type ArtifactListQuery = {
+    page?: number;
+    perPage?: number;
+    runId?: string;
+    stepId?: string;
+    q?: string;
+    sort?: ArtifactSort;
+};
+
+/** `GET {A}/artifacts`: one page of the artifact ledger of the analysis. */
+export function fetchArtifacts(
+    analysisId: string,
+    query: ArtifactListQuery = {},
+    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): ResultAsync<ArtifactList, ClientError> {
+    const params = new URLSearchParams();
+    if (query.page !== undefined) params.set("page", String(query.page));
+    if (query.perPage !== undefined) params.set("perPage", String(query.perPage));
+    if (query.runId !== undefined) params.set("runId", query.runId);
+    if (query.stepId !== undefined) params.set("stepId", query.stepId);
+    if (query.q !== undefined) params.set("q", query.q);
+    if (query.sort !== undefined) params.set("sort", query.sort);
+    const search = params.size === 0 ? "" : `?${params.toString()}`;
+    return request<ArtifactList>("GET", `/api/v1/analyses/${encodeURIComponent(analysisId)}/artifacts${search}`, {}, opts);
+}
 
 /**
  * `POST {A}/artifacts/resolve`: the path on disk and the degraded mark of each entry of a card. With
