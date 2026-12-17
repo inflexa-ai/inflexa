@@ -413,50 +413,6 @@ A denial is the user's own decision to refuse an approval, not a failure of the 
 - **WHEN** the design gallery renders the tool-block exhibits
 - **THEN** it shows a denied call beside the ok, running, and error states
 
-### Requirement: The compaction block shows the progress and the divider
-
-`MessageBlock` MUST render a compaction part through one compaction block. The block MUST render one of two forms:
-
-- The status `running` renders one muted line: `Summarizing earlier conversation…`.
-- A terminal status renders a divider: a full-width row with a horizontal rule on each side of a muted label.
-
-The label of `done` is `Summarized earlier conversation`, then the tokens before and after, then the duration. The label of `failed` is `Could not summarize earlier conversation`. When the part carries the tokens after, the label of `failed` also says that the oldest turns left the context, with the two token figures.
-
-The block MUST take each color from `theme` and each glyph from `GLYPHS`. It MUST format each token figure with `formatTokens()` and the duration with `Date.formatDuration`. It MUST separate the facts of a label with the shared separator.
-
-A `system` message whose only part is a compaction part MUST render the divider with no left rule. Thus the divider spans the transcript, as the mark between the summarized part of the conversation and the rest.
-
-The design gallery MUST carry an exhibit of each form: running, done, failed with a drop, and failed with no drop.
-
-#### Scenario: A running compaction shows one line
-
-- **WHEN** a compaction part has the status `running`
-- **THEN** the block shows `Summarizing earlier conversation…` in a muted color, and no rule
-
-#### Scenario: A done compaction shows the divider
-
-- **GIVEN** a compaction part with the status `done`, 162,000 tokens before, 14,000 tokens after, and a duration of 21 seconds
-- **WHEN** the block renders
-- **THEN** it shows a full-width rule with `Summarized earlier conversation`, the two token figures, and the duration
-
-#### Scenario: A failed compaction with a drop names the drop
-
-- **GIVEN** a compaction part with the status `failed` and the tokens after
-- **WHEN** the block renders
-- **THEN** the divider says that the summary failed and that the oldest turns left the context, with the two token figures
-
-#### Scenario: The divider of a reload has no event rule
-
-- **GIVEN** a `system` message whose only part is a compaction part
-- **WHEN** `MessageBlock` renders it
-- **THEN** the divider renders with no left rule and no turn marker
-
-#### Scenario: The label is legible on a light theme
-
-- **GIVEN** the `github-light` theme
-- **WHEN** the block renders each form
-- **THEN** each span of the label resolves a theme color, and no span falls back to the white default
-
 ### Requirement: A plan approval renders as one line of its event entry
 
 `MessageBlock` MUST render a `data-plan-approval` part as the one text line `Approved <planId>.`, through the markdown body of the block. The part rides a `system` message, thus the line renders inside the event entry, beside the run card of the record. The line needs no new block visual.
@@ -522,3 +478,39 @@ The reader MUST copy the departures of each step. It MUST show each setting as t
 - **GIVEN** a plan card whose step holds `n_top_genes_pca = 500` and a departure from `R-0001@e7d0` that gives 364
 - **WHEN** the reader reads the card
 - **THEN** the setting shows 364 with the source `departure from R-0001@e7d0`
+
+### Requirement: Compact tool status and per-turn completed tool disclosure
+
+Within an assistant turn, non-agent tool calls MUST render through one compact status block: one live line while running, one collapsed disclosure (`Ran N tools`) once completed, and any `error`, `denied`, or `backgrounded` call surfaced visibly even while collapsed.
+
+#### Scenario: Completed tool calls collapse into one disclosure per turn
+
+- **GIVEN** an assistant turn with 3 completed `ok` tool calls
+- **WHEN** `MessageBlock` renders the turn
+- **THEN** it shows one collapsed disclosure line (`Ran 3 tools`) rather than three separate tool blocks, and clicking the disclosure reveals all three calls
+
+#### Scenario: Failed or denied tool call stays visible when collapsed
+
+- **GIVEN** an assistant turn with 2 `ok` calls and 1 `error` call
+- **WHEN** `MessageBlock` renders the turn in its default collapsed state
+- **THEN** the failed call remains visibly surfaced beside the disclosure
+
+### Requirement: Plan card renders compact actions without an ASCII DAG
+
+`PlanCardBlock` MUST NOT render an ASCII dependency graph (`planToDag`). It MUST render a compact card with the plan title, step count, open/template counts when present, a grounding note only when steps are flagged, and direct actions (`View plan`, `Run plan` / `Open run`).
+
+#### Scenario: Plan card opens plan detail and never draws a DAG
+
+- **GIVEN** a multi-step plan with dependencies
+- **WHEN** `PlanCardBlock` renders at any terminal width
+- **THEN** it renders the compact plan card with `View plan` and never renders box-drawing DAG graph art
+
+### Requirement: Run card and openable card support direct open and reference actions
+
+`RunCardBlock` MUST offer a direct `Open run` action that opens that exact `runId` in the detail pane. `OpenableCardBlock` MUST offer a `@` reference action per file row that appends `@<path>` to the composer draft without discarding unsent text.
+
+#### Scenario: Clicking Open run on a run card opens that run in the detail pane
+
+- **GIVEN** a transcript containing a `RunCardBlock` for `run-42`
+- **WHEN** the user activates `Open run` on the card
+- **THEN** the detail pane opens directly on `run-42`

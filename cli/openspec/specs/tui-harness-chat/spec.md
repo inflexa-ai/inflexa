@@ -583,42 +583,6 @@ The TUI MUST NOT ask for a transcript before the boot store reaches `ready`, bec
 - **WHEN** the chat binds a session
 - **THEN** the TUI sends no transcript read and mounts nothing, and the load runs at the ready edge
 
-### Requirement: The thread binds one-to-one to the session through the local server
-
-The pg conversation thread SHALL be the session identity — one id, one store. The TUI SHALL carry
-the thread id in the workspace scope (minted at open when no existing thread is picked; the first
-turn creates the row in the server), so thread resolution, the session picker, and in-place swaps
-need no additional selection UI and no second identity store. The transcript's source of truth SHALL
-be the pg thread, which the TUI reads through the local server (`GET {T}/messages`: the harness
-replay of the stored messages). Thread titles SHALL be pg-owned: seeded from the first user message
-and renamed through the server (`PATCH {T}`). Swapping sessions SHALL rebind the thread scope and
-reload the transcript; swapping to a different analysis SHALL additionally abort any in-flight turn,
-read the target analysis from the server before the swap (`GET {A}`), and re-run the profile parity
-check. That read takes the instance lock of the target analysis in the server: a lock that a
-different process holds SHALL refuse the swap with a notice. The server keeps the lock of each
-analysis that it opened until it exits, thus a swap releases no lock, and two clients of one server
-can show one analysis.
-
-#### Scenario: Resuming a session resumes its thread
-
-- **WHEN** the user reopens an analysis whose thread has prior harness turns
-- **THEN** the transcript renders those turns from the pg thread and the next message appends to the same thread
-
-#### Scenario: Rename writes the pg title
-
-- **WHEN** the user renames the open session
-- **THEN** the server persists the pg title and every session surface (sidebar, picker) reflects it
-
-#### Scenario: Analysis swap refused when held elsewhere
-
-- **WHEN** the user switches to an analysis already open in another inflexa process
-- **THEN** the swap is refused with a notice naming the conflict and the current chat stays bound
-
-#### Scenario: Two clients of one server open one analysis
-
-- **WHEN** a second TUI that uses the same server opens the analysis that the first TUI shows
-- **THEN** the open succeeds, because the server already holds the lock of that analysis
-
 ### Requirement: The TUI shows the work of a different client on the open thread
 
 The stream of the thread gives each turn of the thread, also the turn of a different client. Thus the TUI MUST show that turn live, with its user message, the same as a turn of this client. At each tick of its poll, the TUI MUST also read the row of the thread (`GET {T}`) for the session rail: a title that a different client gave, or the row that the first turn of a different client made. The rail MUST write only when the row moved.
@@ -857,3 +821,19 @@ Each outcome MUST show as a notice and poke the live store of the sidebar. A ref
 - **GIVEN** a project with no Local files source
 - **WHEN** the user runs the refresh palette entry
 - **THEN** the TUI shows a notice that the project has no files, and sends no request
+
+### Requirement: One canonical conversation thread binds per analysis
+
+At the `ready` edge of server boot and on analysis switches, the TUI MUST resolve the open analysis's single canonical conversation via `GET /api/v1/analyses/:analysisId/conversation` (`fetchConversation`). The TUI MUST NOT mint client-side UUIDv7 thread ids. On lookup failure, it MUST notify and leave `sessionId` unbound.
+
+#### Scenario: Ready edge binds canonical conversation from server
+
+- **GIVEN** a booted server whose `GET /api/v1/analyses/a1/conversation` returns thread `t-canonical`
+- **WHEN** the TUI opens analysis `a1`
+- **THEN** `workspace.sessionId` binds to `t-canonical` without generating a client UUID
+
+#### Scenario: Failed conversation lookup does not mint a local thread id
+
+- **GIVEN** a server returning an error from `GET /api/v1/analyses/a1/conversation`
+- **WHEN** `resolveThreadId` runs
+- **THEN** it notifies the user and returns `null`
