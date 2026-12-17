@@ -11,9 +11,9 @@ import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 import { openBelow } from "../workspace/confined-open.js";
 import { HARNESS_PRIVATE_DIR, type ResolveWorkspaceRoot } from "../workspace/paths.js";
-import { resolveProjectViewOf, type ProjectSource, type ProjectViewFailure, type ResolveProjectView } from "../workspace/project-view.js";
-import { SOURCE_FILES_DIR, sourceFilesRoot } from "../workspace/read-access.js";
-import { MAX_MOUNTED_SOURCES } from "./mount-plan.js";
+import { resolveProjectViewOf, type ProjectIndexRoot, type ProjectViewFailure, type ResolveProjectView } from "../workspace/project-view.js";
+import { INDEX_ROOT_FILES_DIR, indexRootFilesRoot } from "../workspace/read-access.js";
+import { MAX_MOUNTED_INDEX_ROOTS } from "./mount-plan.js";
 import type { SandboxReadMounts } from "./types.js";
 
 export type ReadMountsDeps = {
@@ -22,26 +22,26 @@ export type ReadMountsDeps = {
     readonly logger?: Logger;
 };
 
-/** The width of the queue of the checks of the source directories. */
-const SOURCE_CHECK_WIDTH = 16;
+/** The width of the queue of the checks of the index root directories. */
+const INDEX_ROOT_CHECK_WIDTH = 16;
 
-/** Whether the staged files of a source are a directory below its root, by the confinement rule of the reads. */
-async function isStaged(source: ProjectSource): Promise<boolean> {
-    const opened = await openBelow(source.root.hostPath, SOURCE_FILES_DIR, "directory", () => Promise.resolve());
+/** Whether the staged files of an index root are a directory below its root, by the confinement rule of the reads. */
+async function isStaged(indexRoot: ProjectIndexRoot): Promise<boolean> {
+    const opened = await openBelow(indexRoot.root.hostPath, INDEX_ROOT_FILES_DIR, "directory", () => Promise.resolve());
     return opened.isOk() && opened.value.kind === "ok";
 }
 
-/** The first {@link MAX_MOUNTED_SOURCES} sources whose directory exists, in the order of the view. */
-async function stagedSourcesOf(sources: readonly ProjectSource[]): Promise<SandboxReadMounts["sources"]> {
-    const staged: { sourceId: string; hostPath: string }[] = [];
-    for (let start = 0; start < sources.length && staged.length < MAX_MOUNTED_SOURCES; start += SOURCE_CHECK_WIDTH) {
-        const batch = sources.slice(start, start + SOURCE_CHECK_WIDTH);
+/** The first {@link MAX_MOUNTED_INDEX_ROOTS} index roots whose directory exists, in the order of the view. */
+async function stagedIndexRootsOf(indexRoots: readonly ProjectIndexRoot[]): Promise<SandboxReadMounts["indexRoots"]> {
+    const staged: { indexRootId: string; hostPath: string }[] = [];
+    for (let start = 0; start < indexRoots.length && staged.length < MAX_MOUNTED_INDEX_ROOTS; start += INDEX_ROOT_CHECK_WIDTH) {
+        const batch = indexRoots.slice(start, start + INDEX_ROOT_CHECK_WIDTH);
         const found = await Promise.all(batch.map(isStaged));
-        for (const [index, source] of batch.entries()) {
-            if (found[index] === true) staged.push({ sourceId: source.sourceId, hostPath: sourceFilesRoot(source) });
+        for (const [index, indexRoot] of batch.entries()) {
+            if (found[index] === true) staged.push({ indexRootId: indexRoot.indexRootId, hostPath: indexRootFilesRoot(indexRoot) });
         }
     }
-    return staged.slice(0, MAX_MOUNTED_SOURCES);
+    return staged.slice(0, MAX_MOUNTED_INDEX_ROOTS);
 }
 
 /**
@@ -71,7 +71,7 @@ export function readMountsOf(deps: ReadMountsDeps, session: AgentSession, ownRoo
         ResultAsync.fromPromise(
             (async (): Promise<SandboxReadMounts> => ({
                 ownRoot,
-                sources: await stagedSourcesOf(view.project?.sources ?? []),
+                indexRoots: await stagedIndexRootsOf(view.project.indexRoots),
                 siblings: (await Promise.all(view.siblings.map((sibling) => siblingMountOf(deps, sibling.analysisId, logger)))).filter(
                     (mount) => mount !== undefined,
                 ),

@@ -31,10 +31,10 @@ export type Identity = {
 /**
  * What the request operates on. It owns its resource coordinates
  * (`scopeResource`) and the workload id (`scopeWorkloadId`) used for
- * attribution. The work of an analysis names its project; the profile of a
- * source belongs to no analysis and to no project.
+ * attribution. The work of an analysis names its project; the profile of an
+ * index root belongs to no analysis and to no project.
  */
-export type Scope = AnalysisScope | SourceScope;
+export type Scope = AnalysisScope | IndexRootScope;
 
 export type AnalysisScope = {
     readonly kind: "analysis";
@@ -43,9 +43,9 @@ export type AnalysisScope = {
     readonly threadId?: string;
 };
 
-export type SourceScope = {
-    readonly kind: "source";
-    readonly sourceId: string;
+export type IndexRootScope = {
+    readonly kind: "index_root";
+    readonly indexRootId: string;
 };
 
 declare const CRED_BRAND: unique symbol;
@@ -81,13 +81,15 @@ export type RunFrame = {
 
 /** Canonical resource coordinates a `Scope` resolves to. */
 export type ResourceCoordinates = {
-    readonly resourceType: "analysis" | "source";
+    readonly resourceType: "analysis" | "index_root";
     readonly resourceId: string;
 };
 
-/** Derive the `{ resourceType, resourceId }` a scope resolves through: the analysis, or the source of a profile. */
+/** Derive the `{ resourceType, resourceId }` a scope resolves through: the analysis, or the index root of a profile. */
 export function scopeResource(scope: Scope): ResourceCoordinates {
-    return scope.kind === "analysis" ? { resourceType: "analysis", resourceId: scope.analysisId } : { resourceType: "source", resourceId: scope.sourceId };
+    return scope.kind === "analysis"
+        ? { resourceType: "analysis", resourceId: scope.analysisId }
+        : { resourceType: "index_root", resourceId: scope.indexRootId };
 }
 
 /** The value stamped into the workload tag — the workload id for this scope. */
@@ -96,11 +98,11 @@ export function scopeWorkloadId(scope: Scope): string {
 }
 
 /**
- * The analysis scope of work that only an analysis holds: a chat turn, a run, a plan, a report. A source scope
- * reaches no such path, thus a source scope here is a defect of the caller, and it throws.
+ * The analysis scope of work that only an analysis holds: a chat turn, a run, a plan, a report. An index root scope
+ * reaches no such path, thus an index root scope here is a defect of the caller, and it throws.
  */
 export function analysisScopeOf(scope: Scope): AnalysisScope {
-    if (scope.kind !== "analysis") throw new Error(`this path runs only in an analysis scope, and the scope is the source ${scope.sourceId}`);
+    if (scope.kind !== "analysis") throw new Error(`this path runs only in an analysis scope, and the scope is the index root ${scope.indexRootId}`);
     return scope;
 }
 

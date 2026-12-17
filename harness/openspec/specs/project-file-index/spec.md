@@ -66,7 +66,7 @@ The harness SHALL index each file that the conversation agent writes and each fi
 
 ### Requirement: The search reads the rows that the view holds
 
-`workspace_search` SHALL read, in one statement, the rows of the own analysis, the rows of the project of the scope whose analysis the readable set holds, and the rows of each source of the view. It SHALL drop each row of another embedding width. A session of a source scope SHALL read the rows of its source only. Before it returns, the search SHALL ask the port for the analyses of its hits that the list does not name, and SHALL drop each hit whose analysis the view does not name.
+`workspace_search` SHALL read, in one statement, the rows of the own analysis, the rows of every other analysis of the project of the scope, and the rows of each index root of the view. It SHALL drop each row of another embedding width. A session of an index root scope SHALL read the rows of its index root only. Before it returns, the search SHALL ask the port for the analyses of its hits that the list does not name, and SHALL drop each hit whose analysis the view does not name.
 
 #### Scenario: A search finds the output of another analysis of the project
 
@@ -74,21 +74,15 @@ The harness SHALL index each file that the conversation agent writes and each fi
 - **WHEN** the conversation agent of `A` searches for `differential expression`
 - **THEN** a hit gives the path `/B/runs/r1/de/output/de.csv` with `fromAnalysis` of `B`
 
-#### Scenario: A search does not reach an analysis that the person cannot read
-
-- **GIVEN** a row of analysis `C` of project `P`, and a view of `A` whose readable set is `allExcept` with `C`
-- **WHEN** the conversation agent of `A` searches
-- **THEN** no hit names `C`
-
 #### Scenario: A search does not reach another project
 
 - **GIVEN** a row of analysis `D` of project `Q`
 - **WHEN** the conversation agent of `A` of project `P` searches
 - **THEN** no hit names `D`
 
-#### Scenario: A search finds the profile rows of the sources of the view
+#### Scenario: A search finds the profile rows of the index roots of the view
 
-- **GIVEN** a view that names the source `src1`, and a group row of `src1`
+- **GIVEN** a view that names the index root `src1`, and a group row of `src1`
 - **WHEN** the conversation agent searches for that group
 - **THEN** a hit gives the group of `src1` with its facts
 
@@ -114,7 +108,7 @@ The search SHALL first match the query, with no regard to case, as a substring o
 
 ### Requirement: A hit shows the facts of its row, never the embedded text
 
-A file hit SHALL give the canonical path (`/{analysisId}/...` or `/project/{sourceId}/...`), the type, the score and the kind of the match, the description cut to 400 characters, the bundle title, the run and the step, the size, the data type and the format, and the marker `fromAnalysis` for a row of another analysis. A pattern hit SHALL give its owner and its facts in place of a path. A hit SHALL NOT give the embedded text.
+A file hit SHALL give the canonical path (`/{analysisId}/...` or `/project/{indexRootId}/...`), the type, the score and the kind of the match, the description cut to 400 characters, the bundle title, the run and the step, the size, the data type and the format, and the marker `fromAnalysis` for a row of another analysis. A pattern hit SHALL give its owner and its facts in place of a path. A hit SHALL NOT give the embedded text.
 
 #### Scenario: An own hit has no marker
 
@@ -169,7 +163,7 @@ The purge of an analysis SHALL delete the rows of the analysis and its record, a
 
 #### Scenario: A removed source leaves no hit
 
-- **WHEN** the embedder calls `removeSourceProfiles` for `src2`
+- **WHEN** the embedder calls `removeIndexRootProfiles` for `src2`
 - **THEN** the index holds no row of `src2`
 
 ### Requirement: The writers of the index are harness code paths

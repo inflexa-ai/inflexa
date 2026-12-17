@@ -314,11 +314,11 @@ describe("the wake turn of a run agent", () => {
 
     it("orients its seed with the profiles of the sources of the view of the run", async () => {
         const run = await runOf(FIXED);
-        const sourceId = `src-${run.runId}`;
-        await completeProfileOfSource(rig.pool, sourceId, sourceProfileResult(sourceId, 7));
+        const indexRootId = `src-${run.runId}`;
+        await completeProfileOfSource(rig.pool, indexRootId, sourceProfileResult(indexRootId, 7));
         await putRunItem(run, "step.failed", { stepId: "T2S1", error: "boom" });
 
-        view = viewOfSources([{ sourceId, name: "Reads" }]);
+        view = viewOfSources([{ indexRootId, name: "Reads" }]);
         try {
             await DBOS.retrieveWorkflow(await wakeTurn(run, [reply([text("Seen.")])])).getResult();
         } finally {
@@ -326,8 +326,8 @@ describe("the wake turn of a run agent", () => {
         }
 
         const prompt = promptTextOf(current.calls[0]);
-        expect(prompt).toContain(`Source /project/${sourceId}`);
-        expect(prompt).toContain(`subtype-of-${sourceId}`);
+        expect(prompt).toContain(`Index root /project/${indexRootId}`);
+        expect(prompt).toContain(`subtype-of-${indexRootId}`);
         expect(prompt).not.toContain("The data profile is not ready.");
     });
 

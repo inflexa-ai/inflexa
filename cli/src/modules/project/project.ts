@@ -4,12 +4,10 @@ import { dirname, join } from "node:path";
 import {
     EMPTY_PROJECT_VIEW,
     MAX_LISTED_SIBLINGS,
-    MAX_READABLE_IDS,
     type AnalysisScope,
-    type ProjectSource,
+    type ProjectIndexRoot,
     type ProjectView,
     type ProjectViewAsk,
-    type ReadableSet,
     type ResolveProjectView,
 } from "@inflexa-ai/harness";
 import type { ViewSession } from "@inflexa-ai/harness/workspace/project-view.js";
@@ -22,15 +20,12 @@ import {
     getViewSource,
     listAnchorPathsOfProject,
     listAskedSiblings,
-    listMarkedAnalysisIds,
     listProjectSiblings,
-    listUnmarkedSiblingIds,
     listLiveItemPaths,
     listViewSources,
     type ViewSource,
 } from "../../db/primary_query.ts";
 import { env } from "../../lib/env.ts";
-import { getLogger } from "../../lib/log.ts";
 import { withinDeadline } from "../../lib/timer.ts";
 import type { Analysis } from "../../types/analysis.ts";
 import type { Project } from "../../types/project.ts";
@@ -241,11 +236,11 @@ export function projectViewOf(
     switch (scope.kind) {
         case "analysis":
             return analysisView(scope, ask?.analysisIds ?? [], opts);
-        case "source":
-            return getViewSource(scope.sourceId).andThen((source): Result<ProjectView, ViewRefusal | DbError> =>
+        case "index_root":
+            return getViewSource(scope.indexRootId).andThen((source): Result<ProjectView, ViewRefusal | DbError> =>
                 source === null
-                    ? err({ type: "source_not_viewable", sourceId: scope.sourceId })
-                    : ok({ project: { sources: [viewSourceOf(source, opts.sourcesDir)] }, siblings: [], readable: EMPTY_PROJECT_VIEW.readable }),
+                    ? err({ type: "source_not_viewable", sourceId: scope.indexRootId })
+                    : ok({ project: { indexRoots: [viewSourceOf(source, opts.sourcesDir)] }, siblings: [] }),
             );
         default: {
             const exhaustive: never = scope;
@@ -261,40 +256,19 @@ function analysisView(scope: AnalysisScope, asked: readonly string[], opts: Proj
         if (projectId !== scope.projectId) return err({ type: "project_replaced", analysisId: id, sessionProjectId: scope.projectId, projectId });
         return listViewSources(projectId).andThen((sources) =>
             listProjectSiblings(projectId, id, MAX_LISTED_SIBLINGS).andThen((listed) =>
-                (asked.length === 0 ? ok([]) : listAskedSiblings(projectId, id, asked)).andThen((askedSiblings) =>
-                    readableOf(projectId, id).map((readable): ProjectView => ({
-                        project: { sources: sources.map((source) => viewSourceOf(source, opts.sourcesDir)) },
-                        siblings: [
-                            ...new Map([...listed, ...askedSiblings].map((sibling) => [sibling.id, { analysisId: sibling.id, name: sibling.name }])).values(),
-                        ],
-                        readable,
-                    })),
-                ),
+                (asked.length === 0 ? ok([]) : listAskedSiblings(projectId, id, asked)).map((askedSiblings): ProjectView => ({
+                    project: { indexRoots: sources.map((source) => viewSourceOf(source, opts.sourcesDir)) },
+                    siblings: [
+                        ...new Map([...listed, ...askedSiblings].map((sibling) => [sibling.id, { analysisId: sibling.id, name: sibling.name }])).values(),
+                    ],
+                })),
             ),
         );
     });
 }
 
-/**
- * The readable set: each other analysis of the project but the marked ones, whose old input tree can still be in
- * their workspace. Past the bound of the harness, the set names the newest unmarked analyses instead.
- */
-function readableOf(projectId: string, analysisId: string): Result<ReadableSet, DbError> {
-    return listMarkedAnalysisIds(projectId, MAX_READABLE_IDS + 1).andThen((marked): Result<ReadableSet, DbError> => {
-        if (marked.length === 0) return ok({ kind: "all" });
-        if (marked.length <= MAX_READABLE_IDS) return ok({ kind: "allExcept", analysisIds: marked });
-        return listUnmarkedSiblingIds(projectId, analysisId, MAX_READABLE_IDS).map((ids): ReadableSet => {
-            getLogger("project").warn(
-                { projectId, readableIds: ids.length, bound: MAX_READABLE_IDS },
-                "the readable set of the project names only its newest unmarked analyses, because more analyses than the bound wait for the move of their old inputs",
-            );
-            return { kind: "only", analysisIds: ids };
-        });
-    });
-}
-
-function viewSourceOf(source: ViewSource, sourcesDir: string): ProjectSource {
-    return { sourceId: source.id, name: source.name, root: { hostPath: join(sourcesDir, source.id) } };
+function viewSourceOf(source: ViewSource, sourcesDir: string): ProjectIndexRoot {
+    return { indexRootId: source.id, name: source.name, root: { hostPath: join(sourcesDir, source.id) } };
 }
 
 /**

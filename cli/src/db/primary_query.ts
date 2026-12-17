@@ -1777,46 +1777,6 @@ export function listAskedSiblings(projectId: string, analysisId: string, ids: re
     });
 }
 
-/**
- * The ids of the analyses of a project that have a legacy mark, whatever their anchor row, at most `limit`, in the
- * order of the id, in one statement.
- *
- * The `CROSS JOIN` makes the marks the outer loop, thus the read follows the count of the marks of each project, not
- * the count of the analyses of this project. No write adds a mark after migration 14, and each legacy move deletes
- * one, thus the marks only go down. With a plain `JOIN` SQLite reads each analysis of the project to find no mark.
- */
-export function listMarkedAnalysisIds(projectId: string, limit: number): Result<AnalysisId[], DbError> {
-    return tryQuery("listMarkedAnalysisIds", (conn) => {
-        // The statement selects `analysis_id` by name, so the row shape below holds.
-        const rows = conn
-            .query<{ analysis_id: string }, [string, number]>(
-                `SELECT m.analysis_id FROM legacy_input_moves m CROSS JOIN analyses a ON a.id = m.analysis_id
-                 WHERE a.project_id = ?1 ORDER BY m.analysis_id LIMIT ?2`,
-            )
-            .all(projectId, limit);
-        return rows.map((r) => r.analysis_id);
-    });
-}
-
-/**
- * The ids of the analyses that {@link listProjectSiblings} gives, in its order, at most `limit`, in one statement on
- * `idx_analyses_project_activity` with no sort. Each marked analysis above the last kept row is read too.
- */
-export function listUnmarkedSiblingIds(projectId: string, analysisId: string, limit: number): Result<AnalysisId[], DbError> {
-    return tryQuery("listUnmarkedSiblingIds", (conn) => {
-        // The statement selects `id` by name, so the row shape below holds.
-        const rows = conn
-            .query<{ id: string }, [string, string, number]>(
-                `SELECT a.id FROM analyses a JOIN anchors n ON n.id = a.anchor_id
-                 WHERE a.project_id = ?1 AND a.id <> ?2
-                   AND NOT EXISTS (SELECT 1 FROM legacy_input_moves m WHERE m.analysis_id = a.id)
-                 ORDER BY a.last_activity_at DESC, a.id DESC LIMIT ?3`,
-            )
-            .all(projectId, analysisId, limit);
-        return rows.map((r) => r.id);
-    });
-}
-
 /** An analysis whose old `data/inputs` tree can still be in its workspace, with what the legacy move compares and renames. */
 export type LegacyInputMove = {
     analysisId: AnalysisId;

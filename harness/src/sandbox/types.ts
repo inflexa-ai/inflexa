@@ -318,10 +318,10 @@ export type SandboxSpec = {
  * lease module decides them from the view of the session at the creation of each machine.
  */
 export type SandboxReadMounts = {
-    /** The host root of the own tree: the analysis, or the tree of the profile of a source. */
+    /** The host root of the own tree: the analysis, or the tree of the profile of an index root. */
     readonly ownRoot: string;
-    /** Each source to mount at `/project/{sourceId}`: the host directory of its staged files, which exists. */
-    readonly sources: readonly { readonly sourceId: string; readonly hostPath: string }[];
+    /** Each index root to mount at `/project/{indexRootId}`: the host directory of its staged files, which exists. */
+    readonly indexRoots: readonly { readonly indexRootId: string; readonly hostPath: string }[];
     /**
      * Each other analysis to mount at `/{analysisId}`, with the host root of its tree, which exists. `hasPrivateDir`
      * tells whether the tree holds `.sandbox`: only then is there a mountpoint for the mount that hides it.

@@ -10,7 +10,7 @@ import type { PauseWaiter } from "../../contracts/chat-parts.js";
 import { Kysely, PostgresDialect } from "kysely";
 import type { Migration } from "kysely/migration";
 
-import { forgetMigrations, withSchema } from "../../__tests__/setup/postgres.js";
+import { withSchema } from "../../__tests__/setup/postgres.js";
 import { initCortexState } from "../init.js";
 import { endTheSuspendedRuns } from "../migrations/20261028120100_end_the_suspended_runs.js";
 import { recordThePausedWork } from "../migrations/20261028120000_record_the_paused_work.js";
@@ -25,6 +25,7 @@ import {
     type AnalysisPauseRecord,
     type PauseRecord,
 } from "../paused-work.js";
+import { forgetMigrationsForReplay } from "./migration-replay.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -243,30 +244,30 @@ describe("the rows of the paused work", () => {
     });
 });
 
-describe("the paused work of a source", () => {
-    it("stores and reads the pause of the profile of a source, and no list of the work of an analysis holds it", async () => {
-        const sourcePause: PauseRecord = {
+describe("the paused work of an index root", () => {
+    it("stores and reads the pause of the profile of an index root, and no list of the work of an analysis holds it", async () => {
+        const indexRootPause: PauseRecord = {
             ...pause({ workflowId: "wf-source", workId: "profile-src", workKind: "profile" }),
             analysisId: undefined,
-            sourceId: "src-1",
+            indexRootId: "src-1",
         };
-        await record(sourcePause, pause({ workflowId: "wf-analysis" }));
+        await record(indexRootPause, pause({ workflowId: "wf-analysis" }));
 
-        expect((await queryPausesOfWork(pool, { sourceId: "src-1" }, "profile-src"))._unsafeUnwrap()).toEqual([sourcePause]);
+        expect((await queryPausesOfWork(pool, { indexRootId: "src-1" }, "profile-src"))._unsafeUnwrap()).toEqual([indexRootPause]);
         expect((await queryPausesOfWork(pool, { analysisId: "a1" }, "profile-src"))._unsafeUnwrap()).toEqual([]);
         expect((await queryPauses(pool))._unsafeUnwrap().map((row) => row.workflowId)).toEqual(["wf-analysis"]);
     });
 
-    it("refuses a row with no owner, a row with two owners, and a reserved source id", async () => {
+    it("refuses a row with no owner, a row with two owners, and a reserved index root id", async () => {
         const insert = (owner: string): Promise<unknown> =>
             pool.query(
-                `INSERT INTO cortex_paused_work (workflow_id, work_id, work_kind, analysis_id, source_id, state, cause, attempt, topic, paused_at)
+                `INSERT INTO cortex_paused_work (workflow_id, work_id, work_kind, analysis_id, index_root_id, state, cause, attempt, topic, paused_at)
                  VALUES ('wf-x', 'w', 'profile', ${owner}, 'paused', '{"kind":"credential"}', 0, 't', now())`,
             );
         await expect(insert("NULL, NULL")).rejects.toMatchObject({ constraint: "cortex_paused_work_owner_check" });
         await expect(insert("'a1', 'src-1'")).rejects.toMatchObject({ constraint: "cortex_paused_work_owner_check" });
-        await expect(insert("NULL, 'project'")).rejects.toMatchObject({ constraint: "cortex_paused_work_source_id_check" });
-        await expect(insert("NULL, '..'")).rejects.toMatchObject({ constraint: "cortex_paused_work_source_id_check" });
+        await expect(insert("NULL, 'project'")).rejects.toMatchObject({ constraint: "cortex_paused_work_index_root_id_check" });
+        await expect(insert("NULL, '..'")).rejects.toMatchObject({ constraint: "cortex_paused_work_index_root_id_check" });
     });
 
     it("keeps each row of an earlier release valid: the row of an analysis satisfies each check", async () => {
@@ -276,16 +277,16 @@ describe("the paused work of a source", () => {
         );
 
         await pool.query("ALTER TABLE cortex_paused_work VALIDATE CONSTRAINT cortex_paused_work_owner_check");
-        await pool.query("ALTER TABLE cortex_paused_work VALIDATE CONSTRAINT cortex_paused_work_source_id_check");
+        await pool.query("ALTER TABLE cortex_paused_work VALIDATE CONSTRAINT cortex_paused_work_index_root_id_check");
         expect(await workflowsOf("run-1")).toEqual(["wf-old"]);
     });
 });
 
 describe("the migration of the paused work", () => {
     it("makes the table and its indexes on a database that has none", async () => {
+        await forgetMigrationsForReplay(pool);
         await pool.query("DROP TABLE cortex_paused_work");
 
-        await forgetMigrations(pool);
         await initCortexState(pool);
 
         const { rows } = await pool.query<{ indexname: string }>(
@@ -294,7 +295,7 @@ describe("the migration of the paused work", () => {
         expect(rows.map((row) => row.indexname)).toEqual([
             "cortex_paused_work_pkey",
             "idx_cortex_paused_work_analysis",
-            "idx_cortex_paused_work_source",
+            "idx_cortex_paused_work_index_root",
             "idx_cortex_paused_work_thread",
             "idx_cortex_paused_work_work",
         ]);

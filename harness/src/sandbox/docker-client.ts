@@ -525,7 +525,7 @@ export function createDockerSandboxOps(config: DockerClientConfig): {
                         ...refBinds,
                         `${tailWritePrefix({ workspaceRoot: hostTreePath, tail: plan.recordTail })}:${plan.recordsPath}:rw`,
                         ...cpuBinds,
-                        ...plan.sourceMounts.map((source) => `${source.hostPath}:${source.containerPath}:ro`),
+                        ...plan.indexRootMounts.map((indexRoot) => `${indexRoot.hostPath}:${indexRoot.containerPath}:ro`),
                         ...plan.siblingMounts.map((sibling) => `${sibling.hostPath}:${sibling.containerPath}:ro`),
                     ];
                     // The exec records of another analysis stay hidden under an empty read-only directory.

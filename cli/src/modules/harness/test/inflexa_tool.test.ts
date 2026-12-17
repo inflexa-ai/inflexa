@@ -63,7 +63,7 @@ class DeniedError extends Error {}
 function makeCtx(analysisId: string | null = "an-test"): ToolContext {
     // `null` names the other kind of `Scope`: the profile of a source, which has no analysis.
     const session = buildAgentSession({
-        scope: analysisId === null ? { kind: "source", sourceId: "s-test" } : { kind: "analysis", analysisId, projectId: "p-test" },
+        scope: analysisId === null ? { kind: "index_root", indexRootId: "s-test" } : { kind: "analysis", analysisId, projectId: "p-test" },
     });
     return buildToolContext(session);
 }

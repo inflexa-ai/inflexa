@@ -9,15 +9,15 @@ import type { DbError as HarnessDbError } from "@inflexa-ai/harness/lib/db-resul
 import type { FsError } from "@inflexa-ai/harness/lib/fs-result.js";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import {
-    clearSourceFileHashes,
-    deleteSourceFiles,
-    readSourceFilePage,
-    SOURCE_FILE_PAGE_PATHS,
-    writeSourceFiles,
-    type SourceFileRecord,
+    clearIndexRootFileHashes,
+    deleteIndexRootFiles,
+    readIndexRootFilePage,
+    INDEX_ROOT_FILE_PAGE_PATHS,
+    writeIndexRootFiles,
+    type IndexRootFileRecord,
     type StagedFile,
-} from "@inflexa-ai/harness/state/source-files.js";
-import { readSourceProfiles, type SourceProfileLifecycleStatus } from "@inflexa-ai/harness/state/source-profiles.js";
+} from "@inflexa-ai/harness/state/index-root-files.js";
+import { readIndexRootProfiles, type IndexRootProfileLifecycleStatus } from "@inflexa-ai/harness/state/index-root-profiles.js";
 import { CONFINEMENT_RULE, openBelow, type ConfinedOutcome, type OpenedBelow } from "@inflexa-ai/harness/workspace/confined-open.js";
 import { err, ok, type Result } from "neverthrow";
 import type { ResultAsync } from "neverthrow";
@@ -48,22 +48,22 @@ import { isIgnoredWalkDir } from "./staging.ts";
 /** The records of the staged files of the sources in the Postgres of the server (contract H6 of the harness). */
 export type SourceRecords = {
     /** The next page of the records of a source, after `after`, in the byte order of the paths. */
-    readonly page: (sourceId: string, after: string | null) => ResultAsync<SourceFileRecord[], HarnessDbError>;
+    readonly page: (sourceId: string, after: string | null) => ResultAsync<IndexRootFileRecord[], HarnessDbError>;
     readonly clearHashes: (sourceId: string, paths: readonly string[]) => ResultAsync<void, HarnessDbError>;
     readonly remove: (sourceId: string, paths: readonly string[]) => ResultAsync<void, HarnessDbError>;
     readonly write: (sourceId: string, files: readonly StagedFile[]) => ResultAsync<void, HarnessDbError>;
     /** The state of the profile of a source, or `null` when the harness holds no profile of it. */
-    readonly profileStatus: (sourceId: string) => ResultAsync<SourceProfileLifecycleStatus | null, HarnessDbError>;
+    readonly profileStatus: (sourceId: string) => ResultAsync<IndexRootProfileLifecycleStatus | null, HarnessDbError>;
 };
 
 /** The {@link SourceRecords} of the accessors of the harness over the pool of the runtime. */
 export function sourceRecordsOf(pool: Querier): SourceRecords {
     return {
-        page: (sourceId, after) => readSourceFilePage(pool, sourceId, after),
-        clearHashes: (sourceId, paths) => clearSourceFileHashes(pool, sourceId, paths),
-        remove: (sourceId, paths) => deleteSourceFiles(pool, sourceId, paths),
-        write: (sourceId, files) => writeSourceFiles(pool, sourceId, files),
-        profileStatus: (sourceId) => readSourceProfiles(pool, [sourceId]).map((rows) => rows[0]?.status ?? null),
+        page: (sourceId, after) => readIndexRootFilePage(pool, sourceId, after),
+        clearHashes: (sourceId, paths) => clearIndexRootFileHashes(pool, sourceId, paths),
+        remove: (sourceId, paths) => deleteIndexRootFiles(pool, sourceId, paths),
+        write: (sourceId, files) => writeIndexRootFiles(pool, sourceId, files),
+        profileStatus: (sourceId) => readIndexRootProfiles(pool, [sourceId]).map((rows) => rows[0]?.status ?? null),
     };
 }
 
@@ -481,7 +481,7 @@ async function* walkChildren(ctx: WalkContext, children: readonly Child[]): Asyn
 }
 
 class RecordCursor {
-    private page: SourceFileRecord[] = [];
+    private page: IndexRootFileRecord[] = [];
     private index = 0;
     private after: string | null = null;
     private last = false;
@@ -491,7 +491,7 @@ class RecordCursor {
         private readonly sourceId: string,
     ) {}
 
-    async peek(): Promise<Result<SourceFileRecord | null, HarnessDbError>> {
+    async peek(): Promise<Result<IndexRootFileRecord | null, HarnessDbError>> {
         const current = this.page[this.index];
         if (current !== undefined) return ok(current);
         if (this.last) return ok(null);
@@ -499,7 +499,7 @@ class RecordCursor {
         if (next.isErr()) return err(next.error);
         this.page = next.value;
         this.index = 0;
-        this.last = next.value.length < SOURCE_FILE_PAGE_PATHS;
+        this.last = next.value.length < INDEX_ROOT_FILE_PAGE_PATHS;
         this.after = next.value.at(-1)?.path ?? this.after;
         return ok(this.page[0] ?? null);
     }
@@ -1328,7 +1328,7 @@ async function flushRefused(run: PassRun, refused: RefusedBatch): Promise<Result
     const remMem = await removeChunk(records.map((r) => r.path));
     if (remMem.isErr()) return remMem;
     if (spooled) {
-        for (const page of spooledPages(run.refusedSpool, SOURCE_FILE_PAGE_PATHS)) {
+        for (const page of spooledPages(run.refusedSpool, INDEX_ROOT_FILE_PAGE_PATHS)) {
             const rem = await removeChunk(page);
             if (rem.isErr()) return rem;
         }
@@ -1365,19 +1365,19 @@ async function mergeWalk(
     const pushAgain = (entries: readonly StageEntry[]): void => {
         for (const entry of entries) {
             // Keep pending retries bounded to one page; overflow reports as unstable instead of growing memory without limit.
-            if (again.length < SOURCE_FILE_PAGE_PATHS) again.push(entry);
+            if (again.length < INDEX_ROOT_FILE_PAGE_PATHS) again.push(entry);
             else run.report.add("unstable", entry.rel);
         }
     };
 
-    const keepRecord = (record: SourceFileRecord): void => {
+    const keepRecord = (record: IndexRootFileRecord): void => {
         run.report.counts.kept += 1;
         if (record.sha256 === null) return;
         run.stagedBytes += record.sizeBytes;
         run.report.staged(record.path, record.sizeBytes);
     };
     const flushIfFull = async (): Promise<Result<true | null, PassError>> => {
-        if (batch.stage.length + batch.remove.length < SOURCE_FILE_PAGE_PATHS) return ok(true);
+        if (batch.stage.length + batch.remove.length < INDEX_ROOT_FILE_PAGE_PATHS) return ok(true);
         const applied = await applyBatch(run, batch, false);
         batch = { stage: [], remove: [] };
         if (applied.isErr()) return err(applied.error);
@@ -1421,7 +1421,7 @@ async function mergeWalk(
                 cursor.advance();
                 refused.withRecords.add(event.entry);
                 refused.records.push({ path: rec.value.path, hadHash: rec.value.sha256 !== null });
-                if (refused.records.length >= SOURCE_FILE_PAGE_PATHS) {
+                if (refused.records.length >= INDEX_ROOT_FILE_PAGE_PATHS) {
                     const nextRec = await cursor.peek();
                     if (nextRec.isErr()) return storeFailed(nextRec.error);
                     if (nextRec.value !== null && isUnderEntry(nextRec.value.path, event.entry)) {

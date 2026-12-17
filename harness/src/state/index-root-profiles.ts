@@ -1,9 +1,9 @@
 /**
- * The data profile of each source: the rows of `cortex_source_profiles`. A source profile belongs to no analysis and
- * to no project, thus its row is keyed by the source alone.
+ * The data profile of each index root: the rows of `cortex_index_root_profiles`. A index root profile belongs to no analysis and
+ * to no project, thus its row is keyed by the index root alone.
  *
- * A trigger repeats two writes until one of them changes the row: {@link requestSourceProfile} sets the request flag
- * of a `running` row, else {@link claimSourceProfile} claims the row and writes the id of the new workflow. The
+ * A trigger repeats two writes until one of them changes the row: {@link requestIndexRootProfile} sets the request flag
+ * of a `running` row, else {@link claimIndexRootProfile} claims the row and writes the id of the new workflow. The
  * terminal write changes the row only when the row names its own workflow, and it gives back the flag that it
  * cleared, thus a change during a profile starts one more attempt. Each write is one statement on one row.
  *
@@ -22,11 +22,11 @@ import type { DataProfileResult } from "../contracts/data-profile.js";
 import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError } from "../lib/db-result.js";
 import type { Querier } from "./db.js";
 
-export type SourceProfileLifecycleStatus = "pending" | "running" | "completed" | "failed";
+export type IndexRootProfileLifecycleStatus = "pending" | "running" | "completed" | "failed";
 
-export type SourceProfile = {
-    readonly sourceId: string;
-    readonly status: SourceProfileLifecycleStatus;
+export type IndexRootProfile = {
+    readonly indexRootId: string;
+    readonly status: IndexRootProfileLifecycleStatus;
     readonly error: string | null;
     /** ISO 8601. */
     readonly startedAt: string | null;
@@ -35,7 +35,7 @@ export type SourceProfile = {
     readonly result: DataProfileResult | null;
     /** The DBOS workflow of the attempt that holds the row. */
     readonly workflowId: string | null;
-    /** A change of the source came while the attempt ran, thus the attempt covers less than the source holds. */
+    /** A change of the index root came while the attempt ran, thus the attempt covers less than the index root holds. */
     readonly requested: boolean;
 };
 
@@ -44,7 +44,7 @@ export type SourceProfile = {
  * ended by this workflow with this status. `requested` is the flag that the write cleared: when it is set, the
  * workflow starts the next attempt. A second write of the same workflow and status gives the first outcome again.
  */
-export type SourceProfileTerminalWrite =
+export type IndexRootProfileTerminalWrite =
     | { readonly stamped: false }
     | { readonly stamped: true; readonly requested: boolean; readonly startedAt: string; readonly completedAt: string };
 
@@ -52,9 +52,9 @@ export type SourceProfileTerminalWrite =
  * A claim commits before its workflow starts. Thus the orphan reconcile fails a claim whose workflow does not exist
  * only past this age, and it never fails the claim of another trigger between its commit and its start.
  */
-export const SOURCE_PROFILE_CLAIM_GRACE_MS = 60_000;
+export const INDEX_ROOT_PROFILE_CLAIM_GRACE_MS = 60_000;
 
-const ORPHAN_ERROR = "The workflow of the profile ended, or it never started; the next trigger profiles the source again";
+const ORPHAN_ERROR = "The workflow of the profile ended, or it never started; the next trigger profiles the index root again";
 
 /**
  * The statuses of a DBOS workflow that still runs. The reconcile reads the row of `dbos.workflow_status` by its key,
@@ -64,8 +64,8 @@ const ACTIVE_WORKFLOW_STATUSES = ["PENDING", "ENQUEUED", "DELAYED"] as const;
 
 /** The CHECKs of the table type the status, and only the harness writes the result, from a `DataProfileResult`. */
 type ProfileRow = {
-    source_id: string;
-    status: SourceProfileLifecycleStatus;
+    index_root_id: string;
+    status: IndexRootProfileLifecycleStatus;
     error: string | null;
     started_at: Date | null;
     completed_at: Date | null;
@@ -74,11 +74,11 @@ type ProfileRow = {
     requested: boolean;
 };
 
-const COLUMNS = "source_id, status, error, started_at, completed_at, result, workflow_id, requested";
+const COLUMNS = "index_root_id, status, error, started_at, completed_at, result, workflow_id, requested";
 
-function profileOf(row: ProfileRow): SourceProfile {
+function profileOf(row: ProfileRow): IndexRootProfile {
     return {
-        sourceId: row.source_id,
+        indexRootId: row.index_root_id,
         status: row.status,
         error: row.error,
         startedAt: row.started_at?.toISOString() ?? null,
@@ -89,32 +89,32 @@ function profileOf(row: ProfileRow): SourceProfile {
     };
 }
 
-/** Set the request flag of a `running` row. `ok(false)`: the source has no `running` row, and the trigger claims it. */
-export function requestSourceProfile(pool: Querier, sourceId: string): ResultAsync<boolean, DbError> {
-    return tryMutation("sourceProfiles.request", async () => {
+/** Set the request flag of a `running` row. `ok(false)`: the index root has no `running` row, and the trigger claims it. */
+export function requestIndexRootProfile(pool: Querier, indexRootId: string): ResultAsync<boolean, DbError> {
+    return tryMutation("indexRootProfiles.request", async () => {
         const { rowCount } = await pool.query({
-            text: "UPDATE cortex_source_profiles SET requested = true WHERE source_id = $1 AND status = 'running'",
-            values: [sourceId],
+            text: "UPDATE cortex_index_root_profiles SET requested = true WHERE index_root_id = $1 AND status = 'running'",
+            values: [indexRootId],
         });
         return (rowCount ?? 0) > 0;
     });
 }
 
 /**
- * Claim the row of a source for a new attempt: insert it, or move it from each state but `running` to `running`, and
+ * Claim the row of an index root for a new attempt: insert it, or move it from each state but `running` to `running`, and
  * write the id of the workflow that the trigger starts next. The earlier result stays until the attempt replaces it.
- * `ok(false)`: a `running` row holds the source, and the trigger sets its flag.
+ * `ok(false)`: a `running` row holds the index root, and the trigger sets its flag.
  */
-export function claimSourceProfile(pool: Querier, sourceId: string, workflowId: string): ResultAsync<boolean, DbError> {
-    return tryMutation("sourceProfiles.claim", async () => {
+export function claimIndexRootProfile(pool: Querier, indexRootId: string, workflowId: string): ResultAsync<boolean, DbError> {
+    return tryMutation("indexRootProfiles.claim", async () => {
         const { rowCount } = await pool.query({
-            text: `INSERT INTO cortex_source_profiles AS p (source_id, status, started_at, workflow_id)
+            text: `INSERT INTO cortex_index_root_profiles AS p (index_root_id, status, started_at, workflow_id)
                    VALUES ($1, 'running', clock_timestamp(), $2)
-                   ON CONFLICT (source_id) DO UPDATE SET
+                   ON CONFLICT (index_root_id) DO UPDATE SET
                      status = 'running', error = NULL, started_at = EXCLUDED.started_at, completed_at = NULL,
                      workflow_id = EXCLUDED.workflow_id, requested = false, ended_by = NULL, end_requested = NULL
                    WHERE p.status <> 'running'`,
-            values: [sourceId, workflowId],
+            values: [indexRootId, workflowId],
         });
         return (rowCount ?? 0) > 0;
     });
@@ -122,7 +122,7 @@ export function claimSourceProfile(pool: Querier, sourceId: string, workflowId: 
 
 type TerminalRow = { requested: boolean; started_at: Date; completed_at: Date };
 
-function terminalWriteOf(rows: readonly TerminalRow[]): SourceProfileTerminalWrite {
+function terminalWriteOf(rows: readonly TerminalRow[]): IndexRootProfileTerminalWrite {
     const row = rows[0];
     return row === undefined
         ? { stamped: false }
@@ -139,78 +139,83 @@ function terminalWriteOf(rows: readonly TerminalRow[]): SourceProfileTerminalWri
 function settle(
     pool: Querier,
     op: string,
-    sourceId: string,
+    indexRootId: string,
     workflowId: string,
     status: "completed" | "failed",
     set: string,
     values: readonly unknown[],
-): ResultAsync<SourceProfileTerminalWrite, DbError> {
+): ResultAsync<IndexRootProfileTerminalWrite, DbError> {
     return tryMutation(op, async () => {
         const { rows } = await pool.query<TerminalRow>({
             text: `WITH old AS (
-                       SELECT source_id, requested FROM cortex_source_profiles
-                       WHERE source_id = $1 AND workflow_id = $2 AND status = 'running'
+                       SELECT index_root_id, requested FROM cortex_index_root_profiles
+                       WHERE index_root_id = $1 AND workflow_id = $2 AND status = 'running'
                        FOR UPDATE
                    ), ended AS (
-                       UPDATE cortex_source_profiles AS p SET ${set}, completed_at = clock_timestamp(), requested = false,
+                       UPDATE cortex_index_root_profiles AS p SET ${set}, completed_at = clock_timestamp(), requested = false,
                               ended_by = $2, end_requested = old.requested
-                       FROM old WHERE p.source_id = old.source_id
+                       FROM old WHERE p.index_root_id = old.index_root_id
                        RETURNING old.requested, p.started_at, p.completed_at
                    )
                    SELECT requested, started_at, completed_at FROM ended
                    UNION ALL
-                   SELECT end_requested, started_at, completed_at FROM cortex_source_profiles
-                   WHERE source_id = $1 AND ended_by = $2 AND status = '${status}'`,
-            values: [sourceId, workflowId, ...values],
+                   SELECT end_requested, started_at, completed_at FROM cortex_index_root_profiles
+                   WHERE index_root_id = $1 AND ended_by = $2 AND status = '${status}'`,
+            values: [indexRootId, workflowId, ...values],
         });
         return terminalWriteOf(rows);
     });
 }
 
-/** Complete the attempt of `workflowId` with its result, or with none for a source with no staged file. See {@link settle}. */
-export function completeSourceProfile(
+/** Complete the attempt of `workflowId` with its result, or with none for an index root with no staged file. See {@link settle}. */
+export function completeIndexRootProfile(
     pool: Querier,
-    sourceId: string,
+    indexRootId: string,
     workflowId: string,
     result: DataProfileResult | null,
-): ResultAsync<SourceProfileTerminalWrite, DbError> {
-    return settle(pool, "sourceProfiles.complete", sourceId, workflowId, "completed", "status = 'completed', error = NULL, result = $3::jsonb", [
+): ResultAsync<IndexRootProfileTerminalWrite, DbError> {
+    return settle(pool, "indexRootProfiles.complete", indexRootId, workflowId, "completed", "status = 'completed', error = NULL, result = $3::jsonb", [
         result === null ? null : JSON.stringify(result),
     ]);
 }
 
 /**
- * Claim the row of a source for the next attempt that a profile starts at its end: like {@link claimSourceProfile},
+ * Claim the row of an index root for the next attempt that a profile starts at its end: like {@link claimIndexRootProfile},
  * but only a row that the attempt `endedBy` ended. `workflowId` is the id of the next attempt, and it comes from
  * `endedBy` alone, thus the claim again of a step that DBOS runs again finds its own claim: a `running` row that names
  * `workflowId`. `ok(false)`: a trigger claimed the row, or a removal deleted it.
  */
-export function reclaimSourceProfile(pool: Querier, sourceId: string, workflowId: string, endedBy: string): ResultAsync<boolean, DbError> {
-    return tryMutation("sourceProfiles.reclaim", async () => {
+export function reclaimIndexRootProfile(pool: Querier, indexRootId: string, workflowId: string, endedBy: string): ResultAsync<boolean, DbError> {
+    return tryMutation("indexRootProfiles.reclaim", async () => {
         const { rows } = await pool.query<{ claimed: boolean }>({
             text: `WITH mine AS (
-                       SELECT FROM cortex_source_profiles WHERE source_id = $1 AND workflow_id = $2 AND status = 'running'
+                       SELECT FROM cortex_index_root_profiles WHERE index_root_id = $1 AND workflow_id = $2 AND status = 'running'
                    ), claimed AS (
-                       UPDATE cortex_source_profiles SET
+                       UPDATE cortex_index_root_profiles SET
                          status = 'running', error = NULL, started_at = clock_timestamp(), completed_at = NULL, workflow_id = $2, requested = false,
                          ended_by = NULL, end_requested = NULL
-                       WHERE source_id = $1 AND status <> 'running' AND ended_by = $3
+                       WHERE index_root_id = $1 AND status <> 'running' AND ended_by = $3
                        RETURNING 1
                    )
                    SELECT (EXISTS (SELECT FROM mine) OR EXISTS (SELECT FROM claimed)) AS claimed`,
-            values: [sourceId, workflowId, endedBy],
+            values: [indexRootId, workflowId, endedBy],
         });
         return rows[0]?.claimed ?? false;
     });
 }
 
 /** Fail the attempt of `workflowId` with a reason. The earlier result stays. See {@link settle}. */
-export function failSourceProfile(pool: Querier, sourceId: string, workflowId: string, error: string): ResultAsync<SourceProfileTerminalWrite, DbError> {
-    return settle(pool, "sourceProfiles.fail", sourceId, workflowId, "failed", "status = 'failed', error = $3", [error]);
+export function failIndexRootProfile(
+    pool: Querier,
+    indexRootId: string,
+    workflowId: string,
+    error: string,
+): ResultAsync<IndexRootProfileTerminalWrite, DbError> {
+    return settle(pool, "indexRootProfiles.fail", indexRootId, workflowId, "failed", "status = 'failed', error = $3", [error]);
 }
 
 /**
- * Complete the profile of a source with no staged file, with no workflow and no result, and delete the index rows of
+ * Complete the profile of an index root with no staged file, with no workflow and no result, and delete the index rows of
  * the earlier profile, in one transaction. The first statement takes a generation for the row and holds the lock of the
  * row until the commit: it waits for a page of a replace that holds the share lock of the row, and when that page
  * commits, the second statement takes a new snapshot and deletes the row of that page. A replace of an earlier attempt
@@ -218,25 +223,25 @@ export function failSourceProfile(pool: Querier, sourceId: string, workflowId: s
  * generation and keeps its rows: no statement of the trigger deletes after the completion. A `running` row keeps its
  * attempt: `ok(false)`, the index rows stay, and the trigger sets its flag instead.
  */
-export function completeEmptySourceProfile(pool: Querier & Connectable, sourceId: string): ResultAsync<boolean, DbError> {
-    return withTransaction(pool, "sourceProfiles.completeEmpty", (client) =>
-        tryMutation("sourceProfiles.completeEmpty.complete", async () => {
+export function completeEmptyIndexRootProfile(pool: Querier & Connectable, indexRootId: string): ResultAsync<boolean, DbError> {
+    return withTransaction(pool, "indexRootProfiles.completeEmpty", (client) =>
+        tryMutation("indexRootProfiles.completeEmpty.complete", async () => {
             const { rows } = await client.query({
-                text: `INSERT INTO cortex_source_profiles AS p (source_id, status, started_at, completed_at, index_generation)
+                text: `INSERT INTO cortex_index_root_profiles AS p (index_root_id, status, started_at, completed_at, index_generation)
                        VALUES ($1, 'completed', clock_timestamp(), clock_timestamp(), nextval('cortex_file_index_generation'))
-                       ON CONFLICT (source_id) DO UPDATE SET
+                       ON CONFLICT (index_root_id) DO UPDATE SET
                          status = 'completed', error = NULL, started_at = EXCLUDED.started_at, completed_at = EXCLUDED.completed_at,
                          result = NULL, workflow_id = NULL, requested = false, ended_by = NULL, end_requested = NULL,
                          index_generation = GREATEST(p.index_generation, EXCLUDED.index_generation)
                        WHERE p.status <> 'running'
                        RETURNING 1`,
-                values: [sourceId],
+                values: [indexRootId],
             });
             return rows.length > 0;
         }).andThen((completed) =>
             completed
-                ? tryMutation("sourceProfiles.completeEmpty.clear", async () => {
-                      await client.query({ text: "DELETE FROM cortex_file_index WHERE source_id = $1", values: [sourceId] });
+                ? tryMutation("indexRootProfiles.completeEmpty.clear", async () => {
+                      await client.query({ text: "DELETE FROM cortex_file_index WHERE index_root_id = $1", values: [indexRootId] });
                       return true;
                   })
                 : okAsync(false),
@@ -244,22 +249,22 @@ export function completeEmptySourceProfile(pool: Querier & Connectable, sourceId
     );
 }
 
-/** The rows of the given sources, in one statement, in the order of the source id. A source with no row is absent. */
-export function readSourceProfiles(pool: Querier, sourceIds: readonly string[]): ResultAsync<SourceProfile[], DbError> {
-    if (sourceIds.length === 0) return okAsync([]);
-    return tryQuery("sourceProfiles.read", async () => {
+/** The rows of the given index roots, in one statement, in the order of the index root id. A index root with no row is absent. */
+export function readIndexRootProfiles(pool: Querier, indexRootIds: readonly string[]): ResultAsync<IndexRootProfile[], DbError> {
+    if (indexRootIds.length === 0) return okAsync([]);
+    return tryQuery("indexRootProfiles.read", async () => {
         const { rows } = await pool.query<ProfileRow>({
-            text: `SELECT ${COLUMNS} FROM cortex_source_profiles WHERE source_id = ANY($1::text[]) ORDER BY source_id`,
-            values: [[...sourceIds]],
+            text: `SELECT ${COLUMNS} FROM cortex_index_root_profiles WHERE index_root_id = ANY($1::text[]) ORDER BY index_root_id`,
+            values: [[...indexRootIds]],
         });
         return rows.map(profileOf);
     });
 }
 
-/** A row of {@link readBoundedSourceProfiles}. */
-export type BoundedSourceProfile = {
-    readonly sourceId: string;
-    readonly status: SourceProfileLifecycleStatus;
+/** A row of {@link readBoundedIndexRootProfiles}. */
+export type BoundedIndexRootProfile = {
+    readonly indexRootId: string;
+    readonly status: IndexRootProfileLifecycleStatus;
     readonly error: string | null;
     /** ISO 8601. */
     readonly startedAt: string | null;
@@ -281,27 +286,35 @@ type BoundedRow = Omit<ProfileRow, "workflow_id" | "requested"> & {
 };
 
 /**
- * The rows of the given sources in one statement, in the order of the ids. A source with no row is absent. Only the
+ * The rows of the given index roots in one statement, in the order of the ids. A index root with no row is absent. Only the
  * first `fullResults` rows that hold a result give it. Each other row gives only the parts of its result that state
- * its file count, thus the bytes of the read stay bounded when the ids name many sources.
+ * its file count, thus the bytes of the read stay bounded when the ids name many index roots.
  */
-export function readBoundedSourceProfiles(pool: Querier, sourceIds: readonly string[], fullResults: number): ResultAsync<BoundedSourceProfile[], DbError> {
-    if (sourceIds.length === 0) return okAsync([]);
-    return tryQuery("sourceProfiles.readBounded", async () => {
+export function readBoundedIndexRootProfiles(
+    pool: Querier,
+    indexRootIds: readonly string[],
+    fullResults: number,
+): ResultAsync<BoundedIndexRootProfile[], DbError> {
+    if (indexRootIds.length === 0) return okAsync([]);
+    return tryQuery("indexRootProfiles.readBounded", async () => {
         const { rows } = await pool.query<BoundedRow>({
-            text: `SELECT p.source_id, p.status, p.error, p.started_at, p.completed_at,
+            text: `SELECT p.index_root_id, p.status, p.error, p.started_at, p.completed_at,
                           p.result IS NOT NULL AS has_result,
                           CASE WHEN count(*) FILTER (WHERE p.result IS NOT NULL) OVER (ORDER BY asked.ord) <= $2 THEN p.result END AS result,
                           p.result -> 'partition' -> 'keptFiles' AS kept_files,
                           p.result -> 'coverage' -> 'total' AS coverage_total,
                           jsonb_path_query_array(p.result, '$.kinds[*].count') AS kind_counts
-                   FROM unnest($1::text[]) WITH ORDINALITY AS asked(source_id, ord)
-                   JOIN cortex_source_profiles p ON p.source_id = asked.source_id
+                   FROM (
+                       SELECT index_root_id, min(ord) AS ord
+                       FROM unnest($1::text[]) WITH ORDINALITY AS u(index_root_id, ord)
+                       GROUP BY index_root_id
+                   ) AS asked
+                   JOIN cortex_index_root_profiles p ON p.index_root_id = asked.index_root_id
                    ORDER BY asked.ord`,
-            values: [[...sourceIds], fullResults],
+            values: [[...indexRootIds], fullResults],
         });
         return rows.map((row) => ({
-            sourceId: row.source_id,
+            indexRootId: row.index_root_id,
             status: row.status,
             error: row.error,
             startedAt: row.started_at?.toISOString() ?? null,
@@ -319,37 +332,40 @@ export function readBoundedSourceProfiles(pool: Querier, sourceIds: readonly str
     });
 }
 
-/** Delete the rows of a set of sources, in one statement, and give the count. An empty set sends no statement. */
-export function deleteSourceProfiles(pool: Querier, sourceIds: readonly string[]): ResultAsync<number, DbError> {
-    if (sourceIds.length === 0) return okAsync(0);
-    return tryMutation("sourceProfiles.delete", async () => {
-        const { rowCount } = await pool.query({ text: "DELETE FROM cortex_source_profiles WHERE source_id = ANY($1::text[])", values: [[...sourceIds]] });
+/** Delete the rows of a set of index roots, in one statement, and give the count. An empty set sends no statement. */
+export function deleteIndexRootProfiles(pool: Querier, indexRootIds: readonly string[]): ResultAsync<number, DbError> {
+    if (indexRootIds.length === 0) return okAsync(0);
+    return tryMutation("indexRootProfiles.delete", async () => {
+        const { rowCount } = await pool.query({
+            text: "DELETE FROM cortex_index_root_profiles WHERE index_root_id = ANY($1::text[])",
+            values: [[...indexRootIds]],
+        });
         return rowCount ?? 0;
     });
 }
 
 /**
  * Fail each `running` row whose workflow ended, or whose workflow does not exist and whose claim is older than the
- * grace, of one source, or of each source when `sourceId` is absent. Gives the ids of the sources that it failed.
- * An embedder runs it after the recovery of DBOS, and the trigger runs it for its source before it sets the flag.
+ * grace, of one index root, or of each index root when `indexRootId` is absent. Gives the ids of the index roots that it failed.
+ * An embedder runs it after the recovery of DBOS, and the trigger runs it for its index root before it sets the flag.
  * A late terminal write of the failed workflow then changes nothing, because the next claim names another workflow.
  */
-export function reconcileOrphanedSourceProfiles(
+export function reconcileOrphanedIndexRootProfiles(
     pool: Querier,
-    sourceId?: string,
-    graceMs: number = SOURCE_PROFILE_CLAIM_GRACE_MS,
+    indexRootId?: string,
+    graceMs: number = INDEX_ROOT_PROFILE_CLAIM_GRACE_MS,
 ): ResultAsync<string[], DbError> {
-    return tryMutation("sourceProfiles.reconcileOrphaned", async () => {
-        const { rows } = await pool.query<{ source_id: string }>({
-            text: `UPDATE cortex_source_profiles AS p
+    return tryMutation("indexRootProfiles.reconcileOrphaned", async () => {
+        const { rows } = await pool.query<{ index_root_id: string }>({
+            text: `UPDATE cortex_index_root_profiles AS p
                    SET status = 'failed', error = $3, completed_at = clock_timestamp(), requested = false
-                   WHERE p.status = 'running' AND ($1::text IS NULL OR p.source_id = $1)
+                   WHERE p.status = 'running' AND ($1::text IS NULL OR p.index_root_id = $1)
                      AND COALESCE(
                          (SELECT w.status <> ALL($4::text[]) FROM dbos.workflow_status w WHERE w.workflow_uuid = p.workflow_id),
                          p.started_at < clock_timestamp() - make_interval(secs => $2::double precision / 1000))
-                   RETURNING p.source_id`,
-            values: [sourceId ?? null, graceMs, ORPHAN_ERROR, [...ACTIVE_WORKFLOW_STATUSES]],
+                   RETURNING p.index_root_id`,
+            values: [indexRootId ?? null, graceMs, ORPHAN_ERROR, [...ACTIVE_WORKFLOW_STATUSES]],
         });
-        return rows.map((row) => row.source_id).sort();
+        return rows.map((row) => row.index_root_id).sort();
     });
 }

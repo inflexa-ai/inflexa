@@ -400,7 +400,7 @@ Each step SHALL resolve its read view once at its start and record it. The recon
 
 #### Scenario: A read of an unlisted analysis loses its edge
 
-- **GIVEN** a step of `A` whose start view has the readable set `all` and lists only `B`, and a recorded read of `/D/runs/r1/qc/work/output/qc.csv`
+- **GIVEN** a step of `A` whose start view lists only `B`, and a recorded read of `/D/runs/r1/qc/work/output/qc.csv`
 - **WHEN** the step reconciles its provenance
 - **THEN** the step records no input edge for that path, and a warning names the path
 

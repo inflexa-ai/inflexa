@@ -246,8 +246,8 @@ async function displayPathOf(session: AgentSession, path: string, opts: AgentPat
 
 /** The path that a person sees for a target: the original of a project file, else the host path of the target. */
 function displayOf(target: ReadTarget): string | null {
-    if (target.root.kind !== "source") return target.absolute;
-    const original = originalOf(target.root.sourceId, target.relative);
+    if (target.root.kind !== "index_root") return target.absolute;
+    const original = originalOf(target.root.indexRootId, target.relative);
     return original === null ? null : join(original.base, original.relative);
 }
 
@@ -268,7 +268,7 @@ function originalOf(sourceId: string, relative: string): { sourcePath: string; b
 
 async function readyOf(opened: OpenedTarget, opts: AgentPathOpts): Promise<AgentPath> {
     const facts = { isFile: opened.stats.isFile(), isFolder: opened.stats.isDirectory() };
-    if (opened.target.root.kind === "source") return projectFileOf(opened.target.root.sourceId, opened.target.relative);
+    if (opened.target.root.kind === "index_root") return projectFileOf(opened.target.root.indexRootId, opened.target.relative);
     if (isDocument(opened.realPath, facts.isFile)) return previewOf(opened, opts);
     return { type: "ready", path: opened.realPath, open: openActionOf(opened.realPath, facts) };
 }

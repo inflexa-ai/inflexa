@@ -16,7 +16,7 @@ import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import type { RunSession } from "../../auth/types.js";
 import type { DataProfileGroup, DataProfileResult } from "../../contracts/data-profile.js";
 import { buildManifest } from "../../input-scan/scan.js";
-import { claimSourceProfile } from "../../state/source-profiles.js";
+import { claimIndexRootProfile } from "../../state/index-root-profiles.js";
 import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 import { indexProfile } from "../data-profile.js";
@@ -128,20 +128,19 @@ describe("the index of a profile", () => {
     });
 
     it("reads the headers of the tables of a source with one view", async () => {
-        const sourceId = "src-tables";
-        const hostPath = join(root, "sources", sourceId);
-        const members = ["a", "b", "c"].map((name) => ({ path: `/project/${sourceId}/t/${name}.csv`, note: `Table ${name}.` }));
+        const indexRootId = "src-tables";
+        const hostPath = join(root, "sources", indexRootId);
+        const members = ["a", "b", "c"].map((name) => ({ path: `/project/${indexRootId}/t/${name}.csv`, note: `Table ${name}.` }));
         await mkdir(join(hostPath, "files", "t"), { recursive: true });
         for (const name of ["a", "b", "c"]) await writeFile(join(hostPath, "files", "t", `${name}.csv`), "gene,count\nTP53,1\n");
-        (await claimSourceProfile(pool, sourceId, "wf-src-tables"))._unsafeUnwrap();
+        (await claimIndexRootProfile(pool, indexRootId, "wf-src-tables"))._unsafeUnwrap();
         let portCalls = 0;
         const workspaceFs = createWorkspaceFilesystem({
             resolveProjectView: () => {
                 portCalls++;
                 return Promise.resolve({
-                    project: { sources: [{ sourceId, name: "Tables", root: { hostPath } }] },
+                    project: { indexRoots: [{ indexRootId, name: "Tables", root: { hostPath } }] },
                     siblings: [],
-                    readable: { kind: "only", analysisIds: [] },
                 });
             },
             resolveWorkspaceRoot: () => Promise.reject(new Error("a source scope resolves no analysis root")),
@@ -149,16 +148,16 @@ describe("the index of a profile", () => {
 
         await indexProfile({
             deps: { pool, embedding, workspaceFs },
-            owner: { kind: "source", sourceId },
-            root: `/project/${sourceId}`,
-            session: { ...session, scope: { kind: "source", sourceId } },
-            profile: { record: { ...PROFILE, groups: [group("tables", "csv", members)] }, scan: buildManifest(`/project/${sourceId}`, [], false) },
+            owner: { kind: "index_root", indexRootId },
+            root: `/project/${indexRootId}`,
+            session: { ...session, scope: { kind: "index_root", indexRootId } },
+            profile: { record: { ...PROFILE, groups: [group("tables", "csv", members)] }, scan: buildManifest(`/project/${indexRootId}`, [], false) },
             logger: silentLogger,
         });
 
         const { rows } = await pool.query<{ entry: string; columns: string[] | null }>(
-            "SELECT entry, columns FROM cortex_file_index WHERE source_id = $1 AND type = 'input' ORDER BY entry",
-            [sourceId],
+            "SELECT entry, columns FROM cortex_file_index WHERE index_root_id = $1 AND type = 'input' ORDER BY entry",
+            [indexRootId],
         );
         expect(rows).toEqual(["a", "b", "c"].map((name) => ({ entry: `t/${name}.csv`, columns: ["gene", "count"] })));
         expect(portCalls).toBe(1);

@@ -40,8 +40,8 @@ export type RealSandboxPaths = {
     readonly stepId: string;
     /** The host directory of the analysis tree, mounted read-only. */
     readonly treeRoot: string;
-    /** The host directory of the staged files of each source, mounted read-only at `/project/{sourceId}`. */
-    readonly sources: readonly { readonly sourceId: string; readonly hostPath: string }[];
+    /** The host directory of the staged files of each index root, mounted read-only at `/project/{indexRootId}`. */
+    readonly indexRoots: readonly { readonly indexRootId: string; readonly hostPath: string }[];
     /** The host directory of the working directory, mounted read-write at `workingDir`. */
     readonly hostWorkingDir: string;
     /** The in-sandbox working directory. */
@@ -80,7 +80,7 @@ export async function openRealSandbox(paths: RealSandboxPaths): Promise<RealSand
     const plan = buildMountPlan(
         { analysisId: paths.analysisId, runId: paths.runId, stepId: paths.stepId, recordTail: "exec-records" },
         { libs: true, refs: true, toolchainSource: "image", cache: cachePath !== undefined },
-        { sources: paths.sources, siblings: [] },
+        { indexRoots: paths.indexRoots, siblings: [] },
     );
     const env: Record<string, string> = { ...plan.env, HOME: "/tmp" };
     // The host makes the working directory of the step before the sandbox starts, as `createSandbox` of the harness.
@@ -91,7 +91,7 @@ export async function openRealSandbox(paths: RealSandboxPaths): Promise<RealSand
         started ??= (async () => {
             const binds = [
                 `${paths.treeRoot}:/${paths.analysisId}:ro`,
-                ...plan.sourceMounts.map((mount) => `${mount.hostPath}:${mount.containerPath}:ro`),
+                ...plan.indexRootMounts.map((mount) => `${mount.hostPath}:${mount.containerPath}:ro`),
                 `${paths.hostWorkingDir}:${paths.workingDir}:rw`,
                 `${paths.refsRoot}:${plan.refsPath ?? "/mnt/refs"}:ro`,
                 `${PACKAGE_STORE}:${plan.libsPath ?? "/mnt/libs"}:ro`,
@@ -184,7 +184,7 @@ export async function generateInputs(program: string, root: string): Promise<voi
         const plan = buildMountPlan(
             { analysisId: "fixtures", runId: "run", stepId: "step", recordTail: "exec-records" },
             { libs: true, refs: false, toolchainSource: "image" },
-            { sources: [], siblings: [] },
+            { indexRoots: [], siblings: [] },
         );
         const env: Record<string, string> = { ...plan.env, HOME: "/tmp", MPLCONFIGDIR: "/tmp/mpl", NUMBA_CACHE_DIR: "/tmp/numba" };
         const run = await docker(

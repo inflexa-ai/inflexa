@@ -53,16 +53,16 @@ import { registerSandboxStep, type SandboxStepDeps, type SandboxStepInput, type 
 import { registerDataProfileWorkflow, stopDataProfile, type DataProfileDeps, type DataProfileWorkflowInput } from "../tasks/data-profile.js";
 import { moveFileIndexToProject, registerFileIndexMove, type FileIndexProjectMove, type FileIndexProjectMoveRefusal } from "../tasks/file-index-move.js";
 import {
-    reconcileSourceProfiles,
-    registerSourceProfileWorkflow,
-    removeSourceProfiles,
-    triggerSourceProfile,
-    type SourceProfileRemovalRefusal,
-    type SourceProfileTrigger,
-    type SourceProfileTriggerParams,
-    type SourceProfileTriggerRefusal,
-    type SourceProfileWorkflowInput,
-} from "../tasks/source-profile.js";
+    reconcileIndexRootProfiles,
+    registerIndexRootProfileWorkflow,
+    removeIndexRootProfiles,
+    triggerIndexRootProfile,
+    type IndexRootProfileRemovalRefusal,
+    type IndexRootProfileTrigger,
+    type IndexRootProfileTriggerParams,
+    type IndexRootProfileTriggerRefusal,
+    type IndexRootProfileWorkflowInput,
+} from "../tasks/index-root-profile.js";
 import type { DbError } from "../lib/db-result.js";
 import { createCitationResolver, type CitationResolverConfig } from "../citations/resolve.js";
 import type { CitationResolver } from "../citations/types.js";
@@ -130,7 +130,7 @@ export type RegisteredWorkflows = {
     readonly executeAnalysis: (input: ExecuteAnalysisInput) => Promise<ExecuteAnalysisResult>;
     readonly sandboxStep: SandboxStepCallable;
     readonly dataProfile: (input: DataProfileWorkflowInput) => Promise<void>;
-    readonly sourceProfile: (input: SourceProfileWorkflowInput) => Promise<void>;
+    readonly indexRootProfile: (input: IndexRootProfileWorkflowInput) => Promise<void>;
 };
 
 /**
@@ -458,22 +458,22 @@ export type CoreRuntime = {
         }) => Promise<RunAskAnswerOutcome>;
     };
     /**
-     * Trigger the profile of a source after a change of its staged files that a person made (contract H2). `auth` is
-     * the auth of the background work of the embedder for the source. A profile that runs gets one more attempt, and
-     * a source with no staged file completes empty with no workflow.
+     * Trigger the profile of an index root after a change of its staged files that a person made (contract H2). `auth` is
+     * the auth of the background work of the embedder for the index root. A profile that runs gets one more attempt, and
+     * an index root with no staged file completes empty with no workflow.
      */
-    readonly triggerSourceProfile: (params: SourceProfileTriggerParams) => ResultAsync<SourceProfileTrigger, SourceProfileTriggerRefusal>;
+    readonly triggerIndexRootProfile: (params: IndexRootProfileTriggerParams) => ResultAsync<IndexRootProfileTrigger, IndexRootProfileTriggerRefusal>;
     /**
-     * Remove the profiles of the sources that the embedder deletes (contract H2): each running profile is cancelled, and
-     * the rows of the sources in the file index and their profile rows go. At most `SOURCE_PROFILE_REMOVAL_MAX_IDS` ids
+     * Remove the profiles of the index roots that the embedder deletes (contract H2): each running profile is cancelled, and
+     * the rows of the index roots in the file index and their profile rows go. At most `INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS` ids
      * in one call: more gives `invalid` and removes nothing.
      */
-    readonly removeSourceProfiles: (params: { readonly sourceIds: readonly string[] }) => ResultAsync<void, SourceProfileRemovalRefusal>;
+    readonly removeIndexRootProfiles: (params: { readonly indexRootIds: readonly string[] }) => ResultAsync<void, IndexRootProfileRemovalRefusal>;
     /**
-     * Fail each running source profile whose workflow ended, or never started. The embedder runs it at its start, after
-     * the recovery of DBOS. Gives the ids of the sources that it failed.
+     * Fail each running index root profile whose workflow ended, or never started. The embedder runs it at its start, after
+     * the recovery of DBOS. Gives the ids of the index roots that it failed.
      */
-    readonly reconcileSourceProfiles: () => ResultAsync<string[], DbError>;
+    readonly reconcileIndexRootProfiles: () => ResultAsync<string[], DbError>;
     /**
      * Move an analysis in the file index to a project at once, for an embedder that moves the analysis to another
      * project outside a turn. One statement changes the record of the project of the analysis, and no row of the index.
@@ -673,7 +673,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         pauseRetryDelaysMs,
         profileItems: { pool: conversation.pool, kinds: inboxKinds, wake },
     });
-    const sourceProfile = registerSourceProfileWorkflow({
+    const indexRootProfile = registerIndexRootProfileWorkflow({
         ...wf.dataProfile,
         resolveRefStores: deps.resolveRefStores ?? wf.dataProfile.resolveRefStores,
         leases,
@@ -878,26 +878,26 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
             executeAnalysis,
             sandboxStep,
             dataProfile,
-            sourceProfile,
+            indexRootProfile,
         },
-        triggerSourceProfile: (params) =>
-            triggerSourceProfile(
+        triggerIndexRootProfile: (params) =>
+            triggerIndexRootProfile(
                 {
                     pool: conversation.pool,
                     logger: conversation.logger,
                     runAuthorizer: conversation.runAuthorizer,
                     runLauncher: conversation.runLauncher,
                     resolveProjectView: deps.resolveProjectView,
-                    workflow: sourceProfile,
+                    workflow: indexRootProfile,
                 },
                 params,
             ),
-        removeSourceProfiles: (params) =>
-            removeSourceProfiles(
+        removeIndexRootProfiles: (params) =>
+            removeIndexRootProfiles(
                 { pool: conversation.pool, logger: conversation.logger, releaseLeasesOf: (workflowIds) => leases.releaseOwnedBy(workflowIds) },
                 params,
             ),
-        reconcileSourceProfiles: () => reconcileSourceProfiles(conversation.pool),
+        reconcileIndexRootProfiles: () => reconcileIndexRootProfiles(conversation.pool),
         moveFileIndexToProject: (move) => moveFileIndexToProject(conversation.pool, move),
         citationResolver,
         memory,

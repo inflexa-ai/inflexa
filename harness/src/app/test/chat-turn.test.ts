@@ -680,7 +680,10 @@ describe("the run of a chat turn", () => {
             kind: "scope_refused",
             reason: "the scope of the session names another analysis than the open",
         });
-        expect(await open({ kind: "source", sourceId: "src1" })).toEqual({ kind: "scope_refused", reason: "a chat turn runs only in an analysis scope" });
+        expect(await open({ kind: "index_root", indexRootId: "src1" })).toEqual({
+            kind: "scope_refused",
+            reason: "a chat turn runs only in an analysis scope",
+        });
         expect(await open({ kind: "analysis", analysisId: ANALYSIS_A, projectId: "../p2" })).toEqual({
             kind: "scope_refused",
             reason: "the projectId of the scope is not a safe id",

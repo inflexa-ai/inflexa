@@ -94,7 +94,7 @@ lives on the host: it maps onto the root via the shared host↔container formula
 For a read, the resolver SHALL also resolve two read-only roots of the project
 read view, and the paragraph above applies to them with this change: a path
 under `/{otherResourceId}/...` resolves when the view names that analysis as a
-sibling. `/project/{sourceId}/...` resolves against the staged files of that
+sibling. `/project/{indexRootId}/...` resolves against the staged files of that
 source, and `/{siblingId}/...` resolves against the root of that sibling. Each is
 canonical and frame-independent, and each is its own confinement root. A `..`
 escape from either root, a source that the view does not name, and a sibling that

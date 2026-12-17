@@ -1,5 +1,5 @@
 import type { DbError as HarnessDbError } from "@inflexa-ai/harness/lib/db-result.js";
-import { readBoundedSourceProfiles, type BoundedSourceProfile } from "@inflexa-ai/harness/state/source-profiles.js";
+import { readBoundedIndexRootProfiles, type BoundedIndexRootProfile } from "@inflexa-ai/harness/state/index-root-profiles.js";
 import { randomUUIDv7 } from "bun";
 import { Hono, type Context } from "hono";
 import { err, ok, type Result, type ResultAsync } from "neverthrow";
@@ -97,7 +97,7 @@ export type SourceRouteOpts<R extends PoolRuntime> = {
     /** The queues of the sources: the passes, the trash of an entry, the progress of a pass, and the work that waits. */
     readonly work: Pick<SourceWork, "pass" | "trash" | "progress" | "pending">;
     /** The profiles of the sources in the ledger of the harness, in one read for a page. */
-    readonly profiles: (runtime: R, sourceIds: readonly string[]) => ResultAsync<BoundedSourceProfile[], HarnessDbError>;
+    readonly profiles: (runtime: R, sourceIds: readonly string[]) => ResultAsync<BoundedIndexRootProfile[], HarnessDbError>;
     /** Why the sandbox of the profile of a source cannot start now, or `null`. The gate of an act of a person. */
     readonly sandboxRefusal: (sourceId: string) => Promise<string | null>;
 };
@@ -108,8 +108,8 @@ export const DEFAULT_SOURCE_ROUTE_OPTS: SourceRouteOpts<PoolRuntime> = {
     copyProbe: DEFAULT_COPY_PROBE_OPTS,
     work: sourceWork,
     // No full result: the view gives the state of a profile, not its result.
-    profiles: (runtime, sourceIds) => readBoundedSourceProfiles(runtime.pool, sourceIds, 0),
-    sandboxRefusal: (sourceId) => sandboxRefusal(farmIdOf({ resourceType: "source", resourceId: sourceId }), DEFAULT_SANDBOX_GATE_OPTS),
+    profiles: (runtime, sourceIds) => readBoundedIndexRootProfiles(runtime.pool, sourceIds, 0),
+    sandboxRefusal: (sourceId) => sandboxRefusal(farmIdOf({ resourceType: "index_root", resourceId: sourceId }), DEFAULT_SANDBOX_GATE_OPTS),
 };
 
 /**
@@ -283,7 +283,7 @@ async function sourceViews<R extends PoolRuntime>(sources: readonly StoredSource
         runtime === null || ids.length === 0
             ? null
             : await opts.profiles(runtime, ids).match(
-                  (rows) => new Map(rows.map((row) => [row.sourceId, row] as const)),
+                  (rows) => new Map(rows.map((row) => [row.indexRootId, row] as const)),
                   (e) => {
                       getLogger("server").warn({ err: e }, "the profiles of the sources were not read");
                       return null;
@@ -296,7 +296,7 @@ async function sourceViews<R extends PoolRuntime>(sources: readonly StoredSource
 }
 
 /** The state of the profile of a source on the wire, or `null` when the harness holds no profile of it. */
-function profileViewOf(row: BoundedSourceProfile | undefined): SourceProfileView | null {
+function profileViewOf(row: BoundedIndexRootProfile | undefined): SourceProfileView | null {
     return row === undefined ? null : { status: row.status, error: row.error, completedAt: row.completedAt };
 }
 

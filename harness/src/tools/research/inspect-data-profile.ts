@@ -40,12 +40,12 @@ import type { Querier } from "../../state/db.js";
 import { z } from "zod";
 
 import { profileCaveats, profileDatasetFileCount, profileFileRecords, profileGroups, profileStaleReasons } from "../../app/data-profile-view.js";
-import { readSessionProfiles, type ProfiledSource } from "../../app/session-profiles.js";
+import { readSessionProfiles, type ProfiledIndexRoot } from "../../app/session-profiles.js";
 import type { DataProfileLifecycleStatus } from "../../contracts/data-profile.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import type { DataProfileFile, DataProfileResult } from "../../state/index.js";
 import { toAnalysisRootPath } from "../../workspace/paths.js";
-import { PROJECT_ROOT, toSourceFilePath, type ReadAccess } from "../../workspace/read-access.js";
+import { PROJECT_ROOT, toIndexRootFilePath, type ReadAccess } from "../../workspace/read-access.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 
 /** Per-file records returned per page when the caller names none. */
@@ -190,34 +190,40 @@ type FailedOutput = {
     readonly message: string;
 };
 
-/** The source of a source profile, as the view of the session names it. */
-type SourceTag = { readonly sourceId: string; readonly name: string };
+/** The index root of an index root profile, as the view of the session names it. */
+type IndexRootTag = { readonly indexRootId: string; readonly name: string };
 
-/** The answer for one profile. `source` is present for the profile of a source. */
-type ProfileOutput = (OverviewOutput | GroupsOutput | FilesOutput | AbsentOutput | PendingOutput | FailedOutput) & { readonly source?: SourceTag };
+/** The answer for one profile. `indexRoot` is present for the profile of an index root. */
+type ProfileOutput = (OverviewOutput | GroupsOutput | FilesOutput | AbsentOutput | PendingOutput | FailedOutput) & { readonly indexRoot?: IndexRootTag };
 
-/** A profiled source past the bound of one overview: its file count, and how to read its profile. */
-type ListedSourceOutput = Omit<ProfileEnvelope, "profiledAt"> & {
+/** A profiled index root past the bound of one overview: its file count, and how to read its profile. */
+type ListedIndexRootOutput = Omit<ProfileEnvelope, "profiledAt"> & {
     readonly datasetFileCount: number | null;
     readonly message: string;
 };
 
-type SourceEntry = { readonly source: SourceTag } & (Omit<OverviewOutput, "scope"> | ListedSourceOutput | AbsentOutput | PendingOutput | FailedOutput);
+type IndexRootEntry = { readonly indexRoot: IndexRootTag } & (
+    | Omit<OverviewOutput, "scope">
+    | ListedIndexRootOutput
+    | AbsentOutput
+    | PendingOutput
+    | FailedOutput
+);
 
-/** The profiles of the sources of the view, one entry for each source with a profile row, in the order of the view. */
-type SourcesOutput = {
-    readonly state: "sources";
+/** The profiles of the index roots of the view, one entry for each index root with a profile row, in the order of the view. */
+type IndexRootsOutput = {
+    readonly state: "index_roots";
     readonly scope: "overview" | "groups" | "files";
-    readonly sources: readonly SourceEntry[];
+    readonly indexRoots: readonly IndexRootEntry[];
     readonly message?: string;
 };
 
-export type InspectDataProfileOutput = ProfileOutput | SourcesOutput;
+export type InspectDataProfileOutput = ProfileOutput | IndexRootsOutput;
 
-/** The sources whose full overview one answer gives. Each other source gives its file count, and a call with its `sourceId` gives its overview. */
-export const MAX_OVERVIEW_SOURCES = 8;
-/** The sources that one answer names at most, the same count that a sandbox mounts. The answer counts the others. */
-export const MAX_LISTED_SOURCES = 64;
+/** The index roots whose full overview one answer gives. Each other index root gives its file count, and a call with its `indexRootId` gives its overview. */
+export const MAX_OVERVIEW_INDEX_ROOTS = 8;
+/** The index roots that one answer names at most, the same count that a sandbox mounts. The answer counts the others. */
+export const MAX_LISTED_INDEX_ROOTS = 64;
 
 /** Serve each per-file record with a path that resolves in the frame of the caller. */
 function rootFilePaths(files: readonly DataProfileFile[], rootPath: (path: string) => string): DataProfileFile[] {
@@ -268,10 +274,10 @@ const FAILURE_SCOPE_NOTE =
     "holds now, so do not read it as a verdict on the current data. Compare failedAt against when the input set " +
     "last changed, and re-profile if they have moved apart.";
 
-/** {@link FAILURE_SCOPE_NOTE} for the profile of a source. A change of its files starts its next profile. */
-const SOURCE_FAILURE_SCOPE_NOTE =
-    "This records an earlier attempt; this row cannot establish whether it covered the files the source holds now, " +
-    "so do not read it as a verdict on the current data. The next change of the files of the source profiles it again.";
+/** {@link FAILURE_SCOPE_NOTE} for the profile of an index root. A change of its files starts its next profile. */
+const INDEX_ROOT_FAILURE_SCOPE_NOTE =
+    "This records an earlier attempt; this row cannot establish whether it covered the files the index root holds now, " +
+    "so do not read it as a verdict on the current data. The next change of the files of the index root profiles it again.";
 
 /** A ledger row of a profile: of the analysis, or of a source. */
 type LedgerRow = {
@@ -302,22 +308,23 @@ function analysisSubject(analysisId: string): Subject {
     };
 }
 
-/** The answer of the profiler of a source before the first row of its source exists. */
-const SOURCE_NOT_PROFILED = "No data profile of this source exists yet.";
+/** The answer of the profiler of an index root before the first row of its index root exists. */
+const INDEX_ROOT_NOT_PROFILED = "No data profile of this index root exists yet.";
 
-function sourceSubject(sourceId: string): Subject {
+function indexRootSubject(indexRootId: string): Subject {
     return {
-        rootPath: (path) => toSourceFilePath(sourceId, path),
-        absent: SOURCE_NOT_PROFILED,
-        empty: "The profile of this source completed with no result — the source has no files.",
-        pending: "The profile of this source is still running; no profile of it is available yet. Proceed without it or ask the user to wait.",
+        rootPath: (path) => toIndexRootFilePath(indexRootId, path),
+        absent: INDEX_ROOT_NOT_PROFILED,
+        empty: "The profile of this index root completed with no result — the index root has no files.",
+        pending: "The profile of this index root is still running; no profile of it is available yet. Proceed without it or ask the user to wait.",
         failed: (error) =>
-            `The profile of this source failed and no earlier profile of it exists: ${error ?? "no reason recorded"}. ${SOURCE_FAILURE_SCOPE_NOTE}`,
+            `The profile of this index root failed and no earlier profile of it exists: ${error ?? "no reason recorded"}. ${INDEX_ROOT_FAILURE_SCOPE_NOTE}`,
     };
 }
 
-/** The answer for a sourceId that names no source with a profile row in the view. It does not say which, thus it tells nothing of another project. */
-const NO_SOURCE_PROFILE = "No profile of this source is readable here: the project of this session does not hold the source, or the source has no profile yet.";
+/** The answer for an indexRootId that names no index root with a profile row in the view. It does not say which, thus it tells nothing of another project. */
+const NO_INDEX_ROOT_PROFILE =
+    "No profile of this index root is readable here: the project of this session does not hold the index root, or the index root has no profile yet.";
 
 type InspectInput = z.infer<typeof InspectDataProfileInputSchema>;
 
@@ -330,11 +337,11 @@ const InspectDataProfileInputSchema = z.object({
                 "'groups': the groups the dataset is made of, with their slots, and the dimensions that vary across it. " +
                 "'files': paged records for the individually annotated members.",
         ),
-    sourceId: z
+    indexRootId: z
         .string()
         .min(1)
         .optional()
-        .describe("The id of one source of the project, as the overview names it: the answer is the profile of that source only."),
+        .describe("The id of one index root of the project, as the overview names it: the answer is the profile of that index root only."),
     page: z.number().int().min(1).optional().describe("1-based page of member records. Only used when scope is 'files'. Default 1."),
     pageSize: z
         .number()
@@ -462,52 +469,54 @@ function serveProfile(row: LedgerRow | null, input: InspectInput, subject: Subje
     };
 }
 
-function tagOf(source: ProfiledSource): SourceTag {
-    return { sourceId: source.sourceId, name: source.name };
+function tagOf(indexRoot: ProfiledIndexRoot): IndexRootTag {
+    return { indexRootId: indexRoot.indexRootId, name: indexRoot.name };
 }
 
-/** Serve the profile of one source, whose result the read gave when it holds one. */
-function serveSource(source: ProfiledSource, input: InspectInput): ProfileOutput {
-    if (source.hasResult && source.result === null) throw new Error(`the read gave no result of the source ${source.sourceId}, which it serves`);
-    return { ...serveProfile(source, input, sourceSubject(source.sourceId)), source: tagOf(source) };
+/** Serve the profile of one index root, whose result the read gave when it holds one. */
+function serveIndexRoot(indexRoot: ProfiledIndexRoot, input: InspectInput): ProfileOutput {
+    if (indexRoot.hasResult && indexRoot.result === null) {
+        throw new Error(`the read gave no result of the index root ${indexRoot.indexRootId}, which it serves`);
+    }
+    return { ...serveProfile(indexRoot, input, indexRootSubject(indexRoot.indexRootId)), indexRoot: tagOf(indexRoot) };
 }
 
-/** One source of a list: its state and its file count, with no profile. */
-function listedEntry(source: ProfiledSource): SourceEntry {
-    if (!source.hasResult) return { source: tagOf(source), ...withoutResult(source, sourceSubject(source.sourceId)) };
+/** One index root of a list: its state and its file count, with no profile. */
+function listedEntry(indexRoot: ProfiledIndexRoot): IndexRootEntry {
+    if (!indexRoot.hasResult) return { indexRoot: tagOf(indexRoot), ...withoutResult(indexRoot, indexRootSubject(indexRoot.indexRootId)) };
     return {
-        source: tagOf(source),
-        ...freshnessOf(source),
-        datasetFileCount: source.fileCount,
-        message: "Call inspect_data_profile with this sourceId for the profile of this source.",
+        indexRoot: tagOf(indexRoot),
+        ...freshnessOf(indexRoot),
+        datasetFileCount: indexRoot.fileCount,
+        message: "Call inspect_data_profile with this indexRootId for the profile of this index root.",
     };
 }
 
-function overviewEntry(source: ProfiledSource): SourceEntry {
-    if (source.result === null) return listedEntry(source);
-    return { source: tagOf(source), ...overviewFields(source.result, { ...freshnessOf(source), profiledAt: source.result.profiledAt }) };
+function overviewEntry(indexRoot: ProfiledIndexRoot): IndexRootEntry {
+    if (indexRoot.result === null) return listedEntry(indexRoot);
+    return { indexRoot: tagOf(indexRoot), ...overviewFields(indexRoot.result, { ...freshnessOf(indexRoot), profiledAt: indexRoot.result.profiledAt }) };
 }
 
-/** Serve the rows of the sources of the view: one entry for each source on the overview, and one source for the groups and the files. */
-function serveSources(sources: readonly ProfiledSource[], input: InspectInput): InspectDataProfileOutput {
-    if (input.sourceId !== undefined) {
-        const [source] = sources;
-        return source === undefined ? { state: "absent", message: NO_SOURCE_PROFILE } : serveSource(source, input);
+/** Serve the rows of the index roots of the view: one entry for each index root on the overview, and one index root for the groups and the files. */
+function serveIndexRoots(indexRoots: readonly ProfiledIndexRoot[], input: InspectInput): InspectDataProfileOutput {
+    if (input.indexRootId !== undefined) {
+        const [indexRoot] = indexRoots;
+        return indexRoot === undefined ? { state: "absent", message: NO_INDEX_ROOT_PROFILE } : serveIndexRoot(indexRoot, input);
     }
-    if (sources.length === 0) return { state: "absent", message: SOURCE_NOT_PROFILED };
+    if (indexRoots.length === 0) return { state: "absent", message: INDEX_ROOT_NOT_PROFILED };
     const scope = input.scope ?? "overview";
-    const shown = sources.slice(0, MAX_LISTED_SOURCES);
-    const more = sources.length - shown.length;
-    const rest = more > 0 ? ` ${more} more sources hold a profile: list ${PROJECT_ROOT} for their ids, and call again with the sourceId of one.` : "";
-    if (scope === "overview") return { state: "sources", scope, sources: shown.map(overviewEntry), message: rest === "" ? undefined : rest.trim() };
-    const profiled = sources.filter((source) => source.hasResult);
-    const only = profiled.length === 1 ? profiled[0] : sources.length === 1 ? sources[0] : undefined;
-    if (only !== undefined) return serveSource(only, input);
+    const shown = indexRoots.slice(0, MAX_LISTED_INDEX_ROOTS);
+    const more = indexRoots.length - shown.length;
+    const rest = more > 0 ? ` ${more} more index roots hold a profile: list ${PROJECT_ROOT} for their ids, and call again with the indexRootId of one.` : "";
+    if (scope === "overview") return { state: "index_roots", scope, indexRoots: shown.map(overviewEntry), message: rest === "" ? undefined : rest.trim() };
+    const profiled = indexRoots.filter((indexRoot) => indexRoot.hasResult);
+    const only = profiled.length === 1 ? profiled[0] : indexRoots.length === 1 ? indexRoots[0] : undefined;
+    if (only !== undefined) return serveIndexRoot(only, input);
     return {
-        state: "sources",
+        state: "index_roots",
         scope,
-        sources: shown.map(listedEntry),
-        message: `Each source has its own groups and files: call again with the sourceId of one source.${rest}`,
+        indexRoots: shown.map(listedEntry),
+        message: `Each index root has its own groups and files: call again with the indexRootId of one index root.${rest}`,
     };
 }
 
@@ -518,8 +527,8 @@ export function createInspectDataProfileTool(pool: Querier, readAccess: Pick<Rea
         description:
             "Read the data profile: the authoritative record of what the input dataset is — the organism, the domain, the tissue, the condition, " +
             "the design, the caveats, the accessions, the groups of files, and the dimensions that vary across them. " +
-            "When the sources of the project hold profiles, each source has its own profile: the overview gives one entry for each source, " +
-            "with its `sourceId` and its name, and `sourceId` selects the profile of one source, for its groups and its files. " +
+            "When the index roots of the project hold profiles, each index root has its own profile: the overview gives one entry for each index root, " +
+            "with its `indexRootId` and its name, and `indexRootId` selects the profile of one index root, for its groups and its files. " +
             "No data-profile file exists in the workspace, thus this tool is the only way to read it: do not derive these facts again from the raw files. " +
             "Call it when what you hold does not answer a question about the data; a step briefing already carries a projection of it. " +
             "The `state` of the result says whether a profile is ready, and its message says what to do when it is not",
@@ -534,11 +543,14 @@ export function createInspectDataProfileTool(pool: Querier, readAccess: Pick<Rea
         // gives no detail. `page` acts only on the `files` scope, as in `execute`.
         describeCall: ({ scope, page }) => ((scope ?? "overview") === "files" ? `files (page ${page ?? 1})` : (scope ?? "overview")),
         execute: async (input, ctx): Promise<Result<InspectDataProfileOutput, ToolError>> => {
-            const fullResults = (input.scope ?? "overview") === "overview" && input.sourceId === undefined ? MAX_OVERVIEW_SOURCES : 1;
+            const fullResults = (input.scope ?? "overview") === "overview" && input.indexRootId === undefined ? MAX_OVERVIEW_INDEX_ROOTS : 1;
             const profiles = unwrapOrThrow(
-                await readSessionProfiles({ pool, viewOf: (session) => readAccess.view(session) }, ctx.session, { fullResults, sourceId: input.sourceId }),
+                await readSessionProfiles({ pool, viewOf: (session) => readAccess.view(session) }, ctx.session, {
+                    fullResults,
+                    indexRootId: input.indexRootId,
+                }),
             );
-            if (profiles.kind === "sources") return ok(serveSources(profiles.sources, input));
+            if (profiles.kind === "index_roots") return ok(serveIndexRoots(profiles.indexRoots, input));
             return ok(serveProfile(profiles.status, input, analysisSubject(profiles.analysisId)));
         },
     });

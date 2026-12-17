@@ -13,7 +13,7 @@ let base: string;
 beforeAll(async () => {
     base = await mkdtemp(join(tmpdir(), "list-files-"));
     await mkdir(join(base, "analyses", "A"), { recursive: true });
-    for (const sourceId of ["src1", "src2"]) await mkdir(join(base, "sources", sourceId, "files", "raw"), { recursive: true });
+    for (const indexRootId of ["src1", "src2"]) await mkdir(join(base, "sources", indexRootId, "files", "raw"), { recursive: true });
     // A source of the view that is not staged yet: no `files` directory, thus no entry.
     await mkdir(join(base, "sources", "src3"), { recursive: true });
     await writeFile(join(base, "sources", "src1", "files", "raw", "a.fastq"), "@r\n");
@@ -30,14 +30,13 @@ describe("list_files", () => {
             resolveProjectView: () =>
                 Promise.resolve({
                     project: {
-                        sources: ["src1", "src2", "src3"].map((sourceId) => ({
-                            sourceId,
-                            name: sourceId,
-                            root: { hostPath: join(base, "sources", sourceId) },
+                        indexRoots: ["src1", "src2", "src3"].map((indexRootId) => ({
+                            indexRootId,
+                            name: indexRootId,
+                            root: { hostPath: join(base, "sources", indexRootId) },
                         })),
                     },
                     siblings: [],
-                    readable: { kind: "all" },
                 }),
         }),
     );

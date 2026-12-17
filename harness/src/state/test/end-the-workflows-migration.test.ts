@@ -18,18 +18,17 @@ import { createInMemoryCatalog } from "../../catalog/memory.js";
 import { singleCatalog } from "../../catalog/owner.js";
 import { createThreadStore } from "../../memory/thread-store.js";
 import { putItem, returnUnstoredItems, takeItems } from "../../inbox/items.js";
-import { conversationDeps, constructionSandbox, constructionWorkflows } from "../../runtime/__fixtures__/construction-core.js";
-import { assembleCoreRuntime } from "../../runtime/assemble.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 import { queryWorkByAnalyses } from "../active-work.js";
 import { upsertAnalysis } from "../analyses.js";
 import { tryStartDataProfile } from "../data-profile.js";
+import { claimIndexRootProfile } from "../index-root-profiles.js";
 import { initCortexState } from "../init.js";
 import { HARNESS_WORKFLOW_NAMES, RELEASE_END_REASON, SCHEDULED_WORKFLOW_NAMES } from "../migrations/20261216120000_end_the_workflows_of_the_earlier_release.js";
 import { queryPauses } from "../paused-work.js";
 import { requestLease } from "../sandbox-leases.js";
-import { claimSourceProfile } from "../source-profiles.js";
 import { insertStepExecution, seedStepExecutions } from "../step-executions.js";
+import { forgetMigrationsFrom } from "./migration-replay.js";
 
 const MIGRATION = "20261216120000_end_the_workflows_of_the_earlier_release";
 const SCRIPT = join(import.meta.dir, "../../../scripts/end-the-workflows-of-the-release.sql");
@@ -149,7 +148,7 @@ async function seedWork(pool: Pool): Promise<void> {
 
 /** Run the migration again, as at the first start of this release on a database of the earlier release. */
 async function migrateAgain(pool: Pool): Promise<void> {
-    await pool.query("DELETE FROM cortex_migration WHERE name >= $1", [MIGRATION]);
+    await forgetMigrationsFrom(pool, MIGRATION);
     await initCortexState(pool);
 }
 
@@ -185,9 +184,6 @@ async function expectWorkEnded(pool: Pool): Promise<void> {
         { item_id: "item-taken", state: "new", taken_by_turn: null },
     ]);
     expect((await pool.query("SELECT count(*)::int AS n FROM cortex_paused_work")).rows).toEqual([{ n: 0 }]);
-    // The list of the work of an analysis reads each row with no error.
-    expect((await queryPauses(pool))._unsafeUnwrap()).toEqual([]);
-    expect((await queryWorkByAnalyses(pool, { analysisIds: ["a1"], limit: 10 }))._unsafeUnwrap()).toEqual([]);
 }
 
 async function seedCoalesceConflicts(pool: Pool): Promise<void> {
@@ -514,6 +510,9 @@ describe("the end of the workflows of the earlier release", () => {
             "other-app": "PENDING",
         });
         await expectWorkEnded(pool);
+        // The list of the work of an analysis reads each row with no error.
+        expect((await queryPauses(pool))._unsafeUnwrap()).toEqual([]);
+        expect((await queryWorkByAnalyses(pool, { analysisIds: ["a1"], limit: 10 }))._unsafeUnwrap()).toEqual([]);
     });
 
     it("cancels only the workflows that the rows of its own schema name, with two state schemas on one database", async () => {
@@ -612,6 +611,9 @@ describe("the end of the workflows of the earlier release", () => {
         await migrateAgain(pool);
 
         await expectWorkEnded(pool);
+        // The list of the work of an analysis reads each row with no error.
+        expect((await queryPauses(pool))._unsafeUnwrap()).toEqual([]);
+        expect((await queryWorkByAnalyses(pool, { analysisIds: ["a1"], limit: 10 }))._unsafeUnwrap()).toEqual([]);
     });
 
     it("changes no workflow from a schema that holds no work: a first boot, and a second empty schema of the database", async () => {
@@ -717,10 +719,10 @@ describe("the script of a rollback", () => {
         await initCortexState(pool);
         await seedWorkflows(pool);
         await seedWork(pool);
-        (await claimSourceProfile(pool, "src-1", "profile-src"))._unsafeUnwrap();
+        (await claimIndexRootProfile(pool, "src-1", "profile-src"))._unsafeUnwrap();
         (
             await requestLease(pool, {
-                sourceId: "src-1",
+                indexRootId: "src-1",
                 rootPath: "/srv/src-1/profile",
                 leaseWorkflowId: "lease-src",
                 leaseKey: "k-src",
@@ -731,11 +733,17 @@ describe("the script of a rollback", () => {
                 requested: { cpu: 1, memoryGb: 2 },
             })
         )._unsafeUnwrap();
+        await pool.query(
+            `INSERT INTO dbos.workflow_status (workflow_uuid, name, status)
+             VALUES ('profile-src', 'index-root-profile', 'PENDING'), ('lease-src', 'sandbox-lease', 'PENDING')`,
+        );
 
         await pool.query(await readFile(SCRIPT, "utf8"));
 
         expect((await statuses(pool))["other-app"]).toBe("PENDING");
         expect((await statuses(pool))["turn-old"]).toBe("CANCELLED");
+        expect((await statuses(pool))["profile-src"]).toBe("CANCELLED");
+        expect((await statuses(pool))["lease-src"]).toBe("CANCELLED");
         await expectWorkEnded(pool);
         expect((await pool.query("SELECT status FROM cortex_source_profiles")).rows).toEqual([{ status: "failed" }]);
         expect((await pool.query("SELECT count(*)::int AS n FROM cortex_sandbox_leases WHERE source_id IS NOT NULL")).rows).toEqual([{ n: 0 }]);
@@ -755,7 +763,9 @@ describe("the script of a rollback", () => {
 });
 
 describe("the names of the workflows of the harness", () => {
-    it("equal the names that assembleCoreRuntime registers", () => {
+    it("equal the names that assembleCoreRuntime registers", async () => {
+        const { assembleCoreRuntime } = await import("../../runtime/assemble.js");
+        const { conversationDeps, constructionSandbox, constructionWorkflows } = await import("../../runtime/__fixtures__/construction-core.js");
         const register = DBOS.registerWorkflow.bind(DBOS);
         const names: string[] = [];
         // The registry of DBOS is global to the process, and a launched engine refuses a registration.

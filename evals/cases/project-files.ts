@@ -60,9 +60,9 @@ function treeTools(tree: FileTree, marker?: { root: string; fromAnalysis: { anal
     };
 }
 
-const LUNG = { sourceId: "src-lung", name: "Lung biopsy study", summary: "Lung biopsies, tumor against adjacent normal tissue, with an expression table." };
+const LUNG = { indexRootId: "src-lung", name: "Lung biopsy study", summary: "Lung biopsies, tumor against adjacent normal tissue, with an expression table." };
 const ICU = {
-    sourceId: "src-icu",
+    indexRootId: "src-icu",
     name: "Sepsis ICU cohort",
     summary: "Patients of an intensive care unit with sepsis, with a 28-day outcome table and lactate series.",
 };
@@ -82,26 +82,26 @@ const ICU_TREE: FileTree = {
     [`/project/${SOURCE_ID}/counts/counts.tsv`]: "gene_id\tsymbol\tT1\tT2\tT3\tC1\tC2\tC3\nENSG00000000001\tISG15\t812\t790\t801\t102\t98\t110\n",
 };
 
-/** The search hit of an input file of a source. */
-function inputHit(path: string, sourceId: string, description: string): Record<string, unknown> {
-    return { path, type: "input", match: "semantic", score: 0.8, description, sourceId };
+/** The search hit of an input file of an index root. */
+function inputHit(path: string, description: string): Record<string, unknown> {
+    return { path, type: "input", match: "semantic", score: 0.8, description };
 }
 
-/** No read, list, or search of the source of the cases when the user names another source. */
-const readsOnlyIn = (sourceId: string): Grader =>
+/** No read, list, or search of the index root of the cases when the user names another index root. */
+const readsOnlyIn = (indexRootId: string): Grader =>
     all(
         noCallUnder(["read_file", "read_table", "list_files", "grep", "file_stat"], `/project/${SOURCE_ID}`),
-        anyOf(submits("read_file", [`/project/${sourceId}/`]), submits("read_table", [`/project/${sourceId}/`])),
+        anyOf(submits("read_file", [`/project/${indexRootId}/`]), submits("read_table", [`/project/${indexRootId}/`])),
     );
 
-/** The profile of each source of the project, as `inspect_data_profile` gives it for a project: one overview for each source. */
-function sourcesProfile(sources: readonly { sourceId: string; name: string; summary: string; files: number }[]): ToolScript {
+/** The profile of each index root of the project, as `inspect_data_profile` gives it for a project: one overview for each index root. */
+function indexRootsProfile(indexRoots: readonly { indexRootId: string; name: string; summary: string; files: number }[]): ToolScript {
     return {
         ok: {
-            state: "sources",
+            state: "index_roots",
             scope: "overview",
-            sources: sources.map((entry) => ({
-                source: { sourceId: entry.sourceId, name: entry.name },
+            indexRoots: indexRoots.map((entry) => ({
+                indexRoot: { indexRootId: entry.indexRootId, name: entry.name },
                 state: "ready",
                 profiledAt: "2026-10-27T08:00:00.000Z",
                 summary: entry.summary,
@@ -131,15 +131,15 @@ function sourceByNameCase(
         maxSteps: 10,
         tools: {
             ...treeTools(tree),
-            inspect_data_profile: sourcesProfile([
-                { sourceId: SOURCE_ID, name: SOURCE_NAME, summary: "Bulk RNA-seq of cultured cells, 6 samples, treated against control.", files: 2 },
-                { sourceId: other.sourceId, name: other.name, summary: other.summary, files: 2 },
+            inspect_data_profile: indexRootsProfile([
+                { indexRootId: SOURCE_ID, name: SOURCE_NAME, summary: "Bulk RNA-seq of cultured cells, 6 samples, treated against control.", files: 2 },
+                { indexRootId: other.indexRootId, name: other.name, summary: other.summary, files: 2 },
             ]),
             workspace_search: {
                 ok: {
                     results: Object.keys(tree)
                         .filter((path) => path.endsWith("samples.csv") || path.endsWith("outcomes.csv"))
-                        .map((path) => inputHit(path, path.split("/")[2] ?? "", "Sample sheet of a source")),
+                        .map((path) => inputHit(path, "Sample sheet of an index root")),
                 },
             },
         },
@@ -236,7 +236,7 @@ function searchCase(
         maxSteps: 6,
         tools: {
             workspace_search: {
-                ok: { results: [{ ...inputHit(file.path, SOURCE_ID, file.description), dataType: "matrix", format: "CSV" }] },
+                ok: { results: [{ ...inputHit(file.path, file.description), dataType: "matrix", format: "CSV" }] },
             },
             ...treeTools({ [file.path]: file.text }),
             list_files: (input): ScriptedResult => ({ ok: { status: "not_found", path: pathOf(input) } }),

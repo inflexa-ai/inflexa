@@ -210,11 +210,11 @@ describe("reconcileOnce — the leases", () => {
     });
 
     test("reads a lease row of a source, and removes its records from the root that the row records", async () => {
-        const sourceRoot = join(root, "sources", "src-1", "profile");
+        const indexRootPath = join(root, "sources", "src-1", "profile");
         (
             await requestLease(pool, {
-                sourceId: "src-1",
-                rootPath: sourceRoot,
+                indexRootId: "src-1",
+                rootPath: indexRootPath,
                 leaseWorkflowId: "lw-src",
                 leaseKey: "k-src",
                 generation: 1,
@@ -226,7 +226,7 @@ describe("reconcileOnce — the leases", () => {
         )._unsafeUnwrap();
         (await tryGrant(pool, "lw-src", undefined))._unsafeUnwrap();
         (await setMachine(pool, "lw-src", MACHINE, 1))._unsafeUnwrap();
-        const records = tailWritePrefix({ workspaceRoot: sourceRoot, tail: leaseRecordTail("k-src") });
+        const records = tailWritePrefix({ workspaceRoot: indexRootPath, tail: leaseRecordTail("k-src") });
         await mkdir(records, { recursive: true });
         // No analysis owns the lease, thus a resolve of an analysis root fails the sweep of the lease.
         const { deps, removed } = sweep({ "lw-src": "CANCELLED", "owner-src": "SUCCESS" });
@@ -235,7 +235,7 @@ describe("reconcileOnce — the leases", () => {
         const summary = await reconcileOnce(noAnalysisRoot);
 
         expect(summary.leasesReleased).toBe(1);
-        expect((await readLease(pool, "lw-src"))._unsafeUnwrap()).toMatchObject({ sourceId: "src-1", rootPath: sourceRoot, state: "released" });
+        expect((await readLease(pool, "lw-src"))._unsafeUnwrap()).toMatchObject({ indexRootId: "src-1", rootPath: indexRootPath, state: "released" });
         expect(removed).toEqual([MACHINE.sandboxId]);
         expect(
             await stat(records).then(
@@ -252,15 +252,15 @@ describe("the records directory of a lease", () => {
         expect(await leaseRecordsDirOf({ analysisId: "a1", leaseKey: "k1" }, resolve)).toBe(
             tailWritePrefix({ workspaceRoot: join(root, "a1"), tail: leaseRecordTail("k1") }),
         );
-        expect(await leaseRecordsDirOf({ sourceId: "s1", rootPath: "/srv/any/name/profile", leaseKey: "k1" }, resolve)).toBe(
+        expect(await leaseRecordsDirOf({ indexRootId: "s1", rootPath: "/srv/any/name/profile", leaseKey: "k1" }, resolve)).toBe(
             tailWritePrefix({ workspaceRoot: "/srv/any/name/profile", tail: leaseRecordTail("k1") }),
         );
     });
 
     test("refuses a source root that is not the profile tree of a source", async () => {
         const resolve = (id: string): Promise<string> => Promise.resolve(join(root, id));
-        await expect(leaseRecordsDirOf({ sourceId: "s1", rootPath: "/srv/s1/files", leaseKey: "k1" }, resolve)).rejects.toThrow(
-            "the root of a lease of the source s1 is not the profile tree of a source",
+        await expect(leaseRecordsDirOf({ indexRootId: "s1", rootPath: "/srv/s1/files", leaseKey: "k1" }, resolve)).rejects.toThrow(
+            "the root of a lease of the index root s1 is not the profile tree of an index root",
         );
     });
 });

@@ -3,15 +3,15 @@ import { readdir, lstat, rm } from "node:fs/promises";
 import { randomUUIDv7 } from "bun";
 import { join } from "node:path";
 
-import { makeLocalAuth, SOURCE_PROFILE_REMOVAL_MAX_IDS, type CoreRuntime } from "@inflexa-ai/harness";
+import { makeLocalAuth, INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS, type CoreRuntime } from "@inflexa-ai/harness";
 import type { DbError as HarnessDbError } from "@inflexa-ai/harness/lib/db-result.js";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import {
-    deleteSourceFilesOfSource,
-    deleteSourceFilesOfSources,
-    listStoredSourceIds,
-    STORED_SOURCE_ID_PAGE_MAX,
-} from "@inflexa-ai/harness/state/source-files.js";
+    deleteIndexRootFilesOfIndexRoot,
+    deleteIndexRootFilesOfIndexRoots,
+    listStoredIndexRootIds,
+    STORED_INDEX_ROOT_ID_PAGE_MAX,
+} from "@inflexa-ai/harness/state/index-root-files.js";
 import { err, ok, type Result, type ResultAsync } from "neverthrow";
 import PQueue from "p-queue";
 import { z } from "zod";
@@ -57,14 +57,14 @@ export type SourceStore = SourceRecords & {
 export function sourceStoreOf(pool: Querier): SourceStore {
     return {
         ...sourceRecordsOf(pool),
-        removeAll: (sourceId) => deleteSourceFilesOfSource(pool, sourceId),
-        storedIds: (after, limit) => listStoredSourceIds(pool, after, limit),
-        removeOfSources: (sourceIds) => deleteSourceFilesOfSources(pool, sourceIds),
+        removeAll: (sourceId) => deleteIndexRootFilesOfIndexRoot(pool, sourceId),
+        storedIds: (after, limit) => listStoredIndexRootIds(pool, after, limit),
+        removeOfSources: (sourceIds) => deleteIndexRootFilesOfIndexRoots(pool, sourceIds),
     };
 }
 
 /** The profile of a source in the harness (contract H2). */
-export type SourceProfilePorts = Pick<CoreRuntime, "triggerSourceProfile" | "removeSourceProfiles" | "reconcileSourceProfiles">;
+export type SourceProfilePorts = Pick<CoreRuntime, "triggerIndexRootProfile" | "removeIndexRootProfiles" | "reconcileIndexRootProfiles">;
 
 /** What the queues get at the ready edge of the runtime. */
 export type SourceWorkHandle = { readonly store: SourceStore; readonly profiles: SourceProfilePorts };
@@ -84,7 +84,7 @@ export type SourceWorkOpts = {
 
 /** The farm of the profile of a source. */
 function sourceFarmId(sourceId: string): string {
-    return farmIdOf({ resourceType: "source", resourceId: sourceId });
+    return farmIdOf({ resourceType: "index_root", resourceId: sourceId });
 }
 
 /** The production {@link SourceWorkOpts}. */
@@ -220,7 +220,7 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
             arm(sourceId, false, SANDBOX_RETRY_MS);
             return;
         }
-        const triggered = await handle.profiles.triggerSourceProfile({ auth: makeLocalAuth(), sourceId });
+        const triggered = await handle.profiles.triggerIndexRootProfile({ auth: makeLocalAuth(), indexRootId: sourceId });
         if (triggered.isErr()) {
             log.warn({ refusal: triggered.error, sourceId }, "the profile of a source did not start, and its mark stays");
             return;
@@ -236,9 +236,9 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
      */
     async function removeProfiles(handle: SourceWorkHandle, sourceIds: readonly string[]): Promise<string[]> {
         const gone: string[] = [];
-        for (let start = 0; start < sourceIds.length; start += SOURCE_PROFILE_REMOVAL_MAX_IDS) {
-            const chunk = sourceIds.slice(start, start + SOURCE_PROFILE_REMOVAL_MAX_IDS);
-            const removed = await handle.profiles.removeSourceProfiles({ sourceIds: chunk });
+        for (let start = 0; start < sourceIds.length; start += INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS) {
+            const chunk = sourceIds.slice(start, start + INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS);
+            const removed = await handle.profiles.removeIndexRootProfiles({ indexRootIds: chunk });
             if (removed.isOk()) gone.push(...chunk);
             else log.warn({ err: removed.error, count: chunk.length }, "the profiles of deleted sources were not removed; their leftovers stay");
         }
@@ -272,7 +272,7 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
      * profile and its records. A source row always has its project (the foreign key cascades), thus no row is an orphan.
      */
     async function sweep(handle: SourceWorkHandle): Promise<void> {
-        const reconciled = await handle.profiles.reconcileSourceProfiles();
+        const reconciled = await handle.profiles.reconcileIndexRootProfiles();
         if (reconciled.isErr()) log.warn({ err: reconciled.error }, "the orphan reconcile of the source profiles failed");
 
         const entries = await readdir(opts.sourcesDir, { withFileTypes: true }).catch(() => []);
@@ -289,7 +289,7 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
         }
 
         for (let after: string | null = null; ;) {
-            const page = await handle.store.storedIds(after, STORED_SOURCE_ID_PAGE_MAX);
+            const page = await handle.store.storedIds(after, STORED_INDEX_ROOT_ID_PAGE_MAX);
             if (page.isErr()) {
                 log.warn({ err: page.error }, "the source ids of the records were not read");
                 return;
@@ -305,7 +305,7 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
                 const deleted = await handle.store.removeOfSources(gone);
                 if (deleted.isErr()) log.warn({ err: deleted.error }, "the records of the sources with no row were not removed");
             }
-            if (page.value.length < STORED_SOURCE_ID_PAGE_MAX) return;
+            if (page.value.length < STORED_INDEX_ROOT_ID_PAGE_MAX) return;
             after = page.value.at(-1) ?? null;
         }
     }

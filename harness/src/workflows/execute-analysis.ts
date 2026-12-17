@@ -144,7 +144,7 @@ import {
 } from "../workspace/paths.js";
 import { readProjectMap } from "../workspace/project-map.js";
 import { resolveProjectViewOf, type ResolveProjectView } from "../workspace/project-view.js";
-import { MAX_PROJECTED_SOURCES } from "../app/data-profile-orientation.js";
+import { MAX_PROJECTED_INDEX_ROOTS } from "../app/data-profile-orientation.js";
 import { readSessionProfiles } from "../app/session-profiles.js";
 import { type PlanStep, computeTopologicalLevels, scheduleReady, validatePlanDag } from "./execute-analysis-scheduler.js";
 import { pauseAtGate, workPause, type WorkPause } from "./pause.js";
@@ -757,7 +757,7 @@ export async function gatherStepPackage(args: { input: ExecuteAnalysisInput; ste
         await readSessionProfiles(
             { pool: deps.pool, viewOf: (session) => resolveProjectViewOf(deps.resolveProjectView, session, undefined, logger) },
             input.runSession,
-            { fullResults: MAX_PROJECTED_SOURCES },
+            { fullResults: MAX_PROJECTED_INDEX_ROOTS },
         ),
     );
     // A failed memory read leaves the section out: the step runs without the copy of the memory, not without a seed.

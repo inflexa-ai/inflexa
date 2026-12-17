@@ -7,10 +7,10 @@ import { sourceProfileResult } from "../__fixtures__/session-profiles.js";
 import {
     buildDataProfileOrientation,
     buildSessionOrientation,
-    buildSourceProfilesOrientation,
+    buildIndexRootProfilesOrientation,
     DATA_PROFILE_ORIENTATION_MAX_CHARS,
-    MAX_PROJECTED_SOURCES,
-    type OrientedSource,
+    MAX_PROJECTED_INDEX_ROOTS,
+    type OrientedIndexRoot,
 } from "../data-profile-orientation.js";
 
 /** The analysis every rendered path is rooted with. */
@@ -467,14 +467,14 @@ describe("the frame of a rendered path", () => {
 });
 
 /** A completed source with its result, as the reader gives a source within its bound. */
-function profiledSource(sourceId: string, fileCount: number, overrides: Partial<OrientedSource> = {}): OrientedSource {
+function profiledSource(indexRootId: string, fileCount: number, overrides: Partial<OrientedIndexRoot> = {}): OrientedIndexRoot {
     return {
-        sourceId,
-        name: `Source named ${sourceId}`,
+        indexRootId,
+        name: `Source named ${indexRootId}`,
         status: "completed",
         error: null,
         hasResult: true,
-        result: sourceProfileResult(sourceId, fileCount),
+        result: sourceProfileResult(indexRootId, fileCount),
         fileCount,
         ...overrides,
     };
@@ -482,59 +482,59 @@ function profiledSource(sourceId: string, fileCount: number, overrides: Partial<
 
 describe("the profiles of the sources of a view", () => {
     it("projects each source apart, under its path and its quoted name, in the order of the view, with its paths under the source", () => {
-        const text = buildSourceProfilesOrientation([profiledSource("src2", 5), profiledSource("src1", 3)]) ?? "";
+        const text = buildIndexRootProfilesOrientation([profiledSource("src2", 5), profiledSource("src1", 3)]) ?? "";
 
-        expect(text.indexOf('Source /project/src2 "Source named src2"')).toBe(0);
-        expect(text.indexOf('Source /project/src1 "Source named src1"')).toBeGreaterThan(text.indexOf("subtype-of-src2"));
+        expect(text.indexOf('Index root /project/src2 "Source named src2"')).toBe(0);
+        expect(text.indexOf('Index root /project/src1 "Source named src1"')).toBeGreaterThan(text.indexOf("subtype-of-src2"));
         expect(text).toContain("subtype-of-src1");
         expect(text).toContain("- /project/src1/raw/s1.fastq — The first sample of src1.");
-        expect(text).not.toContain("Other profiled sources");
+        expect(text).not.toContain("Other profiled index roots");
     });
 
     it("marks a source whose re-profile runs as provisional", () => {
-        const text = buildSourceProfilesOrientation([profiledSource("src1", 3, { status: "running" })]) ?? "";
+        const text = buildIndexRootProfilesOrientation([profiledSource("src1", 3, { status: "running" })]) ?? "";
 
-        expect(text).toContain('Source /project/src1 "Source named src1" — PROVISIONAL: a re-profile is in progress');
+        expect(text).toContain('Index root /project/src1 "Source named src1" — PROVISIONAL: a re-profile is in progress');
     });
 
     it("gives nothing when no source holds a profile", () => {
         expect(
-            buildSourceProfilesOrientation([profiledSource("src1", 0, { status: "running", hasResult: false, result: null, fileCount: null })]),
+            buildIndexRootProfilesOrientation([profiledSource("src1", 0, { status: "running", hasResult: false, result: null, fileCount: null })]),
         ).toBeUndefined();
-        expect(buildSourceProfilesOrientation([])).toBeUndefined();
+        expect(buildIndexRootProfilesOrientation([])).toBeUndefined();
     });
 
     it("stays within the one bound for many sources, and names each source past it by its id and its file count", () => {
         const sources = Array.from({ length: 10 }, (_, index) =>
-            index < MAX_PROJECTED_SOURCES ? profiledSource(`s${index}`, 10 + index) : profiledSource(`s${index}`, 10 + index, { result: null }),
+            index < MAX_PROJECTED_INDEX_ROOTS ? profiledSource(`s${index}`, 10 + index) : profiledSource(`s${index}`, 10 + index, { result: null }),
         );
 
-        const text = buildSourceProfilesOrientation(sources) ?? "";
+        const text = buildIndexRootProfilesOrientation(sources) ?? "";
 
         expect(text.length).toBeLessThanOrEqual(DATA_PROFILE_ORIENTATION_MAX_CHARS);
         for (let index = 0; index < 10; index++) {
-            if (index < MAX_PROJECTED_SOURCES) expect(text).toContain(`Source /project/s${index} `);
+            if (index < MAX_PROJECTED_INDEX_ROOTS) expect(text).toContain(`Index root /project/s${index} `);
             else expect(text).toContain(`- s${index}: ${10 + index} files`);
         }
-        expect(text).not.toContain("Source /project/s4");
+        expect(text).not.toContain("Index root /project/s4");
     });
 
     it("projects the first sources that hold a result, also when the read gave more results than the bound holds", () => {
-        const text = buildSourceProfilesOrientation(Array.from({ length: 6 }, (_, index) => profiledSource(`s${index}`, 1))) ?? "";
+        const text = buildIndexRootProfilesOrientation(Array.from({ length: 6 }, (_, index) => profiledSource(`s${index}`, 1))) ?? "";
 
-        expect(text).toContain(`Source /project/s${MAX_PROJECTED_SOURCES - 1} `);
-        expect(text).toContain(`- s${MAX_PROJECTED_SOURCES}: 1 file`);
+        expect(text).toContain(`Index root /project/s${MAX_PROJECTED_INDEX_ROOTS - 1} `);
+        expect(text).toContain(`- s${MAX_PROJECTED_INDEX_ROOTS}: 1 file`);
     });
 
     it("keeps a view of hundreds of sources within the bound, and counts the names that the bound does not hold", () => {
         const sources = Array.from({ length: 400 }, (_, index) =>
-            profiledSource(`source-${index}`, index, index < MAX_PROJECTED_SOURCES ? {} : { result: null }),
+            profiledSource(`source-${index}`, index, index < MAX_PROJECTED_INDEX_ROOTS ? {} : { result: null }),
         );
 
-        const text = buildSourceProfilesOrientation(sources) ?? "";
+        const text = buildIndexRootProfilesOrientation(sources) ?? "";
 
         expect(text.length).toBeLessThanOrEqual(DATA_PROFILE_ORIENTATION_MAX_CHARS);
-        const head = text.split("\n").find((line) => line.startsWith("Other profiled sources, by id and file count ("));
+        const head = text.split("\n").find((line) => line.startsWith("Other profiled index roots, by id and file count ("));
         expect(head).toEndWith(" of 396):");
     });
 

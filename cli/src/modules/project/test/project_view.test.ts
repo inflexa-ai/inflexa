@@ -1,15 +1,12 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 
-import { createNoopLogger, EMPTY_PROJECT_VIEW, MAX_LISTED_SIBLINGS, MAX_READABLE_IDS, type ProjectView } from "@inflexa-ai/harness";
+import { createNoopLogger, EMPTY_PROJECT_VIEW, MAX_LISTED_SIBLINGS, type ProjectView } from "@inflexa-ai/harness";
 import { checkProjectView, type ViewSession } from "@inflexa-ai/harness/workspace/project-view.js";
-import { z } from "zod";
 
 import { db } from "../../../db/primary.ts";
 import { addItems, createProject, deleteProject, insertAnchor, recordAnalysisActivity, removeItem, writeSourceState } from "../../../db/primary_mutation.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
-import { parsedJson } from "../../../test_support/json.ts";
-import { captureLog } from "../../../test_support/log_capture.ts";
 import { projectViewOf, type ProjectViewOpts } from "../project.ts";
 
 // The view port of the CLI (project-view, "The CLI realizes ResolveProjectView from SQLite") over a real database.
@@ -21,8 +18,8 @@ function session(analysisId: string, projectId: string): ViewSession {
     return { identity: { user: "local", org: "local" }, scope: { kind: "analysis", analysisId, projectId }, auth: {} };
 }
 
-function sourceSession(sourceId: string): ViewSession {
-    return { identity: { user: "local", org: "local" }, scope: { kind: "source", sourceId }, auth: {} };
+function sourceSession(indexRootId: string): ViewSession {
+    return { identity: { user: "local", org: "local" }, scope: { kind: "index_root", indexRootId }, auth: {} };
 }
 
 /** The view of `s`, which must also pass the check of the harness with no drop. */
@@ -81,22 +78,21 @@ describe("the view of an analysis", () => {
         const a3 = analysis(p1, 30);
 
         expect(viewOf(session(a1, p1))).toEqual({
-            project: { sources: [{ sourceId: s1, name: "Local files", root: { hostPath: `/data-root/sources/${s1}` } }] },
+            project: { indexRoots: [{ indexRootId: s1, name: "Local files", root: { hostPath: `/data-root/sources/${s1}` } }] },
             siblings: [
                 { analysisId: a3, name: a3 },
                 { analysisId: a2, name: a2 },
             ],
-            readable: { kind: "all" },
         });
     });
 
-    test("scenario: a sibling with an old input tree is not listed and not readable", () => {
+    test("scenario: a sibling with an old input tree is not listed", () => {
         const p1 = project("trial");
         const a1 = analysis(p1, 10);
         const a2 = analysis(p1, 20);
         mark([a2]);
 
-        expect(viewOf(session(a1, p1))).toEqual({ project: { sources: [] }, siblings: [], readable: { kind: "allExcept", analysisIds: [a2] } });
+        expect(viewOf(session(a1, p1))).toEqual({ project: { indexRoots: [] }, siblings: [] });
     });
 
     test("scenario: a session with a replaced project fails closed", () => {
@@ -117,7 +113,7 @@ describe("the view of an analysis", () => {
         source(p1, "/data/trial/fresh", false);
         const a1 = analysis(p1, 10);
 
-        expect(viewOf(session(a1, p1)).project).toEqual({ sources: [] });
+        expect(viewOf(session(a1, p1)).project).toEqual({ indexRoots: [] });
     });
 
     test("an analysis that SQLite does not hold has the empty view", () => {
@@ -144,45 +140,17 @@ describe("the view of an analysis", () => {
         expect(asked.siblings.map((sibling) => sibling.analysisId)).not.toContain(stranger);
         expect(asked.siblings.map((sibling) => sibling.analysisId)).not.toContain(marked);
     });
-
-    test("past the bound of marks, the readable set names the newest unmarked analyses, and the server logs the narrowing", async () => {
-        const p1 = project("trial");
-        const own = analysis(p1, 0);
-        const unmarked = [analysis(p1, 50), analysis(p1, 60)];
-        const conn = db()._unsafeUnwrap();
-        const insert = conn.query(
-            "INSERT INTO analyses (id, created_at, updated_at, name, slug, last_activity_at, anchor_id, project_id) VALUES (?, 1, 1, ?, ?, 1, 'anchor-1', ?)",
-        );
-        const marked = Array.from({ length: MAX_READABLE_IDS + 1 }, () => {
-            const id = orderedId("m");
-            insert.run(id, id, id, p1);
-            return id;
-        });
-        mark(marked);
-        const log = captureLog();
-
-        expect(viewOf(session(own, p1)).readable).toEqual({ kind: "only", analysisIds: unmarked.toReversed() });
-        await log.stop();
-        const lines = log.lines.map((text) => parsedJson(text, z.looseObject({ level: z.number(), msg: z.string() })));
-        expect(lines.find((entry) => entry.msg.startsWith("the readable set"))).toMatchObject({
-            level: 40,
-            projectId: p1,
-            readableIds: 2,
-            bound: MAX_READABLE_IDS,
-        });
-    });
 });
 
-describe("the view of a source scope", () => {
+describe("the view of an index root scope", () => {
     test("holds its source and no sibling while the source has a pass", () => {
         const p1 = project("trial");
         const s1 = source(p1, "/data/trial/counts");
         analysis(p1, 10);
 
         expect(viewOf(sourceSession(s1))).toEqual({
-            project: { sources: [{ sourceId: s1, name: "Local files", root: { hostPath: `/data-root/sources/${s1}` } }] },
+            project: { indexRoots: [{ indexRootId: s1, name: "Local files", root: { hostPath: `/data-root/sources/${s1}` } }] },
             siblings: [],
-            readable: EMPTY_PROJECT_VIEW.readable,
         });
     });
 
@@ -207,7 +175,7 @@ describe("the view of a source scope", () => {
 
         removeItem(p1, itemId, Date.now())._unsafeUnwrap();
 
-        expect(viewOf(session(a1, p1)).project).toEqual({ sources: [] });
+        expect(viewOf(session(a1, p1)).project).toEqual({ indexRoots: [] });
         expect(projectViewOf(sourceSession(s1), undefined, OPTS)._unsafeUnwrapErr()).toEqual({ type: "source_not_viewable", sourceId: s1 });
     });
 });

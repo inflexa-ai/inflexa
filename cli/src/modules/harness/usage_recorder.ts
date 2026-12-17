@@ -50,8 +50,9 @@ function scopeColumns(scope: Scope): ScopeColumns {
             if (scope.threadId !== undefined) columns.threadId = scope.threadId;
             return columns;
         }
-        case "source":
-            return { scopeKind: scope.kind, scopeId: scope.sourceId };
+        case "index_root":
+            // The CLI SQLite ledger and /sources routes retain "source" as their persisted scope_kind key.
+            return { scopeKind: "source", scopeId: scope.indexRootId };
         default: {
             const exhaustive: never = scope;
             throw new Error(`unhandled scope: ${JSON.stringify(exhaustive)}`);

@@ -24,15 +24,15 @@ describe("scope coordinate derivation", () => {
         expect(scope.kind).toBe("analysis");
     });
 
-    it("a source scope resolves to a source resource", () => {
-        const scope: Scope = { kind: "source", sourceId: "src1" };
-        expect(scopeResource(scope)).toEqual({ resourceType: "source", resourceId: "src1" });
-        expect(scopeWorkloadId(scope)).toBe("src1");
+    it("an index root scope resolves to an index root resource", () => {
+        const scope: Scope = { kind: "index_root", indexRootId: "ir1" };
+        expect(scopeResource(scope)).toEqual({ resourceType: "index_root", resourceId: "ir1" });
+        expect(scopeWorkloadId(scope)).toBe("ir1");
     });
 
-    it("analysisScopeOf refuses a source scope", () => {
-        expect(() => analysisScopeOf({ kind: "source", sourceId: "src1" })).toThrow(
-            "this path runs only in an analysis scope, and the scope is the source src1",
+    it("analysisScopeOf refuses an index root scope", () => {
+        expect(() => analysisScopeOf({ kind: "index_root", indexRootId: "ir1" })).toThrow(
+            "this path runs only in an analysis scope, and the scope is the index root ir1",
         );
     });
 });

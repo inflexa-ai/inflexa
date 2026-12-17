@@ -21,8 +21,8 @@ import { intro, log, outro, spinner } from "@clack/prompts";
 import { ok, err, ResultAsync, type Result } from "neverthrow";
 import { resolveCatalog } from "@inflexa-ai/harness/catalog/resolve.js";
 import { snapshotOfRun, type RunSetupSnapshot } from "@inflexa-ai/harness/catalog/snapshot.js";
-import { MAX_MOUNTED_SOURCES } from "@inflexa-ai/harness/sandbox/mount-plan.js";
-import { readBoundedSourceProfiles } from "@inflexa-ai/harness/state/source-profiles.js";
+import { MAX_MOUNTED_INDEX_ROOTS } from "@inflexa-ai/harness/sandbox/mount-plan.js";
+import { readBoundedIndexRootProfiles } from "@inflexa-ai/harness/state/index-root-profiles.js";
 import {
     insertRun,
     makeLocalAuth,
@@ -492,12 +492,12 @@ export async function runAnalysis(flags: ContextFlags, planPath: string | undefi
     // DbError read as "no profile" would hide an unreachable Postgres behind a data-quality hint. The pool-backed
     // `persistPlan` just below still fails hard when the database is down.
     const mounted = listViewSources(analysis.projectId).match(
-        (sources) => sources.slice(0, MAX_MOUNTED_SOURCES).map((source) => source.id),
+        (sources) => sources.slice(0, MAX_MOUNTED_INDEX_ROOTS).map((source) => source.id),
         (e) => fail("Failed to read the sources of the project", e),
     );
-    (await readBoundedSourceProfiles(runtime.pool, mounted, 0)).match(
+    (await readBoundedIndexRootProfiles(runtime.pool, mounted, 0)).match(
         (profiles) => {
-            const completed = new Set(profiles.filter((profile) => profile.status === "completed").map((profile) => profile.sourceId));
+            const completed = new Set(profiles.filter((profile) => profile.status === "completed").map((profile) => profile.indexRootId));
             const missing = mounted.filter((sourceId) => !completed.has(sourceId)).length;
             if (mounted.length === 0) log.warn("The project has no staged source, so steps read no data of the project.");
             else if (missing > 0) log.warn(`${missing} of ${mounted.length} sources of the project have no completed data profile, so steps get less context.`);

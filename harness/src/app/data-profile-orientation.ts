@@ -49,7 +49,7 @@ import { presentFirst } from "../lib/present.js";
 import { collapseWhitespace } from "../lib/text.js";
 import type { DataProfileResult } from "../state/data-profile.js";
 import { toAnalysisRootPath } from "../workspace/paths.js";
-import { PROJECT_ROOT, toSourceFilePath } from "../workspace/read-access.js";
+import { PROJECT_ROOT, toIndexRootFilePath } from "../workspace/read-access.js";
 import {
     profileCaveats,
     profileDimensions,
@@ -59,7 +59,7 @@ import {
     type ProfileDimensionView,
     type ProfileGroupView,
 } from "./data-profile-view.js";
-import type { ProfiledSource, SessionProfiles } from "./session-profiles.js";
+import type { ProfiledIndexRoot, SessionProfiles } from "./session-profiles.js";
 
 /**
  * The character budget the projection guarantees it will not exceed.
@@ -460,24 +460,24 @@ function projectProfile(result: DataProfileResult, rootPath: (path: string) => s
 }
 
 /**
- * How many sources an orientation projects within its one bound, the first ones of the view that hold a profile. A
- * reader reads the full result of these sources only.
+ * How many index roots an orientation projects within its one bound, the first ones of the view that hold a profile. A
+ * reader reads the full result of these index roots only.
  */
-export const MAX_PROJECTED_SOURCES = 4;
+export const MAX_PROJECTED_INDEX_ROOTS = 4;
 
-/** The share of the bound that the names of the sources past {@link MAX_PROJECTED_SOURCES} can take. */
-const PAST_SOURCES_SHARE = 0.25;
+/** The share of the bound that the names of the index roots past {@link MAX_PROJECTED_INDEX_ROOTS} can take. */
+const PAST_INDEX_ROOTS_SHARE = 0.25;
 
-/** The ceiling of the head line of one source: its path, its name, and why its profile can be old. */
-const MAX_SOURCE_HEAD_CHARS = 320;
+/** The ceiling of the head line of one index root: its path, its name, and why its profile can be old. */
+const MAX_INDEX_ROOT_HEAD_CHARS = 320;
 
-/** A source whose profile an orientation projects. A source past the bound of the read has no result, only its file count. */
-export type OrientedSource = Pick<ProfiledSource, "sourceId" | "name" | "status" | "error" | "hasResult" | "result" | "fileCount">;
+/** An index root whose profile an orientation projects. An index root past the bound of the read has no result, only its file count. */
+export type OrientedIndexRoot = Pick<ProfiledIndexRoot, "indexRootId" | "name" | "status" | "error" | "hasResult" | "result" | "fileCount">;
 
-function sourceHead(source: OrientedSource): string {
-    const head = `Source ${PROJECT_ROOT}/${source.sourceId} ${JSON.stringify(source.name)}`;
-    const reasons = profileStaleReasons(source);
-    return clip(reasons.length > 0 ? `${head} — PROVISIONAL: ${reasons.join("; ")}` : head, MAX_SOURCE_HEAD_CHARS);
+function indexRootHead(indexRoot: OrientedIndexRoot): string {
+    const head = `Index root ${PROJECT_ROOT}/${indexRoot.indexRootId} ${JSON.stringify(indexRoot.name)}`;
+    const reasons = profileStaleReasons(indexRoot);
+    return clip(reasons.length > 0 ? `${head} — PROVISIONAL: ${reasons.join("; ")}` : head, MAX_INDEX_ROOT_HEAD_CHARS);
 }
 
 function fileCountText(count: number | null): string {
@@ -485,40 +485,43 @@ function fileCountText(count: number | null): string {
 }
 
 /**
- * Project the profiles of the sources of a view into one orientation of at most `maxChars` characters, or `undefined`
- * when no source holds a profile. The first {@link MAX_PROJECTED_SOURCES} sources that hold a result are projected
- * apart, in the order of the view, each under its path, its name, and the reason that its profile can be old. Each
- * other profiled source is named by its id and its file count, on a reserved share of the bound.
+ * Project the profiles of the index roots of a view into one orientation of at most `maxChars` characters, or
+ * `undefined` when no index root holds a profile. The first {@link MAX_PROJECTED_INDEX_ROOTS} index roots that hold a
+ * result are projected apart, in the order of the view, each under its path, its name, and the reason that its profile
+ * can be old. Each other profiled index root is named by its id and its file count, on a reserved share of the bound.
  */
-export function buildSourceProfilesOrientation(sources: readonly OrientedSource[], maxChars: number = DATA_PROFILE_ORIENTATION_MAX_CHARS): string | undefined {
-    const profiled = sources.filter((source) => source.hasResult);
-    const projected = profiled.filter((source) => source.result !== null).slice(0, MAX_PROJECTED_SOURCES);
-    const projectedIds = new Set(projected.map((source) => source.sourceId));
-    const past = profiled.filter((source) => !projectedIds.has(source.sourceId));
+export function buildIndexRootProfilesOrientation(
+    indexRoots: readonly OrientedIndexRoot[],
+    maxChars: number = DATA_PROFILE_ORIENTATION_MAX_CHARS,
+): string | undefined {
+    const profiled = indexRoots.filter((indexRoot) => indexRoot.hasResult);
+    const projected = profiled.filter((indexRoot) => indexRoot.result !== null).slice(0, MAX_PROJECTED_INDEX_ROOTS);
+    const projectedIds = new Set(projected.map((indexRoot) => indexRoot.indexRootId));
+    const past = profiled.filter((indexRoot) => !projectedIds.has(indexRoot.indexRootId));
     if (profiled.length === 0) return undefined;
 
     const tail =
         past.length === 0
             ? []
             : listSection(
-                  "Other profiled sources, by id and file count",
+                  "Other profiled index roots, by id and file count",
                   past.length,
-                  past.map((source) => `- ${source.sourceId}: ${fileCountText(source.fileCount)}`),
-                  projected.length === 0 ? maxChars : Math.floor(maxChars * PAST_SOURCES_SHARE),
+                  past.map((indexRoot) => `- ${indexRoot.indexRootId}: ${fileCountText(indexRoot.fileCount)}`),
+                  projected.length === 0 ? maxChars : Math.floor(maxChars * PAST_INDEX_ROOTS_SHARE),
               ).block;
     const tailCost = tail.length === 0 ? 0 : costOf(tail) + 2;
 
     const blocks: string[] = [];
     let used = 0;
-    for (const [index, source] of projected.entries()) {
+    for (const [index, indexRoot] of projected.entries()) {
         const separator = blocks.length > 0 ? 2 : 0;
         const left = projected.length - index;
         const room = Math.floor((maxChars - tailCost - used - separator - 2 * (left - 1)) / left);
-        const head = clamp(sourceHead(source), room);
+        const head = clamp(indexRootHead(indexRoot), room);
         const bodyRoom = room - head.length - 1;
         const block =
-            bodyRoom > 0 && source.result !== null
-                ? `${head}\n${projectProfile(source.result, (path) => toSourceFilePath(source.sourceId, path), bodyRoom)}`
+            bodyRoom > 0 && indexRoot.result !== null
+                ? `${head}\n${projectProfile(indexRoot.result, (path) => toIndexRootFilePath(indexRoot.indexRootId, path), bodyRoom)}`
                 : head;
         if (block.length === 0) continue;
         blocks.push(block);
@@ -529,7 +532,7 @@ export function buildSourceProfilesOrientation(sources: readonly OrientedSource[
 
 /** The orientation of the profiles of a session within one bound, or `undefined` when no profile holds a result. */
 export function buildSessionOrientation(profiles: SessionProfiles, maxChars: number = DATA_PROFILE_ORIENTATION_MAX_CHARS): string | undefined {
-    if (profiles.kind === "sources") return buildSourceProfilesOrientation(profiles.sources, maxChars);
+    if (profiles.kind === "index_roots") return buildIndexRootProfilesOrientation(profiles.indexRoots, maxChars);
     const result = profiles.status?.result;
     return result ? buildDataProfileOrientation(result, profiles.analysisId, maxChars) : undefined;
 }

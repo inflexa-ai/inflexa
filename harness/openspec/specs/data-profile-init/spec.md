@@ -301,7 +301,7 @@ authoritative list of what exists; the snapshot carries structure and judgement.
 
 There SHALL be no data-profile file anywhere in the workspace — the profiler's scratch
 tree is deleted on completion, so the `cortex_analysis_state` row is the sole durable home
-of an analysis profile, and the `cortex_source_profiles` rows are the sole durable home of
+of an analysis profile, and the `cortex_index_root_profiles` rows are the sole durable home of
 a source profile, one row for each source. The harness SHALL therefore expose an
 `inspect_data_profile` tool that reads the source rows of the sources of the view of the
 session when the view holds its project part and a row of those sources holds a
@@ -310,7 +310,7 @@ the row of its own source only), wired to the conversation agent and to **every*
 always-on substrate (see the harness-sandbox-agents spec), and its description SHALL tell
 the agent that no profile file exists. With the source rows, the overview SHALL give one
 entry for each profiled source of the view, with its source id and its name, and the
-`groups` and `files` scopes SHALL take the `sourceId` of one source.
+`groups` and `files` scopes SHALL take the `indexRootId` of one index root.
 
 The tool SHALL be bounded by construction: `scope: "overview"` (the default) returns the
 dataset-level facts and the partition accounting, `scope: "groups"` returns the groups
@@ -399,7 +399,7 @@ information, a question already answered by the party that watched the change ha
 #### Scenario: The groups of one source
 
 - **GIVEN** the same view
-- **WHEN** an agent calls `inspect_data_profile` with `scope: "groups"` and `sourceId: "src2"`
+- **WHEN** an agent calls `inspect_data_profile` with `scope: "groups"` and `indexRootId: "src2"`
 - **THEN** it receives the groups of `src2` only
 
 ### Requirement: Grouping the dataset is the agent's judgement, not the scan's

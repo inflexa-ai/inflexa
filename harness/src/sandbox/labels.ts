@@ -22,7 +22,7 @@ export const MANAGED_BY_LABEL = "app.kubernetes.io/managed-by";
 export const MANAGED_BY_VALUE = "cortex";
 export const SANDBOX_ID_LABEL = "cortex/sandbox-id";
 export const ANALYSIS_ID_LABEL = "cortex/analysis-id";
-export const SOURCE_ID_LABEL = "cortex/source-id";
+export const INDEX_ROOT_ID_LABEL = "cortex/index-root-id";
 export const RUN_ID_LABEL = "cortex/run-id";
 export const STEP_ID_LABEL = "cortex/step-id";
 
@@ -51,7 +51,7 @@ export function harnessLabels(session: SpawnSession, sandboxId: string): Record<
         [STEP_ID_LABEL]: session.runFrame.stepId,
     };
     if (session.scope.kind === "analysis") labels[ANALYSIS_ID_LABEL] = session.scope.analysisId;
-    else labels[SOURCE_ID_LABEL] = session.scope.sourceId;
+    else labels[INDEX_ROOT_ID_LABEL] = session.scope.indexRootId;
     return labels;
 }
 

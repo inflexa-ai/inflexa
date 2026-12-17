@@ -40,7 +40,7 @@ import { readoutTargets } from "@inflexa-ai/harness/input-scan/readout-budget.js
 import { makeSession } from "@inflexa-ai/harness/providers/__fixtures__/session.js";
 import { composeProfilerSeed, createSubmitProfileTool } from "@inflexa-ai/harness/tasks/data-profile.js";
 import { createWorkspaceFilesystem } from "@inflexa-ai/harness/workspace/filesystem.js";
-import { SOURCE_FILES_DIR } from "@inflexa-ai/harness/workspace/read-access.js";
+import { INDEX_ROOT_FILES_DIR } from "@inflexa-ai/harness/workspace/read-access.js";
 
 import { evalCatalogOf, evalServices, stepInstanceTools } from "./agent.js";
 import { ANALYSIS_ID, analysisScope, evalProjectView, SOURCE_ID } from "./project.js";
@@ -530,7 +530,7 @@ export async function openSandboxTrial(
     const dir = mkdtempSync(join(TRIALS_DIR, `${options.label}-`));
     const root = join(dir, ANALYSIS_ID);
     const sourceRoot = join(dir, "sources", SOURCE_ID);
-    const sourceFiles = join(sourceRoot, SOURCE_FILES_DIR);
+    const sourceFiles = join(sourceRoot, INDEX_ROOT_FILES_DIR);
     const workingDir = join(root, workingPathOf(setup));
     const profiler = setup.agentId === PROFILER_ID;
     const [staged, own] = partition(setup.files);
@@ -550,7 +550,7 @@ export async function openSandboxTrial(
             runId: profiler ? DATA_PROFILE_RUN_LITERAL : RUN_ID,
             stepId: profiler ? "profile" : setup.stepId,
             treeRoot: root,
-            sources: [{ sourceId: SOURCE_ID, hostPath: sourceFiles }],
+            indexRoots: [{ indexRootId: SOURCE_ID, hostPath: sourceFiles }],
             hostWorkingDir: workingDir,
             workingDir: workingDirOf(setup),
             refsRoot,

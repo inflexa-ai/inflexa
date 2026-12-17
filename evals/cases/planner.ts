@@ -86,7 +86,7 @@ const PROFILE: DataProfileResult = {
     qualityAssessment: { concerns: ["sample C3 has a library size 40% below the median"] },
 };
 
-const DATA_CONTEXT = renderDataContext({ kind: "sources", sources: [profiledSourceOf(PROFILE)] }, ANALYSIS_ID);
+const DATA_CONTEXT = renderDataContext({ kind: "index_roots", indexRoots: [profiledSourceOf(PROFILE)] }, ANALYSIS_ID);
 
 /** The treated samples ran in one batch and the control samples in the other, thus no model separates the two. */
 const CONFOUNDED_PROFILE: DataProfileResult = {
@@ -215,7 +215,7 @@ function seed(
         dataContextBlock:
             extra.profile === undefined
                 ? DATA_CONTEXT
-                : renderDataContext({ kind: "sources", sources: [profiledSourceOf(extra.profile)] }, ANALYSIS_ID),
+                : renderDataContext({ kind: "index_roots", indexRoots: [profiledSourceOf(extra.profile)] }, ANALYSIS_ID),
         groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion, brief: extra.userConstraints },
@@ -566,7 +566,7 @@ const SC_POOL = poolOf(R_BASE, [...PYTHON_BASE, ...SC_PYTHON]);
 function scSeed(researchQuestion: string): string {
     return composePlannerSeed({
         priorPlanBlock: null,
-        dataContextBlock: renderDataContext({ kind: "sources", sources: [profiledSourceOf(SC_PROFILE)] }, ANALYSIS_ID),
+        dataContextBlock: renderDataContext({ kind: "index_roots", indexRoots: [profiledSourceOf(SC_PROFILE)] }, ANALYSIS_ID),
         groundingBlock: [REFS_WITH_GENE_SETS, SC_PACKAGES].join("\n\n"),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
@@ -637,7 +637,7 @@ const COHORT_PROFILE: DataProfileResult = {
 function cohortSeed(researchQuestion: string): string {
     return composePlannerSeed({
         priorPlanBlock: null,
-        dataContextBlock: renderDataContext({ kind: "sources", sources: [profiledSourceOf(COHORT_PROFILE)] }, ANALYSIS_ID),
+        dataContextBlock: renderDataContext({ kind: "index_roots", indexRoots: [profiledSourceOf(COHORT_PROFILE)] }, ANALYSIS_ID),
         groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
@@ -687,7 +687,7 @@ const ROUTING_TOOLS: Readonly<Record<string, ToolScript>> = {
 function routingSeed(profile: DataProfileResult, researchQuestion: string): string {
     return composePlannerSeed({
         priorPlanBlock: null,
-        dataContextBlock: renderDataContext({ kind: "sources", sources: [profiledSourceOf(profile)] }, ANALYSIS_ID),
+        dataContextBlock: renderDataContext({ kind: "index_roots", indexRoots: [profiledSourceOf(profile)] }, ANALYSIS_ID),
         groundingBlock: [ROUTING_REFS, ROUTING_PACKAGES].join("\n\n"),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
@@ -744,7 +744,7 @@ const BOTH_ORGANISM_REFS = refsGrounding(BOTH_ORGANISM_STORE);
 function organismSeed(refs: string, researchQuestion: string): string {
     return composePlannerSeed({
         priorPlanBlock: null,
-        dataContextBlock: renderDataContext({ kind: "sources", sources: [profiledSourceOf(MOUSE_PROFILE)] }, ANALYSIS_ID),
+        dataContextBlock: renderDataContext({ kind: "index_roots", indexRoots: [profiledSourceOf(MOUSE_PROFILE)] }, ANALYSIS_ID),
         groundingBlock: [refs, PACKAGES].join("\n\n"),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
@@ -1083,7 +1083,7 @@ const TIME_PROFILE: DataProfileResult = {
 function profileSeed(profile: DataProfileResult, researchQuestion: string): string {
     return composePlannerSeed({
         priorPlanBlock: null,
-        dataContextBlock: renderDataContext({ kind: "sources", sources: [profiledSourceOf(profile)] }, ANALYSIS_ID),
+        dataContextBlock: renderDataContext({ kind: "index_roots", indexRoots: [profiledSourceOf(profile)] }, ANALYSIS_ID),
         groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion },

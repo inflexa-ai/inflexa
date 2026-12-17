@@ -1,5 +1,5 @@
-import type { SourceFileRecord, StagedFile } from "@inflexa-ai/harness/state/source-files.js";
-import type { SourceProfileLifecycleStatus } from "@inflexa-ai/harness/state/source-profiles.js";
+import type { IndexRootFileRecord, StagedFile } from "@inflexa-ai/harness/state/index-root-files.js";
+import type { IndexRootProfileLifecycleStatus } from "@inflexa-ai/harness/state/index-root-profiles.js";
 import { okAsync } from "neverthrow";
 
 import { getSourceState } from "../db/primary_query.ts";
@@ -11,9 +11,9 @@ import type { SourceStore } from "../server/source_queue.ts";
  */
 export type MemorySourceStore = SourceStore & {
     /** The records, by `{sourceId}\0{path}`. */
-    readonly rows: Map<string, SourceFileRecord>;
+    readonly rows: Map<string, IndexRootFileRecord>;
     /** The state of the profile of each source that the harness holds. */
-    readonly profiles: Map<string, SourceProfileLifecycleStatus>;
+    readonly profiles: Map<string, IndexRootProfileLifecycleStatus>;
     pageReads: number;
     writes: StagedFile[][];
     clears: string[][];
@@ -27,7 +27,7 @@ function byBytes(a: string, b: string): number {
 
 /** A {@link MemorySourceStore}. */
 export function memorySourceStore(): MemorySourceStore {
-    const rows = new Map<string, SourceFileRecord>();
+    const rows = new Map<string, IndexRootFileRecord>();
     const key = (sourceId: string, path: string): string => `${sourceId}\0${path}`;
     const pathsOf = (sourceId: string): string[] =>
         [...rows.keys()]

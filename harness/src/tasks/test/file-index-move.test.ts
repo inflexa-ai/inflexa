@@ -65,7 +65,7 @@ const authorized: string[] = [];
 const revoked: string[] = [];
 const runAuthorizer: RunAuthorizer = {
     authorize: ({ auth, scope, provenance, frame }) => {
-        authorized.push(scope.kind === "analysis" ? scope.analysisId : scope.sourceId);
+        authorized.push(scope.kind === "analysis" ? scope.analysisId : scope.indexRootId);
         return okAsync({ identity: { user: "u-1", org: "org-1" }, scope, provenance, runFrame: frame, auth });
     },
     revoke: (_session, reason) => {
@@ -388,7 +388,7 @@ describe("the move of the file index to a project that an embedder names", () =>
     async function ownersIn(projectId: string): Promise<string[]> {
         const hits = (
             await searchFileIndex(pool, {
-                reach: { kind: "analysis", projectId, analysisId: `reader-of-${projectId}`, readable: { kind: "all" }, sourceIds: [] },
+                reach: { kind: "analysis", projectId, analysisId: `reader-of-${projectId}`, indexRootIds: [] },
                 vector: [1, 0, 0],
                 text: "",
                 limit: 50,

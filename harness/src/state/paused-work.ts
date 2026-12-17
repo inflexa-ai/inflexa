@@ -3,7 +3,7 @@
  * before it waits and deletes it when the wait ends. A stop of the work deletes the rows of the work.
  */
 
-import type { ResultAsync } from "neverthrow";
+import { okAsync, type ResultAsync } from "neverthrow";
 import type { QueryConfig } from "pg";
 import { z } from "zod";
 
@@ -15,8 +15,8 @@ import { withThreadSignalSql } from "../inbox/thread-events.js";
 import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
 import type { Querier } from "./db.js";
 
-/** The owner of a paused workflow: an analysis, or a source whose profile waits. */
-export type PauseOwner = { readonly analysisId: string; readonly sourceId?: undefined } | { readonly sourceId: string; readonly analysisId?: undefined };
+/** The owner of a paused workflow: an analysis, or an index root whose profile waits. */
+export type PauseOwner = { readonly analysisId: string; readonly indexRootId?: undefined } | { readonly indexRootId: string; readonly analysisId?: undefined };
 
 /** One waiting workflow, as its row records it. */
 export type PauseRecord = PauseOwner & {
@@ -47,7 +47,7 @@ export type AnalysisPauseRecord = Extract<PauseRecord, { readonly analysisId: st
 
 /** The owner of a pause, with no field of the other owner, thus a writer can pass an owner that it holds in a wider value. */
 export function pauseOwnerOf(owner: PauseOwner): PauseOwner {
-    return owner.analysisId !== undefined ? { analysisId: owner.analysisId } : { sourceId: owner.sourceId };
+    return owner.analysisId !== undefined ? { analysisId: owner.analysisId } : { indexRootId: owner.indexRootId };
 }
 
 const PauseRowSchema = z.object({
@@ -56,7 +56,7 @@ const PauseRowSchema = z.object({
     work_kind: z.enum(["turn", "run", "profile"]),
     waiter: PauseWaiterSchema.nullable(),
     analysis_id: z.string().nullable(),
-    source_id: z.string().nullable(),
+    index_root_id: z.string().nullable(),
     thread_id: z.string().nullable(),
     user_id: z.string().nullable(),
     state: z.enum(["retrying", "paused"]),
@@ -87,18 +87,18 @@ export type PauseRowQuerier = {
 };
 
 const COLUMNS =
-    "workflow_id, work_id, work_kind, waiter, analysis_id, source_id, thread_id, user_id, state, cause, attempt, retry_at, topic, paused_at, run_session";
+    "workflow_id, work_id, work_kind, waiter, analysis_id, index_root_id, thread_id, user_id, state, cause, attempt, retry_at, topic, paused_at, run_session";
 
 type PauseRow = z.infer<typeof PauseRowSchema>;
 
 /** The owner of a row. The check of the table gives each row one owner. */
 function ownerOfRow(row: PauseRow): PauseOwner {
     if (row.analysis_id !== null) return { analysisId: row.analysis_id };
-    if (row.source_id !== null) return { sourceId: row.source_id };
-    throw new Error(`the pause of the workflow ${row.workflow_id} names no analysis and no source`);
+    if (row.index_root_id !== null) return { indexRootId: row.index_root_id };
+    throw new Error(`the pause of the workflow ${row.workflow_id} names no analysis and no index root`);
 }
 
-function fieldsOf(parsed: PauseRow): Omit<AnalysisPauseRecord, "analysisId" | "sourceId"> {
+function fieldsOf(parsed: PauseRow): Omit<AnalysisPauseRecord, "analysisId" | "indexRootId"> {
     return {
         workflowId: parsed.workflow_id,
         workId: parsed.work_id,
@@ -136,7 +136,7 @@ export function recordPause(pool: Querier, record: PauseRecord): ResultAsync<voi
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
                  ON CONFLICT (workflow_id) DO UPDATE SET
                    work_id = EXCLUDED.work_id, work_kind = EXCLUDED.work_kind, waiter = EXCLUDED.waiter, analysis_id = EXCLUDED.analysis_id,
-                   source_id = EXCLUDED.source_id, thread_id = EXCLUDED.thread_id, user_id = EXCLUDED.user_id, state = EXCLUDED.state, cause = EXCLUDED.cause, attempt = EXCLUDED.attempt,
+                   index_root_id = EXCLUDED.index_root_id, thread_id = EXCLUDED.thread_id, user_id = EXCLUDED.user_id, state = EXCLUDED.state, cause = EXCLUDED.cause, attempt = EXCLUDED.attempt,
                    retry_at = EXCLUDED.retry_at, topic = EXCLUDED.topic, paused_at = EXCLUDED.paused_at,
                    run_session = EXCLUDED.run_session`,
                 "pause",
@@ -147,7 +147,7 @@ export function recordPause(pool: Querier, record: PauseRecord): ResultAsync<voi
                 record.workKind,
                 record.waiter === undefined ? null : JSON.stringify(record.waiter),
                 record.analysisId ?? null,
-                record.sourceId ?? null,
+                record.indexRootId ?? null,
                 record.threadId ?? null,
                 record.userId,
                 record.state,
@@ -183,9 +183,17 @@ export function clearPausesOfWork(pool: Querier, workId: string): ResultAsync<vo
     ).map(() => undefined);
 }
 
+/** Delete each paused-work row whose `work_id` is in `workIds`, in one statement. An empty list sends no statement. */
+export function clearPausesOfWorks(pool: Querier, workIds: readonly string[]): ResultAsync<void, DbError> {
+    if (workIds.length === 0) return okAsync(undefined);
+    return tryMutation("pausedWork.clearWorks", () =>
+        pool.query(withThreadSignalSql("DELETE FROM cortex_paused_work WHERE work_id = ANY($1::text[])", "pause"), [[...workIds]]),
+    ).map(() => undefined);
+}
+
 /**
  * The rows of the paused work of an analysis, or of each analysis when `analysisId` is absent. The oldest pause is
- * first. A row of a source is no work of an analysis, thus no list holds it.
+ * first. A row of an index root is no work of an analysis, thus no list holds it.
  */
 export function queryPauses(pool: PauseRowQuerier, analysisId?: string): ResultAsync<AnalysisPauseRecord[], DbError> {
     return tryQuery("pausedWork.list", async () => {
@@ -197,12 +205,12 @@ export function queryPauses(pool: PauseRowQuerier, analysisId?: string): ResultA
     });
 }
 
-/** The rows of the waiting workflows of one work of an analysis or of a source. */
+/** The rows of the waiting workflows of one work of an analysis or of an index root. */
 export function queryPausesOfWork(pool: PauseRowQuerier, owner: PauseOwner, workId: string): ResultAsync<PauseRecord[], DbError> {
     return tryQuery("pausedWork.ofWork", async () => {
         const { rows } = await pool.query(
-            `SELECT ${COLUMNS} FROM cortex_paused_work WHERE work_id = $3 AND (analysis_id = $1 OR source_id = $2) ORDER BY workflow_id`,
-            [owner.analysisId ?? null, owner.sourceId ?? null, workId],
+            `SELECT ${COLUMNS} FROM cortex_paused_work WHERE work_id = $3 AND (analysis_id = $1 OR index_root_id = $2) ORDER BY workflow_id`,
+            [owner.analysisId ?? null, owner.indexRootId ?? null, workId],
         );
         return rows.map(recordOf);
     });

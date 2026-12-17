@@ -12,7 +12,7 @@ and retries its changes is the design of that embedder.
 
 ### Requirement: Each source is staged once, in a root that the harness lays out
 
-The embedder SHALL stage each file of a source once, at `{root}/files/{path in source}`, where `root` is the root of that source in the view, the same in each project that attaches the source. The harness SHALL mount `{root}/files` at `/project/{sourceId}` for each source of the view, SHALL write only under `{root}/profile`, and SHALL never mount the root itself.
+The embedder SHALL stage each file of an index root once, at `{root}/files/{path in index root}`, where `root` is the root of that index root in the view, the same in each project that attaches the index root. The harness SHALL mount `{root}/files` at `/project/{indexRootId}` for each index root of the view, SHALL write only under `{root}/profile`, and SHALL never mount the root itself.
 
 #### Scenario: The path of a file mirrors the source
 
@@ -65,7 +65,7 @@ The embedder SHALL treat each object key as untrusted. It SHALL stage an object 
 
 ### Requirement: Each staged file has a record that names its bytes
 
-The embedder SHALL record each staged file in `cortex_source_files` with its version tag, its size, the SHA-256 of its bytes, and its staged time from the clock of the database. The version tag SHALL be the version that the storage gives, and it SHALL change with each change of the bytes. The embedder SHALL compute the hash while the bytes stream.
+The embedder SHALL record each staged file in `cortex_index_root_files` with its version tag, its size, the SHA-256 of its bytes, and its staged time from the clock of the database. The version tag SHALL be the version that the storage gives, and it SHALL change with each change of the bytes. The embedder SHALL compute the hash while the bytes stream.
 
 #### Scenario: An edit with the same size is staged again
 
@@ -115,7 +115,7 @@ The embedder SHALL exclude each output location of an analysis from the staged f
 
 ### Requirement: A file that leaves the storage leaves the staged files
 
-The embedder SHALL delete a staged file and its record when its object no longer exists. A source that leaves one project SHALL keep its staged files, its records, and its profile. When the embedder deletes a source, it SHALL call `removeSourceProfiles` for it first, and then SHALL delete the root of the source and each record of the source.
+The embedder SHALL delete a staged file and its record when its object no longer exists. An index root that leaves one project SHALL keep its staged files, its records, and its profile. When the embedder deletes an index root, it SHALL call `removeIndexRootProfiles` for it first, and then SHALL delete the root of the index root and each record of the index root.
 
 #### Scenario: A deleted object is removed
 
@@ -132,7 +132,7 @@ The embedder SHALL delete a staged file and its record when its object no longer
 #### Scenario: A deleted source leaves no staged file
 
 - **WHEN** the embedder deletes the source `src2`
-- **THEN** it calls `removeSourceProfiles` for `src2`, and then it deletes the root of `src2` and each record of `src2`
+- **THEN** it calls `removeIndexRootProfiles` for `src2`, and then it deletes the root of `src2` and each record of `src2`
 
 ### Requirement: Staging never blocks a turn or a run
 

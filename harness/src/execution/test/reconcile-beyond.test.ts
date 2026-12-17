@@ -19,7 +19,7 @@ import { computeSha256File, fileSystemNowMs } from "../../lib/fs-helpers.js";
 import { textOf } from "../../lib/unknown-text.js";
 import { ProvenanceCollector } from "../../provenance/collector.js";
 import { feedExecFrame } from "../../provenance/exec-frame.js";
-import { clearSourceFileHashes, writeSourceFiles } from "../../state/source-files.js";
+import { clearIndexRootFileHashes, writeIndexRootFiles } from "../../state/index-root-files.js";
 import { insertStepExecution } from "../../state/step-executions.js";
 import type { ProjectView } from "../../workspace/project-view.js";
 import { createReadAccess } from "../../workspace/read-access.js";
@@ -42,9 +42,8 @@ const session: AgentSession = {
 const rootOf = (id: string): string => join(base, "analyses", id);
 
 const view: ProjectView = {
-    project: { sources: [{ sourceId: "s1", name: "Raw", root: { hostPath: "/unused" } }] },
+    project: { indexRoots: [{ indexRootId: "s1", name: "Raw", root: { hostPath: "/unused" } }] },
     siblings: [{ analysisId: "B", name: "Cohort B" }],
-    readable: { kind: "only", analysisIds: ["B"] },
 };
 
 /** The calls of the view port since the last reconcile started. */
@@ -107,18 +106,18 @@ describe("the reconcile of a project read", () => {
     it("takes the hash and the size of the staging record from before the start, reads no byte, and drops each other read", async () => {
         // No file exists at any of the paths: a hash can come only from the records.
         (
-            await writeSourceFiles(pool, "s1", [
+            await writeIndexRootFiles(pool, "s1", [
                 { path: "raw/a.fastq", versionTag: "v1", sizeBytes: 10_000_000_000, sha256: hex(1) },
                 { path: "raw/in-flight.fastq", versionTag: "v1", sizeBytes: 5, sha256: hex(2) },
                 { path: "raw/again.fastq", versionTag: "v1", sizeBytes: 5, sha256: hex(3) },
             ])
         )._unsafeUnwrap();
-        (await clearSourceFileHashes(pool, "s1", ["raw/in-flight.fastq"]))._unsafeUnwrap();
+        (await clearIndexRootFileHashes(pool, "s1", ["raw/in-flight.fastq"]))._unsafeUnwrap();
         // The start of the step has the resolution of a millisecond, thus the writes around it wait for the next one.
         await Bun.sleep(5);
         (await insertStepExecution(pool, { runId: RUN, stepId: STEP, analysisId: "A", wave: 0, agentId: "step-agent" }))._unsafeUnwrap();
         await Bun.sleep(5);
-        (await writeSourceFiles(pool, "s1", [{ path: "raw/again.fastq", versionTag: "v2", sizeBytes: 6, sha256: hex(4) }]))._unsafeUnwrap();
+        (await writeIndexRootFiles(pool, "s1", [{ path: "raw/again.fastq", versionTag: "v2", sizeBytes: 6, sha256: hex(4) }]))._unsafeUnwrap();
 
         const { inputs, logger } = await reconcileReads(
             ["/project/s1/raw/a.fastq", "/project/s1/raw/in-flight.fastq", "/project/s1/raw/again.fastq", "/project/s1/raw/none.fastq"],
@@ -141,7 +140,7 @@ describe("the reconcile of a project read", () => {
     });
 
     it("gives no edge for a read of a source that the view does not hold, also when the source has a staging record", async () => {
-        (await writeSourceFiles(pool, "s2", [{ path: "raw/b.fastq", versionTag: "v1", sizeBytes: 7, sha256: hex(5) }]))._unsafeUnwrap();
+        (await writeIndexRootFiles(pool, "s2", [{ path: "raw/b.fastq", versionTag: "v1", sizeBytes: 7, sha256: hex(5) }]))._unsafeUnwrap();
         await Bun.sleep(5);
         (await insertStepExecution(pool, { runId: RUN, stepId: "qc", analysisId: "A", wave: 0, agentId: "step-agent" }))._unsafeUnwrap();
 
@@ -214,7 +213,7 @@ describe("the reconcile of a read of another analysis", () => {
         const names = ["a.csv", "b.csv", "c.csv"];
         for (const name of names) await writeFile(join(dir, name), `${name}\n`);
         await Bun.sleep(20);
-        (await writeSourceFiles(pool, "s1", [{ path: "raw/view.fastq", versionTag: "v1", sizeBytes: 3, sha256: hex(6) }]))._unsafeUnwrap();
+        (await writeIndexRootFiles(pool, "s1", [{ path: "raw/view.fastq", versionTag: "v1", sizeBytes: 3, sha256: hex(6) }]))._unsafeUnwrap();
         await Bun.sleep(5);
         (await insertStepExecution(pool, { runId: RUN, stepId: "view", analysisId: "A", wave: 0, agentId: "step-agent" }))._unsafeUnwrap();
         const start = await fileSystemNowMs(join(rootOf("A"), ".sandbox"));
@@ -233,7 +232,7 @@ describe("the reconcile of a read of another analysis", () => {
         await Bun.sleep(20);
         const start = await fileSystemNowMs(join(rootOf("A"), ".sandbox"));
 
-        const { inputs, logger } = await reconcileReads(["/D/runs/r1/qc/work/output/qc.csv"], start, STEP, { ...view, readable: { kind: "all" } });
+        const { inputs, logger } = await reconcileReads(["/D/runs/r1/qc/work/output/qc.csv"], start, STEP, { ...view });
 
         expect(inputs).toEqual([]);
         expect(logger.records.filter((record) => record.fields.dropSite === "other-analysis-unread").map((record) => textOf(record.fields.path))).toEqual([

@@ -15,7 +15,7 @@ import { presentFirst } from "../../../lib/present.js";
 import type { EmbeddingProvider } from "../../../providers/types.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
 import { moveFileIndexOfAnalysis, upsertFileIndexRows, type FileIndexOwner, type FileIndexRow } from "../../../state/file-index.js";
-import type { ProjectView, ProjectViewAsk, ReadableSet, ViewSession } from "../../../workspace/project-view.js";
+import type { ProjectView, ProjectViewAsk, ViewSession } from "../../../workspace/project-view.js";
 import { createReadAccess } from "../../../workspace/read-access.js";
 import type { ToolContext } from "../../define-tool.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
@@ -27,7 +27,7 @@ let drop: () => Promise<void>;
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("workspace-search"));
     // The index rows of a source reference the profile row of the source.
-    await pool.query("INSERT INTO cortex_source_profiles (source_id, status) VALUES ('src1', 'pending'), ('src2', 'pending')");
+    await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('src1', 'pending'), ('src2', 'pending')");
 });
 
 afterEach(async () => {
@@ -40,41 +40,34 @@ const PROJECTS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
     Q: { D: "Other project", E: "Moved into Q" },
 };
 
-/** The view that the port gives a test: the readable set, the listed siblings, and the sources. */
-type ViewOf = { readonly readable: ReadableSet; readonly listed?: readonly string[]; readonly sources?: readonly string[]; readonly project?: boolean };
+/** The view that the port gives a test: the listed siblings and the index roots. */
+type ViewOf = { readonly listed?: readonly string[]; readonly indexRoots?: readonly string[] };
 
 /**
  * The port of an embedder: it lists the siblings of the test, and it names each asked analysis of the project of the
- * session that the readable set holds. An analysis that left the project is never named.
+ * session. An analysis that left the project is never named.
  */
 function portOf(viewOf: ViewOf, asks: ProjectViewAsk[] = []) {
     return (session: ViewSession, ask?: ProjectViewAsk): Promise<ProjectView> => {
         if (ask !== undefined) asks.push(ask);
         const scope = session.scope;
-        if (scope.kind === "source") {
+        if (scope.kind === "index_root") {
             return Promise.resolve({
-                project: { sources: [{ sourceId: scope.sourceId, name: scope.sourceId, root: { hostPath: `/sources/${scope.sourceId}` } }] },
+                project: { indexRoots: [{ indexRootId: scope.indexRootId, name: scope.indexRootId, root: { hostPath: `/index-roots/${scope.indexRootId}` } }] },
                 siblings: [],
-                readable: { kind: "only", analysisIds: [] },
             });
         }
         const analyses = PROJECTS[scope.projectId] ?? {};
-        const holds = (id: string): boolean =>
-            viewOf.readable.kind === "all"
-                ? true
-                : viewOf.readable.kind === "allExcept"
-                  ? !viewOf.readable.analysisIds.includes(id)
-                  : viewOf.readable.analysisIds.includes(id);
-        const named = [...(viewOf.listed ?? []), ...(ask?.analysisIds ?? [])].filter(
-            (id) => id !== scope.analysisId && analyses[id] !== undefined && holds(id),
-        );
+        const named = [...(viewOf.listed ?? []), ...(ask?.analysisIds ?? [])].filter((id) => id !== scope.analysisId && analyses[id] !== undefined);
         return Promise.resolve({
-            project:
-                viewOf.project === false
-                    ? undefined
-                    : { sources: (viewOf.sources ?? []).map((sourceId) => ({ sourceId, name: sourceId, root: { hostPath: `/sources/${sourceId}` } })) },
+            project: {
+                indexRoots: (viewOf.indexRoots ?? []).map((indexRootId) => ({
+                    indexRootId,
+                    name: indexRootId,
+                    root: { hostPath: `/index-roots/${indexRootId}` },
+                })),
+            },
             siblings: [...new Set(named)].map((analysisId) => ({ analysisId, name: analyses[analysisId] ?? analysisId })),
-            readable: viewOf.readable,
         });
     };
 }
@@ -125,7 +118,7 @@ describe("workspace_search over the view of the session", () => {
         await write(analysis("B", "P"), [output(DE, { description: "Differential expression of treated against control" })]);
         const asks: ProjectViewAsk[] = [];
 
-        const hits = await search({ readable: { kind: "all" } }, { query: "differential expression" }, undefined, asks);
+        const hits = await search({}, { query: "differential expression" }, undefined, asks);
 
         expect(hits).toHaveLength(1);
         // B is not listed, thus the search asks the port for it, and the name of the marker is cleaned.
@@ -138,7 +131,7 @@ describe("workspace_search over the view of the session", () => {
             output(DE, { description: "Treated\u202e against\u0007 control\u2028", bundleTitle: "DE\u2066 results", stepTitle: "Step\u0000 one" }),
         ]);
 
-        const hit = presentFirst(await search({ readable: { kind: "all" } }, { query: "treated" }));
+        const hit = presentFirst(await search({}, { query: "treated" }));
 
         expect(hit).toMatchObject({ description: "Treated against control", bundleTitle: "DE results", stepTitle: "Step one" });
     });
@@ -156,7 +149,7 @@ describe("workspace_search over the view of the session", () => {
             }),
         ]);
 
-        const hit = presentFirst(await search({ readable: { kind: "all" } }, { query: "treated" }));
+        const hit = presentFirst(await search({}, { query: "treated" }));
 
         const { score, ...facts } = hit;
         expect(score).toBeCloseTo(1);
@@ -180,16 +173,16 @@ describe("workspace_search over the view of the session", () => {
         expect(json).not.toContain("embedding");
     });
 
-    it("does not reach an analysis that the readable set leaves out", async () => {
+    it("reaches every other analysis of the project", async () => {
         await write(analysis("C", "P"), [output(DE)]);
 
-        expect(await search({ readable: { kind: "allExcept", analysisIds: ["C"] } }, { query: "de" })).toEqual([]);
+        expect(await search({}, { query: "de" })).toMatchObject([{ path: `/C/${DE}`, fromAnalysis: { analysisId: "C", name: "Cohort C" } }]);
     });
 
     it("does not reach an analysis of another project", async () => {
         await write(analysis("D", "Q"), [output(DE)]);
 
-        expect(await search({ readable: { kind: "all" } }, { query: "de" })).toEqual([]);
+        expect(await search({}, { query: "de" })).toEqual([]);
     });
 
     it("drops a hit of an analysis that the port does not name after the ask, for example an analysis that left the project", async () => {
@@ -198,19 +191,28 @@ describe("workspace_search over the view of the session", () => {
         await write(analysis("B", "P"), [output(DE)]);
         const asks: ProjectViewAsk[] = [];
 
-        const hits = await search({ readable: { kind: "all" } }, { query: "de" }, undefined, asks);
+        const hits = await search({}, { query: "de" }, undefined, asks);
 
         expect(hits.map((hit) => hit.path)).toEqual([`/B/${DE}`]);
         expect(asks).toHaveLength(1);
         expect([...presentFirst(asks).analysisIds].sort()).toEqual(["B", "E"]);
     });
 
+    it("excludes an unavailable sibling before ranking so it does not displace usable hits", async () => {
+        await write(analysis("E", "P"), [output(DE, { embedding: [1, 0, 0] })]);
+        await write(analysis("B", "P"), [output("runs/r1/de/output/other.csv", { embedding: [0.9, 0.1, 0] })]);
+
+        const hits = await search({ listed: ["B"] }, { query: "de", limit: 1 });
+
+        expect(hits.map((hit) => hit.path)).toEqual(["/B/runs/r1/de/output/other.csv"]);
+    });
+
     it("gives no hit of a moved analysis in its old project, and gives its rows in its new project", async () => {
         await write(analysis("E", "P"), [output(DE)]);
         (await moveFileIndexOfAnalysis(pool, "E", "Q"))._unsafeUnwrap();
 
-        expect(await search({ readable: { kind: "all" } }, { query: "de" })).toEqual([]);
-        const inQ = await search({ readable: { kind: "all" } }, { query: "de" }, { kind: "analysis", analysisId: "D", projectId: "Q" });
+        expect(await search({}, { query: "de" })).toEqual([]);
+        const inQ = await search({}, { query: "de" }, { kind: "analysis", analysisId: "D", projectId: "Q" });
         expect(inQ).toMatchObject([{ path: `/E/${DE}`, fromAnalysis: { analysisId: "E", name: "Moved into Q" } }]);
     });
 
@@ -219,13 +221,13 @@ describe("workspace_search over the view of the session", () => {
         (await moveFileIndexOfAnalysis(pool, "E", "Q"))._unsafeUnwrap();
         await write(analysis("E", "P"), [output("runs/r1/de/output/late.csv")]);
 
-        expect(await search({ readable: { kind: "all" } }, { query: "de" })).toEqual([]);
-        const inQ = await search({ readable: { kind: "all" } }, { query: "de" }, { kind: "analysis", analysisId: "D", projectId: "Q" });
+        expect(await search({}, { query: "de" })).toEqual([]);
+        const inQ = await search({}, { query: "de" }, { kind: "analysis", analysisId: "D", projectId: "Q" });
         expect(inQ.map((hit) => hit.path).sort()).toEqual([`/E/${DE}`, "/E/runs/r1/de/output/late.csv"]);
     });
 
     it("finds the profile rows and the files of the sources of the view", async () => {
-        await write({ kind: "source", sourceId: "src1" }, [
+        await write({ kind: "index_root", indexRootId: "src1" }, [
             {
                 type: "input-group",
                 entry: "group/raw-fastq",
@@ -236,11 +238,11 @@ describe("workspace_search over the view of the session", () => {
             { type: "input", entry: "raw/s1.fastq", format: "fastq", embedding: [1, 0, 0] },
         ]);
 
-        const hits = await search({ readable: { kind: "only", analysisIds: [] }, sources: ["src1"] }, { query: "raw reads" });
+        const hits = await search({ indexRoots: ["src1"] }, { query: "raw reads" });
 
         expect(hits.find((hit) => hit.pattern !== undefined)).toMatchObject({
             pattern: "group/raw-fastq",
-            sourceId: "src1",
+            indexRootId: "src1",
             description: "Raw reads, one file for each sample",
             facts: { count: 4, pathPattern: "raw/{sample}.fastq" },
         });
@@ -249,11 +251,11 @@ describe("workspace_search over the view of the session", () => {
     });
 
     it("reads the rows of its source only in a session of a source scope", async () => {
-        await write({ kind: "source", sourceId: "src1" }, [{ type: "input", entry: "raw/s1.fastq", embedding: [1, 0, 0] }]);
-        await write({ kind: "source", sourceId: "src2" }, [{ type: "input", entry: "raw/s2.fastq", embedding: [1, 0, 0] }]);
+        await write({ kind: "index_root", indexRootId: "src1" }, [{ type: "input", entry: "raw/s1.fastq", embedding: [1, 0, 0] }]);
+        await write({ kind: "index_root", indexRootId: "src2" }, [{ type: "input", entry: "raw/s2.fastq", embedding: [1, 0, 0] }]);
         await write(analysis("A", "P"), [output(DE)]);
 
-        const hits = await search({ readable: { kind: "all" } }, { query: "fastq" }, { kind: "source", sourceId: "src1" });
+        const hits = await search({}, { query: "fastq" }, { kind: "index_root", indexRootId: "src1" });
 
         expect(hits.map((hit) => hit.path)).toEqual(["/project/src1/raw/s1.fastq"]);
     });
@@ -264,14 +266,14 @@ describe("workspace_search over the view of the session", () => {
             output(DE, { columns: ["gene", "padj"] }),
         ]);
 
-        const hits = await search({ readable: { kind: "all" } }, { query: "padj" });
+        const hits = await search({}, { query: "padj" });
 
         expect(presentFirst(hits)).toMatchObject({ path: `/A/${DE}`, match: "column" });
     });
 
     it("matches the column name of a query that the model wraps in spaces", async () => {
         await write(analysis("A", "P"), [output("runs/r1/de/output/notes.txt"), output(DE, { columns: ["gene", "padj"] })]);
-        const tool = toolFor({ readable: { kind: "all" } });
+        const tool = toolFor({});
 
         const hits = (await tool.execute(tool.inputSchema.parse({ query: " padj\n", limit: 8 }), contextOf()))._unsafeUnwrap().results;
 
@@ -281,15 +283,15 @@ describe("workspace_search over the view of the session", () => {
     it("leaves out a raw file unless the call asks for raw files", async () => {
         await write(analysis("A", "P"), [output("runs/r1/de/logs/run.log", { tier: "raw" }), output(DE)]);
 
-        expect((await search({ readable: { kind: "all" } }, { query: "run log" })).map((hit) => hit.path)).toEqual([`/A/${DE}`]);
-        const withRaw = await search({ readable: { kind: "all" } }, { query: "run log", includeRaw: true });
+        expect((await search({}, { query: "run log" })).map((hit) => hit.path)).toEqual([`/A/${DE}`]);
+        const withRaw = await search({}, { query: "run log", includeRaw: true });
         expect(withRaw.map((hit) => hit.path)).toContain("/A/runs/r1/de/logs/run.log");
     });
 
     it("drops a hit under the hidden directory of an analysis", async () => {
         await write(analysis("A", "P"), [output(".sandbox/exec-records/x.json"), output(DE)]);
 
-        expect((await search({ readable: { kind: "all" } }, { query: "x" })).map((hit) => hit.path)).toEqual([`/A/${DE}`]);
+        expect((await search({}, { query: "x" })).map((hit) => hit.path)).toEqual([`/A/${DE}`]);
     });
 });
 
@@ -303,7 +305,7 @@ describe("workspace_search past the bound of the rows that one search ranks", ()
         await writeRanked();
         const logger = createCapturingLogger();
 
-        const hits = await search({ readable: { kind: "all" } }, { query: "de", limit: 1 }, undefined, undefined, { logger, rowBound: 2 });
+        const hits = await search({}, { query: "de", limit: 1 }, undefined, undefined, { logger, rowBound: 2 });
 
         expect(hits).toHaveLength(1);
         expect(logger.records).toEqual([
@@ -319,7 +321,7 @@ describe("workspace_search past the bound of the rows that one search ranks", ()
         await writeRanked();
         const logger = createCapturingLogger();
 
-        const hits = await search({ readable: { kind: "all" } }, { query: "de" }, undefined, undefined, { logger, rowBound: 3 });
+        const hits = await search({}, { query: "de" }, undefined, undefined, { logger, rowBound: 3 });
 
         expect(hits).toHaveLength(3);
         expect(logger.records).toEqual([]);

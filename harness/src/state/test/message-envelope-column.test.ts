@@ -11,9 +11,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
-import { forgetMigrations, withSchema } from "../../__tests__/setup/postgres.js";
+import { withSchema } from "../../__tests__/setup/postgres.js";
 import { initCortexState } from "../init.js";
 import { presentAt } from "../../lib/present.js";
+import { forgetMigrationsForReplay } from "./migration-replay.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -48,7 +49,7 @@ describe("messages.message_envelope column type", () => {
         );
         expect(await envelopeColumnType()).toBe("jsonb");
 
-        await forgetMigrations(pool);
+        await forgetMigrationsForReplay(pool);
         await initCortexState(pool);
 
         expect(await envelopeColumnType()).toBe("json");
@@ -66,7 +67,7 @@ describe("messages.message_envelope column type", () => {
         ]);
         const { rows: before } = await pool.query<{ ctid: string }>("SELECT ctid::text FROM messages WHERE thread_id = 't'");
 
-        await forgetMigrations(pool);
+        await forgetMigrationsForReplay(pool);
         await initCortexState(pool);
 
         expect(await envelopeColumnType()).toBe("json");

@@ -272,7 +272,7 @@ describe("each session file has a row in the file index of the project of its se
         ]);
         const hits = (
             await searchFileIndex(pool, {
-                reach: { kind: "analysis", projectId: "p1", analysisId: ANALYSIS, readable: { kind: "only", analysisIds: [] }, sourceIds: [] },
+                reach: { kind: "analysis", projectId: "p1", analysisId: ANALYSIS, indexRootIds: [] },
                 vector: [1, 0, 0],
                 text: "padj",
                 limit: 5,
@@ -328,7 +328,7 @@ describe("a delete of a session file deletes its row in the file index", () => {
     async function hitEntries(): Promise<string[]> {
         const hits = (
             await searchFileIndex(pool, {
-                reach: { kind: "analysis", projectId: "p1", analysisId: ANALYSIS, readable: { kind: "only", analysisIds: [] }, sourceIds: [] },
+                reach: { kind: "analysis", projectId: "p1", analysisId: ANALYSIS, indexRootIds: [] },
                 vector: [1, 0, 0],
                 text: "",
                 limit: 50,

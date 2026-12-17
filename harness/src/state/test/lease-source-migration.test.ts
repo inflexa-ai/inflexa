@@ -1,5 +1,5 @@
 /**
- * The migration that lets a sandbox lease and a paused workflow belong to a source
+ * The migration that lets a sandbox lease and a paused workflow belong to an index root
  * (`20261216120300_give_the_leases_and_the_pauses_a_source`), run on the rows that an earlier release wrote: each row
  * stays and reads back, each new check holds for each of them, and a write of the earlier release still lands.
  */
@@ -11,11 +11,15 @@ import { withSchema } from "../../__tests__/setup/postgres.js";
 import { initCortexState } from "../init.js";
 import { queryPauses } from "../paused-work.js";
 import { openLeases, readLease, requestLease } from "../sandbox-leases.js";
+import { forgetMigrationsFrom, renameIndexRootsBack } from "./migration-replay.js";
 
 const MIGRATION_NAME = "20261216120300_give_the_leases_and_the_pauses_a_source";
 
-const LEASE_CHECKS = ["cortex_sandbox_leases_owner_check", "cortex_sandbox_leases_root_path_check", "cortex_sandbox_leases_source_id_check"];
-const PAUSE_CHECKS = ["cortex_paused_work_owner_check", "cortex_paused_work_source_id_check"];
+const LEASE_CHECKS = ["cortex_sandbox_leases_index_root_id_check", "cortex_sandbox_leases_owner_check", "cortex_sandbox_leases_root_path_check"];
+const PAUSE_CHECKS = ["cortex_paused_work_index_root_id_check", "cortex_paused_work_owner_check"];
+
+const SOURCE_LEASE_CHECKS = ["cortex_sandbox_leases_owner_check", "cortex_sandbox_leases_root_path_check", "cortex_sandbox_leases_source_id_check"];
+const SOURCE_PAUSE_CHECKS = ["cortex_paused_work_owner_check", "cortex_paused_work_source_id_check"];
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -23,10 +27,11 @@ let drop: () => Promise<void>;
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("lease-source-migration"));
     // The state of a database before the migration: each lease and each pause names an analysis, and no source.
+    await renameIndexRootsBack(pool);
     await pool.query(`DROP INDEX idx_cortex_sandbox_leases_source, idx_cortex_paused_work_source`);
-    await pool.query(`ALTER TABLE cortex_sandbox_leases DROP CONSTRAINT ${LEASE_CHECKS.join(", DROP CONSTRAINT ")}`);
+    await pool.query(`ALTER TABLE cortex_sandbox_leases DROP CONSTRAINT ${SOURCE_LEASE_CHECKS.join(", DROP CONSTRAINT ")}`);
     await pool.query("ALTER TABLE cortex_sandbox_leases DROP COLUMN source_id, DROP COLUMN root_path, ALTER COLUMN analysis_id SET NOT NULL");
-    await pool.query(`ALTER TABLE cortex_paused_work DROP CONSTRAINT ${PAUSE_CHECKS.join(", DROP CONSTRAINT ")}`);
+    await pool.query(`ALTER TABLE cortex_paused_work DROP CONSTRAINT ${SOURCE_PAUSE_CHECKS.join(", DROP CONSTRAINT ")}`);
     await pool.query("ALTER TABLE cortex_paused_work DROP COLUMN source_id, ALTER COLUMN analysis_id SET NOT NULL");
 });
 
@@ -55,8 +60,7 @@ async function pauseAsAnOldReplica(workflowId: string, analysisId: string): Prom
 
 /** Run the migration as a host start runs it: through `initCortexState`, in the migrator transaction, with its lock timeout. */
 async function migrate(): Promise<void> {
-    // The migrator refuses a history in which a recorded migration sorts after an unrecorded one, thus each later record goes too.
-    await pool.query("DELETE FROM cortex_migration WHERE name >= $1", [MIGRATION_NAME]);
+    await forgetMigrationsFrom(pool, MIGRATION_NAME);
     await initCortexState(pool);
 }
 
@@ -79,7 +83,7 @@ describe("the migration of the leases and the pauses to an owner", () => {
 
         expect((await readLease(pool, "lw-granted"))._unsafeUnwrap()).toMatchObject({ analysisId: "a1", state: "granted", machine: { sandboxId: "sbx-1" } });
         const open = (await openLeases(pool))._unsafeUnwrap().sort((a, b) => a.leaseWorkflowId.localeCompare(b.leaseWorkflowId));
-        expect(open.map((lease) => [lease.leaseWorkflowId, lease.analysisId, lease.sourceId])).toEqual([
+        expect(open.map((lease) => [lease.leaseWorkflowId, lease.analysisId, lease.indexRootId])).toEqual([
             ["lw-granted", "a1", undefined],
             ["lw-requested", "a1", undefined],
         ]);
@@ -90,7 +94,7 @@ describe("the migration of the leases and the pauses to an owner", () => {
         for (const name of PAUSE_CHECKS) await pool.query(`ALTER TABLE cortex_paused_work VALIDATE CONSTRAINT ${name}`);
     });
 
-    it("takes a write of the earlier release and a lease of a source after it, and refuses a row with two owners or a source row with no root", async () => {
+    it("takes a write of the earlier release and a lease of an index root after it, and refuses a row with two owners or an index root row with no root", async () => {
         await leaseAsAnOldReplica("lw-before", "granted", "a1");
 
         await migrate();
@@ -104,7 +108,7 @@ describe("the migration of the leases and the pauses to an owner", () => {
                 leaseWorkflowId: "lw-source",
                 leaseKey: "lw-source",
                 generation: 1,
-                sourceId: "s1",
+                indexRootId: "s1",
                 rootPath: "/r/s1/profile",
                 ownerWorkflowId: "w",
                 workKind: "profile",
@@ -112,13 +116,13 @@ describe("the migration of the leases and the pauses to an owner", () => {
                 requested: { cpu: 1, memoryGb: 2 },
             })
         )._unsafeUnwrap();
-        expect((await readLease(pool, "lw-source"))._unsafeUnwrap()).toMatchObject({ sourceId: "s1", rootPath: "/r/s1/profile" });
+        expect((await readLease(pool, "lw-source"))._unsafeUnwrap()).toMatchObject({ indexRootId: "s1", rootPath: "/r/s1/profile" });
         await expect(
-            pool.query(`INSERT INTO cortex_sandbox_leases (lease_workflow_id, lease_key, generation, analysis_id, source_id, root_path, owner_workflow_id, work_kind, work_id, requested, state)
+            pool.query(`INSERT INTO cortex_sandbox_leases (lease_workflow_id, lease_key, generation, analysis_id, index_root_id, root_path, owner_workflow_id, work_kind, work_id, requested, state)
                         VALUES ('lw-x', 'lw-x', 1, 'a1', 's1', '/r/s1/profile', 'w', 'profile', 'p', '{}', 'requested')`),
         ).rejects.toMatchObject({ constraint: "cortex_sandbox_leases_owner_check" });
         await expect(
-            pool.query(`INSERT INTO cortex_sandbox_leases (lease_workflow_id, lease_key, generation, source_id, owner_workflow_id, work_kind, work_id, requested, state)
+            pool.query(`INSERT INTO cortex_sandbox_leases (lease_workflow_id, lease_key, generation, index_root_id, owner_workflow_id, work_kind, work_id, requested, state)
                         VALUES ('lw-y', 'lw-y', 1, 's1', 'w', 'profile', 'p', '{}', 'requested')`),
         ).rejects.toMatchObject({ constraint: "cortex_sandbox_leases_root_path_check" });
     });
@@ -132,8 +136,12 @@ describe("the migration of the leases and the pauses to an owner", () => {
         expect((await openLeases(pool))._unsafeUnwrap().map((lease) => lease.leaseWorkflowId)).toEqual(["lw-1"]);
         expect(await checksOf("cortex_sandbox_leases")).toEqual(LEASE_CHECKS.map((name) => ({ name, valid: false })));
         const { rows } = await pool.query<{ indexname: string }>(
-            "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND indexname IN ('idx_cortex_sandbox_leases_source', 'idx_cortex_paused_work_source') ORDER BY indexname",
+            "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND indexname ~ '^idx_cortex_(sandbox_leases|paused_work)_(source|index_root)$' ORDER BY indexname",
         );
-        expect(rows.map((row) => row.indexname)).toEqual(["idx_cortex_paused_work_source", "idx_cortex_sandbox_leases_source"]);
+        expect(rows.map((row) => row.indexname)).toEqual(["idx_cortex_paused_work_index_root", "idx_cortex_sandbox_leases_index_root"]);
+        const columns = await pool.query<{ table_name: string }>(
+            "SELECT table_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name IN ('cortex_sandbox_leases', 'cortex_paused_work') AND column_name = 'source_id'",
+        );
+        expect(columns.rows).toEqual([]);
     });
 });
