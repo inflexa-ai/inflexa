@@ -22,7 +22,7 @@ Hosts driving an interactive analysis workspace need two harness capabilities th
   - Versioned migration adding nullable `retried_from_run_id TEXT REFERENCES cortex_runs(run_id) ON DELETE SET NULL` and a partial index to `cortex_runs`.
   - Expose `retriedFromRunId` on `CortexRunRow` and `InsertRunInput`, and thread optional `retriedFromRunId` through `launchPlanRun` / `reservePlanRun`.
   - Add `retryRun` app service returning `{ runId, retriedFromRunId, planId }` for a newly started linked run (or `{ type: "plan_already_running", planId, activeRunId }` when an active run already holds the plan slot, with no synthetic chat prose appended) and bind `CoreRuntime.retryRun`.
-- **Minor version bump**: bump `@inflexa-ai/harness` in `harness/package.json` from `0.57.2` to `0.58.0`.
+- **Minor version bump**: bump `@inflexa-ai/harness` in `harness/package.json` from `0.59.0` to `0.60.0`.
 
 ## Capabilities
 
@@ -37,4 +37,4 @@ Hosts driving an interactive analysis workspace need two harness capabilities th
 - Additive on `ChatTurns.open`, `prepareChatTurn`, `MessageStartEvent`, `ChatMessage`, `ConversationDisplayMetadata`, `LaunchPlanRunInput`, and `CoreRuntime`.
 - No tool definition or system prompt is modified, so no prompt/tool eval subset applies.
 - `CortexRunRow` gains `retriedFromRunId: string | null` (non-optional nullable, matching `planId` and `userId`); in-repo `cli/` test fixtures that construct `CortexRunRow` or `CoreRuntime` stubs are updated so CI stays green.
-- Minor version bump (`0.58.0`) signals the new public surface.
+- Minor version bump (`0.60.0`) signals the new public surface.
