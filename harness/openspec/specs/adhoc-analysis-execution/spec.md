@@ -88,40 +88,6 @@ reload the stored plan so the first persisted plan wins.
 - **WHEN** the tool input holds no packages
 - **THEN** the stored step carries an empty array, the seam is not called, and a caveat says that the step declares no packages
 
-### Requirement: Ad hoc runs use the ordinary one-step lifecycle without synthesis
-
-An ad hoc launch MUST pass its internal plan through `executeAnalysis` and the
-ordinary writable sandbox-step workflow. It MUST use the normal parts of a run:
-
-- authorization, billing, recovery, and cancellation
-- the lease admission of its sandbox, and the step briefing
-- summary and metadata interpretation, artifact registration, and sync/indexing
-- run cards, run/step ledgers, and pull-based inspection
-
-A successful step MUST
-persist reproducible script and result files even when its answer is a single
-scalar.
-
-The workflow input MUST set `synthesisEnabled = false`. The run MUST have no
-synthesis ledger row and no synthesis call. The successful completion of the one
-step MUST let the run complete.
-
-#### Scenario: Scalar computation remains reproducible
-
-- **WHEN** an ad hoc step computes one numeric answer successfully
-- **THEN** its writable step directory contains the script and result artifact
-- **AND** the step summary and run inspection expose the answer
-
-#### Scenario: Ad hoc run has exactly one visible step
-
-- **WHEN** the run and step ledgers are inspected after ad hoc launch
-- **THEN** they contain the one normal analysis step and no synthesis row
-
-#### Scenario: The ad hoc step acquires its own sandbox
-
-- **WHEN** the agent of an ad hoc step calls `acquire_sandbox`
-- **THEN** the lease of the step waits in the same queue as the lease of a planned step
-
 ### Requirement: Invocation identity distinguishes delivery retry from re-execution
 
 The stable tool invocation id SHALL be the semantic idempotency boundary for ad
@@ -226,3 +192,23 @@ The ad hoc mode of `execute_analysis` MUST take a required `title`: a short name
 
 - **WHEN** a plan call holds a `planId` and a title
 - **THEN** the input validation fails
+
+### Requirement: Ad hoc runs use the one-step lifecycle with a short run synthesis
+
+An ad hoc launch MUST pass its internal plan through `executeAnalysis` with `synthesisEnabled = true` and `runMode = "adhoc"`, using the normal authorization, billing, sandbox lease, step summary, metadata, artifact registration, and run-ledger paths. When the step completes with a summary, the run agent MUST submit a short synthesis (`synthesis.json`, themes optional) and `executeAnalysis` MUST fold it into analysis memory through `MemoryPort.write`.
+
+#### Scenario: Scalar computation remains reproducible
+
+- **WHEN** an ad hoc step computes one numeric answer successfully
+- **THEN** its writable step directory contains the script and result artifact
+- **AND** the step summary, short run synthesis, and run inspection expose the answer
+
+#### Scenario: Ad hoc run produces a short synthesis and folds it into memory
+
+- **WHEN** an ad hoc run's step completes with a summary
+- **THEN** the workflow sets `synthesisEnabled = true`, seeds the synthesis ledger row, prompts the run agent for a short synthesis, persists `synthesis.json`, and folds the synthesis into analysis memory
+
+#### Scenario: The ad hoc step acquires its own sandbox
+
+- **WHEN** the agent of an ad hoc step calls `acquire_sandbox`
+- **THEN** the lease of the step waits in the same queue as the lease of a planned step

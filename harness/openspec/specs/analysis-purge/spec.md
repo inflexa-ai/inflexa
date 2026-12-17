@@ -44,7 +44,7 @@ The harness SHALL expose `purgeAnalysis(analysisId)` as a host-agnostic operatio
 
 `purgeAnalysis` MUST remove this footprint:
 
-- the analysis rows of `cortex_analysis_state`, `cortex_artifacts`, `cortex_runs`, `cortex_step_executions`, `cortex_plans`, `cortex_report_versions`, `cortex_analysis_threads`, `cortex_working_memory`, `cortex_asks`, `cortex_ask_grants`, `cortex_tool_outputs`, and `cortex_sandbox_leases`
+- the analysis rows of `cortex_analysis_state`, `cortex_artifacts`, `cortex_runs`, `cortex_step_executions`, `cortex_plans`, `cortex_report_versions`, `cortex_analysis_threads`, `cortex_working_memory`, `cortex_applied_memory_edits`, `cortex_asks`, `cortex_ask_grants`, `cortex_tool_outputs`, `cortex_sandbox_leases`, `cortex_memory_embeddings`, `cortex_memory_links`, `cortex_memory_entries`, and `cortex_memory_writes`
 - the `messages` rows of each thread of the analysis
 - the `cortex_message_ids` rows of each thread of the analysis
 - the `cortex_thread_turns` rows of each thread of the analysis
@@ -52,11 +52,19 @@ The harness SHALL expose `purgeAnalysis(analysisId)` as a host-agnostic operatio
 - the table of an old release with the shared `searchIndexName(analysisId)` name, when it still exists
 - the DBOS workflow footprint of the analysis, which includes the lease workflows of its sandboxes and the workflows that move its old index (`file-index-move:{analysisId}:{attempt}`)
 
+`purgeAnalysis` MUST NOT delete any row of `cortex_user_memory`, because user preferences are scoped to `(orgId, userId)` and transcend individual analyses.
+
 The purge reaches the recorded message ids and the turn records through the thread rows, the same as the messages. Thus it MUST delete them before it deletes the thread rows, for the reason that the delete order of the messages gives.
 
 The purge reaches the kept tool outputs by their own `analysis_id`, with no join through the thread rows. Thus it removes the kept texts of each thread and of each run of the analysis.
 
 Coverage of the workflow footprint is normative, and it is not optional. The DBOS rows carry the sandbox agent transcripts and the run-event stream, and they are the largest share of the stored bytes. Thus a purge that omits them reclaims a small fraction, but it still shows itself as final.
+
+#### Scenario: Analysis memory rows are deleted while user preferences stay
+
+- **GIVEN** an analysis with rows in `cortex_memory_entries`, `cortex_memory_links`, `cortex_memory_embeddings`, and `cortex_memory_writes`, plus a user preference in `cortex_user_memory`
+- **WHEN** `purgeAnalysis` completes successfully for the analysis
+- **THEN** all analysis memory rows for that `analysis_id` are deleted, and the `cortex_user_memory` row remains untouched
 
 #### Scenario: The index rows of the analysis are deleted
 
@@ -118,7 +126,7 @@ Coverage of the workflow footprint is normative, and it is not optional. The DBO
 
 - **GIVEN** an analysis whose run step holds a lease, and whose data profile released a lease
 - **WHEN** `purgeAnalysis` completes successfully
-- **THEN** no `cortex_sandbox_leases` row remains for the analysis, and the two lease workflows are gone from the DBOS ledger
+- **THEN** no `cortex_sandbox_leases` row remains for the analysis
 
 ### Requirement: Purge collects workflow identity before deleting the rows that carry it
 
