@@ -192,7 +192,17 @@ function validateAnalysisLinks(
                  WHEN l.relation = 'from_run' THEN $3 AND NOT EXISTS (
                      SELECT FROM cortex_runs r WHERE r.run_id = l.target AND r.analysis_id = $1
                  )
-                 WHEN l.relation IN ('file', 'deliverable', 'cites') THEN l.blank_target
+                 WHEN l.relation = 'cites' THEN l.blank_target
+                     OR octet_length(btrim(l.target)) > 64
+                     OR btrim(l.target) !~ '^pmid:[0-9]{1,32}$'
+                 WHEN l.relation IN ('file', 'deliverable') THEN l.blank_target
+                     OR octet_length(btrim(l.target)) > 512
+                     OR btrim(l.target) ~ '^/'
+                     OR btrim(l.target) ~ '(^|/)\\.\\.($|/)'
+                     OR btrim(l.target) ~ '[[:cntrl:]]'
+                     OR ($3 AND NOT EXISTS (
+                         SELECT FROM cortex_file_index f WHERE f.analysis_id = $1 AND f.entry = l.target
+                     ))
                  ELSE NOT l.earlier AND NOT EXISTS (
                      SELECT FROM cortex_memory_entries e WHERE e.analysis_id = $1 AND e.id = l.target
                  )
@@ -574,15 +584,33 @@ export function findQuotedUserTurn(
     pool: Querier,
     args: { readonly analysisId: string; readonly threadId: string; readonly quote: string },
 ): ResultAsync<string | null, DbError> {
-    return tryQuery("memory.findQuotedUserTurn", async () => {
-        const { rows } = await pool.query<{ seq: string; message_id: string | null; seq_allowed: boolean }>(
-            `WITH needle AS (SELECT lower(btrim(regexp_replace($3, '[[:space:]]+', ' ', 'g'))) AS quote),
-             matched AS (
+    return findQuotedUserTurns(pool, { analysisId: args.analysisId, threadId: args.threadId, quotes: [args.quote] })
+        .map(([match]) => match ?? null)
+        .mapErr((error) => ({ ...error, op: "memory.findQuotedUserTurn" }));
+}
+
+export function findQuotedUserTurns(
+    pool: Querier,
+    args: { readonly analysisId: string; readonly threadId: string; readonly quotes: readonly string[] },
+): ResultAsync<readonly (string | null)[], DbError> {
+    if (args.quotes.length === 0) return okAsync([]);
+    const quotes = args.quotes.map((quote, position) => ({ quote, position }));
+    return tryQuery("memory.findQuotedUserTurns", async () => {
+        const { rows } = await pool.query<{ seq: string | null; message_id: string | null; seq_allowed: boolean | null }>(
+            `WITH needles AS (
+                 SELECT position, lower(btrim(regexp_replace(quote, '[[:space:]]+', ' ', 'g'))) AS quote
+                 FROM jsonb_to_recordset($3::jsonb) AS q(quote text, position int)
+             )
+             SELECT m.seq::text, CASE WHEN m.display_id IS NULL THEN NULLIF(indexed.message_id, '') WHEN NOT EXISTS (
+                 SELECT FROM cortex_message_ids i WHERE i.thread_id = $2 AND i.message_id = m.display_id AND i.seq <> m.seq
+             ) THEN m.display_id END AS message_id,
+             NOT m.has_display_id AND indexed.message_id IS NULL AS seq_allowed
+             FROM needles q
+             LEFT JOIN LATERAL (
                  SELECT m.seq, ${DISPLAY_USER_MESSAGE_ID} AS display_id, ${DISPLAY_HAS_MESSAGE_ID} AS has_display_id
                  FROM cortex_analysis_threads t JOIN messages m ON m.thread_id = t.thread_id
-                 CROSS JOIN needle
                  CROSS JOIN LATERAL (SELECT m.message_envelope->'message'->'content' AS content) AS user_message
-                 WHERE t.analysis_id = $1 AND t.thread_id = $2 AND ${GENUINE_USER_MESSAGE} AND needle.quote <> ''
+                 WHERE t.analysis_id = $1 AND t.thread_id = $2 AND ${GENUINE_USER_MESSAGE} AND q.quote <> ''
                  AND strpos(lower(btrim(regexp_replace(
                      CASE json_typeof(user_message.content)
                          WHEN 'string' THEN user_message.content #>> '{}'
@@ -591,24 +619,20 @@ export function findQuotedUserTurn(
                              FROM json_array_elements(user_message.content) WITH ORDINALITY AS parts(part, position)
                              WHERE part->>'type' = 'text'
                          )
-                     END, '[[:space:]]+', ' ', 'g'))), needle.quote) > 0
+                     END, '[[:space:]]+', ' ', 'g'))), q.quote) > 0
                  ORDER BY m.seq DESC LIMIT 1
-             )
-             SELECT m.seq::text, CASE WHEN m.display_id IS NULL THEN NULLIF(indexed.message_id, '') WHEN NOT EXISTS (
-                 SELECT FROM cortex_message_ids i WHERE i.thread_id = $2 AND i.message_id = m.display_id AND i.seq <> m.seq
-             ) THEN m.display_id END AS message_id,
-             NOT m.has_display_id AND indexed.message_id IS NULL AS seq_allowed
-             FROM matched m
+             ) m ON true
              LEFT JOIN LATERAL (
                  SELECT i.message_id FROM cortex_message_ids i
                  WHERE i.thread_id = $2 AND i.seq = m.seq
                  ORDER BY (i.message_id = ''), i.message_id LIMIT 1
-             ) indexed ON true`,
-            [args.analysisId, args.threadId, args.quote],
+             ) indexed ON true
+             ORDER BY q.position`,
+            [args.analysisId, args.threadId, JSON.stringify(quotes)],
         );
-        const row = rows[0];
-        if (row === undefined) return null;
-        if (row.message_id !== null) return `${args.threadId}:msg:${row.message_id}`;
-        return row.seq_allowed ? `${args.threadId}:${row.seq}` : null;
+        return rows.map(({ seq, message_id, seq_allowed }) => {
+            if (message_id !== null) return `${args.threadId}:msg:${message_id}`;
+            return seq !== null && seq_allowed ? `${args.threadId}:${seq}` : null;
+        });
     });
 }

@@ -32,6 +32,7 @@
 import { dbosRecvRecorder, dbosWriteStreamRecorder } from "./__fixtures__/dbos-event-mocks.js";
 import { RUN_AGENT_OUTCOME_TOPIC, type RunAgentOutcome } from "../../agents/run-agent-turn.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import type { MemoryPort } from "../../memory/port.js";
 import { collapseWhitespace } from "../../lib/text.js";
 import { errorOf } from "../../lib/thrown.js";
 import {
@@ -2503,6 +2504,45 @@ describe("the synthesis part of a run", () => {
             expect(part).not.toHaveProperty("data");
             expect(part).toMatchObject({ id: "synthesis-run-test", runId: "run-test", limitations: synthesis.limitations });
             expect(RunSynthesisPartSchema.safeParse(part).success).toBe(true);
+        } finally {
+            await rm(base, { recursive: true, force: true });
+        }
+    });
+
+    it("folds an ad hoc run synthesis automatically into memory via deps.memory.write", async () => {
+        const base = await mkdtemp(join(tmpdir(), "cortex-adhoc-fold-"));
+        try {
+            const synthesis = { runId: "run-test", ...synthesisOfStepA() };
+            await persistSynthesis({ workspaceRoot: join(base, "a1"), runId: "run-test", synthesis });
+            const writeCalls: unknown[] = [];
+            const memorySpy: MemoryPort = {
+                readTurn: () => okAsync({ records: [], cursor: 0 }),
+                write: (args) => {
+                    writeCalls.push(args);
+                    return okAsync({ accepted: true, entryIds: ["M1"] });
+                },
+                recall: () => okAsync({ kind: "analysis", hits: [] }),
+                readView: () => {
+                    throw new Error("readView unused in fold test");
+                },
+            };
+            const { deps } = makeDeps({ pool: makeFakePool(), childResults: completeResults("A") });
+            scriptRunAgent({ kind: "produced" });
+            dbosState.resultOnStep.delete("run-agent.read-synthesis");
+
+            const result = await runExecuteAnalysisBody(input([{ id: "A" }]), {
+                ...deps,
+                memory: memorySpy,
+                resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)),
+            });
+
+            expect(result.status).toBe("completed");
+            expect(writeCalls).toHaveLength(1);
+            expect(writeCalls[0]).toMatchObject({
+                scope: { kind: "analysis", analysisId: "a1" },
+                draft: { kind: "run-ended", runId: "run-test", synthesis },
+                callKey: "run-fold:run-test",
+            });
         } finally {
             await rm(base, { recursive: true, force: true });
         }

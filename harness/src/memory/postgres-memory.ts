@@ -18,7 +18,7 @@ import type { Logger } from "../lib/logger.js";
 import { safeParseJsonAs } from "../lib/parse-json.js";
 import type { ObserverModel } from "../loop/compaction.js";
 import type { EmbeddingProvider } from "../providers/types.js";
-import { RunSynthesisSchema } from "../schemas/run-synthesis.js";
+import { StoredRunSynthesisSchema } from "../schemas/run-synthesis.js";
 import type { Querier } from "../state/db.js";
 import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
 import { buildCatchingUpView, buildEvidenceView, deriveEntries, isDuplicateEntry, lexicalRelevanceScore } from "./derive.js";
@@ -307,9 +307,10 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
                     reason: `No preference "${written.value.target}" exists for this user in this organization.`,
                 });
             }
-            if (!written.value.replayed) {
-                for (const item of items) {
-                    recordMemoryEntryWritten("preference", item.source);
+            if (!written.value.replayed && written.value.ids.length > 0) {
+                for (let i = 0; i < written.value.ids.length; i += 1) {
+                    const source = items[i]?.source ?? items[0]?.source ?? "explicit";
+                    recordMemoryEntryWritten("preference", source);
                 }
             }
             return ok({ accepted: true, entryIds: written.value.ids });
@@ -369,7 +370,7 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
             }
             let parsed: ReturnType<typeof safeParseJsonAs<import("../schemas/run-synthesis.js").RunSynthesis>>;
             try {
-                parsed = safeParseJsonAs(rawSynthesis, RunSynthesisSchema);
+                parsed = safeParseJsonAs(rawSynthesis, StoredRunSynthesisSchema);
             } catch {
                 logger.warn("run-ended fold skipped: synthesis.json is not valid JSON", { analysisId: scope.analysisId, runId: draft.runId });
                 recordMemoryFold("skipped", performance.now() - foldStartMs);

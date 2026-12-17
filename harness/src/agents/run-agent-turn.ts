@@ -29,7 +29,6 @@ import { ownerOf } from "../catalog/owner.js";
 import { agentOrThrow, type AgentBuild } from "../catalog/sign-in.js";
 import { buildPausing } from "../workflows/pause.js";
 import { loadStepSummariesFromDisk, persistSynthesis, formatSynthesisEmbeddingText } from "../execution/run-synthesis.js";
-import { readRunMethods, type RunStepMethods } from "../execution/run-methods.js";
 import { putItem } from "../inbox/items.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
@@ -186,22 +185,16 @@ async function snapshotRoleSetup(services: CatalogServices, owned: OwnedCatalog,
     return need === undefined ? { agent: { agent, equipment } } : { need };
 }
 
-/** The summaries of the completed steps and the method sources of the run, read at the call. */
+/** The summaries of the completed steps and the indexed artifacts of the run, read at the call. */
 async function synthesisInputsOf(deps: RunAgentDeps, run: RunAgentRun): Promise<SynthesisInputs> {
     const workspaceRoot = await deps.resolveWorkspaceRoot(run.analysisId);
     const stepIds = run.steps.map((step) => step.id);
     const summaries = await loadStepSummariesFromDisk({ workspaceRoot, runId: run.runId, completedSteps: stepIds });
-    const { rows } = await deps.pool.query<{ plan_id: string | null }>("SELECT plan_id FROM cortex_runs WHERE run_id = $1", [run.runId]);
-    const methods: RunStepMethods[] = unwrapOrThrow(
-        await readRunMethods({
-            pool: deps.pool,
-            analysisId: run.analysisId,
-            runId: run.runId,
-            planId: rows[0]?.plan_id ?? null,
-            stepIds: summaries.map((s) => s.stepId),
-        }),
-    );
-    return { summaries, methods };
+    const { rows } = await deps.pool.query<{ entry: string }>("SELECT entry FROM cortex_file_index WHERE analysis_id = $1 AND run_id = $2", [
+        run.analysisId,
+        run.runId,
+    ]);
+    return { summaries, knownFiles: new Set(rows.map((row) => row.entry)) };
 }
 
 /** Send the outcome to the run workflow one time. The mark on the thread keeps a later turn from a second outcome. */

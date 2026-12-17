@@ -147,7 +147,10 @@ and its expectations — read it, and follow it.
 not required — a run whose summaries yield nothing individually notable is
 still synthesized with \`findings: []\` and any concrete \`limitations\`. "Nothing
 worth a finding" is a reason to submit a lean synthesis, never a reason to
-\`report\`.
+\`report\`. However, for an ad hoc run that produced a requested scalar, check,
+or direct answer to the user's question, include that result as a finding with
+its quantitative value, verdict, and backing files/deliverables — do not omit
+it.
 
 **What a good \`limitation\` looks like** — it names what it affects and
 why it matters:

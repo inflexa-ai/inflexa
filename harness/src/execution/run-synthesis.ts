@@ -16,7 +16,14 @@ import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { tryFs } from "../lib/fs-result.js";
 import { safeParseJsonAs } from "../lib/parse-json.js";
 
-import { RunSynthesisSchema, type RunSynthesis, type SynthesisDraft, type SynthesizedFinding } from "../schemas/run-synthesis.js";
+import {
+    isSafeEvidencePath,
+    MAX_EVIDENCE_PATH_BYTES,
+    StoredRunSynthesisSchema,
+    type RunSynthesis,
+    type SynthesisDraft,
+    type SynthesizedFinding,
+} from "../schemas/run-synthesis.js";
 import type { RunStepMethods } from "./run-methods.js";
 import { citationKeyOfSource } from "./step-methods.js";
 import type { RunSynthesisPart } from "../contracts/chat-parts.js";
@@ -41,19 +48,9 @@ export type SynthesisCheckContext = {
     readonly knownStepIds: ReadonlySet<string>;
     /** Each PMID that a lookup of this run returned. The fold of the lookups fills it on the first run and on each replay. */
     readonly lookedUpPmids: ReadonlySet<string>;
-    /** The citation keys of the method sources of each step, from the plan of the run. */
-    readonly methodSources: ReadonlyMap<string, ReadonlySet<string>>;
+    /** Workspace-relative artifact paths indexed for this run. When present, every cited file/deliverable must be in this set. */
+    readonly knownFiles?: ReadonlySet<string>;
 };
-
-/** The citation keys of the method sources of each step. A source with only a URL or a title has no key. */
-export function methodSourcesOf(methods: readonly RunStepMethods[]): Map<string, Set<string>> {
-    const out = new Map<string, Set<string>>();
-    for (const { stepId, sources } of methods) {
-        const keys = new Set(sources.flatMap((source) => citationKeyOfSource(source) ?? []));
-        if (keys.size > 0) out.set(stepId, keys);
-    }
-    return out;
-}
 
 // ── The PMIDs of the lookups ────────────────────────────────────────
 
@@ -166,12 +163,45 @@ function checkPmidsLookedUp(synthesis: SynthesisDraft, lookedUp: ReadonlySet<str
         }));
 }
 
+function checkFindingEvidencePaths(findings: readonly SynthesizedFinding[], knownFiles: ReadonlySet<string> | undefined): ValidationIssue[] {
+    const issues: ValidationIssue[] = [];
+    for (const [fi, f] of findings.entries()) {
+        for (const [kind, paths] of [
+            ["files", f.files],
+            ["deliverables", f.deliverables],
+        ] as const) {
+            for (const [pi, rawPath] of paths.entries()) {
+                const trimmed = rawPath.trim();
+                const issuePath = `synthesis.findings[${fi}].${kind}[${pi}]`;
+                if (!isSafeEvidencePath(trimmed)) {
+                    issues.push({
+                        path: issuePath,
+                        code: "semantic",
+                        message: `${kind} entry "${rawPath}" is not a valid workspace-relative path within ${MAX_EVIDENCE_PATH_BYTES} bytes`,
+                    });
+                    continue;
+                }
+                if (knownFiles !== undefined && !knownFiles.has(trimmed)) {
+                    issues.push({
+                        path: issuePath,
+                        code: "semantic",
+                        message: `${kind} entry "${trimmed}" is not an indexed artifact of this run`,
+                        hint: "Reference only workspace-relative paths produced by this run.",
+                    });
+                }
+            }
+        }
+    }
+    return issues;
+}
+
 /** Each semantic issue of a synthesis, in the order of the report. The input schema checks the shape before them. */
 export function checkSynthesis(synthesis: SynthesisDraft, ctx: SynthesisCheckContext): ValidationIssue[] {
     return [
         ...checkFindingStepIds(synthesis.findings, ctx),
         ...checkFindingPmidFormat(synthesis.findings),
         ...checkPmidsLookedUp(synthesis, ctx.lookedUpPmids),
+        ...checkFindingEvidencePaths(synthesis.findings, ctx.knownFiles),
     ];
 }
 
@@ -300,7 +330,7 @@ export async function readRunSynthesis(args: ReadSynthesisInput): Promise<RunSyn
     }
     let parsed;
     try {
-        parsed = safeParseJsonAs(text, RunSynthesisSchema);
+        parsed = safeParseJsonAs(text, StoredRunSynthesisSchema);
     } catch {
         return null;
     }

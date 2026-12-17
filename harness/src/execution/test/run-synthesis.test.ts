@@ -23,7 +23,6 @@ import {
     formatSynthesisEmbeddingText,
     loadStepSummariesFromDisk,
     methodSourcesBlock,
-    methodSourcesOf,
     persistSynthesis,
     pmidsIn,
     readRunSynthesis,
@@ -100,12 +99,12 @@ const METHODS: RunStepMethods[] = [
     },
 ];
 
-/** The issues of one synthesis against the summary of T1S1, the lookups, and the methods. */
-function issuesOf(synthesis: SynthesisDraft, args: { readonly lookedUpPmids?: ReadonlySet<string>; readonly methods?: readonly RunStepMethods[] } = {}) {
+/** The issues of one synthesis against the summary of T1S1, the lookups, and optional known artifact paths. */
+function issuesOf(synthesis: SynthesisDraft, args: { readonly lookedUpPmids?: ReadonlySet<string>; readonly knownFiles?: ReadonlySet<string> } = {}) {
     return checkSynthesis(synthesis, {
         knownStepIds: new Set(["T1S1"]),
         lookedUpPmids: args.lookedUpPmids ?? new Set(),
-        methodSources: methodSourcesOf(args.methods ?? []),
+        knownFiles: args.knownFiles,
     });
 }
 
@@ -118,6 +117,20 @@ describe("checkSynthesis", () => {
         const issues = issuesOf(unknownStepPayload(), { lookedUpPmids: new Set([CITED_PMID]) });
 
         expect(issues.some((i) => i.code === "semantic" && i.message.includes("T9S9"))).toBe(true);
+    });
+
+    it("refuses unsafe or unindexed file and deliverable paths", () => {
+        const bad = validSynthesisPayload();
+        presentAt(bad.findings, 0).files = ["../secret.tsv", "/etc/passwd", "a".repeat(600)];
+        presentAt(bad.findings, 0).deliverables = ["runs/run-001/T1S1/output/not_indexed.png"];
+
+        const issues = issuesOf(bad, {
+            lookedUpPmids: new Set([CITED_PMID]),
+            knownFiles: new Set(["runs/run-001/T1S1/output/foxp3_volcano.png"]),
+        });
+
+        expect(issues.filter((i) => i.path.includes(".files["))).toHaveLength(3);
+        expect(issues.some((i) => i.path === "synthesis.findings[0].deliverables[0]" && i.message.includes("not an indexed artifact"))).toBe(true);
     });
 
     it("reports every semantic issue, in the order of the checks", () => {
@@ -306,11 +319,42 @@ describe("readRunSynthesis", () => {
         expect(await readRunSynthesis({ workspaceRoot: root, runId: "run-absent" })).toBeNull();
     });
 
-    it("gives null for a record whose findings have no confirmation", async () => {
-        const finding = { ...presentAt(synthesis.findings, 0, "the first finding"), confirmation: undefined };
-        await writeRecord("run-no-confirm", JSON.stringify({ ...synthesis, runId: "run-no-confirm", findings: [finding] }));
+    it("decodes a legacy synthesis record whose findings lack verdict, confirmation, files, and deliverables", async () => {
+        await writeRecord(
+            "run-legacy",
+            JSON.stringify({
+                runId: "run-legacy",
+                overview: "Legacy overview field.",
+                findings: [
+                    {
+                        stepId: "A",
+                        title: "Legacy finding",
+                        description: "FOXP3 is upregulated.",
+                        confidence: "high",
+                        references: [{ pmid: "12345678", citation: "Smith 2020", concordance: "supports", relevance: "legacy" }],
+                    },
+                ],
+                limitations: ["Single cohort."],
+            }),
+        );
 
-        expect(await readRunSynthesis({ workspaceRoot: root, runId: "run-no-confirm" })).toBeNull();
+        const part = await readRunSynthesis({ workspaceRoot: root, runId: "run-legacy" });
+        expect(part).not.toBeNull();
+        expect(part?.findings[0]).toMatchObject({
+            stepId: "A",
+            title: "Legacy finding",
+            verdict: "supported",
+            confirmation: "",
+            files: [],
+            deliverables: [],
+        });
+        expect(RunSynthesisPartSchema.safeParse(part).success).toBe(true);
+    });
+
+    it("gives null for a record whose finding lacks a required title", async () => {
+        await writeRecord("run-no-title", JSON.stringify({ runId: "run-no-title", findings: [{ stepId: "A", description: "x", confidence: "high" }] }));
+
+        expect(await readRunSynthesis({ workspaceRoot: root, runId: "run-no-title" })).toBeNull();
     });
 
     it("gives null for a record over the cap", async () => {

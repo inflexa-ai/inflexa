@@ -395,12 +395,12 @@ export const SynthesizedFindingSchema = z.object({
     stepId: z.string(),
     title: z.string(),
     description: z.string(),
-    verdict: z.enum(["supported", "not_supported"]),
+    verdict: z.enum(["supported", "not_supported"]).default("supported"),
     confidence: z.enum(["high", "medium", "low"]),
-    confirmation: z.string(),
+    confirmation: z.string().default(""),
     references: z.array(FindingReferenceSchema),
-    files: z.array(z.string()),
-    deliverables: z.array(z.string()),
+    files: z.array(z.string()).default([]),
+    deliverables: z.array(z.string()).default([]),
 });
 
 export const RunSynthesisPartSchema = z.object({

@@ -86,9 +86,9 @@ import {
     type TurnTransport,
 } from "./chat-turn.js";
 import { CHAT_STREAM_KEY, createTurnStreamWriter, readChatTurn, type TurnFrame, type TurnStreamWriter } from "../loop/chat-stream.js";
-import { credentialGuard, liveAuth, turnCredentials, withRootTurn, type CredentialFor } from "../loop/turn-credentials.js";
+import { credentialGuard, liveAuth, liveIdentity, turnCredentials, withRootTurn, type CredentialFor } from "../loop/turn-credentials.js";
 import { assembleMessages, loadHistoryView, memoryOrgGuard, reauthorizeMemoryCards, sanitizedUserMessage } from "./message-assembly.js";
-import { analysisScopeOf, type RequestSession } from "../auth/types.js";
+import { analysisScopeOf, type Identity, type RequestSession } from "../auth/types.js";
 import type { MoveFileIndexToScope } from "../tasks/file-index-move.js";
 
 /** The name of the turn workflow. */
@@ -487,6 +487,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
         // The turn takes its items in the order of the take, thus the first of them names the origin of the turn.
         const opener = await firstItemKind(deps.pool, threadId);
         if (opener.isErr()) logger.warn("the first item of a wake turn could not be read", { threadId, turnId, op: opener.error.op });
+        const cachedIdentity = turnCredentials.identityOf(threadId);
         const input: ChatTurnInput = {
             turnId,
             analysisId: thread.value.analysisId,
@@ -494,7 +495,8 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             threadId,
             threadType: thread.value.threadType,
             userText: "",
-            userId: thread.value.userId,
+            userId: cachedIdentity?.user ?? thread.value.userId,
+            orgId: cachedIdentity?.org,
             startedAtMs: Date.now(),
             origin: opener.isOk() && opener.value === "user.message" ? "user" : "notification",
             wake: true,
@@ -597,7 +599,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
                 return { kind: "queued", turnId: holder, itemId };
             }
 
-            turnCredentials.put(request.threadId, session.auth);
+            turnCredentials.put(request.threadId, session.auth, session.identity);
             const input: ChatTurnInput = {
                 turnId,
                 analysisId: request.analysisId,
@@ -832,8 +834,11 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
     }
     const turnAgent = deps.agents.forThread(input.threadType);
     if (turnAgent.isErr()) throw new Error(`No agent is registered for the thread type "${input.threadType}".`);
+    const fallbackIdentity: Identity = { user: input.userId, org: input.orgId ?? "" };
     const session: ChatTurnSession = {
-        identity: { user: input.userId, org: input.orgId ?? "" },
+        // The identity comes at each read, also through a copy of the session, thus a resume that replaces the
+        // credential also updates the principal for memory reads, writes, and provider-level re-authorization.
+        identity: liveIdentity(() => turnCredentials.identityOf(input.threadId) ?? fallbackIdentity),
         scope: { kind: "analysis", analysisId: input.analysisId, projectId: input.projectId, threadId: input.threadId },
         // The credential comes at each read, also through a copy of the session, thus a call after a resume uses the
         // credential that the resume put. A turn with no credential makes no model call, thus no adapter reads the
@@ -860,7 +865,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
                 threadId: input.threadId,
                 threadType: input.threadType,
                 analysisId: input.analysisId,
-                userId: input.userId,
+                userId: agentSession.identity.user,
                 orgId,
                 session: agentSession,
                 userInput: input.userText,
@@ -994,12 +999,12 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
         announce: (messageId) => writer.write({ type: "message-start", messageId, role: "assistant", source: rootSource }),
         modelMiddleware: [
             credentialGuard(() => turnCredentials.of({ threadId: input.threadId, turnId: input.turnId })),
-            memoryOrgGuard({ session: liveAgentSession, userId: input.userId }),
+            memoryOrgGuard({ session: liveAgentSession }),
             ...(inbox === undefined ? [] : [inbox.preempt]),
         ],
         passMiddleware: [
             credentialGuard(() => turnCredentials.of({ threadId: input.threadId, turnId: input.turnId })),
-            memoryOrgGuard({ session: liveAgentSession, userId: input.userId }),
+            memoryOrgGuard({ session: liveAgentSession }),
         ],
         inboxFor: inbox === undefined ? undefined : (run) => inbox.forRun(run),
         background: inbox === undefined ? undefined : { calls: deps.background, turn: { turnId: input.turnId, threadId: input.threadId, rootSource } },

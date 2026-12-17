@@ -10,7 +10,8 @@ export const addTheMemoryModuleTables: Migration = {
             type TEXT NOT NULL CHECK (type IN ('goal', 'decision', 'constraint', 'hypothesis', 'question', 'finding', 'caveat', 'deliverable')),
             title TEXT,
             text TEXT NOT NULL,
-            verdict TEXT CHECK (verdict IS NULL OR verdict IN ('supported', 'not_supported')),
+            verdict TEXT CONSTRAINT cortex_memory_entries_verdict_check
+                CHECK (verdict IS NULL OR (type = 'finding' AND verdict IN ('supported', 'not_supported'))),
             confidence TEXT NOT NULL CHECK (confidence IN ('high', 'medium', 'low')),
             origin TEXT NOT NULL CHECK (origin IN ('chat', 'synthesis', 'observer')),
             author_kind TEXT NOT NULL CHECK (author_kind IN ('person', 'agent')),
@@ -34,6 +35,8 @@ export const addTheMemoryModuleTables: Migration = {
             relation TEXT NOT NULL CHECK (relation IN ('supports', 'supersedes', 'refutes', 'answers', 'serves_goal', 'refines', 'drops', 'duplicates', 'from_run', 'quote_turn', 'file', 'deliverable', 'cites')),
             target TEXT NOT NULL CHECK (octet_length(btrim(target)) > 0),
             target_entry_id TEXT,
+            CONSTRAINT cortex_memory_links_external_target_length_check
+                CHECK (relation NOT IN ('file', 'deliverable', 'cites') OR octet_length(btrim(target)) <= 512),
             CHECK (
                 (relation IN ('from_run', 'quote_turn', 'file', 'deliverable', 'cites') AND target_entry_id IS NULL)
                 OR (relation NOT IN ('from_run', 'quote_turn', 'file', 'deliverable', 'cites') AND target_entry_id IS NOT NULL AND target_entry_id = target)

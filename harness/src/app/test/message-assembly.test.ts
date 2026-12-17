@@ -9,6 +9,7 @@ import { contextRecordOf, isSyntheticUserMessage } from "../../memory/ai-sdk-mes
 import type { MemoryContextRecord, MemoryPort, MemoryReadTurnInput } from "../../memory/port.js";
 import type { ThreadHistory } from "../../memory/thread-history.js";
 import { NOT_RUN_TOOL_RESULT } from "../../memory/tool-call-integrity.js";
+import { liveIdentity, turnCredentials } from "../../loop/turn-credentials.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import { reply, scriptedModel, text } from "../../testing.js";
 
@@ -592,5 +593,31 @@ describe("assembleMessages — context records", () => {
         await wrappedOrgB.doStream({ prompt: basePrompt });
         expect(JSON.stringify(scripted.calls[1]?.prompt)).not.toContain("Live Org A pref");
         expect(JSON.stringify(scripted.calls[1]?.prompt)).not.toContain("Recalled Org A pref");
+
+        // On resume, replacing credential + identity via turnCredentials.put updates liveIdentity immediately
+        // so memoryOrgGuard strips stale preferences from the opening tenant on the next model call.
+        const resumeThread = "thread-resume-tenant-swap";
+        turnCredentials.put(resumeThread, guardSessionOrgA.auth, { user: "user-1", org: "org-a" });
+        try {
+            const liveSession = {
+                ...guardSessionOrgA,
+                identity: liveIdentity(() => turnCredentials.identityOf(resumeThread) ?? { user: "user-1", org: "org-a" }),
+            };
+            const liveScripted = scriptedModel([reply([text("before-resume")]), reply([text("after-resume")])]);
+            const wrappedLive = wrapLanguageModel({
+                model: liveScripted.provider.bind({ session: liveSession, live: false }).model,
+                middleware: memoryOrgGuard({ session: liveSession }),
+            });
+
+            await wrappedLive.doStream({ prompt: basePrompt });
+            expect(JSON.stringify(liveScripted.calls[0]?.prompt)).toContain("Live Org A pref");
+
+            turnCredentials.put(resumeThread, guardSessionOrgB.auth, { user: "user-1", org: "org-b" });
+            await wrappedLive.doStream({ prompt: basePrompt });
+            expect(JSON.stringify(liveScripted.calls[1]?.prompt)).not.toContain("Live Org A pref");
+            expect(JSON.stringify(liveScripted.calls[1]?.prompt)).not.toContain("Recalled Org A pref");
+        } finally {
+            turnCredentials.drop(resumeThread);
+        }
     });
 });
