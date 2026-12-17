@@ -21,6 +21,10 @@ export const addTheMemoryModuleTables: Migration = {
             UNIQUE (analysis_id, id)
         )`.execute(db);
         await sql`CREATE INDEX IF NOT EXISTS idx_cortex_memory_entries_analysis_seq ON cortex_memory_entries (analysis_id, seq)`.execute(db);
+        await sql`CREATE INDEX IF NOT EXISTS idx_cortex_memory_entries_context_seq ON cortex_memory_entries (analysis_id, seq DESC)
+            WHERE type IN ('goal', 'constraint', 'decision')`.execute(db);
+        await sql`CREATE INDEX IF NOT EXISTS idx_cortex_memory_entries_other_seq ON cortex_memory_entries (analysis_id, seq DESC)
+            WHERE type NOT IN ('goal', 'constraint', 'decision')`.execute(db);
 
         await sql`CREATE TABLE IF NOT EXISTS cortex_memory_links (
             id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -28,10 +32,17 @@ export const addTheMemoryModuleTables: Migration = {
             source_id TEXT NOT NULL,
             relation TEXT NOT NULL CHECK (relation IN ('supports', 'supersedes', 'refutes', 'answers', 'serves_goal', 'refines', 'drops', 'duplicates', 'from_run', 'quote_turn')),
             target TEXT NOT NULL,
-            FOREIGN KEY (analysis_id, source_id) REFERENCES cortex_memory_entries (analysis_id, id) ON DELETE CASCADE
+            target_entry_id TEXT,
+            CHECK (
+                (relation IN ('from_run', 'quote_turn') AND target_entry_id IS NULL)
+                OR (relation NOT IN ('from_run', 'quote_turn') AND target_entry_id IS NOT NULL AND target_entry_id = target)
+            ),
+            UNIQUE (analysis_id, source_id, relation, target),
+            FOREIGN KEY (analysis_id, source_id) REFERENCES cortex_memory_entries (analysis_id, id) ON DELETE CASCADE,
+            FOREIGN KEY (analysis_id, target_entry_id) REFERENCES cortex_memory_entries (analysis_id, id) ON DELETE CASCADE
         )`.execute(db);
-        await sql`CREATE INDEX IF NOT EXISTS idx_cortex_memory_links_analysis_source ON cortex_memory_links (analysis_id, source_id)`.execute(db);
-        await sql`CREATE INDEX IF NOT EXISTS idx_cortex_memory_links_analysis_target ON cortex_memory_links (analysis_id, target)`.execute(db);
+        await sql`CREATE INDEX IF NOT EXISTS idx_cortex_memory_links_analysis_target_entry ON cortex_memory_links (analysis_id, target_entry_id)
+            WHERE target_entry_id IS NOT NULL`.execute(db);
 
         await sql`CREATE TABLE IF NOT EXISTS cortex_memory_embeddings (
             entry_id TEXT PRIMARY KEY,
@@ -67,8 +78,52 @@ export const addTheMemoryModuleTables: Migration = {
             org_id TEXT,
             user_id TEXT,
             entry_ids TEXT[] NOT NULL,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            CHECK (
+                (analysis_id IS NOT NULL AND org_id IS NULL AND user_id IS NULL)
+                OR (analysis_id IS NULL AND org_id IS NOT NULL AND user_id IS NOT NULL)
+            )
         )`.execute(db);
         await sql`CREATE INDEX IF NOT EXISTS idx_cortex_memory_writes_analysis ON cortex_memory_writes (analysis_id) WHERE analysis_id IS NOT NULL`.execute(db);
+
+        await sql`WITH legacy_lists AS (
+            SELECT w.analysis_id, list.type, list.items, list.run_id
+            FROM cortex_working_memory w
+            CROSS JOIN LATERAL (
+                SELECT 'constraint' AS type, w.data->'constraints' AS items, NULL::text AS run_id
+                UNION ALL
+                SELECT 'hypothesis', w.data->'hypotheses', NULL::text
+                UNION ALL
+                SELECT 'finding', f.items, f.run_id
+                FROM jsonb_each(CASE WHEN jsonb_typeof(w.data->'findings') = 'object'
+                                    THEN w.data->'findings' ELSE '{}'::jsonb END) AS f(run_id, items)
+            ) AS list
+        ), legacy_entries AS (
+            SELECT 'wm_goal_' || analysis_id AS id, analysis_id, 'goal' AS type, data->>'goal' AS text,
+                   'high' AS confidence, 'chat' AS origin, 'person' AS author_kind, NULL::text AS run_id, 0 AS position
+            FROM cortex_working_memory
+            UNION ALL
+            SELECT concat('wm_', l.type, '_', l.analysis_id, '_', l.run_id || '_', COALESCE(NULLIF(item.elem->>'id', ''), item.position::text)),
+                   l.analysis_id, l.type, item.elem->>'text',
+                   CASE WHEN l.type = 'constraint' THEN 'high' ELSE 'medium' END,
+                   CASE WHEN l.type = 'finding' THEN 'synthesis' ELSE 'chat' END,
+                   CASE WHEN l.type = 'constraint' AND item.elem->>'origin' = 'user' THEN 'person' ELSE 'agent' END,
+                   l.run_id, item.position
+            FROM legacy_lists l
+            CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(l.items) = 'array'
+                                                        THEN l.items ELSE '[]'::jsonb END) WITH ORDINALITY AS item(elem, position)
+        ), inserted AS (
+            INSERT INTO cortex_memory_entries (id, analysis_id, type, text, confidence, origin, author_kind, author_id, author_run_id)
+            SELECT e.id, e.analysis_id, e.type, e.text, e.confidence, e.origin, e.author_kind, 'legacy-working-memory', e.run_id
+            FROM legacy_entries e
+            WHERE NULLIF(btrim(e.text), '') IS NOT NULL
+              AND NOT EXISTS (SELECT FROM cortex_memory_entries existing WHERE existing.id = e.id)
+            ORDER BY e.analysis_id, e.type, e.run_id, e.position
+            ON CONFLICT DO NOTHING
+            RETURNING id, analysis_id, author_run_id
+        )
+        INSERT INTO cortex_memory_links (analysis_id, source_id, relation, target, target_entry_id)
+        SELECT analysis_id, id, 'from_run', author_run_id, NULL FROM inserted WHERE author_run_id IS NOT NULL
+        ON CONFLICT DO NOTHING`.execute(db);
     },
 };

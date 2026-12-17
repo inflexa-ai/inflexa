@@ -102,6 +102,7 @@ import { ATTR_INFLEXA_STEP_ID, stableSpan } from "../lib/otel-spans.js";
 import { recordRunCompleted, recordStepCompleted, stepOutcomeOf } from "../lib/metrics.js";
 import { describeDbError, withTransaction, type Connectable, type DbError } from "../lib/db-result.js";
 import { unwrapOrThrow } from "../lib/result.js";
+import { RunSynthesisSchema } from "../schemas/run-synthesis.js";
 import {
     countArtifactsByRuns,
     insertStepExecution,
@@ -760,10 +761,12 @@ export async function gatherStepPackage(args: { input: ExecuteAnalysisInput; ste
         ),
     );
     // A failed memory read leaves the section out: the step runs without the copy of the memory, not without a seed.
+    // `includeInactive: true` keeps refined goal ancestors so `stepMemoryFromEntries` preserves the full goal chain.
     const memoryRead = await deps.memory.recall({
         scope: { kind: "analysis", analysisId },
         query: "",
         types: ["goal", "constraint"],
+        includeInactive: true,
         limit: 50,
     });
     if (memoryRead.isErr()) {
@@ -1276,24 +1279,39 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
             });
             if (part !== null) await emitStreamPart(part);
             if (!DBOS.isInWorkflow() || (await DBOS.patch("memory-run-fold"))) {
-                await DBOS.runStep(
-                    async () => {
-                        const folded = await deps.memory.write({
-                            scope: { kind: "analysis", analysisId: input.analysisId },
-                            draft: { kind: "run-ended", runId },
-                            author: { kind: "agent", id: RUN_AGENT_ID, runId },
-                            callKey: `run-fold:${runId}`,
-                            session: input.runSession,
-                        });
-                        if (folded.isErr()) {
-                            const reason = folded.error.type === "memory_access_denied" ? folded.error.reason : describeDbError(folded.error);
-                            logger.warn("run synthesis memory fold failed", { runId, reason });
-                        } else if (!folded.value.accepted) {
-                            logger.warn("run synthesis memory fold rejected", { runId, code: folded.value.code, reason: folded.value.reason });
-                        }
-                    },
-                    { name: "memory.fold-run-synthesis" },
-                );
+                const validatedSynthesis = part === null ? undefined : RunSynthesisSchema.safeParse(part);
+                try {
+                    await DBOS.runStep(
+                        async () => {
+                            const folded = await deps.memory.write({
+                                scope: { kind: "analysis", analysisId: input.analysisId },
+                                draft: {
+                                    kind: "run-ended",
+                                    runId,
+                                    synthesis: validatedSynthesis?.success ? validatedSynthesis.data : undefined,
+                                },
+                                author: { kind: "agent", id: RUN_AGENT_ID, runId },
+                                callKey: `run-fold:${runId}`,
+                                session: input.runSession,
+                            });
+                            if (folded.isErr()) {
+                                // Throw inside the step so DBOS retries transient DB failures instead of checkpointing success.
+                                if (folded.error.type === "memory_access_denied") {
+                                    logger.warn("run synthesis memory fold denied", { runId, reason: folded.error.reason });
+                                    return;
+                                }
+                                throw new Error(describeDbError(folded.error));
+                            }
+                            if (!folded.value.accepted) {
+                                logger.warn("run synthesis memory fold rejected", { runId, code: folded.value.code, reason: folded.value.reason });
+                            }
+                        },
+                        { name: "memory.fold-run-synthesis", retriesAllowed: true, maxAttempts: 3, intervalSeconds: 1, backoffRate: 2 },
+                    );
+                } catch (cause) {
+                    // After step retries exhaust, log and preserve the completed run outcome.
+                    logger.warn("run synthesis memory fold failed after retries", { runId, ...logger.errorFields(cause) });
+                }
             }
         } else {
             const status = ended.summaries ? "skipped_blocker" : "skipped_no_summaries";

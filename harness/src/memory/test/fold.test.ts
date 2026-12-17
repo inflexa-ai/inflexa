@@ -158,4 +158,41 @@ describe("foldRunSynthesis", () => {
         expect(drafts.filter((d) => d.type === "caveat")).toHaveLength(4);
         expect(drafts.filter((d) => d.type === "question")).toHaveLength(0);
     });
+
+    it("blocks synthesis findings from superseding, refuting, or duplicating an adopted goal", async () => {
+        const model = scriptedModel([
+            reply([
+                text(
+                    JSON.stringify({
+                        findings: [
+                            { k: 0, relation: "supersedes", target: "G1", supports: ["Q1"], answers: [], serves_goal: "G1" },
+                            { k: 1, relation: "refutes", target: "G1", supports: [], answers: [], serves_goal: null },
+                        ],
+                        open_questions: [],
+                        answered_questions: [],
+                    }),
+                ),
+            ]),
+        ]);
+
+        let next = 1;
+        const drafts = await foldRunSynthesis(
+            { observer: { provider: model.provider, model: "small-1" }, newId: () => `S${next++}` },
+            {
+                runId: "run-2",
+                synthesis,
+                activeEntries: deriveEntries(existing),
+                author: { kind: "agent", id: "runner", runId: "run-2" },
+                session,
+            },
+        );
+
+        const findings = drafts.filter((d) => d.type === "finding");
+        // Neither `supersedes G1`, `refutes G1`, nor `supports Q1` may survive; only `from_run` and `serves_goal G1`.
+        expect(findings[0]?.links).toEqual([
+            { relation: "from_run", target: "run-2" },
+            { relation: "serves_goal", target: "G1" },
+        ]);
+        expect(findings[1]?.links).toEqual([{ relation: "from_run", target: "run-2" }]);
+    });
 });

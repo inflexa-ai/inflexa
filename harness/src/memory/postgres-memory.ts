@@ -26,17 +26,21 @@ import { foldRunSynthesis } from "./fold.js";
 import {
     appendAnalysisEntries,
     appendUserPreference,
+    appendUserPreferences,
     loadAnalysisEntries,
     loadUserPreferences,
+    readMemoryWriteReplay,
     scoreMemoryEmbeddings,
     upsertMemoryEmbeddings,
     type NewAnalysisEntryRow,
 } from "./postgres-store.js";
 import type {
     AboutMeView,
+    AnalysisEntryDraft,
     AnalysisRecallHit,
     CatchingUpView,
     EvidenceView,
+    MemoryAuthor,
     MemoryEntryWithState,
     MemoryPort,
     MemoryPortError,
@@ -47,6 +51,7 @@ import type {
     MemoryRecallResult,
     MemoryView,
     MemoryWriteInput,
+    MemoryWriteRejected,
     MemoryWriteResult,
     UserPreference,
 } from "./port.js";
@@ -111,12 +116,13 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
         analysisId: string,
         query: string,
         limit: number,
+        eligibleEntryIds: readonly string[],
         session: AgentSession | undefined,
     ): Promise<ReadonlyMap<string, number>> {
-        if (deps.embedding === undefined || session === undefined || query.trim().length === 0) return new Map();
+        if (deps.embedding === undefined || session === undefined || query.trim().length === 0 || eligibleEntryIds.length === 0) return new Map();
         const embedded = await deps.embedding.embed([query], session);
         if (embedded.isErr() || embedded.value[0] === undefined) return new Map();
-        const scored = await scoreMemoryEmbeddings(deps.pool, analysisId, embedded.value[0], Math.max(limit * 4, 20));
+        const scored = await scoreMemoryEmbeddings(deps.pool, analysisId, embedded.value[0], Math.max(limit * 4, 20), eligibleEntryIds);
         if (scored.isErr()) return new Map();
         return scored.value;
     }
@@ -142,10 +148,11 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
 
         const trimmedQuery = args.query.trim();
         if (trimmedQuery.length === 0) {
-            return candidates.slice(0, args.limit).map((entry) => ({ entry, score: 1 }));
+            return candidates.slice(-args.limit).map((entry) => ({ entry, score: 1 }));
         }
 
-        const vectorScores = await bestEffortVectorScores(args.analysisId, trimmedQuery, args.limit, args.session);
+        const eligibleEntryIds = candidates.map((entry) => entry.id);
+        const vectorScores = await bestEffortVectorScores(args.analysisId, trimmedQuery, args.limit, eligibleEntryIds, args.session);
         const scored: AnalysisRecallHit[] = [];
         for (const entry of candidates) {
             const candidateText = entry.title !== undefined ? `${entry.title} ${entry.text}` : entry.text;
@@ -159,10 +166,89 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
         return scored.slice(0, args.limit);
     }
 
+    function buildEntryRow(item: Omit<AnalysisEntryDraft, "kind">, author: MemoryAuthor): Result<NewAnalysisEntryRow, MemoryWriteRejected> {
+        const text = item.text.trim();
+        if (text.length === 0) {
+            return err({ accepted: false, code: "empty_text", reason: "Entry text is empty; nothing was recorded." });
+        }
+        if (text.length > MAX_ENTRY_CHARS) {
+            return err({
+                accepted: false,
+                code: "text_too_long",
+                reason: `Entry text is ${text.length} characters; the cap is ${MAX_ENTRY_CHARS}. Shorten it and retry.`,
+            });
+        }
+        const links = item.links ?? [];
+        if (item.type === "goal" && !links.some((link) => link.relation === "quote_turn" && link.target.trim().length > 0)) {
+            return err({
+                accepted: false,
+                code: "goal_requires_quote_turn",
+                reason:
+                    "A goal entry MUST carry a `quote_turn` link referencing a person turn that stated or accepted the goal. " +
+                    "Quote the user's words that adopt the goal; do not adopt a goal on your own.",
+            });
+        }
+        const origin = item.origin ?? "chat";
+        const confidence = item.confidence ?? (item.type === "goal" || item.type === "decision" || item.type === "constraint" ? "high" : "medium");
+        return ok({
+            id: mintId(),
+            type: item.type,
+            title: item.title?.trim() || undefined,
+            text,
+            confidence,
+            origin,
+            author,
+            links,
+        });
+    }
+
+    async function writeAnalysisEntryRows(args: {
+        readonly analysisId: string;
+        readonly rows: readonly NewAnalysisEntryRow[];
+        readonly callKey?: string;
+        readonly session?: AgentSession;
+    }): Promise<Result<MemoryWriteResult, MemoryPortError>> {
+        if (args.rows.length === 0) {
+            return ok({ accepted: true, entryIds: [] });
+        }
+        const appended = await appendAnalysisEntries(deps.pool, {
+            analysisId: args.analysisId,
+            entries: args.rows,
+            callKey: args.callKey,
+            validateRunIds: args.rows.some((row) => row.origin === "chat"),
+        });
+        if (appended.isErr()) return err(appended.error);
+        if (appended.value.kind === "unknown_link_target") {
+            return ok({
+                accepted: false,
+                code: "unknown_link_target",
+                reason: `Unknown entry id "${appended.value.target}" in this analysis. Copy an existing entry id from memory or recall_memory.`,
+            });
+        }
+        if (appended.value.kind === "invalid_quote_turn") {
+            return ok({
+                accepted: false,
+                code: "invalid_quote_turn",
+                reason: `Citation "${appended.value.target}" does not match a genuine user message in this analysis.`,
+            });
+        }
+        if (appended.value.kind === "unknown_run") {
+            return ok({
+                accepted: false,
+                code: "unknown_run",
+                reason: `Unknown runId "${appended.value.runId}" — this analysis has no such run. Call inspect_run to list valid run ids.`,
+            });
+        }
+        if (!appended.value.replayed) {
+            await bestEffortEmbedEntries(args.analysisId, args.rows, args.session);
+        }
+        return ok({ accepted: true, entryIds: appended.value.entryIds });
+    }
+
     async function writeImpl(input: MemoryWriteInput): Promise<Result<MemoryWriteResult, MemoryPortError>> {
         const { scope, draft, author, callKey, session } = input;
 
-        if (draft.kind === "preference") {
+        if (draft.kind === "preference" || draft.kind === "preferences") {
             if (scope.kind !== "user") {
                 return ok({ accepted: false, code: "invalid_scope", reason: "A user preference write requires a user scope with orgId and userId." });
             }
@@ -174,28 +260,74 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
             if (userId.length === 0) {
                 return ok({ accepted: false, code: "invalid_scope", reason: "User preference memory requires a non-empty user id." });
             }
-            const text = draft.text.trim();
-            if (text.length === 0) {
-                return ok({ accepted: false, code: "empty_text", reason: "Preference text is empty; nothing was recorded." });
+
+            if (draft.kind === "preference") {
+                const text = draft.text.trim();
+                if (text.length === 0) {
+                    return ok({ accepted: false, code: "empty_text", reason: "Preference text is empty; nothing was recorded." });
+                }
+                if (text.length > MAX_ENTRY_CHARS) {
+                    return ok({
+                        accepted: false,
+                        code: "text_too_long",
+                        reason: `Preference text is ${text.length} characters; the cap is ${MAX_ENTRY_CHARS}. Shorten it and retry.`,
+                    });
+                }
+                const written = await appendUserPreference(deps.pool, {
+                    id: mintId(),
+                    orgId,
+                    userId,
+                    text,
+                    source: draft.source ?? "observed",
+                    author,
+                    supersedes: draft.supersedes,
+                    drops: draft.drops,
+                    callKey,
+                });
+                if (written.isErr()) return err(written.error);
+                if (written.value.kind === "unknown_target") {
+                    return ok({
+                        accepted: false,
+                        code: "unknown_link_target",
+                        reason: `No preference "${written.value.target}" exists for this user in this organization.`,
+                    });
+                }
+                return ok({ accepted: true, entryIds: [written.value.id] });
             }
-            if (text.length > MAX_ENTRY_CHARS) {
-                return ok({
-                    accepted: false,
-                    code: "text_too_long",
-                    reason: `Preference text is ${text.length} characters; the cap is ${MAX_ENTRY_CHARS}. Shorten it and retry.`,
+
+            if (draft.items.length === 0) {
+                return ok({ accepted: true, entryIds: [] });
+            }
+            const items: {
+                readonly id: string;
+                readonly text: string;
+                readonly source: "stated" | "observed";
+                readonly author: MemoryAuthor;
+                readonly supersedes?: string;
+                readonly drops?: string;
+            }[] = [];
+            for (const item of draft.items) {
+                const text = item.text.trim();
+                if (text.length === 0) {
+                    return ok({ accepted: false, code: "empty_text", reason: "Preference text is empty; nothing was recorded." });
+                }
+                if (text.length > MAX_ENTRY_CHARS) {
+                    return ok({
+                        accepted: false,
+                        code: "text_too_long",
+                        reason: `Preference text is ${text.length} characters; the cap is ${MAX_ENTRY_CHARS}. Shorten it and retry.`,
+                    });
+                }
+                items.push({
+                    id: mintId(),
+                    text,
+                    source: item.source ?? "observed",
+                    author,
+                    supersedes: item.supersedes,
+                    drops: item.drops,
                 });
             }
-            const written = await appendUserPreference(deps.pool, {
-                id: mintId(),
-                orgId,
-                userId,
-                text,
-                source: draft.source ?? "observed",
-                author,
-                supersedes: draft.supersedes,
-                drops: draft.drops,
-                callKey,
-            });
+            const written = await appendUserPreferences(deps.pool, { orgId, userId, items, callKey });
             if (written.isErr()) return err(written.error);
             if (written.value.kind === "unknown_target") {
                 return ok({
@@ -204,7 +336,7 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
                     reason: `No preference "${written.value.target}" exists for this user in this organization.`,
                 });
             }
-            return ok({ accepted: true, entryIds: [written.value.id] });
+            return ok({ accepted: true, entryIds: written.value.ids });
         }
 
         if (scope.kind !== "analysis") {
@@ -212,93 +344,62 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
         }
 
         if (draft.kind === "entry") {
-            const text = draft.text.trim();
-            if (text.length === 0) {
-                return ok({ accepted: false, code: "empty_text", reason: "Entry text is empty; nothing was recorded." });
-            }
-            if (text.length > MAX_ENTRY_CHARS) {
-                return ok({
-                    accepted: false,
-                    code: "text_too_long",
-                    reason: `Entry text is ${text.length} characters; the cap is ${MAX_ENTRY_CHARS}. Shorten it and retry.`,
-                });
-            }
-            const links = draft.links ?? [];
-            if (draft.type === "goal" && !links.some((link) => link.relation === "quote_turn" && link.target.trim().length > 0)) {
-                return ok({
-                    accepted: false,
-                    code: "goal_requires_quote_turn",
-                    reason:
-                        "A goal entry MUST carry a `quote_turn` link referencing a person turn that stated or accepted the goal. " +
-                        "Quote the user's words that adopt the goal; do not adopt a goal on your own.",
-                });
-            }
-            const origin = draft.origin ?? "chat";
-            const confidence = draft.confidence ?? (draft.type === "goal" || draft.type === "decision" || draft.type === "constraint" ? "high" : "medium");
-            const row: NewAnalysisEntryRow = {
-                id: mintId(),
-                type: draft.type,
-                title: draft.title?.trim() || undefined,
-                text,
-                confidence,
-                origin,
-                author,
-                links,
-            };
-            const appended = await appendAnalysisEntries(deps.pool, {
+            const built = buildEntryRow(draft, author);
+            if (built.isErr()) return ok(built.error);
+            return writeAnalysisEntryRows({
                 analysisId: scope.analysisId,
-                entries: [row],
+                rows: [built.value],
                 callKey,
-                validateRunIds: origin === "chat",
+                session,
             });
-            if (appended.isErr()) return err(appended.error);
-            if (appended.value.kind === "unknown_link_target") {
-                return ok({
-                    accepted: false,
-                    code: "unknown_link_target",
-                    reason: `Unknown entry id "${appended.value.target}" in this analysis. Copy an existing entry id from memory or recall_memory.`,
-                });
-            }
-            if (appended.value.kind === "invalid_quote_turn") {
-                return ok({
-                    accepted: false,
-                    code: "invalid_quote_turn",
-                    reason: `Citation "${appended.value.target}" does not match a genuine user message in this analysis.`,
-                });
-            }
-            if (appended.value.kind === "unknown_run") {
-                return ok({
-                    accepted: false,
-                    code: "unknown_run",
-                    reason: `Unknown runId "${appended.value.runId}" — this analysis has no such run. Call inspect_run to list valid run ids.`,
-                });
-            }
-            if (!appended.value.replayed) {
-                await bestEffortEmbedEntries(scope.analysisId, [row], session);
-            }
-            return ok({ accepted: true, entryIds: appended.value.entryIds });
         }
 
-        // `run-ended`: read synthesis.json, fold against active entries, persist idempotently.
-        if (deps.resolveWorkspaceRoot === undefined) {
-            logger.warn("run-ended fold skipped: no resolveWorkspaceRoot configured", { analysisId: scope.analysisId, runId: draft.runId });
-            return ok({ accepted: true, entryIds: [] });
+        if (draft.kind === "entries") {
+            const rows: NewAnalysisEntryRow[] = [];
+            for (const item of draft.items) {
+                const built = buildEntryRow(item, author);
+                if (built.isErr()) return ok(built.error);
+                rows.push(built.value);
+            }
+            return writeAnalysisEntryRows({
+                analysisId: scope.analysisId,
+                rows,
+                callKey,
+                session,
+            });
         }
-        const workspaceRoot = await deps.resolveWorkspaceRoot(scope.analysisId);
-        const rawSynthesis = await readSynthesisText({ workspaceRoot, runId: draft.runId });
-        if (rawSynthesis === undefined) {
-            return ok({ accepted: true, entryIds: [] });
+
+        // `run-ended`: short-circuit already-folded runs before calling the fold LLM, then fold synthesis and persist idempotently.
+        const foldKey = callKey ?? `run-fold:${draft.runId}`;
+        const replay = await readMemoryWriteReplay(deps.pool, { analysisId: scope.analysisId, callKey: foldKey });
+        if (replay.isErr()) return err(replay.error);
+        if (replay.value !== null) {
+            return ok({ accepted: true, entryIds: replay.value });
         }
-        let parsed: ReturnType<typeof safeParseJsonAs<import("../schemas/run-synthesis.js").RunSynthesis>>;
-        try {
-            parsed = safeParseJsonAs(rawSynthesis, RunSynthesisSchema);
-        } catch {
-            logger.warn("run-ended fold skipped: synthesis.json is not valid JSON", { analysisId: scope.analysisId, runId: draft.runId });
-            return ok({ accepted: true, entryIds: [] });
-        }
-        if (!parsed.success) {
-            logger.warn("run-ended fold skipped: synthesis.json failed schema validation", { analysisId: scope.analysisId, runId: draft.runId });
-            return ok({ accepted: true, entryIds: [] });
+
+        let synthesis = draft.synthesis;
+        if (synthesis === undefined) {
+            if (deps.resolveWorkspaceRoot === undefined) {
+                logger.warn("run-ended fold skipped: no resolveWorkspaceRoot configured", { analysisId: scope.analysisId, runId: draft.runId });
+                return ok({ accepted: true, entryIds: [] });
+            }
+            const workspaceRoot = await deps.resolveWorkspaceRoot(scope.analysisId);
+            const rawSynthesis = await readSynthesisText({ workspaceRoot, runId: draft.runId });
+            if (rawSynthesis === undefined) {
+                return ok({ accepted: true, entryIds: [] });
+            }
+            let parsed: ReturnType<typeof safeParseJsonAs<import("../schemas/run-synthesis.js").RunSynthesis>>;
+            try {
+                parsed = safeParseJsonAs(rawSynthesis, RunSynthesisSchema);
+            } catch {
+                logger.warn("run-ended fold skipped: synthesis.json is not valid JSON", { analysisId: scope.analysisId, runId: draft.runId });
+                return ok({ accepted: true, entryIds: [] });
+            }
+            if (!parsed.success) {
+                logger.warn("run-ended fold skipped: synthesis.json failed schema validation", { analysisId: scope.analysisId, runId: draft.runId });
+                return ok({ accepted: true, entryIds: [] });
+            }
+            synthesis = parsed.data;
         }
 
         const existing = await loadAnalysisEntries(deps.pool, scope.analysisId);
@@ -308,7 +409,7 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
             { observer: deps.observer, usageRecorder: deps.usageRecorder, logger: deps.logger, newId: mintId },
             {
                 runId: draft.runId,
-                synthesis: parsed.data,
+                synthesis,
                 activeEntries,
                 author,
                 session,
@@ -319,7 +420,7 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
         const appended = await appendAnalysisEntries(deps.pool, {
             analysisId: scope.analysisId,
             entries: folded,
-            callKey: callKey ?? `run-fold:${draft.runId}`,
+            callKey: foldKey,
             validateRunIds: false,
         });
         if (appended.isErr()) return err(appended.error);
@@ -359,16 +460,13 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
 
         if (input.fresh) {
             let preferences: UserPreference[] = [];
-            if (input.orgId !== undefined && input.orgId.trim().length > 0) {
-                const loadedPrefs = await loadUserPreferences(deps.pool, input.orgId.trim(), input.userId);
+            const orgId = input.orgId?.trim();
+            if (orgId !== undefined && orgId.length > 0) {
+                const loadedPrefs = await loadUserPreferences(deps.pool, orgId, input.userId);
                 if (loadedPrefs.isErr()) return err(loadedPrefs.error);
                 preferences = loadedPrefs.value;
             }
-            const recallPool = derived.filter(
-                (entry) => entry.type !== "goal" && entry.type !== "constraint" && entry.type !== "decision" && entry.type !== "caveat",
-            );
-            const recalled = await recallOlder(recallPool);
-            const card = renderMemoryCard({ entries: derived, preferences, recalled });
+            const card = renderMemoryCard({ entries: derived, preferences, orgId });
             return ok({ records: [card], cursor: card.cursor });
         }
 
@@ -444,6 +542,13 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
                 userId: input.scope.userId,
                 preferences: preferences.filter((pref) => pref.active),
             }));
+        }
+
+        if (input.viewer.userId.trim().length === 0) {
+            return errAsync({
+                type: "memory_access_denied",
+                reason: "Analysis memory views require a non-empty viewer userId.",
+            });
         }
 
         return loadAnalysisEntries(deps.pool, input.scope.analysisId).map((entries): MemoryView => {

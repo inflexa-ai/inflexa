@@ -75,6 +75,9 @@ export const MEMORY_CURSOR_KEY = "memoryCursor";
 /** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds the entry ids already rendered in the current view. */
 export const MEMORY_SEEN_IDS_KEY = "memorySeenIds";
 
+/** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds the organization id whose preferences were rendered into a `memory-card`. */
+export const MEMORY_ORG_ID_KEY = "memoryOrgId";
+
 const CONTEXT_KINDS = ["analysis-context", "project-map", "agent-roster", "working-memory", "memory-card", "memory-delta"] as const;
 
 const ContextKindSchema = z.enum(CONTEXT_KINDS);
@@ -85,6 +88,7 @@ export type ContextKind = (typeof CONTEXT_KINDS)[number];
 export type ContextRecordMeta = {
     readonly memoryCursor?: number;
     readonly seenEntryIds?: readonly string[];
+    readonly memoryOrgId?: string;
 };
 
 /**
@@ -96,6 +100,7 @@ export function contextRecordMessage(kind: ContextKind, text: string, meta?: Con
     const harness: Record<string, JSONValue> = { [SYNTHETIC_MESSAGE_KEY]: true, [CONTEXT_KIND_KEY]: kind, [CONTEXT_HASH_KEY]: hash };
     if (meta?.memoryCursor !== undefined) harness[MEMORY_CURSOR_KEY] = meta.memoryCursor;
     if (meta?.seenEntryIds !== undefined && meta.seenEntryIds.length > 0) harness[MEMORY_SEEN_IDS_KEY] = [...meta.seenEntryIds];
+    if (meta?.memoryOrgId !== undefined && meta.memoryOrgId.trim().length > 0) harness[MEMORY_ORG_ID_KEY] = meta.memoryOrgId.trim();
     return {
         role: "user",
         content: text,
@@ -104,9 +109,15 @@ export function contextRecordMessage(kind: ContextKind, text: string, meta?: Con
 }
 
 /** The kind, hash, and optional memory cursor metadata of a context record, or `undefined` for a message that is no record. */
-export function contextRecordOf(
-    message: ModelMessage,
-): { readonly kind: ContextKind; readonly hash: string; readonly memoryCursor?: number; readonly seenEntryIds?: readonly string[] } | undefined {
+export function contextRecordOf(message: ModelMessage):
+    | {
+          readonly kind: ContextKind;
+          readonly hash: string;
+          readonly memoryCursor?: number;
+          readonly seenEntryIds?: readonly string[];
+          readonly memoryOrgId?: string;
+      }
+    | undefined {
     const harness = message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE];
     const kind = ContextKindSchema.safeParse(harness?.[CONTEXT_KIND_KEY]);
     const hash = harness?.[CONTEXT_HASH_KEY];
@@ -114,12 +125,15 @@ export function contextRecordOf(
     const rawCursor = harness?.[MEMORY_CURSOR_KEY];
     const memoryCursor = typeof rawCursor === "number" && Number.isFinite(rawCursor) ? rawCursor : undefined;
     const parsedSeen = z.array(z.string()).safeParse(harness?.[MEMORY_SEEN_IDS_KEY]);
-    const record: { kind: ContextKind; hash: string; memoryCursor?: number; seenEntryIds?: readonly string[] } = {
+    const rawOrgId = harness?.[MEMORY_ORG_ID_KEY];
+    const memoryOrgId = typeof rawOrgId === "string" && rawOrgId.trim().length > 0 ? rawOrgId.trim() : undefined;
+    const record: { kind: ContextKind; hash: string; memoryCursor?: number; seenEntryIds?: readonly string[]; memoryOrgId?: string } = {
         kind: kind.data,
         hash,
     };
     if (memoryCursor !== undefined) record.memoryCursor = memoryCursor;
     if (parsedSeen.success) record.seenEntryIds = parsedSeen.data;
+    if (memoryOrgId !== undefined) record.memoryOrgId = memoryOrgId;
     return record;
 }
 

@@ -118,6 +118,17 @@ describe("remember and recall_memory tools", () => {
         expect(recalled.hits).toHaveLength(1);
         expect(recalled.hits[0]?.entry.text).toBe("Map resistance drivers in cohort A");
         expect(recalled.hits[0]?.entry.type).toBe("goal");
+        // Conversation tool calls always record agent authorship even when origin='user' is passed.
+        expect(recalled.hits[0]?.entry.author.kind).toBe("agent");
+
+        // Raw `quote_turn` in caller-supplied `links` is rejected by schema validation so the model cannot bypass `quote`.
+        const rawQuoteLink = remember.inputSchema.safeParse({
+            scope: "analysis",
+            type: "goal",
+            text: "Bypassed goal",
+            links: [{ relation: "quote_turn", target: `${THREAD_ID}:1` }],
+        });
+        expect(rawQuoteLink.success).toBe(false);
     });
 
     it("fails closed on user preference writes and recall when resolveOrgId is unbound, and succeeds when bound", async () => {

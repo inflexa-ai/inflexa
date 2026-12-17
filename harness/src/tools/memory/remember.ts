@@ -17,22 +17,18 @@ import { z } from "zod";
 import { analysisScopeOf } from "../../auth/types.js";
 import type { DbError } from "../../lib/db-result.js";
 import { toThrowable } from "../../lib/result.js";
-import {
-    MEMORY_CONFIDENCES,
-    MEMORY_ENTRY_TYPES,
-    MEMORY_LINK_RELATIONS,
-    resolveOrgIdOf,
-    type MemoryLink,
-    type MemoryPort,
-    type ResolveOrgId,
-} from "../../memory/port.js";
+import { MEMORY_CONFIDENCES, MEMORY_ENTRY_TYPES, resolveOrgIdOf, type MemoryLink, type MemoryPort, type ResolveOrgId } from "../../memory/port.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 import { durableStepKey } from "../workspace/edit-file.js";
 
 export const MAX_MEMORY_ENTRY_CHARS = 4_000;
 
+// `quote_turn` is excluded from caller-supplied links; the tool constructs verified
+// `quote_turn` links exclusively from `quote` matched against genuine user messages.
+const TOOL_LINK_RELATIONS = ["supports", "supersedes", "refutes", "answers", "serves_goal", "refines", "drops", "duplicates", "from_run"] as const;
+
 const LinkSchema = z.object({
-    relation: z.enum(MEMORY_LINK_RELATIONS),
+    relation: z.enum(TOOL_LINK_RELATIONS),
     target: z.string().min(1),
 });
 
@@ -137,10 +133,9 @@ export function createRememberTool(deps: RememberToolDeps): Tool<Input, Remember
         describeCall: (input) => (input.scope === "user" ? "remember user preference" : `remember ${input.type ?? "entry"}`),
         execute: async (input, ctx): Promise<Result<RememberOutput, ToolError>> => {
             const scope = analysisScopeOf(ctx.session.scope);
-            const author =
-                input.origin === "user"
-                    ? { kind: "person" as const, id: ctx.session.identity.user, chatId: scope.threadId }
-                    : { kind: "agent" as const, id: ctx.session.provenance.agentId, chatId: scope.threadId };
+            // A tool call from the conversation agent always carries agent authorship —
+            // the model cannot self-assign `person` authority to confirm or refute claims.
+            const author = { kind: "agent" as const, id: ctx.session.provenance.agentId, chatId: scope.threadId };
 
             if (input.scope === "user") {
                 const orgId = await resolveOrgIdOf(deps.resolveOrgId, ctx.session);

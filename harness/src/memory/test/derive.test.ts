@@ -2,7 +2,14 @@ import { describe, expect, it } from "bun:test";
 
 import type { MemoryEntry, UserPreference } from "../port.js";
 import { buildCatchingUpView, buildEvidenceView, deriveEntries, goalChainOf, lexicalRelevanceScore, stepMemoryFromEntries } from "../derive.js";
-import { MEMORY_CARD_MAX_CHARS, MEMORY_DELTA_MAX_CHARS, renderMemoryCard, renderMemoryDelta, renderReportMemorySeed } from "../render.js";
+import {
+    MEMORY_CARD_MAX_CHARS,
+    MEMORY_DELTA_MAX_CHARS,
+    renderMemoryCard,
+    renderMemoryDelta,
+    renderReportMemorySeed,
+    stripPreferencesFromCard,
+} from "../render.js";
 
 function entry(overrides: Partial<MemoryEntry> & { id: string; seq: number; type: MemoryEntry["type"]; text: string }): MemoryEntry {
     return {
@@ -265,6 +272,62 @@ describe("deriveEntries — state, confidence, refutes, confirmation", () => {
             at: g2.at,
         });
     });
+
+    it("goalChainOf stops at non-goal or low-confidence ancestors instead of promoting them into the root goal", () => {
+        const lowParent = entry({
+            id: "G0",
+            seq: 1,
+            type: "goal",
+            text: "Unverified low-confidence goal",
+            confidence: "low",
+            links: [{ relation: "quote_turn", target: "chat-1:0" }],
+        });
+        const activeChild = entry({
+            id: "G1",
+            seq: 2,
+            type: "goal",
+            text: "Verified active goal",
+            confidence: "high",
+            links: [
+                { relation: "quote_turn", target: "chat-1:2" },
+                { relation: "refines", target: "G0" },
+            ],
+        });
+        const findingParent = entry({
+            id: "F0",
+            seq: 3,
+            type: "finding",
+            text: "Some finding text",
+            confidence: "high",
+        });
+        const goalRefiningFinding = entry({
+            id: "G2",
+            seq: 4,
+            type: "goal",
+            text: "Independent goal",
+            confidence: "high",
+            links: [
+                { relation: "quote_turn", target: "chat-1:4" },
+                { relation: "refines", target: "F0" },
+            ],
+        });
+
+        const derived = deriveEntries([lowParent, activeChild, findingParent, goalRefiningFinding]);
+        const g1 = derived.find((e) => e.id === "G1");
+        const g2 = derived.find((e) => e.id === "G2");
+        if (g1 === undefined || g2 === undefined) throw new Error("missing derived goals");
+
+        expect(goalChainOf(g1, derived)).toMatchObject({
+            rootId: "G1",
+            rootText: "Verified active goal",
+            refined: false,
+        });
+        expect(goalChainOf(g2, derived)).toMatchObject({
+            rootId: "G2",
+            rootText: "Independent goal",
+            refined: false,
+        });
+    });
 });
 
 describe("read views — Evidence and Catching up", () => {
@@ -338,7 +401,9 @@ describe("renderMemoryCard and renderMemoryDelta — bounds, seen tracking, curs
         const card = renderMemoryCard({
             entries,
             preferences: [pref({ id: "P1", seq: 1, text: "Use Vancouver citations" })],
+            orgId: "org-1",
         });
+        expect(card.orgId).toBe("org-1");
         expect(card.text).toContain("[Analysis memory]");
         expect(card.text).toContain("Use Vancouver citations");
         expect(card.text).toContain("Explore dataset — now: Build classifier");
@@ -347,6 +412,12 @@ describe("renderMemoryCard and renderMemoryDelta — bounds, seen tracking, curs
         expect(card.seenEntryIds).toEqual(["G2", "C1"]);
         expect(card.cursor).toBe(4);
         expect(card.text.length).toBeLessThanOrEqual(MEMORY_CARD_MAX_CHARS);
+
+        const stripped = stripPreferencesFromCard(card.text);
+        expect(stripped).not.toContain("Use Vancouver citations");
+        expect(stripped).not.toContain("Your preferences:");
+        expect(stripped).toContain("Explore dataset — now: Build classifier");
+        expect(stripped).toContain("Use FDR < 0.05");
     });
 
     it("delta omits same-chat entries, low-confidence, caveats, and duplicates; returns null when empty", () => {
@@ -414,18 +485,28 @@ describe("renderMemoryCard and renderMemoryDelta — bounds, seen tracking, curs
         expect(second.cursor).toBeGreaterThan(first.cursor);
     });
 
-    it("stepMemoryFromEntries maps person constraints to user and agent constraints to agent", () => {
+    it("stepMemoryFromEntries maps person or quote_turn-cited constraints to user and uncited agent constraints to agent", () => {
         const entries = deriveEntries([
             entry({ id: "G1", seq: 1, type: "goal", text: "Root goal", confidence: "high", links: [{ relation: "quote_turn", target: "c:0" }] }),
             entry({ id: "C1", seq: 2, type: "constraint", text: "Person rule", confidence: "high", author: { kind: "person", id: "u1" } }),
-            entry({ id: "C2", seq: 3, type: "constraint", text: "Agent rule", confidence: "high", author: { kind: "agent", id: "conversation-agent" } }),
-            entry({ id: "F1", seq: 4, type: "finding", text: "Finding omitted from step seed", confidence: "high" }),
+            entry({
+                id: "C1b",
+                seq: 3,
+                type: "constraint",
+                text: "Quoted rule",
+                confidence: "high",
+                author: { kind: "agent", id: "conversation-agent" },
+                links: [{ relation: "quote_turn", target: "c:1" }],
+            }),
+            entry({ id: "C2", seq: 4, type: "constraint", text: "Agent rule", confidence: "high", author: { kind: "agent", id: "conversation-agent" } }),
+            entry({ id: "F1", seq: 5, type: "finding", text: "Finding omitted from step seed", confidence: "high" }),
         ]);
 
         const stepMem = stepMemoryFromEntries(entries);
         expect(stepMem.goal).toBe("Root goal");
         expect(stepMem.constraints).toEqual([
             { text: "Person rule", origin: "user" },
+            { text: "Quoted rule", origin: "user" },
             { text: "Agent rule", origin: "agent" },
         ]);
     });

@@ -24,7 +24,7 @@ The harness MUST declare one `MemoryPort` interface with four operations: `write
 
 ### Requirement: User preferences are strictly isolated by organization
 
-User preferences MUST live in the `user` scope keyed by `(orgId, userId)`. Every write, recall, turn read, and `about-me` view read MUST filter by both `orgId` and `userId` and MUST never return or link rows belonging to another organization or user. When `resolveOrgId` is unbound or returns no organization id, user-scope reads MUST return empty and user-scope writes MUST be refused with `org_required`.
+User preferences MUST live in the `user` scope keyed by `(orgId, userId)`. Every write, recall, turn read, and `about-me` view read MUST filter by both `orgId` and `userId` and MUST never cross organizations or users. When `resolveOrgId` is unbound or empty, user-scope reads MUST return empty and writes MUST reject with `org_required`. Replayed `memory-card` messages MUST strip `Your preferences:` when the live `orgId` differs.
 
 #### Scenario: Preferences never cross organizations
 
@@ -71,7 +71,7 @@ Link relations MUST be `supports`, `supersedes`, `refutes`, `answers`, `serves_g
 
 ### Requirement: Goal writes require a person turn citation
 
-A `goal` entry MUST carry a `quote_turn` link (`<threadId>:<seq>`) referencing an existing genuine person (`user`, non-synthetic) message in a thread belonging to the same analysis. A `goal` write missing `quote_turn` MUST be rejected with `goal_requires_quote_turn`, and any `quote_turn` citing a nonexistent, cross-analysis, or non-person message MUST be rejected with `invalid_quote_turn`.
+A `goal` entry MUST carry a `quote_turn` link (`<threadId>:msg:<messageId>` or `<threadId>:<seq>`) referencing an existing genuine person (`user`, non-synthetic) message in a thread belonging to the same analysis. A `goal` write missing `quote_turn` MUST be rejected with `goal_requires_quote_turn`, and any `quote_turn` citing a nonexistent, retracted, cross-analysis, or non-person message MUST be rejected with `invalid_quote_turn`.
 
 #### Scenario: Goal without quote_turn is rejected
 
@@ -229,7 +229,7 @@ The conversation agent MUST expose `remember` (inline, quiet) for writing analys
 
 ### Requirement: Observation-log compaction silently extracts preferences and durable facts
 
-Observation-log compaction MUST remain the memory of one chat without changing its log format. After an observation pass produces new observations, the turn MUST run best-effort silent extraction on the small observer model to write newly observed user preferences (when `orgId` is present) and non-goal durable analysis entries through `MemoryPort.write`. Extraction failure MUST log a warning and MUST NOT fail the compaction or the turn.
+Observation-log compaction MUST remain the memory of one chat without changing its log format. After an observation pass produces new observations, the turn MUST run best-effort silent extraction on the small observer model to write verified user preferences (quoted from a genuine user turn when `orgId` is present) and non-goal durable entries via `MemoryPort.write`. Extraction failure MUST warn without failing compaction.
 
 #### Scenario: Observer pass silently saves a user preference
 

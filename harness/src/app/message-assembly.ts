@@ -5,6 +5,11 @@
  * a `memory-card` when the view holds no card (first turn or after compaction) and a `memory-delta`
  * only when unseen external entries or bounded recall exist.
  *
+ * Stored `memory-card` messages carrying organization-scoped user preferences are re-authorized
+ * against the live `orgId` on every assembly and recovery replay: if `memoryOrgId` no longer matches
+ * the live organization, the preference block is stripped from the replayed message so stale
+ * preferences never cross organizations.
+ *
  * The view of a `report` thread keeps the first turn, the seed: the one record of the brief and of the
  * frozen analysis memory snapshot.
  */
@@ -18,6 +23,7 @@ import { unwrapOrThrow } from "../lib/result.js";
 import type { LoopMessage } from "../loop/types.js";
 import { contextRecordMessage, contextRecordOf, type ContextKind } from "../memory/ai-sdk-message-storage.js";
 import type { MemoryPort } from "../memory/port.js";
+import { CARD_PREFERENCES_HEADING, stripPreferencesFromCard } from "../memory/render.js";
 import type { ThreadHistory } from "../memory/thread-history.js";
 import type { ThreadType } from "../memory/thread-store.js";
 import { answerUnansweredToolCalls } from "../memory/tool-call-integrity.js";
@@ -64,13 +70,36 @@ export type AssembledMessages = {
 };
 
 /**
+ * Re-authorize stored `memory-card` messages against the live `orgId`.
+ * Any card that rendered user preferences under a different (or missing) organization
+ * has its `Your preferences:` block stripped before entering a model prompt.
+ */
+export function reauthorizeMemoryCards<M extends ModelMessage>(messages: readonly M[], liveOrgId: string | undefined): M[] {
+    const normalizedOrg = liveOrgId !== undefined && liveOrgId.trim().length > 0 ? liveOrgId.trim() : undefined;
+    return messages.map((message) => {
+        const record = contextRecordOf(message);
+        if (record?.kind !== "memory-card") return message;
+        if (typeof message.content !== "string" || !message.content.includes(CARD_PREFERENCES_HEADING)) return message;
+        if (record.memoryOrgId !== undefined && record.memoryOrgId === normalizedOrg) return message;
+        return {
+            ...message,
+            content: stripPreferencesFromCard(message.content),
+        };
+    });
+}
+
+/**
  * Assemble the message array for one chat turn. Async — it reads the view of
- * the thread and queries `MemoryPort.readTurn`.
+ * the thread, re-authorizes any replayed preference cards against the live org,
+ * sanitizes the user input once, and queries `MemoryPort.readTurn` with the
+ * sanitized text.
  */
 export async function assembleMessages(args: AssembleMessagesArgs): Promise<AssembledMessages> {
-    const history = await loadHistoryView(args);
+    const rawHistory = await loadHistoryView(args);
+    const history = reauthorizeMemoryCards(rawHistory, args.orgId);
     const userMessage = sanitizedUserMessage(args.userInput);
-    const contextRecords = await contextRecordsFor(args, history);
+    const sanitizedText = typeof userMessage.content === "string" ? userMessage.content : "";
+    const contextRecords = await contextRecordsFor({ ...args, userInput: sanitizedText }, history);
     return { history, userMessage, contextRecords };
 }
 
@@ -96,19 +125,28 @@ export async function loadHistoryView(
     return history;
 }
 
-/** Extract whether the current view already holds a `memory-card`, its highest cursor, and all seen entry ids. */
-export function memoryViewStateOf(history: readonly ModelMessage[]): {
+/** Extract whether the current view already holds a `memory-card` valid for `liveOrgId`, its highest cursor, and all seen entry ids. */
+export function memoryViewStateOf(
+    history: readonly ModelMessage[],
+    liveOrgId?: string,
+): {
     readonly hasCard: boolean;
     readonly cursor: number;
     readonly seenEntryIds: string[];
 } {
+    const normalizedOrg = liveOrgId !== undefined && liveOrgId.trim().length > 0 ? liveOrgId.trim() : undefined;
     let hasCard = false;
     let cursor = 0;
     const seen = new Set<string>();
     for (const message of history) {
         const record = contextRecordOf(message);
         if (record === undefined) continue;
-        if (record.kind === "memory-card") hasCard = true;
+        if (record.kind === "memory-card") {
+            // A card whose preferences belonged to another org was stripped; if the live session
+            // belongs to a new org, request a fresh card so the live org's preferences appear.
+            const orgChanged = record.memoryOrgId !== undefined && record.memoryOrgId !== normalizedOrg;
+            hasCard = !orgChanged;
+        }
         if (record.kind === "memory-card" || record.kind === "memory-delta") {
             if (record.memoryCursor !== undefined && record.memoryCursor > cursor) cursor = record.memoryCursor;
             if (record.seenEntryIds !== undefined) {
@@ -157,7 +195,7 @@ export async function contextRecordsFor(
 
     // A `report` thread reads the frozen copy in its seed, because a live read sees state past its anchor.
     if (args.threadType !== "report") {
-        const state = memoryViewStateOf(history);
+        const state = memoryViewStateOf(history, args.orgId);
         const turnRead = unwrapOrThrow(
             await args.memory.readTurn({
                 orgId: args.orgId,
@@ -176,6 +214,7 @@ export async function contextRecordsFor(
                 contextRecordMessage(memRecord.kind, memRecord.text, {
                     memoryCursor: memRecord.cursor,
                     seenEntryIds: memRecord.seenEntryIds,
+                    memoryOrgId: memRecord.orgId,
                 }),
             );
         }

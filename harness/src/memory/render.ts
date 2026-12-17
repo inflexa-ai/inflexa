@@ -4,7 +4,7 @@
  */
 
 import { buildEvidenceView, goalChainOf, isDuplicateEntry, runIdOfEntry } from "./derive.js";
-import type { MemoryContextRecord, MemoryEntryWithState, UserPreference } from "./port.js";
+import type { EvidenceView, MemoryContextRecord, MemoryEntryWithState, UserPreference } from "./port.js";
 
 /** Maximum character budget of one fresh `memory-card` context record. */
 export const MEMORY_CARD_MAX_CHARS = 8_000;
@@ -69,6 +69,30 @@ function formatGoalLine(entry: MemoryEntryWithState, allEntries: readonly Memory
     return `- [goal ${entry.id}] ${text}`;
 }
 
+export const CARD_PREFERENCES_HEADING = "Your preferences:";
+
+/**
+ * Remove the `Your preferences:` block from a stored `memory-card` when the live
+ * session's organization no longer matches the card's `memoryOrgId`.
+ */
+export function stripPreferencesFromCard(cardText: string): string {
+    const lines = cardText.split("\n");
+    const out: string[] = [];
+    let skipping = false;
+    for (const line of lines) {
+        if (line === CARD_PREFERENCES_HEADING) {
+            skipping = true;
+            continue;
+        }
+        if (skipping) {
+            if (line.startsWith("- ")) continue;
+            skipping = false;
+        }
+        out.push(line);
+    }
+    return out.join("\n");
+}
+
 /**
  * Render the fresh card injected on the first turn of a chat and immediately after
  * an observation compaction marker. Holds preferences, adopted goal chain, and
@@ -77,9 +101,9 @@ function formatGoalLine(entry: MemoryEntryWithState, allEntries: readonly Memory
 export function renderMemoryCard(args: {
     readonly entries: readonly MemoryEntryWithState[];
     readonly preferences: readonly UserPreference[];
-    readonly recalled?: readonly MemoryEntryWithState[];
+    readonly orgId?: string;
 }): MemoryContextRecord {
-    const { entries, preferences, recalled = [] } = args;
+    const { entries, preferences, orgId } = args;
     const latestSeq = entries.reduce((max, item) => Math.max(max, item.seq), 0);
     const seenEntryIds: string[] = [];
 
@@ -96,10 +120,12 @@ export function renderMemoryCard(args: {
     };
 
     const activePrefs = preferences.filter((pref) => pref.active).slice(-MAX_CARD_PREFERENCES);
+    let renderedPreferences = false;
     if (activePrefs.length > 0) {
-        if (tryPush("Your preferences:")) {
+        if (tryPush(CARD_PREFERENCES_HEADING)) {
             for (const pref of activePrefs) {
                 if (!tryPush(`- ${clampLine(pref.text)}`)) break;
+                renderedPreferences = true;
             }
         }
     }
@@ -129,20 +155,16 @@ export function renderMemoryCard(args: {
         }
     }
 
-    const seenSet = new Set(seenEntryIds);
-    const relevantRecalled = recalled.filter((entry) => !seenSet.has(entry.id)).slice(0, MEMORY_TURN_RECALL_LIMIT);
-    if (relevantRecalled.length > 0 && tryPush("Relevant from memory:")) {
-        for (const item of relevantRecalled) {
-            if (!tryPush(formatEntryLine(item), item.id)) break;
-        }
-    }
-
-    return {
+    const record: { kind: "memory-card"; text: string; cursor: number; seenEntryIds: string[]; orgId?: string } = {
         kind: "memory-card",
         text: lines.join("\n"),
         cursor: latestSeq,
         seenEntryIds,
     };
+    if (renderedPreferences && orgId !== undefined && orgId.trim().length > 0) {
+        record.orgId = orgId.trim();
+    }
+    return record;
 }
 
 /**
@@ -256,8 +278,12 @@ export function renderMemoryDelta(args: {
  * Render a frozen Markdown snapshot of analysis memory for a report-session seed
  * (goal chain, active constraints/decisions, confirmed findings, and contested claims).
  */
-export function renderReportMemorySeed(entries: readonly MemoryEntryWithState[]): string {
-    const evidence = buildEvidenceView("", entries);
+/**
+ * Render a frozen Markdown snapshot of analysis memory for a report-session seed
+ * directly from a complete `EvidenceView` and active constraint/decision entries
+ * so no 50-entry recall cutoff can drop goals, confirmed findings, or contested pairs.
+ */
+export function renderReportMemorySeedFromView(evidence: EvidenceView, rules: readonly MemoryEntryWithState[]): string {
     const sections: string[] = [];
 
     const activeGoals = evidence.goals.filter((g) => g.state === "active");
@@ -266,12 +292,12 @@ export function renderReportMemorySeed(entries: readonly MemoryEntryWithState[])
         sections.push(`## Goal\n\n${lines.join("\n")}`);
     }
 
-    const rules = entries.filter(
+    const activeRules = rules.filter(
         (entry) =>
             (entry.type === "constraint" || entry.type === "decision") && entry.state === "active" && entry.confidence !== "low" && !isDuplicateEntry(entry),
     );
-    if (rules.length > 0) {
-        sections.push(`## Constraints and Decisions\n\n${rules.map(formatEntryLine).join("\n")}`);
+    if (activeRules.length > 0) {
+        sections.push(`## Constraints and Decisions\n\n${activeRules.map(formatEntryLine).join("\n")}`);
     }
 
     if (evidence.confirmedFindings.length > 0) {
@@ -287,4 +313,12 @@ export function renderReportMemorySeed(entries: readonly MemoryEntryWithState[])
 
     if (sections.length === 0) return "";
     return `# Analysis Memory\n\n${sections.join("\n\n")}\n`;
+}
+
+/**
+ * Render a frozen Markdown snapshot of analysis memory for a report-session seed
+ * (goal chain, active constraints/decisions, confirmed findings, and contested claims).
+ */
+export function renderReportMemorySeed(entries: readonly MemoryEntryWithState[]): string {
+    return renderReportMemorySeedFromView(buildEvidenceView("", entries), entries);
 }
