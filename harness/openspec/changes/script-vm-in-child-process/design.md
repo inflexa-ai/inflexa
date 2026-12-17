@@ -57,17 +57,21 @@ Alternative: no flag, and `resourceLimits` on the thread of the child as today. 
 
 ### The host sends the bytes of the wasm
 
-The host reads the wasm one time for each `run_script` tool when `ScriptRuntime.wasmPath` is set, and it sends the bytes in the start message. The child compiles them. With no path, the child loads the module from the package beside the entry, as the host does today.
+The host reads the wasm at the first launch of the tool when `ScriptRuntime.wasmPath` is set, and it keeps the promise of the bytes for the next scripts. A read that fails clears the promise, thus the next script reads again. The bytes go in the start message. The child compiles them. With no path, the child loads the module from the package beside the entry, as the host does today.
 
 Alternative: the child reads `wasmPath`. A path inside a Bun executable does not exist for a child process. Rejected.
 
-### The slot is free when the child exited
+### The slot is free when the child is gone
 
-The launcher frees the slot on the `exit` of the child. `stop()` sends `SIGKILL` and stops to hold the host open, and it resolves at once, as the launcher of pi-codemode does. The deadline, the cancel, and the end of a script call `stop()` through pi-codemode. The `exit` that follows sends a failure, and pi-codemode ignores it after the first outcome.
+The launcher frees the slot on the `exit` of the child. A child that never started, or one that exited, sends no `exit` with its `error`: the launcher frees the slot on that event too, under the condition that the decode worker uses (`pid === undefined`, or `exitCode` or `signalCode` is set). The fork and the first send are in a `try`, and a throw frees the slot. `stop()` sends `SIGKILL` and stops to hold the host open, and it resolves at once, as the launcher of pi-codemode does. The deadline, the cancel, and the end of a script call `stop()` through pi-codemode. The `exit` that follows sends a failure, and pi-codemode ignores it after the first outcome.
 
 ### The child ends with its channel
 
-The relay registers `process.once("disconnect", () => process.exit(0))` before it waits for the start message. A host that dies closes the pipe, and the child sees the `disconnect`, because its main thread only relays. A host that closes the channel gives the same event.
+The relay registers `process.once("disconnect", () => process.exit(0))` before it waits for the start message, and it checks `process.connected` at once: the channel can close before the entry runs. A host that dies closes the pipe, and the child sees the `disconnect`, because its main thread only relays. A host that closes the channel gives the same event.
+
+### The relay loses no message and names each fault
+
+The relay starts its thread from the start message, and each message of the host that comes before the thread runs waits for it. A start message of another shape, or a module that does not compile, sends a `crash` with the cause and ends the child with code 1, after the send. An `error` of the thread sends a `crash` with the error. The `exit` of the thread sends a `crash` with its code and ends the child with code 1, because the thread stays alive while the host did not end the child.
 
 ### The size of a script slot
 
@@ -83,7 +87,6 @@ The build measures the resident memory of a child at rest and under a legal load
 - [The default worker memory grows from 2224 MiB to 2896 MiB] → The number is the sum of the limits of the children. A host that gives `hostWorkerMemoryMib` keeps its own number.
 - [A relay isolate that passes its cap aborts the child] → The message of the failure names the signal, and the kind is `sandbox`. A legal message is at most 64 MiB, and the relay holds one at a time, thus only a fault reaches it.
 - [A test that proves the V8 cap must send a message that no legal script sends] → The test drives the launcher with one `result` message of 150 MiB. See the map, rule 3.
-
 ## Responsibility map
 
 The map is the contract of the reviews. Each row is one rule of the change. `missing` becomes a `file:line` in the build.
@@ -96,17 +99,17 @@ The map is the contract of the reviews. Each row is one rule of the change. `mis
 | 2 | Under Node, a script worker starts with `--max-old-space-size=128` and `--max-semi-space-size=8`, and with no other flag. Under Bun, with `--no-env-file`. The list is never `process.execArgv`. | missing (`forkWorker`) | the test of rule 3 under a host with `NODE_OPTIONS=--max-old-space-size=3072`; rule 1 with `NODE_OPTIONS` set in the host | |
 | 3 | Each isolate of a script worker dies past its V8 limit, under a host with any heap flag. | missing (rule 2) | a `result` message of 150 MiB ends the script worker, a message of 100 MiB does not | |
 | 4 | The VM keeps its memory limit of 256 MiB. | `tools/script/run-script.ts`, `SCRIPT_MEMORY_BYTES` | a script past the VM cap fails as memory | |
-| 5 | The host reads the wasm one time for each tool from `ScriptRuntime.wasmPath`, and the bytes go in the start message. With no path, the child loads the module beside the entry. | missing (`scriptVmLauncher`, the relay) | a Node host with a path of the entry and a path of the wasm; a Bun executable with the embedded entry and wasm; a path that does not exist names the path | |
-| 6 | The script slot is free when the child exited, for each outcome. | missing (`child.once("exit", free)`) | after a death by V8, by the VM cap, and by a cancel, the slot count is 0 and the next script runs | |
-| 7 | `stop()` sends `SIGKILL`, releases the hold on the host, and resolves at once. | missing (`scriptVmLauncher`) | the test of a cancel; the host ends with no exit call | |
+| 5 | The host reads the wasm at the first launch from `ScriptRuntime.wasmPath`, keeps the promise for the next scripts, and clears it when the read fails. The bytes go in the start message. With no path, the child loads the module beside the entry. | missing (`scriptVmLauncher`, the relay) | a Node host with a path of the entry and a path of the wasm; a Bun executable with the embedded entry and wasm; a path that does not exist names the path, and a path that appears then loads | |
+| 6 | The script slot is free when the child is gone, for each outcome: on `exit`; on `error` of a child that never started or that exited (`pid === undefined`, `exitCode !== null`, `signalCode !== null`); and on a throw of the fork or of the first send. | missing (`scriptVmLauncher`) | after a death by V8, by the VM cap, and by a cancel, the slot count is 0 and the next script runs | |
+| 7 | `stop()` sends `SIGKILL`, calls `holdOpen(child, false)` for the child and its channel, and resolves at once. `post` does nothing when the channel closed, and a throw of `send` becomes a failure. | missing (`scriptVmLauncher`) | the test of a cancel; the host ends with no exit call | |
 | 8 | The first outcome wins. A failure that the `exit` of the child sends after `done` changes nothing. | pi-codemode `Execution.finish` (no change) | each test of a script that succeeds | |
-| 9 | The relay registers its exit on `disconnect` before it waits for the start message. | missing (`codemode-worker.ts`, role `script`) | a host that closes the channel; a host that dies before it sends the start | |
+| 9 | The relay registers its exit on `disconnect` before it waits for the start message, and it exits at once when `process.connected` is false. | missing (`codemode-worker.ts`, role `script`) | a host that closes the channel; a host that dies before it sends the start | |
 | 10 | A script worker ends when its host dies, also while the VM spins. | missing (rule 9; the main thread stays free) | the kernel ends the host with `SIGKILL`; the child is gone | |
-| 11 | The relay copies each message as it is, one at a time, and it starts the thread with a fresh interrupt buffer. | missing (the relay) | the probe of the heap of the relay (63 MiB steady) in the report | |
-| 12 | An entry inside a Bun executable is copied before the fork, for a script worker as for a decode worker. | missing (`forkWorker`, shared with the decode worker) | a Bun executable that embeds the entry and the wasm runs a script | |
+| 11 | The relay delivers each message of the host after its thread started. A fault of the start sends a `crash` with the cause and ends the child with code 1. An `error` of the thread sends a `crash`. The `exit` of the thread sends a `crash` with its code and ends the child with code 1. The relay copies each message as it is, one at a time. | missing (the relay) | a start message that does not compile its module; a host that sends a result before the thread runs; the probe of the heap of the relay (63 MiB steady) in the report | |
+| 12 | An entry inside a Bun executable is copied before the fork, for a script worker as for a decode worker. `forkWorker` takes the entry as an optional argument and takes the entry beside the module with none. | missing (`forkWorker`, shared with the decode worker) | a Bun executable that embeds the entry and the wasm runs a script | |
 | 13 | A script slot holds the most resident memory of its child: 624 MiB. | missing (`SCRIPT_SLOT_MIB`) | the budget tests; the measurement in the report | |
 | 14 | The entry has four roles: the argument `decode`, the data `memory-thread`, the argument `script`, and each other thread is the VM. | missing (`codemode-worker.ts`) | the decode tests; the tests of rules 9 and 10; each test of a script | |
-| 15 | The kinds of a failure stay. A heap failure of the VM thread is `memory`. An abort of the child is `sandbox`, and its message names the signal. | `failureOf`, `tools/script/run-script.ts` (no change) | the test of rule 3 names the signal | |
+| 15 | The kinds of a failure stay. An exhausted heap of the QuickJS VM is `memory`. An abort of the child on its V8 heap is `sandbox`, and its message names the signal or the exit code. `WORKER_HEAP_MESSAGE` is deleted. | `failureOf`, `tools/script/run-script.ts` | the test of rule 3 names the signal; the test of rule 4 gives `memory` | |
 
 ### Access
 
@@ -138,6 +141,4 @@ The map is the contract of the reviews. Each row is one rule of the change. `mis
 
 ### Questions for the user
 
-1. The test of "a script worker obeys `SCRIPT_WORKER_HEAP_MIB`" drives the launcher with one `result` message of 150 MiB, because no legal script reaches the cap in a way that a test can repeat (each message is at most 64 MiB and the VM side holds one at a time). The launcher becomes an export of `run-script.ts` for that. Accept this, or prefer a number that the child reports to the host for a test?
-2. A script slot goes from 400 MiB to 624 MiB, and the default worker memory of a host from 2224 MiB to 2896 MiB. Accept, or keep 400 MiB with a margin in the spec?
-3. A script worker gets no memory thread on its resident memory, as a decode worker has. Under Bun it has no JS heap cap, before and after the change. Accept?
+Linus accepted the map (commit `943b9a4a2`) with five corrections, which the rules above hold: rule 15 names the two kinds and deletes `WORKER_HEAP_MESSAGE`; rule 6 frees the slot on an `error` of a child that is gone, and on a throw; rule 11 chains the messages behind the start of the thread and names each fault; rule 9 checks `process.connected`; rule 5 reads the wasm lazily and keeps its promise; `forkWorker` takes an optional entry. The launcher is exported as `scriptVmLauncherForTest`, out of the public surface. A script slot is 624 MiB and the default is 2896 MiB. A script worker gets no memory thread.
