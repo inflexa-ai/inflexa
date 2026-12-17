@@ -387,15 +387,19 @@ is an embedder concern.
   `createConversationAgent(deps)` is the composition root that wires the deps
   of each tool.
 - **Heavy workers** (`lib/host-workers.ts`): a decode of untrusted file content
-  (a table, a compressed file, the text of a PDF) runs in a decode worker, a
-  child process with a limit on its resident memory, and the VM of a script runs
-  in a worker thread with a V8 heap limit. Each kind waits in a queue of fixed
+  (a table, a compressed file, the text of a PDF) runs in a decode worker. A
+  decode worker is a child process with a limit on its resident memory. The VM
+  of a script runs in a script worker, a child process with the V8 limits of a
+  script worker as its own flags. A relay on its main thread passes the
+  messages to the VM, which runs in a worker thread of that process. A heap
+  flag of the host does not reach it. Each kind waits in a queue of fixed
   width for the process. A decode past its limit fails its call, and the host
-  continues. A new tool that decodes file content adds a task to
-  `workspace/decode-tasks.ts`, and never decodes in the host process. The host
-  gives the memory of its workers (`hostWorkerMemoryMib` of
-  `assembleCoreRuntime`), the harness fits its slots in it, and the host sizes
-  its own heap cap beside it. Each nested result of a script has a JSON size
+  continues. A script past the heap of its VM fails alone too. A new tool that
+  decodes file content adds a task to `workspace/decode-tasks.ts`, and never
+  decodes in the host process. The host gives the memory of its workers
+  (`hostWorkerMemoryMib` of `assembleCoreRuntime`), and the harness fits its
+  slots in it. The host sizes its own heap cap beside it. Each nested result
+  of a script has a JSON size
   limit before it goes into the VM
   ([host-memory-bounds](openspec/specs/host-memory-bounds/spec.md)).
 - **Sub-agent roles** (`createPlannerRole`, `createAnalogyRole`): a sub-agent

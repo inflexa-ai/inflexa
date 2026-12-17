@@ -6,6 +6,8 @@
  * The entry selects its role from how it starts:
  *
  * - a child process with the argument `decode`: a decode worker, which runs the decode tasks of its host one at a time
+ * - a child process with the argument `script`: a script worker, which relays the messages between its host and the VM
+ *   of a script, a worker thread of that process
  * - a worker thread whose worker data names the role `memory-thread`: the memory thread of a decode worker
  * - each other worker thread: the VM of a script. The pi-codemode worker starts when its module loads, thus the entry
  *   loads it only for a VM.
@@ -16,7 +18,7 @@ import { isMainThread, parentPort, Worker, workerData } from "node:worker_thread
 
 import { z } from "zod";
 
-import { DECODE_ANSWER_LIMIT_BYTES, DECODE_WORKER_ROLE, packAnswer } from "../../lib/host-workers.js";
+import { DECODE_ANSWER_LIMIT_BYTES, DECODE_WORKER_ROLE, packAnswer, SCRIPT_WORKER_ROLE } from "../../lib/host-workers.js";
 import { errorMessageOf, errorNameOf } from "../../lib/thrown.js";
 import type { HostTask, HostTaskAnswer } from "../../workspace/decode-tasks.js";
 
@@ -37,6 +39,13 @@ const MemoryThreadDataSchema = z.object({ role: z.literal(MEMORY_THREAD_ROLE), m
 
 /** A task of the host. `runDecodeTask` of the host process built it, thus the entry trusts its shape. */
 const HostTaskSchema = z.custom<HostTask>((task) => task !== undefined);
+
+/**
+ * The first message of a script worker: the start data of its VM, and the bytes of the QuickJS module when the host gives
+ * a path. With no bytes, the module comes from the package beside the entry. The host built the message, thus the entry
+ * trusts the shape of the data.
+ */
+const ScriptStartSchema = z.looseObject({ code: z.string(), wasm: z.instanceof(Uint8Array).optional() });
 
 const memoryThread = MemoryThreadDataSchema.safeParse(workerData);
 
@@ -78,6 +87,41 @@ if (isMainThread && process.argv[2] === DECODE_WORKER_ROLE) {
     });
     // The host is gone, thus no task comes.
     process.once("disconnect", () => process.exit(0));
+} else if (isMainThread && process.argv[2] === SCRIPT_WORKER_ROLE) {
+    // The channel can close before this code runs, thus the check follows the listener.
+    process.once("disconnect", () => process.exit(0));
+    if (!process.connected) process.exit(0);
+    const send = (message: unknown): void => {
+        if (process.connected) process.send?.(message);
+    };
+    /** End the worker with a code other than 0, after the fault reaches the host. */
+    const fail = (message: string): void => {
+        const exit = (): void => process.exit(1);
+        if (process.connected) process.send?.({ type: "crash", message }, exit);
+        else exit();
+    };
+    // The listener goes on before the first wait, because a message that comes with no listener is lost.
+    process.once("message", (start: unknown) => {
+        const thread = (async (): Promise<Worker | undefined> => {
+            try {
+                const { wasm, ...data } = ScriptStartSchema.parse(start);
+                const module = wasm === undefined ? await (await import("@earendil-works/pi-codemode")).loadQuickJSWasm() : await WebAssembly.compile(wasm);
+                const started = new Worker(new URL(import.meta.url), { workerData: { ...data, wasm: module, interrupt: new SharedArrayBuffer(4) } });
+                started.on("message", send);
+                started.on("error", (error) =>
+                    send({ type: "crash", message: `${errorNameOf(error) ?? "Error"}: ${errorMessageOf(error) ?? "an unknown fault"}` }),
+                );
+                // The thread stays alive until the host ends this worker, thus its exit is a fault.
+                started.once("exit", (code) => fail(`the VM thread of the script worker exited with code ${String(code)} before the script settled`));
+                return started;
+            } catch (cause) {
+                fail(`the script worker did not start: ${errorNameOf(cause) ?? "Error"}: ${errorMessageOf(cause) ?? "an unknown fault"}`);
+                return undefined;
+            }
+        })();
+        // A message that comes before the thread runs waits for it.
+        process.on("message", (message: unknown) => void thread.then((started) => started?.postMessage(message)));
+    });
 } else if (memoryThread.success) {
     const { memoryLimitMib, host } = memoryThread.data;
     // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the memory thread samples for the whole life of its process, and it ends with it
