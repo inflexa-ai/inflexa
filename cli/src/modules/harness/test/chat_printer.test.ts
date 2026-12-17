@@ -118,8 +118,8 @@ describe("readPlanCard", () => {
                 { id: "R-0040@e7d0", title: "Read the manual", strength: "weak" },
             ],
             settings: [
-                { step: "differential_expression", name: "fdr", value: "0.05", source: "doi:10.1093/bioinformatics/btw014" },
-                { step: "differential_expression", name: "contrasts", value: "a, b", source: "" },
+                { step: "differential_expression", name: "fdr", value: "0.05", rawValue: 0.05, source: "doi:10.1093/bioinformatics/btw014" },
+                { step: "differential_expression", name: "contrasts", value: "a, b", rawValue: ["a", "b"], source: "" },
             ],
             departures: [],
             sources: [
@@ -167,10 +167,10 @@ describe("readPlanCard", () => {
 
         const grounding = present(card.steps[0]).grounding;
         expect(grounding?.settings).toEqual([
-            { step: "qc_sample_structure", name: "n_top_genes_pca", value: "364", source: "departure from R-0001@e7d0" },
-            { step: "qc_bias", name: "gc_bias", value: "true", source: "not applied: departure from R-0147@3c1d" },
-            { step: "qc_bias", name: "alpha", value: "0.05", source: "" },
-            { step: "differential_expression", name: "covariates", value: "[]", source: "departure from R-0001@e7d0" },
+            { step: "qc_sample_structure", name: "n_top_genes_pca", value: "364", rawValue: 364, source: "departure from R-0001@e7d0" },
+            { step: "qc_bias", name: "gc_bias", value: "true", rawValue: undefined, source: "not applied: departure from R-0147@3c1d" },
+            { step: "qc_bias", name: "alpha", value: "0.05", rawValue: 0.05, source: "" },
+            { step: "differential_expression", name: "covariates", value: "[]", rawValue: [], source: "departure from R-0001@e7d0" },
         ]);
         expect(grounding?.departures).toEqual([
             { rule: "R-0001@e7d0", change: "value", setting: "n_top_genes_pca", value: "364", reason: "the panel holds 364 targets" },
