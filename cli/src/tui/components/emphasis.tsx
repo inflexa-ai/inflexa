@@ -1,7 +1,7 @@
-import type { JSX } from "solid-js";
+import { createMemo, type JSX } from "solid-js";
 
 import { theme } from "../theme.ts";
-import type { PrimaryClickEvent } from "../hooks/detail_pane.ts";
+import { primaryClickHandlers } from "../hooks/detail_pane.ts";
 import type { ThemeColors } from "../../lib/design_system.ts";
 
 /*
@@ -78,25 +78,16 @@ export function PrimaryAction(props: {
     readonly onActivate: () => void;
     readonly stopPropagation?: boolean;
 }): JSX.Element {
-    let downAt: { readonly x: number; readonly y: number } | null = null;
-    const handleDown = (e: PrimaryClickEvent): void => {
-        if (e.button !== 0 || e.isDragging === true) {
-            downAt = null;
-            return;
-        }
-        if (props.stopPropagation === true) e.stopPropagation();
-        downAt = { x: e.x, y: e.y };
-    };
-    const handleUp = (e: PrimaryClickEvent): void => {
-        const origin = downAt;
-        downAt = null;
-        if (origin === null || e.button !== 0 || e.isDragging === true) return;
-        if (e.x !== origin.x || e.y !== origin.y) return;
-        if (props.stopPropagation === true) e.stopPropagation();
-        props.onActivate();
-    };
+    const handlers = createMemo(() => primaryClickHandlers(() => props.onActivate(), props.stopPropagation === true));
     return (
-        <text selectable={false} onMouseDown={handleDown} onMouseUp={handleUp}>
+        <text
+            selectable={false}
+            onMouseDown={(e) => handlers().onMouseDown(e)}
+            onMouseDrag={() => handlers().onMouseDrag()}
+            onMouseDragEnd={() => handlers().onMouseDragEnd()}
+            onMouseOut={() => handlers().onMouseOut()}
+            onMouseUp={(e) => handlers().onMouseUp(e)}
+        >
             <Fg role={props.role}>{props.label}</Fg>
         </text>
     );

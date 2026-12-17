@@ -8,13 +8,14 @@ import type { AgentInstance, ThreadAttention } from "../../api/conversation.ts";
 import type { PausedWork } from "../../api/paused_work.ts";
 import type { RunSummary } from "../../api/runs.ts";
 import type { TransferReportView as TransferReport } from "../../api/store.ts";
+import type { TransferKind } from "../../types/store.ts";
 import type { ClientError, ClientOpts } from "../../client/api.ts";
 import { fetchItems, fetchSources } from "../../client/sources.ts";
 import { formatIecBytes } from "../../lib/bytes.ts";
 import { GLYPHS, size, space } from "../../lib/design_system.ts";
 import type { ThemeColors } from "../../lib/design_system.ts";
 import { isPrintableAscii } from "../../lib/text.ts";
-import { Bold, Fg } from "../components/emphasis.tsx";
+import { Bold, Fg, PrimaryAction } from "../components/emphasis.tsx";
 import { ScrollPane } from "../components/scroll_pane.tsx";
 import { Sep } from "../components/separator.tsx";
 import { useWorkspace } from "../contexts/workspace.ts";
@@ -51,8 +52,8 @@ export type SidebarProps = {
     onAnswerRun?: (run: RunSummary) => void;
     /** Focus the docked approval or pause prompt for a thread attention item. */
     onFocusAttention?: () => void;
-    /** Retry failed package-store transfers from an attention row. */
-    onRetryTransfers?: () => void;
+    /** Retry one specific failed package-store transfer from an attention row. */
+    onRetryTransfer?: (kind: TransferKind) => void;
     /** Return from a spawned report session to its parent analysis conversation. */
     onOpenParentSession?: () => void;
     /** Open the read-only conversation of one agent instance (wired to the rows of AGENTS). */
@@ -265,7 +266,7 @@ export function buildAttentionItems(input: {
     readonly onAnswerRun?: (run: RunSummary) => void;
     readonly onOpenRun?: (runId: string, title?: string) => void;
     readonly onFocusAttention?: () => void;
-    readonly onRetryTransfers?: () => void;
+    readonly onRetryTransfer?: (kind: TransferKind) => void;
     readonly onOpenFailedFlight?: (flightId: string) => void;
 }): AttentionItem[] {
     const items: AttentionItem[] = [];
@@ -298,11 +299,12 @@ export function buildAttentionItems(input: {
     }
     for (const report of input.transfers) {
         if (report.state === "failed") {
+            const kind = report.kind;
             items.push({
                 glyph: GLYPHS.cross,
                 role: "error",
-                text: `${transferLabel(report.kind)} failed`,
-                onActivate: input.onRetryTransfers,
+                text: `${transferLabel(kind)} failed`,
+                onActivate: input.onRetryTransfer === undefined ? undefined : () => input.onRetryTransfer?.(kind),
             });
         }
     }
@@ -498,7 +500,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
             onAnswerRun: props.onAnswerRun,
             onOpenRun: props.onOpenRun,
             onFocusAttention: props.onFocusAttention,
-            onRetryTransfers: props.onRetryTransfers,
+            onRetryTransfer: props.onRetryTransfer,
             onOpenFailedFlight: props.onOpenFailedFlight,
         }),
     );
@@ -560,10 +562,19 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                     <Section label="ATTENTION">
                         <For each={attentionItems()}>
                             {(item) => (
-                                <text onMouseUp={() => item.onActivate?.()}>
-                                    <Fg role={item.role}>{`${item.glyph} `}</Fg>
-                                    <Fg role="fg">{item.text}</Fg>
-                                </text>
+                                <Show
+                                    when={item.onActivate}
+                                    fallback={
+                                        <text>
+                                            <Fg role={item.role}>{`${item.glyph} `}</Fg>
+                                            <Fg role="fg">{item.text}</Fg>
+                                        </text>
+                                    }
+                                >
+                                    {(activate: Accessor<() => void>) => (
+                                        <PrimaryAction role={item.role} label={`${item.glyph} ${item.text}`} onActivate={() => activate()()} stopPropagation />
+                                    )}
+                                </Show>
                             )}
                         </For>
                     </Section>

@@ -1,7 +1,7 @@
 # sidebar-live Specification
 
 ## Purpose
-The sidebar's live-data contract: the DATA PROFILE and RUNS sections source the harness ledger through the routes of the local server (never mocks), degrade gracefully before the runtime of the server is ready, refresh on lifecycle edges plus one bounded poll (fast with active work, slow when idle), publish the newest active run's step progress for the RUNS section's in-rail progress embed, and open details flows (profile summary dialog — carrying the keybound re-profile action; the searchable runs picker → run-detail dialog) by section click and leader keybindings. Lives in `src/tui/hooks/sidebar_live.ts`, `src/tui/layout/sidebar.tsx`, and `src/tui/components/dialog/run_detail_dialog.tsx`.
+The sidebar's live-data contract: the RUNS and attention sections source the harness ledger through the routes of the local server (never mocks), degrade gracefully before the runtime of the server is ready, refresh on lifecycle edges plus one bounded poll (fast with active work, slow when idle), and open run details in the common detail pane by row click and leader keybindings. Lives in `src/tui/hooks/sidebar_live.ts`, `src/tui/layout/sidebar.tsx`, and `src/tui/layout/run_detail_pane.tsx`.
 
 ## Requirements
 
@@ -142,7 +142,7 @@ Each tick of the poll MUST read the agent list of the open thread (`GET {T}/agen
 
 The sidebar MUST source its RUNS section from the harness ledger, through the run routes of the local server: the newest runs of the analysis, never mock fixtures. Before the runtime of the server is `ready`, the section MUST render a muted placeholder, and no request goes out. A read failure renders an unavailable state. None of these states can crash or block the sidebar. Every state distinguishes itself by glyph and tone from the design system.
 
-The RUNS section MUST render **every active run**, not only the newest. An active (non-terminal) run MUST render its own run block directly under its run row: the progress meter, `done/total`, and the bounded step window (the narrow windowed mount, `maxSteps` capped). The block does not show the name or tag heading again, because the run row above is the heading. A terminal run MUST render as a plain one-line row, and the terminal rows stay capped as before. The run id of the row keys the block. Thus the progress of one run under the row of a different run is not representable. The rail scrolls, thus its length tracks live work rather than history.
+The RUNS section MUST render **every active run**, not only the newest, as a compact clickable navigation row with its status glyph, semantic title, `done/total` count when active, pause cue when paused, and compact age (no embedded step list or `RunBlock` meter). A terminal run MUST render as a compact one-line row, capped to the newest terminal rows. Clicking a run row opens that run directly in the common detail pane. The rail scrolls, thus its length tracks live work rather than history.
 
 Live work MUST NOT come from a windowed listing. The runs listing caps at the newest few rows, ordered by start time, and it drops the OLDEST running run first. That run is exactly the long analysis that these surfaces keep visible. Thus the set of active runs MUST come from a separate, uncapped read. The two reads merge, thus a run outside the listing window is still listed and still tracked. The uncapped read is bounded by live concurrency, not by history. Its failure MUST degrade to the view of the listing alone, and it removes no run that the listing sees.
 

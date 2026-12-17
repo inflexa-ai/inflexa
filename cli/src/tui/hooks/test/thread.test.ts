@@ -631,6 +631,48 @@ describe("watchOpenThread — the ready-edge bind", () => {
         }
     });
 
+    test("a boot flap while a failing lookup is in flight still retries and binds the conversation", async () => {
+        let releaseFirst!: () => void;
+        const firstGate = new Promise<void>((r) => {
+            releaseFirst = r;
+        });
+        let attempts = 0;
+        const t = makeOpts({
+            retryDelayMs: 10,
+            resolveConversation: () => {
+                attempts += 1;
+                if (attempts === 1) {
+                    return ResultAsync.fromPromise(
+                        firstGate.then(() => Promise.reject(new Error("server unavailable"))),
+                        () => serverGone,
+                    );
+                }
+                return okAsync(threadRow({ id: "thread-recovered" }));
+            },
+        });
+        const w = reactiveWorkspace(ANALYSIS, null);
+        const dispose = mountWatch(w.ws, t.opts);
+        try {
+            __setBootStateForTest(ready());
+            await settle();
+            expect(attempts).toBe(1);
+
+            // Boot flaps while the first lookup is still pending.
+            __setBootStateForTest({ phase: "booting" });
+            __setBootStateForTest(ready());
+            await settle();
+            expect(attempts).toBe(1);
+
+            // The first lookup now fails; the retry timer survives the flap and recovers the bind.
+            releaseFirst();
+            await Promise.sleep(30);
+            expect(attempts).toBe(2);
+            expect(w.bound).toEqual(["thread-recovered"]);
+        } finally {
+            dispose();
+        }
+    });
+
     test("ready with no analysis open binds nothing", async () => {
         const t = makeOpts({ resolveConversation: () => okAsync(threadRow()) });
         const w = reactiveWorkspace(null, null);

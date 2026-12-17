@@ -12,11 +12,11 @@ import { approvePlan, fetchPlan } from "../../client/runs.ts";
 import { GLYPHS, space } from "../../lib/design_system.ts";
 import { readPlanCard } from "../../modules/harness/chat_printer.ts";
 import type { PlanCardStepView } from "../../types/session.ts";
-import { Bold, Fg } from "../components/emphasis.tsx";
+import { Bold, Fg, PrimaryAction } from "../components/emphasis.tsx";
 import { planFlaggedCount, planGroundingLine } from "../components/plan_card_block.tsx";
 import { groupStepsByLayer, type PlanLayer } from "../components/plan_layers.ts";
 import { DetailScrollBody } from "../components/scroll_pane.tsx";
-import { formatScopedReference, primaryClickHandlers, type PlanCardFallback } from "../hooks/detail_pane.ts";
+import { formatScopedReference, type PlanCardFallback } from "../hooks/detail_pane.ts";
 import { notify } from "../hooks/notice.ts";
 import { KEYS, MODE_BASE, useBindings } from "../keymap.ts";
 import { theme, type Notice } from "../theme.ts";
@@ -138,17 +138,17 @@ function stepTemplateSource(step: PlanCardStepView): "custom" | "knowledge" | nu
     return ref.startsWith("custom/") || ref.startsWith("custom:") || step.templateUrl !== undefined ? "custom" : "knowledge";
 }
 
-/** Parsed custom template lookup key preserving any pinned integer version (`custom/<id>@<n>`). */
+/** Parsed custom template lookup key requiring an explicit pinned integer version (`custom/<id>@<n>`). */
 export type CustomTemplateLookup = {
     readonly key: string;
     readonly id: string;
-    readonly version?: number;
+    readonly version: number;
 };
 
 /**
  * Parse a step's template reference for the custom template endpoint (`GET /api/v1/templates/:id?version=`).
- * Returns `null` for knowledge-plane templates or non-integer versions so the custom catalog is never
- * queried with an unrelated or unpinned identifier.
+ * Requires an explicit pinned positive integer version (`@<n>`) and rejects knowledge-plane or unpinned
+ * references so the preview can never display an unrelated or mutable latest script.
  */
 export function parseCustomTemplateLookup(step: PlanCardStepView): CustomTemplateLookup | null {
     if (stepTemplateSource(step) !== "custom") return null;
@@ -156,9 +156,7 @@ export function parseCustomTemplateLookup(step: PlanCardStepView): CustomTemplat
     if (ref === null) return null;
     const stripped = ref.startsWith("custom/") ? ref.slice("custom/".length) : ref.startsWith("custom:") ? ref.slice("custom:".length) : ref;
     const at = stripped.lastIndexOf("@");
-    if (at === -1) {
-        return stripped === "" ? null : { key: ref, id: stripped };
-    }
+    if (at <= 0) return null;
     const id = stripped.slice(0, at);
     const rawVersion = stripped.slice(at + 1);
     if (id === "" || rawVersion === "") return null;
@@ -258,7 +256,7 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
             if (!guard.active) return;
             if (res.isOk()) {
                 const detail = res.value;
-                const versionMatches = lookup.version === undefined || detail.version === lookup.version;
+                const versionMatches = detail.version === lookup.version;
                 const idMatches = detail.id === lookup.id;
                 setTemplateCache((prev) => new Map(prev).set(lookup.key, idMatches && versionMatches ? detail : "unavailable"));
             } else {
@@ -293,7 +291,7 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
     const canRun = (): boolean => {
         const state = loadState();
         if (state.kind !== "loaded" || approving()) return false;
-        return state.view.supersededBy === null && props.threadId !== null;
+        return state.view.supersededBy === null && state.view.runIds.length === 0 && props.threadId !== null;
     };
 
     function moveSelection(delta: -1 | 1): void {
@@ -316,6 +314,10 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
             setApprovalError(`Superseded by plan ${state.view.supersededBy}.`);
             return;
         }
+        if (state.view.runIds.length > 0) {
+            setApprovalError("This plan already launched a run — use Open run to inspect it.");
+            return;
+        }
         if (threadId === null) {
             setApprovalError("Conversation is not ready yet — wait for the chat to connect.");
             return;
@@ -326,8 +328,9 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
         const opts = resolvedOpts();
         setApproving(true);
         setApprovalError(null);
-        const newestRunId = state.view.runIds[0] ?? null;
-        const result = await opts.approvePlan(originAnalysisId, originPlanId, { threadId, newestRunId });
+        // Approval is strictly for proposed plans (zero prior runs); always send `newestRunId: null`
+        // so the server rejects or redirects any race where another run already launched.
+        const result = await opts.approvePlan(originAnalysisId, originPlanId, { threadId, newestRunId: null });
         if (!lifecycleGuard.mounted || props.analysisId !== originAnalysisId || props.planId !== originPlanId) return;
         setApproving(false);
         if (result.isOk()) {
@@ -448,43 +451,31 @@ export function PlanDetailPane(props: PlanDetailPaneProps): JSX.Element {
             {/* Direct actions row */}
             <box flexDirection="row" gap={space.md} paddingBottom={space.sm}>
                 <Show when={canRun()}>
-                    {(() => {
-                        const click = primaryClickHandlers(() => void handleApprove());
-                        return (
-                            <text selectable={false} onMouseDown={click.onMouseDown} onMouseUp={click.onMouseUp}>
-                                <Fg role="success">{approving() ? `[Starting${GLYPHS.ellipsis}]` : "[r] Run plan"}</Fg>
-                            </text>
-                        );
-                    })()}
+                    <PrimaryAction
+                        role="success"
+                        label={approving() ? `[Starting${GLYPHS.ellipsis}]` : "[r] Run plan"}
+                        onActivate={() => void handleApprove()}
+                    />
                 </Show>
                 <Show when={launchedLifecycle()}>
-                    {(launched: Accessor<Extract<PlanLifecycleState, { kind: "launched" }>>) => {
-                        const click = primaryClickHandlers(() => props.onOpenRun(launched().latestRunId, title()));
-                        return (
-                            <text selectable={false} onMouseDown={click.onMouseDown} onMouseUp={click.onMouseUp}>
-                                <Fg role="accent">{`[o] Open run ${GLYPHS.arrowUpRight}`}</Fg>
-                            </text>
-                        );
-                    }}
+                    {(launched: Accessor<Extract<PlanLifecycleState, { kind: "launched" }>>) => (
+                        <PrimaryAction
+                            role="accent"
+                            label={`[o] Open run ${GLYPHS.arrowUpRight}`}
+                            onActivate={() => props.onOpenRun(launched().latestRunId, title())}
+                        />
+                    )}
                 </Show>
                 <Show when={supersededLifecycle()}>
-                    {(sup: Accessor<Extract<PlanLifecycleState, { kind: "superseded" }>>) => {
-                        const click = primaryClickHandlers(() => props.onOpenPlan(sup().supersededBy));
-                        return (
-                            <text selectable={false} onMouseDown={click.onMouseDown} onMouseUp={click.onMouseUp}>
-                                <Fg role="warning">{`[s] Open newer plan ${GLYPHS.arrowUpRight}`}</Fg>
-                            </text>
-                        );
-                    }}
+                    {(sup: Accessor<Extract<PlanLifecycleState, { kind: "superseded" }>>) => (
+                        <PrimaryAction
+                            role="warning"
+                            label={`[s] Open newer plan ${GLYPHS.arrowUpRight}`}
+                            onActivate={() => props.onOpenPlan(sup().supersededBy)}
+                        />
+                    )}
                 </Show>
-                {(() => {
-                    const click = primaryClickHandlers(referenceCurrent);
-                    return (
-                        <text selectable={false} onMouseDown={click.onMouseDown} onMouseUp={click.onMouseUp}>
-                            <Fg role="fgMuted">[@] Reference</Fg>
-                        </text>
-                    );
-                })()}
+                <PrimaryAction role="fgMuted" label="[@] Reference" onActivate={referenceCurrent} />
             </box>
 
             {/* Layered step list */}

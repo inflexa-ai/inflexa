@@ -2,8 +2,7 @@ import { For, Show } from "solid-js";
 import type { JSX } from "solid-js";
 
 import { GLYPHS, space } from "../../lib/design_system.ts";
-import { primaryClickHandlers } from "../hooks/detail_pane.ts";
-import { Bold, Fg, Underline } from "./emphasis.tsx";
+import { Bold, Fg, PrimaryAction, Underline } from "./emphasis.tsx";
 
 /** One resolved row of an openable card, as the block renders it (the caller does the resolution). */
 export type OpenableRowView = {
@@ -79,14 +78,7 @@ export function OpenableCardBlock(props: OpenableCardBlockProps): JSX.Element {
                                     <Show when={row.caption}>{(caption) => <Fg role="fgMuted">{` ${GLYPHS.middot} ${caption()}`}</Fg>}</Show>
                                 </text>
                                 <Show when={!row.degraded && props.onReference !== undefined}>
-                                    {(() => {
-                                        const click = primaryClickHandlers(() => props.onReference?.(index()));
-                                        return (
-                                            <text selectable={false} onMouseDown={click.onMouseDown} onMouseUp={click.onMouseUp}>
-                                                <Fg role="fgMuted">{`[@]`}</Fg>
-                                            </text>
-                                        );
-                                    })()}
+                                    <PrimaryAction role="fgMuted" label="[@]" onActivate={() => props.onReference?.(index())} />
                                 </Show>
                             </box>
                             <text paddingLeft={space.md} onMouseDown={() => props.onOpen(index())}>

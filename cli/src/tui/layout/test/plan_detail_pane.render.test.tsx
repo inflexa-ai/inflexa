@@ -8,6 +8,7 @@ import type { ClientError } from "../../../client/api.ts";
 import { DEFAULT_THEME_ID, GLYPHS, themes } from "../../../lib/design_system.ts";
 import { spanFg } from "../../../test_support/tui.ts";
 import { setTheme } from "../../theme.ts";
+import { useKeymapRoot } from "../../keymap.ts";
 import { describePlanApprovalConflict, parseCustomTemplateLookup, PlanDetailPane, planLifecycleState, type PlanDetailOpts } from "../plan_detail_pane.tsx";
 
 const LIGHT = "github-light";
@@ -226,6 +227,7 @@ describe("PlanDetailPane", () => {
             step_type: "analysis",
         };
         expect(parseCustomTemplateLookup({ ...baseStep, template: "tpl-deseq2@1.0.0", templateSource: "knowledge" })).toBeNull();
+        expect(parseCustomTemplateLookup({ ...baseStep, template: "custom/my-de", templateSource: "custom" })).toBeNull();
         expect(parseCustomTemplateLookup({ ...baseStep, template: "custom/my-de@2", templateSource: "custom" })).toEqual({
             key: "custom/my-de@2",
             id: "my-de",
@@ -234,35 +236,83 @@ describe("PlanDetailPane", () => {
         expect(parseCustomTemplateLookup({ ...baseStep, template: "custom/my-de@notanumber", templateSource: "custom" })).toBeNull();
     });
 
+    test("disables Run plan and refuses rerun when a plan already launched a run", async () => {
+        let approveCalls = 0;
+        const setup = await testRender(
+            () => {
+                useKeymapRoot();
+                return (
+                    <PlanDetailPane
+                        analysisId="a1"
+                        threadId="t1"
+                        planId="plan-1"
+                        onOpenRun={() => undefined}
+                        onOpenPlan={() => undefined}
+                        onReference={() => undefined}
+                        opts={makeOpts({
+                            loadPlan: () => okAsync(samplePlanView({ runIds: ["run-completed-1"] })),
+                            approvePlan: () => {
+                                approveCalls += 1;
+                                return okAsync({ planId: "plan-1", runId: "run-new", started: true, message: null });
+                            },
+                        })}
+                    />
+                );
+            },
+            { width: 90, height: 24 },
+        );
+        try {
+            await Promise.sleep(20);
+            await setup.renderOnce();
+            const frame = setup.captureCharFrame();
+            expect(frame).toContain("[o] Open run");
+            expect(frame).not.toContain("[r] Run plan");
+            setup.mockInput.pressKey("r");
+            await Promise.sleep(10);
+            expect(approveCalls).toBe(0);
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
     test("ignores late approval completion after unmount", async () => {
         let resolveApproval!: () => void;
+        let approvalStarted = false;
         let openedRun = false;
         const pendingApproval = new Promise<void>((resolve) => {
             resolveApproval = resolve;
         });
         const setup = await testRender(
-            () => (
-                <PlanDetailPane
-                    analysisId="a1"
-                    threadId="t1"
-                    planId="plan-1"
-                    onOpenRun={() => {
-                        openedRun = true;
-                    }}
-                    onOpenPlan={() => undefined}
-                    onReference={() => undefined}
-                    opts={makeOpts({
-                        approvePlan: () =>
-                            ResultAsync.fromSafePromise(pendingApproval.then(() => ({ planId: "plan-1", runId: "run-99", started: true, message: null }))),
-                    })}
-                />
-            ),
+            () => {
+                useKeymapRoot();
+                return (
+                    <PlanDetailPane
+                        analysisId="a1"
+                        threadId="t1"
+                        planId="plan-1"
+                        onOpenRun={() => {
+                            openedRun = true;
+                        }}
+                        onOpenPlan={() => undefined}
+                        onReference={() => undefined}
+                        opts={makeOpts({
+                            approvePlan: () => {
+                                approvalStarted = true;
+                                return ResultAsync.fromSafePromise(
+                                    pendingApproval.then(() => ({ planId: "plan-1", runId: "run-99", started: true, message: null })),
+                                );
+                            },
+                        })}
+                    />
+                );
+            },
             { width: 90, height: 30 },
         );
         await Promise.sleep(20);
         await setup.renderOnce();
         setup.mockInput.pressKey("r");
         await Promise.sleep(10);
+        expect(approvalStarted).toBe(true);
         setup.renderer.destroy();
         resolveApproval();
         await Promise.sleep(20);

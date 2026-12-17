@@ -236,9 +236,9 @@ describe("Sidebar ATTENTION section", () => {
         ]);
     });
 
-    test("wires thread-attention and failed-transfer callbacks onto attention items", () => {
+    test("wires thread-attention and specific failed-transfer callbacks onto attention items", () => {
         let focused = 0;
-        let retried = 0;
+        const retriedKinds: string[] = [];
         const items = buildAttentionItems({
             analysisId: "a1",
             threadAttention: { reason: "approval", since: "2026-12-17T00:00:00.000Z", what: "Approve Rscript command" },
@@ -249,15 +249,15 @@ describe("Sidebar ATTENTION section", () => {
             onFocusAttention: () => {
                 focused += 1;
             },
-            onRetryTransfers: () => {
-                retried += 1;
+            onRetryTransfer: (kind) => {
+                retriedKinds.push(kind);
             },
         });
         expect(items).toHaveLength(2);
         items[0]?.onActivate?.();
         items[1]?.onActivate?.();
         expect(focused).toBe(1);
-        expect(retried).toBe(1);
+        expect(retriedKinds).toEqual(["catalog"]);
     });
 
     test("renders ATTENTION section when a run has an open ask", async () => {

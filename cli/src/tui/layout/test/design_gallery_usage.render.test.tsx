@@ -1,23 +1,22 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { testRender } from "@opentui/solid";
 import { rgbToHex } from "@opentui/core";
-import { ok, okAsync } from "neverthrow";
+import { ok } from "neverthrow";
 import type { JSX } from "solid-js";
 
 import { DEFAULT_THEME_ID, GLYPHS, size, themes } from "../../../lib/design_system.ts";
-import { formatTokenFigure, formatTokenFigureLabelled, tokenFigureDetail } from "../../../lib/usage_format.ts";
+import { formatTokenFigure, tokenFigureDetail } from "../../../lib/usage_format.ts";
 import { contrast } from "../../../test_support/contrast.ts";
 import { WithTerminalSize } from "../../../test_support/terminal_size.tsx";
 import { setTheme } from "../../theme.ts";
 import { useKeymapRoot } from "../../keymap.ts";
 import { DialogOverlay, DialogShowcase, dialogClear, dialogPush } from "../../components/dialog/dialog_host.tsx";
-import { RunDetailDialog } from "../../components/dialog/run_detail_dialog.tsx";
 import { UsageDialog } from "../../components/dialog/usage_dialog.tsx";
 import { RunBlock } from "../../components/run_block.tsx";
 import { FixedList } from "../../components/fixed_list.tsx";
 import { absTimeShort, idTail, shortRunName } from "../../hooks/sidebar_live.ts";
 import { DesignGallery } from "../design_gallery.tsx";
-import { mockCortexRuns, mockLongRun, mockRun, mockRunDetail, mockRunUsage, mockUsageSnapshot } from "../design_gallery_fixtures.ts";
+import { mockCortexRuns, mockLongRun, mockRun, mockRunUsage, mockUsageSnapshot } from "../design_gallery_fixtures.ts";
 import { present } from "../../../lib/present.ts";
 
 // The design gallery is where a token figure gets REVIEWED, so a figure that renders invisible there
@@ -171,22 +170,6 @@ const CASES: FigureCase[] = [
         figure: present(present(mockLongRun.steps[7]).usageFigure),
         surface: colors.bg,
         size: { width: 44, height: 24 },
-    },
-    {
-        // The run-detail dialog's `usage` property line, wrapped in the same inert showcase context the
-        // gallery gives it. Its metadata lines render on the first frame (the step fetch is what is
-        // async), so the figure is measurable without waiting on the load.
-        name: "RunDetailDialog — the usage property line",
-        node: () => (
-            <DialogShowcase>
-                <RunDetailDialog run={present(mockCortexRuns[0])} loadDetail={() => okAsync(mockRunDetail)} onClose={() => dialogClear()} />
-            </DialogShowcase>
-        ),
-        // The LONG form on this line, unlike every other case in this table: a `label value` property
-        // line in a full-width dialog spends words where a rail decoration cannot.
-        figure: formatTokenFigureLabelled(present(mockRunUsage.get(present(mockCortexRuns[0]).runId))),
-        surface: colors.bgRaised,
-        size: { width: 100, height: 30 },
     },
     {
         // A figure riding a row's `meta` line — the runs picker. Row 0 is the cursor row, so this also

@@ -100,36 +100,41 @@ export function closeDetail(): void {
 }
 
 /**
- * Strip ASCII control characters, newlines, and surrounding whitespace from an identifier or file
- * reference before placing it into a composer draft, so untrusted names cannot break out of a token.
+ * Encode one identifier or path segment reversibly with percent-encoding so spaces, `%`, newlines,
+ * control characters, and Unicode separators cannot collide or inject extra tokens into a draft.
  */
-export function sanitizeReferenceToken(raw: string): string {
-    let out = "";
-    for (const ch of raw.trim()) {
-        const code = ch.charCodeAt(0);
-        if (code < 0x20 || code === 0x7f) continue;
-        if (ch === " " || ch === "\t") {
-            out += "%20";
-            continue;
-        }
-        out += ch;
-    }
-    return out;
+export function encodeReferenceSegment(raw: string): string {
+    return encodeURIComponent(raw);
 }
 
-/** Format a safe, single-token `@` reference for plans, runs, steps, or workspace files. */
+/** Format a safe, reversible, single-token `@` reference for plans, runs, steps, or workspace files. */
 export function formatScopedReference(kind: "plan" | "run" | "file", id: string, subId?: string): string {
-    const safeId = sanitizeReferenceToken(id);
-    if (safeId === "") return "";
-    if (kind === "file") return `@file:${safeId}`;
-    const safeSub = subId !== undefined ? sanitizeReferenceToken(subId) : "";
-    return safeSub !== "" ? `@${kind}:${safeId}/${safeSub}` : `@${kind}:${safeId}`;
+    if (id.length === 0) return "";
+    if (kind === "file") {
+        const segments = id.split("/").filter((seg) => seg.length > 0 && seg !== ".");
+        if (segments.length === 0 || segments.some((seg) => seg === "..")) return "";
+        return `@file:${segments.map(encodeReferenceSegment).join("/")}`;
+    }
+    const safeId = encodeReferenceSegment(id);
+    if (subId !== undefined && subId.length > 0) {
+        return `@${kind}:${safeId}/${encodeReferenceSegment(subId)}`;
+    }
+    return `@${kind}:${safeId}`;
 }
 
-/** Append a sanitized `@` reference token to an existing composer draft without overwriting unsent text. */
+function containsUnsafeDraftSeparator(token: string): boolean {
+    for (const ch of token) {
+        const code = ch.charCodeAt(0);
+        if (code <= 0x20 || code === 0x7f || code === 0x85 || code === 0x2028 || code === 0x2029) return true;
+    }
+    return false;
+}
+
+/** Append an encoded `@` reference token to an existing composer draft without overwriting unsent text. */
 export function appendDraftReference(currentText: string, ref: string): string {
-    const token = sanitizeReferenceToken(ref);
-    if (token === "") return currentText;
+    const trimmed = ref.trim();
+    if (trimmed === "") return currentText;
+    const token = containsUnsafeDraftSeparator(trimmed) ? encodeReferenceSegment(trimmed) : trimmed;
     if (currentText === "") return `${token} `;
     const last = currentText.slice(-1);
     if (last === " " || last === "\t" || last === "\n" || last === "\r") return `${currentText}${token} `;
@@ -145,19 +150,25 @@ export type PrimaryClickEvent = {
     stopPropagation(): void;
 };
 
-/**
- * Mouse handlers for state-changing controls (plan approval, run recovery, cancel).
- * Requires a completed primary-button (`button === 0`) click at the same coordinates without a drag,
- * so secondary clicks, scroll wheels, and text-selection drags never count as consent.
- */
-export function primaryClickHandlers(
-    onClick: () => void,
-    stopPropagation = false,
-): {
+/** Full mouse handler set returned by {@link primaryClickHandlers}. */
+export type PrimaryClickHandlers = {
     readonly onMouseDown: (e: PrimaryClickEvent) => void;
+    readonly onMouseDrag: () => void;
+    readonly onMouseDragEnd: () => void;
+    readonly onMouseOut: () => void;
     readonly onMouseUp: (e: PrimaryClickEvent) => void;
-} {
+};
+
+/**
+ * Mouse handlers for state-changing controls (plan approval, run recovery, cancel, transfer retry).
+ * Requires a completed primary-button (`button === 0`) click at the same coordinates with zero drag
+ * or pointer exit, so secondary clicks, drags that return to start, and selections never count as consent.
+ */
+export function primaryClickHandlers(onClick: () => void, stopPropagation = false): PrimaryClickHandlers {
     let downAt: { readonly x: number; readonly y: number } | null = null;
+    const cancel = (): void => {
+        downAt = null;
+    };
     return {
         onMouseDown(e: PrimaryClickEvent): void {
             if (e.button !== 0 || e.isDragging === true) {
@@ -167,6 +178,9 @@ export function primaryClickHandlers(
             if (stopPropagation) e.stopPropagation();
             downAt = { x: e.x, y: e.y };
         },
+        onMouseDrag: cancel,
+        onMouseDragEnd: cancel,
+        onMouseOut: cancel,
         onMouseUp(e: PrimaryClickEvent): void {
             const origin = downAt;
             downAt = null;

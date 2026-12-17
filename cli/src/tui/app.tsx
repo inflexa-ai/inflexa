@@ -6,6 +6,7 @@ import type { AskReply } from "../api/conversation.ts";
 import { describeClientError } from "../client/api.ts";
 import { answerAsk as answerAskOnServer } from "../client/conversation.ts";
 import { answerRunAsk, approvePlan } from "../client/runs.ts";
+import { createTransfer } from "../client/store.ts";
 import { fetchSetupStatus } from "../client/setup.ts";
 import type { EngineProbe, PostgresJob } from "../api/setup.ts";
 import type { ContainerRuntimeId } from "../lib/container.ts";
@@ -17,6 +18,8 @@ import { contractHome } from "../lib/paths.ts";
 import { shutdown } from "../lib/shutdown.ts";
 import { splitWhitespace } from "../lib/text.ts";
 import { writeClipboard } from "../lib/clipboard.ts";
+import type { TransferKind } from "../types/store.ts";
+import { DialogPanel } from "./components/dialog/dialog_panel.tsx";
 import { theme, themeVariant, noticeColor, type Notice } from "./theme.ts";
 import { chatStatus, modelRetry, modelRetryText, type ChatStatus, type ModelRetryStatus } from "./hooks/status.ts";
 import {
@@ -915,7 +918,11 @@ export function App(props: AppProps): JSX.Element {
     });
 
     const isWide = (): boolean => dims().width >= size.breakpointWide;
-    const currentFocusTarget = (): ScrollBoxRenderable | TextareaRenderable | null => (composerFocused() ? textareaRef : scrollPaneRef);
+    const currentFocusTarget = (): Renderable | null => {
+        const active = renderer.currentFocusedRenderable;
+        if (active !== null && active !== detailPaneRef) return active;
+        return composerFocused() ? textareaRef : scrollPaneRef;
+    };
 
     function openRuns(): void {
         if (bootState().phase !== "ready" || workspace.analysis === null) {
@@ -940,7 +947,7 @@ export function App(props: AppProps): JSX.Element {
         const nextId = workspace.analysis?.id ?? null;
         if (previousAnalysisId !== undefined && nextId !== previousAnalysisId) {
             closeDetail();
-            setFocusedRunAskId(null);
+            setFocusedRunAsk(null);
         }
         previousAnalysisId = nextId;
     });
@@ -1060,26 +1067,74 @@ export function App(props: AppProps): JSX.Element {
         if (renderer.getSelection()?.getSelectedText()) return;
         openAgentConversation(agent);
     }
-    /** Focus the docked ask of a specific run agent so the person answers that exact question. */
-    function answerSpecificRunAsk(ask?: RunAskView): void {
+    /** Focus or open the exact requested run ask bound to its analysis, run, and ask id (never falling through to another run). */
+    function answerSpecificRunAsk(runId: string, ask: RunAskView): void {
         if (renderer.getSelection()?.getSelectedText()) return;
-        if (ask !== undefined) setFocusedRunAskId(ask.askId);
+        const analysisId = workspace.analysis?.id;
+        if (analysisId === undefined) return;
+        const live = openRunAsks().find((entry) => entry.runId === runId && entry.ask.askId === ask.askId);
+        if (live === undefined) {
+            setFocusedRunAsk(null);
+            notify({ kind: "info", text: `The question of ${ask.handle} is no longer open.` });
+            return;
+        }
+        if (activeAsk() !== null || shownPause() !== null) {
+            dialogPush(() => (
+                <DialogPanel title={`Answer ${live.ask.handle}`} size="lg" footer={`${chordLabel(KEYS.escape)} close`}>
+                    <RunAskPrompt
+                        ask={live.ask}
+                        countdown={(() => {
+                            const at = live.ask.fallbackAt;
+                            return at === undefined ? undefined : fallbackCountdown(at, clockMs());
+                        })()}
+                        queuedCount={0}
+                        busy={runAskBusy()}
+                        onAnswer={(reply: AnswerRunAskBody) => {
+                            dialogClose();
+                            answerDockedRunAsk(analysisId, live.runId, live.ask, reply);
+                        }}
+                        onAskChat={() => {
+                            dialogClose();
+                            askChatAboutRunAsk(live.ask);
+                        }}
+                        onFocusReady={(r: BoxRenderable) => queueMicrotask(() => r.focus())}
+                    />
+                </DialogPanel>
+            ));
+            return;
+        }
+        setFocusedRunAsk({ analysisId, runId: live.runId, askId: live.ask.askId });
         if (!isWide() && detailOpen()) closeDetail();
-        queueMicrotask(() => runAskPromptRef?.focus());
+        queueMicrotask(() => {
+            const current = shownRunAsk();
+            if (current !== null && current.runId === live.runId && current.ask.askId === live.ask.askId) {
+                runAskPromptRef?.focus();
+            }
+        });
     }
     function answerRunFromSidebar(run?: RunSummary): void {
-        answerSpecificRunAsk(run?.ask);
+        if (run?.ask === undefined) return;
+        answerSpecificRunAsk(run.runId, run.ask);
     }
     function focusThreadAttentionFromSidebar(): void {
         if (renderer.getSelection()?.getSelectedText()) return;
         if (!isWide() && detailOpen()) closeDetail();
         queueMicrotask(() => (promptRef ?? pausePromptRef ?? runAskPromptRef)?.focus());
     }
-    function retryTransfersFromSidebar(): void {
+    function retryTransferFromSidebar(kind: TransferKind): void {
         if (renderer.getSelection()?.getSelectedText()) return;
-        void retryTerminalTransfers().then((started) =>
-            notify(started > 0 ? { kind: "info", text: `${started} transfer(s) started again.` } : { kind: "info", text: "No failed transfer to retry." }),
-        );
+        void (async () => {
+            const res = await createTransfer({ kind });
+            if (res.isOk()) {
+                const start = res.value.starts[0];
+                if (start?.outcome === "started") notify({ kind: "info", text: `Restarted ${kind} transfer.` });
+                else if (start?.outcome === "already_running") notify({ kind: "info", text: `${kind} transfer is already running.` });
+                else notify({ kind: "info", text: `Checked ${kind} transfer.` });
+                void refreshTransferState().unwrapOr(null);
+            } else {
+                notify({ kind: "error", text: `Could not restart ${kind} transfer: ${describeClientError(res.error)}` });
+            }
+        })();
     }
     function openRunsFromSidebar(): void {
         if (renderer.getSelection()?.getSelectedText()) return;
@@ -1252,7 +1307,7 @@ export function App(props: AppProps): JSX.Element {
     // the slot. The person answers it here, and no chat answers it. It takes no focus by itself, thus the chat stays
     // usable while the run waits. An answered ask hides at once, before the next read of the runs drops it.
     const [answeredRunAsks, setAnsweredRunAsks] = createSignal<ReadonlySet<string>>(new Set());
-    const [focusedRunAskId, setFocusedRunAskId] = createSignal<string | null>(null);
+    const [focusedRunAsk, setFocusedRunAsk] = createSignal<{ readonly analysisId: string; readonly runId: string; readonly askId: string } | null>(null);
     const [runAskBusy, setRunAskBusy] = createSignal(false);
     // The countdown of a fallback reads the clock at each read of the runs, thus it needs no timer of its own.
     const clockMs = createMemo(() => {
@@ -1265,32 +1320,36 @@ export function App(props: AppProps): JSX.Element {
         if (snap.kind !== "loaded") return [];
         return snap.runs.flatMap((run) => (run.ask === undefined || answeredRunAsks().has(run.ask.askId) ? [] : [{ runId: run.runId, ask: run.ask }]));
     };
-    const shownRunAsk = (): { readonly runId: string; readonly ask: RunAskView } | null => {
-        if (activeAsk() !== null || shownPause() !== null) return null;
+    const shownRunAsk = (): { readonly analysisId: string; readonly runId: string; readonly ask: RunAskView } | null => {
+        const analysisId = workspace.analysis?.id;
+        if (analysisId === undefined || activeAsk() !== null || shownPause() !== null) return null;
         const asks = openRunAsks();
-        const pinned = focusedRunAskId();
-        if (pinned !== null) {
-            const match = asks.find((entry) => entry.ask.askId === pinned);
-            if (match !== undefined) return match;
+        const pinned = focusedRunAsk();
+        if (pinned !== null && pinned.analysisId === analysisId) {
+            const match = asks.find((entry) => entry.runId === pinned.runId && entry.ask.askId === pinned.askId);
+            if (match !== undefined) return { analysisId, ...match };
         }
-        return asks[0] ?? null;
+        const first = asks[0];
+        return first === undefined ? null : { analysisId, ...first };
     };
     // Each read of the runs makes new objects, thus the dock keys on the id of the ask and keeps its mode.
     const shownRunAskId = createMemo(() => shownRunAsk()?.ask.askId);
-    function answerDockedRunAsk(runId: string, ask: RunAskView, reply: AnswerRunAskBody): void {
-        const analysis = workspace.analysis;
-        if (!analysis || runAskBusy()) return;
+    function answerDockedRunAsk(originAnalysisId: string, runId: string, ask: RunAskView, reply: AnswerRunAskBody): void {
+        if (workspace.analysis?.id !== originAnalysisId || runAskBusy()) return;
         setRunAskBusy(true);
         const hide = (): void => {
             setAnsweredRunAsks((answered) => new Set([...answered, ask.askId]));
+            setFocusedRunAsk((cur) => (cur?.askId === ask.askId ? null : cur));
         };
-        void answerRunAsk(analysis.id, runId, ask.askId, reply)
+        void answerRunAsk(originAnalysisId, runId, ask.askId, reply)
             .match(
                 () => {
+                    if (workspace.analysis?.id !== originAnalysisId) return;
                     hide();
                     notify({ kind: "info", text: `${ask.handle} got your answer.` });
                 },
                 (e) => {
+                    if (workspace.analysis?.id !== originAnalysisId) return;
                     if (e.type === "http" && e.status === 409) {
                         hide();
                         notify({ kind: "info", text: `The question of ${ask.handle} is answered already.` });
@@ -1856,7 +1915,7 @@ export function App(props: AppProps): JSX.Element {
                             <Show when={shownRunAskId()} keyed>
                                 {(_askId: string) => (
                                     <Show when={shownRunAsk()}>
-                                        {(shown: Accessor<{ readonly runId: string; readonly ask: RunAskView }>) => (
+                                        {(shown: Accessor<{ readonly analysisId: string; readonly runId: string; readonly ask: RunAskView }>) => (
                                             <RunAskPrompt
                                                 ask={shown().ask}
                                                 countdown={(() => {
@@ -1865,7 +1924,9 @@ export function App(props: AppProps): JSX.Element {
                                                 })()}
                                                 queuedCount={openRunAsks().length - 1}
                                                 busy={runAskBusy()}
-                                                onAnswer={(reply: AnswerRunAskBody) => answerDockedRunAsk(shown().runId, shown().ask, reply)}
+                                                onAnswer={(reply: AnswerRunAskBody) =>
+                                                    answerDockedRunAsk(shown().analysisId, shown().runId, shown().ask, reply)
+                                                }
                                                 onAskChat={() => askChatAboutRunAsk(shown().ask)}
                                                 onFocusReady={(r: BoxRenderable) => (runAskPromptRef = r)}
                                             />
@@ -1958,7 +2019,7 @@ export function App(props: AppProps): JSX.Element {
                                     onPushRun={(run: RunSummary) => pushDetail({ kind: "run", runId: run.runId, title: run.planTitle })}
                                     onOpenPlan={(planId) => replaceDetail({ kind: "plan", planId })}
                                     onConfirmCancel={confirmDetailRunCancel}
-                                    onAnswerRunAsk={(_runId, ask) => answerSpecificRunAsk(ask)}
+                                    onAnswerRunAsk={(runId, ask) => answerSpecificRunAsk(runId, ask)}
                                     onDiagnoseInChat={insertDiagnosePrompt}
                                     onReference={insertDraftReference}
                                     onPaneRef={(r) => (detailPaneRef = r)}
@@ -1974,7 +2035,7 @@ export function App(props: AppProps): JSX.Element {
                                 onOpenRun={openRunInDetail}
                                 onAnswerRun={answerRunFromSidebar}
                                 onFocusAttention={focusThreadAttentionFromSidebar}
-                                onRetryTransfers={retryTransfersFromSidebar}
+                                onRetryTransfer={retryTransferFromSidebar}
                                 onOpenParentSession={() => void openParentSession(workspace)}
                                 onOpenAgent={openAgentFromSidebar}
                                 onOpenFailedFlight={(flightId) => void openFailedFlightFromSidebar(flightId)}

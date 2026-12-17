@@ -106,25 +106,15 @@ fails compilation. New block visuals SHALL enter the design gallery.
 - **WHEN** a message contains a text, thinking, tool-call, file-edit, plan-card, run-card, presentation, or openable-card part
 - **THEN** `MessageBlock` renders the corresponding block
 
-#### Scenario: A plan card renders a dependency graph
+#### Scenario: A compact plan card opens layered steps in the detail pane
 
-- **WHEN** a plan-card part carries steps whose `depends_on` edges form a branching, merging DAG
-- **THEN** the plan-card block renders an ASCII graph laying the steps out by dependency depth with box-drawing edges connecting each step to its dependencies
-
-#### Scenario: Independent steps do not imply concurrency
-
-- **WHEN** two steps share a dependency depth and neither lists the other in `depends_on`
-- **THEN** they render side by side with no edge between them, and the block shows no run status or execution-order claim
-
-#### Scenario: A degenerate plan falls back to the list
-
-- **WHEN** a plan-card part has an empty/absent `steps` array, or graph rendering returns an error
-- **THEN** the plan-card block renders the flat per-step list instead of the graph, without crashing
+- **WHEN** a plan-card part arrives in the transcript
+- **THEN** `PlanCardBlock` renders a compact card with semantic title, step count, flagged-only grounding cue, and direct actions (`View plan`, `Run plan` or `Open run`, `@`), with no ASCII dependency graph
 
 #### Scenario: A step opens its detail
 
-- **WHEN** the user opens a step of the rendered plan
-- **THEN** a detail view shows that step's `question`, `acceptance_criteria`, `constraints`, `caveats`, `resources`, `agent`, and `depends_on`
+- **WHEN** the user opens a plan in the common detail pane and selects a step
+- **THEN** the detail pane shows that step's `question`, `acceptance_criteria`, `constraints`, `caveats`, `depends_on`, and template metadata
 
 #### Scenario: Live tool activity renders as a block
 
