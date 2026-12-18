@@ -173,6 +173,8 @@ export type PlanApprovalPart = {
     runId: string;
     /** ISO 8601. The instant of the approval, equal to the time of the `approve-plan` provenance event. */
     approvedAt: string;
+    /** The user id of the person who approved the plan (`input.identity.user`). Absent on an approval stored before the field. */
+    approvedBy?: string;
 };
 
 // ── File reference (artifact-store-backed, resolved at render time) ──────────

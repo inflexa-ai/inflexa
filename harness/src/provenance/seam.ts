@@ -152,6 +152,8 @@ export type SessionProvenanceEvent =
           runId: string;
           /** Epoch milliseconds of the approval, read before the launch. */
           atMs: number;
+          /** The user id of the person who approved the plan (`input.identity.user`). */
+          approvedBy: string;
       }
     | {
           /**

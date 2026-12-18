@@ -184,7 +184,7 @@ The function MUST refuse these cases before it launches anything:
 
 Then the function MUST launch the plan through the launch function of a stored plan, with the newest run id that the host gave. The session of the launch MUST hold the identity and the auth that the host gave, and the scope of the analysis and the thread. Its provenance MUST be the agent `plan-approval`, with a call path of that one entry. A refusal of the launch MUST pass through as the refusal of the approval.
 
-The function MUST read the time of the approval before the launch. When the launch gives `started: true`, the function MUST emit one `approve-plan` session event with that time, and then append the approval record to the thread. The result then holds the display message of the record as `message`.
+The function MUST read the time of the approval before the launch. When the launch gives `started: true`, the function MUST emit one `approve-plan` session event with that time and `approvedBy` set to `input.identity.user`, and then append the approval record to the thread. The result then holds the display message of the record as `message`.
 
 When the launch gives `started: false`, a run of the plan is already active, or the view of the person was stale. `runId` then names the active run or the newest run of the plan. The function MUST NOT emit an event, and it MUST NOT append a record. `message` is then `null`.
 
@@ -238,7 +238,7 @@ A refusal emits nothing and appends nothing. A failed append of the record MUST 
 #### Scenario: The approval event comes with the time before the launch
 
 - **WHEN** a host approves a plan and the launch starts the run
-- **THEN** the provenance sink receives one `approve-plan` event with the analysis id, the thread id, the plan id, the run id, and `atMs`
+- **THEN** the provenance sink receives one `approve-plan` event with the analysis id, the thread id, the plan id, the run id, `atMs`, and `approvedBy` equal to `input.identity.user`
 - **AND** `atMs` is not later than the start of the launch
 
 ### Requirement: The approval record tells the model that the run started
@@ -272,8 +272,9 @@ The chat part `data-plan-approval` MUST carry these fields:
 - `planId`, with the plan id shape `pln-<8hex>`
 - `runId`, the run that the approval started
 - `approvedAt`, the ISO 8601 form of the same instant as the `atMs` of the approval event
+- `approvedBy` (optional), the user id of the person who approved the plan (`input.identity.user`); absent on a part stored before the field
 
-The part schema MUST validate the part, and it MUST refuse an `approvedAt` that is not an ISO 8601 date and time. The part registry MUST list it as a part that the conversation emits and the conversation shows, not transient and not reconciling. The stored display vocabulary MUST hold it, thus a stored part reads back field for field.
+The part schema MUST validate the part, and it MUST refuse an `approvedAt` that is not an ISO 8601 date and time, or a non-string `approvedBy`. The part registry MUST list it as a part that the conversation emits and the conversation shows, not transient and not reconciling. The stored display vocabulary MUST hold it, thus a stored part reads back field for field with or without `approvedBy`.
 
 #### Scenario: A stored approval part round-trips
 

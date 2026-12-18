@@ -172,21 +172,34 @@ describe("approvePlan", () => {
         expect(presentFirst(d.authorizations).provenance).toEqual({ agentId: "plan-approval", callPath: ["plan-approval"] });
     });
 
-    it("emits one approve-plan event whose time is not later than the launch, and the part carries the same instant", async () => {
+    it("emits one approve-plan event whose time is not later than the launch, and the part carries the same instant and approver", async () => {
         const d = doubles();
 
         const approval = (await approvePlan(depsOf(d), input()))._unsafeUnwrap();
 
         expect(d.events).toHaveLength(1);
         const event = presentFirst(d.events);
-        expect(event).toMatchObject({ type: "approve-plan", analysisId: ANALYSIS_ID, threadId: THREAD_ID, planId: PLAN_ID, runId: approval.runId });
+        expect(event).toMatchObject({
+            type: "approve-plan",
+            analysisId: ANALYSIS_ID,
+            threadId: THREAD_ID,
+            planId: PLAN_ID,
+            runId: approval.runId,
+            approvedBy: IDENTITY.user,
+        });
         if (event.type !== "approve-plan") throw new Error("expected the approve-plan event");
         const atMs = event.atMs;
         expect(atMs).toBeLessThanOrEqual(presentFirst(d.launches).atMs);
         const approvalMessage = approval.message;
         if (approvalMessage === null) throw new Error("the approval carries no message");
         const part = approvalMessage.parts[0];
-        expect(part).toEqual({ type: "data-plan-approval", planId: PLAN_ID, runId: approval.runId, approvedAt: new Date(atMs).toISOString() });
+        expect(part).toEqual({
+            type: "data-plan-approval",
+            planId: PLAN_ID,
+            runId: approval.runId,
+            approvedAt: new Date(atMs).toISOString(),
+            approvedBy: IDENTITY.user,
+        });
     });
 
     it("tells the next turn the record text with the ids and no time", async () => {
@@ -212,7 +225,7 @@ describe("approvePlan", () => {
         expect(createdAt).toBeDefined();
         expect(approval.message).toEqual(rest);
         expect(rest.parts).toMatchObject([
-            { type: "data-plan-approval", planId: PLAN_ID, runId: approval.runId },
+            { type: "data-plan-approval", planId: PLAN_ID, runId: approval.runId, approvedBy: IDENTITY.user },
             { type: "data-run-card", runId: approval.runId, planId: PLAN_ID, title: "Differential expression", stepCount: 1 },
         ]);
     });

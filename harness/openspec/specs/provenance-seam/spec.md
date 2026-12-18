@@ -149,8 +149,9 @@ call activity on it. A refused write and a failed write emit nothing.
 
 The `approve-plan` event MUST come from the approval of a plan, after the
 launch starts the run. It carries the analysis id, the thread id, the plan id,
-the run id, and `atMs`. `atMs` is the epoch time in milliseconds of the
-approval, read before the launch. It is the one session event that carries a
+the run id, `atMs`, and `approvedBy`. `atMs` is the epoch time in milliseconds
+of the approval, read before the launch. `approvedBy` is the user id of the
+approving person (`input.identity.user`). It is the one session event that carries a
 time, because the record must place the approval before the start of its run.
 An approval whose plan has an active run emits nothing, and a refused approval
 emits nothing.
@@ -223,7 +224,7 @@ these acts at least one time, and it can get an act two times.
 - **WHEN** a host approves a plan, the launch starts run `r1`, and the member
   is bound
 - **THEN** the member receives one `approve-plan` event with the analysis id,
-  the thread id, the plan id, and the run id `r1`
+  the thread id, the plan id, the run id `r1`, and `approvedBy`
 - **AND** the event carries the time of the approval
 
 ### Requirement: A script that reads or writes a file emits one event

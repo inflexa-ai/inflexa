@@ -103,7 +103,8 @@ async function approve(deps: ApprovePlanDeps, input: ApprovePlanInput): Promise<
     const { runId, started } = launched.value;
     if (!started) return ok({ planId, runId, started: false, message: null });
 
-    bindSessionEmit(deps.provenance, logger)({ type: "approve-plan", analysisId, threadId, planId, runId, atMs: approvedAtMs });
+    const approvedBy = input.identity.user;
+    bindSessionEmit(deps.provenance, logger)({ type: "approve-plan", analysisId, threadId, planId, runId, atMs: approvedAtMs, approvedBy });
 
     const card = await buildRunCardData(deps.pool, { planId, analysisId, runId }).match(
         (data): RunCardData | null => data,
@@ -112,7 +113,7 @@ async function approve(deps: ApprovePlanDeps, input: ApprovePlanInput): Promise<
             return null;
         },
     );
-    const approval: PlanApprovalPart = { type: "data-plan-approval", planId, runId, approvedAt: new Date(approvedAtMs).toISOString() };
+    const approval: PlanApprovalPart = { type: "data-plan-approval", planId, runId, approvedAt: new Date(approvedAtMs).toISOString(), approvedBy };
     const turn = conversationRecordTurn(`The person approved plan ${planId}. Run ${runId} started.`, [
         approval,
         ...(card === null ? [] : [{ type: "data-run-card" as const, ...card }]),

@@ -164,6 +164,7 @@ export const PlanApprovalPartSchema = z.object({
     planId: z.string().regex(PLAN_ID_RE),
     runId: z.string(),
     approvedAt: z.iso.datetime(),
+    approvedBy: z.string().optional(),
 });
 
 // ── File reference ──────────────────────────────────────────────────

@@ -341,9 +341,17 @@ describe("the finding of the run synthesis part", () => {
 describe("the data-plan-approval part", () => {
     const part = { type: "data-plan-approval" as const, planId: "pln-0000000a", runId: "r1", approvedAt: "2026-10-13T10:00:00.000Z" };
 
-    test("a valid part round-trips through the part schema and the union schema", () => {
+    test("a valid part round-trips through the part schema and the union schema, with or without approvedBy", () => {
         expect(PlanApprovalPartSchema.parse(part)).toEqual(part);
         expect(ChatPartSchema.parse(part)).toEqual(part);
+        const withApprover = { ...part, approvedBy: "person-1" };
+        expect(PlanApprovalPartSchema.parse(withApprover)).toEqual(withApprover);
+        expect(ChatPartSchema.parse(withApprover)).toEqual(withApprover);
+    });
+
+    test("a non-string approvedBy is refused", () => {
+        expect(PlanApprovalPartSchema.safeParse({ ...part, approvedBy: 42 }).success).toBe(false);
+        expect(PlanApprovalPartSchema.safeParse({ ...part, approvedBy: null }).success).toBe(false);
     });
 
     test("a plan id off the pln-<8hex> shape is refused", () => {

@@ -251,16 +251,19 @@ describe("a stored sub-agent activity part", () => {
 });
 
 describe("a stored plan-approval part", () => {
-    const part: PlanApprovalPart = { type: "data-plan-approval", planId: "pln-0000000a", runId: "r1", approvedAt: "2026-10-13T10:00:00.000Z" };
+    const legacyPart: PlanApprovalPart = { type: "data-plan-approval", planId: "pln-0000000a", runId: "r1", approvedAt: "2026-10-13T10:00:00.000Z" };
+    const namedPart: PlanApprovalPart = { ...legacyPart, approvedBy: "person-1" };
 
-    it("round-trips field for field", async () => {
-        const stored: ConversationUIMessage = { id: "s1", role: "system", parts: [conversationDisplayPart(part)] };
+    it("round-trips field for field with or without approvedBy", async () => {
+        for (const part of [legacyPart, namedPart]) {
+            const stored: ConversationUIMessage = { id: "s1", role: "system", parts: [conversationDisplayPart(part)] };
 
-        // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the round trip of a value in hand simulates the storage write and read; a schema proves nothing there.
-        const parsed = await parseStoredDisplayEnvelope(JSON.parse(JSON.stringify(envelopeDisplayMessages([stored]))), "t/0/display");
+            // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the round trip of a value in hand simulates the storage write and read; a schema proves nothing there.
+            const parsed = await parseStoredDisplayEnvelope(JSON.parse(JSON.stringify(envelopeDisplayMessages([stored]))), "t/0/display");
 
-        expect(parsed.messages).toEqual([stored]);
-        expect(presentAt(conversationUIToChatMessages(parsed.messages), 0).parts).toEqual([part]);
+            expect(parsed.messages).toEqual([stored]);
+            expect(presentAt(conversationUIToChatMessages(parsed.messages), 0).parts).toEqual([part]);
+        }
     });
 });
 

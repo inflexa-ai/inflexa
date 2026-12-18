@@ -972,6 +972,7 @@ describe("createSessionEmit — the approval of a plan", () => {
         planId: "pln-0000000a",
         runId: "r1",
         atMs: 1_700_000_000_000,
+        approvedBy: "local",
     } as const;
 
     // The suite shares one process, thus a session file that survives a case would name a person in a later case.
