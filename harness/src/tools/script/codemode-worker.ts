@@ -46,6 +46,7 @@ const HostTaskSchema = z.custom<HostTask>((task) => task !== undefined);
  * trusts the shape of the data.
  */
 const ScriptStartSchema = z.looseObject({ code: z.string(), wasm: z.instanceof(Uint8Array).optional() });
+const VmCrashSchema = z.looseObject({ type: z.literal("crash"), message: z.string() });
 
 const memoryThread = MemoryThreadDataSchema.safeParse(workerData);
 
@@ -139,7 +140,14 @@ if (isMainThread && process.argv[2] === DECODE_WORKER_ROLE) {
                 const { wasm, ...data } = ScriptStartSchema.parse(start);
                 const module = wasm === undefined ? await (await import("@earendil-works/pi-codemode")).loadQuickJSWasm() : await WebAssembly.compile(wasm);
                 const thread = new Worker(new URL(import.meta.url), { workerData: { ...data, wasm: module, interrupt: new SharedArrayBuffer(4) } });
-                thread.on("message", send);
+                thread.on("message", (message: unknown) => {
+                    const crash = VmCrashSchema.safeParse(message);
+                    if (crash.success) {
+                        fail(crash.data.message);
+                        return;
+                    }
+                    send(message);
+                });
                 thread.on("error", (error) => fail(`${errorNameOf(error) ?? "Error"}: ${errorMessageOf(error) ?? "an unknown fault"}`));
                 // The thread stays alive until the host ends this worker, thus its exit is a fault.
                 thread.once("exit", (code) => fail(`the VM thread of the script worker exited with code ${String(code)} before the script settled`));
