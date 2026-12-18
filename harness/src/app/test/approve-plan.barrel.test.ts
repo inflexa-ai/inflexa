@@ -36,13 +36,15 @@ describe("the exports of the plan approval", () => {
         const launchRefusal: LaunchPlanRunRefusal = { type: "plan_not_found", planId: input.planId };
         const refusal: ApprovePlanRefusal = { type: "superseded", supersededBy: "pln-0000000b" };
         const part: PlanApprovalPart = { type: "data-plan-approval", planId: input.planId, runId: result.runId, approvedAt: "2026-10-13T10:00:00.000Z" };
+        const namedPart: PlanApprovalPart = { ...part, approvedBy: input.identity.user };
         const depsKeys: ReadonlyArray<keyof LaunchPlanRunDeps> = ["pool", "runLauncher"];
         const launchView: Pick<LaunchPlanRunInput, "planId" | "newestRunId"> = { planId: input.planId, newestRunId: input.newestRunId };
 
-        expect([launchRefusal.type, refusal.type, part.type, depsKeys.length, launchView.newestRunId]).toEqual([
+        expect([launchRefusal.type, refusal.type, part.type, namedPart.approvedBy, depsKeys.length, launchView.newestRunId]).toEqual([
             "plan_not_found",
             "superseded",
             "data-plan-approval",
+            "u1",
             2,
             null,
         ]);
