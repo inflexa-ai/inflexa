@@ -46,7 +46,6 @@ const HostTaskSchema = z.custom<HostTask>((task) => task !== undefined);
  * trusts the shape of the data.
  */
 const ScriptStartSchema = z.looseObject({ code: z.string(), wasm: z.instanceof(Uint8Array).optional() });
-const AckSchema = z.object({ type: z.literal(SCRIPT_WORKER_ACK) });
 
 const memoryThread = MemoryThreadDataSchema.safeParse(workerData);
 
@@ -95,7 +94,8 @@ if (isMainThread && process.argv[2] === DECODE_WORKER_ROLE) {
     const send = (message: unknown): void => {
         if (!process.connected || process.send === undefined) return;
         try {
-            process.send(message);
+            // Passing a callback suppresses Node's unhandled `process` `'error'` event on async `EPIPE` when the host disconnects mid-write.
+            process.send(message, () => undefined);
         } catch {
             // The channel closed between the check and the send; `disconnect` exits this process.
         }
@@ -116,44 +116,33 @@ if (isMainThread && process.argv[2] === DECODE_WORKER_ROLE) {
     // The listener goes on before the first wait, because a message that comes with no listener is lost.
     process.once("message", (start: unknown) => {
         let started: Worker | undefined;
-        let inFlight = false;
         const pending: unknown[] = [];
-        const pump = (): void => {
-            if (started === undefined || inFlight || pending.length === 0) return;
-            const next = pending.shift();
-            inFlight = true;
+        const relay = (message: unknown): void => {
+            if (started === undefined) {
+                pending.push(message);
+                return;
+            }
             try {
-                started.postMessage(next);
+                started.postMessage(message);
             } catch (cause) {
                 fail(`the script worker did not relay a message: ${errorNameOf(cause) ?? "Error"}: ${errorMessageOf(cause) ?? "an unknown fault"}`);
             }
         };
-        // A message that comes before the thread runs waits for it; each message waits for the VM to consume the previous one.
-        process.on("message", (message: unknown) => {
-            pending.push(message);
-            pump();
-        });
+        // A message that comes before the thread runs waits for it; the host owns 1-in-flight reply gating via `SCRIPT_WORKER_ACK`.
+        process.on("message", relay);
         void (async () => {
             try {
                 const { wasm, ...data } = ScriptStartSchema.parse(start);
                 const module = wasm === undefined ? await (await import("@earendil-works/pi-codemode")).loadQuickJSWasm() : await WebAssembly.compile(wasm);
                 const thread = new Worker(new URL(import.meta.url), { workerData: { ...data, wasm: module, interrupt: new SharedArrayBuffer(4) } });
-                thread.on("message", (message: unknown) => {
-                    if (AckSchema.safeParse(message).success) {
-                        inFlight = false;
-                        send(message);
-                        pump();
-                        return;
-                    }
-                    send(message);
-                });
+                thread.on("message", send);
                 thread.on("error", (error) =>
                     send({ type: "crash", message: `${errorNameOf(error) ?? "Error"}: ${errorMessageOf(error) ?? "an unknown fault"}` }),
                 );
                 // The thread stays alive until the host ends this worker, thus its exit is a fault.
                 thread.once("exit", (code) => fail(`the VM thread of the script worker exited with code ${String(code)} before the script settled`));
                 started = thread;
-                pump();
+                for (const queued of pending.splice(0)) relay(queued);
             } catch (cause) {
                 fail(`the script worker did not start: ${errorNameOf(cause) ?? "Error"}: ${errorMessageOf(cause) ?? "an unknown fault"}`);
             }
