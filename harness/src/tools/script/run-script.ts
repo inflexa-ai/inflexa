@@ -265,13 +265,14 @@ function scriptToolOf(
     log: Logger,
     inCallContext: CallContext,
     runWithCallSlot: RunWithCallSlot,
+    serialSlots: SlotQueue,
 ): CodemodeTool {
     return {
         name: tool.id,
         description: tool.description,
         inputSchema: schemas.input,
         outputSchema: schemas.output,
-        execute: (args, options) => inCallContext(() => runNestedCall(tool, ctx, state, log, args, options.signal, runWithCallSlot)),
+        execute: (args, options) => inCallContext(() => runNestedCall(tool, ctx, state, log, args, options.signal, runWithCallSlot, serialSlots)),
     };
 }
 
@@ -286,13 +287,14 @@ async function runNestedCall(
     args: unknown,
     signal: AbortSignal,
     runWithCallSlot: RunWithCallSlot,
+    serialSlots: SlotQueue,
 ): Promise<unknown> {
+    // Allocate invocationId synchronously on call entry so provenance IDs stay in exact call order regardless of queue waits.
+    const invocationId = state.nextInvocationId();
     const callSignal = AbortSignal.any([ctx.signal, signal]);
     const isAborted = (): boolean => callSignal.aborted;
     const invoke = (): Promise<unknown> =>
         runWithCallSlot(callSignal, async () => {
-            if (isAborted()) throw new Error(`${tool.id}: the script ended before the call started`);
-            const invocationId = state.nextInvocationId();
             const detail = computeDetail(tool, args, log);
             let started = performance.now();
             const startFrame = { type: "tool-started", source: state.source, toolUseId: invocationId, name: tool.id, detail } as const;
@@ -318,14 +320,27 @@ async function runNestedCall(
                 await finish("error", detail);
                 throw new Error(`${tool.id}: ${issuesOf(parsed.error)}`);
             }
-            if (isAborted()) throw new Error(`${tool.id}: the script ended before the call started`);
-            started = performance.now();
-            const result = await tool.execute(parsed.data, {
-                ...ctx,
-                invocationId,
-                signal: callSignal,
-                script: { code: state.code },
-            });
+            if (isAborted()) {
+                await finish("error", detail);
+                throw new Error(`${tool.id}: the script ended before the call started`);
+            }
+            const runTool = (): ReturnType<Tool["execute"]> => {
+                if (isAborted()) return Promise.reject(new Error(`${tool.id}: the script ended before the call started`));
+                started = performance.now();
+                return tool.execute(parsed.data, {
+                    ...ctx,
+                    invocationId,
+                    signal: callSignal,
+                    script: { code: state.code },
+                });
+            };
+            let result: Awaited<ReturnType<Tool["execute"]>>;
+            try {
+                result = await (tool.concurrent === true ? runTool() : ctx.callLock.run(runTool));
+            } catch (error) {
+                await finish("error", detail);
+                throw error;
+            }
             if (result.isErr()) {
                 await finish("error", detail);
                 throw new Error(`${tool.id}: ${result.error.error}`);
@@ -360,11 +375,18 @@ async function runNestedCall(
         });
 
     if (tool.concurrent === true) return invoke();
-    // Serial tools wait on `ctx.callLock` before acquiring `callSlots` so blocked serial calls never starve concurrent tools.
-    return ctx.callLock.run(() => {
-        if (isAborted()) throw new Error(`${tool.id}: the script ended before the call started`);
-        return invoke();
-    });
+    // Serial tools serialize locally on `serialSlots` (width 1) before acquiring `callSlots`, so blocked serial calls hold
+    // at most one call slot (never starving concurrent tools) and never hold shared `ctx.callLock` while waiting for `callSlots`.
+    const freeSerial = await serialSlots.acquire(callSignal);
+    if (freeSerial === undefined || isAborted()) {
+        freeSerial?.();
+        throw new Error(`${tool.id}: the script ended before the call started`);
+    }
+    try {
+        return await invoke();
+    } finally {
+        freeSerial();
+    }
 }
 
 /** The JSON schemas of a script tool as a script reads them. */
@@ -714,6 +736,7 @@ function buildRunScriptTool(
                 },
             };
             const callSlots: SlotQueue = createSlotQueue(SCRIPT_CALL_SLOTS);
+            const serialSlots: SlotQueue = createSlotQueue(1);
             const replySlotReleases: Array<() => void> = [];
             const holdSlotUntilReplyAck = (release: () => void): void => {
                 replySlotReleases.push(release);
@@ -743,7 +766,9 @@ function buildRunScriptTool(
             const inCallContext = AsyncLocalStorage.snapshot();
             const sandbox = new CodemodeSandboxBase(
                 {
-                    tools: [...byId.values()].map(({ tool, schemas }) => scriptToolOf(tool, schemas, ctx, state, log, inCallContext, runWithCallSlot)),
+                    tools: [...byId.values()].map(({ tool, schemas }) =>
+                        scriptToolOf(tool, schemas, ctx, state, log, inCallContext, runWithCallSlot, serialSlots),
+                    ),
                     globals: [
                         {
                             name: "describe",
@@ -819,7 +844,6 @@ function buildRunScriptTool(
                 const record: RunScriptRecord = { run: scratch === undefined ? undefined : runOf(analysisScopeOf(ctx.session.scope)), nested: state.nested };
                 return ok(record.run === undefined && record.nested.length === 0 ? outcome : withToolCallRecord(outcome, record));
             } finally {
-                launchAbort.abort();
                 for (const release of replySlotReleases.splice(0)) release();
                 await live.close();
                 await sandbox.close();
