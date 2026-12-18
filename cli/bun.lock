@@ -9,7 +9,7 @@
         "@clack/prompts": "^1.7.0",
         "@inflexa-ai/harness": "^0.56.7",
         "@inflexa-ai/prov-kernel": "^0.11.1",
-        "@inflexa-ai/tsprov": "0.5.1",
+        "@inflexa-ai/tsprov": "0.6.0",
         "@opentelemetry/api": "^1.9.1",
         "@opentelemetry/api-logs": "^0.219.0",
         "@opentelemetry/exporter-logs-otlp-http": "^0.219.0",
@@ -183,7 +183,7 @@
 
     "@inflexa-ai/prov-kernel": ["@inflexa-ai/prov-kernel@0.11.1", "", { "dependencies": { "@noble/hashes": "^2.3.0", "neverthrow": "^8.2.0", "zod": "^4.4.3" }, "peerDependencies": { "@inflexa-ai/tsprov": "^0.5.1" } }, "sha512-96E430UYI+TrndfzF/Uqr0SuXBBycxtjmaeWanlNQP0ofy8LkglBb+CHR9RtoXuD+971ncr7vpbCQn/vX4XDwQ=="],
 
-    "@inflexa-ai/tsprov": ["@inflexa-ai/tsprov@0.5.1", "", { "dependencies": { "luxon": "^3.7.2" } }, "sha512-F2Q+trPPT0YdAs5aQ8LY6OJ718yaVWYABTg5bN1qNqdIJvjjH/NCThbOA2j5IJvevErhpHJXPEqcixeOHiHzGQ=="],
+    "@inflexa-ai/tsprov": ["@inflexa-ai/tsprov@0.6.0", "", { "dependencies": { "luxon": "^3.7.2" } }, "sha512-lbpZWYauO+WHUt1hMR0jX+0A0/3EjWpEK2j7osc07F5wpMkc4n1Wqm0fB9vCKjafTuCEYN9+6xE1lc0xG4CAJg=="],
 
     "@inflexa-ai/typecheck": ["@inflexa-ai/typecheck@0.8.0", "", { "dependencies": { "@typescript/native": "npm:typescript@7.0.2" }, "bin": { "inflexa-typecheck": "dist/cli.js" } }, "sha512-drj5KrNx2/mrQSNGofA+Y4CN0/vZUEhh3eTOoZizTGHCViGHJ0KYUFPXWYW0q6v7NMbqwh5Vj/hwUs9LFnHBDg=="],
 
@@ -1192,8 +1192,6 @@
     "@eslint-community/eslint-utils/eslint-visitor-keys": ["eslint-visitor-keys@3.4.3", "", {}, "sha512-wpc+LXeiyiisxPlEkUzU6svyS1frIO3Mgxj1fdy7Pm8Ygzguax2N3Fa/D/ag1WqbOprdI+uY6wMUl8/a2G+iag=="],
 
     "@grpc/grpc-js/@grpc/proto-loader": ["@grpc/proto-loader@0.8.1", "", { "dependencies": { "lodash.camelcase": "^4.3.0", "long": "^5.0.0", "protobufjs": "^7.5.5", "yargs": "^17.7.2" }, "bin": { "proto-loader-gen-types": "build/bin/proto-loader-gen-types.js" } }, "sha512-wtF6h+DY6M3YaDBPAmvuuA6jV8Sif9MjtOI5euKFWRgCDl5PeDpPsHR9u2l6St5ceY8AZgoNDww5+HvEsXFsGg=="],
-
-    "@inflexa-ai/harness/@inflexa-ai/tsprov": ["@inflexa-ai/tsprov@0.6.0", "", { "dependencies": { "luxon": "^3.7.2" } }, "sha512-lbpZWYauO+WHUt1hMR0jX+0A0/3EjWpEK2j7osc07F5wpMkc4n1Wqm0fB9vCKjafTuCEYN9+6xE1lc0xG4CAJg=="],
 
     "@kubernetes/client-node/@types/node": ["@types/node@24.13.2", "", { "dependencies": { "undici-types": "~7.18.0" } }, "sha512-fRa09kZTgu8o71KFcDjUFuc7F+dEbZYZmkI0mg5YBTRs0yMKjYHsq/c0urDKeDb+D5qVgXOdFcuu+DZPKOITwA=="],
 

@@ -55,11 +55,11 @@
         "zod": "^4.4.3"
     },
     "peerDependencies": {
-        "@inflexa-ai/tsprov": "^0.5.1"
+        "@inflexa-ai/tsprov": "^0.6.0"
     },
     "devDependencies": {
         "@inflexa-ai/oxlint-plugin": "0.7.0",
-        "@inflexa-ai/tsprov": "^0.5.1",
+        "@inflexa-ai/tsprov": "0.6.0",
         "@inflexa-ai/typecheck": "0.7.0",
         "@types/bun": "latest",
         "@types/luxon": "^3.7.6",

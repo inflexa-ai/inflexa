@@ -1,6 +1,6 @@
 # Inflexa: Open Source and Commercial
 
-_Last updated: 2026-06-17 · Maintained by Inflexa, Inc._
+_Last updated: 2026-12-18 · Maintained by Inflexa, Inc._
 
 ## The short version
 
@@ -15,7 +15,7 @@ The commercial platform exists to serve a different need: **biopharma teams and 
 Everything you need to do real, auditable analysis locally:
 
 - **Full local analysis** across the supported workflows.
-- **Agentic orchestration** - the local analysis agent that plans and runs your work.
+- **Agentic orchestration** - the local analysis agent that plans your work and runs independent plan steps in parallel.
 - **Full provenance and lineage**, stored locally in SQLite, with reproduction and export.
 - **Sandbox execution** of all generated code.
 - **Local report / dossier generation.**
@@ -28,7 +28,7 @@ The hosted Inflexa platform is aimed at the things a single scientist on one mac
 
 - **Managed / shared compute** - run without installing or maintaining Docker locally.
 - **Bring your own cloud** - deploy Inflexa into your own cloud account (AWS, GCP, or Azure) so data and compute stay inside your infrastructure and security perimeter.
-- **Parallel plan execution** - run analysis steps in parallel with optimized resource allocation, so large or multi-step workloads finish faster on managed compute.
+- **Elastic managed compute** - allocate dedicated cloud resources to parallel analysis steps, so large workloads scale beyond one local machine.
 - **Multi-user collaboration** - shared dossiers, review, and handoff across a team.
 - **Team memory** - remember team decisions, conventions, and preferences across people and sessions, so the agent carries your organization's accumulated context instead of starting fresh each run.
 - **Organization-wide governance** - role-based access control, SSO, and audit at org scale.
