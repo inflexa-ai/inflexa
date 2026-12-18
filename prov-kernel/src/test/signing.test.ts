@@ -6,6 +6,7 @@ import {
     createKeypairSigner,
     importPrivateKeyJwk,
     importPublicKeyJwk,
+    publicKeyFingerprint,
     signHexDigest,
     verifyHexDigest,
 } from "../signing.js";
@@ -85,5 +86,75 @@ describe("Ed25519 sign/verify", () => {
 
         const jwk = (await signer.exportPublicKeyJwk())._unsafeUnwrap();
         expect(jwk).toMatchObject({ kty: "OKP", crv: "Ed25519" });
+    });
+});
+
+describe("publicKeyFingerprint", () => {
+    test("matches the RFC 8037 Appendix A.3 Ed25519 JWK thumbprint vector", () => {
+        // RFC 8037 Appendix A.3 base64url thumbprint: kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k
+        const expectedHex = Buffer.from("kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k", "base64url").toString("hex");
+        const jwk = { kty: "OKP", crv: "Ed25519", x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo" };
+        expect(publicKeyFingerprint(jwk)._unsafeUnwrap()).toBe(`sha256:${expectedHex}`);
+    });
+
+    test("ignores extra optional JWK members and matches the minimal JWK", async () => {
+        const kp = await makeKeypair();
+        const exported = await crypto.subtle.exportKey("jwk", kp.publicKey);
+        const minimal = { kty: exported.kty, crv: exported.crv, x: exported.x };
+        const enriched = { ...minimal, kid: "machine-1", use: "sig", ext: true, key_ops: ["verify"] };
+
+        const fpMinimal = publicKeyFingerprint(minimal)._unsafeUnwrap();
+        const fpEnriched = publicKeyFingerprint(enriched)._unsafeUnwrap();
+        expect(fpMinimal).toMatch(/^sha256:[0-9a-f]{64}$/);
+        expect(fpEnriched).toBe(fpMinimal);
+    });
+
+    test("rejects non-Ed25519 keys, wrong-length x, padding, and non-canonical trailing bits", () => {
+        expect(publicKeyFingerprint({ kty: "EC", crv: "Ed25519", x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo" })._unsafeUnwrapErr().type).toBe(
+            "keypair_corrupt",
+        );
+        expect(publicKeyFingerprint({ kty: "OKP", crv: "X25519", x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo" })._unsafeUnwrapErr().type).toBe(
+            "keypair_corrupt",
+        );
+        // Too short (< 32 bytes)
+        expect(publicKeyFingerprint({ kty: "OKP", crv: "Ed25519", x: "AAAA" })._unsafeUnwrapErr().type).toBe("keypair_corrupt");
+        // Padded base64url rejected
+        expect(publicKeyFingerprint({ kty: "OKP", crv: "Ed25519", x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo=" })._unsafeUnwrapErr().type).toBe(
+            "keypair_corrupt",
+        );
+        // Non-canonical trailing bits: last char 'o' (40, low 2 bits 00) flipped to 'p' (41, low 2 bits 01)
+        expect(publicKeyFingerprint({ kty: "OKP", crv: "Ed25519", x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURp" })._unsafeUnwrapErr().type).toBe(
+            "keypair_corrupt",
+        );
+        // Private key parameter `d` is rejected on public JWK inputs.
+        expect(
+            publicKeyFingerprint({
+                kty: "OKP",
+                crv: "Ed25519",
+                x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+                d: "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A",
+            })._unsafeUnwrapErr().type,
+        ).toBe("keypair_corrupt");
+    });
+
+    test("strict hex decoding rejects odd-length, empty, and non-hex strings; importPublicKeyJwk rejects private d", async () => {
+        const kp = await makeKeypair();
+        const validDigest = (await computePayloadDigest(`{"a":1}`))._unsafeUnwrap();
+        const validSig = (await signHexDigest(kp.privateKey, validDigest))._unsafeUnwrap();
+
+        // Odd-length, non-hex, and empty prevChainHash fail cleanly instead of truncating or coercing NaN -> 0x00.
+        expect((await computeChainHash("abc", `{"a":1}`))._unsafeUnwrapErr().type).toBe("crypto_failed");
+        expect((await computeChainHash("zz".repeat(32), `{"a":1}`))._unsafeUnwrapErr().type).toBe("crypto_failed");
+        expect((await computeChainHash("", `{"a":1}`))._unsafeUnwrapErr().type).toBe("crypto_failed");
+
+        expect((await signHexDigest(kp.privateKey, "abc"))._unsafeUnwrapErr().type).toBe("crypto_failed");
+        expect((await signHexDigest(kp.privateKey, "zz".repeat(32)))._unsafeUnwrapErr().type).toBe("crypto_failed");
+
+        expect((await verifyHexDigest(kp.publicKey, "abc", validDigest))._unsafeUnwrapErr().type).toBe("crypto_failed");
+        expect((await verifyHexDigest(kp.publicKey, "zz".repeat(64), validDigest))._unsafeUnwrapErr().type).toBe("crypto_failed");
+        expect((await verifyHexDigest(kp.publicKey, validSig, "zz".repeat(32)))._unsafeUnwrapErr().type).toBe("crypto_failed");
+
+        const privJwk = await crypto.subtle.exportKey("jwk", kp.privateKey);
+        expect((await importPublicKeyJwk({ ...privJwk }))._unsafeUnwrapErr().type).toBe("crypto_failed");
     });
 });

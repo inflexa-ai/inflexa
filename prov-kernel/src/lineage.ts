@@ -19,7 +19,7 @@ import {
 import { PROV_UNIFY_OPTIONS } from "./document.js";
 import { z } from "zod";
 
-import type { ProvFileKey, ProvTemplateRender } from "./types.js";
+import { type ProvFileKey, type ProvReadError, type ProvTemplateRender } from "./types.js";
 
 // The read side of the dialect: one interpretation of a stored PROV-JSON document, shared by every
 // consumer. `deriveLineageModel` turns the exact stored bytes into a typed, presentation-free
@@ -31,7 +31,7 @@ import type { ProvFileKey, ProvTemplateRender } from "./types.js";
 // lineages for one signed document — thus the interpretation is format and lives in the kernel.
 
 /** Why a document did not derive: the bytes do not parse or unify as a dialect document. */
-export type ProvReadError = { type: "prov_corrupt"; cause: unknown };
+export type { ProvReadError } from "./types.js";
 
 /** The dialect entity node kinds — the five declared entity types, with a QName-prefix fallback. */
 export type LineageAnalysisNode = { kind: "analysis"; qn: string; label: string; name?: string; slug?: string };

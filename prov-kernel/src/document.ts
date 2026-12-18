@@ -1,10 +1,12 @@
 import { type Result, ok, err } from "neverthrow";
-import { ProvDocument, type UnifiedOptions } from "@inflexa-ai/tsprov";
+import { z } from "zod";
+import { ProvActivity, ProvDocument, ProvEntity, type UnifiedOptions } from "@inflexa-ai/tsprov";
 import { sha256 } from "@noble/hashes/sha2.js";
 import type {
     ProvActor,
     ProvInputRef,
     ProvModelId,
+    ProvReadError,
     ProvRunRef,
     ProvPlanApprovalRef,
     ProvRunOutcome,
@@ -86,6 +88,296 @@ export type ProvDocumentModelOptions = {
 };
 
 /**
+ * The minimal cross-chunk state needed to apply one event into an isolated delta document
+ * while preserving every document-read guard of monolithic recording: subject emission,
+ * first-wins `prov:startTime` on runs, and first-declaration guards on report and version
+ * entities.
+ */
+export type ProvSeenState = {
+    hasSubject: boolean;
+    readonly runStartTimes: Set<string>;
+    readonly reports: Set<string>;
+    readonly reportVersions: Set<string>;
+    readonly planApprovals: Set<string>;
+};
+
+/**
+ * In-package delta tracker passed during single-event delta recording so `ProvSeenState`
+ * is read during building and mutated only after serialization succeeds.
+ */
+export type ProvSeenTracker = {
+    readonly state: ProvSeenState;
+    readonly delta: {
+        runStart?: string;
+        report?: string;
+        reportVersion?: string;
+        planApproval?: string;
+    };
+};
+
+const jsonObjectSchema = z.record(z.string(), z.json());
+const provPrefixSectionSchema = z.record(z.string(), z.string());
+const provRecordSectionSchema = z.record(z.string(), z.union([jsonObjectSchema, z.array(jsonObjectSchema).min(1)]));
+
+/**
+ * Validate PROV-JSON container structure before handing text to tsprov's deserializer, which uses
+ * `Object.keys` / `Object.entries` directly and would otherwise silently coerce malformed sections
+ * such as `{"entity": 42}` into `{}`.
+ */
+function validateProvJsonContainer(value: unknown, allowBundles: boolean): Result<Record<string, unknown>, ProvReadError> {
+    const parsedObj = jsonObjectSchema.safeParse(value);
+    if (!parsedObj.success) {
+        return err({ type: "prov_corrupt", cause: new Error("PROV-JSON container must be a JSON object") });
+    }
+    for (const [key, section] of Object.entries(parsedObj.data)) {
+        if (key === "prefix") {
+            if (!provPrefixSectionSchema.safeParse(section).success) {
+                return err({ type: "prov_corrupt", cause: new Error('PROV-JSON "prefix" section must map prefix names to string URIs') });
+            }
+            continue;
+        }
+        if (key === "bundle") {
+            const parsedBundle = jsonObjectSchema.safeParse(section);
+            if (!allowBundles || !parsedBundle.success) {
+                return err({ type: "prov_corrupt", cause: new Error('PROV-JSON "bundle" section must be a top-level JSON object') });
+            }
+            for (const nested of Object.values(parsedBundle.data)) {
+                const validNested = validateProvJsonContainer(nested, false);
+                if (validNested.isErr()) return validNested;
+            }
+            continue;
+        }
+        if (!provRecordSectionSchema.safeParse(section).success) {
+            return err({ type: "prov_corrupt", cause: new Error(`PROV-JSON section "${key}" must contain only JSON object records`) });
+        }
+    }
+    return ok(parsedObj.data);
+}
+
+const ANON_ID_RE = /^_:id(\d+)$/;
+
+/**
+ * Count how many anonymous `_:idN` record entries exist across top-level sections of a validated
+ * PROV-JSON object. Chunks with <= 1 anonymous entry never suffer cross-section blank-node
+ * renumbering on deserialize, so they take the single-pass `ProvDocument.deserialize` fast path.
+ */
+function countAnonEntries(container: Record<string, unknown>): number {
+    let count = 0;
+    for (const [key, section] of Object.entries(container)) {
+        if (key === "prefix" || key === "bundle") continue;
+        const parsedSec = jsonObjectSchema.safeParse(section);
+        if (!parsedSec.success) continue;
+        for (const recId of Object.keys(parsedSec.data)) {
+            if (ANON_ID_RE.test(recId)) {
+                count += 1;
+                if (count > 1) return count;
+            }
+        }
+    }
+    return count;
+}
+
+/**
+ * Decode a validated PROV-JSON chunk while preserving:
+ * 1. Top-level section first-appearance order,
+ * 2. Per-section entry order, and
+ * 3. Ascending global `_:idN` order across sections.
+ *
+ * `tsprov`'s JSON deserializer decodes one section at a time, which groups anonymous blank nodes
+ * by section and causes `AnonymousIDGenerator` to renumber `_:idN` on subsequent merges across
+ * batch boundaries. Replaying records in their original interleaved order guarantees exact
+ * byte-for-byte identity across arbitrary multi-level batch splits.
+ */
+function decodeOrderedProvJsonContainer(container: Record<string, unknown>): ProvDocument {
+    const prefix = container.prefix;
+    const bundle = container.bundle;
+    const queues: {
+        readonly sec: string;
+        readonly secIdx: number;
+        emittedAny: boolean;
+        readonly items: { readonly id: string; readonly val: unknown; readonly anonNum: number | null }[];
+        pos: number;
+    }[] = [];
+
+    let secIdx = 0;
+    for (const [sec, section] of Object.entries(container)) {
+        if (sec === "prefix" || sec === "bundle") continue;
+        const parsedSec = jsonObjectSchema.safeParse(section);
+        if (!parsedSec.success) continue;
+        const items = Object.entries(parsedSec.data).map(([id, val]) => {
+            const match = ANON_ID_RE.exec(id);
+            return { id, val, anonNum: match !== null ? Number(match[1]) : null };
+        });
+        queues.push({ sec, secIdx: secIdx++, emittedAny: false, items, pos: 0 });
+    }
+
+    const doc = new ProvDocument();
+    if (prefix !== undefined || bundle !== undefined) {
+        const header: Record<string, unknown> = {};
+        if (prefix !== undefined) header.prefix = prefix;
+        if (bundle !== undefined) header.bundle = bundle;
+        doc.update(ProvDocument.deserialize(JSON.stringify(header), "json"));
+    }
+
+    const nextAnonNum = (): number => {
+        let min = Infinity;
+        for (const q of queues) {
+            for (let i = q.pos; i < q.items.length; i++) {
+                const n = q.items[i].anonNum;
+                if (n !== null) {
+                    if (n < min) min = n;
+                    break;
+                }
+            }
+        }
+        return min;
+    };
+
+    for (;;) {
+        const minAnon = nextAnonNum();
+        if (minAnon === Infinity) {
+            // No anonymous entries remain: flush all remaining named entries in section order in one deserialize pass.
+            const tail: Record<string, unknown> = {};
+            if (prefix !== undefined) tail.prefix = prefix;
+            let hasTail = false;
+            for (const q of queues) {
+                if (q.pos >= q.items.length) continue;
+                const group: Record<string, unknown> = {};
+                while (q.pos < q.items.length) {
+                    const item = q.items[q.pos++];
+                    group[item.id] = item.val;
+                }
+                tail[q.sec] = group;
+                hasTail = true;
+            }
+            if (hasTail) {
+                doc.update(ProvDocument.deserialize(JSON.stringify(tail), "json"));
+            }
+            break;
+        }
+
+        const owner = queues.find((q) => {
+            for (let i = q.pos; i < q.items.length; i++) {
+                if (q.items[i].anonNum === minAnon) return true;
+                if (q.items[i].anonNum !== null) return false;
+            }
+            return false;
+        });
+        if (owner === undefined) break;
+
+        let picked = owner;
+        for (const q of queues) {
+            if (q.secIdx >= owner.secIdx) break;
+            if (!q.emittedAny && q.pos < q.items.length) {
+                const headAnon = q.items[q.pos].anonNum;
+                if (headAnon === null || headAnon <= minAnon) {
+                    picked = q;
+                    break;
+                }
+            }
+        }
+
+        const item = picked.items[picked.pos++];
+        picked.emittedAny = true;
+        const single: Record<string, unknown> = {};
+        if (prefix !== undefined) single.prefix = prefix;
+        single[picked.sec] = { [item.id]: item.val };
+        doc.update(ProvDocument.deserialize(JSON.stringify(single), "json"));
+    }
+
+    return doc;
+}
+
+/**
+ * Parse one serialized PROV-JSON chunk, validating its container structure and preserving
+ * anonymous blank-node ordering across merges when multiple anonymous records are present.
+ */
+function parseProvJsonChunk(chunk: string, preserveAnonOrder = false): Result<ProvDocument, ProvReadError> {
+    try {
+        const parsed: unknown = JSON.parse(chunk);
+        const validated = validateProvJsonContainer(parsed, true);
+        if (validated.isErr()) return err(validated.error);
+        if (preserveAnonOrder && countAnonEntries(validated.value) > 1) {
+            return ok(decodeOrderedProvJsonContainer(validated.value));
+        }
+        return ok(ProvDocument.deserialize(chunk, "json"));
+    } catch (cause) {
+        return err({ type: "prov_corrupt", cause });
+    }
+}
+
+/**
+ * Seed a {@link ProvSeenState} from an ordered list of existing PROV-JSON chunks (chain links,
+ * an unsigned legacy document, and/or pending spool deltas). Fails closed with `prov_corrupt`
+ * if any chunk is unreadable.
+ */
+export function seedProvSeenState(analysisId: string, chunks: readonly string[]): Result<ProvSeenState, ProvReadError> {
+    const state: ProvSeenState = {
+        hasSubject: false,
+        runStartTimes: new Set(),
+        reports: new Set(),
+        reportVersions: new Set(),
+        planApprovals: new Set(),
+    };
+    const subjectQn = `${NS_PREFIX}:analysis-${analysisId}`;
+    const approvalEdgePrefix = `${NS_PREFIX}:informed-approval-`;
+    for (const chunk of chunks) {
+        const parsed = parseProvJsonChunk(chunk);
+        if (parsed.isErr()) return err(parsed.error);
+        for (const rec of parsed.value.getRecords()) {
+            if (!rec.identifier) continue;
+            const qn = String(rec.identifier);
+            if (rec instanceof ProvEntity) {
+                if (qn === subjectQn) {
+                    state.hasSubject = true;
+                } else if (qn.startsWith(`${NS_PREFIX}:report-version-`)) {
+                    state.reportVersions.add(qn);
+                } else if (qn.startsWith(`${NS_PREFIX}:report-`)) {
+                    state.reports.add(qn);
+                }
+            } else if (rec instanceof ProvActivity) {
+                if (qn.startsWith(`${NS_PREFIX}:run-`) && rec.getAttribute("prov:startTime").length > 0) {
+                    state.runStartTimes.add(qn);
+                }
+            } else if (qn.startsWith(approvalEdgePrefix)) {
+                state.planApprovals.add(qn.slice(approvalEdgePrefix.length));
+            }
+        }
+    }
+    return ok(state);
+}
+
+/**
+ * Merge ordered PROV-JSON chunks under {@link PROV_UNIFY_OPTIONS} into one serialized PROV-JSON
+ * document. For a single chunk, validates parseability and preserves its exact bytes unchanged
+ * (preserving pre-kernel document continuity).
+ */
+export function mergeProvChunks(chunks: readonly string[]): Result<string, ProvReadError> {
+    if (chunks.length === 0) {
+        return err({ type: "prov_corrupt", cause: new Error("mergeProvChunks requires at least one chunk") });
+    }
+    const first = chunks[0];
+    if (chunks.length === 1) {
+        return parseProvJsonChunk(first).map(() => first);
+    }
+    const merged = new ProvDocument();
+    for (const chunk of chunks) {
+        const parsed = parseProvJsonChunk(chunk, true);
+        if (parsed.isErr()) return err(parsed.error);
+        try {
+            merged.update(parsed.value);
+        } catch (cause) {
+            return err({ type: "prov_corrupt", cause });
+        }
+    }
+    try {
+        return ok(merged.unified(PROV_UNIFY_OPTIONS).serialize("json"));
+    } catch (cause) {
+        return err({ type: "prov_corrupt", cause });
+    }
+}
+
+/**
  * The in-package model shape: {@link ProvDocumentModel} plus the per-core-event statement builders
  * `applyProvEvent` dispatches. Off the supported surface — a direct-builder producer could drift
  * from the switch's statement choice and order, forking the signed bytes.
@@ -98,6 +390,7 @@ export type ProvDocumentModelInternal = {
     fileQName(file: ProvFileKey): string;
     commandQName(step: ProvStepRef, outputs: ProvFileKey[]): string;
     modelAgentQName(model: ProvModelId): string;
+    emptyDocument(): ProvDocument;
     freshDocument(subject: ProvSubject): ProvDocument;
     loadDocument(subject: ProvSubject, storedJson: string | null): Result<ProvDocument, { type: "prov_corrupt"; cause: unknown }>;
     appendLifecycleAction(
@@ -109,9 +402,9 @@ export type ProvDocumentModelInternal = {
     appendCreation(doc: ProvDocument, analysisId: string, actor: ProvActor): void;
     appendInputAdded(doc: ProvDocument, analysisId: string, actor: ProvActor, input: ProvInputRef, derivedFromAnalysisId: string | null): void;
     appendInputRemoved(doc: ProvDocument, analysisId: string, actor: ProvActor, input: ProvInputRef): void;
-    appendRunStarted(doc: ProvDocument, analysisId: string, actor: ProvActor, run: ProvRunRef): void;
+    appendRunStarted(doc: ProvDocument, analysisId: string, actor: ProvActor, run: ProvRunRef, seen?: ProvSeenTracker): void;
     appendRunCompleted(doc: ProvDocument, analysisId: string, actor: ProvActor, outcome: ProvRunOutcome): void;
-    appendPlanApproved(doc: ProvDocument, analysisId: string, actor: ProvActor, approval: ProvPlanApprovalRef): void;
+    appendPlanApproved(doc: ProvDocument, analysisId: string, actor: ProvActor, approval: ProvPlanApprovalRef, seen?: ProvSeenTracker): void;
     appendStepCompleted(doc: ProvDocument, analysisId: string, actor: ProvActor, outcome: ProvStepOutcome, model: ProvModelId): void;
     appendCommandExecuted(doc: ProvDocument, analysisId: string, actor: ProvActor, step: ProvStepRef, command: ProvCommandRef, model: ProvModelId): void;
     appendFileWritten(
@@ -127,15 +420,64 @@ export type ProvDocumentModelInternal = {
     appendInputUsed(doc: ProvDocument, analysisId: string, actor: ProvActor, step: ProvStepRef, input: ProvUsedInputRef): void;
     appendScriptRun(doc: ProvDocument, analysisId: string, actor: ProvActor, run: ProvScriptRunRef, model: ProvModelId): void;
     appendRepositoryCloned(doc: ProvDocument, analysisId: string, actor: ProvActor, clone: ProvRepositoryCloneRef, model: ProvModelId): void;
-    appendSessionCreated(doc: ProvDocument, analysisId: string, actor: ProvActor, session: ProvSessionRef, model: ProvModelId): void;
-    appendReportBlockAdded(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void;
-    appendReportBlockChanged(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void;
-    appendReportBlockRemoved(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void;
-    appendReportBlockMoved(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void;
-    appendReportTitleSet(doc: ProvDocument, analysisId: string, actor: ProvActor, title: ProvReportTitleRef, model: ProvModelId): void;
-    appendReportDerivationRun(doc: ProvDocument, analysisId: string, actor: ProvActor, derivation: ProvReportDerivationRef, model: ProvModelId): void;
-    appendReportPreviewed(doc: ProvDocument, analysisId: string, actor: ProvActor, preview: ProvReportPreviewRef, model: ProvModelId): void;
-    appendReportVersionRecorded(doc: ProvDocument, analysisId: string, actor: ProvActor, version: ProvReportVersionRef, model: ProvModelId): void;
+    appendSessionCreated(doc: ProvDocument, analysisId: string, actor: ProvActor, session: ProvSessionRef, model: ProvModelId, seen?: ProvSeenTracker): void;
+    appendReportBlockAdded(
+        doc: ProvDocument,
+        analysisId: string,
+        actor: ProvActor,
+        block: ProvReportBlockRef,
+        model: ProvModelId,
+        seen?: ProvSeenTracker,
+    ): void;
+    appendReportBlockChanged(
+        doc: ProvDocument,
+        analysisId: string,
+        actor: ProvActor,
+        block: ProvReportBlockRef,
+        model: ProvModelId,
+        seen?: ProvSeenTracker,
+    ): void;
+    appendReportBlockRemoved(
+        doc: ProvDocument,
+        analysisId: string,
+        actor: ProvActor,
+        block: ProvReportBlockRef,
+        model: ProvModelId,
+        seen?: ProvSeenTracker,
+    ): void;
+    appendReportBlockMoved(
+        doc: ProvDocument,
+        analysisId: string,
+        actor: ProvActor,
+        block: ProvReportBlockRef,
+        model: ProvModelId,
+        seen?: ProvSeenTracker,
+    ): void;
+    appendReportTitleSet(doc: ProvDocument, analysisId: string, actor: ProvActor, title: ProvReportTitleRef, model: ProvModelId, seen?: ProvSeenTracker): void;
+    appendReportDerivationRun(
+        doc: ProvDocument,
+        analysisId: string,
+        actor: ProvActor,
+        derivation: ProvReportDerivationRef,
+        model: ProvModelId,
+        seen?: ProvSeenTracker,
+    ): void;
+    appendReportPreviewed(
+        doc: ProvDocument,
+        analysisId: string,
+        actor: ProvActor,
+        preview: ProvReportPreviewRef,
+        model: ProvModelId,
+        seen?: ProvSeenTracker,
+    ): void;
+    appendReportVersionRecorded(
+        doc: ProvDocument,
+        analysisId: string,
+        actor: ProvActor,
+        version: ProvReportVersionRef,
+        model: ProvModelId,
+        seen?: ProvSeenTracker,
+    ): void;
 };
 
 /**
@@ -265,10 +607,16 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         return qn;
     }
 
-    /** A fresh provenance document for an analysis: the namespace plus the subject entity. */
-    function freshDocument(subject: ProvSubject): ProvDocument {
+    /** An empty namespace-seeded delta document (without re-declaring the analysis subject entity). */
+    function emptyDocument(): ProvDocument {
         const doc = new ProvDocument();
         doc.addNamespace(NS_PREFIX, NS_URI);
+        return doc;
+    }
+
+    /** A fresh provenance document for an analysis: the namespace plus the subject entity. */
+    function freshDocument(subject: ProvSubject): ProvDocument {
+        const doc = emptyDocument();
         doc.entity(analysisQName(subject.analysisId), {
             "prov:type": "inflexa:Analysis",
             "inflexa:name": subject.name,
@@ -280,11 +628,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
     /** Reconstruct an analysis's live document from its stored PROV-JSON, or seed a fresh one when nothing is stored yet. */
     function loadDocument(subject: ProvSubject, storedJson: string | null): Result<ProvDocument, { type: "prov_corrupt"; cause: unknown }> {
         if (!storedJson) return ok(freshDocument(subject));
-        try {
-            return ok(ProvDocument.deserialize(storedJson, "json"));
-        } catch (cause) {
-            return err({ type: "prov_corrupt" as const, cause });
-        }
+        return parseProvJsonChunk(storedJson);
     }
 
     /**
@@ -478,16 +822,20 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * re-generate the analysis — `appendCreation` is the analysis's single generation, and a second
      * `wasGeneratedBy` would violate PROV generation-uniqueness.
      */
-    function appendRunStarted(doc: ProvDocument, analysisId: string, actor: ProvActor, run: ProvRunRef): void {
+    function appendRunStarted(doc: ProvDocument, analysisId: string, actor: ProvActor, run: ProvRunRef, seen?: ProvSeenTracker): void {
         const { analysisQn, agentQn } = recordPreamble(doc, analysisId, actor);
         const rQn = runQName(run.runId);
         // Formal start time is the ISO of the host-observed `startedAtMs`, NOT the append-time
         // wall clock — so the recorded boundary is the true workflow start even when the
-        // flush-surviving observation is a later recovery boot. `occurrenceTime` stays as defense
-        // in depth: the payload ms is replay-identical, so it no-ops here and only guards a
-        // hypothetical upstream writer defect.
+        // flush-surviving observation is a later recovery boot. `occurrenceTime` (and `seen` in
+        // delta mode) stays as defense in depth: the payload ms is replay-identical, so it no-ops
+        // here and only guards a hypothetical upstream writer defect.
         const startTime = new Date(run.startedAtMs).toISOString();
-        doc.activity(rQn, occurrenceTime(doc, rQn, "prov:startTime", startTime), undefined, {
+        const resolvedStart = seen?.state.runStartTimes.has(rQn) ? undefined : occurrenceTime(doc, rQn, "prov:startTime", startTime);
+        if (resolvedStart !== undefined && seen !== undefined) {
+            seen.delta.runStart = rQn;
+        }
+        doc.activity(rQn, resolvedStart, undefined, {
             "prov:type": "inflexa:Run",
             "inflexa:runId": run.runId,
             "inflexa:planSummary": run.planSummary || undefined,
@@ -509,7 +857,11 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * The edge can precede the run activity in the document. `unified()` merges the run records by
      * QName, and its explicit id lets a repeated delivery merge.
      */
-    function appendPlanApproved(doc: ProvDocument, analysisId: string, actor: ProvActor, approval: ProvPlanApprovalRef): void {
+    function appendPlanApproved(doc: ProvDocument, analysisId: string, actor: ProvActor, approval: ProvPlanApprovalRef, seen?: ProvSeenTracker): void {
+        const edgeId = `${NS_PREFIX}:informed-approval-${approval.runId}`;
+        if (seen?.state.planApprovals.has(approval.runId) || doc.getRecord(edgeId).length > 0) {
+            return;
+        }
         const { agentQn } = recordPreamble(doc, analysisId, actor);
         const actionQn = `${NS_PREFIX}:action-${mintActionId()}`;
         const approvedAt = new Date(approval.approvedAtMs).toISOString();
@@ -520,7 +872,10 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
             "inflexa:runId": approval.runId,
         });
         doc.wasAssociatedWith(actionQn, agentQn);
-        doc.wasInformedBy(runQName(approval.runId), actionQn, `${NS_PREFIX}:informed-approval-${approval.runId}`);
+        doc.wasInformedBy(runQName(approval.runId), actionQn, edgeId);
+        if (seen !== undefined) {
+            seen.delta.planApproval = approval.runId;
+        }
     }
 
     /**
@@ -875,13 +1230,14 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * MINT fall out of the ordinary path: an act whose session start never reached this document
      * declares the entity here, with no parent thread, because only the session start knows one.
      */
-    function appendReportEntity(doc: ProvDocument, threadId: string, parentThreadId?: string): string {
+    function appendReportEntity(doc: ProvDocument, threadId: string, parentThreadId?: string, seen?: ProvSeenTracker): string {
         const qn = reportQName(threadId);
         doc.entity(qn, {
             "prov:type": "inflexa:Report",
             "inflexa:threadId": threadId,
             "inflexa:parentThreadId": parentThreadId,
         });
+        if (seen !== undefined) seen.delta.report = qn;
         return qn;
     }
 
@@ -921,9 +1277,10 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         activityType: string,
         threadId: string,
         attributes: ReportActAttributes,
+        seen?: ProvSeenTracker,
     ): ReportAction {
         const action = appendReportAction(doc, analysisId, actor, model, activityType, { "inflexa:threadId": threadId, ...attributes });
-        doc.used(action.actionQn, appendReportEntity(doc, threadId), action.time);
+        doc.used(action.actionQn, appendReportEntity(doc, threadId, undefined, seen), action.time);
         return action;
     }
 
@@ -936,7 +1293,14 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * the session tree, but only a report session HAS an entity, thus the stamp on the action is
      * what keeps the parent of a conversation session.
      */
-    function appendSessionCreated(doc: ProvDocument, analysisId: string, actor: ProvActor, session: ProvSessionRef, model: ProvModelId): void {
+    function appendSessionCreated(
+        doc: ProvDocument,
+        analysisId: string,
+        actor: ProvActor,
+        session: ProvSessionRef,
+        model: ProvModelId,
+        seen?: ProvSeenTracker,
+    ): void {
         const { threadId, kind, parentThreadId } = session;
         const action = appendReportAction(doc, analysisId, actor, model, "inflexa:CreateSession", {
             "inflexa:threadId": threadId,
@@ -947,9 +1311,10 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         // The generation edge and the attribution are anonymous, and the generation lands on a fresh
         // action id, thus `unified()` — which dedups by identifier alone — cannot collapse a second
         // copy. Write the pair only on the first declaration of the entity, so a re-emitted session
-        // start adds no duplicate. Read the record count BEFORE the declaration below.
-        const firstDeclaration = doc.getRecord(reportQName(threadId)).length === 0;
-        const reportQn = appendReportEntity(doc, threadId, parentThreadId);
+        // start adds no duplicate. Read the record count (and `seen` in delta mode) BEFORE the declaration below.
+        const rQn = reportQName(threadId);
+        const firstDeclaration = !(seen?.state.reports.has(rQn) ?? false) && doc.getRecord(rQn).length === 0;
+        const reportQn = appendReportEntity(doc, threadId, parentThreadId, seen);
         if (!firstDeclaration) return;
         doc.wasGeneratedBy(reportQn, action.actionQn, action.time);
         doc.wasAttributedTo(reportQn, action.agentQn);
@@ -963,75 +1328,169 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         block: ProvReportBlockRef,
         model: ProvModelId,
         activityType: string,
+        seen?: ProvSeenTracker,
     ): void {
-        appendReportAct(doc, analysisId, actor, model, activityType, block.threadId, {
-            "inflexa:blockId": block.blockId,
-            "inflexa:blockKind": block.blockKind,
-        });
+        appendReportAct(
+            doc,
+            analysisId,
+            actor,
+            model,
+            activityType,
+            block.threadId,
+            {
+                "inflexa:blockId": block.blockId,
+                "inflexa:blockKind": block.blockKind,
+            },
+            seen,
+        );
     }
 
     /** Append the records of an added block. */
-    function appendReportBlockAdded(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void {
-        appendReportBlockAct(doc, analysisId, actor, block, model, "inflexa:AddReportBlock");
+    function appendReportBlockAdded(
+        doc: ProvDocument,
+        analysisId: string,
+        actor: ProvActor,
+        block: ProvReportBlockRef,
+        model: ProvModelId,
+        seen?: ProvSeenTracker,
+    ): void {
+        appendReportBlockAct(doc, analysisId, actor, block, model, "inflexa:AddReportBlock", seen);
     }
 
     /** Append the records of a changed block. */
-    function appendReportBlockChanged(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void {
-        appendReportBlockAct(doc, analysisId, actor, block, model, "inflexa:ChangeReportBlock");
+    function appendReportBlockChanged(
+        doc: ProvDocument,
+        analysisId: string,
+        actor: ProvActor,
+        block: ProvReportBlockRef,
+        model: ProvModelId,
+        seen?: ProvSeenTracker,
+    ): void {
+        appendReportBlockAct(doc, analysisId, actor, block, model, "inflexa:ChangeReportBlock", seen);
     }
 
     /** Append the records of a removed block. */
-    function appendReportBlockRemoved(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void {
-        appendReportBlockAct(doc, analysisId, actor, block, model, "inflexa:RemoveReportBlock");
+    function appendReportBlockRemoved(
+        doc: ProvDocument,
+        analysisId: string,
+        actor: ProvActor,
+        block: ProvReportBlockRef,
+        model: ProvModelId,
+        seen?: ProvSeenTracker,
+    ): void {
+        appendReportBlockAct(doc, analysisId, actor, block, model, "inflexa:RemoveReportBlock", seen);
     }
 
     /** Append the records of a moved block. */
-    function appendReportBlockMoved(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void {
-        appendReportBlockAct(doc, analysisId, actor, block, model, "inflexa:MoveReportBlock");
+    function appendReportBlockMoved(
+        doc: ProvDocument,
+        analysisId: string,
+        actor: ProvActor,
+        block: ProvReportBlockRef,
+        model: ProvModelId,
+        seen?: ProvSeenTracker,
+    ): void {
+        appendReportBlockAct(doc, analysisId, actor, block, model, "inflexa:MoveReportBlock", seen);
     }
 
     /** Append the records of a title set on a report document. */
-    function appendReportTitleSet(doc: ProvDocument, analysisId: string, actor: ProvActor, title: ProvReportTitleRef, model: ProvModelId): void {
-        appendReportAct(doc, analysisId, actor, model, "inflexa:SetReportTitle", title.threadId, { "inflexa:title": title.title });
+    function appendReportTitleSet(
+        doc: ProvDocument,
+        analysisId: string,
+        actor: ProvActor,
+        title: ProvReportTitleRef,
+        model: ProvModelId,
+        seen?: ProvSeenTracker,
+    ): void {
+        appendReportAct(doc, analysisId, actor, model, "inflexa:SetReportTitle", title.threadId, { "inflexa:title": title.title }, seen);
     }
 
     /** Append the records of a derivation a report session ran: the output, the script, and the sources it read. */
-    function appendReportDerivationRun(doc: ProvDocument, analysisId: string, actor: ProvActor, derivation: ProvReportDerivationRef, model: ProvModelId): void {
-        appendReportAct(doc, analysisId, actor, model, "inflexa:RunReportDerivation", derivation.threadId, {
-            "inflexa:outputPath": derivation.outputPath,
-            "inflexa:outputHash": derivation.outputHash,
-            "inflexa:scriptHash": derivation.scriptHash,
-            // Each source rides as one `path|hash` value of a repeated attribute. Parallel path and
-            // hash attributes would read the same but lose WHICH hash belongs to which path, and a
-            // verifier wants that pairing to mount the evidence again.
-            "inflexa:source": derivation.sources.length > 0 ? derivation.sources.map((s) => `${s.path}|${s.hash}`) : undefined,
-        });
+    function appendReportDerivationRun(
+        doc: ProvDocument,
+        analysisId: string,
+        actor: ProvActor,
+        derivation: ProvReportDerivationRef,
+        model: ProvModelId,
+        seen?: ProvSeenTracker,
+    ): void {
+        appendReportAct(
+            doc,
+            analysisId,
+            actor,
+            model,
+            "inflexa:RunReportDerivation",
+            derivation.threadId,
+            {
+                "inflexa:outputPath": derivation.outputPath,
+                "inflexa:outputHash": derivation.outputHash,
+                "inflexa:scriptHash": derivation.scriptHash,
+                // Each source rides as one `path|hash` value of a repeated attribute. Parallel path and
+                // hash attributes would read the same but lose WHICH hash belongs to which path, and a
+                // verifier wants that pairing to mount the evidence again.
+                "inflexa:source": derivation.sources.length > 0 ? derivation.sources.map((s) => `${s.path}|${s.hash}`) : undefined,
+            },
+            seen,
+        );
     }
 
     /** Append the records of a rendered preview: the page and the draft document it came from. */
-    function appendReportPreviewed(doc: ProvDocument, analysisId: string, actor: ProvActor, preview: ProvReportPreviewRef, model: ProvModelId): void {
-        appendReportAct(doc, analysisId, actor, model, "inflexa:PreviewReport", preview.threadId, {
-            "inflexa:pagePath": preview.pagePath,
-            "inflexa:documentHash": preview.documentHash,
-        });
+    function appendReportPreviewed(
+        doc: ProvDocument,
+        analysisId: string,
+        actor: ProvActor,
+        preview: ProvReportPreviewRef,
+        model: ProvModelId,
+        seen?: ProvSeenTracker,
+    ): void {
+        appendReportAct(
+            doc,
+            analysisId,
+            actor,
+            model,
+            "inflexa:PreviewReport",
+            preview.threadId,
+            {
+                "inflexa:pagePath": preview.pagePath,
+                "inflexa:documentHash": preview.documentHash,
+            },
+            seen,
+        );
     }
 
     /** Append the records of a recorded version: the act, the version entity, and its specialization of the report. */
-    function appendReportVersionRecorded(doc: ProvDocument, analysisId: string, actor: ProvActor, version: ProvReportVersionRef, model: ProvModelId): void {
-        const action = appendReportAct(doc, analysisId, actor, model, "inflexa:RecordReportVersion", version.threadId, {
-            "inflexa:versionId": version.versionId,
-            "inflexa:replaced": version.replaced,
-        });
+    function appendReportVersionRecorded(
+        doc: ProvDocument,
+        analysisId: string,
+        actor: ProvActor,
+        version: ProvReportVersionRef,
+        model: ProvModelId,
+        seen?: ProvSeenTracker,
+    ): void {
+        const action = appendReportAct(
+            doc,
+            analysisId,
+            actor,
+            model,
+            "inflexa:RecordReportVersion",
+            version.threadId,
+            {
+                "inflexa:versionId": version.versionId,
+                "inflexa:replaced": version.replaced,
+            },
+            seen,
+        );
         const versionQn = reportVersionQName(version.versionId);
         // tsprov gives `specializationOf` no identifier, and the generation edge lands on a fresh
         // action id, thus `unified()` cannot collapse a second copy of either. The first-declaration
-        // guard is the dedup. Read the record count BEFORE the declaration below.
-        const firstDeclaration = doc.getRecord(versionQn).length === 0;
+        // guard is the dedup. Read the record count (and `seen` in delta mode) BEFORE the declaration below.
+        const firstDeclaration = !(seen?.state.reportVersions.has(versionQn) ?? false) && doc.getRecord(versionQn).length === 0;
         doc.entity(versionQn, {
             "prov:type": "inflexa:ReportVersion",
             "inflexa:versionId": version.versionId,
             "inflexa:threadId": version.threadId,
         });
+        if (seen !== undefined) seen.delta.reportVersion = versionQn;
         if (!firstDeclaration) return;
         doc.wasGeneratedBy(versionQn, action.actionQn, action.time);
         doc.wasAttributedTo(versionQn, action.agentQn);
@@ -1050,6 +1509,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         fileQName,
         commandQName,
         modelAgentQName,
+        emptyDocument,
         freshDocument,
         loadDocument,
         appendLifecycleAction,

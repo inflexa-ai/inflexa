@@ -36,15 +36,18 @@ export type {
     ProvReportDerivationRef,
     ProvReportPreviewRef,
     ProvReportVersionRef,
+    ProvChainPayloadKind,
+    ProvChainLink,
+    ProvChainHeadAnchor,
     VerifyResult,
 } from "./types.js";
 
-// Extension mechanism: `appendLifecycleAction`, the QName derivations, and tsprov interop. The per-core-event builders are internal — `applyProvEvent` is the sole supported producer of core statements.
-export { createProvDocumentModel, defaultProvDigest, PROV_UNIFY_OPTIONS } from "./document.js";
-export type { ProvDigest, ProvDocumentModel, ProvDocumentModelOptions } from "./document.js";
+// Extension mechanism: `appendLifecycleAction`, the QName derivations, and tsprov interop. The per-core-event builders are internal — `applyProvEvent` / `applyProvEventDelta` are the sole supported producers of core statements.
+export { createProvDocumentModel, defaultProvDigest, mergeProvChunks, PROV_UNIFY_OPTIONS, seedProvSeenState } from "./document.js";
+export type { ProvDigest, ProvDocumentModel, ProvDocumentModelOptions, ProvSeenState } from "./document.js";
 
-export { applyProvEvent } from "./events.js";
-export type { ProvEvent } from "./events.js";
+export { applyProvEvent, applyProvEventDelta } from "./events.js";
+export type { ProvEvent, ProvEventError } from "./events.js";
 
 export { computeLineage, computeReachable, deriveLineageModel, findFileEntity } from "./lineage.js";
 export type {
@@ -71,12 +74,21 @@ export {
     createKeypairSigner,
     importPrivateKeyJwk,
     importPublicKeyJwk,
+    publicKeyFingerprint,
     signHexDigest,
     verifyHexDigest,
 } from "./signing.js";
 export type { ProvPublicKeyJwk, ProvSigner, ProvSigningError } from "./signing.js";
 
-export { attestationSchema, buildAttestation, formatVerifyResult, verifyAttestation, verifyPayload, verifyProvenance } from "./verify.js";
+export {
+    attestationSchema,
+    buildAttestation,
+    formatVerifyResult,
+    verifyAttestation,
+    verifyPayload,
+    verifyProvenance,
+    verifyProvenanceChain,
+} from "./verify.js";
 export type { ProvAttestation } from "./verify.js";
 
 export { auditProvPhi, deidentifyProvDocument, formatPhiAuditReport } from "./phi_audit.js";
