@@ -26,7 +26,15 @@ import { z } from "zod";
 import type { ChatFrame, ChatPartFrame, EventSource } from "../../contracts/chat-events.js";
 import { createSubAgentActivityTracker } from "../../contracts/subagent-activity.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
-import { acquireScriptSlot, holdOpen, SCRIPT_VM_MEMORY_MIB, ScriptWorkerAckSchema, startScriptWorker } from "../../lib/host-workers.js";
+import {
+    acquireScriptSlot,
+    createSlotQueue,
+    holdOpen,
+    SCRIPT_VM_MEMORY_MIB,
+    ScriptWorkerAckSchema,
+    startScriptWorker,
+    type SlotQueue,
+} from "../../lib/host-workers.js";
 import { measureJson } from "../../lib/json-size.js";
 import { errorMessageOf, errorNameOf } from "../../lib/thrown.js";
 import type { Logger } from "../../lib/logger.js";
@@ -64,12 +72,12 @@ const SCRIPT_MEMORY_BYTES = SCRIPT_VM_MEMORY_MIB * 1024 * 1024;
 export const NESTED_RESULT_LIMIT_CHARS = 32 * 1024 * 1024;
 
 /**
- * The most concurrent nested tool calls of one script. Each slot stays held until the VM acknowledges consuming its
- * reply, applying backpressure before tool allocation and `JSON.stringify` serialization.
+ * The most concurrent nested calls (tools and `describe`) of one script. Each slot stays held until the VM
+ * acknowledges consuming its reply, applying backpressure before allocation and `JSON.stringify` serialization.
  */
 export const SCRIPT_CALL_SLOTS = 4;
 
-/** Safety ceilings on queued replies in the host launcher when driven without `callSlots` (leaves headroom for `describe`). */
+/** Safety ceilings on queued replies in the host launcher when driven without `callSlots`. */
 const MAX_PENDING_REPLIES = SCRIPT_CALL_SLOTS + 4;
 const MAX_PENDING_REPLY_CHARS = SCRIPT_CALL_SLOTS * NESTED_RESULT_LIMIT_CHARS + 1024 * 1024;
 
@@ -239,6 +247,8 @@ function collectEffect(state: ScriptState, value: unknown): void {
     state.writes.push(...(effect.data.writes ?? []));
 }
 
+type RunWithCallSlot = <T>(signal: AbortSignal, body: () => Promise<T> | T) => Promise<T>;
+
 /**
  * A script tool as the VM calls it. Each call gets its own invocation id, `<id of run_script>:<n>` in call order: a
  * tool keys what it stores by its invocation id (`web_fetch` keeps the cut text of a page under it), thus two calls of
@@ -247,45 +257,6 @@ function collectEffect(state: ScriptState, value: unknown): void {
  * The script gets the JSON of a result, and the JSON has no pictures. Thus a result with pictures is a failed call: the
  * script would otherwise read the result as complete.
  */
-type CallSlots = { readonly acquire: (signal: AbortSignal) => Promise<(() => void) | undefined> };
-
-/** Per-script bounded concurrency queue for nested tool calls, supporting abort while waiting. */
-function createCallSlots(width: number): CallSlots {
-    let inUse = 0;
-    const waiting: Array<() => void> = [];
-    return {
-        async acquire(signal) {
-            if (signal.aborted) return undefined;
-            if (inUse >= width) {
-                const granted = await new Promise<boolean>((resolve) => {
-                    const grant = (): void => {
-                        signal.removeEventListener("abort", leave);
-                        resolve(true);
-                    };
-                    const leave = (): void => {
-                        const at = waiting.indexOf(grant);
-                        if (at !== -1) waiting.splice(at, 1);
-                        resolve(false);
-                    };
-                    waiting.push(grant);
-                    signal.addEventListener("abort", leave, { once: true });
-                });
-                if (!granted) return undefined;
-            } else {
-                inUse += 1;
-            }
-            let freed = false;
-            return () => {
-                if (freed) return;
-                freed = true;
-                const next = waiting.shift();
-                if (next === undefined) inUse -= 1;
-                else next();
-            };
-        },
-    };
-}
-
 function scriptToolOf(
     tool: Tool,
     schemas: ScriptSchemas,
@@ -293,15 +264,14 @@ function scriptToolOf(
     state: ScriptState,
     log: Logger,
     inCallContext: CallContext,
-    callSlots: CallSlots,
-    holdSlotUntilReplyAck: (release: () => void) => void,
+    runWithCallSlot: RunWithCallSlot,
 ): CodemodeTool {
     return {
         name: tool.id,
         description: tool.description,
         inputSchema: schemas.input,
         outputSchema: schemas.output,
-        execute: (args, options) => inCallContext(() => runNestedCall(tool, ctx, state, log, args, options.signal, callSlots, holdSlotUntilReplyAck)),
+        execute: (args, options) => inCallContext(() => runNestedCall(tool, ctx, state, log, args, options.signal, runWithCallSlot)),
     };
 }
 
@@ -315,88 +285,86 @@ async function runNestedCall(
     log: Logger,
     args: unknown,
     signal: AbortSignal,
-    callSlots: CallSlots,
-    holdSlotUntilReplyAck: (release: () => void) => void,
+    runWithCallSlot: RunWithCallSlot,
 ): Promise<unknown> {
     const callSignal = AbortSignal.any([ctx.signal, signal]);
     const isAborted = (): boolean => callSignal.aborted;
-    const freeSlot = await callSlots.acquire(callSignal);
-    if (freeSlot === undefined || isAborted()) {
-        freeSlot?.();
-        throw new Error(`${tool.id}: the script ended before the call started`);
-    }
-    try {
-        const invocationId = state.nextInvocationId();
-        const detail = computeDetail(tool, args, log);
-        let started = performance.now();
-        const startFrame = { type: "tool-started", source: state.source, toolUseId: invocationId, name: tool.id, detail } as const;
-        state.observe(startFrame);
-        await ctx.emit(startFrame);
-        const finish = async (outcome: "ok" | "error", finishedDetail: string | undefined, note?: string): Promise<void> => {
-            state.calls.push(note === undefined ? { tool: tool.id, ok: outcome === "ok" } : { tool: tool.id, ok: outcome === "ok", note });
-            const endFrame = {
-                type: "tool-finished",
-                source: state.source,
-                toolUseId: invocationId,
-                name: tool.id,
-                outcome,
-                durationMs: Math.round(performance.now() - started),
-                detail: finishedDetail,
-            } as const;
-            state.observe(endFrame);
-            await ctx.emit(endFrame);
-        };
+    const invoke = (): Promise<unknown> =>
+        runWithCallSlot(callSignal, async () => {
+            if (isAborted()) throw new Error(`${tool.id}: the script ended before the call started`);
+            const invocationId = state.nextInvocationId();
+            const detail = computeDetail(tool, args, log);
+            let started = performance.now();
+            const startFrame = { type: "tool-started", source: state.source, toolUseId: invocationId, name: tool.id, detail } as const;
+            state.observe(startFrame);
+            await ctx.emit(startFrame);
+            const finish = async (outcome: "ok" | "error", finishedDetail: string | undefined, note?: string): Promise<void> => {
+                state.calls.push(note === undefined ? { tool: tool.id, ok: outcome === "ok" } : { tool: tool.id, ok: outcome === "ok", note });
+                const endFrame = {
+                    type: "tool-finished",
+                    source: state.source,
+                    toolUseId: invocationId,
+                    name: tool.id,
+                    outcome,
+                    durationMs: Math.round(performance.now() - started),
+                    detail: finishedDetail,
+                } as const;
+                state.observe(endFrame);
+                await ctx.emit(endFrame);
+            };
 
-        const parsed = tool.inputSchema.safeParse(args);
-        if (!parsed.success) {
-            await finish("error", detail);
-            throw new Error(`${tool.id}: ${issuesOf(parsed.error)}`);
-        }
-        const execute = (): ReturnType<Tool["execute"]> => {
+            const parsed = tool.inputSchema.safeParse(args);
+            if (!parsed.success) {
+                await finish("error", detail);
+                throw new Error(`${tool.id}: ${issuesOf(parsed.error)}`);
+            }
+            if (isAborted()) throw new Error(`${tool.id}: the script ended before the call started`);
             started = performance.now();
-            return tool.execute(parsed.data, {
+            const result = await tool.execute(parsed.data, {
                 ...ctx,
                 invocationId,
                 signal: callSignal,
                 script: { code: state.code },
             });
-        };
-        const result = await (tool.concurrent === true ? execute() : ctx.callLock.run(execute));
-        if (result.isErr()) {
-            await finish("error", detail);
-            throw new Error(`${tool.id}: ${result.error.error}`);
-        }
-        if (readToolResultImages(result.value).length > 0) {
-            await finish("error", detail);
-            throw new Error(`${tool.id}: the result holds pictures, and a script cannot carry pictures. Call ${tool.id} directly, not from a script.`);
-        }
-        collectEffect(state, result.value);
-        if (tool.foldCallRecord !== undefined) {
-            const record = readToolCallRecord(result.value);
-            if (record !== undefined) state.nested.push({ tool: tool.id, record });
-        }
-        // The sandbox serializes the result for the VM. The measure bounds that text before it exists, and the value goes
-        // as it is: `JSON.stringify` drops the symbol keys of the loop.
-        const size = measureJson(result.value, NESTED_RESULT_LIMIT_CHARS);
-        if (size.kind !== "within") {
-            await finish("error", detail);
-            throw new Error(
-                size.kind === "over"
-                    ? `${tool.id}: the result is more than ${String(NESTED_RESULT_LIMIT_CHARS / (1024 * 1024))} MiB of JSON, the most that a script receives from one call; ask the tool for less`
-                    : `${tool.id}: the result has no JSON form: ${size.detail}`,
+            if (result.isErr()) {
+                await finish("error", detail);
+                throw new Error(`${tool.id}: ${result.error.error}`);
+            }
+            if (readToolResultImages(result.value).length > 0) {
+                await finish("error", detail);
+                throw new Error(`${tool.id}: the result holds pictures, and a script cannot carry pictures. Call ${tool.id} directly, not from a script.`);
+            }
+            collectEffect(state, result.value);
+            if (tool.foldCallRecord !== undefined) {
+                const record = readToolCallRecord(result.value);
+                if (record !== undefined) state.nested.push({ tool: tool.id, record });
+            }
+            // The sandbox serializes the result for the VM. The measure bounds that text before it exists, and the value goes
+            // as it is: `JSON.stringify` drops the symbol keys of the loop.
+            const size = measureJson(result.value, NESTED_RESULT_LIMIT_CHARS);
+            if (size.kind !== "within") {
+                await finish("error", detail);
+                throw new Error(
+                    size.kind === "over"
+                        ? `${tool.id}: the result is more than ${String(NESTED_RESULT_LIMIT_CHARS / (1024 * 1024))} MiB of JSON, the most that a script receives from one call; ask the tool for less`
+                        : `${tool.id}: the result has no JSON form: ${size.detail}`,
+                );
+            }
+            const noted = NotedResultSchema.safeParse(result.value);
+            await finish(
+                "ok",
+                computeResultDetail(tool, parsed.data, result.value, log) ?? detail,
+                noted.success ? noted.data.note.slice(0, CALL_NOTE_CHARS) : undefined,
             );
-        }
-        const noted = NotedResultSchema.safeParse(result.value);
-        await finish(
-            "ok",
-            computeResultDetail(tool, parsed.data, result.value, log) ?? detail,
-            noted.success ? noted.data.note.slice(0, CALL_NOTE_CHARS) : undefined,
-        );
-        return result.value;
-    } finally {
-        if (isAborted()) freeSlot();
-        else holdSlotUntilReplyAck(freeSlot);
-    }
+            return result.value;
+        });
+
+    if (tool.concurrent === true) return invoke();
+    // Serial tools wait on `ctx.callLock` before acquiring `callSlots` so blocked serial calls never starve concurrent tools.
+    return ctx.callLock.run(() => {
+        if (isAborted()) throw new Error(`${tool.id}: the script ended before the call started`);
+        return invoke();
+    });
 }
 
 /** The JSON schemas of a script tool as a script reads them. */
@@ -549,6 +517,7 @@ function scriptVmLauncher(
             if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null || !child.kill("SIGKILL")) free();
         };
         const fault = (message: string, name?: string): void => {
+            if (stopped) return;
             terminate();
             events.failure({ kind: "sandbox", name, message });
         };
@@ -580,10 +549,7 @@ function scriptVmLauncher(
             }
             events.message(message);
         });
-        child.on("error", (error) => {
-            if (stopped) return;
-            fault(`The script worker failed: ${errorMessageOf(error) ?? "an unknown fault"}`, errorNameOf(error));
-        });
+        child.on("error", (error) => fault(`The script worker failed: ${errorMessageOf(error) ?? "an unknown fault"}`, errorNameOf(error)));
         // The channel closes with the child, thus `close` comes after the last message of the child, and a `crash` that
         // names a fault comes before the exit.
         child.once("close", (code, signal) => {
@@ -747,13 +713,27 @@ function buildRunScriptTool(
                     live.update(part);
                 },
             };
-            const callSlots = createCallSlots(SCRIPT_CALL_SLOTS);
+            const callSlots: SlotQueue = createSlotQueue(SCRIPT_CALL_SLOTS);
             const replySlotReleases: Array<() => void> = [];
             const holdSlotUntilReplyAck = (release: () => void): void => {
                 replySlotReleases.push(release);
             };
             const onReplyAck = (): void => {
                 replySlotReleases.shift()?.();
+            };
+            const runWithCallSlot: RunWithCallSlot = async (signal, body) => {
+                const isAborted = (): boolean => signal.aborted;
+                const freeSlot = await callSlots.acquire(signal);
+                if (freeSlot === undefined || isAborted()) {
+                    freeSlot?.();
+                    throw new Error("the script ended before the call started");
+                }
+                try {
+                    return await body();
+                } finally {
+                    if (isAborted()) freeSlot();
+                    else holdSlotUntilReplyAck(freeSlot);
+                }
             };
             const launchAbort = new AbortController();
             const launchSignal = AbortSignal.any([ctx.signal, launchAbort.signal]);
@@ -763,20 +743,17 @@ function buildRunScriptTool(
             const inCallContext = AsyncLocalStorage.snapshot();
             const sandbox = new CodemodeSandboxBase(
                 {
-                    tools: [...byId.values()].map(({ tool, schemas }) =>
-                        scriptToolOf(tool, schemas, ctx, state, log, inCallContext, callSlots, holdSlotUntilReplyAck),
-                    ),
+                    tools: [...byId.values()].map(({ tool, schemas }) => scriptToolOf(tool, schemas, ctx, state, log, inCallContext, runWithCallSlot)),
                     globals: [
                         {
                             name: "describe",
-                            execute: (name) => {
-                                // Balance the reply ack that `describe` emits so it never releases a tool's call slot.
-                                holdSlotUntilReplyAck(() => undefined);
-                                const entry = typeof name === "string" ? byId.get(name) : undefined;
-                                if (entry === undefined)
-                                    throw new Error(`no script tool ${JSON.stringify(name)}; the tools are ${[...byId.keys()].join(", ")}`);
-                                return describeTool(entry.tool, entry.schemas);
-                            },
+                            execute: (name, options) =>
+                                runWithCallSlot(AbortSignal.any([ctx.signal, options.signal]), () => {
+                                    const entry = typeof name === "string" ? byId.get(name) : undefined;
+                                    if (entry === undefined)
+                                        throw new Error(`no script tool ${JSON.stringify(name)}; the tools are ${[...byId.keys()].join(", ")}`);
+                                    return describeTool(entry.tool, entry.schemas);
+                                }),
                         },
                     ],
                     timeoutMs,
@@ -785,7 +762,12 @@ function buildRunScriptTool(
                 (data, events) => launch(data, events, { signal: launchSignal, onReplyAck }),
             );
             try {
-                const result = await sandbox.execute(code, { signal: ctx.signal });
+                let result: Awaited<ReturnType<CodemodeSandboxBase["execute"]>>;
+                try {
+                    result = await sandbox.execute(code, { signal: ctx.signal });
+                } finally {
+                    launchAbort.abort();
+                }
                 // A cancel of the call is no result of the script: the loop must see the abort and end the run.
                 ctx.signal.throwIfAborted();
                 const output = bounded(

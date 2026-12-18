@@ -241,6 +241,17 @@ function hostWorkerEntry(): string | URL {
 
 type Slots = { width: number; inUse: number; readonly waiting: Array<() => void> };
 
+/** An abortable bounded-concurrency slot queue. */
+export type SlotQueue = {
+    readonly acquire: (signal?: AbortSignal) => Promise<(() => void) | undefined>;
+};
+
+/** Create an abortable bounded-concurrency slot queue of `width` permits. */
+export function createSlotQueue(width: number): SlotQueue {
+    const slots: Slots = { width, inUse: 0, waiting: [] };
+    return { acquire: (signal?: AbortSignal) => acquire(slots, signal) };
+}
+
 const defaultBudget = hostWorkerBudget(DEFAULT_HOST_WORKER_MEMORY_MIB);
 const decodeSlots: Slots = { width: defaultBudget.decodeSlots, inUse: 0, waiting: [] };
 const scriptSlots: Slots = { width: defaultBudget.scriptSlots, inUse: 0, waiting: [] };

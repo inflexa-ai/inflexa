@@ -100,8 +100,11 @@ if (isMainThread && process.argv[2] === DECODE_WORKER_ROLE) {
             // The channel closed between the check and the send; `disconnect` exits this process.
         }
     };
+    let failed = false;
     /** End the worker with a code other than 0, after the fault reaches the host. */
     const fail = (message: string): void => {
+        if (failed) return;
+        failed = true;
         const exit = (): void => process.exit(1);
         if (process.connected && process.send !== undefined) {
             try {
@@ -118,6 +121,7 @@ if (isMainThread && process.argv[2] === DECODE_WORKER_ROLE) {
         let started: Worker | undefined;
         const pending: unknown[] = [];
         const relay = (message: unknown): void => {
+            if (failed) return;
             if (started === undefined) {
                 pending.push(message);
                 return;
