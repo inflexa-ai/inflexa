@@ -30,6 +30,7 @@ None.
 - `harness/src/lib/host-workers.ts`: the start of a script worker beside the start of a decode worker, the V8 flags of a child, and the size of a script slot.
 - `harness/src/tools/script/run-script.ts`: the launcher of the VM starts a child and sends the wasm bytes.
 - `harness/src/tools/script/codemode-worker.ts`: the role `script`, the relay.
-- `harness/src/tools/script/test/run-script.test.ts`, `harness/src/lib/test/host-workers.test.ts`: the tests of the change.
+- `harness/src/tools/script/test/script-worker.test.ts`, `harness/src/lib/test/host-workers.test.ts`, `harness/src/workspace/test/read-access-graph.test.ts`: the tests of the change.
+- `harness/src/runtime/assemble.ts`: the JSDoc of `CoreRuntimeDeps.hostWorkerMemoryMib`.
 - `harness/CLAUDE.md`: the paragraph on the heavy workers.
 - No embedder change: `ScriptRuntime.workerUrl` and `ScriptRuntime.wasmPath` keep their meaning, and the script tool API, `NESTED_RESULT_LIMIT_CHARS`, and the provenance records stay as they are. No new dependency.
