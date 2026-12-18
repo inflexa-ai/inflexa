@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { errAsync, okAsync } from "neverthrow";
 import type { Pool } from "pg";
 
+import { z } from "zod";
 import { type Connectable } from "../../lib/db-result.js";
 import { presentFirst } from "../../lib/present.js";
 import type { Querier } from "../../state/db.js";
@@ -362,5 +363,35 @@ describe("approvePlan", () => {
         expect(logger.records.filter((record) => record.level === "error").map((record) => record.msg)).toEqual([
             "[approve-plan] the approval record could not be appended",
         ]);
+    });
+
+    it("persists plan-approval metadata on cortex_run_launch_intents before runLauncher.launch so boot recovery preserves approve-plan (06)", async () => {
+        const d = doubles();
+        let capturedApproval: unknown = null;
+        let capturedRunId = "";
+        const observingLauncher: RunLauncher = {
+            launch: async (_workflow, options) => {
+                capturedRunId = options.workflowId;
+                const { rows } = await pool.query<{ approval_json: unknown }>("SELECT approval_json FROM cortex_run_launch_intents WHERE run_id = $1", [
+                    options.workflowId,
+                ]);
+                capturedApproval = rows[0]?.approval_json ?? null;
+                d.launches.push({ workflowId: options.workflowId, atMs: Date.now() });
+            },
+        };
+
+        const approval = (await approvePlan(depsOf(d, { runLauncher: observingLauncher }), input()))._unsafeUnwrap();
+        expect(approval.started).toBe(true);
+        expect(capturedRunId).toBe(approval.runId);
+        const parsedApproval = z
+            .object({
+                threadId: z.string(),
+                approvedBy: z.string(),
+                approvedAtMs: z.number(),
+            })
+            .parse(capturedApproval);
+        expect(parsedApproval.threadId).toBe(THREAD_ID);
+        expect(parsedApproval.approvedBy).toBe(IDENTITY.user);
+        expect(parsedApproval.approvedAtMs).toBeGreaterThan(0);
     });
 });

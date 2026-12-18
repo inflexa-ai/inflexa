@@ -105,6 +105,7 @@ import { unwrapOrThrow } from "../lib/result.js";
 import { RunSynthesisSchema } from "../schemas/run-synthesis.js";
 import {
     countArtifactsByRuns,
+    deleteRunLaunchIntent,
     insertStepExecution,
     queryActiveRun,
     queryStepArtifactPaths,
@@ -1443,6 +1444,13 @@ async function validateAndInit(input: ExecuteAnalysisInput, runId: string, deps:
             await mkdir(join(await deps.resolveWorkspaceRoot(input.analysisId), runDir(runId)), {
                 recursive: true,
             });
+            // Backup cleanup inside this existing step (zero new DBOS operations, so paused
+            // replays need no DBOS.patch): clears the launch intent if the host died right after
+            // DBOS persisted the workflow row and before the launcher's own cleanup ran.
+            await deleteRunLaunchIntent(deps.pool, runId).match(
+                () => undefined,
+                () => undefined,
+            );
         },
         { name: "init-run-filesystem" },
     );

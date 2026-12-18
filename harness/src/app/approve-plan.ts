@@ -97,13 +97,18 @@ async function approve(deps: ApprovePlanDeps, input: ApprovePlanInput): Promise<
         scope: { kind: "analysis", analysisId, projectId, threadId },
         provenance: APPROVAL_PROVENANCE,
     };
+    const approvedBy = input.identity.user;
     await deps.moveFileIndexToScope(session);
-    const launched = await launchPlanRun(deps, { session, planId, newestRunId: input.newestRunId });
+    const launched = await launchPlanRun(deps, {
+        session,
+        planId,
+        newestRunId: input.newestRunId,
+        approval: { threadId, approvedAtMs, approvedBy },
+    });
     if (launched.isErr()) return err(launched.error);
     const { runId, started } = launched.value;
     if (!started) return ok({ planId, runId, started: false, message: null });
 
-    const approvedBy = input.identity.user;
     bindSessionEmit(deps.provenance, logger)({ type: "approve-plan", analysisId, threadId, planId, runId, atMs: approvedAtMs, approvedBy });
 
     const card = await buildRunCardData(deps.pool, { planId, analysisId, runId }).match(

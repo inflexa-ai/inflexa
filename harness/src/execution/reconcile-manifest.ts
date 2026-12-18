@@ -282,8 +282,8 @@ async function fillInputHashesFromDisk(
             // A directory read (e.g. `ls` / `list.files` of a mount) is tracked by
             // the inotify frame but is not a content-attestable file artifact. Drop
             // it from lineage rather than failing the step — mirrors the output-side
-            // non-file drop above. A genuinely missing FILE (ENOENT) still fails fast
-            // as drift; a directory is not drift.
+            // non-file drop above. Missing inputs (ENOENT) are dropped above as well;
+            // only real stat, hash, or database faults fail the step.
             logger.debug("dropping non-file input from lineage", attestation);
             recordLineageInputDropped({ agentId, reason: "directory" });
             collector.dropInput(ref);

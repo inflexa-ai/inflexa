@@ -10,15 +10,16 @@
  * `err(constraint_violation)` via `tryMutation`.
  */
 
-import type { ResultAsync } from "neverthrow";
+import { okAsync, type ResultAsync } from "neverthrow";
 import type { QueryConfig } from "pg";
 
 import { stripNulCharacters } from "../input-sanitization.js";
 import type { DbError } from "../lib/db-result.js";
 import { tryMutation, tryQuery } from "../lib/db-result.js";
 import { parseJsonAs } from "../lib/parse-json.js";
-import { UnknownArraySchema } from "../lib/unknown-containers.js";
+import { parseUnknownRecord, UnknownArraySchema } from "../lib/unknown-containers.js";
 import { z } from "zod";
+import type { ExecuteAnalysisInput } from "../workflows/execute-analysis.js";
 import type { Querier } from "./db.js";
 import { CortexRunRowSchema, type CortexRunRow, type SynthesisStatus } from "./schema.js";
 
@@ -54,6 +55,36 @@ export type RunReservation = {
 export type RunPage = {
     readonly runs: CortexRunRow[];
     readonly total: number;
+};
+
+export type RunLaunchApproval = {
+    readonly threadId: string;
+    readonly approvedAtMs: number;
+    readonly approvedBy: string;
+};
+
+export type SaveRunLaunchIntentOpts = {
+    readonly ownerExecutorId?: string;
+    readonly approval?: RunLaunchApproval;
+};
+
+export type PendingRunLaunchIntent = {
+    readonly runId: string;
+    readonly inputJson: unknown;
+    readonly approvalJson: unknown;
+    readonly ownerExecutorId: string;
+    readonly attempts: number;
+    readonly createdAt: string;
+    readonly updatedAt: string;
+};
+
+export type PrunedRunLaunchIntent = {
+    readonly runId: string;
+    readonly analysisId: string;
+    readonly planId: string | null;
+    readonly status: string;
+    readonly approvalJson: unknown;
+    readonly hasWorkflow: boolean;
 };
 
 export class RunIdentityCollisionError extends Error {
@@ -258,22 +289,60 @@ export function queryActiveRunsByAnalysis(pool: Querier, analysisId: string | un
  */
 export const ORPHANED_RUN_GRACE_MS = 5 * 60 * 1000;
 
+/** Maximum boot-recovery claim attempts for one launch intent before it is failed as exhausted. */
+export const MAX_LAUNCH_INTENT_ATTEMPTS = 5;
+
+/** Maximum age of an unlaunched intent before boot recovery and orphan reconciliation treat it as expired. */
+export const LAUNCH_INTENT_EXPIRY_MS = 10 * 60 * 1000;
+
+/** Grace window protecting a peer executor's in-flight launch intent from cross-executor takeover. */
+export const LAUNCH_INTENT_RECOVERY_GRACE_MS = 15 * 1000;
+
+/** Default batch bound for {@link claimPendingRunLaunchIntents}. */
+export const DEFAULT_LAUNCH_INTENT_BATCH_LIMIT = 50;
+
 /**
- * Fail each `running` run that started before the grace and that has no DBOS workflow row, and give the ids of
- * the runs that it failed.
- *
- * A launch reserves the run row, then starts the workflow. A host that dies between the two, or a start that throws
- * while the following status write also fails, leaves a `running` row that no workflow will ever settle. That row
- * holds the active-plan slot, thus each later launch of the plan answers `started: false` for a run that never
- * started. Recovery cannot help, because no workflow row exists to recover.
- *
- * Only a run with no workflow row at all is failed. A run whose workflow exists, also a terminal one, is the
- * workflow's to settle: a failed mark could misname a run that completed. Call it after `DBOS.launch()`, thus a
- * recovered workflow is visible to the predicate.
+ * Serialize a value to JSON with every NUL (U+0000) stripped from string values and object keys.
+ * Postgres `jsonb` rejects `\\u0000` with SQLSTATE `22P05`, so sanitizing before serialization
+ * prevents untrusted input fields from breaking intent persistence.
  */
-export function reconcileOrphanedRuns(pool: Querier, opts: { now?: number; graceMs?: number } = {}): ResultAsync<string[], DbError> {
+function stringifyJsonbWithoutNul(value: unknown): string {
+    return JSON.stringify(value, (_key, current: unknown) => {
+        if (typeof current === "string") return stripNulCharacters(current);
+        const record = parseUnknownRecord(current);
+        if (record === undefined) return current;
+        const entries = Object.entries(record);
+        if (!entries.some(([k]) => stripNulCharacters(k) !== k)) return current;
+        const cleaned: Record<string, unknown> = {};
+        for (const [k, v] of entries) {
+            cleaned[stripNulCharacters(k)] = v;
+        }
+        return cleaned;
+    });
+}
+
+/**
+ * Fail each `running` run that started before the grace and that has no DBOS workflow row and no
+ * non-exhausted, non-expired launch intent, and give the ids of the runs that it failed.
+ *
+ * A launch reserves the run row, authorizes the run, records a launch intent, and starts the workflow. A host that
+ * dies before the launch intent commits, or a start that throws while the following status write also fails, leaves
+ * a `running` row that no workflow or boot recovery will ever settle. That row holds the active-plan slot, thus each
+ * later launch of the plan answers `started: false` for a run that never started.
+ *
+ * Only a run with neither a workflow row nor an active (non-exhausted, non-expired) launch intent is failed. A run
+ * whose workflow exists, also a terminal one, is the workflow's to settle: a failed mark could misname a run that
+ * completed. Call this after `DBOS.launch()` and after pending launch intents have been resumed, thus every
+ * recovered or resumed workflow is visible to the predicate.
+ */
+export function reconcileOrphanedRuns(
+    pool: Querier,
+    opts: { now?: number; graceMs?: number; maxAttempts?: number; intentExpiryMs?: number } = {},
+): ResultAsync<string[], DbError> {
     const now = opts.now ?? Date.now();
     const before = new Date(now - (opts.graceMs ?? ORPHANED_RUN_GRACE_MS)).toISOString();
+    const maxAttempts = opts.maxAttempts ?? MAX_LAUNCH_INTENT_ATTEMPTS;
+    const intentExpiryCutoff = new Date(now - (opts.intentExpiryMs ?? LAUNCH_INTENT_EXPIRY_MS)).toISOString();
     return tryMutation("runs.reconcileOrphanedRuns", async () => {
         const result = await pool.query<{ run_id: string }>({
             text: `UPDATE cortex_runs r
@@ -283,10 +352,236 @@ export function reconcileOrphanedRuns(pool: Querier, opts: { now?: number; grace
             WHERE r.status = 'running'
               AND r.started_at < $2
               AND NOT EXISTS (SELECT 1 FROM dbos.workflow_status ws WHERE ws.workflow_uuid = r.run_id)
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM cortex_run_launch_intents li
+                  WHERE li.run_id = r.run_id
+                    AND li.attempts < $3
+                    AND li.created_at >= $4::timestamptz
+              )
             RETURNING r.run_id`,
-            values: [new Date(now).toISOString(), before],
+            values: [new Date(now).toISOString(), before, maxAttempts, intentExpiryCutoff],
         });
         return result.rows.map((row) => row.run_id);
+    });
+}
+
+export function saveRunLaunchIntent(pool: Querier, runId: string, input: ExecuteAnalysisInput, opts?: SaveRunLaunchIntentOpts): ResultAsync<void, DbError> {
+    const inputJson = stringifyJsonbWithoutNul(input);
+    const approvalJson = opts?.approval === undefined ? null : stringifyJsonbWithoutNul(opts.approval);
+    const ownerExecutorId = stripNulCharacters(opts?.ownerExecutorId ?? "");
+    return tryMutation("runs.saveRunLaunchIntent", async () => {
+        await pool.query({
+            // The update omits `created_at` and `attempts` so a re-save preserves original intent age and attempt count while refreshing `updated_at`.
+            text: `INSERT INTO cortex_run_launch_intents (run_id, input_json, approval_json, owner_executor_id)
+            VALUES ($1, $2::jsonb, $3::jsonb, $4)
+            ON CONFLICT (run_id) DO UPDATE
+            SET input_json = EXCLUDED.input_json,
+                approval_json = EXCLUDED.approval_json,
+                owner_executor_id = EXCLUDED.owner_executor_id,
+                updated_at = NOW()`,
+            values: [runId, inputJson, approvalJson, ownerExecutorId],
+        });
+    });
+}
+
+export function deleteRunLaunchIntent(pool: Querier, runId: string): ResultAsync<void, DbError> {
+    return tryMutation("runs.deleteRunLaunchIntent", async () => {
+        await pool.query({
+            text: "DELETE FROM cortex_run_launch_intents WHERE run_id = $1",
+            values: [runId],
+        });
+    });
+}
+
+/**
+ * Atomically remove a launch intent and fail its `cortex_runs` row if still `running`, in one
+ * data-modifying CTE statement so a crash cannot leave one without the other. Returns `true` iff
+ * `cortex_runs` transitioned from `running` to `failed`.
+ */
+export function abortRunLaunchIntent(pool: Querier, runId: string, error: string): ResultAsync<boolean, DbError> {
+    const now = new Date().toISOString();
+    const sanitizedError = stripNulCharacters(error);
+    return tryMutation("runs.abortRunLaunchIntent", async () => {
+        const result = await pool.query<{ run_id: string }>({
+            text: `WITH removed AS (
+                DELETE FROM cortex_run_launch_intents
+                WHERE run_id = $1
+                RETURNING run_id
+            )
+            UPDATE cortex_runs
+            SET status = 'failed',
+                completed_at = $2,
+                error = $3
+            WHERE run_id = $1
+              AND status = 'running'
+            RETURNING run_id`,
+            values: [runId, now, sanitizedError],
+        });
+        return result.rows.length > 0;
+    });
+}
+
+/**
+ * Delete every launch intent whose run is already terminal or already has a `dbos.workflow_status` row
+ * in one statement, returning metadata for any post-launch follow-up.
+ */
+export function pruneResolvedRunLaunchIntents(pool: Querier): ResultAsync<PrunedRunLaunchIntent[], DbError> {
+    return tryMutation("runs.pruneResolvedRunLaunchIntents", async () => {
+        const result = await pool.query({
+            text: `WITH resolved AS (
+                SELECT li.run_id,
+                       r.analysis_id,
+                       r.plan_id,
+                       r.status,
+                       (ws.workflow_uuid IS NOT NULL) AS has_workflow
+                FROM cortex_run_launch_intents li
+                JOIN cortex_runs r ON r.run_id = li.run_id
+                LEFT JOIN dbos.workflow_status ws ON ws.workflow_uuid = li.run_id
+                WHERE r.status <> 'running'
+                   OR ws.workflow_uuid IS NOT NULL
+            )
+            DELETE FROM cortex_run_launch_intents li
+            USING resolved
+            WHERE li.run_id = resolved.run_id
+            RETURNING li.run_id,
+                      resolved.analysis_id,
+                      resolved.plan_id,
+                      resolved.status,
+                      li.approval_json,
+                      resolved.has_workflow`,
+        });
+        return result.rows.map(mapPrunedRunLaunchIntentRow);
+    });
+}
+
+/**
+ * Atomically delete launch intents that exceeded `maxAttempts` or `expiryMs` without starting a DBOS
+ * workflow, and fail their `cortex_runs` rows in one data-modifying CTE statement.
+ */
+export function failExhaustedRunLaunchIntents(
+    pool: Querier,
+    opts: { now?: number; maxAttempts?: number; expiryMs?: number } = {},
+): ResultAsync<string[], DbError> {
+    const now = opts.now ?? Date.now();
+    const maxAttempts = opts.maxAttempts ?? MAX_LAUNCH_INTENT_ATTEMPTS;
+    const expiryMs = opts.expiryMs ?? LAUNCH_INTENT_EXPIRY_MS;
+    const nowIso = new Date(now).toISOString();
+    const beforeIso = new Date(now - expiryMs).toISOString();
+    return tryMutation("runs.failExhaustedRunLaunchIntents", async () => {
+        const result = await pool.query<{ run_id: string }>({
+            text: `WITH exhausted AS (
+                DELETE FROM cortex_run_launch_intents li
+                USING cortex_runs r
+                WHERE r.run_id = li.run_id
+                  AND r.status = 'running'
+                  AND (li.attempts >= $1 OR li.created_at < $2::timestamptz)
+                  AND NOT EXISTS (SELECT 1 FROM dbos.workflow_status ws WHERE ws.workflow_uuid = li.run_id)
+                RETURNING li.run_id
+            )
+            UPDATE cortex_runs r
+            SET status = 'failed',
+                completed_at = $3,
+                error = 'The run launch intent exceeded recovery limits.'
+            FROM exhausted e
+            WHERE r.run_id = e.run_id
+              AND r.status = 'running'
+            RETURNING r.run_id`,
+            values: [maxAttempts, beforeIso, nowIso],
+        });
+        return result.rows.map((row) => row.run_id);
+    });
+}
+
+/**
+ * Atomically delete corrupt launch intents and fail their still-running `cortex_runs` rows in one
+ * set-oriented statement. Returns the run ids transitioned to `failed`.
+ */
+export function failCorruptRunLaunchIntents(pool: Querier, runIds: readonly string[], error: string): ResultAsync<string[], DbError> {
+    if (runIds.length === 0) return okAsync([]);
+    const now = new Date().toISOString();
+    const sanitizedError = stripNulCharacters(error);
+    return tryMutation("runs.failCorruptRunLaunchIntents", async () => {
+        const result = await pool.query<{ run_id: string }>({
+            text: `WITH removed AS (
+                DELETE FROM cortex_run_launch_intents
+                WHERE run_id = ANY($1::text[])
+                RETURNING run_id
+            )
+            UPDATE cortex_runs
+            SET status = 'failed',
+                completed_at = $2,
+                error = $3
+            WHERE run_id = ANY($1::text[])
+              AND status = 'running'
+            RETURNING run_id`,
+            values: [[...runIds], now, sanitizedError],
+        });
+        return result.rows.map((row) => row.run_id);
+    });
+}
+
+/**
+ * Atomically claim up to `limit` pending launch intents with `FOR UPDATE OF li SKIP LOCKED`,
+ * incrementing `attempts`, refreshing `updated_at`, and recording `owner_executor_id` when given.
+ * Intents owned by another live executor stay protected for `graceMs`. Passing `after` advances
+ * keyset pagination strictly past `(createdAt, runId)` so one boot pass visits each intent at most
+ * once.
+ */
+export function claimPendingRunLaunchIntents(
+    pool: RunRowQuerier,
+    opts: {
+        executorId?: string;
+        now?: number;
+        graceMs?: number;
+        maxAttempts?: number;
+        expiryMs?: number;
+        limit?: number;
+        after?: { readonly createdAt: string; readonly runId: string };
+    } = {},
+): ResultAsync<PendingRunLaunchIntent[], DbError> {
+    const limit = Math.max(0, Math.floor(opts.limit ?? DEFAULT_LAUNCH_INTENT_BATCH_LIMIT));
+    if (limit === 0) return okAsync([]);
+    const executorId = stripNulCharacters(opts.executorId ?? "");
+    const now = opts.now ?? Date.now();
+    const graceMs = opts.graceMs ?? LAUNCH_INTENT_RECOVERY_GRACE_MS;
+    const maxAttempts = opts.maxAttempts ?? MAX_LAUNCH_INTENT_ATTEMPTS;
+    const expiryMs = opts.expiryMs ?? LAUNCH_INTENT_EXPIRY_MS;
+    const expiryCutoff = new Date(now - expiryMs).toISOString();
+    const graceCutoff = new Date(now - graceMs).toISOString();
+    const afterCreatedAt = opts.after?.createdAt ?? null;
+    const afterRunId = opts.after?.runId ?? null;
+    return tryMutation("runs.claimPendingRunLaunchIntents", async () => {
+        const result = await pool.query({
+            text: `WITH claimed AS (
+                SELECT li.run_id
+                FROM cortex_run_launch_intents li
+                JOIN cortex_runs r ON r.run_id = li.run_id
+                WHERE r.status = 'running'
+                  AND li.attempts < $1
+                  AND li.created_at >= $2::timestamptz
+                  AND NOT EXISTS (SELECT 1 FROM dbos.workflow_status ws WHERE ws.workflow_uuid = li.run_id)
+                  AND ($3::text = '' OR li.owner_executor_id = '' OR li.owner_executor_id = $3 OR li.created_at <= $4::timestamptz)
+                  AND ($6::timestamptz IS NULL OR (li.created_at, li.run_id) > ($6::timestamptz, $7::text))
+                ORDER BY li.created_at ASC, li.run_id ASC
+                LIMIT $5
+                FOR UPDATE OF li SKIP LOCKED
+            ),
+            updated AS (
+                UPDATE cortex_run_launch_intents li
+                SET attempts = li.attempts + 1,
+                    updated_at = NOW(),
+                    owner_executor_id = CASE WHEN $3 <> '' THEN $3 ELSE li.owner_executor_id END
+                FROM claimed
+                WHERE li.run_id = claimed.run_id
+                RETURNING li.run_id, li.input_json, li.approval_json, li.owner_executor_id, li.attempts, li.created_at, li.updated_at
+            )
+            SELECT run_id, input_json, approval_json, owner_executor_id, attempts, created_at, updated_at
+            FROM updated
+            ORDER BY created_at ASC, run_id ASC`,
+            values: [maxAttempts, expiryCutoff, executorId, graceCutoff, limit, afterCreatedAt, afterRunId],
+        });
+        return result.rows.map(mapRunLaunchIntentRow);
     });
 }
 
@@ -577,6 +872,54 @@ export function setRunSynthesisOutcome(
             values: [synthesisStatus, synthesisReason ?? null, runId],
         });
     });
+}
+
+const RunLaunchIntentRowSchema = z.object({
+    run_id: z.string(),
+    input_json: z.json(),
+    approval_json: z.json(),
+    owner_executor_id: z.string(),
+    attempts: z.number().int(),
+    created_at: z.union([z.date(), z.string()]),
+    updated_at: z.union([z.date(), z.string()]),
+});
+
+const PrunedRunLaunchIntentRowSchema = z.object({
+    run_id: z.string(),
+    analysis_id: z.string(),
+    plan_id: z.string().nullable(),
+    status: z.string(),
+    approval_json: z.json(),
+    has_workflow: z.boolean(),
+});
+
+function toIsoTimestamp(value: Date | string): string {
+    return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+function mapRunLaunchIntentRow(raw: unknown): PendingRunLaunchIntent {
+    const row = RunLaunchIntentRowSchema.parse(raw);
+    return {
+        runId: row.run_id,
+        inputJson: row.input_json,
+        approvalJson: row.approval_json,
+        ownerExecutorId: row.owner_executor_id,
+        attempts: row.attempts,
+        createdAt: toIsoTimestamp(row.created_at),
+        updatedAt: toIsoTimestamp(row.updated_at),
+    };
+}
+
+function mapPrunedRunLaunchIntentRow(raw: unknown): PrunedRunLaunchIntent {
+    const row = PrunedRunLaunchIntentRowSchema.parse(raw);
+    return {
+        runId: row.run_id,
+        analysisId: row.analysis_id,
+        planId: row.plan_id,
+        status: row.status,
+        approvalJson: row.approval_json,
+        hasWorkflow: row.has_workflow,
+    };
 }
 
 function mapRunRow(row: Record<string, unknown>): CortexRunRow {

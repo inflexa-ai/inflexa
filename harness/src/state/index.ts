@@ -48,6 +48,17 @@ export {
     updateRunStatus,
     reconcileOrphanedRuns,
     ORPHANED_RUN_GRACE_MS,
+    MAX_LAUNCH_INTENT_ATTEMPTS,
+    LAUNCH_INTENT_EXPIRY_MS,
+    LAUNCH_INTENT_RECOVERY_GRACE_MS,
+    DEFAULT_LAUNCH_INTENT_BATCH_LIMIT,
+    saveRunLaunchIntent,
+    deleteRunLaunchIntent,
+    abortRunLaunchIntent,
+    pruneResolvedRunLaunchIntents,
+    failExhaustedRunLaunchIntents,
+    failCorruptRunLaunchIntents,
+    claimPendingRunLaunchIntents,
     markRunCanceledIfActive,
     promoteFailedToPartial,
     setRunMandate, // oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
@@ -62,7 +73,15 @@ export {
     queryRunIdsByPlan,
     queryNewestPlanRun,
 } from "./runs.js";
-export type { InsertRunInput, RunPage, RunReservation } from "./runs.js";
+export type {
+    InsertRunInput,
+    PendingRunLaunchIntent,
+    PrunedRunLaunchIntent,
+    RunLaunchApproval,
+    RunPage,
+    RunReservation,
+    SaveRunLaunchIntentOpts,
+} from "./runs.js";
 
 export {
     insertStepExecution,

@@ -4,6 +4,7 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { DBOS } from "@dbos-inc/dbos-sdk";
 import { err, ok, okAsync, ResultAsync, type Result } from "neverthrow";
 import { type Connectable, tryQuery, withTransaction, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import { errorNameOf } from "../lib/thrown.js";
@@ -37,14 +38,18 @@ import { AnalysisPlanSchema, type AnalysisPlan } from "../schemas/workflow-state
 import { validatePlan } from "../schemas/validate-plan.js";
 import {
     RunDedupCollisionError,
+    abortRunLaunchIntent,
+    deleteRunLaunchIntent,
     insertRun,
     loadPlan,
     queryActiveRun,
     queryNewestPlanRun,
     queryRun,
     reserveRunById,
+    saveRunLaunchIntent,
     updateRunStatus,
     upsertPlan,
+    type RunLaunchApproval,
     type RunStatus,
 } from "../state/index.js";
 import type { ExecuteAnalysisInput, ExecuteAnalysisResult } from "../workflows/execute-analysis.js";
@@ -571,6 +576,8 @@ type LaunchTailArgs<E = LaunchPlanRunRefusal> = {
     subscribeOnExisting?: boolean;
     /** The completed steps of the source run of a retry, each mapped to the run that ran it. */
     reusedStepRunById?: Readonly<Record<string, string>>;
+    /** Optional plan-approval metadata persisted alongside the launch intent so boot recovery emits `approve-plan` idempotently. */
+    approval?: RunLaunchApproval;
     /**
      * Reserves the row of `runId`, or finds the row that a first attempt of the same call reserved. A
      * different run id names the run that holds the slot of the plan.
@@ -683,18 +690,42 @@ async function launchReservedRun<E = LaunchPlanRunRefusal>(
         setup: setup.value,
         reusedStepRunById: args.reusedStepRunById,
     });
+    const savedIntent = await saveRunLaunchIntent(deps.pool, runId, wfInput, {
+        ownerExecutorId: DBOS.executorID,
+        approval: args.approval,
+    });
+    if (savedIntent.isErr()) {
+        await deliverNotice(logger, "RunAuthorizer.revoke", deps.runAuthorizer.revoke(runSession, "workflow-start-failed"));
+        await updateRunStatus(deps.pool, runId, "failed", "launch intent persistence failed").match(
+            () => {},
+            (error) => logger.warn("the failed status of a run whose intent save failed was not written", { runId, ...logger.errorFields(error) }),
+        );
+        return err({ type: "launch_failed", cause: savedIntent.error });
+    }
     try {
         await deps.runLauncher.launch(deps.executeAnalysisWorkflow, { workflowId: runId }, wfInput);
     } catch (cause) {
-        await deliverNotice(logger, "RunAuthorizer.revoke", deps.runAuthorizer.revoke(runSession, "workflow-start-failed"));
-        // A failed write leaves the row `running` with no workflow. The boot repair (`reconcileOrphanedRuns`) fails it.
-        await updateRunStatus(deps.pool, runId, "failed", "workflow start failed").match(
-            () => {},
-            (error) => logger.warn("the failed status of a run whose start failed was not written", { runId, ...logger.errorFields(error) }),
-        );
+        // Atomically delete the intent and fail `cortex_runs` (when still `running`) BEFORE
+        // revoking authorization. If the DB compensation itself fails (e.g. transient Postgres outage),
+        // skip revocation so boot recovery does not resume a run whose mandate was revoked.
+        const aborted = await abortRunLaunchIntent(deps.pool, runId, "workflow start failed");
+        if (aborted.isErr()) {
+            logger.warn("could not abort launch intent after workflow start failure; skipping revoke so boot recovery remains valid", {
+                runId,
+                ...logger.errorFields(aborted.error),
+            });
+        } else if (aborted.value) {
+            await deliverNotice(logger, "RunAuthorizer.revoke", deps.runAuthorizer.revoke(runSession, "workflow-start-failed"));
+        } else {
+            logger.warn("run is no longer running after launch error; skipping revoke", { runId });
+        }
         return err({ type: "launch_failed", cause });
     }
 
+    await deleteRunLaunchIntent(deps.pool, runId).match(
+        () => {},
+        (error) => logger.warn("could not remove launch intent after workflow start", { runId, ...logger.errorFields(error) }),
+    );
     logger.info("analysis launched", { analysisId, runId, planId, mode: args.mode, packageQueries });
     return ok({ runId, started: true });
 }
@@ -966,6 +997,7 @@ async function launchStoredPlanInternal(
         runId,
         subscribeOnExisting,
         reusedStepRunById,
+        approval: input.approval,
         reserve: (frame) =>
             reservePlanRun(deps, {
                 ...frame,
@@ -988,6 +1020,7 @@ export type LaunchPlanRunInput = {
     planId: string;
     newestRunId?: string | null;
     runId?: string;
+    approval?: RunLaunchApproval;
 };
 
 /**
