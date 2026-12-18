@@ -178,11 +178,20 @@ function issuesOf(error: z.ZodError): string {
 /** What the nested calls of one script collect: the calls, and the files that the calls read and wrote. */
 type ScriptState = {
     readonly code: string;
-    readonly calls: ScriptCall[];
-    readonly reads: ScriptRead[];
-    readonly writes: ScratchFile[];
-    readonly nested: NestedRecord[];
-    readonly nextInvocationId: () => string;
+    readonly reserveCall: () => { readonly index: number; readonly invocationId: string };
+    readonly recordCall: (index: number, call: ScriptCall) => void;
+    readonly recordEffect: (index: number, reads: readonly ScriptRead[], writes: readonly ScratchFile[]) => void;
+    readonly recordNested: (index: number, record: NestedRecord) => void;
+    readonly isClosing: () => boolean;
+    readonly isSettled: () => boolean;
+    readonly trackPending: (invocationId: string, finalize: () => Promise<void>) => void;
+    readonly untrackPending: (invocationId: string) => void;
+    readonly runFinish: (body: () => Promise<void>) => Promise<void>;
+    readonly finalizePending: () => Promise<void>;
+    readonly snapshotCalls: () => readonly ScriptCall[];
+    readonly snapshotReads: () => readonly ScriptRead[];
+    readonly snapshotWrites: () => readonly ScratchFile[];
+    readonly snapshotNested: () => readonly NestedRecord[];
     /** The source of the frames of a nested call: one level below the `run_script` call. */
     readonly source: EventSource;
     readonly observe: (frame: ChatFrame) => void;
@@ -240,11 +249,10 @@ function createLiveActivity(emit: ToolContext["emit"], log: Logger, intervalMs: 
 }
 
 /** Keep the files of the call record of one nested call. A record of another shape carries no file. */
-function collectEffect(state: ScriptState, value: unknown): void {
+function collectEffect(state: ScriptState, index: number, value: unknown): void {
     const effect = ScriptFileEffectSchema.safeParse(readToolCallRecord(value));
     if (!effect.success) return;
-    state.reads.push(...(effect.data.reads ?? []));
-    state.writes.push(...(effect.data.writes ?? []));
+    state.recordEffect(index, effect.data.reads ?? [], effect.data.writes ?? []);
 }
 
 type RunWithCallSlot = <T>(signal: AbortSignal, body: () => Promise<T> | T) => Promise<T>;
@@ -266,13 +274,15 @@ function scriptToolOf(
     inCallContext: CallContext,
     runWithCallSlot: RunWithCallSlot,
     serialSlots: SlotQueue,
+    scriptSignal: AbortSignal,
 ): CodemodeTool {
     return {
         name: tool.id,
         description: tool.description,
         inputSchema: schemas.input,
         outputSchema: schemas.output,
-        execute: (args, options) => inCallContext(() => runNestedCall(tool, ctx, state, log, args, options.signal, runWithCallSlot, serialSlots)),
+        execute: (args, options) =>
+            inCallContext(() => runNestedCall(tool, ctx, state, log, args, AbortSignal.any([scriptSignal, options.signal]), runWithCallSlot, serialSlots)),
     };
 }
 
@@ -285,47 +295,68 @@ async function runNestedCall(
     state: ScriptState,
     log: Logger,
     args: unknown,
-    signal: AbortSignal,
+    callSignal: AbortSignal,
     runWithCallSlot: RunWithCallSlot,
     serialSlots: SlotQueue,
 ): Promise<unknown> {
-    // Allocate invocationId synchronously on call entry so provenance IDs stay in exact call order regardless of queue waits.
-    const invocationId = state.nextInvocationId();
-    const callSignal = AbortSignal.any([ctx.signal, signal]);
+    // Reserve call-order index and invocationId synchronously on call entry so provenance stays in exact call order.
+    const { index, invocationId } = state.reserveCall();
     const isAborted = (): boolean => callSignal.aborted;
     const invoke = (): Promise<unknown> =>
         runWithCallSlot(callSignal, async () => {
+            if (state.isClosing() || isAborted()) throw new Error(`${tool.id}: the script ended before the call started`);
             const detail = computeDetail(tool, args, log);
             let started = performance.now();
+            let finished = false;
+            let startEmitted: Promise<void> = Promise.resolve();
+            const finish = (outcome: "ok" | "error", finishedDetail: string | undefined, note?: string): Promise<void> => {
+                if (finished || state.isSettled()) return Promise.resolve();
+                finished = true;
+                state.untrackPending(invocationId);
+                return state.runFinish(async () => {
+                    try {
+                        await startEmitted;
+                    } catch {
+                        return;
+                    }
+                    if (state.isSettled()) return;
+                    state.recordCall(index, note === undefined ? { tool: tool.id, ok: outcome === "ok" } : { tool: tool.id, ok: outcome === "ok", note });
+                    const endFrame = {
+                        type: "tool-finished",
+                        source: state.source,
+                        toolUseId: invocationId,
+                        name: tool.id,
+                        outcome,
+                        durationMs: Math.round(performance.now() - started),
+                        detail: finishedDetail,
+                    } as const;
+                    state.observe(endFrame);
+                    await ctx.emit(endFrame);
+                });
+            };
             const startFrame = { type: "tool-started", source: state.source, toolUseId: invocationId, name: tool.id, detail } as const;
             state.observe(startFrame);
-            await ctx.emit(startFrame);
-            const finish = async (outcome: "ok" | "error", finishedDetail: string | undefined, note?: string): Promise<void> => {
-                state.calls.push(note === undefined ? { tool: tool.id, ok: outcome === "ok" } : { tool: tool.id, ok: outcome === "ok", note });
-                const endFrame = {
-                    type: "tool-finished",
-                    source: state.source,
-                    toolUseId: invocationId,
-                    name: tool.id,
-                    outcome,
-                    durationMs: Math.round(performance.now() - started),
-                    detail: finishedDetail,
-                } as const;
-                state.observe(endFrame);
-                await ctx.emit(endFrame);
-            };
+            state.trackPending(invocationId, () => finish("error", detail));
+            startEmitted = Promise.resolve(ctx.emit(startFrame));
+            try {
+                await startEmitted;
+            } catch (error) {
+                finished = true;
+                state.untrackPending(invocationId);
+                throw error;
+            }
 
             const parsed = tool.inputSchema.safeParse(args);
             if (!parsed.success) {
                 await finish("error", detail);
                 throw new Error(`${tool.id}: ${issuesOf(parsed.error)}`);
             }
-            if (isAborted()) {
+            if (state.isClosing() || isAborted()) {
                 await finish("error", detail);
                 throw new Error(`${tool.id}: the script ended before the call started`);
             }
             const runTool = (): ReturnType<Tool["execute"]> => {
-                if (isAborted()) return Promise.reject(new Error(`${tool.id}: the script ended before the call started`));
+                if (state.isClosing() || isAborted()) return Promise.reject(new Error(`${tool.id}: the script ended before the call started`));
                 started = performance.now();
                 return tool.execute(parsed.data, {
                     ...ctx,
@@ -341,6 +372,10 @@ async function runNestedCall(
                 await finish("error", detail);
                 throw error;
             }
+            if (state.isClosing() || isAborted()) {
+                await finish("error", detail);
+                throw new Error(`${tool.id}: the script ended before the call finished`);
+            }
             if (result.isErr()) {
                 await finish("error", detail);
                 throw new Error(`${tool.id}: ${result.error.error}`);
@@ -349,10 +384,10 @@ async function runNestedCall(
                 await finish("error", detail);
                 throw new Error(`${tool.id}: the result holds pictures, and a script cannot carry pictures. Call ${tool.id} directly, not from a script.`);
             }
-            collectEffect(state, result.value);
+            collectEffect(state, index, result.value);
             if (tool.foldCallRecord !== undefined) {
                 const record = readToolCallRecord(result.value);
-                if (record !== undefined) state.nested.push({ tool: tool.id, record });
+                if (record !== undefined) state.recordNested(index, { tool: tool.id, record });
             }
             // The sandbox serializes the result for the VM. The measure bounds that text before it exists, and the value goes
             // as it is: `JSON.stringify` drops the symbol keys of the loop.
@@ -378,7 +413,7 @@ async function runNestedCall(
     // Serial tools serialize locally on `serialSlots` (width 1) before acquiring `callSlots`, so blocked serial calls hold
     // at most one call slot (never starving concurrent tools) and never hold shared `ctx.callLock` while waiting for `callSlots`.
     const freeSerial = await serialSlots.acquire(callSignal);
-    if (freeSerial === undefined || isAborted()) {
+    if (freeSerial === undefined || state.isClosing() || isAborted()) {
         freeSerial?.();
         throw new Error(`${tool.id}: the script ended before the call started`);
     }
@@ -563,6 +598,7 @@ function scriptVmLauncher(
         };
         child.once("exit", free);
         child.on("message", (message: unknown) => {
+            if (stopped) return;
             if (ScriptWorkerAckSchema.safeParse(message).success) {
                 inFlight = false;
                 onReplyAck?.();
@@ -655,7 +691,7 @@ export function createRunScriptTool(
     return buildRunScriptTool(scriptTools, runtime, options, SCRIPT_TIMEOUT_MS);
 }
 
-/** Build `run_script` with a custom timeout for testing deadline behavior while waiting for a script slot. */
+/** Build `run_script` with a custom timeout for testing script deadline behavior. */
 export function createRunScriptToolWithTimeoutForTest(
     scriptTools: readonly Tool[],
     timeoutMs: number,
@@ -720,15 +756,76 @@ function buildRunScriptTool(
             const tracked: { part: ChatPartFrame | null } = { part: null };
             const live = createLiveActivity(ctx.emit, log, LIVE_ACTIVITY_INTERVAL_MS);
             let started = 0;
+            let closing = false;
+            let settled = false;
+            const callsByIndex: Array<ScriptCall | undefined> = [];
+            const nestedByIndex: Array<NestedRecord | undefined> = [];
+            const readsByIndex: Array<readonly ScriptRead[] | undefined> = [];
+            const writesByIndex: Array<readonly ScratchFile[] | undefined> = [];
+            const pendingFinishes = new Map<string, () => Promise<void>>();
+            const inFlightFinishes = new Set<Promise<void>>();
+            const compact = <T>(entries: readonly (T | undefined)[]): T[] => {
+                const out: T[] = [];
+                for (const entry of entries) if (entry !== undefined) out.push(entry);
+                return out;
+            };
+            const compactFlat = <T>(entries: readonly (readonly T[] | undefined)[]): T[] => {
+                const out: T[] = [];
+                for (const entry of entries) if (entry !== undefined) out.push(...entry);
+                return out;
+            };
             const state: ScriptState = {
                 code,
-                calls: [],
-                reads: [],
-                writes: [],
-                nested: [],
-                nextInvocationId: () => `${ctx.invocationId}:${++started}`,
+                reserveCall: () => {
+                    const index = started;
+                    started += 1;
+                    return { index, invocationId: `${ctx.invocationId}:${String(started)}` };
+                },
+                recordCall: (index, call) => {
+                    if (settled) return;
+                    callsByIndex[index] = call;
+                },
+                recordEffect: (index, reads, writes) => {
+                    if (closing || settled) return;
+                    if (reads.length > 0) readsByIndex[index] = reads;
+                    if (writes.length > 0) writesByIndex[index] = writes;
+                },
+                recordNested: (index, record) => {
+                    if (closing || settled) return;
+                    nestedByIndex[index] = record;
+                },
+                isClosing: () => closing,
+                isSettled: () => settled,
+                trackPending: (invocationId, finalize) => {
+                    pendingFinishes.set(invocationId, finalize);
+                },
+                untrackPending: (invocationId) => {
+                    pendingFinishes.delete(invocationId);
+                },
+                runFinish: (body) => {
+                    const promise = body();
+                    inFlightFinishes.add(promise);
+                    void promise.finally(() => inFlightFinishes.delete(promise));
+                    return promise;
+                },
+                finalizePending: async () => {
+                    closing = true;
+                    try {
+                        const pending = [...pendingFinishes.values()];
+                        pendingFinishes.clear();
+                        await Promise.all(pending.map((finalize) => finalize()));
+                        await Promise.all([...inFlightFinishes]);
+                    } finally {
+                        settled = true;
+                    }
+                },
+                snapshotCalls: () => compact(callsByIndex),
+                snapshotReads: () => compactFlat(readsByIndex),
+                snapshotWrites: () => compactFlat(writesByIndex),
+                snapshotNested: () => compact(nestedByIndex),
                 source: { agentId: RUN_SCRIPT_TOOL_ID, callPath: [...caller.callPath, RUN_SCRIPT_TOOL_ID], invocationId: ctx.invocationId },
                 observe: (frame) => {
+                    if (settled) return;
                     const part = tracker.track(frame, Date.now());
                     if (part === null) return;
                     tracked.part = part;
@@ -747,14 +844,14 @@ function buildRunScriptTool(
             const runWithCallSlot: RunWithCallSlot = async (signal, body) => {
                 const isAborted = (): boolean => signal.aborted;
                 const freeSlot = await callSlots.acquire(signal);
-                if (freeSlot === undefined || isAborted()) {
+                if (freeSlot === undefined || state.isClosing() || isAborted()) {
                     freeSlot?.();
                     throw new Error("the script ended before the call started");
                 }
                 try {
                     return await body();
                 } finally {
-                    if (isAborted()) freeSlot();
+                    if (state.isClosing() || isAborted()) freeSlot();
                     else holdSlotUntilReplyAck(freeSlot);
                 }
             };
@@ -767,13 +864,13 @@ function buildRunScriptTool(
             const sandbox = new CodemodeSandboxBase(
                 {
                     tools: [...byId.values()].map(({ tool, schemas }) =>
-                        scriptToolOf(tool, schemas, ctx, state, log, inCallContext, runWithCallSlot, serialSlots),
+                        scriptToolOf(tool, schemas, ctx, state, log, inCallContext, runWithCallSlot, serialSlots, launchSignal),
                     ),
                     globals: [
                         {
                             name: "describe",
                             execute: (name, options) =>
-                                runWithCallSlot(AbortSignal.any([ctx.signal, options.signal]), () => {
+                                runWithCallSlot(AbortSignal.any([launchSignal, options.signal]), () => {
                                     const entry = typeof name === "string" ? byId.get(name) : undefined;
                                     if (entry === undefined)
                                         throw new Error(`no script tool ${JSON.stringify(name)}; the tools are ${[...byId.keys()].join(", ")}`);
@@ -792,9 +889,14 @@ function buildRunScriptTool(
                     result = await sandbox.execute(code, { signal: ctx.signal });
                 } finally {
                     launchAbort.abort();
+                    await state.finalizePending();
                 }
                 // A cancel of the call is no result of the script: the loop must see the abort and end the run.
                 ctx.signal.throwIfAborted();
+                const calls = state.snapshotCalls();
+                const reads = state.snapshotReads();
+                const writes = state.snapshotWrites();
+                const nested = state.snapshotNested();
                 const output = bounded(
                     result.output
                         .filter((item) => item.type === "text")
@@ -807,15 +909,15 @@ function buildRunScriptTool(
                     invocationId: ctx.invocationId,
                     failure,
                     durationMs: Math.round(performance.now() - startedAt),
-                    calls: state.calls.length,
-                    reads: state.reads.length,
-                    writes: state.writes.length,
+                    calls: calls.length,
+                    reads: reads.length,
+                    writes: writes.length,
                 });
 
                 await live.close();
                 if (tracked.part !== null) await ctx.emit({ type: tracked.part.type, data: tracked.part });
-                if (state.writes.length > 0) {
-                    const card = filesCard(description, state.writes, script);
+                if (writes.length > 0) {
+                    const card = filesCard(description, writes, script);
                     if (card !== null) await ctx.emit({ type: "data-file-reference", source: caller, data: card });
                 }
 
@@ -824,24 +926,24 @@ function buildRunScriptTool(
                     threadId: scope.threadId,
                     invocationId: ctx.invocationId,
                     script,
-                    reads: state.reads,
-                    writes: state.writes,
-                    tools: state.calls.map((call) => call.tool),
+                    reads,
+                    writes,
+                    tools: calls.map((call) => call.tool),
                     ok: result.ok,
                 });
-                const files = state.writes.length === 0 ? undefined : state.writes.map((write) => write.path);
+                const files = writes.length === 0 ? undefined : writes.map((write) => write.path);
                 const outcome: RunScriptOutput = result.ok
                     ? {
                           ok: true,
                           output,
                           value: result.value === undefined ? undefined : plainJson(result.value),
-                          calls: state.calls,
+                          calls,
                           script: script?.path,
                           files,
                       }
-                    : { ok: false, output, error: `${result.error.kind}: ${result.error.message}`, calls: state.calls, script: script?.path, files };
+                    : { ok: false, output, error: `${result.error.kind}: ${result.error.message}`, calls, script: script?.path, files };
                 // Only a scratch directory folds the run into provenance, thus a script with none records no run.
-                const record: RunScriptRecord = { run: scratch === undefined ? undefined : runOf(analysisScopeOf(ctx.session.scope)), nested: state.nested };
+                const record: RunScriptRecord = { run: scratch === undefined ? undefined : runOf(analysisScopeOf(ctx.session.scope)), nested };
                 return ok(record.run === undefined && record.nested.length === 0 ? outcome : withToolCallRecord(outcome, record));
             } finally {
                 for (const release of replySlotReleases.splice(0)) release();

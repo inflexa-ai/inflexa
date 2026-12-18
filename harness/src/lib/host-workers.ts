@@ -402,12 +402,18 @@ function copyOfEmbeddedEntry(embedded: string): string {
         !isPrivateDirectory(entryCopy.directory) ||
         !isOwnFile(join(entryCopy.directory, ENTRY_COPY))
     ) {
+        const bytes = readFileSync(embedded);
         const directory = mkdtempSync(join(tmpdir(), "harness-worker-"));
+        const part = join(directory, `${ENTRY_COPY}.part`);
+        try {
+            writeFileSync(part, bytes, { mode: 0o600, flag: "wx" });
+            renameSync(part, join(directory, ENTRY_COPY));
+        } catch (error) {
+            rmSync(directory, { recursive: true, force: true });
+            throw error;
+        }
         if (copyDirectories.length === 0) process.once("exit", removeEntryCopies);
         copyDirectories.push(directory);
-        const part = join(directory, `${ENTRY_COPY}.part`);
-        writeFileSync(part, readFileSync(embedded), { mode: 0o600, flag: "wx" });
-        renameSync(part, join(directory, ENTRY_COPY));
         entryCopy = { directory, embedded };
     }
     return join(entryCopy.directory, ENTRY_COPY);

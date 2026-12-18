@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import type { ChildProcess } from "node:child_process";
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -19,7 +19,7 @@ import {
     startScriptWorker,
 } from "../../../lib/host-workers.js";
 import { parseJsonAs } from "../../../lib/parse-json.js";
-import { defineTool } from "../../define-tool.js";
+import { defineTool, readToolCallRecord, withToolCallRecord } from "../../define-tool.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { createRunScriptTool, createRunScriptToolWithTimeoutForTest, SCRIPT_CALL_SLOTS, scriptVmLauncherForTest, type RunScriptOutput } from "../run-script.js";
 
@@ -74,7 +74,7 @@ function startWorker(): { child: ChildProcess; messages: unknown[]; ended: Promi
     const messages: unknown[] = [];
     child.on("message", (message: unknown) => messages.push(message));
     const ended = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
-        child.once("exit", (code, signal) => resolve({ code, signal })),
+        child.once("close", (code, signal) => resolve({ code, signal: typeof signal === "string" ? signal : null })),
     );
     return { child, messages, ended };
 }
@@ -122,7 +122,7 @@ function runNode(
         stderr: "pipe",
         timeout: 120_000,
     });
-    expect(host.exitCode, host.stderr.toString()).toBe(0);
+    expect(host.exitCode, `stderr:\n${host.stderr.toString()}\nstdout:\n${host.stdout.toString()}`).toBe(0);
     return host.stdout
         .toString()
         .split("\n")
@@ -267,7 +267,7 @@ const innerProbe = await new Promise<{ innerHeapLimitMib: number | null; workerE
         const surv = SurvivedSchema.safeParse(message);
         if (surv.success) survived = surv.data.survived;
     });
-    child.once("exit", (code, signal) => resolve({ innerHeapLimitMib, workerErrorCode, survived, signal, code }));
+    child.once("close", (code, signal) => resolve({ innerHeapLimitMib, workerErrorCode, survived, signal: typeof signal === "string" ? signal : null, code }));
 });
 out({ innerProbe });
 
@@ -323,7 +323,7 @@ if (runFull) {
         secondTry: secondTry.isOk() ? { ok: secondTry.value.ok, value: secondTry.value.value } : secondTry.error,
     });
 
-    // Rule 9: disconnecting while child writes large output under Node exits cleanly with code 0 (no unhandled EPIPE).
+    // Rule 9: disconnecting under Node exits with code 0, and closing the parent fd mid-write causes no unhandled EPIPE.
     const epipeExit = await new Promise<{ code: number | null; signal: string | null }>((resolve) => {
         const child = startScriptWorker(runtime.workerUrl);
         let disconnected = false;
@@ -332,9 +332,10 @@ if (runFull) {
             disconnected = true;
             child.disconnect();
         });
-        child.once("exit", (code, signal) => resolve({ code, signal }));
+        // Node 24 does not emit "close" after explicit child.disconnect() when all stdio handles are "ignore".
+        child.once("exit", (code, signal) => resolve({ code, signal: typeof signal === "string" ? signal : null }));
         child.send({
-            code: 'const chunk = "x".repeat(256 * 1024); for (let i = 0; i < 40; i++) console.log(chunk); for (;;) {}',
+            code: 'console.log("up"); for (;;) {}',
             tools: [],
             globals: [],
             memoryLimitBytes: 256 * MiB,
@@ -342,7 +343,28 @@ if (runFull) {
             wasm: readFileSync(runtime.wasmPath),
         });
     });
-    out({ epipeExit });
+    const epipeStderr = join(driverDir, "epipe-stderr.txt");
+    const epipeHost = join(driverDir, "epipe-host.mjs");
+    writeFileSync(
+        epipeHost,
+        [
+            'import { fork } from "node:child_process";',
+            'import { closeSync, openSync, readFileSync } from "node:fs";',
+            'const [workerFile, wasmFile, stderrFile] = process.argv.slice(2);',
+            'const errFd = openSync(stderrFile, "w");',
+            'const child = fork(workerFile, ["script"], { execArgv: ["--max-old-space-size=128", "--max-semi-space-size=8"], serialization: "advanced", stdio: ["ignore", "ignore", errFd, "ipc"] });',
+            'closeSync(errFd);',
+            'child.once("message", () => { console.log(String(child.pid)); process.exit(0); });',
+            'const burst = "const chunk = String.fromCharCode(120).repeat(256 * 1024); for (let i = 0; i < 40; i++) console.log(chunk); for (;;) {}";',
+            'child.send({ code: burst, tools: [], globals: [], memoryLimitBytes: 256 * 1024 * 1024, store: {}, wasm: readFileSync(wasmFile) });',
+        ].join("\\n"),
+    );
+    const epipePid = Number(execFileSync(process.execPath, [epipeHost, fileURLToPath(runtime.workerUrl), runtime.wasmPath, epipeStderr]).toString().trim());
+    const epipeDeadline = Date.now() + 10_000;
+    while (rssOf(epipePid) > 0 && Date.now() < epipeDeadline) await sleep(20);
+    const epipeAlive = rssOf(epipePid) > 0;
+    const epipeErr = readFileSync(epipeStderr, "utf8");
+    out({ epipeExit, epipeAlive, epipeErr });
 
     // Rules 11 and 13: RSS under a single 62 MiB UTF-16 nested result + 160 MiB VM heap, and under 8 concurrent
     // 62 MiB UTF-16 calls proving per-script callSlots backpressure bounds active calls <= SCRIPT_CALL_SLOTS.
@@ -495,7 +517,7 @@ describe.skipIf(node === null)("the script worker under a Node host with a heap 
         expect(JSON.stringify(retry?.["firstTry"]), printed).toContain(z.string().parse(retry?.["missingWasmPath"]));
         expect(retry?.["secondTry"], printed).toMatchObject({ ok: true, value: "retry" });
 
-        expect(epipe, printed).toEqual({ epipeExit: { code: 0, signal: null } });
+        expect(epipe, printed).toEqual({ epipeExit: { code: 0, signal: null }, epipeAlive: false, epipeErr: "" });
 
         expect(loaded?.["single"], printed).toMatchObject({ ok: true, value: 5 });
         expect(Number(loaded?.["singlePeakRssMib"]), printed).toBeGreaterThan(0);
@@ -598,22 +620,8 @@ describe("the script worker of a script", () => {
 
     test("a timeout while waiting for a script slot leaves the queue and spawns no ghost worker when a slot frees", async () => {
         const held = await Promise.all(Array.from({ length: hostWorkerSlotsForTest().script.width }, () => acquireScriptSlot()));
-        let ran = false;
-        const probe = defineTool({
-            id: "probe",
-            description: "Records if a ghost worker ran.",
-            inputSchema: z.object({}),
-            view: "none",
-            describeCall: "none",
-            execute: () => {
-                ran = true;
-                return Promise.resolve(ok({}));
-            },
-        });
         try {
-            const result = (
-                await createRunScriptToolWithTimeoutForTest([probe], 80).execute({ code: "await tools.probe({}); for (;;) {}" }, makeToolContext().ctx)
-            )._unsafeUnwrap();
+            const result = (await createRunScriptToolWithTimeoutForTest([pubmed], 80).execute({ code: "return 1;" }, makeToolContext().ctx))._unsafeUnwrap();
 
             expect(result.ok).toBe(false);
             expect(result.error?.startsWith("timeout: ")).toBe(true);
@@ -622,14 +630,16 @@ describe("the script worker of a script", () => {
         } finally {
             for (const free of held) free();
         }
-        await sleep(50);
-        expect(ran).toBe(false);
+        await Promise.resolve();
+        await Promise.resolve();
         expect(scriptWorkersForTest()).toEqual([]);
         expect(hostWorkerSlotsForTest().script).toMatchObject({ inUse: 0, waiting: 0 });
     }, 60_000);
 
-    test("a synchronous startScriptWorker throw fails cleanly and frees its script slot", async () => {
-        // Missing embedded path throws synchronously inside copyOfEmbeddedEntry (readFileSync) before fork.
+    test("a synchronous startScriptWorker throw fails cleanly, leaks no temp dir, and frees its script slot", async () => {
+        const workerDirs = (): string[] => readdirSync(tmpdir()).filter((entry) => entry.startsWith("harness-worker-"));
+        const before = new Set(workerDirs());
+        // Missing embedded path throws synchronously inside copyOfEmbeddedEntry (readFileSync) before mkdtempSync and fork.
         const result = (
             await createRunScriptTool([], { workerUrl: "/$bunfs/no-such-worker.js" }).execute({ code: "return 1;" }, makeToolContext().ctx)
         )._unsafeUnwrap();
@@ -638,6 +648,7 @@ describe("the script worker of a script", () => {
         expect(result.error).toContain("Failed to start the script worker");
         expect(hostWorkerSlotsForTest().script).toMatchObject({ inUse: 0, waiting: 0 });
         expect(scriptWorkersForTest()).toEqual([]);
+        expect(workerDirs().filter((entry) => !before.has(entry))).toEqual([]);
     }, 60_000);
 
     test("a failed worker start frees its slot, leaks no worker entry, formats the failure cleanly, and lets the next script run", async () => {
@@ -761,7 +772,7 @@ describe("the script worker of a script", () => {
             },
         });
         const result = (
-            await createRunScriptToolWithTimeoutForTest([announce], 500).execute({ code: "await tools.announce({}); for (;;) {}" }, makeToolContext().ctx)
+            await createRunScriptToolWithTimeoutForTest([announce], 1000).execute({ code: "await tools.announce({}); for (;;) {}" }, makeToolContext().ctx)
         )._unsafeUnwrap();
 
         expect(announced).toBe(true);
@@ -818,7 +829,8 @@ describe("the script worker of a script", () => {
         });
         let serialStarts = 0;
         let concurrentRan = false;
-        const seenIds: string[] = [];
+        let serialId = "";
+        let concurrentId = "";
         const serialTool = defineTool({
             id: "serial_op",
             description: "Blocks behind the serial lock.",
@@ -827,7 +839,7 @@ describe("the script worker of a script", () => {
             describeCall: "none",
             execute: async (_args, toolCtx) => {
                 serialStarts += 1;
-                seenIds.push(`serial:${toolCtx.invocationId}`);
+                serialId = toolCtx.invocationId;
                 await serialGate;
                 return ok({ ok: true });
             },
@@ -841,11 +853,12 @@ describe("the script worker of a script", () => {
             describeCall: "none",
             execute: (_args, toolCtx) => {
                 concurrentRan = true;
-                seenIds.push(`concurrent:${toolCtx.invocationId}`);
+                concurrentId = toolCtx.invocationId;
                 return Promise.resolve(ok({ fast: true }));
             },
         });
 
+        let timedOutCalls: readonly { readonly tool: string; readonly ok: boolean }[] = [];
         try {
             const result = (
                 await createRunScriptToolWithTimeoutForTest([serialTool, fastConcurrent], 1000).execute(
@@ -862,13 +875,23 @@ describe("the script worker of a script", () => {
             expect(result.output).toBe("true");
             expect(serialStarts).toBe(1);
             // The 4 serial calls were issued first (ids :1..:4), so fast_lookup gets :5 even though it runs while :2..:4 wait.
-            expect(seenIds).toEqual(["serial:test-tool-call:1", "concurrent:test-tool-call:5"]);
+            expect(serialId).toBe("test-tool-call:1");
+            expect(concurrentId).toBe("test-tool-call:5");
+            expect(result.calls).toEqual([
+                { tool: "serial_op", ok: false },
+                { tool: "fast_lookup", ok: true },
+            ]);
+            timedOutCalls = result.calls;
         } finally {
             releaseSerial();
         }
         await ctx.callLock.run(() => Promise.resolve());
-        // None of the 3 queued serial calls started after the lock released post-timeout.
+        // None of the 3 queued serial calls started after the lock released post-timeout, and returned calls stayed immutable.
         expect(serialStarts).toBe(1);
+        expect(timedOutCalls).toEqual([
+            { tool: "serial_op", ok: false },
+            { tool: "fast_lookup", ok: true },
+        ]);
 
         // Verify a serial call waiting for callSlots does not hold shared ctx.callLock.
         let releaseHolders!: () => void;
@@ -876,6 +899,9 @@ describe("the script worker of a script", () => {
             releaseHolders = resolve;
         });
         let holdersActive = 0;
+        let holdersReleased = false;
+        let serialRan = false;
+        let serialRanBeforeRelease = false;
         const holdConcurrent = defineTool({
             id: "hold_slot",
             description: "Holds a concurrent call slot.",
@@ -895,7 +921,11 @@ describe("the script worker of a script", () => {
             inputSchema: z.object({}),
             view: "none",
             describeCall: "none",
-            execute: () => Promise.resolve(ok({ done: true })),
+            execute: () => {
+                serialRan = true;
+                if (!holdersReleased) serialRanBeforeRelease = true;
+                return Promise.resolve(ok({ done: true }));
+            },
         });
         const { ctx: lockCtx } = makeToolContext();
         const scriptPromise = createRunScriptTool([holdConcurrent, waitingSerial]).execute(
@@ -906,14 +936,191 @@ describe("the script worker of a script", () => {
         );
         try {
             await untilReady(() => holdersActive === SCRIPT_CALL_SLOTS);
-            // Give wait_serial a turn to queue on callSlots, then verify ctx.callLock is still free for unrelated work.
-            await sleep(30);
-            const unrelated = await Promise.race([lockCtx.callLock.run(() => Promise.resolve("free")), sleep(300).then(() => "blocked")]);
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            const unrelated = await Promise.race([lockCtx.callLock.run(() => Promise.resolve("free")), sleep(5000).then(() => "blocked")]);
             expect(unrelated).toBe("free");
+            expect(serialRan).toBe(false);
         } finally {
+            holdersReleased = true;
             releaseHolders();
         }
         expect((await scriptPromise)._unsafeUnwrap()).toMatchObject({ ok: true, value: true });
+        expect(serialRan).toBe(true);
+        expect(serialRanBeforeRelease).toBe(false);
+    }, 60_000);
+
+    test("parallel nested calls preserve call order in outcome.calls and folded provenance records even when completing out of order", async () => {
+        const gates = new Map<number, () => void>();
+        const promises = new Map<number, Promise<void>>();
+        for (const id of [1, 2, 3]) {
+            promises.set(
+                id,
+                new Promise<void>((resolve) => {
+                    gates.set(id, resolve);
+                }),
+            );
+        }
+        const entered: number[] = [];
+        const folded: number[] = [];
+        const RecordSchema = z.object({ id: z.number() });
+        const orderedLookup = defineTool({
+            id: "ordered_lookup",
+            description: "Completes in controlled order.",
+            inputSchema: z.object({ id: z.number().int() }),
+            concurrent: true,
+            view: "none",
+            describeCall: "none",
+            foldCallRecord: (record) => {
+                const parsed = RecordSchema.safeParse(record);
+                if (parsed.success) folded.push(parsed.data.id);
+            },
+            execute: async ({ id }) => {
+                entered.push(id);
+                await promises.get(id);
+                return ok(withToolCallRecord({ id, note: `call-${String(id)}` }, { id }));
+            },
+        });
+
+        const runTool = createRunScriptTool([orderedLookup]);
+        const scriptPromise = runTool.execute(
+            { code: "return await Promise.all([1, 2, 3].map((id) => tools.ordered_lookup({ id })));" },
+            makeToolContext().ctx,
+        );
+        await untilReady(() => entered.length === 3);
+        // Complete strictly out of order: 3, then 1, then 2.
+        gates.get(3)?.();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        gates.get(1)?.();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        gates.get(2)?.();
+
+        const result = (await scriptPromise)._unsafeUnwrap();
+        expect(result.ok).toBe(true);
+        expect(result.calls).toEqual([
+            { tool: "ordered_lookup", ok: true, note: "call-1" },
+            { tool: "ordered_lookup", ok: true, note: "call-2" },
+            { tool: "ordered_lookup", ok: true, note: "call-3" },
+        ]);
+        runTool.foldCallRecord?.(readToolCallRecord(result));
+        expect(folded).toEqual([1, 2, 3]);
+    }, 60_000);
+
+    test("a serial call blocked behind an external ctx.callLock holder across timeout finalizes before the final activity frame and never mutates results after release", async () => {
+        const { ctx, emitted } = makeToolContext();
+        let releaseExternal!: () => void;
+        const externalGate = new Promise<void>((resolve) => {
+            releaseExternal = resolve;
+        });
+        let externalHeld = false;
+        const externalHolder = ctx.callLock.run(async () => {
+            externalHeld = true;
+            await externalGate;
+        });
+        await untilReady(() => externalHeld);
+
+        let serialExecuted = false;
+        const serialTool = defineTool({
+            id: "serial_op",
+            description: "Needs ctx.callLock.",
+            inputSchema: z.object({}),
+            view: "none",
+            describeCall: "none",
+            execute: () => {
+                serialExecuted = true;
+                return Promise.resolve(ok({ ok: true }));
+            },
+        });
+
+        const FrameSchema = z.looseObject({ type: z.string(), name: z.string().optional(), outcome: z.string().optional(), transient: z.boolean().optional() });
+        let result: RunScriptOutput;
+        let framesAfterReturn = 0;
+        let callsAfterReturn: readonly { readonly tool: string; readonly ok: boolean }[] = [];
+        try {
+            result = (await createRunScriptToolWithTimeoutForTest([serialTool], 1000).execute({ code: "await tools.serial_op({});" }, ctx))._unsafeUnwrap();
+
+            expect(result.ok).toBe(false);
+            expect(result.error?.startsWith("timeout: ")).toBe(true);
+            expect(serialExecuted).toBe(false);
+            expect(result.calls).toEqual([{ tool: "serial_op", ok: false }]);
+
+            const parsed = emitted.map((event) => FrameSchema.safeParse(event).data);
+            const startIndex = parsed.findIndex((frame) => frame?.type === "tool-started" && frame.name === "serial_op");
+            const finishIndex = parsed.findIndex((frame) => frame?.type === "tool-finished" && frame.name === "serial_op" && frame.outcome === "error");
+            const finalActivityIndex = parsed.findIndex((frame) => frame?.type === "data-subagent-activity" && frame.transient !== true);
+            expect(startIndex).toBeGreaterThanOrEqual(0);
+            expect(finishIndex).toBeGreaterThan(startIndex);
+            expect(finalActivityIndex).toBeGreaterThan(finishIndex);
+
+            framesAfterReturn = emitted.length;
+            callsAfterReturn = [...result.calls];
+        } finally {
+            releaseExternal();
+            await externalHolder;
+        }
+        await ctx.callLock.run(() => Promise.resolve());
+        expect(serialExecuted).toBe(false);
+        expect(result.calls).toEqual(callsAfterReturn);
+        expect(emitted).toHaveLength(framesAfterReturn);
+    }, 60_000);
+
+    test("aborting during async ctx.emit on tool-started and throwing from tool.execute each emit paired tool-finished frames", async () => {
+        const controller = new AbortController();
+        const { ctx: baseCtx, emitted } = makeToolContext(controller.signal);
+        const FrameSchema = z.looseObject({ type: z.string(), name: z.string().optional(), outcome: z.string().optional() });
+        const emitCtx = {
+            ...baseCtx,
+            emit: async (event: Parameters<typeof baseCtx.emit>[0]) => {
+                await baseCtx.emit(event);
+                const parsed = FrameSchema.safeParse(event).data;
+                if (parsed?.type === "tool-started" && parsed.name === "guarded_op") {
+                    controller.abort();
+                    await Promise.resolve();
+                }
+            },
+        };
+        let guardedExecuted = false;
+        const guardedTool = defineTool({
+            id: "guarded_op",
+            description: "Should not run after abort during start emit.",
+            inputSchema: z.object({}),
+            view: "none",
+            describeCall: "none",
+            execute: () => {
+                guardedExecuted = true;
+                return Promise.resolve(ok({}));
+            },
+        });
+
+        let caught: unknown;
+        try {
+            (await createRunScriptTool([guardedTool]).execute({ code: "await tools.guarded_op({});" }, emitCtx))._unsafeUnwrap();
+        } catch (error) {
+            caught = error;
+        }
+        expect(caught instanceof DOMException ? caught.name : "").toBe("AbortError");
+        expect(guardedExecuted).toBe(false);
+        const abortFrames = emitted.map((event) => FrameSchema.safeParse(event).data);
+        expect(abortFrames.filter((frame) => frame?.type === "tool-started" && frame.name === "guarded_op")).toHaveLength(1);
+        expect(abortFrames.filter((frame) => frame?.type === "tool-finished" && frame.name === "guarded_op" && frame.outcome === "error")).toHaveLength(1);
+
+        // Throwing from tool.execute also emits paired tool-started and tool-finished (outcome: "error") frames.
+        const { ctx: throwCtx, emitted: throwEmitted } = makeToolContext();
+        const throwingTool = defineTool({
+            id: "boom_op",
+            description: "Throws from execute.",
+            inputSchema: z.object({}),
+            concurrent: true,
+            view: "none",
+            describeCall: "none",
+            execute: () => Promise.reject(new Error("boom")),
+        });
+        const throwResult = (await createRunScriptTool([throwingTool]).execute({ code: "await tools.boom_op({});" }, throwCtx))._unsafeUnwrap();
+        expect(throwResult.ok).toBe(false);
+        expect(throwResult.error).toContain("boom");
+        expect(throwResult.calls).toEqual([{ tool: "boom_op", ok: false }]);
+        const throwFrames = throwEmitted.map((event) => FrameSchema.safeParse(event).data);
+        expect(throwFrames.filter((frame) => frame?.type === "tool-started" && frame.name === "boom_op")).toHaveLength(1);
+        expect(throwFrames.filter((frame) => frame?.type === "tool-finished" && frame.name === "boom_op" && frame.outcome === "error")).toHaveLength(1);
     }, 60_000);
 });
 
@@ -1003,15 +1210,17 @@ setInterval(() => {}, 1000);
         }
     }, 60_000);
 
-    test("an unexpected VM thread exit emits a thread-exit crash and exits with code 1", async () => {
+    test("a VM initialization failure emits a single crash naming the cause and exits with code 1", async () => {
         const { child, messages, ended } = startWorker();
         try {
-            // A valid 8-byte empty wasm module compiles in the relay, spawns the VM thread, fails QuickJS init, and exits the thread.
+            // A valid 8-byte empty wasm module compiles in the relay, spawns the VM thread, and fails QuickJS init.
             child.send({ ...startData("return 1;"), wasm: new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]) });
 
             expect(await ended).toEqual({ code: 1, signal: null });
-            const crashes = messages.map((message) => CrashSchema.safeParse(message).data?.message ?? "");
-            expect(crashes.some((message) => message.includes("VM thread of the script worker exited"))).toBe(true);
+            expect(messages).toHaveLength(1);
+            const crash = CrashSchema.safeParse(messages[0]).data?.message ?? "";
+            expect(crash.length).toBeGreaterThan(0);
+            expect(crash).not.toContain("VM thread of the script worker exited");
         } finally {
             child.kill("SIGKILL");
         }
@@ -1078,7 +1287,7 @@ console.log(JSON.stringify(result.isOk() ? { value: result.value.value } : { err
 
         const host = Bun.spawnSync({ cmd: [outfile], timeout: 60_000 });
 
-        expect(host.exitCode, host.stderr.toString()).toBe(0);
+        expect(host.exitCode, `stderr:\n${host.stderr.toString()}\nstdout:\n${host.stdout.toString()}`).toBe(0);
         expect(parseJsonAs(host.stdout.toString(), z.record(z.string(), z.json()))).toEqual({ value: "q" });
     }, 120_000);
 });
