@@ -598,8 +598,22 @@ describe("the script worker of a script", () => {
 
     test("a timeout while waiting for a script slot leaves the queue and spawns no ghost worker when a slot frees", async () => {
         const held = await Promise.all(Array.from({ length: hostWorkerSlotsForTest().script.width }, () => acquireScriptSlot()));
+        let ran = false;
+        const probe = defineTool({
+            id: "probe",
+            description: "Records if a ghost worker ran.",
+            inputSchema: z.object({}),
+            view: "none",
+            describeCall: "none",
+            execute: () => {
+                ran = true;
+                return Promise.resolve(ok({}));
+            },
+        });
         try {
-            const result = (await createRunScriptToolWithTimeoutForTest([pubmed], 80).execute({ code: "return 1;" }, makeToolContext().ctx))._unsafeUnwrap();
+            const result = (
+                await createRunScriptToolWithTimeoutForTest([probe], 80).execute({ code: "await tools.probe({}); for (;;) {}" }, makeToolContext().ctx)
+            )._unsafeUnwrap();
 
             expect(result.ok).toBe(false);
             expect(result.error?.startsWith("timeout: ")).toBe(true);
@@ -608,9 +622,22 @@ describe("the script worker of a script", () => {
         } finally {
             for (const free of held) free();
         }
-        await sleep(80);
+        await sleep(50);
+        expect(ran).toBe(false);
         expect(scriptWorkersForTest()).toEqual([]);
         expect(hostWorkerSlotsForTest().script).toMatchObject({ inUse: 0, waiting: 0 });
+    }, 60_000);
+
+    test("a synchronous startScriptWorker throw fails cleanly and frees its script slot", async () => {
+        // Missing embedded path throws synchronously inside copyOfEmbeddedEntry (readFileSync) before fork.
+        const result = (
+            await createRunScriptTool([], { workerUrl: "/$bunfs/no-such-worker.js" }).execute({ code: "return 1;" }, makeToolContext().ctx)
+        )._unsafeUnwrap();
+
+        expect(result.ok).toBe(false);
+        expect(result.error).toContain("Failed to start the script worker");
+        expect(hostWorkerSlotsForTest().script).toMatchObject({ inUse: 0, waiting: 0 });
+        expect(scriptWorkersForTest()).toEqual([]);
     }, 60_000);
 
     test("a failed worker start frees its slot, leaks no worker entry, formats the failure cleanly, and lets the next script run", async () => {
@@ -681,10 +708,11 @@ describe("the script worker of a script", () => {
             { maxPendingReplies: 2 },
         );
         try {
-            // First post is in-flight; next two fill the queue; fourth trips maxPendingReplies while the VM spins.
+            // First post is in-flight; next two reach the exact queued limit (2) with no failure; fourth trips maxPendingReplies.
             channel.post({ type: "result", id: 1, ok: true, payload: "1" });
             channel.post({ type: "result", id: 2, ok: true, payload: "2" });
             channel.post({ type: "result", id: 3, ok: true, payload: "3" });
+            expect(failures).toEqual([]);
             channel.post({ type: "result", id: 4, ok: true, payload: "4" });
 
             await untilReady(() => failures.length > 0 && hostWorkerSlotsForTest().script.inUse === 0);
@@ -704,9 +732,11 @@ describe("the script worker of a script", () => {
             { maxPendingReplyChars: 16 },
         );
         try {
-            // First post is in-flight; second queued payload of 20 chars trips maxPendingReplyChars.
+            // First post is in-flight; second queued payload hits exact limit (16 chars) with no failure; third (+1 char) trips the ceiling.
             channel.post({ type: "result", id: 1, ok: true, payload: "1" });
-            channel.post({ type: "result", id: 2, ok: true, payload: "x".repeat(20) });
+            channel.post({ type: "result", id: 2, ok: true, payload: "x".repeat(16) });
+            expect(failures).toEqual([]);
+            channel.post({ type: "result", id: 3, ok: true, payload: "x" });
 
             await untilReady(() => failures.length > 0 && hostWorkerSlotsForTest().script.inUse === 0);
             expect(failures[0]?.kind).toBe("sandbox");
@@ -718,8 +748,23 @@ describe("the script worker of a script", () => {
     }, 60_000);
 
     test("a running script past its deadline fails as timeout, frees its slot, and lets the next script run", async () => {
-        const result = (await createRunScriptToolWithTimeoutForTest([pubmed], 100).execute({ code: "for (;;) {}" }, makeToolContext().ctx))._unsafeUnwrap();
+        let announced = false;
+        const announce = defineTool({
+            id: "announce",
+            description: "Confirms the VM started executing before the deadline.",
+            inputSchema: z.object({}),
+            view: "none",
+            describeCall: "none",
+            execute: () => {
+                announced = true;
+                return Promise.resolve(ok({}));
+            },
+        });
+        const result = (
+            await createRunScriptToolWithTimeoutForTest([announce], 500).execute({ code: "await tools.announce({}); for (;;) {}" }, makeToolContext().ctx)
+        )._unsafeUnwrap();
 
+        expect(announced).toBe(true);
         expect(result.ok).toBe(false);
         expect(result.error?.startsWith("timeout: ")).toBe(true);
         await untilReady(() => hostWorkerSlotsForTest().script.inUse === 0);
@@ -765,21 +810,24 @@ describe("the script worker of a script", () => {
         expect(result).toMatchObject({ ok: true, value: 12 });
     }, 60_000);
 
-    test("blocked serial tools do not starve concurrent tools and timed-out queued serial calls never run", async () => {
+    test("blocked serial tools do not starve concurrent tools, keep invocation ID order, release ctx.callLock while waiting for callSlots, and skip aborted queued calls", async () => {
+        const { ctx } = makeToolContext();
         let releaseSerial!: () => void;
         const serialGate = new Promise<void>((resolve) => {
             releaseSerial = resolve;
         });
         let serialStarts = 0;
         let concurrentRan = false;
+        const seenIds: string[] = [];
         const serialTool = defineTool({
             id: "serial_op",
             description: "Blocks behind the serial lock.",
             inputSchema: z.object({}),
             view: "none",
             describeCall: "none",
-            execute: async () => {
+            execute: async (_args, toolCtx) => {
                 serialStarts += 1;
+                seenIds.push(`serial:${toolCtx.invocationId}`);
                 await serialGate;
                 return ok({ ok: true });
             },
@@ -791,19 +839,20 @@ describe("the script worker of a script", () => {
             concurrent: true,
             view: "none",
             describeCall: "none",
-            execute: () => {
+            execute: (_args, toolCtx) => {
                 concurrentRan = true;
+                seenIds.push(`concurrent:${toolCtx.invocationId}`);
                 return Promise.resolve(ok({ fast: true }));
             },
         });
 
         try {
             const result = (
-                await createRunScriptToolWithTimeoutForTest([serialTool, fastConcurrent], 400).execute(
+                await createRunScriptToolWithTimeoutForTest([serialTool, fastConcurrent], 1000).execute(
                     {
                         code: "const s = [1, 2, 3, 4].map(() => tools.serial_op({})); const c = await tools.fast_lookup({}); text(String(c.fast)); await Promise.all(s);",
                     },
-                    makeToolContext().ctx,
+                    ctx,
                 )
             )._unsafeUnwrap();
 
@@ -812,12 +861,59 @@ describe("the script worker of a script", () => {
             expect(concurrentRan).toBe(true);
             expect(result.output).toBe("true");
             expect(serialStarts).toBe(1);
+            // The 4 serial calls were issued first (ids :1..:4), so fast_lookup gets :5 even though it runs while :2..:4 wait.
+            expect(seenIds).toEqual(["serial:test-tool-call:1", "concurrent:test-tool-call:5"]);
         } finally {
             releaseSerial();
         }
-        await sleep(50);
+        await ctx.callLock.run(() => Promise.resolve());
         // None of the 3 queued serial calls started after the lock released post-timeout.
         expect(serialStarts).toBe(1);
+
+        // Verify a serial call waiting for callSlots does not hold shared ctx.callLock.
+        let releaseHolders!: () => void;
+        const holdersGate = new Promise<void>((resolve) => {
+            releaseHolders = resolve;
+        });
+        let holdersActive = 0;
+        const holdConcurrent = defineTool({
+            id: "hold_slot",
+            description: "Holds a concurrent call slot.",
+            inputSchema: z.object({}),
+            concurrent: true,
+            view: "none",
+            describeCall: "none",
+            execute: async () => {
+                holdersActive += 1;
+                await holdersGate;
+                return ok({});
+            },
+        });
+        const waitingSerial = defineTool({
+            id: "wait_serial",
+            description: "Waits for a call slot before running under ctx.callLock.",
+            inputSchema: z.object({}),
+            view: "none",
+            describeCall: "none",
+            execute: () => Promise.resolve(ok({ done: true })),
+        });
+        const { ctx: lockCtx } = makeToolContext();
+        const scriptPromise = createRunScriptTool([holdConcurrent, waitingSerial]).execute(
+            {
+                code: `const h = Array.from({ length: ${String(SCRIPT_CALL_SLOTS)} }, () => tools.hold_slot({})); const w = tools.wait_serial({}); await Promise.all([...h, w]); return true;`,
+            },
+            lockCtx,
+        );
+        try {
+            await untilReady(() => holdersActive === SCRIPT_CALL_SLOTS);
+            // Give wait_serial a turn to queue on callSlots, then verify ctx.callLock is still free for unrelated work.
+            await sleep(30);
+            const unrelated = await Promise.race([lockCtx.callLock.run(() => Promise.resolve("free")), sleep(300).then(() => "blocked")]);
+            expect(unrelated).toBe("free");
+        } finally {
+            releaseHolders();
+        }
+        expect((await scriptPromise)._unsafeUnwrap()).toMatchObject({ ok: true, value: true });
     }, 60_000);
 });
 

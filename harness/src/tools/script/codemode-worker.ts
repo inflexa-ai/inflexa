@@ -140,9 +140,7 @@ if (isMainThread && process.argv[2] === DECODE_WORKER_ROLE) {
                 const module = wasm === undefined ? await (await import("@earendil-works/pi-codemode")).loadQuickJSWasm() : await WebAssembly.compile(wasm);
                 const thread = new Worker(new URL(import.meta.url), { workerData: { ...data, wasm: module, interrupt: new SharedArrayBuffer(4) } });
                 thread.on("message", send);
-                thread.on("error", (error) =>
-                    send({ type: "crash", message: `${errorNameOf(error) ?? "Error"}: ${errorMessageOf(error) ?? "an unknown fault"}` }),
-                );
+                thread.on("error", (error) => fail(`${errorNameOf(error) ?? "Error"}: ${errorMessageOf(error) ?? "an unknown fault"}`));
                 // The thread stays alive until the host ends this worker, thus its exit is a fault.
                 thread.once("exit", (code) => fail(`the VM thread of the script worker exited with code ${String(code)} before the script settled`));
                 started = thread;
