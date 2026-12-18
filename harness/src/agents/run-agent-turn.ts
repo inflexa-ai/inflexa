@@ -213,10 +213,20 @@ async function knownFileRows(pool: RunAgentDeps["pool"], run: RunAgentRun): Prom
     return rows;
 }
 
+/** Mark the outcome on the thread of the run agent. The first mark wins, thus a later turn cannot give a second outcome. */
+async function markOutcome(deps: RunAgentDeps, runThreadId: string, status: RunAgentOutcome["status"]): Promise<void> {
+    await deps.pool.query("UPDATE cortex_analysis_threads SET run_outcome = $2 WHERE thread_id = $1 AND run_outcome IS NULL", [runThreadId, status]);
+}
+
+/** Send a marked outcome to the run workflow. The idempotency key gives the run one message. */
+async function deliverOutcome(runId: string, outcome: RunAgentOutcome): Promise<void> {
+    await runOutside(() => DBOS.send(runId, outcome, RUN_AGENT_OUTCOME_TOPIC, `outcome:${runId}`));
+}
+
 /** Send the outcome to the run workflow one time. The mark on the thread keeps a later turn from a second outcome. */
 async function sendOutcome(deps: RunAgentDeps, runThreadId: string, runId: string, outcome: RunAgentOutcome): Promise<void> {
-    await deps.pool.query("UPDATE cortex_analysis_threads SET run_outcome = $2 WHERE thread_id = $1 AND run_outcome IS NULL", [runThreadId, outcome.status]);
-    await runOutside(() => DBOS.send(runId, outcome, RUN_AGENT_OUTCOME_TOPIC, `outcome:${runId}`));
+    await markOutcome(deps, runThreadId, outcome.status);
+    await deliverOutcome(runId, outcome);
 }
 
 /** Keep an accepted synthesis: `synthesis.json` in the run directory, and its row in the file index of the project. */
@@ -252,29 +262,37 @@ function outcomeOfSteps(
 }
 
 /**
- * End a run whose run agent failed: cancel the steps that run, end each open ask of a step with an error, and send the
- * outcome `failed`. Each act is a step of the turn, thus a replay repeats none.
+ * End a run whose run agent failed: mark the outcome `failed`, cancel the steps that run, end each open ask of a step
+ * with an error, and send the outcome. The mark comes first: the run reads it at the end of the steps, and a canceled
+ * step can end the steps. A failed cleanup is logged, and the outcome still goes: no wait of the run depends on the
+ * cleanup. Each act is a step of the turn, thus a replay repeats none.
  */
-async function failRun(deps: RunAgentDeps, instance: AgentInstance, runId: string, reason: string): Promise<void> {
+async function failRun(deps: RunAgentDeps, instance: AgentInstance, runId: string, reason: string, logger: Logger): Promise<void> {
     await DBOS.runStep(
         async () => {
-            const steps = await runOutside(() =>
-                DBOS.listWorkflows({ workflow_id_prefix: `${runId}-`, status: "PENDING", loadInput: false, loadOutput: false }),
-            );
-            await Promise.all(steps.map((step) => runOutside(() => DBOS.cancelWorkflow(step.workflowID, { cancelChildren: true })).catch(() => undefined)));
-            const { rows } = await deps.pool.query<{ thread_id: string; pending_ask_id: string }>(
-                "SELECT thread_id, pending_ask_id FROM cortex_analysis_threads WHERE parent_thread_id = $1 AND pending_ask_id IS NOT NULL",
-                [instance.threadId],
-            );
-            for (const row of rows) {
-                const answer = deps.kinds.itemOf("agent.answer", {
-                    threadId: row.thread_id,
-                    source: `instance:${instance.threadId}`,
-                    payload: { from: instance.handle, to: row.thread_id, askId: row.pending_ask_id, text: reason, error: reason },
-                });
-                unwrapOrThrow(await putItem(deps.pool, answer));
+            await markOutcome(deps, instance.threadId, "failed");
+            try {
+                const steps = await runOutside(() =>
+                    DBOS.listWorkflows({ workflow_id_prefix: `${runId}-`, status: "PENDING", loadInput: false, loadOutput: false }),
+                );
+                await Promise.all(steps.map((step) => runOutside(() => DBOS.cancelWorkflow(step.workflowID, { cancelChildren: true })).catch(() => undefined)));
+                const { rows } = await deps.pool.query<{ thread_id: string; pending_ask_id: string }>(
+                    "SELECT thread_id, pending_ask_id FROM cortex_analysis_threads WHERE parent_thread_id = $1 AND pending_ask_id IS NOT NULL",
+                    [instance.threadId],
+                );
+                for (const row of rows) {
+                    const answer = deps.kinds.itemOf("agent.answer", {
+                        threadId: row.thread_id,
+                        source: `instance:${instance.threadId}`,
+                        payload: { from: instance.handle, to: row.thread_id, askId: row.pending_ask_id, text: reason, error: reason },
+                    });
+                    unwrapOrThrow(await putItem(deps.pool, answer));
+                }
+            } catch (error) {
+                if (isWorkflowCancellation(error)) throw error;
+                logger.error("the cleanup of a failed run agent failed, and the outcome still goes to the run", logger.errorFields(error));
             }
-            await sendOutcome(deps, instance.threadId, runId, { status: "failed", reason, findings: [], text: `The run agent failed: ${reason}` });
+            await deliverOutcome(runId, { status: "failed", reason, findings: [], text: `The run agent failed: ${reason}` });
         },
         { name: "run-agent.fail-run" },
     );
@@ -404,7 +422,7 @@ export async function runRunAgentTurn(deps: RunAgentDeps, request: TurnRequest):
         if (isWorkflowCancellation(error) || request.mode === "after") throw error;
         const reason = errorMessageOf(error) ?? "The turn of the run agent failed.";
         logger.error("a turn of the run agent failed, thus the run fails", logger.errorFields(error));
-        await failRun(deps, instance, runId, reason);
+        await failRun(deps, instance, runId, reason, logger);
         throw error;
     }
 }

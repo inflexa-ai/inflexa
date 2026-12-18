@@ -72,9 +72,10 @@ import { runOutside } from "../background/promote.js";
 import { putItem, type ItemPayload } from "../inbox/items.js";
 import type { KindRegistry } from "../inbox/kinds.js";
 import { putRunItem, putStepWatched, type RunItemKind, type StepEndStatus } from "../inbox/run-items.js";
-import { putToSubscribers, RUN_AGENT_ID, runAgentHandleOf } from "../agents/run-agent.js";
+import { putToSubscribers, RUN_AGENT_ID, runAgentHandleOf, runOutcomeOf } from "../agents/run-agent.js";
 import { RUN_AGENT_OUTCOME_TOPIC, RunAgentOutcomeSchema, type RunAgentOutcome } from "../agents/run-agent-turn.js";
 import type { RunAgentReportPayload } from "../inbox/run-agent-kinds.js";
+import { stripNulCharacters } from "../input-sanitization.js";
 import { dropUnstartedStepMessages, runAgentOfRun, startStepInstance, waitingStepMessages } from "../state/agent-instances.js";
 import { watchesStep, type StepWatchEvent } from "../state/run-subscriptions.js";
 import { errorMessageOf } from "../lib/thrown.js";
@@ -989,7 +990,8 @@ async function wakeRunAgent(deps: ExecuteAnalysisDeps, runThreadId: string): Pro
 
 /**
  * Put the end of the steps into the inbox of the run agent: the completed steps and the steps with no result, whether
- * a step submitted a summary, and the method sources of the completed steps. Gives whether a summary exists.
+ * a step submitted a summary, and the method sources of the completed steps. Gives whether a summary exists, and whether
+ * the run agent failed before the end of the steps: only a failure sets its outcome before the item of the end exists.
  */
 async function putStepsEnded(
     deps: ExecuteAnalysisDeps,
@@ -1000,7 +1002,7 @@ async function putStepsEnded(
         readonly completed: readonly string[];
         readonly synthesisEnabled: boolean;
     },
-): Promise<{ readonly summaries: boolean }> {
+): Promise<{ readonly summaries: boolean; readonly runAgentFailed: boolean }> {
     const { input, runId } = args;
     const workspaceRoot = await deps.resolveWorkspaceRoot(input.analysisId);
     const summaries = await loadStepSummariesFromDisk({
@@ -1021,6 +1023,11 @@ async function putStepsEnded(
     );
     const completed = new Set(args.completed);
     const items = deps.runItems;
+    // A recovery of this step after its item committed reads the classification that the item holds: a turn that took
+    // the item can fail its synthesis since, and that mark is no early failure.
+    const recorded = items === undefined ? undefined : await recordedRunAgentFailed(deps.pool, args.runThreadId, runId);
+    // Read before the item exists, for the same reason.
+    const runAgentFailed = recorded ?? (await runOutcomeOf(deps.pool, args.runThreadId)) !== null;
     if (items !== undefined) {
         const undelivered = unwrapOrThrow(
             await dropUnstartedStepMessages(
@@ -1042,11 +1049,21 @@ async function putStepsEnded(
                 reused: summaries.filter((summary) => summary.runId !== runId).map((summary) => `${summary.stepId} at ${summary.path}`),
                 methods: methodSourcesBlock(methods),
                 undelivered,
+                runAgentFailed,
             },
         });
         unwrapOrThrow(await putItem(deps.pool, item));
     }
-    return { summaries: summaries.length > 0 };
+    return { summaries: summaries.length > 0, runAgentFailed };
+}
+
+/** The classification of the run agent that the end-of-steps item of the run holds, or `undefined` when no item holds one. */
+async function recordedRunAgentFailed(pool: ExecuteAnalysisDeps["pool"], runThreadId: string, runId: string): Promise<boolean | undefined> {
+    const { rows } = await pool.query<{ run_agent_failed: boolean | null }>(
+        "SELECT (payload->>'runAgentFailed')::boolean AS run_agent_failed FROM cortex_inbox_items WHERE thread_id = $1 AND item_id = $2",
+        [runThreadId, `run.steps.ended:${runId}`],
+    );
+    return rows[0]?.run_agent_failed ?? undefined;
 }
 
 /** Put the report of the run agent into the inbox of each subscribed thread, in a step, and wake the threads whose item wakes. */
@@ -1067,7 +1084,8 @@ async function putRunReport(
         instance: report.runThreadId,
         generation: 1,
         runId: report.runId,
-        text,
+        // The text of a failed run agent holds the text of its error, and Postgres refuses NUL in the jsonb payload.
+        text: stripNulCharacters(text),
         synthesisPath: outcome.synthesisPath ?? null,
     };
     const woken = await DBOS.runStep(
@@ -1264,10 +1282,12 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
         emitStreamPart(buildDagStatePart({ input, runId, levels, stepStates: final.stepStates, synthesis }));
 
     // (5) The run agent. The end of the steps wakes it, and the body waits for its outcome with no deadline. The run
-    // agent writes the synthesis, or it reports, or it failed. Only a failed run agent fails the run.
-    const ended = await DBOS.runStep(() => putStepsEnded(deps, { input, runId, runThreadId, completed: [...final.completed], synthesisEnabled }), {
-        name: "run-agent.steps-ended",
-    });
+    // agent writes the synthesis, or it reports, or it failed. Only a run agent that failed before the end of the steps fails the run.
+    // A run that recorded this step before `runAgentFailed` existed replays a result without it.
+    const ended: { readonly summaries: boolean; readonly runAgentFailed?: boolean } = await DBOS.runStep(
+        () => putStepsEnded(deps, { input, runId, runThreadId, completed: [...final.completed], synthesisEnabled }),
+        { name: "run-agent.steps-ended" },
+    );
     // The clock reads time the synthesis row, thus a run with no summary to synthesize makes none.
     const synthesizes = synthesisEnabled && ended.summaries;
     const synthStartedAtMs = synthesizes ? await DBOS.now() : 0;
@@ -1295,9 +1315,8 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
     // Null when the run has no synthesis (an ad hoc run): the ledger columns stay NULL, and no row was seeded.
     let synthesisOutcome: { status: SynthesisStatus; reason: string | null } | null = null;
     if (outcome.status === "failed") {
-        synthesisError = outcome.reason ?? "The run agent failed.";
+        synthesisError = stripNulCharacters(outcome.reason ?? "The run agent failed.");
         if (synthesisEnabled) synthesisOutcome = { status: "failed", reason: synthesisError };
-        logger.error("the run agent failed, thus the run fails", { runId, reason: synthesisError });
     } else if (synthesisEnabled) {
         if (outcome.status === "produced") {
             synthesisOutcome = { status: "produced", reason: null };
@@ -1370,7 +1389,14 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
         await emitSynthesisSnapshot({ status: "skipped" });
     }
 
-    // (6) collectAndComplete — terminal block. Runs on EVERY path. When synthesis
+    // A run agent that failed before the end of the steps canceled them, thus the run fails. A failure after the end
+    // is a failure of the synthesis only, and the run keeps the status of its steps. A run that recorded the end of its
+    // steps before `runAgentFailed` existed replays that result without it, and it keeps the earlier rule: it fails.
+    const runAgentFailure = synthesisError !== null && (ended.runAgentFailed ?? true) ? synthesisError : null;
+    if (runAgentFailure !== null) logger.error("the run agent failed, thus the run fails", { runId, reason: runAgentFailure });
+    else if (synthesisError !== null) logger.error("the synthesis failed, and the run keeps the status of its steps", { runId, reason: synthesisError });
+
+    // (6) collectAndComplete — terminal block. Runs on EVERY path. When the run agent
     // failed, force a failed terminal status so the charge/run-authorization close correctly
     // and the run row + stream report the failure before we re-throw.
     const result = await collectAndComplete({
@@ -1382,8 +1408,9 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
         failed: final.failed,
         canceled: final.canceled,
         usage: final.usage,
-        failureReason: synthesisError === null ? final.failureReason : `run-agent-failed: ${synthesisError}`,
-        forceFailed: synthesisError !== null,
+        failureReason: runAgentFailure === null ? final.failureReason : `run-agent-failed: ${runAgentFailure}`,
+        forceFailed: runAgentFailure !== null,
+        synthesisFailed: runAgentFailure === null && synthesisError !== null,
         findings: synthesisFindings,
         synthesisOutcome,
         deps,
@@ -1397,7 +1424,7 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
     observeRunGuarded(deps, buildRunObservation({ input, runId, status: result.status, stepStates: final.stepStates }));
 
     // Throw after the terminal block so the workflow record goes to ERROR.
-    if (synthesisError !== null) throw new Error(`The run agent failed: ${synthesisError}`);
+    if (runAgentFailure !== null) throw new Error(`The run agent failed: ${runAgentFailure}`);
 
     return result;
 }
@@ -1820,6 +1847,12 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
 
 // ── (6) collectAndComplete ────────────────────────────────────────────
 
+/**
+ * The note of a completed part whose run agent failed after the steps, with or without a synthesis. It holds no text of
+ * the error: the ledger and the log hold that.
+ */
+export const SYNTHESIS_FAILED_NOTE = "The run agent failed after the steps. The step results are available.";
+
 /** The waits between the attempts are 1, 2, 4, and 8 seconds. */
 const FINAL_STATUS_WRITE_RETRY = { retriesAllowed: true, maxAttempts: 5, intervalSeconds: 1, backoffRate: 2 } as const;
 
@@ -1838,8 +1871,10 @@ type CollectAndCompleteArgs = {
      * step reported a rollup.
      */
     readonly usage?: TokenUsageRollup;
-    /** When true, override the derived status to "failed" (synthesis failure). */
+    /** When true, override the derived status to "failed" (a run agent that failed before the end of the steps). */
     readonly forceFailed?: boolean;
+    /** True when the run agent failed after the end of the steps, for the note of the completed part. */
+    readonly synthesisFailed?: boolean;
     /** Quick-display findings from synthesis for the run-completed card. */
     readonly findings: readonly RunFinding[];
     /**
@@ -2054,7 +2089,11 @@ async function collectAndComplete(args: CollectAndCompleteArgs): Promise<Execute
                 confidence: f.confidence,
             })),
         };
-        if (status === "partial") runCompleted.note = `${completed.size} of ${input.steps.length} steps completed; results are partial.`;
+        const notes = [
+            status === "partial" ? `${completed.size} of ${input.steps.length} steps completed; results are partial.` : null,
+            args.synthesisFailed === true ? SYNTHESIS_FAILED_NOTE : null,
+        ].filter((note) => note !== null);
+        if (notes.length > 0) runCompleted.note = notes.join(" ");
         if (args.usage) runCompleted.usage = args.usage;
         await emitStreamPart(runCompleted);
     } else {

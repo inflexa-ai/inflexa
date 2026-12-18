@@ -193,6 +193,13 @@ async function run(
         readonly messages?: Readonly<Record<string, string>>;
         /** The steps that a retry reused, each mapped to the run that ran it. */
         readonly reused?: Readonly<Record<string, string>>;
+        /** The run agent failed before the end of the steps: its outcome mark exists when the steps end. */
+        readonly agentFailedEarly?: boolean;
+        /**
+         * A recovery of the end of the steps: the end item committed with this classification before the checkpoint, and
+         * then the synthesis failed, thus the outcome mark exists when the step runs again.
+         */
+        readonly committedEnd?: { readonly runAgentFailed: boolean };
     } = {},
 ): Promise<RunCase & { runId: string }> {
     const runId = rig.nextWorkflowId(`${prefix}-`);
@@ -224,6 +231,12 @@ async function run(
         const payload = { from: runAgentHandleOf(runId), to: stepId, instance: threadId, generation: 0, text: message, callId: `m-${stepId}` };
         unwrapOrThrow(await putItem(rig.pool, kinds.itemOf("agent.message", { threadId, source: `thread:${runThreadId}`, payload })));
     }
+    if (before.committedEnd !== undefined) {
+        const payload = { runId, completed: Object.keys(outcomes), failed: [], runAgentFailed: before.committedEnd.runAgentFailed };
+        unwrapOrThrow(await putItem(rig.pool, kinds.itemOf("run.steps.ended", { threadId: runThreadId, source: `run:${runId}`, payload })));
+    }
+    if (before.agentFailedEarly === true || before.committedEnd !== undefined)
+        await rig.pool.query("UPDATE cortex_analysis_threads SET run_outcome = 'failed' WHERE thread_id = $1", [runThreadId]);
     const current: RunCase = {
         analysisId,
         outcomes,
@@ -394,7 +407,7 @@ describe("the items of the run agent", () => {
         expect(rendered.at(-1)).toContain("Your messages to steps that did not start reached no step: s2.");
     });
 
-    it("fails the run when the run agent failed, and puts run.failed that names the run agent", async () => {
+    it("fails the run when the run agent failed before the end of the steps, and puts run.failed that names the run agent", async () => {
         const failed = await run(
             "agent-failed",
             { s1: "complete" },
@@ -402,6 +415,8 @@ describe("the items of the run agent", () => {
             {
                 outcome: { status: "failed", reason: "The model provider refused each request.", findings: [], text: "" },
             },
+            [],
+            { agentFailedEarly: true },
         );
 
         const { rows } = await rig.pool.query<{ status: string }>("SELECT status FROM cortex_runs WHERE run_id = $1", [failed.runId]);
@@ -410,6 +425,66 @@ describe("the items of the run agent", () => {
         expect(chatItems.map((item) => item.kind)).toEqual(["run.failed"]);
         expect(chatItems[0]?.payload).toMatchObject({ agent: runAgentHandleOf(failed.runId) });
         expect(unwrapOrThrow(await decisionsOf(rig.pool, failed.runId))).toEqual([]);
+    });
+
+    it("keeps the run completed when only the synthesis failed, records the failure, and reports it to the launching thread", async () => {
+        const reason = "The model provider refused each request.";
+        const done = await run(
+            "synthesis-failed",
+            { s1: "complete" },
+            { chat: "wake" },
+            { synthesisEnabled: true, outcome: { status: "failed", reason, findings: [], text: `The run agent failed: ${reason}` } },
+        );
+
+        const { rows } = await rig.pool.query<{ status: string; error: string | null; synthesis_status: string; synthesis_reason: string }>(
+            "SELECT status, error, synthesis_status, synthesis_reason FROM cortex_runs WHERE run_id = $1",
+            [done.runId],
+        );
+        expect(rows[0]).toEqual({ status: "completed", error: null, synthesis_status: "failed", synthesis_reason: reason });
+        const synthesisRow = await rig.pool.query<{ status: string; error: string }>(
+            "SELECT status, error FROM cortex_step_executions WHERE run_id = $1 AND step_id = 'synthesis'",
+            [done.runId],
+        );
+        expect(synthesisRow.rows[0]).toEqual({ status: "failed", error: reason });
+        const chatItems = await itemsOf(`chat-${done.runId}`);
+        expect(chatItems.map((item) => item.kind)).toEqual(["agent.report"]);
+        expect(chatItems[0]?.payload.text).toEqual(expect.stringContaining(reason));
+        expect((await DBOS.getWorkflowStatus(done.runId))?.status).toBe("SUCCESS");
+    });
+
+    it("keeps the classification of the committed end item when the end of the steps runs again after a synthesis failure", async () => {
+        const reason = "The model provider refused each request.";
+        const recovered = await run(
+            "recovered-end",
+            { s1: "complete" },
+            { chat: "wake" },
+            { synthesisEnabled: true, outcome: { status: "failed", reason, findings: [], text: `The run agent failed: ${reason}` } },
+            [],
+            { committedEnd: { runAgentFailed: false } },
+        );
+
+        const { rows } = await rig.pool.query<{ status: string; synthesis_status: string }>(
+            "SELECT status, synthesis_status FROM cortex_runs WHERE run_id = $1",
+            [recovered.runId],
+        );
+        expect(rows[0]).toEqual({ status: "completed", synthesis_status: "failed" });
+        expect((await itemsOf(`chat-${recovered.runId}`)).map((item) => item.kind)).toEqual(["agent.report"]);
+    });
+
+    it("puts a report whose failure text holds a NUL character without it", async () => {
+        const reason = "The model provider refused\u0000 each request.";
+        const done = await run(
+            "nul-report",
+            { s1: "complete" },
+            { chat: "wake" },
+            { synthesisEnabled: true, outcome: { status: "failed", reason, findings: [], text: `The run agent failed: ${reason}` } },
+        );
+
+        const chatItems = await itemsOf(`chat-${done.runId}`);
+        expect(chatItems.map((item) => item.kind)).toEqual(["agent.report"]);
+        expect(chatItems[0]?.payload.text).toEqual(expect.stringContaining("The model provider refused each request."));
+        const { rows } = await rig.pool.query<{ status: string }>("SELECT status FROM cortex_runs WHERE run_id = $1", [done.runId]);
+        expect(rows[0]?.status).toBe("completed");
     });
 
     it("records the synthesis of the run agent on the synthesis row and on the run row", async () => {
