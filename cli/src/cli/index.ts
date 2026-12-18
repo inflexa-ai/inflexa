@@ -1304,17 +1304,102 @@ export function buildProgram(): Command {
         },
     );
 
-    // Read-only: attestation read + verify (verify.ts), no database needed.
+    // Read-only: run-scoped provenance summary (run_summary.ts). `--format` only shapes stdout.
+    registerAction(
+        prov
+            .command("run")
+            .description("Inspect everything a single analysis run executed (omit <runId> to list recorded runs)")
+            .argument("<analysis>", "Analysis whose provenance to inspect, by id or name")
+            .argument("[runId]", "Run id, QName, or unique prefix/suffix (omit to list recorded runs)")
+            .option("--format <format>", "tree (human), json (structured), dot (Graphviz), or mermaid (flowchart source)", "tree"),
+        "instance",
+        { kind: "auto", safeFlags: ["format"] },
+        async (analysisRef: string, runId: string | undefined, options: { format?: string }) => {
+            const { provRun } = await import("../client/commands/prov.ts");
+            await provRun(await provAnalysis(analysisRef), runId, options);
+        },
+    );
+
+    // Read-only: attestation read + origin-pinned verify (verify.ts), no database needed.
+    // Both `--key` (which could pin an attacker-supplied `.sig.json`) and `--allow-untrusted`
+    // bypass the user's configured trust store, so both are excluded from `safeFlags` and escalate to approval.
     registerAction(
         prov
             .command("verify-file")
-            .description("Verify an exported provenance file against its .sig.json attestation (no database needed)")
-            .argument("<path>", "Exported provenance file to check against its .sig.json attestation"),
+            .description("Verify an exported provenance file against its .sig.json attestation and trusted keys (no database needed)")
+            .argument("<path>", "Exported provenance file to check against its .sig.json attestation")
+            .option("--key <file-or-fingerprint>", "Pin verification to this key file (public JWK, prov_key.json, or .sig.json) or sha256:<hex> fingerprint")
+            .option("--allow-untrusted", "Verify cryptographic integrity without requiring a pinned signer key"),
         "standalone",
         { kind: "auto", safeFlags: [] },
-        async (path: string) => {
+        async (path: string, options: { key?: string; allowUntrusted?: boolean }) => {
             const { runVerifyFile } = await import("../modules/prov/verify.ts");
-            await runVerifyFile(path);
+            await runVerifyFile(path, options);
+        },
+    );
+
+    const provKey = prov.command("key").description("Manage Ed25519 provenance signing keys and trusted export signers");
+
+    registerAction(
+        provKey
+            .command("show")
+            .description("Show this machine's Ed25519 provenance signing public key and RFC 7638 fingerprint")
+            .option("--json", "Emit a machine-readable JSON object"),
+        "standalone",
+        { kind: "auto", safeFlags: ["json"] },
+        async (options: { json?: boolean }) => {
+            const { runProvKeyShow } = await import("../modules/prov/key_commands.ts");
+            await runProvKeyShow(options);
+        },
+    );
+
+    registerAction(
+        provKey
+            .command("ls")
+            .description("List this machine's signing key and all pinned keys in prov_trusted_keys.json")
+            .option("--json", "Emit a machine-readable JSON document"),
+        "standalone",
+        { kind: "auto", safeFlags: ["json"] },
+        async (options: { json?: boolean }) => {
+            const { runProvKeyLs } = await import("../modules/prov/key_commands.ts");
+            runProvKeyLs(options);
+        },
+    );
+
+    registerAction(
+        provKey
+            .command("trust")
+            .description("Pin a collaborator's Ed25519 signer key in prov_trusted_keys.json")
+            .argument("<name>", "Human alias for the trusted key")
+            .argument("<key>", "sha256:<hex> fingerprint, public JWK JSON, prov_key.json, or .sig.json attestation file"),
+        "standalone",
+        {
+            kind: "blocked",
+            reason:
+                "`inflexa prov key trust` mutates the local provenance trust store, which only a human operator may modify. " +
+                "It is not available to you — tell the user to run it themselves.",
+        },
+        async (name: string, key: string) => {
+            const { runProvKeyTrust } = await import("../modules/prov/key_commands.ts");
+            await runProvKeyTrust(name, key);
+        },
+    );
+
+    registerAction(
+        provKey
+            .command("rm")
+            .description("Remove a pinned signer key from prov_trusted_keys.json by name or fingerprint")
+            .argument("<ref>", "Pinned key alias or sha256:<hex> fingerprint"),
+        "standalone",
+        {
+            kind: "blocked",
+            reason:
+                "`inflexa prov key rm` mutates the local provenance trust store, which only a human operator may modify. " +
+                "It is not available to you — tell the user to run it themselves.",
+        },
+        async (ref: string) => {
+            const { runProvKeyRm } = await import("../modules/prov/key_commands.ts");
+            await runProvKeyRm(ref);
         },
     );
 

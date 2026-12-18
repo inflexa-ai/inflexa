@@ -105,6 +105,7 @@ import { unwrapOrThrow } from "../lib/result.js";
 import { RunSynthesisSchema } from "../schemas/run-synthesis.js";
 import {
     countArtifactsByRuns,
+    deleteRunLaunchIntent,
     insertStepExecution,
     queryActiveRun,
     queryStepArtifactPaths,
@@ -1443,6 +1444,16 @@ async function validateAndInit(input: ExecuteAnalysisInput, runId: string, deps:
             await mkdir(join(await deps.resolveWorkspaceRoot(input.analysisId), runDir(runId)), {
                 recursive: true,
             });
+            // Backup cleanup inside this existing step (zero new DBOS operations, so paused
+            // replays need no DBOS.patch): clears non-approval launch intents if the host died
+            // right after DBOS persisted the workflow row and before the launcher's cleanup ran.
+            // Intents carrying `approval_json` stay intact so `listResolvedRunLaunchIntents` in
+            // `bootHarness` step 7 can idempotently emit `approve-plan` even when DBOS recovers
+            // this workflow first during step 6.
+            await deleteRunLaunchIntent(deps.pool, runId, { onlyWithoutApproval: true }).match(
+                () => undefined,
+                () => undefined,
+            );
         },
         { name: "init-run-filesystem" },
     );

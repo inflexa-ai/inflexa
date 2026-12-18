@@ -418,14 +418,38 @@ export type ProvReportVersionRef = {
     replaced: boolean;
 };
 
+/** Why a stored PROV-JSON document or chunk failed to parse or unify. */
+export type ProvReadError = { type: "prov_corrupt"; cause: unknown };
+
+/** Whether a chain link carries an incremental delta batch or a migrated pre-chain snapshot. */
+export type ProvChainPayloadKind = "delta" | "legacy_snapshot";
+
+/** One immutable signed link in an analysis's provenance hash chain. */
+export type ProvChainLink = {
+    readonly seq: number;
+    readonly payloadKind: ProvChainPayloadKind;
+    readonly payloadJson: string;
+    readonly prevChainHash: string | null;
+    readonly chainHash: string;
+    readonly signature: string;
+};
+
+/** External monotonic chain-head anchor used to detect whole-database rollback or chain fork. */
+export type ProvChainHeadAnchor = {
+    readonly seq: number;
+    readonly chainHash: string;
+};
+
 /**
- * The outcome of a provenance verification: one of several mutually exclusive states, each with
+ * The outcome of a provenance verification: one of mutually exclusive states, each with
  * enough detail for a host to render a clear message.
  */
 export type VerifyResult =
     | { status: "valid" }
     | { status: "unsigned" }
     | { status: "tampered"; detail: string }
+    | { status: "untrusted-key"; actualFingerprint: string; detail: string }
+    | { status: "incomplete"; droppedCount: number; detail: string }
     | { status: "no-key" }
     | { status: "empty" }
     | { status: "invalid-attestation"; detail: string }

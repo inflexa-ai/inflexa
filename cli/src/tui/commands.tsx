@@ -219,7 +219,7 @@ export async function openAnalysis(ws: Workspace, a: Analysis, opts: SessionOpts
 }
 
 /** Map a {@link VerifyResult} status to the appropriate notice severity. */
-function noticeKindFor(result: VerifyResult): "info" | "warn" | "error" {
+export function noticeKindFor(result: VerifyResult): "info" | "warn" | "error" {
     switch (result.status) {
         case "valid":
         case "unsigned":
@@ -228,10 +228,16 @@ function noticeKindFor(result: VerifyResult): "info" | "warn" | "error" {
         case "no-key":
             return "warn";
         case "tampered":
+        case "untrusted-key":
+        case "incomplete":
         case "invalid-attestation":
         case "invalid-key":
         case "verify-error":
             return "error";
+        default: {
+            const exhaustive: never = result;
+            throw new Error(`unhandled verify result: ${String(exhaustive)}`);
+        }
     }
 }
 

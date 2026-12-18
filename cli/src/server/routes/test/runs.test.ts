@@ -1629,6 +1629,7 @@ describe("POST {A}/plans/:planId/approve", () => {
         expect(await jsonBody(response)).toEqual(startedApproval);
         expect(inputs).toHaveLength(1);
         expect(inputs[0]).toMatchObject({ analysisId, threadId: "t1", planId, newestRunId: null, identity: { user: "local", org: "local" } });
+        expect(present(inputs[0]).actorId === null || typeof present(inputs[0]).actorId === "string").toBe(true);
         expect(present(inputs[0]).auth).toBeDefined();
     });
 

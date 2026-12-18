@@ -1,5 +1,6 @@
+import { err, ok, type Result } from "neverthrow";
 import type { ProvDocument } from "@inflexa-ai/tsprov";
-import type { ProvDocumentModel, ProvDocumentModelInternal } from "./document.js";
+import { PROV_UNIFY_OPTIONS, type ProvDocumentModel, type ProvDocumentModelInternal, type ProvSeenState, type ProvSeenTracker } from "./document.js";
 import type {
     ProvActor,
     ProvCallRef,
@@ -20,6 +21,7 @@ import type {
     ProvSessionRef,
     ProvStepOutcome,
     ProvStepRef,
+    ProvSubject,
     ProvUsedInputRef,
 } from "./types.js";
 
@@ -100,11 +102,10 @@ function hasCoreBuilders(model: ProvDocumentModel): model is ProvDocumentModelIn
     return "appendCreation" in model;
 }
 
-export function applyProvEvent(model: ProvDocumentModel, doc: ProvDocument, event: ProvEvent): void {
-    // Every model comes from `createProvDocumentModel`, so the builders exist at runtime; the
-    // public type omits them to keep this switch the only core-statement producer.
-    if (!hasCoreBuilders(model)) throw new Error("applyProvEvent requires a model from createProvDocumentModel");
-    const m = model;
+/** Why applying a single provenance event into a delta chunk failed. */
+export type ProvEventError = { type: "prov_apply_failed"; cause: unknown };
+
+function dispatchProvEvent(m: ProvDocumentModelInternal, doc: ProvDocument, event: ProvEvent, seen?: ProvSeenTracker): void {
     switch (event.type) {
         case "analysis_created":
             m.appendCreation(doc, event.analysisId, event.actor);
@@ -116,13 +117,13 @@ export function applyProvEvent(model: ProvDocumentModel, doc: ProvDocument, even
             m.appendInputRemoved(doc, event.analysisId, event.actor, event.input);
             return;
         case "run_started":
-            m.appendRunStarted(doc, event.analysisId, event.actor, event.run);
+            m.appendRunStarted(doc, event.analysisId, event.actor, event.run, seen);
             return;
         case "run_completed":
             m.appendRunCompleted(doc, event.analysisId, event.actor, event.outcome);
             return;
         case "plan_approved":
-            m.appendPlanApproved(doc, event.analysisId, event.actor, event.approval);
+            m.appendPlanApproved(doc, event.analysisId, event.actor, event.approval, seen);
             return;
         case "step_completed":
             m.appendStepCompleted(doc, event.analysisId, event.actor, event.outcome, event.model);
@@ -152,35 +153,73 @@ export function applyProvEvent(model: ProvDocumentModel, doc: ProvDocument, even
             m.appendRepositoryCloned(doc, event.analysisId, event.actor, event.clone, event.model);
             return;
         case "session_created":
-            m.appendSessionCreated(doc, event.analysisId, event.actor, event.session, event.model);
+            m.appendSessionCreated(doc, event.analysisId, event.actor, event.session, event.model, seen);
             return;
         case "report_block_added":
-            m.appendReportBlockAdded(doc, event.analysisId, event.actor, event.block, event.model);
+            m.appendReportBlockAdded(doc, event.analysisId, event.actor, event.block, event.model, seen);
             return;
         case "report_block_changed":
-            m.appendReportBlockChanged(doc, event.analysisId, event.actor, event.block, event.model);
+            m.appendReportBlockChanged(doc, event.analysisId, event.actor, event.block, event.model, seen);
             return;
         case "report_block_removed":
-            m.appendReportBlockRemoved(doc, event.analysisId, event.actor, event.block, event.model);
+            m.appendReportBlockRemoved(doc, event.analysisId, event.actor, event.block, event.model, seen);
             return;
         case "report_block_moved":
-            m.appendReportBlockMoved(doc, event.analysisId, event.actor, event.block, event.model);
+            m.appendReportBlockMoved(doc, event.analysisId, event.actor, event.block, event.model, seen);
             return;
         case "report_title_set":
-            m.appendReportTitleSet(doc, event.analysisId, event.actor, event.title, event.model);
+            m.appendReportTitleSet(doc, event.analysisId, event.actor, event.title, event.model, seen);
             return;
         case "report_derivation_run":
-            m.appendReportDerivationRun(doc, event.analysisId, event.actor, event.derivation, event.model);
+            m.appendReportDerivationRun(doc, event.analysisId, event.actor, event.derivation, event.model, seen);
             return;
         case "report_previewed":
-            m.appendReportPreviewed(doc, event.analysisId, event.actor, event.preview, event.model);
+            m.appendReportPreviewed(doc, event.analysisId, event.actor, event.preview, event.model, seen);
             return;
         case "report_version_recorded":
-            m.appendReportVersionRecorded(doc, event.analysisId, event.actor, event.version, event.model);
+            m.appendReportVersionRecorded(doc, event.analysisId, event.actor, event.version, event.model, seen);
             return;
         default: {
             const never: never = event;
             throw new Error(`unhandled prov event type: ${String(never)}`);
         }
+    }
+}
+
+export function applyProvEvent(model: ProvDocumentModel, doc: ProvDocument, event: ProvEvent): void {
+    // Every model comes from `createProvDocumentModel`, so the builders exist at runtime; the
+    // public type omits them to keep this switch the only core-statement producer.
+    if (!hasCoreBuilders(model)) throw new Error("applyProvEvent requires a model from createProvDocumentModel");
+    dispatchProvEvent(model, doc, event);
+}
+
+/**
+ * Apply one core event into a fresh minimal delta document in O(1), returning its unified
+ * PROV-JSON bytes. Emits `inflexa:analysis-<id>` whenever `!seen.hasSubject` even if the first
+ * event is not `analysis_created`. Mutates `seen` ONLY when building and serialization succeed.
+ */
+export function applyProvEventDelta(model: ProvDocumentModel, seen: ProvSeenState, event: ProvEvent, subject?: ProvSubject): Result<string, ProvEventError> {
+    if (!hasCoreBuilders(model)) {
+        return err({ type: "prov_apply_failed", cause: new Error("applyProvEventDelta requires a model from createProvDocumentModel") });
+    }
+    if (subject !== undefined && subject.analysisId !== event.analysisId) {
+        return err({
+            type: "prov_apply_failed",
+            cause: new Error(`subject analysisId "${subject.analysisId}" does not match event analysisId "${event.analysisId}"`),
+        });
+    }
+    const delta: ProvSeenTracker["delta"] = {};
+    try {
+        const doc = seen.hasSubject ? model.emptyDocument() : model.freshDocument(subject ?? { analysisId: event.analysisId });
+        dispatchProvEvent(model, doc, event, { state: seen, delta });
+        const json = doc.unified(PROV_UNIFY_OPTIONS).serialize("json");
+        if (!seen.hasSubject) seen.hasSubject = true;
+        if (delta.runStart !== undefined) seen.runStartTimes.add(delta.runStart);
+        if (delta.report !== undefined) seen.reports.add(delta.report);
+        if (delta.reportVersion !== undefined) seen.reportVersions.add(delta.reportVersion);
+        if (delta.planApproval !== undefined) seen.planApprovals.add(delta.planApproval);
+        return ok(json);
+    } catch (cause) {
+        return err({ type: "prov_apply_failed", cause });
     }
 }

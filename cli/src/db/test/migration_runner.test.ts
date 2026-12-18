@@ -13,6 +13,7 @@ import { captureLog } from "../../test_support/log_capture.ts";
 import { DEFAULT_MIGRATE_OPTS, migrations, runMigrations, type MigrateOpts } from "../primary_migrations.ts";
 
 const MIGRATE_LOCK_KEY = "db-migrate";
+const LATEST_VERSION = present(migrations.at(-1)).version;
 
 let dir: string;
 let dbPath: string;
@@ -139,7 +140,7 @@ describe("migration 14 keeps a copy of the database", () => {
         expect(copy.version).toBe(13);
         expect(copy.tables).toContain("analysis_inputs");
         expect(partialFiles()).toEqual([]);
-        expect(versionOf(conn)).toBe(14);
+        expect(versionOf(conn)).toBe(LATEST_VERSION);
         expect(instanceLockHolder(MIGRATE_LOCK_KEY)).toBeNull();
     });
 
@@ -192,7 +193,7 @@ describe("migration 14 keeps a copy of the database", () => {
 
         expect(existsSync(otherPartial)).toBe(true);
         expect(readFile(join(dir, "agent.db.pre-14")).version).toBe(13);
-        expect(versionOf(conn)).toBe(14);
+        expect(versionOf(conn)).toBe(LATEST_VERSION);
     });
 
     test("a copy at version 14 is not kept: the partial file goes, the earlier copy stays, and migration 14 applies once", () => {
@@ -227,7 +228,7 @@ describe("migration 14 keeps a copy of the database", () => {
         expect(copy.version).toBe(13);
         expect(copy.tables).toContain("earlier_marker");
         expect(conn.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM _migrations WHERE version = 14").get()?.n).toBe(1);
-        expect(versionOf(conn)).toBe(14);
+        expect(versionOf(conn)).toBe(LATEST_VERSION);
     });
 
     test("a new database gets no copy", () => {
@@ -236,7 +237,7 @@ describe("migration 14 keeps a copy of the database", () => {
         runMigrations(conn, migrations)._unsafeUnwrap();
 
         expect(existsSync(join(dir, "agent.db.pre-14"))).toBe(false);
-        expect(versionOf(conn)).toBe(14);
+        expect(versionOf(conn)).toBe(LATEST_VERSION);
     });
 
     // A root user opens a folder with no read bit, thus the mode cannot refuse an open of the folder.
@@ -263,7 +264,7 @@ describe("migration 14 keeps a copy of the database", () => {
 
         expect(readFile(join(dir, "agent.db.pre-14")).version).toBe(13);
         expect(partialFiles()).toEqual([]);
-        expect(versionOf(conn)).toBe(14);
+        expect(versionOf(conn)).toBe(LATEST_VERSION);
     });
 });
 

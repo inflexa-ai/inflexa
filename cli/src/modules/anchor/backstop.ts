@@ -16,9 +16,12 @@ import {
     type RelocatePrefixRefusal,
 } from "../../db/primary_mutation.ts";
 import { pathExistsAsync } from "../../lib/fs.ts";
+import { getLogger } from "../../lib/log.ts";
 import { canonicalPathAsync } from "../../lib/paths.ts";
 import { readMarker, type MarkerError } from "./marker.ts";
 import { classifyMarkerSighting, forgetSearchMisses, resolveAnchor } from "./anchor.ts";
+import { pruneChainHeadAnchors } from "../prov/head_anchor.ts";
+import { evictAnalysisProvenanceState } from "../prov/prov.ts";
 
 // The explicit move backstop. `resolveAnchor` already self-heals a moved folder
 // automatically on the next lookup (cached-path → cwd/ancestor → bounded search); these
@@ -149,9 +152,7 @@ function applyRelocation(relocated: readonly Relocation[], fromPrefix: string, t
         toPrefix,
     )
         .mapErr((cause): RelocateError => ({ type: "db_failed", cause }))
-        .andThen((outcome): Result<number, RelocateError> =>
-            outcome.type === "relocated" ? ok(outcome.items + outcome.merged.length) : err(outcome),
-        );
+        .andThen((outcome): Result<number, RelocateError> => (outcome.type === "relocated" ? ok(outcome.items + outcome.merged.length) : err(outcome)));
 }
 
 /**
@@ -248,10 +249,15 @@ export async function reclaimDeadAnchors(
 
     // The analyses→anchors FK has no ON DELETE CASCADE, so each dead anchor's analyses go first (their
     // input refs cascade via the analysis FK) and the anchor itself after.
-    return Result.combine(dead.map((a) => deleteAnalysesForAnchor(a.id).andThen(() => deleteAnchor(a.id))))
-        .map(() => {
-            forgetSearchMisses(dead.map((a) => a.id));
-            return { purged: analysisIds.length };
-        })
-        .mapErr((cause): PruneError => ({ type: "sqlite_failed", cause }));
+    const deleted = Result.combine(dead.map((a) => deleteAnalysesForAnchor(a.id).andThen(() => deleteAnchor(a.id))));
+    if (deleted.isErr()) return err({ type: "sqlite_failed", cause: deleted.error });
+    forgetSearchMisses(dead.map((a) => a.id));
+    (await pruneChainHeadAnchors(analysisIds)).match(
+        () => undefined,
+        (e) => getLogger("anchor").warn({ err: e, analysisIds }, "could not prune provenance head anchors for reclaimed dead anchors"),
+    );
+    for (const analysisId of analysisIds) {
+        evictAnalysisProvenanceState(analysisId);
+    }
+    return ok({ purged: analysisIds.length });
 }

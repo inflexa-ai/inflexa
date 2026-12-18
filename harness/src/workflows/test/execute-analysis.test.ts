@@ -2826,4 +2826,28 @@ describe("executeAnalysis DAG detail", () => {
             expect(added).toEqual(["now", "now", "write:data-dag-state", "write:data-dag-state"]);
         });
     });
+
+    describe("launch-intent backup cleanup inside validateAndInit (R8, F18)", () => {
+        it("deletes any surviving cortex_run_launch_intents row on workflow entry and continues cleanly if cleanup fails", async () => {
+            const pool = makeFakePool();
+            const { deps } = makeDeps({ pool, childResults: completeResults("A") });
+            scriptRunAgent({ kind: "produced" });
+
+            const result = await runExecuteAnalysisBody(input([{ id: "A" }]), deps);
+            expect(result.status).toBe("completed");
+            const intentDeletes = pool.queries.filter((q) => q.text.includes("DELETE FROM cortex_run_launch_intents"));
+            expect(intentDeletes).toHaveLength(1);
+            expect(intentDeletes[0]?.text).toContain("AND approval_json IS NULL");
+            expect(intentDeletes[0]?.values).toEqual(["run-test"]);
+
+            // A transient error on the backup delete must never fail the workflow.
+            const failingPool = makeFakePool({
+                "DELETE FROM cortex_run_launch_intents": new Error("transient intent delete error"),
+            });
+            const { deps: failingDeps } = makeDeps({ pool: failingPool, childResults: completeResults("A") });
+            scriptRunAgent({ kind: "produced" });
+            const resilient = await runExecuteAnalysisBody(input([{ id: "A" }]), failingDeps);
+            expect(resilient.status).toBe("completed");
+        });
+    });
 });

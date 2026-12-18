@@ -8,7 +8,7 @@ import type { Str256, IdOrName } from "../../lib/types.ts";
 import type { DbError } from "../../db/errors.ts";
 import { findAnalysesByRef, getProjectOfAnchor, listAnalysesByAnchor, listAnalysesByProject, listAnalyses } from "../../db/primary_query.ts";
 import { insertAnalysis, type AddedItem } from "../../db/primary_mutation.ts";
-import { currentUserActor } from "../prov/prov.ts";
+import { currentUserActor } from "../prov/actor.ts";
 import { analysisFarmPath, describeFarmCompositionError, makeEmptyFarm, removeAnalysisFarm } from "../libs/composition.ts";
 import { Bus } from "../../lib/bus.ts";
 import { env } from "../../lib/env.ts";
@@ -198,7 +198,13 @@ async function insertWithFarm(
         { refs, newSourceId: randomUUIDv7() },
     ).andThen((outcome): Result<CreatedAnalysis, CreateAnalysisError> => {
         if (outcome === null) return err({ type: "project_gone" });
-        return ok({ analysis: outcome.analysis, project: outcome.project, projectCreated: outcome.projectCreated, sourceId: outcome.sourceId, items: outcome.items });
+        return ok({
+            analysis: outcome.analysis,
+            project: outcome.project,
+            projectCreated: outcome.projectCreated,
+            sourceId: outcome.sourceId,
+            items: outcome.items,
+        });
     });
     if (inserted.isErr()) {
         (await removeAnalysisFarm({ storeRoot: env.packageStoreDir, analysisId: analysis.id })).match(

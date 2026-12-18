@@ -5,9 +5,11 @@ import {
     buildSuiteReport,
     evaluateApprovalArm,
     evaluateTrial,
+    KNOWN_DIVERGENCES,
     renderMarkdownReport,
     type ApprovalArmResult,
     type BaselineResult,
+    type KnownDivergenceSpec,
     type TrialResult,
 } from "../report.ts";
 
@@ -122,6 +124,25 @@ function makeApproval(overrides?: Partial<ApprovalArmResult>): ApprovalArmResult
     };
 }
 
+const FIXTURE_KNOWN_SPEC: KnownDivergenceSpec = {
+    trialId: "launch-window",
+    issue: "inflexa#9999",
+    label: "known (#9999)",
+    matches: (baseline, trial) => {
+        if (!trial.killed || trial.killSignal !== "SIGKILL" || !trial.windowVerified || !trial.inLaunchWindow || !trial.integrityValid || trial.prov === null) {
+            return false;
+        }
+        if (trial.prov.recordDiffs.length !== 0 || trial.prov.candidateQNameCount !== 6 || baseline.baselineQNames === undefined) {
+            return false;
+        }
+        const expectedMissing = baseline.baselineQNames.filter((q) => !ANALYSIS_CREATED_QNAMES.includes(q)).sort();
+        return (
+            trial.prov.missingQNames.length === expectedMissing.length &&
+            trial.prov.missingQNames.every((qn, idx) => qn === expectedMissing[idx])
+        );
+    },
+};
+
 describe("evaluateTrial and known-divergence signature matching (rules R1, R6, R7, R8, R10)", () => {
     test("passes a clean SIGKILL recovery and computes repeated LLM tokens and wall-clock overhead", () => {
         const evaluated = evaluateTrial(
@@ -178,8 +199,9 @@ describe("evaluateTrial and known-divergence signature matching (rules R1, R6, R
         expect(specViol.reasons).toEqual(["spec violations (1): candidate: forbidden formal time"]);
     });
 
-    test("annotates launch-window as known (#623) only when the complete expected missing QName set and runtime signature match", () => {
-        const expected = evaluateTrial(
+    test("default KNOWN_DIVERGENCES is empty and fails an unresumed launch-window trial strictly", () => {
+        expect(KNOWN_DIVERGENCES).toEqual([]);
+        const strict = evaluateTrial(
             BASELINE,
             makeTrial({
                 id: "launch-window",
@@ -191,11 +213,29 @@ describe("evaluateTrial and known-divergence signature matching (rules R1, R6, R
                 prov: makeLaunchWindowProv(),
             }),
         );
-        expect(expected.outcome).toBe("known-divergence");
-        expect(expected.verdictLabel).toBe("known (#623)");
-        expect(expected.knownIssue).toBe("inflexa#623");
+        expect(strict.outcome).toBe("fail");
+        expect(strict.verdictLabel).toBe("DIVERGED");
+    });
 
-        // Swapping one missing QName (same cardinality 58, different set) MUST NOT match known (#623).
+    test("annotates a custom known divergence only when the complete expected missing QName set and runtime signature match", () => {
+        const expected = evaluateTrial(
+            BASELINE,
+            makeTrial({
+                id: "launch-window",
+                inLaunchWindow: true,
+                finalStatus: "running",
+                resumedToTerminal: false,
+                llmCalls: 0,
+                llmTokens: 0,
+                prov: makeLaunchWindowProv(),
+            }),
+            [FIXTURE_KNOWN_SPEC],
+        );
+        expect(expected.outcome).toBe("known-divergence");
+        expect(expected.verdictLabel).toBe("known (#9999)");
+        expect(expected.knownIssue).toBe("inflexa#9999");
+
+        // Swapping one missing QName (same cardinality 58, different set) MUST NOT match the custom spec.
         const swappedMissing = [...makeLaunchWindowMissingQNames().slice(0, 57), "entity:inflexa:unexpected-other"].sort();
         const cases: Partial<TrialResult>[] = [
             { integrityValid: false, integrityStatus: "tampered" },
@@ -216,6 +256,7 @@ describe("evaluateTrial and known-divergence signature matching (rules R1, R6, R
                     prov: makeLaunchWindowProv(),
                     ...mutation,
                 }),
+                [FIXTURE_KNOWN_SPEC],
             );
             expect(mutated.outcome).toBe("fail");
             expect(mutated.verdictLabel).toBe("DIVERGED");
@@ -278,7 +319,7 @@ describe("evaluateApprovalArm (rule R9)", () => {
 });
 
 describe("buildSuiteReport and renderMarkdownReport (rules R1, R7, R8, R10)", () => {
-    test("exits 0 when only the known launch-window divergence occurs and renders Turn 2 status and every missing QName without truncation", () => {
+    test("exits 0 when only an injected known divergence occurs and renders Turn 2 status and every missing QName without truncation", () => {
         const launchMissing = makeLaunchWindowMissingQNames();
         const report = buildSuiteReport(
             BASELINE,
@@ -296,6 +337,7 @@ describe("buildSuiteReport and renderMarkdownReport (rules R1, R7, R8, R10)", ()
                 makeTrial({ id: "step-a:mid-llm", llmCalls: 16, llmTokens: 2000, repeatedLlmCalls: 1, repeatedLlmTokens: 125, wallClockMs: 7000 }),
             ],
             makeApproval(),
+            [FIXTURE_KNOWN_SPEC],
         );
 
         expect(report.exitCode).toBe(0);
@@ -312,7 +354,7 @@ describe("buildSuiteReport and renderMarkdownReport (rules R1, R7, R8, R10)", ()
 
         const md = renderMarkdownReport(report);
         expect(md).toContain("## Step-Boundary SIGKILL Battery");
-        expect(md).toContain("known (#623)");
+        expect(md).toContain("known (#9999)");
         expect(md).toContain("## Aggregate Metrics");
         expect(md).toContain("Kills in uncheckpointed launch window | 1/2 (50.0%)");
         expect(md).toContain("## Approval-Pause SIGKILL Arm");

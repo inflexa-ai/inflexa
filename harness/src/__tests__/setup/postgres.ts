@@ -41,6 +41,7 @@ const POSTGRES_READY_LOG = /database system is ready to accept connections/;
 
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { DBOS } from "@dbos-inc/dbos-sdk";
 import { GenericContainer, Wait, type StartedTestContainer } from "testcontainers";
 import { Pool, type PoolConfig } from "pg";
 import { initCortexState } from "../../state/init.js";
@@ -54,6 +55,7 @@ const PG_DB = "cortex";
 
 let _startPromise: Promise<{ pool: Pool; container?: StartedTestContainer }> | undefined;
 let _extensionPromise: Promise<void> | undefined;
+let _dbosTablesPromise: Promise<void> | undefined;
 
 async function startContainer(): Promise<{ pool: Pool; container?: StartedTestContainer }> {
     const override = process.env.CORTEX_TEST_PG_URL;
@@ -148,6 +150,14 @@ Use one of these remedies:
                                    the setup installs pgvector in public there`;
 }
 
+/** The URL of the database of `options`, in the form that `DBOS.migrate` reads. */
+function databaseUrl(options: PoolConfig): string {
+    if (options.connectionString) return options.connectionString;
+    const user = encodeURIComponent(options.user ?? "");
+    const password = encodeURIComponent(typeof options.password === "string" ? options.password : "");
+    return `postgresql://${user}:${password}@${options.host ?? "localhost"}:${options.port ?? 5432}/${encodeURIComponent(options.database ?? "")}`;
+}
+
 /**
  * Get the shared base `pg.Pool` for the default database. Lazily starts
  * the container (if no override is set) on first call. The caller SHALL
@@ -163,6 +173,11 @@ export async function getTestPool(): Promise<Pool> {
     // runs before any test schema exists, because `withSchema` awaits this function before `CREATE SCHEMA`.
     _extensionPromise ??= ensureVectorInPublic(pool);
     await _extensionPromise;
+    // The state SQL reads `dbos.workflow_status` also in a test that launches no engine. The DBOS migrator makes the
+    // real tables: the DBOS rig launches against the same database later, and a hand-written table of the same name
+    // makes its plain `create table` fail.
+    _dbosTablesPromise ??= DBOS.migrate(databaseUrl(pool.options));
+    await _dbosTablesPromise;
     return pool;
 }
 
@@ -234,6 +249,7 @@ export async function stopTestContainer(): Promise<void> {
     const started = _startPromise;
     _startPromise = undefined;
     _extensionPromise = undefined;
+    _dbosTablesPromise = undefined;
     if (!started) return;
     try {
         const { pool, container } = await started;

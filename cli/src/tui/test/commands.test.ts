@@ -13,6 +13,7 @@ import {
     deleteAnalysisWith,
     exportProvenanceToFile,
     modelStatusLines,
+    noticeKindFor,
     openAnalysis,
     type AnalysisDeleteOpts,
     type CommandId,
@@ -39,6 +40,21 @@ import { requestBodyText } from "../../test_support/request_body.ts";
 afterEach(() => {
     __setAgentModelsForTest({ current: { conversation: "", sandbox: "", observer: "" }, efforts: null, pending: new Map() });
     __setBootStateForTest({ phase: "idle" });
+});
+
+describe("noticeKindFor (prov verify statuses)", () => {
+    test("maps untrusted-key and incomplete to error alongside tampered and verify-error (R5, R6)", () => {
+        expect(noticeKindFor({ status: "valid" })).toBe("info");
+        expect(noticeKindFor({ status: "unsigned" })).toBe("info");
+        expect(noticeKindFor({ status: "empty" })).toBe("info");
+        expect(noticeKindFor({ status: "no-key" })).toBe("warn");
+        expect(noticeKindFor({ status: "tampered", detail: "bad" })).toBe("error");
+        expect(noticeKindFor({ status: "untrusted-key", actualFingerprint: "sha256:aa", detail: "not pinned" })).toBe("error");
+        expect(noticeKindFor({ status: "incomplete", droppedCount: 1, detail: "dropped" })).toBe("error");
+        expect(noticeKindFor({ status: "invalid-attestation", detail: "bad" })).toBe("error");
+        expect(noticeKindFor({ status: "invalid-key" })).toBe("error");
+        expect(noticeKindFor({ status: "verify-error", detail: "io" })).toBe("error");
+    });
 });
 
 describe("modelStatusLines", () => {

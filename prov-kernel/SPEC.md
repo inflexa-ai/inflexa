@@ -622,7 +622,7 @@ alone, thus it cannot collapse a second copy, and the guard is the only dedupe.
 
 ## The chain rule
 
-A persisted document snapshot participates in a hash chain:
+Each persisted document link participates in a hash chain:
 
 ```
 seed = SHA-256( empty byte string )
@@ -635,6 +635,17 @@ H_n  = SHA-256( bytes(H_{n-1}) || bytes(json_n) )
 canonicalization. When there is no previous chain hash, the seed takes its
 place. Each chain hash is the lowercase hex encoding of the 32-byte digest.
 
+Multi-link verification (`verifyProvenanceChain`) walks links from `seq = 1` to
+`seq = n`. Each link must have contiguous `seq` and a valid Ed25519 signature.
+A `delta` genesis link at `seq = 1` must have `prevChainHash === null`. Each
+later link must match the previous `chainHash` and its recomputed chain hash.
+
+A migrated single-link `legacy_snapshot` at `seq = 1` can carry a non-null
+`prevChainHash` from before migration. When an external head anchor exists,
+verification also enforces `links.length >= anchor.seq` and
+`links[anchor.seq - 1].chainHash === anchor.chainHash`. Any mismatch reports
+`tampered` to detect database rollback or chain forks.
+
 ## Signatures
 
 | Item | Value |
@@ -643,10 +654,13 @@ place. Each chain hash is the lowercase hex encoding of the 32-byte digest.
 | Signed message | the 32 raw bytes that the hex digest decodes to |
 | Signature encoding | lowercase hex, 128 characters (64 bytes) |
 | Public key | JWK (`kty` `OKP`, `crv` `Ed25519`; key material base64url per JWK) |
+| Key fingerprint | RFC 7638 JWK Thumbprint: `sha256:<64 lowercase hex>` over `{"crv":"Ed25519","kty":"OKP","x":"<x>"}` |
 
 The chained path signs the chain hash. The attestation path signs the payload
 digest `SHA-256(bytes(json))`, hex-encoded. In both paths the signature covers
-the hex-decoded digest bytes, not the hex string.
+the hex-decoded digest bytes, not the hex string. `publicKeyFingerprint` validates
+that `x` is a canonical unpadded base64url encoding of 32 bytes and ignores
+optional JWK members beyond `crv`, `kty`, and `x`.
 
 ## The attestation
 
@@ -672,11 +686,15 @@ payload and the attestation alone.
 
 `payloadType`, `payloadDigestAlgorithm`, `payloadDigestMethod`, and
 `signatureAlgorithm` are literals. `payloadDigestMethod` `verbatim` means the
-digest input is the exact payload bytes. `kid` is optional: when several
+digest input is the exact payload bytes. `kid` is optional: when different
 writers sign exports of one document, `kid` says which key signed this one.
-Verification ignores it. The public key travels in the attestation, thus the
-attestation proves integrity, not origin. For origin trust a host pins the
-signer's public key and compares before verification.
+Verification ignores `kid`.
+
+`verifyAttestation` runs cryptographic verification (key import, payload digest,
+and Ed25519 signature) first so tampered data always gives `tampered`. When the
+caller passes `trustedFingerprints`, `verifyAttestation` then makes sure that
+`publicKeyFingerprint(publicKey)` is in that list. If the fingerprint is absent,
+it gives `untrusted-key` with `actualFingerprint`.
 
 ## Unify semantics
 

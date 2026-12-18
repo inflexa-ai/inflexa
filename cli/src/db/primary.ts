@@ -29,6 +29,11 @@ export function db(): Result<Database, DbError> {
     });
 }
 
+/** Whether the shared primary SQLite connection is already open in this process (no-litter guard). */
+export function isDbOpen(): boolean {
+    return _db !== null;
+}
+
 /**
  * Closes and forgets the shared connection so the next {@link db} call reopens (and re-migrates) a
  * fresh database. Exists solely for the test harness, which resets the singleton between integration

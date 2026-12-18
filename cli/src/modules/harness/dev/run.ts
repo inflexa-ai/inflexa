@@ -24,6 +24,8 @@ import { snapshotOfRun, type RunSetupSnapshot } from "@inflexa-ai/harness/catalo
 import { MAX_MOUNTED_INDEX_ROOTS } from "@inflexa-ai/harness/sandbox/mount-plan.js";
 import { readBoundedIndexRootProfiles } from "@inflexa-ai/harness/state/index-root-profiles.js";
 import {
+    abortRunLaunchIntent,
+    deleteRunLaunchIntent,
     insertRun,
     makeLocalAuth,
     parseQuery,
@@ -31,6 +33,7 @@ import {
     queryRun,
     queryStepsByRun,
     RunDedupCollisionError,
+    saveRunLaunchIntent,
     StatusString,
     updateRunStatus,
     upsertAnalysis,
@@ -50,6 +53,7 @@ import {
     type RunAuthorizer,
     type RunSession,
     type RunStatus,
+    type SaveRunLaunchIntentOpts,
     type StepExecutionRow,
 } from "@inflexa-ai/harness";
 
@@ -86,6 +90,12 @@ export type RunTriggerSeams = {
     readonly updateRunStatus: (runId: string, status: RunStatus, error: string) => ReturnType<typeof updateRunStatus>;
     /** Authorize the run at the async edge; `revoke` ends the mandate of the run on launch failure. */
     readonly runAuthorizer: RunAuthorizer;
+    /** Persist the post-authorization workflow input so a crash before DBOS launch resumes on next boot. */
+    readonly saveRunLaunchIntent: (runId: string, input: ExecuteAnalysisInput, opts: SaveRunLaunchIntentOpts) => ReturnType<typeof saveRunLaunchIntent>;
+    /** Remove the persisted launch intent once DBOS launch succeeds. */
+    readonly deleteRunLaunchIntent: (runId: string) => ReturnType<typeof deleteRunLaunchIntent>;
+    /** Atomically delete the launch intent and fail `cortex_runs` (when still `running`) before revoking authorization. */
+    readonly abortRunLaunchIntent: (runId: string, error: string) => ReturnType<typeof abortRunLaunchIntent>;
     /** Launch `executeAnalysis` under `workflowId = runId` — fire-and-forget. */
     readonly launch: (input: ExecuteAnalysisInput, runId: string) => Promise<void>;
     /** Mint the run id — the bare UUID that IS the DBOS workflowId (see below). Injected so tests pin it. */
@@ -106,6 +116,9 @@ export function defaultRunTriggerSeams(deps: RunTriggerDeps): RunTriggerSeams {
         insertRun: (input) => insertRun(deps.pool, input),
         updateRunStatus: (runId, status, error) => updateRunStatus(deps.pool, runId, status, error),
         runAuthorizer: deps.runAuthorizer,
+        saveRunLaunchIntent: (runId, input, opts) => saveRunLaunchIntent(deps.pool, runId, input, opts),
+        deleteRunLaunchIntent: (runId) => deleteRunLaunchIntent(deps.pool, runId),
+        abortRunLaunchIntent: (runId, error) => abortRunLaunchIntent(deps.pool, runId, error),
         launch: (input, runId) => deps.runLauncher.launch(deps.executeAnalysis, { workflowId: runId }, input),
         newRunId: () => randomUUIDv7(),
     };
@@ -228,15 +241,10 @@ export async function triggerAnalysisRun(
     // caller won, and we recover its runId via `queryActiveRun` (nothing to revoke
     // — we never authorized).
     //
-    // A HARD kill (SIGKILL/OOM/power-loss) in the window between
-    // this reserve and `seams.launch` persisting the DBOS workflow leaves the row
-    // wedged at `running` with no `dbos.workflow_status` row, so recovery has
-    // nothing to reclaim. Every later re-run of the byte-identical plan then dedups
-    // onto the orphan (`already_active`) and `waitForRunTerminal` polls a row that
-    // will never transition. An ordinary throw on either post-reserve path IS
-    // compensated below (the row is marked `failed`); only the hard-kill window is
-    // exposed until the next harness boot: `bootHarness` then fails each
-    // `running` run with no workflow row (`reconcileOrphanedRuns`), which frees the slot.
+    // A hard kill after `saveRunLaunchIntent` commits and before `seams.launch` writes the DBOS
+    // workflow row is resumed automatically on the next `bootHarness` (`resumePendingRunLaunches`).
+    // A hard kill before the launch intent commits is cleaned up by `reconcileOrphanedRuns` once
+    // the grace window elapses, releasing the dedup slot.
     const runId = seams.newRunId();
     try {
         const inserted = await seams.insertRun({ runId, analysisId, threadId: null, workflowName: "executeAnalysis", planId, userId: "local" });
@@ -268,17 +276,12 @@ export async function triggerAnalysisRun(
     }
     const runSession = authorized.value;
 
-    // (4)+(5) Build the workflow input and launch under `workflowId = runId`. Any
-    // throw here — the defensive resources guard or the launcher — compensates:
-    // revoke the just-issued authorization and mark the row failed so a retry can
-    // re-run.
+    // (4) Build the durable workflow input and persist the launch intent BEFORE invoking DBOS
+    // launch so a SIGKILL in the post-authorization launch window resumes cleanly on next boot.
+    let input: ExecuteAnalysisInput;
     try {
-        const input = buildExecuteAnalysisInput(params, runSession);
-        await seams.launch(input, runId);
+        input = buildExecuteAnalysisInput(params, runSession);
     } catch (cause) {
-        // Best-effort revoke on the failure path; the local authorizer's revoke
-        // is a no-op anyway, and a revoke that itself fails must not mask the
-        // launch failure we are about to report.
         await seams.runAuthorizer.revoke(runSession, "workflow-start-failed").match(
             () => {},
             () => {},
@@ -289,6 +292,41 @@ export async function triggerAnalysisRun(
         );
         return err({ type: "launch_failed", runId, cause });
     }
+
+    const intentSaved = await seams.saveRunLaunchIntent(runId, input, { ownerExecutorId: "local" });
+    if (intentSaved.isErr()) {
+        await seams.runAuthorizer.revoke(runSession, "workflow-start-failed").match(
+            () => {},
+            () => {},
+        );
+        await seams.updateRunStatus(runId, "failed", "workflow start failed").match(
+            () => {},
+            () => {},
+        );
+        return err({ type: "launch_failed", runId, cause: intentSaved.error });
+    }
+
+    // (5) Launch under `workflowId = runId`. On throw, atomically abort the launch intent and fail
+    // the run row BEFORE revoking authorization so boot recovery never resumes a revoked mandate.
+    try {
+        await seams.launch(input, runId);
+    } catch (cause) {
+        const aborted = await seams.abortRunLaunchIntent(runId, "workflow start failed");
+        if (aborted.isOk() && aborted.value) {
+            await seams.runAuthorizer.revoke(runSession, "workflow-start-failed").match(
+                () => {},
+                () => {},
+            );
+        }
+        return err({ type: "launch_failed", runId, cause });
+    }
+
+    // Best-effort delete: the workflow row is now durable in DBOS, and `validateAndInit` / boot
+    // pruning also clean up the intent if this delete is interrupted.
+    await seams.deleteRunLaunchIntent(runId).match(
+        () => {},
+        () => {},
+    );
 
     return ok({ kind: "started", runId });
 }
