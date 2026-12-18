@@ -2,10 +2,20 @@ import { existsSync, readFileSync } from "node:fs";
 import { attestationSchema, verifyAttestation, type ProvAttestation } from "@inflexa-ai/prov-kernel";
 
 import type { VerifyResult } from "../../types/prov.ts";
+import { describeTrustedKeyError, resolveTrustedFingerprints } from "./trust.ts";
 
-// The verification of an exported provenance file against its `.sig.json` attestation. It reads the two
-// files and nothing else — no database, no key file, no server — thus a colleague who receives the export
-// can run it, and the TUI client runs it on the machine that holds the files.
+// The verification of an exported provenance file against its `.sig.json` attestation. It reads only
+// local files (the export, its attestation, the local machine public key, and `prov_trusted_keys.json`)
+// — no database, no server, no bus — thus a colleague who receives the export can run it standalone
+// and the TUI client can import it directly without crossing the client/server boundary.
+
+/** Options controlling origin key pinning during export verification. */
+export type VerifyExportFileOptions = {
+    /** Pin verification strictly to this single key file (public JWK / `prov_key.json` / `.sig.json`) or `sha256:<64 hex>` fingerprint. */
+    readonly key?: string;
+    /** Opt into cryptographic integrity verification without origin trust pinning. */
+    readonly allowUntrusted?: boolean;
+};
 
 /** Parse a `.sig.json` attestation file, returning `null` on missing/corrupt/malformed. */
 function readAttestation(sigPath: string): ProvAttestation | null {
@@ -18,18 +28,14 @@ function readAttestation(sigPath: string): ProvAttestation | null {
 
 /**
  * Verify an exported provenance file against its `.sig.json` attestation. Shared by the CLI
- * `prov verify-file` action and the TUI "Verify provenance (export)" command — both need the same
- * read-attestation → verify pipeline. Returns `null` when no attestation exists. Corrupt
- * attestations and invalid keys are returned as `VerifyResult` statuses, not thrown — callers
- * handle them the same way as any other verification outcome.
+ * `prov verify-file` action and the TUI "Verify provenance (export)" command.
  *
- * // TODO(robustness): the public key is trusted solely because it travels in the attestation — an
- * // attacker who replaces both the provenance file and the attestation (with their own key) passes
- * // verification. For teammate-to-teammate sharing over trusted channels this is fine; for stronger
- * // trust, support key pinning: the verifier registers the signer's public key once, then future
- * // verify calls check the attestation's key against the pinned one.
+ * By default (no `--allow-untrusted`), fails closed unless the attestation's signer fingerprint
+ * matches either `--key`, this machine's local signing key, or a pinned entry in
+ * `prov_trusted_keys.json`. Cryptographic integrity is verified first so tampered files always
+ * report `tampered`, never `untrusted-key`. A corrupt keyring fails closed with `verify-error`.
  */
-export async function verifyExportFile(provPath: string): Promise<VerifyResult | null> {
+export async function verifyExportFile(provPath: string, opts: VerifyExportFileOptions = {}): Promise<VerifyResult | null> {
     const sigPath = `${provPath}.sig.json`;
     if (!existsSync(sigPath)) return null;
 
@@ -42,5 +48,14 @@ export async function verifyExportFile(provPath: string): Promise<VerifyResult |
     } catch {
         return { status: "tampered", detail: `provenance file at ${provPath} is missing or unreadable` };
     }
-    return verifyAttestation(provJson, attestation);
+
+    if (opts.allowUntrusted === true && opts.key === undefined) {
+        return verifyAttestation(provJson, attestation);
+    }
+
+    const trusted = resolveTrustedFingerprints(opts.key);
+    if (trusted.isErr()) {
+        return { status: "verify-error", detail: describeTrustedKeyError(trusted.error) };
+    }
+    return verifyAttestation(provJson, attestation, { trustedFingerprints: trusted.value });
 }

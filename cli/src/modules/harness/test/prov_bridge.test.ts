@@ -8,7 +8,7 @@ import type { ArtifactManifestEntry, ArtifactRegistrationInput, RunProvenanceEve
 import { attestationSchema, verifyAttestation } from "@inflexa-ai/prov-kernel";
 
 import { insertAnchor } from "../../../db/primary_mutation.ts";
-import { getAnalysisProvenance } from "../../../db/primary_query.ts";
+import { getAnalysisProvenance } from "../../prov/document.ts";
 import { Bus } from "../../../lib/bus.ts";
 import { env } from "../../../lib/env.ts";
 import { asStr256 } from "../../../lib/types.ts";
@@ -995,7 +995,9 @@ describe("createSessionEmit — the approval of a plan", () => {
         const event = onlyEvent();
         if (event.type !== "prov.plan_approved") throw new Error(`expected prov.plan_approved, got ${event.type}`);
         expect(event.analysisId).toBe(sessionAnalysisId);
-        expect(event.actor).toEqual({ kind: "user", id: "ada@example.com", email: "ada@example.com" });
+        const expectedActorId = `u-${new Bun.CryptoHasher("sha256").update("auth0|1").digest("hex").slice(0, 16)}`;
+        expect(event.actor).toEqual({ kind: "user", id: expectedActorId });
+        expect("email" in event.actor).toBe(false);
         expect("model" in event).toBe(false);
         expect(event.approval).toEqual({ threadId: "thread-conv-1", planId: "pln-0000000a", runId: "r1", approvedAtMs: 1_700_000_000_000 });
     });
@@ -1085,6 +1087,34 @@ describe("readProvenanceExport", () => {
         resetSigningForTests(corruptPath);
 
         expect(await readProvenanceExport("a1")).toBeUndefined();
+    });
+
+    test("a rolled-back or unsealed analysis gives absence instead of signing partial/rolled-back bytes (R3, R6, DB-03)", async () => {
+        const { resetChainHeadsForTests } = await import("../../prov/head_anchor.ts");
+        const { appendPendingProvenanceEvent } = await import("../../../db/primary_mutation.ts");
+        const anchorPath = join(tmpDir, "prov_chain_heads.json");
+        resetChainHeadsForTests(anchorPath);
+        try {
+            emitSession({ type: "add-block", analysisId: "a1", threadId: reportThreadId, blockId: "b1", blockKind: "text" });
+            await flushProvenanceAsync();
+            expect(await readProvenanceExport("a1")).toBeDefined();
+
+            // External anchor ahead of SQLite (rollback) -> must refuse to sign/export.
+            writeFileSync(anchorPath, JSON.stringify({ version: 1, heads: { a1: { seq: 5, chainHash: "ff".repeat(32) } } }), { mode: 0o600 });
+            expect(await readProvenanceExport("a1")).toBeUndefined();
+
+            // Restore clean anchor and inject unsealed pending row with corrupt key so drain cannot seal -> must refuse.
+            resetChainHeadsForTests(join(tmpDir, "prov_chain_heads_clean.json"));
+            const { evictAnalysisProvenanceState } = await import("../../prov/prov.ts");
+            evictAnalysisProvenanceState("a1");
+            const brokenKeyPath = join(tmpDir, "broken_key.json");
+            writeFileSync(brokenKeyPath, JSON.stringify({ publicKey: {}, privateKey: {} }), { mode: 0o600 });
+            resetSigningForTests(brokenKeyPath);
+            appendPendingProvenanceEvent("a1", JSON.stringify({ prefix: { inflexa: "https://inflexa.ai/prov#" } }))._unsafeUnwrap();
+            expect(await readProvenanceExport("a1")).toBeUndefined();
+        } finally {
+            resetChainHeadsForTests(null);
+        }
     });
 });
 

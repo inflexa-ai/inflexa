@@ -20,7 +20,7 @@ import { z } from "zod";
 
 import { db } from "../../src/db/primary.ts";
 import { insertAnalysis } from "../../src/db/primary_mutation.ts";
-import { getAnalysisIntegrity } from "../../src/db/primary_query.ts";
+import { getAnalysisIntegrity } from "../../src/modules/prov/document.ts";
 import { Bus } from "../../src/lib/bus.ts";
 import { runtimes } from "../../src/lib/container.ts";
 import { asStr256 } from "../../src/lib/types.ts";
@@ -28,7 +28,8 @@ import { getOrCreateAnchorForCwd } from "../../src/modules/anchor/anchor.ts";
 import { resolveHarnessConfig } from "../../src/modules/harness/config.ts";
 import { defaultRunTriggerSeams, runSetupOf, triggerAnalysisRun } from "../../src/modules/harness/dev/run.ts";
 import { bootHarnessRuntime, type BootSeams, type ResolvedSandboxEngine } from "../../src/modules/harness/runtime.ts";
-import { currentUserActor, flushProvenanceAsync, initProvenanceRecording } from "../../src/modules/prov/prov.ts";
+import { currentUserActor } from "../../src/modules/prov/actor.ts";
+import { flushProvenanceAsync, initProvenanceRecording } from "../../src/modules/prov/prov.ts";
 import { verifyAnalysisIntegrity } from "../../src/modules/prov/verify.ts";
 import { MOCK_LLM_API_KEY } from "./mock_llm.ts";
 

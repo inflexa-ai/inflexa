@@ -1,6 +1,6 @@
 import type { ResultAsync } from "neverthrow";
 
-import type { ExportProvenanceRequest, ExportProvenanceResult, LineageView } from "../api/provenance.ts";
+import type { ExportProvenanceRequest, ExportProvenanceResult, LineageView, ProvRunsListResponse, ProvRunSummaryView } from "../api/provenance.ts";
 import type { VerifyResult } from "../types/prov.ts";
 import { DEFAULT_CLIENT_OPTS, request, type ClientError, type ClientOpts } from "./api.ts";
 
@@ -49,4 +49,20 @@ export function fetchLineage(analysisId: string, query: LineageQuery, opts: Clie
     if (query.depth !== undefined) params.set("depth", query.depth);
     if (query.format !== undefined) params.set("format", query.format);
     return request<LineageView>("GET", `${provenancePath(analysisId, "lineage")}?${params.toString()}`, {}, opts);
+}
+
+/** `GET {A}/provenance/runs`: flush the recorder, then list all runs recorded in the analysis's provenance document. */
+export function fetchProvenanceRuns(analysisId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<ProvRunsListResponse, ClientError> {
+    return request<ProvRunsListResponse>("GET", provenancePath(analysisId, "runs"), {}, opts);
+}
+
+/** `GET {A}/provenance/runs/:runId`: flush the recorder, then render one isolated run's provenance summary. */
+export function fetchProvenanceRunSummary(
+    analysisId: string,
+    runId: string,
+    format?: string,
+    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): ResultAsync<ProvRunSummaryView, ClientError> {
+    const query = format !== undefined ? `?${new URLSearchParams({ format }).toString()}` : "";
+    return request<ProvRunSummaryView>("GET", `${provenancePath(analysisId, `runs/${encodeURIComponent(runId)}`)}${query}`, {}, opts);
 }

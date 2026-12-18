@@ -11,8 +11,7 @@ import {
 
 import { ASCII_DIGITS, ASCII_LOWERCASE, ASCII_UPPERCASE } from "../../lib/text.ts";
 import type { LineageFormat, LineageJson, LineageJsonNode, LineageView } from "../../api/provenance.ts";
-import type { DbError } from "../../db/errors.ts";
-import { getAnalysisProvenance } from "../../db/primary_query.ts";
+import { getAnalysisProvenance, type ProvDocumentReadError } from "./document.ts";
 import type { Analysis } from "../../types/analysis.ts";
 
 /** The characters that a graph id keeps. The sanitize of a QName replaces each other UTF-16 unit with `_`. */
@@ -125,7 +124,7 @@ export type LineageRefError =
 export type LineageWalk = KernelWalk & { roots: string[] };
 
 /** The QName's localpart, for example `file-18bvqsvo19q9p` from `inflexa:file-…`. */
-function localpart(qn: string): string {
+export function localpart(qn: string): string {
     const colon = qn.indexOf(":");
     return colon === -1 ? qn : qn.slice(colon + 1);
 }
@@ -414,7 +413,7 @@ function buildRootTree(
  * The first 12 digest chars of `hash`, with no scheme, for display — a copied label resolves as a
  * prefix. Full hashes are for `--format json` and exact addressing.
  */
-function shortHash(hash: string | null): string {
+export function shortHash(hash: string | null): string {
     return hash === null ? "?" : splitHash(hash).digest.slice(0, 12);
 }
 
@@ -601,7 +600,7 @@ export function formatJson(walk: LineageWalk): LineageJson {
  * backslash survives the first pass. Node ids go through this too — a prefixed QName carries `:`,
  * which a bare dot ID disallows, so every id must be quoted.
  */
-function dotQuoted(s: string): string {
+export function dotQuoted(s: string): string {
     return `"${s.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 }
 
@@ -636,8 +635,30 @@ export function formatDot(walk: LineageWalk): string {
 }
 
 /** A Mermaid quoted label: embedded double quotes become Mermaid's entity escape, so any command line survives inside the quotes. */
-function mermaidLabel(label: string): string {
+export function mermaidLabel(label: string): string {
     return `"${label.replaceAll('"', "#quot;")}"`;
+}
+
+/**
+ * Map PROV QNames onto grammar-safe, collision-free Mermaid node ids (`[A-Za-z0-9_]` only, with a
+ * numeric suffix on the rare sanitize collision).
+ */
+export function makeMermaidIdMapper(): (qn: string) => string {
+    const ids = new Map<string, string>();
+    const taken = new Set<string>();
+    return (qn: string): string => {
+        const existing = ids.get(qn);
+        if (existing !== undefined) return existing;
+        const base = qn
+            .split("")
+            .map((unit) => (QNAME_SAFE_CHARS.includes(unit) ? unit : "_"))
+            .join("");
+        let id = base;
+        for (let n = 2; taken.has(id); n++) id = `${base}_${n}`;
+        ids.set(qn, id);
+        taken.add(id);
+        return id;
+    };
 }
 
 /**
@@ -655,23 +676,7 @@ function mermaidLabel(label: string): string {
  */
 export function formatMermaid(walk: LineageWalk): string {
     const flat = formatJson(walk);
-    // QName → grammar-safe id. The sanitize is injective over realistic QNames; the suffix loop
-    // makes uniqueness airtight rather than assumed.
-    const ids = new Map<string, string>();
-    const taken = new Set<string>();
-    const idOf = (qn: string): string => {
-        const existing = ids.get(qn);
-        if (existing !== undefined) return existing;
-        const base = qn
-            .split("")
-            .map((unit) => (QNAME_SAFE_CHARS.includes(unit) ? unit : "_"))
-            .join("");
-        let id = base;
-        for (let n = 2; taken.has(id); n++) id = `${base}_${n}`;
-        ids.set(qn, id);
-        taken.add(id);
-        return id;
-    };
+    const idOf = makeMermaidIdMapper();
     const lines: string[] = ["flowchart LR"];
     for (const [qn, node] of Object.entries(flat.nodes)) {
         if (node.kind === "file") {
@@ -695,10 +700,7 @@ export function formatMermaid(walk: LineageWalk): string {
 
 /** Why the lineage walk of a stored analysis failed. A `ref` failure carries the message for a person. */
 export type AnalysisLineageError =
-    | { type: "no_provenance"; message: string }
-    | { type: "corrupt"; cause: unknown }
-    | { type: "storage"; cause: DbError }
-    | { type: "ref"; error: LineageRefError; message: string };
+    ProvDocumentReadError | { type: "no_provenance"; message: string } | { type: "ref"; error: LineageRefError; message: string };
 
 /** The one message for a person of each {@link LineageRefError}, with the candidates to pick an exact ref from. */
 function describeRefError(e: LineageRefError, ref: string, analysisName: string): string {
@@ -738,7 +740,7 @@ export function walkAnalysisLineage(
     opts: { forward: boolean; depth?: number; format: LineageFormat },
 ): Result<LineageView, AnalysisLineageError> {
     return getAnalysisProvenance(analysis.id)
-        .mapErr((cause): AnalysisLineageError => ({ type: "storage", cause }))
+        .mapErr((e): AnalysisLineageError => e)
         .andThen((stored) =>
             stored === null
                 ? err<string, AnalysisLineageError>({
@@ -747,7 +749,13 @@ export function walkAnalysisLineage(
                   })
                 : ok(stored),
         )
-        .andThen((stored) => deriveLineageModel(stored).mapErr((e): AnalysisLineageError => ({ type: "corrupt", cause: e.cause })))
+        .andThen((stored) =>
+            deriveLineageModel(stored).mapErr((e): AnalysisLineageError => ({
+                type: "corrupt",
+                detail: "stored PROV-JSON could not be parsed into a lineage model",
+                cause: e.cause,
+            })),
+        )
         .andThen((model) =>
             resolveLineageRef(model, ref)
                 .mapErr((e): AnalysisLineageError => ({ type: "ref", error: e, message: describeRefError(e, ref, analysis.name) }))

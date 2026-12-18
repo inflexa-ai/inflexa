@@ -800,6 +800,10 @@ export const env = Object.freeze({
     configPath,
     authPath: join(configDir(), "inflexa", "auth.json"),
     provKeyPath: join(configDir(), "inflexa", "prov_key.json"),
+    /** Pinned third-party Ed25519 signing keys for origin-verified provenance export checks (mode 0600). */
+    provTrustedKeysPath: join(configDir(), "inflexa", "prov_trusted_keys.json"),
+    /** External monotonic chain-head anchor for detecting whole-database SQLite rollbacks (mode 0600). */
+    provChainHeadsPath: join(configDir(), "inflexa", "prov_chain_heads.json"),
     /** The custom agents of the user: one `<id>.md` file for each agent. A release never writes here. */
     agentsDir: join(configDir(), "inflexa", "agents"),
     /** The custom skills of the user: one directory with a `SKILL.md` for each skill. A release never writes here. */
@@ -1152,6 +1156,18 @@ export const envDoc: Readonly<
     configPath: { kind: "path", label: "config", description: "settings (telemetry consent)", baseVar: configVar },
     authPath: { kind: "path", label: "auth", description: "Auth0 session tokens, created by `inflexa auth login`", baseVar: configVar },
     provKeyPath: { kind: "path", label: "provenance key", description: "Ed25519 keypair for signing provenance chain hashes", baseVar: configVar },
+    provTrustedKeysPath: {
+        kind: "path",
+        label: "trusted provenance keys",
+        description: "pinned Ed25519 signer keys for verifying exported provenance files (mode 0600)",
+        baseVar: configVar,
+    },
+    provChainHeadsPath: {
+        kind: "path",
+        label: "provenance chain heads",
+        description: "external monotonic chain-head anchor for detecting SQLite provenance rollbacks (mode 0600)",
+        baseVar: configVar,
+    },
     agentsDir: { kind: "path", label: "agents", description: "custom agents, one `<id>.md` file each", baseVar: configVar },
     userSkillsDir: { kind: "path", label: "skills", description: "custom skills, one directory with a SKILL.md each", baseVar: configVar },
     templatesDir: { kind: "path", label: "templates", description: "custom templates, versioned `<id>/<n>/` directories with TEMPLATE.md", baseVar: configVar },

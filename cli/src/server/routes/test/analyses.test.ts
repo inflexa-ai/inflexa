@@ -18,6 +18,7 @@ import { asStr256 } from "../../../lib/types.ts";
 import { defaultOutputSubdir, disposeWorkspace, type WorkspaceDisposal, type WorkspaceError } from "../../../modules/analysis/output.ts";
 import { lockProjects } from "../../../modules/project/project.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
+import { readChainHeadAnchor, recordChainHeadAnchor, resetChainHeadsForTests } from "../../../modules/prov/head_anchor.ts";
 import type { Analysis } from "../../../types/analysis.ts";
 import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { stringContaining } from "../../../test_support/matchers.ts";
@@ -1112,6 +1113,27 @@ describe("DELETE {A} — the ordered delete", () => {
         const unavailable = await appWith(idleBoot(), cold.opts).request(`/api/v1/analyses/${a.id}`, { method: "DELETE" });
         expect(unavailable.status).toBe(503);
         expect(cold.steps).toEqual([]);
+    });
+
+    test("DELETE prunes the deleted analysis from prov_chain_heads.json without touching siblings", async () => {
+        const anchorPath = join(tmp(), "prov_chain_heads.json");
+        resetChainHeadsForTests(anchorPath);
+        try {
+            const a = await seedAnalysis(tmp(), "Alpha");
+            const b = await seedAnalysis(tmp(), "Beta");
+            const h1 = "aa".repeat(32);
+            const h2 = "bb".repeat(32);
+            (await recordChainHeadAnchor(a.id, { seq: 1, chainHash: h1 }, () => ok(h1)))._unsafeUnwrap();
+            (await recordChainHeadAnchor(b.id, { seq: 1, chainHash: h2 }, () => ok(h2)))._unsafeUnwrap();
+
+            const l = ladder();
+            const res = await appWith(readyBoot, l.opts).request(`/api/v1/analyses/${a.id}`, { method: "DELETE" });
+            expect(res.status).toBe(200);
+            expect(readChainHeadAnchor(a.id)._unsafeUnwrap()).toBeNull();
+            expect(readChainHeadAnchor(b.id)._unsafeUnwrap()).toEqual({ seq: 1, chainHash: h2 });
+        } finally {
+            resetChainHeadsForTests(null);
+        }
     });
 });
 

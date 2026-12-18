@@ -26,6 +26,7 @@ import { onShutdown, setSignalStop, shutdown, shutdownStarted, SIGINT_EXIT_CODE 
 import { runEvery } from "../lib/timer.ts";
 import { watchAnalysisActivity } from "../modules/analysis/activity.ts";
 import { watchPendingFlush } from "../modules/libs/store.ts";
+import { recoverPendingProvenance } from "../modules/prov/prov.ts";
 import { ownInstall, stableExecutable } from "../modules/update/channel.ts";
 import { buildApp } from "./app.ts";
 import { createServerBoot, DEFAULT_SERVER_BOOT_OPTS } from "./boot.ts";
@@ -131,6 +132,8 @@ export async function runServe(predecessor?: Predecessor): Promise<void> {
                     : `Could not open the database ${printable(env.dbPath)} (${printable(describeCause(e.cause))}). Make the file readable, or move it away.`,
             ),
     );
+    // Seal any provenance events spooled to WAL before a prior SIGKILL.
+    recoverPendingProvenance();
     // A stop between the tombstone of a remove and the rename of its entry leaves the staged files of a removed item.
     // They move before the bind, thus no turn and no run mounts them (design decision 4).
     trashTombstonesAtStart().match(

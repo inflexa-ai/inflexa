@@ -15,6 +15,8 @@ import type { Analysis } from "../../../types/analysis.ts";
 import type { Anchor } from "../../../types/anchor.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { canonicalPathAsync } from "../../../lib/paths.ts";
+import { recordChainHeadAnchor, readChainHeadAnchor, resetChainHeadsForTests } from "../../prov/head_anchor.ts";
+import { ok } from "neverthrow";
 import { reclaimDeadAnchors, type PurgeAnalysisFn } from "../backstop.ts";
 import { writeMarker } from "../marker.ts";
 import { present } from "../../../lib/present.ts";
@@ -189,5 +191,29 @@ describe("prune reclaims Postgres before it touches SQLite", () => {
         expect(retry.purged.toSorted()).toEqual(seeded.map((a) => a.id).toSorted());
         expect(survivingAnalysisIds()).toEqual([]);
         expect(deadAnchor()).toBeNull();
+    });
+
+    test("reclaimDeadAnchors batch-prunes external provenance head anchors for deleted analyses only (R3, F15)", async () => {
+        const anchorDir = tmp();
+        resetChainHeadsForTests(join(anchorDir, "prov_chain_heads.json"));
+        try {
+            const seeded = seedDeadAnchor(2);
+            const h0 = "11".repeat(32);
+            const h1 = "22".repeat(32);
+            const hLive = "33".repeat(32);
+            (await recordChainHeadAnchor(present(seeded[0]).id, { seq: 1, chainHash: h0 }, (s) => ok(s === 1 ? h0 : null)))._unsafeUnwrap();
+            (await recordChainHeadAnchor(present(seeded[1]).id, { seq: 1, chainHash: h1 }, (s) => ok(s === 1 ? h1 : null)))._unsafeUnwrap();
+            (await recordChainHeadAnchor("live-analysis", { seq: 1, chainHash: hLive }, (s) => ok(s === 1 ? hLive : null)))._unsafeUnwrap();
+
+            const t = recordingPurge();
+            const outcome = await reclaimDeadAnchors([present(deadAnchor())], t.purge, idle);
+            expect(outcome.isOk()).toBe(true);
+
+            expect(readChainHeadAnchor(present(seeded[0]).id)._unsafeUnwrap()).toBeNull();
+            expect(readChainHeadAnchor(present(seeded[1]).id)._unsafeUnwrap()).toBeNull();
+            expect(readChainHeadAnchor("live-analysis")._unsafeUnwrap()).toEqual({ seq: 1, chainHash: hLive });
+        } finally {
+            resetChainHeadsForTests(null);
+        }
     });
 });

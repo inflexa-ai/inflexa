@@ -58,7 +58,8 @@ import type { HarnessRuntime } from "../../modules/harness/runtime.ts";
 import { removeAnalysisFarm } from "../../modules/libs/composition.ts";
 import { DEFAULT_JOIN_CHECK_OPTS, folderOnOtherFileSystem, lockProjectOfAnalysis, type JoinCheckOpts } from "../../modules/project/project.ts";
 import { exportAnalysisProvenance } from "../../modules/prov/export.ts";
-import { flushProvenanceAsync } from "../../modules/prov/prov.ts";
+import { pruneChainHeadAnchor } from "../../modules/prov/head_anchor.ts";
+import { evictAnalysisProvenanceState, flushProvenanceAsync } from "../../modules/prov/prov.ts";
 import { env } from "../../lib/env.ts";
 import type { Analysis } from "../../types/analysis.ts";
 import type { ServerBoot } from "../boot.ts";
@@ -112,6 +113,8 @@ export type AnalysisRouteOpts<R extends PoolRuntime = HarnessRuntime> = {
     readonly deleteAnalysis: typeof deleteAnalysis;
     /** Remove the package farm of the analysis. A failure is swallowed: the orphan-farm reaper of `store reclaim` takes a farm that this misses. */
     readonly removeFarm: (analysisId: string) => Promise<void>;
+    /** Prune the deleted analysis's external chain-head anchor entry (`prov_chain_heads.json`). */
+    readonly pruneChainHead?: (analysisId: string) => Promise<void>;
 };
 
 /** The production {@link AnalysisRouteOpts}. */
@@ -143,6 +146,12 @@ export const DEFAULT_ANALYSIS_ROUTE_OPTS: AnalysisRouteOpts = {
         (await removeAnalysisFarm({ storeRoot: env.packageStoreDir, analysisId })).match(
             () => undefined,
             (e) => getLogger("server").warn({ err: e, analysisId }, "could not remove the farm of a deleted analysis"),
+        );
+    },
+    pruneChainHead: async (analysisId) => {
+        (await pruneChainHeadAnchor(analysisId)).match(
+            () => undefined,
+            (e) => getLogger("server").warn({ err: e, analysisId }, "could not prune provenance head anchor of a deleted analysis"),
         );
     },
 };
@@ -793,6 +802,10 @@ async function deleteLadder<R extends PoolRuntime>(
 
     // The farm dies with its analysis. The busy gate already showed that no live work holds it.
     void opts.removeFarm(a.id);
+    // Evict in-memory provenance recorder/cache state and prune the external monotonic rollback anchor
+    // at the server/module layer (never inside `src/db/`).
+    evictAnalysisProvenanceState(a.id);
+    await (opts.pruneChainHead ?? DEFAULT_ANALYSIS_ROUTE_OPTS.pruneChainHead)?.(a.id);
     // No later request can name the analysis, thus its lock goes now, not at exit.
     releaseInstanceLock(a.id);
     return c.json({ deleted: true, workspace, export: exportOutcome } satisfies DeleteAnalysisResponse);

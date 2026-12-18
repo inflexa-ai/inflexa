@@ -1,12 +1,11 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { randomUUIDv7 } from "bun";
 import { err, ok, okAsync, Result, ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import { formatIecBytes, readPrefix } from "../../lib/bytes.ts";
 import { bakedEnv, env } from "../../lib/env.ts";
-import { isProcessAlive, ownProcessIdentity, readLockFile, reclaimDeadLock } from "../../lib/lock.ts";
+import { holdsTokenFileLock, withTokenFileLock, type TokenFileLock, type TokenFileLockError } from "../../lib/lock.ts";
 import { errnoCode } from "../../lib/fs.ts";
 import { describeCause } from "../../lib/cause.ts";
 
@@ -411,10 +410,10 @@ async function refreshUnderLock(config: Auth0Config): Promise<Result<string, Aut
 }
 
 /** One acquisition of the lock of `auth.json`. Its record is the text of the lock file while the acquisition holds the lock. */
-export type RefreshLock = { readonly record: string };
+export type RefreshLock = TokenFileLock;
 
 /** Why the lock of `auth.json` was not taken: a live holder kept it past {@link LOCK_WAIT_MS}, or the lock file could not be made. */
-export type RefreshLockError = { readonly type: "timed_out" } | { readonly type: "io_failed"; readonly cause: unknown };
+export type RefreshLockError = TokenFileLockError;
 
 /**
  * Run `fn` under the cross-process lock of `auth.json`, and release the lock when `fn` settles. Each change of
@@ -422,13 +421,7 @@ export type RefreshLockError = { readonly type: "timed_out" } | { readonly type:
  * loaded the tokens before a sign-out saves the rotated tokens after the delete, and the sign-in comes back.
  */
 export async function withRefreshLock<T>(fn: (lock: RefreshLock) => PromiseLike<T>): Promise<Result<T, RefreshLockError>> {
-    const lock = await acquireRefreshLock();
-    if (lock.isErr()) return err(lock.error);
-    try {
-        return ok(await fn(lock.value));
-    } finally {
-        releaseRefreshLock(lock.value);
-    }
+    return withTokenFileLock(refreshLockPath(), { waitMs: LOCK_WAIT_MS, pollMs: LOCK_POLL_MS, staleMs: LOCK_STALE_MS }, fn);
 }
 
 export async function revokeRefreshToken(config: Auth0Config, refreshToken: string): Promise<Result<void, AuthError>> {
@@ -457,74 +450,8 @@ function refreshLockPath(): string {
     return env.authPath + ".lock";
 }
 
-/**
- * Acquires an exclusive advisory lock by atomically creating the lock file
- * (`wx` = O_EXCL). On contention, a lock whose holder process is gone is
- * reclaimed; otherwise we spin until it frees up or the wait budget elapses. Each caller locks only after loadAuth found auth.json or
- * could not read it, thus a missing parent folder is an `io_failed`, not a wait.
- * The record is the identity of this process plus a fresh token, unique for each
- * acquisition, also for two in one process; the save and the release compare it
- * to confirm we still own the lock.
- */
-async function acquireRefreshLock(): Promise<Result<RefreshLock, RefreshLockError>> {
-    const path = refreshLockPath();
-    const record = JSON.stringify({ ...ownProcessIdentity(), token: randomUUIDv7() }) + "\n";
-    const giveUpAt = Date.now() + LOCK_WAIT_MS;
-    for (;;) {
-        try {
-            writeFileSync(path, record, { flag: "wx", mode: 0o600 });
-            return ok({ record });
-        } catch (cause) {
-            if (errnoCode(cause) !== "EEXIST") {
-                return err({ type: "io_failed", cause });
-            }
-        }
-
-        if (Date.now() >= giveUpAt) {
-            return err({ type: "timed_out" });
-        }
-
-        // A lock that cannot be read or moved is not a wait: no holder releases it, thus the acquisition fails at once.
-        const read = readLockFile(path);
-        if (read.isErr()) return err({ type: "io_failed", cause: read.error });
-        const file = read.value;
-        // Gone between the create and the read: the holder just released it, thus try the create at once.
-        if (file === null) continue;
-        const dead = file.holder === null ? lockAgeMs(path) > LOCK_STALE_MS : !isProcessAlive(file.holder);
-        if (dead) {
-            const reclaimed = reclaimDeadLock(path, file.raw);
-            if (reclaimed.isErr()) return err({ type: "io_failed", cause: reclaimed.error });
-            continue;
-        }
-
-        await Promise.sleep(LOCK_POLL_MS);
-    }
-}
-
-/** Age of the lock file from its mtime; 0 if it has vanished, so the caller's next create decides. */
-function lockAgeMs(path: string): number {
-    try {
-        return Date.now() - statSync(path).mtimeMs;
-    } catch {
-        return 0;
-    }
-}
-
-/**
- * Whether the lock file holds the record of `lock`. A missing file is `false`: nothing holds the lock. Another read
- * error is an err, because it does not tell who holds the lock.
- */
 function holdsRefreshLock(lock: RefreshLock): Result<boolean, unknown> {
-    try {
-        return ok(readFileSync(refreshLockPath(), "utf8") === lock.record);
-    } catch (cause) {
-        return errnoCode(cause) === "ENOENT" ? ok(false) : err(cause);
-    }
-}
-
-/** Release the lock only if we still hold it: a lock that is no longer ours belongs to a different holder now. */
-function releaseRefreshLock(lock: RefreshLock): void {
-    if (holdsRefreshLock(lock).unwrapOr(false)) rmSync(refreshLockPath(), { force: true });
+    return holdsTokenFileLock(lock);
 }
 
 /**

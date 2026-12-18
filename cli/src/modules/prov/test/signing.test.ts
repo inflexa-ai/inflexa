@@ -95,9 +95,15 @@ describe("keypair lifecycle", () => {
         expect(await Bun.file(join(dir, "prov_key.json")).json()).toMatchObject({ publicKey: { kty: "OKP" } });
     });
 
-    test("loadPublicKey returns null when no file exists", async () => {
-        useTempKeyDir();
-        expect(await loadPublicKey()).toBeNull();
+    test("loadPublicKey returns ok(null) when missing and err(keypair_corrupt) when corrupt (R5)", async () => {
+        const dir = useTempKeyDir();
+        expect((await loadPublicKey())._unsafeUnwrap()).toBeNull();
+
+        writeFileSync(join(dir, "prov_key.json"), "{corrupt json");
+        expect((await loadPublicKey())._unsafeUnwrapErr().type).toBe("keypair_corrupt");
+
+        writeFileSync(join(dir, "prov_key.json"), JSON.stringify({ publicKey: { kty: "OKP", crv: "Ed25519", x: "AAAA" } }));
+        expect((await loadPublicKey())._unsafeUnwrapErr().type).toBe("keypair_corrupt");
     });
 });
 

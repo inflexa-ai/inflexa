@@ -6,7 +6,7 @@ import { auditProvPhi, type ProvAttestation, type ProvSigningError } from "@infl
 import { err, errAsync, ok, okAsync } from "neverthrow";
 import { z } from "zod";
 
-import type { DbError } from "../../../db/errors.ts";
+import type { ProvDocumentReadError } from "../document.ts";
 import { buildAnalysis } from "../../../test_support/builders.ts";
 import type { WorkspaceError } from "../../analysis/output.ts";
 import { exportAnalysisProvenance, type ExportProvenanceOpts } from "../export.ts";
@@ -45,7 +45,7 @@ describe("exportAnalysisProvenance", () => {
     function opts(attestation: ExportProvenanceOpts["buildAttestation"]): ExportProvenanceOpts {
         return {
             resolveOutputDir: () => okAsync<string, WorkspaceError>(out),
-            serializeProvenance: () => ok<string, DbError>(DOCUMENT),
+            serializeProvenance: () => ok<string, ProvDocumentReadError>(DOCUMENT),
             buildAttestation: attestation,
         };
     }
@@ -125,7 +125,7 @@ describe("exportAnalysisProvenance", () => {
             undefined,
             {
                 resolveOutputDir: () => okAsync<string, WorkspaceError>(out),
-                serializeProvenance: () => ok<string, DbError>(docWithEmail),
+                serializeProvenance: () => ok<string, ProvDocumentReadError>(docWithEmail),
                 buildAttestation: (doc) => {
                     signedDoc = doc;
                     return Promise.resolve(ok<ProvAttestation, ProvSigningError>(ATTESTATION));
@@ -153,7 +153,7 @@ describe("exportAnalysisProvenance", () => {
                 undefined,
                 {
                     resolveOutputDir: () => okAsync<string, WorkspaceError>(out),
-                    serializeProvenance: () => ok<string, DbError>(DOCUMENT),
+                    serializeProvenance: () => ok<string, ProvDocumentReadError>(DOCUMENT),
                     buildAttestation: () => {
                         signed = true;
                         return Promise.resolve(ok<ProvAttestation, ProvSigningError>(ATTESTATION));

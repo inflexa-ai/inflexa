@@ -8,7 +8,7 @@ import { z } from "zod";
 
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { insertAnchor } from "../../../db/primary_mutation.ts";
-import { getAnalysisIntegrity, getAnalysisProvenance } from "../../../db/primary_query.ts";
+import { getAnalysisIntegrity, getAnalysisProvenance } from "../document.ts";
 import { Bus } from "../../../lib/bus.ts";
 import { unknownRecordSchema } from "../../../lib/json_record.ts";
 import { asStr256 } from "../../../lib/types.ts";

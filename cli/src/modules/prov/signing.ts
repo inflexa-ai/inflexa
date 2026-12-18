@@ -1,8 +1,9 @@
 import { readFileSync, writeFileSync, mkdirSync, linkSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
+import { randomUUIDv7 } from "bun";
 import { type Result, ResultAsync, ok, err } from "neverthrow";
 import { z } from "zod";
-import { importPrivateKeyJwk, importPublicKeyJwk, type ProvSigningError } from "@inflexa-ai/prov-kernel";
+import { importPrivateKeyJwk, importPublicKeyJwk, publicKeyFingerprint, type ProvPublicKeyJwk, type ProvSigningError } from "@inflexa-ai/prov-kernel";
 import { env } from "../../lib/env.ts";
 import { errnoCode } from "../../lib/fs.ts";
 import { unknownRecordSchema } from "../../lib/json_record.ts";
@@ -43,8 +44,13 @@ let importFailed = false;
 /** Resolve the keypair file path — tests override via `keyPathOverride`; production uses `env.provKeyPath`. */
 let keyPathOverride: string | null = null;
 
-function keyPath(): string {
+/** Resolve the active provenance keypair path — production uses `env.provKeyPath`; tests override via {@link resetSigningForTests}. */
+export function provKeyPath(): string {
     return keyPathOverride ?? env.provKeyPath;
+}
+
+function keyPath(): string {
+    return provKeyPath();
 }
 
 // --- Keypair lifecycle ---
@@ -74,18 +80,18 @@ function readKeypairFile(): StoredKeypair | null {
 }
 
 /**
- * Atomically persist the keypair: write to a PID-stamped temp file, then hard-link to the
- * target path. `linkSync` fails with EEXIST if another process already created the file,
- * so the winner's key is never overwritten. Returns `"created"` if this process won,
- * `"exists"` if a valid keypair already occupies the path. If the existing file is corrupt
- * (unparseable — e.g. leftover from a crash), removes it and retries the link once.
+ * Atomically persist the keypair: write to a random UUIDv7 temp file with `O_CREAT|O_EXCL` (`wx`,
+ * mode `0600`), then hard-link to the target path. `linkSync` fails with EEXIST if another process
+ * already created the file, so the winner's key is never overwritten. Returns `"created"` if this
+ * process won, `"exists"` if a valid keypair already occupies the path. If the existing file is
+ * corrupt (unparseable — e.g. leftover from a crash), removes it and retries the link once.
  */
 function writeKeypairFileExclusive(stored: StoredKeypair): "created" | "exists" {
     const target = keyPath();
     mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-    const tmp = `${target}.${process.pid}.tmp`;
+    const tmp = `${target}.${randomUUIDv7()}.tmp`;
     try {
-        writeFileSync(tmp, JSON.stringify(stored, null, 2), { mode: 0o600 });
+        writeFileSync(tmp, JSON.stringify(stored, null, 2), { flag: "wx", mode: 0o600 });
         // Hard-link is atomic and exclusive — fails EEXIST if target was created between
         // our readKeypairFile() miss and now, preventing the second process from silently
         // clobbering the first's key.
@@ -163,17 +169,47 @@ export async function loadOrGenerateKeypair(): Promise<Result<ImportedKeypair, P
 }
 
 /**
- * Load only the public key (for verification when the private key is not needed). Returns `null`
- * when the file is missing or corrupt.
+ * Load only the public key JWK from disk (without generating a new keypair).
+ * Returns `ok(null)` when `prov_key.json` does not exist yet, and `err({ type: "keypair_corrupt" })`
+ * when the file exists but cannot be read or parsed as a valid Ed25519 public JWK.
  */
-export async function loadPublicKey(): Promise<CryptoKey | null> {
-    if (cached) return cached.publicKey;
-    const stored = readKeypairFile();
-    if (!stored) return null;
-    return (await importPublicKeyJwk(stored.publicKey)).match(
-        (key) => key,
-        () => null,
-    );
+export function loadPublicKeyJwk(): Result<ProvPublicKeyJwk | null, ProvSigningError> {
+    let raw: string;
+    try {
+        raw = readFileSync(keyPath(), "utf-8");
+    } catch (cause) {
+        if (errnoCode(cause) === "ENOENT") return ok(null);
+        return err({ type: "keypair_corrupt", cause });
+    }
+    const strictSchema = z.object({
+        publicKey: z.looseObject({
+            kty: z.literal("OKP"),
+            crv: z.literal("Ed25519"),
+            x: z.string(),
+        }),
+    });
+    const parsed = JSON.parseWith(raw, strictSchema);
+    if (parsed === null) {
+        return err({ type: "keypair_corrupt", cause: new Error("provenance keypair file is malformed") });
+    }
+    return publicKeyFingerprint(parsed.publicKey).map((): ProvPublicKeyJwk => ({
+        kty: parsed.publicKey.kty,
+        crv: parsed.publicKey.crv,
+        x: parsed.publicKey.x,
+    }));
+}
+
+/**
+ * Load only the public key (for verification when the private key is not needed).
+ * Returns `ok(null)` ONLY when `prov_key.json` does not exist (`ENOENT`); a malformed or
+ * unimportable keypair file fails closed with `err(keypair_corrupt)`.
+ */
+export async function loadPublicKey(): Promise<Result<CryptoKey | null, ProvSigningError>> {
+    if (cached) return ok(cached.publicKey);
+    const jwkResult = loadPublicKeyJwk();
+    if (jwkResult.isErr()) return err(jwkResult.error);
+    if (jwkResult.value === null) return ok(null);
+    return (await importPublicKeyJwk(jwkResult.value)).mapErr((cause): ProvSigningError => ({ type: "keypair_corrupt", cause }));
 }
 
 /** Reset the cached keypair and optionally override the key path — test-only. */

@@ -10,7 +10,6 @@ import { env } from "../../../lib/env.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { db } from "../../../db/primary.ts";
 import { insertAnchor } from "../../../db/primary_mutation.ts";
-import { getAnalysisProvenance } from "../../../db/primary_query.ts";
 import { Bus } from "../../../lib/bus.ts";
 import { unknownRecordSchema } from "../../../lib/json_record.ts";
 import { asStr256 } from "../../../lib/types.ts";
@@ -29,15 +28,42 @@ import type {
     ProvCallRef,
     ProvCommandRef,
 } from "../../../types/prov.ts";
-import { attestationSchema, computeChainHash, computePayloadDigest, verifyHexDigest, verifyProvenance, verifyPayload } from "@inflexa-ai/prov-kernel";
-import { provModel, serializeProvenance } from "../document.ts";
-import { updateAnalysisProvenance } from "../../../db/primary_mutation.ts";
-import { currentUserActor, initProvenanceRecording, flushProvenanceAsync, resetProvenanceRecorderForTests, resolveAnalysisForProv } from "../prov.ts";
-import { getAnalysisIntegrity } from "../../../db/primary_query.ts";
+import {
+    applyProvEvent,
+    applyProvEventDelta,
+    attestationSchema,
+    auditProvPhi,
+    computeChainHash,
+    computePayloadDigest,
+    createProvDocumentModel,
+    mergeProvChunks,
+    PROV_UNIFY_OPTIONS,
+    seedProvSeenState,
+    signHexDigest,
+    verifyHexDigest,
+    verifyPayload,
+    verifyProvenance,
+    verifyProvenanceChain,
+    type ProvEvent,
+} from "@inflexa-ai/prov-kernel";
+import { getAnalysisIntegrity, getAnalysisProvenance, provModel, serializeProvenance } from "../document.ts";
+import { appendPendingProvenanceEvent, commitProvenanceChainLink } from "../../../db/primary_mutation.ts";
+import { currentUserActor } from "../actor.ts";
+import {
+    evictAnalysisProvenanceState,
+    flushProvenanceAsync,
+    initProvenanceRecording,
+    resetProvenanceRecorderForTests,
+    resolveAnalysisForProv,
+    setBeforeChainCommitHookForTests,
+} from "../prov.ts";
+import { countPendingProvenanceEvents, getAnalysisVerificationSnapshot, listProvenanceChain, listProvenanceDrops } from "../../../db/primary_query.ts";
+import { readChainHeadAnchor, resetChainHeadsForTests } from "../head_anchor.ts";
 import { resetSigningForTests, loadOrGenerateKeypair } from "../signing.ts";
+import { verifyAnalysisIntegrity } from "../verify.ts";
 import { present } from "../../../lib/present.ts";
 import { parsedJson } from "../../../test_support/json.ts";
-import { countOccurrences, literalWithHoles, WORD, WORD_DASH } from "../../../test_support/text_shapes.ts";
+import { countOccurrences, isLowerHex, literalWithHoles, WORD, WORD_DASH } from "../../../test_support/text_shapes.ts";
 import {
     appendCommandExecuted,
     appendCreation,
@@ -810,7 +836,7 @@ describe("provenance recorder (bus → in-memory doc → column)", () => {
         const first = getAnalysisIntegrity("a1")._unsafeUnwrap();
         expect(present(first).chainHash).not.toBeNull();
 
-        // Second flush: a read of a project file appends to the same document.
+        // Second flush: a read of a project file seals a second delta link in `provenance_chain`.
         Bus.emit("inflexa", {
             type: "prov.input_used",
             analysisId: "a1",
@@ -819,34 +845,524 @@ describe("provenance recorder (bus → in-memory doc → column)", () => {
             input: { path: "/project/s1/extra.csv", hash: "sha256:extra", source: "project" },
         });
         await flushProvenanceAsync();
-        const second = getAnalysisIntegrity("a1")._unsafeUnwrap();
-        expect(present(second).chainHash).not.toBeNull();
 
-        // The second chain hash must differ from the first (the PROV-JSON grew).
-        expect(present(second).chainHash).not.toBe(present(first).chainHash);
-        // The stored prevChainHash must be the first flush's chain hash.
-        expect(present(second).prevChainHash).toBe(present(first).chainHash);
+        const links = listProvenanceChain("a1")._unsafeUnwrap();
+        expect(links).toHaveLength(2);
+        const link1 = present(links[0]);
+        const link2 = present(links[1]);
+        expect(link1.seq).toBe(1);
+        expect(link1.prevChainHash).toBeNull();
+        expect(link2.seq).toBe(2);
+        expect(link2.prevChainHash).toBe(link1.chainHash);
+        expect(link2.chainHash).not.toBe(link1.chainHash);
+        expect(link2.chainHash).toBe(present(present(getAnalysisIntegrity("a1")._unsafeUnwrap()).chainHash));
 
-        // The second chain hash must chain from the first: H2 = SHA-256(H1 || json2).
-        const recomputed = (await computeChainHash(present(present(first).chainHash), present(present(second).provenance)))._unsafeUnwrap();
-        expect(recomputed).toBe(present(present(second).chainHash));
+        // Link 2's chain hash covers ONLY link 2's delta payload (O(|batch|)), chaining from H1.
+        const recomputed = (await computeChainHash(link1.chainHash, link2.payloadJson))._unsafeUnwrap();
+        expect(recomputed).toBe(link2.chainHash);
 
-        // The signature still verifies against the new chain hash.
+        // Full genesis-to-tip verification succeeds on the 2-link chain and materialized PROV holds both events.
         const kp = (await loadOrGenerateKeypair())._unsafeUnwrap();
-        const sigOk = (await verifyHexDigest(kp.publicKey, present(present(second).signature), present(present(second).chainHash)))._unsafeUnwrap();
+        const sigOk = (await verifyHexDigest(kp.publicKey, link2.signature, link2.chainHash))._unsafeUnwrap();
         expect(sigOk).toBe(true);
+        expect(await verifyProvenanceChain(links, kp.publicKey)).toEqual({ status: "valid" });
+        expect(await verifyAnalysisIntegrity("a1")).toEqual({ status: "valid" });
+        const materialized = present(getAnalysisProvenance("a1")._unsafeUnwrap());
+        expect(materialized).toContain("inflexa:CreateAnalysis");
+        expect(materialized).toContain("extra.csv");
 
-        // verifyProvenance must report "valid" after multi-flush — this was the #CRT-1 bug:
-        // the verifier needs prevChainHash to recompute the rolling hash correctly.
-        const result = await verifyProvenance(
-            present(second).provenance,
-            present(second).prevChainHash,
-            present(second).chainHash,
-            present(second).signature,
-            kp.publicKey,
-        );
-        expect(result.status).toBe("valid");
+        resetSigningForTests(null);
+        rmSync(tmpDir, { recursive: true, force: true });
+    });
 
+    test("WAL spool survives a simulated SIGKILL before flush and seals cleanly on next init/flush (R4)", async () => {
+        const { mkdirSync, rmSync } = await import("node:fs");
+        const { join } = await import("node:path");
+        const { tmpdir } = await import("node:os");
+        const { randomUUIDv7: uuid } = await import("bun");
+
+        const tmpDir = join(tmpdir(), `prov-spool-crash-${uuid()}`);
+        mkdirSync(tmpDir, { recursive: true });
+        resetSigningForTests(join(tmpDir, "prov_key.json"));
+        resetChainHeadsForTests(join(tmpDir, "prov_chain_heads.json"));
+
+        insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis(analysis);
+
+        Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: "a1", actor: system });
+        Bus.emit("inflexa", { type: "prov.run_started", analysisId: "a1", actor: system, run: runRef });
+
+        // Synchronously spooled BEFORE async flush runs.
+        expect(countPendingProvenanceEvents("a1")._unsafeUnwrap()).toBe(2);
+        expect(listProvenanceChain("a1")._unsafeUnwrap()).toHaveLength(0);
+
+        // Simulate SIGKILL before flush: drop all in-memory recorder state and timer.
+        resetProvenanceRecorderForTests();
+        expect(countPendingProvenanceEvents("a1")._unsafeUnwrap()).toBe(2);
+
+        // Next process boots and flushes -> spooled events seal into seq = 1.
+        initProvenanceRecording();
+        await flushProvenanceAsync();
+
+        expect(countPendingProvenanceEvents("a1")._unsafeUnwrap()).toBe(0);
+        expect(listProvenanceChain("a1")._unsafeUnwrap()).toHaveLength(1);
+        expect(await verifyAnalysisIntegrity("a1")).toEqual({ status: "valid" });
+        const stored = present(getAnalysisProvenance("a1")._unsafeUnwrap());
+        expect(stored).toContain("inflexa:CreateAnalysis");
+        expect(stored).toContain("inflexa:run-run-001");
+
+        resetChainHeadsForTests(null);
+        resetSigningForTests(null);
+        rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    test("events arriving mid-flush survive without loss and seal in the next link (R4, F20)", async () => {
+        const { mkdirSync, rmSync } = await import("node:fs");
+        const { join } = await import("node:path");
+        const { tmpdir } = await import("node:os");
+        const { randomUUIDv7: uuid } = await import("bun");
+
+        const tmpDir = join(tmpdir(), `prov-mid-flush-${uuid()}`);
+        mkdirSync(tmpDir, { recursive: true });
+        resetSigningForTests(join(tmpDir, "prov_key.json"));
+        resetChainHeadsForTests(join(tmpDir, "prov_chain_heads.json"));
+
+        insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis(analysis);
+
+        // Deterministic barrier: emit new events right before pass 1 commits seq = 1 (zero microtask timing luck).
+        let injected = false;
+        setBeforeChainCommitHookForTests((analysisId, nextSeq) => {
+            if (analysisId === "a1" && nextSeq === 1 && !injected) {
+                injected = true;
+                Bus.emit("inflexa", { type: "prov.run_started", analysisId: "a1", actor: system, run: runRef });
+                Bus.emit("inflexa", { type: "prov.run_completed", analysisId: "a1", actor: system, outcome: runOutcome });
+            }
+        });
+
+        Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: "a1", actor: system });
+        await flushProvenanceAsync();
+
+        expect(injected).toBe(true);
+        expect(countPendingProvenanceEvents("a1")._unsafeUnwrap()).toBe(0);
+        expect(listProvenanceChain("a1")._unsafeUnwrap()).toHaveLength(2);
+        expect(await verifyAnalysisIntegrity("a1")).toEqual({ status: "valid" });
+        const stored = present(getAnalysisProvenance("a1")._unsafeUnwrap());
+        expect(stored).toContain("inflexa:CreateAnalysis");
+        expect(stored).toContain("inflexa:run-run-001");
+        expect(stored).toContain('"inflexa:status":"partial"');
+        expect(stored).toContain("4200");
+
+        setBeforeChainCommitHookForTests(null);
+        resetChainHeadsForTests(null);
+        resetSigningForTests(null);
+        rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    test("unsigned legacy analyses.provenance upgrades losslessly to seq = 1 and clears legacy columns (R2)", async () => {
+        const { mkdirSync, rmSync } = await import("node:fs");
+        const { join } = await import("node:path");
+        const { tmpdir } = await import("node:os");
+        const { randomUUIDv7: uuid } = await import("bun");
+
+        const tmpDir = join(tmpdir(), `prov-legacy-upgrade-${uuid()}`);
+        mkdirSync(tmpDir, { recursive: true });
+        resetSigningForTests(join(tmpDir, "prov_key.json"));
+        resetChainHeadsForTests(join(tmpDir, "prov_chain_heads.json"));
+
+        insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis(analysis);
+
+        // Seed pre-signing unsigned legacy document directly in analyses.provenance.
+        const legacyDoc = freshDocument(analysis);
+        appendCreation(legacyDoc, "a1", system);
+        db()._unsafeUnwrap().query("UPDATE analyses SET provenance = ? WHERE id = ?").run(legacyDoc.unified().serialize("json"), "a1");
+        expect(await verifyAnalysisIntegrity("a1")).toEqual({ status: "unsigned" });
+
+        // Emit a new event and flush -> upgrades atomically into seq = 1 and clears analyses.provenance.
+        Bus.emit("inflexa", { type: "prov.run_started", analysisId: "a1", actor: system, run: runRef });
+        await flushProvenanceAsync();
+
+        expect(present(getAnalysisVerificationSnapshot("a1")._unsafeUnwrap()).legacyProvenance).toBeNull();
+        const links = listProvenanceChain("a1")._unsafeUnwrap();
+        expect(links).toHaveLength(1);
+        expect(present(links[0]).payloadKind).toBe("delta");
+        expect(present(links[0]).prevChainHash).toBeNull();
+        expect(await verifyAnalysisIntegrity("a1")).toEqual({ status: "valid" });
+        const stored = present(getAnalysisProvenance("a1")._unsafeUnwrap());
+        expect(stored).toContain("inflexa:CreateAnalysis");
+        expect(stored).toContain("inflexa:run-run-001");
+
+        resetChainHeadsForTests(null);
+        resetSigningForTests(null);
+        rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    test("builder failure never crashes Bus.emit, leaves seen state clean, records provenance_drops, and marks verify incomplete (R6)", async () => {
+        const { mkdirSync, rmSync } = await import("node:fs");
+        const { join } = await import("node:path");
+        const { tmpdir } = await import("node:os");
+        const { randomUUIDv7: uuid } = await import("bun");
+
+        const tmpDir = join(tmpdir(), `prov-drop-ledger-${uuid()}`);
+        mkdirSync(tmpDir, { recursive: true });
+        resetSigningForTests(join(tmpDir, "prov_key.json"));
+        resetChainHeadsForTests(join(tmpDir, "prov_chain_heads.json"));
+
+        insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis(analysis);
+
+        // Emit an invalid file_written (generation "step" with no step ref) BEFORE any subject exists.
+        expect(() => {
+            Bus.emit("inflexa", {
+                type: "prov.file_written",
+                analysisId: "a1",
+                actor: system,
+                model,
+                file: fileRef,
+                generation: "step",
+            });
+        }).not.toThrow();
+
+        const drops = listProvenanceDrops("a1")._unsafeUnwrap();
+        expect(drops).toHaveLength(1);
+        expect(present(drops[0]).eventType).toBe("prov.file_written");
+        expect(present(drops[0]).errorMessage).toContain('generation "step" requires a step ref');
+
+        // A valid event right afterward still emits inflexa:analysis-a1 (proving seenState was NOT mutated on error).
+        Bus.emit("inflexa", { type: "prov.run_started", analysisId: "a1", actor: system, run: runRef });
+        await flushProvenanceAsync();
+
+        const stored = present(getAnalysisProvenance("a1")._unsafeUnwrap());
+        expect(stored).toContain("inflexa:analysis-a1");
+        expect(stored).toContain("inflexa:run-run-001");
+
+        const verified = await verifyAnalysisIntegrity("a1");
+        expect(verified).toMatchObject({ status: "incomplete", droppedCount: 1 });
+
+        resetChainHeadsForTests(null);
+        resetSigningForTests(null);
+        rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    test("corrupt stored chain or corrupt unsigned legacy row fails closed without overwriting and logs corrupt_chain drops (R7)", async () => {
+        const { mkdirSync, rmSync } = await import("node:fs");
+        const { join } = await import("node:path");
+        const { tmpdir } = await import("node:os");
+        const { randomUUIDv7: uuid } = await import("bun");
+
+        const tmpDir = join(tmpdir(), `prov-corrupt-quarantine-${uuid()}`);
+        mkdirSync(tmpDir, { recursive: true });
+        resetSigningForTests(join(tmpDir, "prov_key.json"));
+        resetChainHeadsForTests(join(tmpDir, "prov_chain_heads.json"));
+
+        insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis(analysis);
+        const analysis2: Analysis = { ...analysis, id: "a2", name: asStr256("Legacy Corrupt"), slug: "legacy-corrupt" };
+        insertTestAnalysis(analysis2);
+
+        // Case 1: corrupt payload_json inside provenance_chain (signed with valid sig over corrupt bytes).
+        const kp = (await loadOrGenerateKeypair())._unsafeUnwrap();
+        const corruptBytes = "{not valid prov json";
+        const h1 = (await computeChainHash(null, corruptBytes))._unsafeUnwrap();
+        const s1 = (await signHexDigest(kp.privateKey, h1))._unsafeUnwrap();
+        commitProvenanceChainLink({
+            seq: 1,
+            payloadJson: corruptBytes,
+            prevChainHash: null,
+            chainHash: h1,
+            signature: s1,
+            analysisId: "a1",
+            maxPendingId: null,
+        })._unsafeUnwrap();
+
+        Bus.emit("inflexa", { type: "prov.run_started", analysisId: "a1", actor: system, run: runRef });
+        await flushProvenanceAsync();
+
+        // Corrupt link stays untouched, zero links appended, drop recorded, verify reports tampered.
+        const links = listProvenanceChain("a1")._unsafeUnwrap();
+        expect(links).toHaveLength(1);
+        expect(present(links[0]).payloadJson).toBe(corruptBytes);
+        expect(
+            listProvenanceDrops("a1")
+                ._unsafeUnwrap()
+                .map((d) => d.errorMessage),
+        ).toEqual(["corrupt_chain"]);
+        expect(await verifyAnalysisIntegrity("a1")).toMatchObject({ status: "tampered" });
+
+        // Case 2: corrupt unsigned legacy analyses.provenance is preserved untouched and fails closed.
+        db()._unsafeUnwrap().query("UPDATE analyses SET provenance = ? WHERE id = ?").run("[]", "a2");
+        Bus.emit("inflexa", { type: "prov.run_started", analysisId: "a2", actor: system, run: runRef });
+        await flushProvenanceAsync();
+
+        expect(present(getAnalysisVerificationSnapshot("a2")._unsafeUnwrap()).legacyProvenance).toBe("[]");
+        expect(listProvenanceChain("a2")._unsafeUnwrap()).toHaveLength(0);
+        expect(
+            listProvenanceDrops("a2")
+                ._unsafeUnwrap()
+                .map((d) => d.errorMessage),
+        ).toEqual(["corrupt_chain"]);
+        expect(await verifyAnalysisIntegrity("a2")).toMatchObject({ status: "tampered" });
+
+        resetChainHeadsForTests(null);
+        resetSigningForTests(null);
+        rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    test("rolled-back DB refuses to advance the external head anchor and quarantines the analysis (R3)", async () => {
+        const { mkdirSync, rmSync } = await import("node:fs");
+        const { join } = await import("node:path");
+        const { tmpdir } = await import("node:os");
+        const { randomUUIDv7: uuid } = await import("bun");
+
+        const tmpDir = join(tmpdir(), `prov-rollback-c1-${uuid()}`);
+        mkdirSync(tmpDir, { recursive: true });
+        resetSigningForTests(join(tmpDir, "prov_key.json"));
+        resetChainHeadsForTests(join(tmpDir, "prov_chain_heads.json"));
+
+        insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis(analysis);
+
+        Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: "a1", actor: system });
+        await flushProvenanceAsync();
+        Bus.emit("inflexa", { type: "prov.run_started", analysisId: "a1", actor: system, run: runRef });
+        await flushProvenanceAsync();
+
+        const anchorAt2 = present(readChainHeadAnchor("a1")._unsafeUnwrap());
+        expect(anchorAt2.seq).toBe(2);
+
+        // Simulate restoring an older backup of agent.db (at seq = 1) while prov_chain_heads.json remains at seq = 2.
+        const conn = db()._unsafeUnwrap();
+        conn.run("DROP TRIGGER trg_prov_chain_no_delete");
+        conn.query("DELETE FROM provenance_chain WHERE analysis_id = ? AND seq = 2").run("a1");
+
+        resetProvenanceRecorderForTests();
+        initProvenanceRecording();
+
+        // Attempting new events & flushes on the rolled-back DB MUST NOT advance or overwrite the anchor!
+        Bus.emit("inflexa", { type: "prov.run_completed", analysisId: "a1", actor: system, outcome: runOutcome });
+        await flushProvenanceAsync();
+        Bus.emit("inflexa", {
+            type: "prov.input_used",
+            analysisId: "a1",
+            actor: system,
+            step: stepRef,
+            input: { path: "data/x.csv", hash: "sha256:x", source: "input" },
+        });
+        await flushProvenanceAsync();
+
+        expect(readChainHeadAnchor("a1")._unsafeUnwrap()).toEqual(anchorAt2);
+        expect(listProvenanceChain("a1")._unsafeUnwrap()).toHaveLength(1);
+        // Cold-load ensureSeenState quarantined BEFORE spooling event 1 (F16): zero rows stranded in pending spool.
+        expect(countPendingProvenanceEvents("a1")._unsafeUnwrap()).toBe(0);
+        expect(
+            listProvenanceDrops("a1")
+                ._unsafeUnwrap()
+                .map((d) => d.errorMessage),
+        ).toEqual(["corrupt_chain", "corrupt_chain"]);
+        expect(await verifyAnalysisIntegrity("a1")).toMatchObject({ status: "tampered" });
+        expect(getAnalysisProvenance("a1")._unsafeUnwrapErr()).toMatchObject({ type: "corrupt" });
+
+        resetChainHeadsForTests(null);
+        resetSigningForTests(null);
+        rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    test("cross-process seq race enters retry loop, invalidates seenStates, and commits remaining spool at seq = 2 (R4, F2, F10)", async () => {
+        const { mkdirSync, rmSync } = await import("node:fs");
+        const { join } = await import("node:path");
+        const { tmpdir } = await import("node:os");
+        const { randomUUIDv7: uuid } = await import("bun");
+
+        const tmpDir = join(tmpdir(), `prov-race-f2-${uuid()}`);
+        mkdirSync(tmpDir, { recursive: true });
+        resetSigningForTests(join(tmpDir, "prov_key.json"));
+        resetChainHeadsForTests(join(tmpDir, "prov_chain_heads.json"));
+
+        insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis(analysis);
+
+        const kp = (await loadOrGenerateKeypair())._unsafeUnwrap();
+        const peerStartMs = 1_700_000_000_000;
+        const peerSeen = seedProvSeenState("a1", [])._unsafeUnwrap();
+        const peerDelta = applyProvEventDelta(
+            provModel,
+            peerSeen,
+            { type: "run_started", analysisId: "a1", actor: system, run: { runId: "run-peer", planSummary: "Peer", startedAtMs: peerStartMs } },
+            { analysisId: "a1", name: analysis.name, slug: analysis.slug },
+        )._unsafeUnwrap();
+        const peerHash = (await computeChainHash(null, peerDelta))._unsafeUnwrap();
+        const peerSig = (await signHexDigest(kp.privateKey, peerHash))._unsafeUnwrap();
+
+        // Inject a competing seq = 1 commit AFTER persistPendingBatch reads head = null and BEFORE
+        // commitProvenanceChainLink runs, forcing the actual unique-conflict retry loop to fire.
+        let attempts = 0;
+        setBeforeChainCommitHookForTests((analysisId, nextSeq) => {
+            if (analysisId !== "a1") return;
+            attempts += 1;
+            if (attempts === 1 && nextSeq === 1) {
+                commitProvenanceChainLink({
+                    seq: 1,
+                    payloadJson: peerDelta,
+                    prevChainHash: null,
+                    chainHash: peerHash,
+                    signature: peerSig,
+                    analysisId: "a1",
+                    maxPendingId: null,
+                })._unsafeUnwrap();
+            }
+        });
+
+        Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: "a1", actor: system });
+        await flushProvenanceAsync();
+        setBeforeChainCommitHookForTests(null);
+
+        // Attempt 1 hit unique conflict at seq = 1; attempt 2 reloaded head = seq 1 and committed seq = 2!
+        expect(attempts).toBe(2);
+        expect(listProvenanceChain("a1")._unsafeUnwrap()).toHaveLength(2);
+        expect(countPendingProvenanceEvents("a1")._unsafeUnwrap()).toBe(0);
+
+        // Emit a seenStates-guarded `prov.run_started` for `run-peer` with a LATER timestamp:
+        // because seenStates was invalidated on the seq conflict and rebuilt from SQLite, the
+        // first-wins guard MUST preserve `peerStartMs` instead of overwriting it!
+        Bus.emit("inflexa", {
+            type: "prov.run_started",
+            analysisId: "a1",
+            actor: system,
+            run: { runId: "run-peer", planSummary: "Peer", startedAtMs: peerStartMs + 99_000 },
+        });
+        await flushProvenanceAsync();
+
+        expect(await verifyAnalysisIntegrity("a1")).toEqual({ status: "valid" });
+        const stored = present(getAnalysisProvenance("a1")._unsafeUnwrap());
+        const expectedPeerStart = new Date(peerStartMs).toISOString().replace(".000Z", "+00:00");
+        const unexpectedLaterStart = new Date(peerStartMs + 99_000).toISOString().replace(".000Z", "+00:00");
+        expect(stored).toContain(expectedPeerStart);
+        expect(stored).not.toContain(unexpectedLaterStart);
+
+        resetChainHeadsForTests(null);
+        resetSigningForTests(null);
+        rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    test("transient external head-anchor failure stays dirty and retries on next flush (R3, 05)", async () => {
+        const { chmodSync, mkdirSync, rmSync } = await import("node:fs");
+        const { join } = await import("node:path");
+        const { tmpdir } = await import("node:os");
+        const { randomUUIDv7: uuid } = await import("bun");
+
+        const tmpDir = join(tmpdir(), `prov-anchor-retry-${uuid()}`);
+        const lockedDir = join(tmpDir, "anchor-dir");
+        mkdirSync(lockedDir, { recursive: true, mode: 0o700 });
+        resetSigningForTests(join(tmpDir, "prov_key.json"));
+        resetChainHeadsForTests(join(lockedDir, "prov_chain_heads.json"));
+
+        insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis(analysis);
+
+        // Make anchor directory read-only so SQLite commit succeeds while recordChainHeadAnchor fails transiently.
+        chmodSync(lockedDir, 0o500);
+        try {
+            Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: "a1", actor: system });
+            await flushProvenanceAsync();
+            expect(listProvenanceChain("a1")._unsafeUnwrap()).toHaveLength(1);
+            expect(readChainHeadAnchor("a1")._unsafeUnwrap()).toBeNull();
+        } finally {
+            chmodSync(lockedDir, 0o700);
+        }
+
+        // With zero new events, the next flush retries pendingAnchorSync and advances prov_chain_heads.json!
+        await flushProvenanceAsync();
+        const synced = readChainHeadAnchor("a1")._unsafeUnwrap();
+        expect(synced?.seq).toBe(1);
+        expect(synced?.chainHash).toBe(present(listProvenanceChain("a1")._unsafeUnwrap()[0]).chainHash);
+
+        resetChainHeadsForTests(null);
+        resetSigningForTests(null);
+        rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    test("transient SQLite read error during onEvent preserves existing chain without quarantining (R7, F19)", async () => {
+        const { mkdirSync, rmSync } = await import("node:fs");
+        const { join } = await import("node:path");
+        const { tmpdir } = await import("node:os");
+        const { randomUUIDv7: uuid } = await import("bun");
+
+        const tmpDir = join(tmpdir(), `prov-transient-read-${uuid()}`);
+        mkdirSync(tmpDir, { recursive: true });
+        resetSigningForTests(join(tmpDir, "prov_key.json"));
+        resetChainHeadsForTests(join(tmpDir, "prov_chain_heads.json"));
+
+        insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis(analysis);
+
+        Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: "a1", actor: system });
+        await flushProvenanceAsync();
+        expect(listProvenanceChain("a1")._unsafeUnwrap()).toHaveLength(1);
+
+        // Cold recorder + transient DB fault reading provenance_chain.
+        resetProvenanceRecorderForTests();
+        initProvenanceRecording();
+        const conn = db()._unsafeUnwrap();
+        conn.run("ALTER TABLE provenance_chain RENAME TO provenance_chain_unavailable");
+        try {
+            Bus.emit("inflexa", { type: "prov.run_started", analysisId: "a1", actor: system, run: runRef });
+        } finally {
+            conn.run("ALTER TABLE provenance_chain_unavailable RENAME TO provenance_chain");
+        }
+
+        // The transient error recorded a drop, left seq = 1 intact, and did NOT quarantine the analysis.
+        expect(
+            listProvenanceDrops("a1")
+                ._unsafeUnwrap()
+                .map((d) => d.errorMessage),
+        ).toEqual(["storage_read_failed: query_failed"]);
+        Bus.emit("inflexa", { type: "prov.run_completed", analysisId: "a1", actor: system, outcome: runOutcome });
+        await flushProvenanceAsync();
+
+        expect(listProvenanceChain("a1")._unsafeUnwrap()).toHaveLength(2);
+        expect(await verifyAnalysisIntegrity("a1")).toMatchObject({ status: "incomplete", droppedCount: 1 });
+
+        resetChainHeadsForTests(null);
+        resetSigningForTests(null);
+        rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    test("O(|batch|) incremental flush keeps every chain link payload bounded across 100 flushes (R4, F20)", async () => {
+        const { mkdirSync, rmSync } = await import("node:fs");
+        const { join } = await import("node:path");
+        const { tmpdir } = await import("node:os");
+        const { randomUUIDv7: uuid } = await import("bun");
+
+        const tmpDir = join(tmpdir(), `prov-scale-test-${uuid()}`);
+        mkdirSync(tmpDir, { recursive: true });
+        resetSigningForTests(join(tmpDir, "prov_key.json"));
+        resetChainHeadsForTests(join(tmpDir, "prov_chain_heads.json"));
+
+        insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis(analysis);
+
+        for (let i = 0; i < 100; i++) {
+            Bus.emit("inflexa", {
+                type: "prov.step_completed",
+                analysisId: "a1",
+                actor: system,
+                outcome: { runId: "run-scale", stepId: `step-${i}`, status: "completed", completedAtMs: 1_700_000_000_000 + i * 1000, durationMs: 500 },
+                model,
+            });
+            await flushProvenanceAsync();
+        }
+
+        const links = listProvenanceChain("a1")._unsafeUnwrap();
+        expect(links).toHaveLength(100);
+        // Link 100 must remain a bounded single-step delta (< 4 KB), NOT an O(N) full-document snapshot (~50+ KB).
+        const firstBytes = present(links[0]).payloadJson.length;
+        const lastBytes = present(links[99]).payloadJson.length;
+        expect(lastBytes).toBeLessThan(4096);
+        expect(lastBytes).toBeLessThan(firstBytes * 2);
+        expect(await verifyAnalysisIntegrity("a1")).toEqual({ status: "valid" });
+
+        resetChainHeadsForTests(null);
         resetSigningForTests(null);
         rmSync(tmpDir, { recursive: true, force: true });
     });
@@ -941,7 +1457,7 @@ describe("verifyProvenance end-to-end (bus → flush → verify)", () => {
 
         const integrity = getAnalysisIntegrity("a1")._unsafeUnwrap();
         const { loadPublicKey } = await import("../signing.ts");
-        const pubKey = await loadPublicKey();
+        const pubKey = (await loadPublicKey())._unsafeUnwrap();
         const result = await verifyProvenance(
             present(integrity).provenance,
             present(integrity).prevChainHash,
@@ -1183,16 +1699,28 @@ describe("provenance recorder handles execution events (bus → flush → signed
         insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
         insertTestAnalysis(analysis);
 
-        // Seed the stored column with a document a defect would produce: two same-QName run activities
+        // Seed seq = 1 with a document a defect would produce: two same-QName run activities
         // whose start times DIFFER. Serialize RAW (no unify) so BOTH records survive into the bytes —
         // this is the poisoned state the keep-last policy must tolerate. Under the default "throw" the
-        // next flush would throw on every retry, leaving the analysis forever dirty.
+        // merge would throw on every read/flush.
+        const kp = (await loadOrGenerateKeypair())._unsafeUnwrap();
         const poisoned = freshDocument(analysis);
         poisoned.activity("inflexa:run-run-001", "2023-11-14T22:13:20.000Z", undefined, { "prov:type": "inflexa:Run" });
         poisoned.activity("inflexa:run-run-001", "2000-01-01T00:00:00.000Z", undefined, { "prov:type": "inflexa:Run" });
-        updateAnalysisProvenance("a1", poisoned.serialize("json"), "seedhash", "seedsig")._unsafeUnwrap();
+        const poisonedJson = poisoned.serialize("json");
+        const seedHash = (await computeChainHash(null, poisonedJson))._unsafeUnwrap();
+        const seedSig = (await signHexDigest(kp.privateKey, seedHash))._unsafeUnwrap();
+        commitProvenanceChainLink({
+            seq: 1,
+            payloadJson: poisonedJson,
+            prevChainHash: null,
+            chainHash: seedHash,
+            signature: seedSig,
+            analysisId: "a1",
+            maxPendingId: null,
+        })._unsafeUnwrap();
 
-        // A later event loads that stored doc as the live doc and triggers a flush through the recorder.
+        // A later event seeds from that stored link and seals seq = 2 through the recorder.
         Bus.emit("inflexa", { type: "prov.run_completed", analysisId: "a1", actor: system, outcome: runOutcome });
         await flushProvenanceAsync();
 
@@ -1201,10 +1729,11 @@ describe("provenance recorder handles execution events (bus → flush → signed
         const json = parsedJson(present(stored), provJsonSchema);
         // The last-recorded start time survives the merge (parsed to epoch-ms to normalize the offset).
         expect(Date.parse(present(present(present(json.activity)["inflexa:run-run-001"])["prov:startTime"]))).toBe(Date.parse("2000-01-01T00:00:00.000Z"));
-        // The flush actually persisted — the integrity chain rotated off the seed, so it did not skip.
+        // The flush actually persisted — the integrity chain advanced to seq = 2 off the seed.
         const integrity = getAnalysisIntegrity("a1")._unsafeUnwrap();
-        expect(present(integrity).chainHash).not.toBe("seedhash");
-        expect(present(integrity).signature).not.toBe("seedsig");
+        expect(present(integrity).chainHash).not.toBe(seedHash);
+        expect(present(integrity).signature).not.toBe(seedSig);
+        expect(await verifyAnalysisIntegrity("a1")).toEqual({ status: "valid" });
 
         resetSigningForTests(null);
         rmSync(tmpDir, { recursive: true, force: true });
@@ -1344,12 +1873,172 @@ describe("currentUserActor", () => {
     // read of the identity see a session that the later case never asked for.
     afterEach(() => rmSync(env.authPath, { force: true }));
 
-    test("a stored session with an email gives the user actor keyed by that email", () => {
+    test("a stored session derives an opaque hashed-sub user actor with zero email PII (R9)", () => {
+        const expectedHex = new Bun.CryptoHasher("sha256").update("auth0|1").digest("hex").slice(0, 16);
         writeStoredSession({ sub: "auth0|1", email: "ada@example.com", name: "Ada" });
-        expect(currentUserActor()).toEqual({ kind: "user", id: "ada@example.com", email: "ada@example.com" });
+        const actor = currentUserActor();
+        expect(actor).toEqual({ kind: "user", id: `u-${expectedHex}` });
+        expect("email" in actor).toBe(false);
+
+        // Changing the email for the same sub keeps the exact same opaque actor id.
+        writeStoredSession({ sub: "auth0|1", email: "ada-new@hospital.org", name: "Ada" });
+        expect(currentUserActor()).toEqual(actor);
+    });
+
+    test("an email-shaped enterprise SAML sub stays opaque and passes auditProvPhi natively without --deidentify (R9)", () => {
+        writeStoredSession({ sub: "samlp|okta|alice@hospital.org", email: "alice@hospital.org" });
+        const actor = currentUserActor();
+        expect(actor.kind).toBe("user");
+        if (actor.kind === "user") {
+            expect(actor.id.startsWith("u-")).toBe(true);
+            expect(isLowerHex(actor.id.slice(2), 16)).toBe(true);
+            expect(actor.id).not.toContain("alice");
+            expect(actor.id).not.toContain("@");
+            expect(actor.email).toBeUndefined();
+        }
+
+        const doc = freshDocument(analysis);
+        appendCreation(doc, "a1", actor);
+        const json = doc.unified().serialize("json");
+        expect(json).not.toContain("alice@hospital.org");
+        expect(json).not.toContain("inflexa:email");
+        const report = auditProvPhi(json)._unsafeUnwrap();
+        expect(report.passed).toBe(true);
+        expect(report.findings).toEqual([]);
+    });
+
+    test("a session missing sub falls back to anonymous even when email is present (R9)", () => {
+        writeStoredSession({ email: "ada@example.com", name: "Ada" });
+        expect(currentUserActor()).toEqual({ kind: "anonymous" });
     });
 
     test("no stored session gives the anonymous actor", () => {
         expect(currentUserActor()).toEqual({ kind: "anonymous" });
+    });
+});
+
+describe("getAnalysisProvenance & getAnalysisIntegrity materialization (R4, R7)", () => {
+    beforeEach(() => {
+        freshDb();
+        insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis(analysis);
+    });
+
+    test("handles unknown ids, empty analyses, and unsigned legacy fallback", () => {
+        expect(getAnalysisProvenance("ghost")._unsafeUnwrap()).toBeNull();
+        expect(getAnalysisIntegrity("ghost")._unsafeUnwrap()).toBeNull();
+
+        expect(getAnalysisProvenance("a1")._unsafeUnwrap()).toBeNull();
+        expect(getAnalysisIntegrity("a1")._unsafeUnwrap()).toEqual({
+            provenance: null,
+            prevChainHash: null,
+            chainHash: null,
+            signature: null,
+        });
+
+        db()._unsafeUnwrap().run(`UPDATE analyses SET provenance = '{"prefix":{}}' WHERE id = 'a1'`);
+        expect(getAnalysisProvenance("a1")._unsafeUnwrap()).toBe('{"prefix":{}}');
+        expect(getAnalysisIntegrity("a1")._unsafeUnwrap()).toEqual({
+            provenance: '{"prefix":{}}',
+            prevChainHash: null,
+            chainHash: null,
+            signature: null,
+        });
+    });
+
+    test("materializes multi-link delta chains byte-identically to monolithic recording", async () => {
+        let actionCounter = 0;
+        const fixedNow = (): Date => new Date("2026-12-18T10:00:00.000Z");
+        const modelA = createProvDocumentModel({ mintActionId: () => `act-${++actionCounter}`, now: fixedNow });
+        let monoCounter = 0;
+        const modelB = createProvDocumentModel({ mintActionId: () => `act-${++monoCounter}`, now: fixedNow });
+
+        const actor = { kind: "user" as const, id: "u-0123456789abcdef" };
+        const subject = { analysisId: "a1", name: "a1", slug: "a1" };
+        const events: ProvEvent[] = [
+            { type: "analysis_created", analysisId: "a1", actor },
+            { type: "run_started", analysisId: "a1", actor, run: { runId: "run-1", planSummary: "QC", startedAtMs: 1_700_000_000_000 } },
+            {
+                type: "step_completed",
+                analysisId: "a1",
+                actor,
+                model: "anthropic/claude-opus-4-8",
+                outcome: { runId: "run-1", stepId: "s1", status: "completed", completedAtMs: 1_700_000_005_000, durationMs: 5000 },
+            },
+            {
+                type: "run_completed",
+                analysisId: "a1",
+                actor,
+                outcome: { runId: "run-1", status: "completed", completedAtMs: 1_700_000_010_000, durationMs: 10000 },
+            },
+        ];
+
+        const monoDoc = modelB.freshDocument(subject);
+        for (const ev of events) applyProvEvent(modelB, monoDoc, ev);
+        const expectedJson = monoDoc.unified(PROV_UNIFY_OPTIONS).serialize("json");
+
+        const seen = seedProvSeenState("a1", [])._unsafeUnwrap();
+        const deltas = events.map((ev) => applyProvEventDelta(modelA, seen, ev, subject)._unsafeUnwrap());
+        const batch1 = mergeProvChunks(deltas.slice(0, 2))._unsafeUnwrap();
+        const h1 = (await computeChainHash(null, batch1))._unsafeUnwrap();
+        commitProvenanceChainLink({
+            seq: 1,
+            createdAt: 100,
+            payloadJson: batch1,
+            prevChainHash: null,
+            chainHash: h1,
+            signature: "sig-1",
+            analysisId: "a1",
+            maxPendingId: null,
+        })._unsafeUnwrap();
+
+        const batch2 = mergeProvChunks(deltas.slice(2, 4))._unsafeUnwrap();
+        const h2 = (await computeChainHash(h1, batch2))._unsafeUnwrap();
+        commitProvenanceChainLink({
+            seq: 2,
+            createdAt: 200,
+            payloadJson: batch2,
+            prevChainHash: h1,
+            chainHash: h2,
+            signature: "sig-2",
+            analysisId: "a1",
+            maxPendingId: null,
+        })._unsafeUnwrap();
+
+        expect(getAnalysisProvenance("a1")._unsafeUnwrap()).toBe(expectedJson);
+        expect(getAnalysisIntegrity("a1")._unsafeUnwrap()).toEqual({
+            provenance: expectedJson,
+            prevChainHash: h1,
+            chainHash: h2,
+            signature: "sig-2",
+        });
+    });
+
+    test("corrupt chunk, corrupt legacy row, unsealed spool, and eviction fail closed with distinct errors (R4, R6, R7)", () => {
+        // Corrupt unsigned legacy row fails closed.
+        db()._unsafeUnwrap().run(`UPDATE analyses SET provenance = '[]' WHERE id = 'a1'`);
+        expect(getAnalysisProvenance("a1")._unsafeUnwrapErr()).toMatchObject({ type: "corrupt" });
+        evictAnalysisProvenanceState("a1");
+
+        // Clean unsigned legacy row + unsealed pending spool fails closed with `unsealed`.
+        db()._unsafeUnwrap().run(`UPDATE analyses SET provenance = '{"prefix":{}}' WHERE id = 'a1'`);
+        appendPendingProvenanceEvent("a1", '{"prefix":{}}')._unsafeUnwrap();
+        expect(getAnalysisProvenance("a1")._unsafeUnwrapErr()).toMatchObject({ type: "unsealed", pendingCount: 1 });
+        db()._unsafeUnwrap().run(`DELETE FROM provenance_pending_events WHERE analysis_id = 'a1'`);
+        db()._unsafeUnwrap().run(`UPDATE analyses SET provenance = NULL WHERE id = 'a1'`);
+
+        // Corrupt chunk in provenance_chain fails closed with `corrupt`.
+        commitProvenanceChainLink({
+            seq: 1,
+            payloadJson: "{not-valid-json",
+            prevChainHash: null,
+            chainHash: "h1",
+            signature: "s1",
+            analysisId: "a1",
+            maxPendingId: null,
+        })._unsafeUnwrap();
+
+        expect(getAnalysisProvenance("a1")._unsafeUnwrapErr()).toMatchObject({ type: "corrupt" });
+        expect(getAnalysisIntegrity("a1")._unsafeUnwrapErr()).toMatchObject({ type: "corrupt" });
     });
 });

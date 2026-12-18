@@ -11,7 +11,7 @@ import type {
     SessionProvenanceEvent,
 } from "@inflexa-ai/harness";
 
-import { getAnalysisProvenance } from "../../db/primary_query.ts";
+import { getAnalysisProvenance } from "../prov/document.ts";
 import { Bus } from "../../lib/bus.ts";
 import { getLogger } from "../../lib/log.ts";
 import type {
@@ -29,7 +29,8 @@ import type {
     ProvUsedInputRef,
 } from "../../types/prov.ts";
 import { provModel } from "../prov/document.ts";
-import { currentUserActor, flushProvenanceAsync, systemActor } from "../prov/prov.ts";
+import { currentUserActor, systemActor } from "../prov/actor.ts";
+import { flushProvenanceAsync } from "../prov/prov.ts";
 import { buildAttestation } from "../prov/verify.ts";
 import { messageOf } from "../../lib/cause.ts";
 
@@ -239,8 +240,9 @@ function callOf(producer: Extract<CollectorProducer, { type: "file_tool" }>): Pr
  *  1. The harness's post-step pipeline fails a step ONLY when `failedCount > 0`
  *     (`execution/post-step-pipeline.ts`). So a hash-less entry OR a hash-less input ref reported in
  *     `failed` will fail the step — which is intended (fail-fast attestation), because reconcile
- *     rehashes entries and `fillInputHashesFromDisk` attests every input, so a missing hash is an
- *     upstream defect that must surface, not be papered over with a sentinel.
+ *     rehashes surviving entries and `fillInputHashesFromDisk` drops unattestable inputs (throwing
+ *     only on real stat/hash/DB faults), guaranteeing every surviving tracked input carries a
+ *     content hash; a missing hash past that boundary is an upstream defect that must surface.
  *  2. The harness writes each `registered[].externalId` back onto its `cortex_artifacts` row keyed
  *     by `registered[].path`, and it only matches rows it upserted under the analysis-scoped path
  *     `runs/{runId}/{stepId}/…` (`execution/artifact-registration.ts`). The manifest entries arrive
@@ -387,12 +389,13 @@ export function createBusArtifactRegistry(model: ProvModelId): ArtifactRegistry 
 
             const path = readPath(ref, input.resourceId);
 
-            // `fillInputHashesFromDisk` fails the step on an unattestable input, so a hash-less ref
-            // here is an upstream defect — fail registration rather than record a non-attested read.
+            // `fillInputHashesFromDisk` drops unattestable inputs (throwing only on real stat/hash/DB
+            // faults), so every surviving tracked input carries a content hash; a hash-less ref here
+            // is an upstream defect — fail registration rather than record a non-attested read.
             if (!ref.hash) {
                 failed.push({
                     path,
-                    error: `missing content hash for input ${path} — fillInputHashesFromDisk attests every input upstream, so its absence is an upstream defect`,
+                    error: `missing content hash for input ${path} — fillInputHashesFromDisk drops unattestable inputs so every surviving input carries a hash`,
                 });
                 continue;
             }
@@ -699,13 +702,14 @@ export function createSessionEmit(sessionModel: ReportSessionModel): (event: Ses
  * the acts of the session that asks for it. The drain closes that window, and it costs one flush for
  * each preview.
  *
- * The read goes to the stored column, and not through `serializeProvenance`. That helper seeds a
- * fresh document when the column is unset, and it then gives bytes that no signature covers. A
- * document with no proof must not reach a page.
+ * The read goes through `getAnalysisProvenance` over the validated append-only chain (refusing
+ * quarantined, rolled-back, corrupt, or unsealed histories), not through `serializeProvenance`
+ * which seeds an unrecorded document when nothing is stored yet. A document with no proof must not
+ * reach a page.
  *
- * Absence is a normal result and never an error: a vanished analysis row, an analysis whose column
- * is still null, and a failed attestation build all give nothing, and the page then renders with no
- * provenance asset. The last of the three is a fault, thus it also reaches the log.
+ * Absence is a normal result and never an error: a vanished analysis row, an analysis with no
+ * recorded provenance yet, a corrupt/unsealed chain, and a failed attestation build all give
+ * nothing, and the page then renders with no provenance asset. Faults also reach the log.
  */
 export async function readProvenanceExport(analysisId: string): Promise<ProvenanceExport | undefined> {
     await flushProvenanceAsync();
@@ -713,7 +717,10 @@ export async function readProvenanceExport(analysisId: string): Promise<Provenan
     const document = getAnalysisProvenance(analysisId).match(
         (json) => json,
         (e) => {
-            log.error({ analysisId, err: e.type, cause: e.cause }, "failed to read the stored provenance; the page gets none");
+            log.error(
+                { analysisId, err: e.type, detail: "detail" in e ? e.detail : undefined, cause: "cause" in e ? e.cause : undefined },
+                "failed to read the stored provenance; the page gets none",
+            );
             return null;
         },
     );
