@@ -178,6 +178,7 @@ describe("a rerun of an execute_analysis call", () => {
             expect(runId).toBe(callRunId(`${wfId}:call-2`));
             const { rows } = await rig.pool.query<{ status: string }>("SELECT status FROM cortex_runs WHERE run_id = $1", [runId]);
             expect(rows.map((row) => row.status)).toEqual(["running"]);
+            expect(await DBOS.retrieveWorkflow<ExecuteAnalysisResult>(runId).getResult()).toMatchObject({ runId, status: "completed" });
             expect(runStarts.filter((started) => started === runId)).toEqual([runId]);
         } finally {
             Reflect.set(client, "enqueue", enqueue);
