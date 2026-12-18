@@ -9,6 +9,7 @@ import type { LanguageModelMiddleware, ModelMessage, UIMessageStreamWriter } fro
 
 import { scopeRefusal } from "../auth/scope.js";
 import { analysisScopeOf, type RequestSession, type Scope } from "../auth/types.js";
+import type { TurnReference } from "../contracts/turn-references.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
 import type { TokenUsageRollup } from "../contracts/usage.js";
 import { type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
@@ -43,6 +44,7 @@ import { instancesOf, runAgentsOfThread } from "../state/agent-instances.js";
 import { renderRoster } from "../agents/instances.js";
 import type { AskGateway } from "../tools/approval/gateway.js";
 import { assembleMessages, contextRecordsFor, type AssembledMessages } from "./message-assembly.js";
+import { sanitizeTurnReferences } from "./turn-references.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 import { bindSessionEmit, type ProvenanceSeam } from "../provenance/seam.js";
@@ -73,6 +75,8 @@ export type PrepareChatTurnParams = {
     readonly analysisId: string;
     readonly threadId: string;
     readonly userInput: string;
+    /** Optional typed references attached to this turn apart from `userInput`. */
+    readonly references?: readonly TurnReference[];
 };
 
 /** Why an open refuses the scope of its session, or `undefined` for a scope that it takes. */
@@ -93,9 +97,12 @@ export type PrepareChatTurnResult =
           readonly model: string | null;
           /** The time of the last stored row of the thread, in epoch milliseconds. `null`: the thread has no row. */
           readonly lastActivityAt: number | null;
+          /** Sanitized typed references attached to this turn, when non-empty. */
+          readonly references?: readonly TurnReference[];
       } & AssembledMessages)
     | { readonly kind: "not_found" }
-    | { readonly kind: "not_thread_owner" };
+    | { readonly kind: "not_thread_owner" }
+    | { readonly kind: "invalid_references"; readonly reason: string };
 
 /**
  * A prepared turn: the type of its thread, the view of the thread, and the opening. `opening` holds the messages that
@@ -109,6 +116,9 @@ export type PreparedChatTurn = Extract<PrepareChatTurnResult, { kind: "ok" }> & 
  * inside {@link assembleMessages} (applied once to the new user input only).
  */
 export async function prepareChatTurn(deps: PrepareChatTurnDeps, params: PrepareChatTurnParams, session: ChatTurnSession): Promise<PrepareChatTurnResult> {
+    const checkedRefs = sanitizeTurnReferences(params.references);
+    if (checkedRefs.isErr()) return { kind: "invalid_references", reason: checkedRefs.error };
+    const references = checkedRefs.value;
     const opened = await openThread(deps, params, session);
     if (opened.kind !== "ok") return opened;
     const { pool } = deps;
@@ -122,13 +132,21 @@ export async function prepareChatTurn(deps: PrepareChatTurnDeps, params: Prepare
         userId: session.identity.user,
         orgId,
         userInput,
+        references,
         ...(await readTurnContext(deps, session, threadId)),
         history: createThreadHistory(pool),
         memory,
         logger: deps.logger,
     });
 
-    return { kind: "ok", threadType: opened.threadType, model: opened.model, lastActivityAt: await readLastActivityAt(pool, threadId), ...assembled };
+    return {
+        kind: "ok",
+        threadType: opened.threadType,
+        model: opened.model,
+        lastActivityAt: await readLastActivityAt(pool, threadId),
+        references,
+        ...assembled,
+    };
 }
 
 /** The time of the last stored row of a thread, in epoch milliseconds. `null`: the thread has no row. */
@@ -267,7 +285,9 @@ export type ChatTurnRefusal =
     /** The message id of the open names a message of a different thread, or a message with a different text. */
     | { readonly kind: "message_id_in_use" }
     /** The scope of the session is not an analysis scope of the analysis of the open, or it holds an id that the harness refuses. */
-    | { readonly kind: "scope_refused"; readonly reason: string };
+    | { readonly kind: "scope_refused"; readonly reason: string }
+    /** Attached `references` failed schema, bounds, or identity-field validation before any row was written. */
+    | { readonly kind: "invalid_references"; readonly reason: string };
 
 export type ChatTurnRan = {
     readonly kind: "ran";

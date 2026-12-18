@@ -422,6 +422,14 @@ export function runStepDir(runId: string, stepId: string): string {
     return `runs/${runId}/${stepId}`;
 }
 
+/**
+ * The run that holds the files of a step: the run that a retry reused the step from, else `runId`. A step id is model
+ * text, thus the lookup takes only an own key: `constructor` names no run.
+ */
+export function stepRunId(reusedStepRunById: Readonly<Record<string, string>> | undefined, stepId: string, runId: string): string {
+    return reusedStepRunById !== undefined && Object.hasOwn(reusedStepRunById, stepId) ? (reusedStepRunById[stepId] ?? runId) : runId;
+}
+
 /** Report output directory, workspace-root-relative. */
 export function reportDir(reportId: string): string {
     assertSafeId(reportId, "reportId");

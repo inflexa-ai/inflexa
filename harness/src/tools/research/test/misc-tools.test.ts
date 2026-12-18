@@ -191,13 +191,18 @@ describe("inspectRun (dependency-bearing factory)", () => {
     function poolForRunDetail(
         run: Record<string, unknown>,
         steps: Array<Record<string, unknown>>,
-        summaries: Array<{ source_step: string; path: string }> = [],
+        summaries: Array<{ source_step: string; path: string; source_run?: string }> = [],
     ): InspectRunQuerier {
         return {
             query: (queryOrConfig) => {
                 const text = typeof queryOrConfig === "string" ? queryOrConfig : queryOrConfig.text;
                 if (text.includes("cortex_step_executions")) return Promise.resolve({ rows: steps, rowCount: steps.length });
-                if (text.includes("cortex_artifacts")) return Promise.resolve({ rows: summaries, rowCount: summaries.length });
+                if (text.includes("cortex_artifacts")) {
+                    // A summary with no run answers the query of each run.
+                    const runId: unknown = typeof queryOrConfig === "string" ? undefined : queryOrConfig.values?.[1];
+                    const rows = summaries.filter((row) => row.source_run === undefined || row.source_run === runId);
+                    return Promise.resolve({ rows, rowCount: rows.length });
+                }
                 return Promise.resolve({ rows: [run], rowCount: 1 });
             },
         };
@@ -218,6 +223,26 @@ describe("inspectRun (dependency-bearing factory)", () => {
         expect(result.steps.map((step) => [step.stepId, step.summaryPath, step.outputDir])).toEqual([
             ["T1S1", "runs/run-1/T1S1/output/summary.md", "runs/run-1/T1S1/work"],
             ["T1S2", "runs/run-1/T1S2/summary.md", "runs/run-1/T1S2/work"],
+        ]);
+    });
+
+    it("gives the output location and the summary of a reused step in the run that ran it", async () => {
+        const pool = poolForRunDetail(
+            runRow({ run_id: "run-2" }),
+            [stepRow({ run_id: "run-2", step_id: "T1S1", reused_from_run_id: "run-1" }), stepRow({ run_id: "run-2", step_id: "T1S2" })],
+            [
+                { source_step: "T1S1", path: "runs/run-1/T1S1/summary.md", source_run: "run-1" },
+                { source_step: "T1S2", path: "runs/run-2/T1S2/summary.md", source_run: "run-2" },
+            ],
+        );
+        const { ctx } = makeToolContext();
+
+        const result = (await createInspectRunTool(pool).execute({ runId: "run-2" }, ctx))._unsafeUnwrap();
+        if (!("steps" in result)) throw new Error("expected the run variant");
+
+        expect(result.steps.map((step) => [step.stepId, step.summaryPath, step.outputDir])).toEqual([
+            ["T1S1", "runs/run-1/T1S1/summary.md", "runs/run-1/T1S1/work"],
+            ["T1S2", "runs/run-2/T1S2/summary.md", "runs/run-2/T1S2/work"],
         ]);
     });
 

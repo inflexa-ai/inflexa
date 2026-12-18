@@ -68,6 +68,8 @@ export { launchPlanRun } from "./tools/execute-analysis.js";
 export type { LaunchPlanRunDeps, LaunchPlanRunInput, LaunchPlanRunRefusal, PlanLaunch } from "./tools/execute-analysis.js";
 export { approvePlan } from "./app/approve-plan.js";
 export type { ApprovePlanDeps, ApprovePlanInput, ApprovePlanRefusal, PlanApproval } from "./app/approve-plan.js";
+export { retryRun } from "./app/retry-run.js";
+export type { RetryRunDeps, RetryRunInput, RetryRunRefusal, RunRetry } from "./app/retry-run.js";
 // The outcome of the report-session anchor operation. `ConversationAgentDeps`
 // names it, thus an embedder cannot type that dep without this name.
 export type { EnsureSessionStateResult } from "./app/report-session-runtime.js";
@@ -670,6 +672,32 @@ export type { ChatPartType, PartDescriptor, PartEmitter, PartConsumer } from "./
 // persisted `url` before it fetches, so the rule lives in one place for both sides.
 export { parseStructureUrl, alphafoldEntryUrl, alphafoldPredictionUrl } from "./contracts/structure-source.js";
 export type { StructureSource, StructureFormat } from "./contracts/structure-source.js";
+export {
+    MAX_TURN_REFERENCES,
+    MAX_REFERENCE_SELECTION_ITEMS,
+    MAX_REFERENCE_PATH_CHARS,
+    MAX_REFERENCE_ID_CHARS,
+    MAX_REFERENCE_TEXT_CHARS,
+    MAX_REFERENCE_COLUMN_CHARS,
+    MAX_TURN_REFERENCES_PROMPT_CHARS,
+    FileRowRangeSchema,
+    FileSelectionSchema,
+    FileTurnReferenceSchema,
+    RunTurnReferenceSchema,
+    StepTurnReferenceSchema,
+    FindingTurnReferenceSchema,
+    TurnReferenceSchema,
+    TurnReferencesSchema,
+} from "./contracts/turn-references.js";
+export type {
+    FileRowRange,
+    FileSelection,
+    FileTurnReference,
+    RunTurnReference,
+    StepTurnReference,
+    FindingTurnReference,
+    TurnReference,
+} from "./contracts/turn-references.js";
 
 // Embedder runtime surface — what a same-process host needs to run durable
 // workflows itself: the DBOS lifecycle, per-workflow registration + triggers,

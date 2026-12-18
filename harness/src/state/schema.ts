@@ -91,6 +91,7 @@ export const CortexRunRowSchema = z.object({
     parts: z.array(z.json()).nullable(),
     mandateId: z.string().nullable(), // oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
     planId: z.string().nullable(),
+    retriedFromRunId: z.string().nullable(),
     userId: z.string().nullable(),
 });
 export type CortexRunRow = z.infer<typeof CortexRunRowSchema>;
@@ -136,6 +137,8 @@ export const StepExecutionRowSchema = z.object({
     agentName: z.string().nullable().default(null),
     /** The SHA-256 hash of the prompt that the step ran on; null on a row from before the agent catalog. */
     promptHash: z.string().nullable().default(null),
+    /** The run that ran the step, when this run reused its result instead of running it; null for a step that this run ran. */
+    reusedFromRunId: z.string().nullable().default(null),
 });
 export type StepExecutionRow = z.infer<typeof StepExecutionRowSchema>;
 

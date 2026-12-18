@@ -2,10 +2,12 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { insertRun } from "../runs.js";
 import {
     cancelRunningStepExecutions,
     countStepsByRuns,
     insertStepExecution,
+    queryReusedStepRuns,
     queryStepsByRun,
     seedStepExecutions,
     updateStepExecution,
@@ -145,6 +147,70 @@ describe("step-executions: pending seeding", () => {
 
         const ids = (await queryStepsByRun(pool, "run-order"))._unsafeUnwrap().map((r) => r.stepId);
         expect(ids).toEqual(["s5", "s2", "s3", "s9"]);
+    });
+
+    it("seeds a reused row completed with the run that ran it, and each other row pending with no such run", async () => {
+        (await insertRun(pool, { runId: "run-source", analysisId: "analysis-1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
+        const rows = [
+            { runId: "run-reuse", stepId: "s1", analysisId: "analysis-1", wave: 0, agentId: "analyst", reusedFromRunId: "run-source" },
+            ...seedRows("run-reuse", ["s2"], 0),
+            ...seedRows("run-reuse", ["s3"], 1),
+        ];
+        (await seedStepExecutions(pool, rows))._unsafeUnwrap();
+
+        const read = (await queryStepsByRun(pool, "run-reuse"))._unsafeUnwrap();
+        expect(read.map((r) => [r.stepId, r.status, r.reusedFromRunId])).toEqual([
+            ["s1", "completed", "run-source"],
+            ["s2", "pending", null],
+            ["s3", "pending", null],
+        ]);
+    });
+
+    it("changes nothing when the same mixed seed runs again", async () => {
+        (await insertRun(pool, { runId: "run-source-2", analysisId: "analysis-1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
+        const rows = [
+            { runId: "run-reuse-2", stepId: "s1", analysisId: "analysis-1", wave: 0, agentId: "analyst", reusedFromRunId: "run-source-2" },
+            ...seedRows("run-reuse-2", ["s2"], 0),
+        ];
+        (await seedStepExecutions(pool, rows))._unsafeUnwrap();
+        await seedRunning(pool, "run-reuse-2", "s2");
+        const before = (await queryStepsByRun(pool, "run-reuse-2"))._unsafeUnwrap();
+        expect(before.map((r) => [r.stepId, r.status, r.reusedFromRunId])).toEqual([
+            ["s2", "running", null],
+            ["s1", "completed", "run-source-2"],
+        ]);
+
+        (await seedStepExecutions(pool, rows))._unsafeUnwrap();
+
+        expect((await queryStepsByRun(pool, "run-reuse-2"))._unsafeUnwrap()).toEqual(before);
+    });
+
+    it("gives the run that ran each reused step of a run, and no fresh step", async () => {
+        (await insertRun(pool, { runId: "run-source-3", analysisId: "analysis-1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
+        const rows = [
+            { runId: "run-reuse-3", stepId: "s1", analysisId: "analysis-1", wave: 0, agentId: "analyst", reusedFromRunId: "run-source-3" },
+            ...seedRows("run-reuse-3", ["s2"], 0),
+        ];
+        (await seedStepExecutions(pool, rows))._unsafeUnwrap();
+
+        expect((await queryReusedStepRuns(pool, "run-reuse-3"))._unsafeUnwrap()).toEqual({ s1: "run-source-3" });
+    });
+
+    it("keeps a step id such as __proto__ as an own key", async () => {
+        (await insertRun(pool, { runId: "run-source-4", analysisId: "analysis-1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
+        const row = { runId: "run-reuse-4", stepId: "__proto__", analysisId: "analysis-1", wave: 0, agentId: "analyst", reusedFromRunId: "run-source-4" };
+        (await seedStepExecutions(pool, [row]))._unsafeUnwrap();
+
+        const reused = (await queryReusedStepRuns(pool, "run-reuse-4"))._unsafeUnwrap();
+        expect(Object.hasOwn(reused, "__proto__")).toBe(true);
+        expect(Object.hasOwn(reused, "toString")).toBe(false);
+    });
+
+    it("gives an empty record for a run with no reused step", async () => {
+        (await seedStepExecutions(pool, seedRows("run-fresh", ["s1", "s2"])))._unsafeUnwrap();
+
+        expect((await queryReusedStepRuns(pool, "run-fresh"))._unsafeUnwrap()).toEqual({});
+        expect((await queryReusedStepRuns(pool, "run-unknown"))._unsafeUnwrap()).toEqual({});
     });
 
     it("no-ops on an empty seed", async () => {

@@ -4328,4 +4328,53 @@ describe("start_agent with a planner in a chat turn workflow", () => {
             await again.stop();
         }
     });
+
+    it("validates typed references at open, enforces resend idempotency on references, and streams/replays them", async () => {
+        await seedAnalysis();
+        const scripted = scriptedModel([reply([text("Analyzed.")])]);
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "project-1", threadId } });
+
+        // Invalid references refused before any thread row exists.
+        const bad = await turns.open(session, {
+            analysisId: ANALYSIS,
+            threadId,
+            messageId: `msg-bad-${rig.nextWorkflowId()}`,
+            userInput: "Check this",
+            references: [{ kind: "file", path: "/a1/de.csv", selection: { rows: [{ from: 10, to: 5 }] } }],
+        });
+        expect(bad.kind).toBe("invalid_references");
+        expect((await createThreadStore(rig.pool).getThread(threadId))._unsafeUnwrap()).toBeNull();
+
+        // Valid references start the turn; identical resend is idempotent; mismatched references return message_id_in_use.
+        const messageId = `msg-refs-${rig.nextWorkflowId()}`;
+        const refA = [{ kind: "file" as const, path: "/analysis-wf/de.csv", selection: { columns: ["padj"] } }];
+        const refB = [{ kind: "file" as const, path: "/analysis-wf/other.csv" }];
+
+        const first = await turns.open(session, { analysisId: ANALYSIS, threadId, messageId, userInput: "Check padj", references: refA });
+        expect(first.kind).toBe("started");
+        if (first.kind !== "started") throw new Error("expected started");
+
+        const sameResend = await turns.open(session, { analysisId: ANALYSIS, threadId, messageId, userInput: "Check padj", references: refA });
+        expect(sameResend.kind).toBe("started");
+        if (sameResend.kind === "started") expect(sameResend.turnId).toBe(first.turnId);
+
+        const diffResend = await turns.open(session, { analysisId: ANALYSIS, threadId, messageId, userInput: "Check padj", references: refB });
+        expect(diffResend).toEqual({ kind: "message_id_in_use" });
+
+        const frames: ChatFrame[] = [];
+        for await (const frame of turns.read(first.turnId)) frames.push(frame);
+        const end = await turns.outcome(first.turnId);
+        expect(end?.status).toBe("done");
+
+        const userStart = frames.find((f) => f.type === "message-start" && f.role === "user");
+        expect(userStart).toBeDefined();
+        if (userStart === undefined) throw new Error("expected user message-start");
+        expect(userStart.references).toEqual(refA);
+
+        const page = (await createThreadHistory(rig.pool).loadPage(threadId, { limit: 20 }))._unsafeUnwrap();
+        const replayed = await storedMessagesToChat(page.turns.flat());
+        expect(replayed.find((m) => m.role === "user")?.references).toEqual(refA);
+    });
 });

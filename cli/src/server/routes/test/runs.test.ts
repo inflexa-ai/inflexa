@@ -171,6 +171,7 @@ function runRow(overrides: Partial<CortexRunRow> & Pick<CortexRunRow, "runId" | 
         mandateId: null,
         planId: null,
         userId: null,
+        retriedFromRunId: null,
         ...overrides,
     };
 }
@@ -182,6 +183,7 @@ function stepRow(overrides: Partial<StepExecutionRow> & Pick<StepExecutionRow, "
         agentId: "bio",
         agentName: null,
         promptHash: null,
+        reusedFromRunId: null,
         status: "completed",
         startedAt: "2026-10-01T10:01:00.000Z",
         completedAt: "2026-10-01T10:02:00.000Z",

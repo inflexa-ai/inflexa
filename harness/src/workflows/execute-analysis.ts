@@ -210,6 +210,11 @@ export type ExecuteAnalysisInput = {
      */
     readonly runnerBrief?: RunnerBrief;
     /**
+     * The completed steps of the source run of a retry, each mapped to the run that ran it. The run dispatches none of
+     * them, and it reads their summaries, artifacts, and methods in the run of the map. Absent: the run runs each step.
+     */
+    readonly reusedStepRunById?: Readonly<Record<string, string>>;
+    /**
      * Durable `RunSession` minted at the async edge by `executePlan`.
      * Carries the run-authorization credential, identity, scope, and `runFrame.runId`.
      * DBOS replay reconstructs it from the serialized workflow input on
@@ -797,6 +802,7 @@ export async function gatherStepPackage(args: { input: ExecuteAnalysisInput; ste
     const upstream = await collectUpstreamHandoffs({
         analysisId,
         runId,
+        reusedStepRunById: input.reusedStepRunById,
         workspaceRoot,
         dependsOn: step.depends_on,
         agentByStepId: input.agentByStepId,
@@ -860,12 +866,13 @@ export type StepSeed = {
 async function collectUpstreamHandoffs(args: {
     analysisId: string;
     runId: string;
+    reusedStepRunById?: Readonly<Record<string, string>>;
     workspaceRoot: string;
     dependsOn: readonly string[];
     agentByStepId: Readonly<Record<string, string>>;
     pool: Querier & Connectable;
 }): Promise<UpstreamHandoff[]> {
-    const { analysisId, runId, workspaceRoot, dependsOn, agentByStepId, pool } = args;
+    const { analysisId, runId, reusedStepRunById, workspaceRoot, dependsOn, agentByStepId, pool } = args;
     if (dependsOn.length === 0) return [];
 
     const summaries = await loadStepSummariesFromDisk({
@@ -873,15 +880,16 @@ async function collectUpstreamHandoffs(args: {
         runId,
         completedSteps: dependsOn,
         agentByStepId,
+        reusedStepRunById,
     });
 
     const handoffs: UpstreamHandoff[] = [];
     for (const summary of summaries) {
-        const stepDir = runStepDir(runId, summary.stepId);
+        const stepDir = runStepDir(summary.runId, summary.stepId);
         // A dependency that ran before the work directory existed wrote its files and its summary in the step directory.
-        const [current] = stepSummaryPaths(runId, summary.stepId);
+        const [current] = stepSummaryPaths(summary.runId, summary.stepId);
         const workDir = summary.path === current ? `${stepDir}/${STEP_WORK_DIR}` : stepDir;
-        const artifacts = unwrapOrThrow(await queryStepArtifactPaths(pool, analysisId, runId, summary.stepId, MAX_UPSTREAM_ARTIFACTS));
+        const artifacts = unwrapOrThrow(await queryStepArtifactPaths(pool, analysisId, summary.runId, summary.stepId, MAX_UPSTREAM_ARTIFACTS));
         handoffs.push({
             stepId: summary.stepId,
             agentId: summary.agentId,
@@ -995,7 +1003,13 @@ async function putStepsEnded(
 ): Promise<{ readonly summaries: boolean }> {
     const { input, runId } = args;
     const workspaceRoot = await deps.resolveWorkspaceRoot(input.analysisId);
-    const summaries = await loadStepSummariesFromDisk({ workspaceRoot, runId, completedSteps: args.completed, agentByStepId: input.agentByStepId });
+    const summaries = await loadStepSummariesFromDisk({
+        workspaceRoot,
+        runId,
+        completedSteps: args.completed,
+        agentByStepId: input.agentByStepId,
+        reusedStepRunById: input.reusedStepRunById,
+    });
     const methods = unwrapOrThrow(
         await readRunMethods({
             pool: deps.pool,
@@ -1025,6 +1039,7 @@ async function putStepsEnded(
                 synthesis: args.synthesisEnabled,
                 adhoc: input.runMode === "adhoc",
                 summaries: summaries.length > 0,
+                reused: summaries.filter((summary) => summary.runId !== runId).map((summary) => `${summary.stepId} at ${summary.path}`),
                 methods: methodSourcesBlock(methods),
                 undelivered,
             },
@@ -1178,6 +1193,8 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
                 analysisId: input.analysisId,
                 wave: levels.get(step.id) ?? 0,
                 agentId: input.agentByStepId[step.id] ?? DEFAULT_EXECUTOR_ID,
+                reusedFromRunId:
+                    input.reusedStepRunById !== undefined && Object.hasOwn(input.reusedStepRunById, step.id) ? input.reusedStepRunById[step.id] : undefined,
             }));
             const synthesisRow = {
                 runId,
@@ -1217,7 +1234,7 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
     // Opening snapshot: every step pending. The scheduler's own map does not exist yet, and an
     // empty one yields exactly that — so a host has the run's full shape before the first dispatch
     // rather than learning the step list from whichever transition happens to land first.
-    observeRunGuarded(deps, buildRunObservation({ input, runId, status: "running", stepStates: new Map() }));
+    observeRunGuarded(deps, buildRunObservation({ input, runId, status: "running", stepStates: reusedStepStates(input) }));
 
     const detailed = await DBOS.patch(DAG_DETAIL_PATCH);
     const watchesSteps = await DBOS.patch(STEP_WATCH_PATCH);
@@ -1385,6 +1402,11 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
     return result;
 }
 
+/** The run state of each step that a retry reused: completed. Each other step is pending. */
+function reusedStepStates(input: Pick<ExecuteAnalysisInput, "reusedStepRunById">): StepRuntimeMap {
+    return new Map(Object.keys(input.reusedStepRunById ?? {}).map((stepId) => [stepId, { status: "completed" as const }]));
+}
+
 // ── (1) validateAndInit ───────────────────────────────────────────────
 
 type ValidateAndInitFresh = {
@@ -1488,7 +1510,8 @@ type SchedulerLoopOutcome = {
 async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopOutcome> {
     const { input, runId, workflowId, levels, deps, detailed, watchesSteps, synthesisEnabled, runAgent } = args;
 
-    const completed = new Set<string>();
+    // A step that a retry reused completed in an earlier run, thus the scheduler starts past it.
+    const completed = new Set<string>(Object.keys(input.reusedStepRunById ?? {}));
     const failed = new Set<string>();
     const canceled = new Set<string>();
     const inFlight = new Map<string, { stepId: string; handle: WorkflowHandle<SandboxStepResult> }>();
@@ -1502,7 +1525,7 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
 
     const stepRuntime: StepRuntimeMap = new Map();
     for (const step of input.steps) {
-        stepRuntime.set(step.id, { status: "pending" });
+        stepRuntime.set(step.id, { status: completed.has(step.id) ? "completed" : "pending" });
     }
 
     // Reverse adjacency over the static plan — who depends on whom.

@@ -22,10 +22,11 @@ import { unwrapOrThrow } from "../lib/result.js";
 import type { TurnStreamWriter } from "../loop/chat-stream.js";
 import { preemptMiddleware } from "../loop/preempt.js";
 import type { LoopInbox } from "../loop/run-loop.js";
-import { inboxItemMessage } from "../memory/ai-sdk-message-storage.js";
+import { contextRecordMessage, inboxItemMessage } from "../memory/ai-sdk-message-storage.js";
 import type { ConversationDisplayRecorder } from "../memory/conversation-display-recorder.js";
 import type { Connectable } from "../lib/db-result.js";
 import type { Querier } from "../state/db.js";
+import { formatTurnReferences, parseStoredTurnReferences } from "./turn-references.js";
 
 export type TurnInboxDeps = {
     readonly pool: Querier & Connectable;
@@ -65,14 +66,19 @@ export function createTurnInbox(deps: TurnInboxDeps): TurnInbox {
     const messagesOf = (items: readonly InboxItem[]): ModelMessage[] => {
         const shown = items.filter((item) => item.id !== deps.openingItemId);
         const byId = new Map(shown.map((item) => [item.id, item]));
-        return renderItems(deps.registry, shown).map((rendered) => {
+        return renderItems(deps.registry, shown).flatMap((rendered) => {
             const item = byId.get(rendered.itemId);
-            return inboxItemMessage({
+            const references = item !== undefined && !rendered.synthetic ? parseStoredTurnReferences(item.payload.references) : undefined;
+            const message = inboxItemMessage({
                 marker: { kind: rendered.kind, id: rendered.itemId, title: rendered.display.title, detail: rendered.display.detail },
                 text: rendered.text,
                 synthetic: rendered.synthetic,
                 author: item === undefined ? undefined : authorOf(item),
+                references,
             });
+            return references === undefined
+                ? [message]
+                : [message, contextRecordMessage("turn-references", formatTurnReferences(references), { inboxItemId: rendered.itemId })];
         });
     };
 

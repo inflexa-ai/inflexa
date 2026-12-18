@@ -58,6 +58,7 @@ import {
 import { ToolCallOutcomeSchema, ToolCallValueSchema } from "../contracts/schemas/chat-events.js";
 import type { ToolCallOutcome } from "../contracts/chat-events.js";
 import type { ChatMessage, MessagePart, ToolCallPart } from "../contracts/message.js";
+import { TurnReferencesSchema, type TurnReference } from "../contracts/turn-references.js";
 import type { Logger } from "../lib/logger.js";
 
 export const SUPPORTED_DISPLAY_SCHEMA_VERSION = 1;
@@ -96,6 +97,8 @@ export type ConversationDisplayMetadata = {
     author?: string;
     /** The item of the inbox that a notification shows. */
     notification?: { kind: string; itemId: string };
+    /** Typed references attached to a user message apart from its prose text. */
+    references?: TurnReference[];
 };
 
 export type ConversationUIMessage = UIMessage<ConversationDisplayMetadata, ConversationUIData>;
@@ -261,6 +264,7 @@ export async function parseStoredDisplayEnvelope(value: unknown, identity: strin
                     interrupted: z.boolean().optional(),
                     author: z.string().optional(),
                     notification: z.object({ kind: z.string(), itemId: z.string() }).optional(),
+                    references: TurnReferencesSchema.optional(),
                 })
                 .optional(),
         });
@@ -475,7 +479,8 @@ export function conversationUIToChatMessages(messages: readonly ConversationUIMe
                 }
             }
         }
-        if (parts.length === 0) continue;
+        const hasReferences = message.metadata?.references !== undefined && message.metadata.references.length > 0;
+        if (parts.length === 0 && !hasReferences) continue;
         const chat: ChatMessage = {
             id: message.id,
             role: message.role,
@@ -484,6 +489,7 @@ export function conversationUIToChatMessages(messages: readonly ConversationUIMe
         if (message.metadata?.interrupted) chat.interrupted = true;
         if (message.metadata?.author !== undefined) chat.author = message.metadata.author;
         if (message.metadata?.notification !== undefined) chat.notification = { ...message.metadata.notification };
+        if (hasReferences && message.metadata?.references !== undefined) chat.references = structuredClone(message.metadata.references);
         out.push(chat);
     }
     return out;

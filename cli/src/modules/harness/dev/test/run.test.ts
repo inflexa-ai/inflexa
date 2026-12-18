@@ -71,6 +71,7 @@ function runRow(overrides: Partial<CortexRunRow> = {}): CortexRunRow {
         mandateId: null,
         planId: "pln-abc12345",
         userId: null,
+        retriedFromRunId: null,
         ...overrides,
     };
 }

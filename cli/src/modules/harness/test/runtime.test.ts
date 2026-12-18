@@ -294,6 +294,7 @@ function recordingSeams(calls: string[]): BootSeams {
                     memory: createPostgresMemory({ pool: conversation.pool }),
                     // The offline boot approves no plan, thus the stand-in refuses every thread.
                     approvePlan: () => errAsync({ type: "thread_not_found" }),
+                    retryRun: () => errAsync({ type: "run_not_found", runId: "" }),
                     // The offline boot profiles no source.
                     triggerIndexRootProfile: () => errAsync({ kind: "launch_failed", cause: new Error("the offline boot profiles no source") }),
                     removeIndexRootProfiles: () => okAsync(undefined),

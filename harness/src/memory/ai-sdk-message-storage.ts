@@ -6,6 +6,7 @@ import { modelMessageSchema, type AssistantModelMessage, type ModelMessage, type
 import { isJSONValue, type JSONValue, type LanguageModelV4Prompt } from "@ai-sdk/provider";
 import type { ProviderOptions } from "@ai-sdk/provider-utils";
 import { z } from "zod";
+import { TurnReferencesSchema, type TurnReference } from "../contracts/turn-references.js";
 
 export const SUPPORTED_AI_SDK_MAJOR = 7;
 
@@ -78,7 +79,10 @@ export const MEMORY_SEEN_IDS_KEY = "memorySeenIds";
 /** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds the organization id whose preferences were rendered into a `memory-card`. */
 export const MEMORY_ORG_ID_KEY = "memoryOrgId";
 
-const CONTEXT_KINDS = ["analysis-context", "project-map", "agent-roster", "working-memory", "memory-card", "memory-delta"] as const;
+/** The {@link HARNESS_PROVIDER_NAMESPACE} key pairing a `turn-references` record with its inbox item id. */
+export const CONTEXT_INBOX_ITEM_ID_KEY = "inboxItemId";
+
+const CONTEXT_KINDS = ["turn-references", "analysis-context", "project-map", "agent-roster", "working-memory", "memory-card", "memory-delta"] as const;
 
 const ContextKindSchema = z.enum(CONTEXT_KINDS);
 
@@ -89,6 +93,7 @@ export type ContextRecordMeta = {
     readonly memoryCursor?: number;
     readonly seenEntryIds?: readonly string[];
     readonly memoryOrgId?: string;
+    readonly inboxItemId?: string;
 };
 
 /**
@@ -101,6 +106,7 @@ export function contextRecordMessage(kind: ContextKind, text: string, meta?: Con
     if (meta?.memoryCursor !== undefined) harness[MEMORY_CURSOR_KEY] = meta.memoryCursor;
     if (meta?.seenEntryIds !== undefined && meta.seenEntryIds.length > 0) harness[MEMORY_SEEN_IDS_KEY] = [...meta.seenEntryIds];
     if (meta?.memoryOrgId !== undefined && meta.memoryOrgId.trim().length > 0) harness[MEMORY_ORG_ID_KEY] = meta.memoryOrgId.trim();
+    if (meta?.inboxItemId !== undefined && meta.inboxItemId.length > 0) harness[CONTEXT_INBOX_ITEM_ID_KEY] = meta.inboxItemId;
     return {
         role: "user",
         content: text,
@@ -116,6 +122,7 @@ export function contextRecordOf(message: ModelMessage | LanguageModelV4Prompt[nu
           readonly memoryCursor?: number;
           readonly seenEntryIds?: readonly string[];
           readonly memoryOrgId?: string;
+          readonly inboxItemId?: string;
       }
     | undefined {
     const harness = message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE];
@@ -127,13 +134,16 @@ export function contextRecordOf(message: ModelMessage | LanguageModelV4Prompt[nu
     const parsedSeen = z.array(z.string()).safeParse(harness?.[MEMORY_SEEN_IDS_KEY]);
     const rawOrgId = harness?.[MEMORY_ORG_ID_KEY];
     const memoryOrgId = typeof rawOrgId === "string" && rawOrgId.trim().length > 0 ? rawOrgId.trim() : undefined;
-    const record: { kind: ContextKind; hash: string; memoryCursor?: number; seenEntryIds?: readonly string[]; memoryOrgId?: string } = {
+    const rawInboxItemId = harness?.[CONTEXT_INBOX_ITEM_ID_KEY];
+    const inboxItemId = typeof rawInboxItemId === "string" && rawInboxItemId.length > 0 ? rawInboxItemId : undefined;
+    const record: { kind: ContextKind; hash: string; memoryCursor?: number; seenEntryIds?: readonly string[]; memoryOrgId?: string; inboxItemId?: string } = {
         kind: kind.data,
         hash,
     };
     if (memoryCursor !== undefined) record.memoryCursor = memoryCursor;
     if (parsedSeen.success) record.seenEntryIds = parsedSeen.data;
     if (memoryOrgId !== undefined) record.memoryOrgId = memoryOrgId;
+    if (inboxItemId !== undefined) record.inboxItemId = inboxItemId;
     return record;
 }
 
@@ -257,6 +267,9 @@ export const INBOX_ITEM_KEY = "inboxItem";
 /** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds who sent a user message that a turn took after its opening. */
 export const MESSAGE_AUTHOR_KEY = "author";
 
+/** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds typed references attached to a user message taken from the inbox. */
+export const MESSAGE_REFERENCES_KEY = "references";
+
 const InboxItemMarkerSchema = z.object({ kind: z.string(), id: z.string(), title: z.string(), detail: z.string().optional() });
 
 /** The item of the inbox that a row renders, with the display descriptor of its kind. */
@@ -271,12 +284,14 @@ export function inboxItemMessage(item: {
     readonly text: string;
     readonly synthetic: boolean;
     readonly author?: string;
+    readonly references?: readonly TurnReference[];
 }): ModelMessage {
     const marker: Record<string, JSONValue> = { kind: item.marker.kind, id: item.marker.id, title: item.marker.title };
     if (item.marker.detail !== undefined) marker.detail = item.marker.detail;
     const harness: Record<string, JSONValue> = { [INBOX_ITEM_KEY]: marker };
     if (item.synthetic) harness[SYNTHETIC_MESSAGE_KEY] = true;
     if (item.author !== undefined) harness[MESSAGE_AUTHOR_KEY] = item.author;
+    if (item.references !== undefined && item.references.length > 0) harness[MESSAGE_REFERENCES_KEY] = structuredClone([...item.references]);
     return { role: "user", content: item.text, providerOptions: { [HARNESS_PROVIDER_NAMESPACE]: harness } };
 }
 
@@ -290,6 +305,14 @@ export function inboxItemOf(message: ModelMessage): InboxItemMarker | undefined 
 export function messageAuthorOf(message: ModelMessage): string | undefined {
     const author = message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE]?.[MESSAGE_AUTHOR_KEY];
     return typeof author === "string" ? author : undefined;
+}
+
+/** Typed references attached to a user message taken from the inbox, or `undefined` when absent. */
+export function messageReferencesOf(message: ModelMessage): TurnReference[] | undefined {
+    const raw = message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE]?.[MESSAGE_REFERENCES_KEY];
+    if (raw === undefined) return undefined;
+    const parsed = TurnReferencesSchema.safeParse(raw);
+    return parsed.success && parsed.data.length > 0 ? parsed.data : undefined;
 }
 
 /**

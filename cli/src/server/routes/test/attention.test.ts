@@ -453,6 +453,7 @@ describe("GET /api/v1/attention", () => {
                         mandateId: null,
                         planId: null,
                         userId: null,
+                        retriedFromRunId: null,
                     }),
             },
         );
