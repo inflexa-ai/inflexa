@@ -343,6 +343,15 @@ async function runNestedCall(
             } catch (error) {
                 finished = true;
                 state.untrackPending(invocationId);
+                state.observe({
+                    type: "tool-finished",
+                    source: state.source,
+                    toolUseId: invocationId,
+                    name: tool.id,
+                    outcome: "error",
+                    durationMs: Math.round(performance.now() - started),
+                    detail,
+                });
                 throw error;
             }
 
@@ -805,19 +814,29 @@ function buildRunScriptTool(
                 runFinish: (body) => {
                     const promise = body();
                     inFlightFinishes.add(promise);
-                    void promise.finally(() => inFlightFinishes.delete(promise));
+                    const cleanup = (): void => {
+                        inFlightFinishes.delete(promise);
+                    };
+                    void promise.then(cleanup, cleanup);
                     return promise;
                 },
                 finalizePending: async () => {
                     closing = true;
+                    const failures: unknown[] = [];
+                    const collect = (results: readonly PromiseSettledResult<void>[]): void => {
+                        for (const settledResult of results) {
+                            if (settledResult.status === "rejected") failures.push(settledResult.reason);
+                        }
+                    };
                     try {
                         const pending = [...pendingFinishes.values()];
                         pendingFinishes.clear();
-                        await Promise.all(pending.map((finalize) => finalize()));
-                        await Promise.all([...inFlightFinishes]);
+                        collect(await Promise.allSettled(pending.map((finalize) => finalize())));
+                        collect(await Promise.allSettled([...inFlightFinishes]));
                     } finally {
                         settled = true;
                     }
+                    if (failures.length > 0) throw failures[0];
                 },
                 snapshotCalls: () => compact(callsByIndex),
                 snapshotReads: () => compactFlat(readsByIndex),
