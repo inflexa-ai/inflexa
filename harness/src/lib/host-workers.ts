@@ -115,6 +115,9 @@ export const SCRIPT_WORKER_ROLE = "script";
 /** The message type a script worker emits after its VM thread finishes consuming one host message, keeping at most one in flight. */
 export const SCRIPT_WORKER_ACK = "script-worker:ack";
 
+/** Zod schema matching a script worker reply acknowledgement message. */
+export const ScriptWorkerAckSchema = z.object({ type: z.literal(SCRIPT_WORKER_ACK) });
+
 /**
  * The most bytes of the reply to one task, as the channel carries it. A decode worker refuses a larger answer as
  * `answer_too_large`, and the host refuses a larger message, thus the host holds at most this much of each slot from a

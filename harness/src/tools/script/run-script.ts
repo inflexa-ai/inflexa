@@ -26,7 +26,7 @@ import { z } from "zod";
 import type { ChatFrame, ChatPartFrame, EventSource } from "../../contracts/chat-events.js";
 import { createSubAgentActivityTracker } from "../../contracts/subagent-activity.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
-import { acquireScriptSlot, holdOpen, SCRIPT_VM_MEMORY_MIB, SCRIPT_WORKER_ACK, startScriptWorker } from "../../lib/host-workers.js";
+import { acquireScriptSlot, holdOpen, SCRIPT_VM_MEMORY_MIB, ScriptWorkerAckSchema, startScriptWorker } from "../../lib/host-workers.js";
 import { measureJson } from "../../lib/json-size.js";
 import { errorMessageOf, errorNameOf } from "../../lib/thrown.js";
 import type { Logger } from "../../lib/logger.js";
@@ -62,6 +62,16 @@ const SCRIPT_MEMORY_BYTES = SCRIPT_VM_MEMORY_MIB * 1024 * 1024;
  * it, thus the limit leaves room in its heap for both and for the work of the script.
  */
 export const NESTED_RESULT_LIMIT_CHARS = 32 * 1024 * 1024;
+
+/**
+ * The most concurrent nested tool calls of one script. Each slot stays held until the VM acknowledges consuming its
+ * reply, applying backpressure before tool allocation and `JSON.stringify` serialization.
+ */
+export const SCRIPT_CALL_SLOTS = 4;
+
+/** Safety ceilings on queued replies in the host launcher when driven without `callSlots` (leaves headroom for `describe`). */
+const MAX_PENDING_REPLIES = SCRIPT_CALL_SLOTS + 4;
+const MAX_PENDING_REPLY_CHARS = SCRIPT_CALL_SLOTS * NESTED_RESULT_LIMIT_CHARS + 1024 * 1024;
 
 /** The text of a result that reaches the model. A longer output keeps its head and its tail. */
 const MAX_RESULT_CHARS = 24_000;
@@ -237,87 +247,156 @@ function collectEffect(state: ScriptState, value: unknown): void {
  * The script gets the JSON of a result, and the JSON has no pictures. Thus a result with pictures is a failed call: the
  * script would otherwise read the result as complete.
  */
-function scriptToolOf(tool: Tool, schemas: ScriptSchemas, ctx: ToolContext, state: ScriptState, log: Logger, inCallContext: CallContext): CodemodeTool {
+type CallSlots = { readonly acquire: (signal: AbortSignal) => Promise<(() => void) | undefined> };
+
+/** Per-script bounded concurrency queue for nested tool calls, supporting abort while waiting. */
+function createCallSlots(width: number): CallSlots {
+    let inUse = 0;
+    const waiting: Array<() => void> = [];
+    return {
+        async acquire(signal) {
+            if (signal.aborted) return undefined;
+            if (inUse >= width) {
+                const granted = await new Promise<boolean>((resolve) => {
+                    const grant = (): void => {
+                        signal.removeEventListener("abort", leave);
+                        resolve(true);
+                    };
+                    const leave = (): void => {
+                        const at = waiting.indexOf(grant);
+                        if (at !== -1) waiting.splice(at, 1);
+                        resolve(false);
+                    };
+                    waiting.push(grant);
+                    signal.addEventListener("abort", leave, { once: true });
+                });
+                if (!granted) return undefined;
+            } else {
+                inUse += 1;
+            }
+            let freed = false;
+            return () => {
+                if (freed) return;
+                freed = true;
+                const next = waiting.shift();
+                if (next === undefined) inUse -= 1;
+                else next();
+            };
+        },
+    };
+}
+
+function scriptToolOf(
+    tool: Tool,
+    schemas: ScriptSchemas,
+    ctx: ToolContext,
+    state: ScriptState,
+    log: Logger,
+    inCallContext: CallContext,
+    callSlots: CallSlots,
+    holdSlotUntilReplyAck: (release: () => void) => void,
+): CodemodeTool {
     return {
         name: tool.id,
         description: tool.description,
         inputSchema: schemas.input,
         outputSchema: schemas.output,
-        execute: (args, options) => inCallContext(() => runNestedCall(tool, ctx, state, log, args, options.signal)),
+        execute: (args, options) => inCallContext(() => runNestedCall(tool, ctx, state, log, args, options.signal, callSlots, holdSlotUntilReplyAck)),
     };
 }
 
 /** Runs a function in the async context of the `run_script` call. See {@link createRunScriptTool}. */
 type CallContext = <R>(fn: () => R) => R;
 
-async function runNestedCall(tool: Tool, ctx: ToolContext, state: ScriptState, log: Logger, args: unknown, signal: AbortSignal): Promise<unknown> {
-    const invocationId = state.nextInvocationId();
-    const detail = computeDetail(tool, args, log);
-    let started = performance.now();
-    const startFrame = { type: "tool-started", source: state.source, toolUseId: invocationId, name: tool.id, detail } as const;
-    state.observe(startFrame);
-    await ctx.emit(startFrame);
-    const finish = async (outcome: "ok" | "error", finishedDetail: string | undefined, note?: string): Promise<void> => {
-        state.calls.push(note === undefined ? { tool: tool.id, ok: outcome === "ok" } : { tool: tool.id, ok: outcome === "ok", note });
-        const endFrame = {
-            type: "tool-finished",
-            source: state.source,
-            toolUseId: invocationId,
-            name: tool.id,
-            outcome,
-            durationMs: Math.round(performance.now() - started),
-            detail: finishedDetail,
-        } as const;
-        state.observe(endFrame);
-        await ctx.emit(endFrame);
-    };
+async function runNestedCall(
+    tool: Tool,
+    ctx: ToolContext,
+    state: ScriptState,
+    log: Logger,
+    args: unknown,
+    signal: AbortSignal,
+    callSlots: CallSlots,
+    holdSlotUntilReplyAck: (release: () => void) => void,
+): Promise<unknown> {
+    const callSignal = AbortSignal.any([ctx.signal, signal]);
+    const isAborted = (): boolean => callSignal.aborted;
+    const freeSlot = await callSlots.acquire(callSignal);
+    if (freeSlot === undefined || isAborted()) {
+        freeSlot?.();
+        throw new Error(`${tool.id}: the script ended before the call started`);
+    }
+    try {
+        const invocationId = state.nextInvocationId();
+        const detail = computeDetail(tool, args, log);
+        let started = performance.now();
+        const startFrame = { type: "tool-started", source: state.source, toolUseId: invocationId, name: tool.id, detail } as const;
+        state.observe(startFrame);
+        await ctx.emit(startFrame);
+        const finish = async (outcome: "ok" | "error", finishedDetail: string | undefined, note?: string): Promise<void> => {
+            state.calls.push(note === undefined ? { tool: tool.id, ok: outcome === "ok" } : { tool: tool.id, ok: outcome === "ok", note });
+            const endFrame = {
+                type: "tool-finished",
+                source: state.source,
+                toolUseId: invocationId,
+                name: tool.id,
+                outcome,
+                durationMs: Math.round(performance.now() - started),
+                detail: finishedDetail,
+            } as const;
+            state.observe(endFrame);
+            await ctx.emit(endFrame);
+        };
 
-    const parsed = tool.inputSchema.safeParse(args);
-    if (!parsed.success) {
-        await finish("error", detail);
-        throw new Error(`${tool.id}: ${issuesOf(parsed.error)}`);
-    }
-    const execute = (): ReturnType<Tool["execute"]> => {
-        started = performance.now();
-        return tool.execute(parsed.data, {
-            ...ctx,
-            invocationId,
-            signal: AbortSignal.any([ctx.signal, signal]),
-            script: { code: state.code },
-        });
-    };
-    const result = await (tool.concurrent === true ? execute() : ctx.callLock.run(execute));
-    if (result.isErr()) {
-        await finish("error", detail);
-        throw new Error(`${tool.id}: ${result.error.error}`);
-    }
-    if (readToolResultImages(result.value).length > 0) {
-        await finish("error", detail);
-        throw new Error(`${tool.id}: the result holds pictures, and a script cannot carry pictures. Call ${tool.id} directly, not from a script.`);
-    }
-    collectEffect(state, result.value);
-    if (tool.foldCallRecord !== undefined) {
-        const record = readToolCallRecord(result.value);
-        if (record !== undefined) state.nested.push({ tool: tool.id, record });
-    }
-    // The sandbox serializes the result for the VM. The measure bounds that text before it exists, and the value goes
-    // as it is: `JSON.stringify` drops the symbol keys of the loop.
-    const size = measureJson(result.value, NESTED_RESULT_LIMIT_CHARS);
-    if (size.kind !== "within") {
-        await finish("error", detail);
-        throw new Error(
-            size.kind === "over"
-                ? `${tool.id}: the result is more than ${String(NESTED_RESULT_LIMIT_CHARS / (1024 * 1024))} MiB of JSON, the most that a script receives from one call; ask the tool for less`
-                : `${tool.id}: the result has no JSON form: ${size.detail}`,
+        const parsed = tool.inputSchema.safeParse(args);
+        if (!parsed.success) {
+            await finish("error", detail);
+            throw new Error(`${tool.id}: ${issuesOf(parsed.error)}`);
+        }
+        const execute = (): ReturnType<Tool["execute"]> => {
+            started = performance.now();
+            return tool.execute(parsed.data, {
+                ...ctx,
+                invocationId,
+                signal: callSignal,
+                script: { code: state.code },
+            });
+        };
+        const result = await (tool.concurrent === true ? execute() : ctx.callLock.run(execute));
+        if (result.isErr()) {
+            await finish("error", detail);
+            throw new Error(`${tool.id}: ${result.error.error}`);
+        }
+        if (readToolResultImages(result.value).length > 0) {
+            await finish("error", detail);
+            throw new Error(`${tool.id}: the result holds pictures, and a script cannot carry pictures. Call ${tool.id} directly, not from a script.`);
+        }
+        collectEffect(state, result.value);
+        if (tool.foldCallRecord !== undefined) {
+            const record = readToolCallRecord(result.value);
+            if (record !== undefined) state.nested.push({ tool: tool.id, record });
+        }
+        // The sandbox serializes the result for the VM. The measure bounds that text before it exists, and the value goes
+        // as it is: `JSON.stringify` drops the symbol keys of the loop.
+        const size = measureJson(result.value, NESTED_RESULT_LIMIT_CHARS);
+        if (size.kind !== "within") {
+            await finish("error", detail);
+            throw new Error(
+                size.kind === "over"
+                    ? `${tool.id}: the result is more than ${String(NESTED_RESULT_LIMIT_CHARS / (1024 * 1024))} MiB of JSON, the most that a script receives from one call; ask the tool for less`
+                    : `${tool.id}: the result has no JSON form: ${size.detail}`,
+            );
+        }
+        const noted = NotedResultSchema.safeParse(result.value);
+        await finish(
+            "ok",
+            computeResultDetail(tool, parsed.data, result.value, log) ?? detail,
+            noted.success ? noted.data.note.slice(0, CALL_NOTE_CHARS) : undefined,
         );
+        return result.value;
+    } finally {
+        if (isAborted()) freeSlot();
+        else holdSlotUntilReplyAck(freeSlot);
     }
-    const noted = NotedResultSchema.safeParse(result.value);
-    await finish(
-        "ok",
-        computeResultDetail(tool, parsed.data, result.value, log) ?? detail,
-        noted.success ? noted.data.note.slice(0, CALL_NOTE_CHARS) : undefined,
-    );
-    return result.value;
 }
 
 /** The JSON schemas of a script tool as a script reads them. */
@@ -397,21 +476,35 @@ function descriptionOf(tools: readonly Tool[]): string {
 
 type VmLauncher = ConstructorParameters<typeof CodemodeSandboxBase>[1];
 
-const WorkerAckSchema = z.object({ type: z.literal(SCRIPT_WORKER_ACK) });
+type ScriptLaunchOpts = {
+    readonly signal?: AbortSignal;
+    readonly onReplyAck?: () => void;
+    readonly maxPendingReplies?: number;
+    readonly maxPendingReplyChars?: number;
+};
+
+const ReplyStringsSchema = z.looseObject({ payload: z.string().optional(), properties: z.string().optional() });
+
+function replyCharsOf(message: object): number {
+    const parsed = ReplyStringsSchema.safeParse(message);
+    if (!parsed.success) return 0;
+    return (parsed.data.payload?.length ?? 0) + (parsed.data.properties?.length ?? 0);
+}
 
 /**
  * The launcher of the VM of a script. It waits for a script slot of the process (`lib/host-workers.ts`), then it starts
  * a script worker, a child process with the V8 limits of a script worker as its own flags, and it sends the start data
- * of the VM with the bytes of its wasm module. The child relays each message to the VM in a thread of its own, keeping
- * at most one message in flight via `SCRIPT_WORKER_ACK`. A heap flag of the host does not reach the child, thus its
- * limits hold. The slot is free when the child exited, also when it never started. pi-codemode 1.4.0 starts its own
- * worker with no limits and with a synchronous capacity hook only, thus the harness owns the worker, with the same stop
- * and failures as the pi launcher. `stop()` ends the child with `SIGKILL`, thus the VM needs no interrupt flag: a
- * thread that spins in wasm can outlive `terminate()` on Bun, and no process outlives `SIGKILL`.
+ * of the VM with the bytes of its wasm module. The child relays each message to the VM in a thread of its own, and this
+ * launcher owns 1-in-flight reply gating via `SCRIPT_WORKER_ACK` alongside a safety ceiling on queued replies. A heap
+ * flag of the host does not reach the child, thus its limits hold. The slot is free when the child exited, also when it
+ * never started. pi-codemode 1.4.0 starts its own worker with no limits and with a synchronous capacity hook only, thus
+ * the harness owns the worker, with the same stop and failures as the pi launcher. `stop()` ends the child with
+ * `SIGKILL`, thus the VM needs no interrupt flag: a thread that spins in wasm can outlive `terminate()` on Bun, and no
+ * process outlives `SIGKILL`.
  */
 function scriptVmLauncher(
     runtime: ScriptRuntime,
-): (data: Parameters<VmLauncher>[0], events: Parameters<VmLauncher>[1], signal?: AbortSignal) => ReturnType<VmLauncher> {
+): (data: Parameters<VmLauncher>[0], events: Parameters<VmLauncher>[1], opts?: ScriptLaunchOpts) => ReturnType<VmLauncher> {
     /** The bytes of the module from `wasmPath`, read at the first launch and kept for the next scripts. A read that fails clears them, thus the next script reads again. */
     let wasm: Promise<Buffer> | undefined;
     const wasmBytes = (): Promise<Buffer> | undefined => {
@@ -422,7 +515,8 @@ function scriptVmLauncher(
         });
         return wasm;
     };
-    return async (data, events, signal) => {
+    return async (data, events, opts = {}) => {
+        const { signal, onReplyAck, maxPendingReplies = MAX_PENDING_REPLIES, maxPendingReplyChars = MAX_PENDING_REPLY_CHARS } = opts;
         let bytes: Buffer | undefined;
         try {
             bytes = await wasmBytes();
@@ -441,21 +535,25 @@ function scriptVmLauncher(
             free();
             throw new Error(`Failed to start the script worker: ${errorMessageOf(error) ?? "an unknown fault"}`, { cause: error });
         }
+        let stopped = false;
         let inFlight = false;
-        const pending: object[] = [];
-        const fault = (message: string, name?: string): void => {
+        const pending: Array<{ readonly message: object; readonly chars: number }> = [];
+        let pendingChars = 0;
+        const terminate = (): void => {
+            if (stopped) return;
+            stopped = true;
             pending.length = 0;
-            events.failure({ kind: "sandbox", name, message });
+            pendingChars = 0;
+            holdOpen(child, false);
             // A child that never started, already exited, or cannot be killed sends no more `exit`, thus its slot frees here.
-            if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {
-                free();
-            } else {
-                holdOpen(child, false);
-                if (!child.kill("SIGKILL")) free();
-            }
+            if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null || !child.kill("SIGKILL")) free();
+        };
+        const fault = (message: string, name?: string): void => {
+            terminate();
+            events.failure({ kind: "sandbox", name, message });
         };
         const send = (message: object, what: string): void => {
-            if (!child.connected) return;
+            if (stopped || !child.connected) return;
             try {
                 child.send(message, (error) => {
                     if (error !== null) fault(`${what}: ${errorMessageOf(error) ?? "an unknown fault"}`);
@@ -465,41 +563,55 @@ function scriptVmLauncher(
             }
         };
         const pump = (): void => {
-            if (inFlight || pending.length === 0 || !child.connected) return;
+            if (stopped || inFlight || pending.length === 0 || !child.connected) return;
             const next = pending.shift();
             if (next === undefined) return;
+            pendingChars -= next.chars;
             inFlight = true;
-            send(next, "The script worker took no message");
+            send(next.message, "The script worker took no message");
         };
         child.once("exit", free);
         child.on("message", (message: unknown) => {
-            if (WorkerAckSchema.safeParse(message).success) {
+            if (ScriptWorkerAckSchema.safeParse(message).success) {
                 inFlight = false;
+                onReplyAck?.();
                 pump();
                 return;
             }
             events.message(message);
         });
-        child.on("error", (error) => fault(`The script worker failed: ${errorMessageOf(error) ?? "an unknown fault"}`, errorNameOf(error)));
+        child.on("error", (error) => {
+            if (stopped) return;
+            fault(`The script worker failed: ${errorMessageOf(error) ?? "an unknown fault"}`, errorNameOf(error));
+        });
         // The channel closes with the child, thus `close` comes after the last message of the child, and a `crash` that
         // names a fault comes before the exit.
-        child.on("close", (code, signal) =>
+        child.once("close", (code, signal) => {
+            free();
+            if (stopped) return;
+            stopped = true;
+            pending.length = 0;
+            pendingChars = 0;
             events.failure({
                 kind: "sandbox",
                 message: `The script worker exited with ${typeof signal === "string" ? `signal ${signal}` : `code ${String(code)}`} before the script settled`,
-            }),
-        );
+            });
+        });
         send({ ...data, wasm: bytes }, "The script worker took no start");
         return {
             post: (message) => {
-                if (!child.connected) return;
-                pending.push(message);
+                if (stopped || !child.connected) return;
+                const chars = replyCharsOf(message);
+                if (inFlight && (pending.length + 1 > maxPendingReplies || pendingChars + chars > maxPendingReplyChars)) {
+                    fault(`The pending replies to the script worker exceeded ${String(maxPendingReplies)} items or ${String(maxPendingReplyChars)} characters`);
+                    return;
+                }
+                pending.push({ message, chars });
+                pendingChars += chars;
                 pump();
             },
             stop: () => {
-                pending.length = 0;
-                holdOpen(child, false);
-                if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null || !child.kill("SIGKILL")) free();
+                terminate();
                 return Promise.resolve();
             },
         };
@@ -551,6 +663,25 @@ export function createRunScriptTool(
     scriptTools: readonly Tool[],
     runtime: ScriptRuntime = {},
     options: RunScriptOptions = {},
+): Tool<z.infer<typeof inputSchema>, RunScriptResult> {
+    return buildRunScriptTool(scriptTools, runtime, options, SCRIPT_TIMEOUT_MS);
+}
+
+/** Build `run_script` with a custom timeout for testing deadline behavior while waiting for a script slot. */
+export function createRunScriptToolWithTimeoutForTest(
+    scriptTools: readonly Tool[],
+    timeoutMs: number,
+    runtime: ScriptRuntime = {},
+    options: RunScriptOptions = {},
+): Tool<z.infer<typeof inputSchema>, RunScriptResult> {
+    return buildRunScriptTool(scriptTools, runtime, options, timeoutMs);
+}
+
+function buildRunScriptTool(
+    scriptTools: readonly Tool[],
+    runtime: ScriptRuntime,
+    options: RunScriptOptions,
+    timeoutMs: number,
 ): Tool<z.infer<typeof inputSchema>, RunScriptResult> {
     const launch = scriptVmLauncher(runtime);
     const byId = new Map(scriptTools.map((tool) => [tool.id, { tool, schemas: scriptSchemasOf(tool, true) }]));
@@ -616,17 +747,31 @@ export function createRunScriptTool(
                     live.update(part);
                 },
             };
+            const callSlots = createCallSlots(SCRIPT_CALL_SLOTS);
+            const replySlotReleases: Array<() => void> = [];
+            const holdSlotUntilReplyAck = (release: () => void): void => {
+                replySlotReleases.push(release);
+            };
+            const onReplyAck = (): void => {
+                replySlotReleases.shift()?.();
+            };
+            const launchAbort = new AbortController();
+            const launchSignal = AbortSignal.any([ctx.signal, launchAbort.signal]);
             // The VM calls a tool from a message event of its worker, and such an event runs outside the async context
             // of this call. A nested call runs in the snapshot of this context, thus it sees what the call sees, for
             // example the durable step of the call, which DBOS keeps in an AsyncLocalStorage.
             const inCallContext = AsyncLocalStorage.snapshot();
             const sandbox = new CodemodeSandboxBase(
                 {
-                    tools: [...byId.values()].map(({ tool, schemas }) => scriptToolOf(tool, schemas, ctx, state, log, inCallContext)),
+                    tools: [...byId.values()].map(({ tool, schemas }) =>
+                        scriptToolOf(tool, schemas, ctx, state, log, inCallContext, callSlots, holdSlotUntilReplyAck),
+                    ),
                     globals: [
                         {
                             name: "describe",
                             execute: (name) => {
+                                // Balance the reply ack that `describe` emits so it never releases a tool's call slot.
+                                holdSlotUntilReplyAck(() => undefined);
                                 const entry = typeof name === "string" ? byId.get(name) : undefined;
                                 if (entry === undefined)
                                     throw new Error(`no script tool ${JSON.stringify(name)}; the tools are ${[...byId.keys()].join(", ")}`);
@@ -634,10 +779,10 @@ export function createRunScriptTool(
                             },
                         },
                     ],
-                    timeoutMs: SCRIPT_TIMEOUT_MS,
+                    timeoutMs,
                     memoryLimitBytes: SCRIPT_MEMORY_BYTES,
                 },
-                (data, events) => launch(data, events, ctx.signal),
+                (data, events) => launch(data, events, { signal: launchSignal, onReplyAck }),
             );
             try {
                 const result = await sandbox.execute(code, { signal: ctx.signal });
@@ -692,6 +837,8 @@ export function createRunScriptTool(
                 const record: RunScriptRecord = { run: scratch === undefined ? undefined : runOf(analysisScopeOf(ctx.session.scope)), nested: state.nested };
                 return ok(record.run === undefined && record.nested.length === 0 ? outcome : withToolCallRecord(outcome, record));
             } finally {
+                launchAbort.abort();
+                for (const release of replySlotReleases.splice(0)) release();
                 await live.close();
                 await sandbox.close();
             }

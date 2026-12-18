@@ -227,8 +227,10 @@ export type CoreRuntimeDeps = {
      * VMs, each outside the main heap. The harness fits its slots in it, with at least one of each kind. A host sizes
      * its main heap cap beside it. A decode worker can pass its slot by the memory that it allocates in one sample of
      * its memory thread (10 ms, up to about 115 MiB in a probe) before it ends, and a script worker can pass its slot
-     * by the buffers that its channel and its two isolates hold for one message, thus a host keeps those margins for
-     * each slot in the memory of its container. Absent, the harness keeps `DEFAULT_HOST_WORKER_MEMORY_MIB`.
+     * by the buffers that its channel and its two isolates hold for one message (675 MiB peak for one 62 MiB UTF-16
+     * nested result plus 160 MiB in the VM, and up to about 1050 MiB under repeated 62 MiB results in a Node probe,
+     * +51 to +425 MiB over the 624 MiB slot), thus a host keeps those margins for each slot in the memory of its
+     * container. Absent, the harness keeps `DEFAULT_HOST_WORKER_MEMORY_MIB`.
      */
     readonly hostWorkerMemoryMib?: number;
     /** Harness-owned citation capability configuration; no ambient lookup occurs. */
