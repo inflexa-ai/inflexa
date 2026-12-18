@@ -21,7 +21,7 @@ import {
 import { parseJsonAs } from "../../../lib/parse-json.js";
 import { defineTool } from "../../define-tool.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
-import { createRunScriptTool, scriptVmLauncherForTest, type RunScriptOutput } from "../run-script.js";
+import { createRunScriptTool, createRunScriptToolWithTimeoutForTest, SCRIPT_CALL_SLOTS, scriptVmLauncherForTest, type RunScriptOutput } from "../run-script.js";
 
 /** The source of the harness, for the imports of a driver. */
 const SRC = join(import.meta.dir, "../../..");
@@ -108,12 +108,15 @@ async function buildForNode(name: string, driverSource: string): Promise<string>
 type Line = Record<string, unknown>;
 
 /** Start a Node host from `file`, and give each JSON line that it printed. The host ends with the code 0. */
-function runNode(file: string, start: { readonly env?: Record<string, string>; readonly argv?: readonly string[] } = {}): Line[] {
+function runNode(
+    file: string,
+    start: { readonly env?: Record<string, string>; readonly argv?: readonly string[]; readonly scriptArgs?: readonly string[] } = {},
+): Line[] {
     const env: Record<string, string | undefined> = { ...process.env };
     delete env["NODE_OPTIONS"];
     delete env["NODE_V8_COVERAGE"];
     const host = Bun.spawnSync({
-        cmd: [node ?? "node", ...(start.argv ?? []), file],
+        cmd: [node ?? "node", ...(start.argv ?? []), file, ...(start.scriptArgs ?? [])],
         env: { ...env, ...start.env },
         stdout: "pipe",
         stderr: "pipe",
@@ -129,8 +132,8 @@ function runNode(file: string, start: { readonly env?: Record<string, string>; r
 
 /** The imports that each driver shares. */
 function driverImports(): string {
-    return `import { createRunScriptTool, scriptVmLauncherForTest } from ${JSON.stringify(join(SRC, "tools/script/run-script.ts"))};
-import { hostWorkerSlotsForTest, scriptWorkersForTest } from ${JSON.stringify(join(SRC, "lib/host-workers.ts"))};
+    return `import { createRunScriptTool, SCRIPT_CALL_SLOTS, scriptVmLauncherForTest } from ${JSON.stringify(join(SRC, "tools/script/run-script.ts"))};
+import { hostWorkerSlotsForTest, scriptWorkersForTest, startScriptWorker } from ${JSON.stringify(join(SRC, "lib/host-workers.ts"))};
 import { defineTool } from ${JSON.stringify(join(SRC, "tools/define-tool.ts"))};
 import { makeToolContext } from ${JSON.stringify(join(SRC, "tools/__fixtures__/tool-context.ts"))};
 import { ok } from ${JSON.stringify(NEVERTHROW)};
@@ -144,19 +147,21 @@ const pubmed = defineTool({ id: "pubmed", description: "Search PubMed.", inputSc
 }
 
 /**
- * A host under a heap flag. It drives the launcher with a 100 MiB message (event-synchronized through the VM) and a
- * 150 MiB message past the V8 cap, verifies a subsequent script, inspects child env and flags (including
- * `NODE_V8_COVERAGE`), verifies relative `workerUrl` resolution and lazy `wasmPath` retry, and measures RSS under a
- * 62 MiB UTF-16 result and under 4 concurrent 62 MiB UTF-16 results.
+ * A Node host under a heap flag. In every mode it checks Rules 1, 2, and 3 (including an independent inner-thread V8
+ * isolate cap check). When invoked with `--full`, it also runs the non-flag-dependent Node checks once: relative
+ * `workerUrl`, lazy `wasmPath` retry, mid-write `EPIPE` disconnect, single 62 MiB UTF-16 RSS, and 8-call concurrent
+ * 62 MiB UTF-16 backpressure + RSS.
  */
 function hostDriverSource(): string {
     return `${driverImports()}
-import { execFileSync } from "node:child_process";
-import { copyFileSync, rmSync } from "node:fs";
+import { execFileSync, fork } from "node:child_process";
+import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getHeapStatistics } from "node:v8";
 
+const driverDir = fileURLToPath(new URL(".", import.meta.url));
+const runFull = process.argv.includes("--full");
 const rssOf = (pid: number): number => {
     try {
         const raw = execFileSync("ps", ["-o", "rss=", "-p", String(pid)], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
@@ -224,21 +229,70 @@ await channel.stop();
 const next = await createRunScriptTool([pubmed], runtime).execute({ code: 'const r = await tools.pubmed({ query: "q" }); return r.query;' }, makeToolContext().ctx);
 out({ next: next.isOk() ? next.value : next.error });
 
-// Rules 1 and 2: child env isolation (including NODE_V8_COVERAGE and NODE_OPTIONS) and explicit V8 flags.
+// Rule 3 (independent inner Worker thread isolate check under host flags): a child started with the script worker
+// execArgv spawns a Worker thread (same default execArgv inheritance as codemode-worker.ts) and proves the inner
+// isolate itself holds the ~152 MiB heap limit and aborts on a 150 MiB allocation.
+const innerProbeFile = join(driverDir, "inner-thread-probe.mjs");
+writeFileSync(
+    innerProbeFile,
+    [
+        'import { isMainThread, parentPort, Worker } from "node:worker_threads";',
+        'import { getHeapStatistics } from "node:v8";',
+        'if (isMainThread) {',
+        '  const w = new Worker(new URL(import.meta.url));',
+        '  w.on("message", (m) => process.send?.(m));',
+        '  w.on("error", (e) => process.send?.({ workerErrorCode: e && typeof e === "object" && "code" in e ? String(e.code) : String(e) }, () => process.exit(1)));',
+        '} else {',
+        '  const MiB = 1024 * 1024;',
+        '  parentPort?.postMessage({ innerHeapLimitMib: getHeapStatistics().heap_size_limit / MiB });',
+        '  const held = [];',
+        '  for (let i = 0; i < 160; i++) held.push(Array.from({ length: 128 * 1024 }, () => i));',
+        '  parentPort?.postMessage({ survived: held.length });',
+        '}',
+    ].join("\\n"),
+);
+const innerProbe = await new Promise<{ innerHeapLimitMib: number | null; workerErrorCode: string | null; survived: number | null; signal: string | null; code: number | null }>((resolve) => {
+    let innerHeapLimitMib: number | null = null;
+    let workerErrorCode: string | null = null;
+    let survived: number | null = null;
+    const child = fork(innerProbeFile, [], {
+        cwd: driverDir,
+        env: { NODE_V8_COVERAGE: undefined },
+        execArgv: [${JSON.stringify(`--max-old-space-size=${String(SCRIPT_WORKER_HEAP_MIB)}`)}, "--max-semi-space-size=8"],
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
+    });
+    const LimitSchema = z.object({ innerHeapLimitMib: z.number() });
+    const ErrorCodeSchema = z.object({ workerErrorCode: z.string() });
+    const SurvivedSchema = z.object({ survived: z.number() });
+    child.on("message", (message: unknown) => {
+        const limit = LimitSchema.safeParse(message);
+        if (limit.success) innerHeapLimitMib = limit.data.innerHeapLimitMib;
+        const errCode = ErrorCodeSchema.safeParse(message);
+        if (errCode.success) workerErrorCode = errCode.data.workerErrorCode;
+        const surv = SurvivedSchema.safeParse(message);
+        if (surv.success) survived = surv.data.survived;
+    });
+    child.once("exit", (code, signal) => resolve({ innerHeapLimitMib, workerErrorCode, survived, signal, code }));
+});
+out({ innerProbe });
+
+// Rules 1 and 2: child env isolation (including NODE_V8_COVERAGE inside driverDir and NODE_OPTIONS) and explicit V8 flags.
 process.env.HOST_WORKERS_TEST_SECRET = "a-key-of-the-host";
-process.env.NODE_V8_COVERAGE = "/tmp/host-workers-test-cov";
+process.env.NODE_V8_COVERAGE = join(driverDir, "v8-cov");
 let inspected: { command: string; rssAtRestMib: number } | undefined;
-let open!: () => void;
-const gate = new Promise<void>((resolve) => { open = resolve; });
-const gateTool = defineTool({ id: "open_gate", description: "Waits for the host.", inputSchema: z.object({}), view: "none", describeCall: "none", execute: () => {
-    const worker = scriptWorkersForTest()[0] ?? -1;
-    inspected = { command: execFileSync("ps", ["eww", "-o", "command=", "-p", String(worker)]).toString(), rssAtRestMib: rssOf(worker) };
-    return gate.then(() => ok({ open: true }));
-} });
-const waiting = createRunScriptTool([gateTool], runtime).execute({ code: "await tools.open_gate({}); return 1;" }, makeToolContext().ctx);
-for (let i = 0; i < 500 && inspected === undefined; i++) await sleep(20);
-open();
-const opened = await waiting;
+const gateTool = defineTool({
+    id: "open_gate",
+    description: "Inspects the live script worker.",
+    inputSchema: z.object({}),
+    view: "none",
+    describeCall: "none",
+    execute: () => {
+        const worker = scriptWorkersForTest()[0] ?? -1;
+        inspected = { command: execFileSync("ps", ["eww", "-o", "command=", "-p", String(worker)]).toString(), rssAtRestMib: rssOf(worker) };
+        return Promise.resolve(ok({ open: true }));
+    },
+});
+const opened = await createRunScriptTool([gateTool], runtime).execute({ code: "await tools.open_gate({}); return 1;" }, makeToolContext().ctx);
 const { command, rssAtRestMib } = inspected ?? { command: "", rssAtRestMib: 0 };
 out({
     hasSecret: command.includes("HOST_WORKERS_TEST_SECRET"),
@@ -251,94 +305,130 @@ out({
     opened: opened.isOk() ? opened.value.ok : false,
 });
 
-// Rule 12: relative workerUrl path resolves cleanly even when fork changes cwd.
-const relWorker = relative(process.cwd(), fileURLToPath(runtime.workerUrl));
-const fromRelative = await createRunScriptTool([pubmed], { workerUrl: relWorker, wasmPath: runtime.wasmPath }).execute(
-    { code: 'return (await tools.pubmed({ query: "rel" })).query;' },
-    makeToolContext().ctx,
-);
-out({ fromRelative: fromRelative.isOk() ? { ok: fromRelative.value.ok, value: fromRelative.value.value } : fromRelative.error });
+if (runFull) {
+    // Rule 12: relative workerUrl path resolves cleanly even when fork changes cwd.
+    const relWorker = relative(process.cwd(), fileURLToPath(runtime.workerUrl));
+    const fromRelative = await createRunScriptTool([pubmed], { workerUrl: relWorker, wasmPath: runtime.wasmPath }).execute(
+        { code: 'return (await tools.pubmed({ query: "rel" })).query;' },
+        makeToolContext().ctx,
+    );
+    out({ fromRelative: fromRelative.isOk() ? { ok: fromRelative.value.ok, value: fromRelative.value.value } : fromRelative.error });
 
-// Rule 5: missing wasmPath names the path and the same tool recovers once the file appears.
-const deferredWasm = join(fileURLToPath(new URL(".", import.meta.url)), "deferred-quickjs.wasm");
-rmSync(deferredWasm, { force: true });
-const retryTool = createRunScriptTool([pubmed], { workerUrl: runtime.workerUrl, wasmPath: deferredWasm });
-const firstTry = await retryTool.execute({ code: "return 1;" }, makeToolContext().ctx);
-copyFileSync(runtime.wasmPath, deferredWasm);
-const secondTry = await retryTool.execute({ code: 'return (await tools.pubmed({ query: "retry" })).query;' }, makeToolContext().ctx);
-rmSync(deferredWasm, { force: true });
-out({
-    missingWasmPath: deferredWasm,
-    firstTry: firstTry.isOk() ? { ok: firstTry.value.ok, error: firstTry.value.error } : firstTry.error,
-    secondTry: secondTry.isOk() ? { ok: secondTry.value.ok, value: secondTry.value.value } : secondTry.error,
-});
+    // Rule 5: missing wasmPath names the path and the same tool recovers once the file appears.
+    const deferredWasm = join(driverDir, "deferred-quickjs.wasm");
+    rmSync(deferredWasm, { force: true });
+    const retryTool = createRunScriptTool([pubmed], { workerUrl: runtime.workerUrl, wasmPath: deferredWasm });
+    const firstTry = await retryTool.execute({ code: "return 1;" }, makeToolContext().ctx);
+    copyFileSync(runtime.wasmPath, deferredWasm);
+    const secondTry = await retryTool.execute({ code: 'return (await tools.pubmed({ query: "retry" })).query;' }, makeToolContext().ctx);
+    rmSync(deferredWasm, { force: true });
+    out({
+        missingWasmPath: deferredWasm,
+        firstTry: firstTry.isOk() ? { ok: firstTry.value.ok, error: firstTry.value.error } : firstTry.error,
+        secondTry: secondTry.isOk() ? { ok: secondTry.value.ok, value: secondTry.value.value } : secondTry.error,
+    });
 
-// Rules 11 and 13: RSS under a 62 MiB UTF-16 nested result + 160 MiB VM heap, and under 4 concurrent 62 MiB UTF-16 results.
-const samplePeak = async <T>(body: () => Promise<T>): Promise<{ result: T; peakRssMib: number }> => {
-    let peakRssMib = 0;
-    let polling = true;
-    const poll = (async () => {
-        while (polling) {
-            for (const pid of scriptWorkersForTest()) peakRssMib = Math.max(peakRssMib, rssOf(pid));
-            await sleep(10);
+    // Rule 9: disconnecting while child writes large output under Node exits cleanly with code 0 (no unhandled EPIPE).
+    const epipeExit = await new Promise<{ code: number | null; signal: string | null }>((resolve) => {
+        const child = startScriptWorker(runtime.workerUrl);
+        let disconnected = false;
+        child.on("message", () => {
+            if (disconnected) return;
+            disconnected = true;
+            child.disconnect();
+        });
+        child.once("exit", (code, signal) => resolve({ code, signal }));
+        child.send({
+            code: 'const chunk = "x".repeat(256 * 1024); for (let i = 0; i < 40; i++) console.log(chunk); for (;;) {}',
+            tools: [],
+            globals: [],
+            memoryLimitBytes: 256 * MiB,
+            store: {},
+            wasm: readFileSync(runtime.wasmPath),
+        });
+    });
+    out({ epipeExit });
+
+    // Rules 11 and 13: RSS under a single 62 MiB UTF-16 nested result + 160 MiB VM heap, and under 8 concurrent
+    // 62 MiB UTF-16 calls proving per-script callSlots backpressure bounds active calls <= SCRIPT_CALL_SLOTS.
+    const samplePeak = async <T>(body: () => Promise<T>): Promise<{ result: T; peakRssMib: number }> => {
+        let peakRssMib = 0;
+        let polling = true;
+        const poll = (async () => {
+            while (polling) {
+                for (const pid of scriptWorkersForTest()) peakRssMib = Math.max(peakRssMib, rssOf(pid));
+                await sleep(10);
+            }
+        })();
+        try {
+            const result = await body();
+            return { result, peakRssMib };
+        } finally {
+            polling = false;
+            await poll;
         }
-    })();
-    try {
-        const result = await body();
-        return { result, peakRssMib };
-    } finally {
-        polling = false;
-        await poll;
-    }
-};
+    };
 
-const bigSingle = defineTool({
-    id: "big",
-    description: "Gives a 62 MiB UTF-16 string.",
-    inputSchema: z.object({}),
-    view: "none",
-    describeCall: "none",
-    execute: () => Promise.resolve(ok({ text: "\\u0100".repeat(31 * MiB) })),
-});
-const single = await samplePeak(() =>
-    createRunScriptTool([bigSingle], runtime).execute(
-        { code: 'const held = [(await tools.big({})).text]; for (let i = 0; i < 4; i++) held.push("x".repeat(40 * 1024 * 1024)); return held.length;' },
-        makeToolContext().ctx,
-    ),
-);
+    const bigSingle = defineTool({
+        id: "big",
+        description: "Gives a 62 MiB UTF-16 string.",
+        inputSchema: z.object({}),
+        view: "none",
+        describeCall: "none",
+        execute: () => Promise.resolve(ok({ text: "\\u0100".repeat(31 * MiB) })),
+    });
+    const single = await samplePeak(() =>
+        createRunScriptTool([bigSingle], runtime).execute(
+            { code: 'const held = [(await tools.big({})).text]; for (let i = 0; i < 4; i++) held.push("x".repeat(40 * 1024 * 1024)); return held.length;' },
+            makeToolContext().ctx,
+        ),
+    );
 
-let barrierCount = 0;
-let releaseBarrier!: () => void;
-const barrier = new Promise<void>((resolve) => { releaseBarrier = resolve; });
-const bigConcurrent = defineTool({
-    id: "big",
-    description: "Gives a 62 MiB UTF-16 string after all 4 parallel calls arrive.",
-    inputSchema: z.object({}),
-    concurrent: true,
-    view: "none",
-    describeCall: "none",
-    execute: async () => {
-        barrierCount += 1;
-        if (barrierCount === 4) releaseBarrier();
-        await barrier;
-        return ok({ text: "\\u0100".repeat(31 * MiB) });
-    },
-});
-const concurrent = await samplePeak(() =>
-    createRunScriptTool([bigConcurrent], runtime).execute(
-        { code: "return await Promise.all([1, 2, 3, 4].map(() => tools.big({}).then((r) => r.text.length)));" },
-        makeToolContext().ctx,
-    ),
-);
+    let active = 0;
+    let maxActive = 0;
+    let startedCount = 0;
+    let releaseFirstBatch!: () => void;
+    const firstBatch = new Promise<void>((resolve) => { releaseFirstBatch = resolve; });
+    const bigConcurrent = defineTool({
+        id: "big",
+        description: "Gives a 62 MiB UTF-16 string while tracking simultaneous active calls.",
+        inputSchema: z.object({}),
+        concurrent: true,
+        view: "none",
+        describeCall: "none",
+        execute: async () => {
+            active += 1;
+            startedCount += 1;
+            maxActive = Math.max(maxActive, active);
+            try {
+                if (startedCount <= SCRIPT_CALL_SLOTS) {
+                    if (startedCount === SCRIPT_CALL_SLOTS) releaseFirstBatch();
+                    await firstBatch;
+                }
+                return ok({ text: "\\u0100".repeat(31 * MiB) });
+            } finally {
+                active -= 1;
+            }
+        },
+    });
+    const concurrent = await samplePeak(() =>
+        createRunScriptTool([bigConcurrent], runtime).execute(
+            { code: "return await Promise.all(Array.from({ length: 8 }, () => tools.big({}).then((r) => r.text.length)));" },
+            makeToolContext().ctx,
+        ),
+    );
 
-out({
-    single: single.result.isOk() ? { ok: single.result.value.ok, value: single.result.value.value, error: single.result.value.error } : single.result.error,
-    singlePeakRssMib: single.peakRssMib,
-    concurrent: concurrent.result.isOk()
-        ? { ok: concurrent.result.value.ok, value: concurrent.result.value.value, error: concurrent.result.value.error }
-        : concurrent.result.error,
-    concurrentPeakRssMib: concurrent.peakRssMib,
-});
+    out({
+        single: single.result.isOk() ? { ok: single.result.value.ok, value: single.result.value.value, error: single.result.value.error } : single.result.error,
+        singlePeakRssMib: single.peakRssMib,
+        concurrent: concurrent.result.isOk()
+            ? { ok: concurrent.result.value.ok, value: concurrent.result.value.value, error: concurrent.result.value.error }
+            : concurrent.result.error,
+        concurrentPeakRssMib: concurrent.peakRssMib,
+        maxActive,
+        callSlotLimit: SCRIPT_CALL_SLOTS,
+    });
+}
 `;
 }
 
@@ -347,14 +437,14 @@ describe.skipIf(node === null)("the script worker under a Node host with a heap 
     const runs = new Map<string, Line[]>();
     beforeAll(async () => {
         file = await buildForNode("node-host", hostDriverSource());
-        runs.set("in NODE_OPTIONS", runNode(file, { env: { NODE_OPTIONS: "--max-old-space-size=3072" } }));
+        runs.set("in NODE_OPTIONS", runNode(file, { env: { NODE_OPTIONS: "--max-old-space-size=3072" }, scriptArgs: ["--full"] }));
         runs.set("on the command line", runNode(file, { argv: ["--max-old-space-size=3072"] }));
     }, 180_000);
 
     for (const how of ["in NODE_OPTIONS", "on the command line"] as const) {
         test(`a message under the V8 limit passes, one past it ends the worker, its slot is free, and the next script runs, with the flag ${how}`, () => {
             const lines = runs.get(how) ?? [];
-            const [boot, under, past, next] = lines;
+            const [boot, under, past, next, inner] = lines;
             const printed = JSON.stringify(lines);
 
             expect(boot?.["hostHeapLimitMib"], printed).toBeGreaterThan(3000);
@@ -365,12 +455,25 @@ describe.skipIf(node === null)("the script worker under a Node host with a heap 
             expect(JSON.stringify(past?.["failuresPastTheLimit"]), printed).toContain("signal SIGABRT");
             expect(past?.["slotsAfter"], printed).toEqual({ width: 3, inUse: 0, waiting: 0 });
             expect(next?.["next"], printed).toMatchObject({ ok: true, value: "q" });
+
+            const InnerProbeSchema = z.object({
+                innerHeapLimitMib: z.number(),
+                workerErrorCode: z.string().nullable(),
+                survived: z.number().nullable(),
+                signal: z.string().nullable(),
+                code: z.number().nullable(),
+            });
+            const parsedInner = InnerProbeSchema.parse(inner?.["innerProbe"]);
+            expect(parsedInner.innerHeapLimitMib, printed).toBeGreaterThan(100);
+            expect(parsedInner.innerHeapLimitMib, printed).toBeLessThan(200);
+            expect(parsedInner.survived, printed).toBeNull();
+            expect(parsedInner.workerErrorCode === "ERR_WORKER_OUT_OF_MEMORY" || parsedInner.signal === "SIGABRT", printed).toBe(true);
         });
 
-        test(`the worker holds no variable of the host, keeps its own flags, resolves relative paths, recovers from missing wasm, and bounds RSS, with the flag ${how}`, () => {
+        test(`the worker holds no variable of the host and keeps its own flags, with the flag ${how}`, () => {
             const lines = runs.get(how) ?? [];
-            const [, , , , worker, fromRelative, retry, loaded] = lines;
-            const printed = JSON.stringify([worker, fromRelative, retry, loaded]);
+            const [, , , , , worker] = lines;
+            const printed = JSON.stringify(worker);
 
             expect(worker, printed).toMatchObject({
                 hasSecret: false,
@@ -383,23 +486,36 @@ describe.skipIf(node === null)("the script worker under a Node host with a heap 
             });
             expect(Number(worker?.["rssAtRestMib"]), printed).toBeGreaterThan(0);
             expect(Number(worker?.["rssAtRestMib"]), printed).toBeLessThan(SCRIPT_SLOT_MIB);
-
-            expect(fromRelative, printed).toMatchObject({ fromRelative: { ok: true, value: "rel" } });
-
-            expect(retry?.["firstTry"], printed).toMatchObject({ ok: false });
-            expect(JSON.stringify(retry?.["firstTry"]), printed).toContain(z.string().parse(retry?.["missingWasmPath"]));
-            expect(retry?.["secondTry"], printed).toMatchObject({ ok: true, value: "retry" });
-
-            expect(loaded?.["single"], printed).toMatchObject({ ok: true, value: 5 });
-            expect(Number(loaded?.["singlePeakRssMib"]), printed).toBeGreaterThan(0);
-            // A single 62 MiB UTF-16 nested result plus 160 MiB in the VM stays within the slot budget plus the one-message margin.
-            expect(Number(loaded?.["singlePeakRssMib"]), printed).toBeLessThan(SCRIPT_SLOT_MIB + 256);
-
-            expect(loaded?.["concurrent"], printed).toMatchObject({ ok: true, value: [31 * MiB, 31 * MiB, 31 * MiB, 31 * MiB] });
-            expect(Number(loaded?.["concurrentPeakRssMib"]), printed).toBeGreaterThan(0);
-            expect(Number(loaded?.["concurrentPeakRssMib"]), printed).toBeLessThan(1100);
         });
     }
+
+    test("resolves relative paths, recovers from missing wasm, survives mid-write EPIPE disconnect, and bounds concurrent backpressure and RSS", () => {
+        const lines = runs.get("in NODE_OPTIONS") ?? [];
+        const [, , , , , , fromRelative, retry, epipe, loaded] = lines;
+        const printed = JSON.stringify([fromRelative, retry, epipe, loaded]);
+
+        expect(fromRelative, printed).toMatchObject({ fromRelative: { ok: true, value: "rel" } });
+
+        expect(retry?.["firstTry"], printed).toMatchObject({ ok: false });
+        expect(JSON.stringify(retry?.["firstTry"]), printed).toContain(z.string().parse(retry?.["missingWasmPath"]));
+        expect(retry?.["secondTry"], printed).toMatchObject({ ok: true, value: "retry" });
+
+        expect(epipe, printed).toEqual({ epipeExit: { code: 0, signal: null } });
+
+        expect(loaded?.["single"], printed).toMatchObject({ ok: true, value: 5 });
+        expect(Number(loaded?.["singlePeakRssMib"]), printed).toBeGreaterThan(0);
+        // A single 62 MiB UTF-16 nested result plus 160 MiB in the VM stays within the slot budget plus the one-message margin.
+        expect(Number(loaded?.["singlePeakRssMib"]), printed).toBeLessThan(SCRIPT_SLOT_MIB + 256);
+
+        expect(loaded?.["concurrent"], printed).toMatchObject({
+            ok: true,
+            value: Array.from({ length: 8 }, () => 31 * MiB),
+        });
+        expect(Number(loaded?.["maxActive"]), printed).toBeGreaterThanOrEqual(2);
+        expect(Number(loaded?.["maxActive"]), printed).toBeLessThanOrEqual(SCRIPT_CALL_SLOTS);
+        expect(Number(loaded?.["concurrentPeakRssMib"]), printed).toBeGreaterThan(0);
+        expect(Number(loaded?.["concurrentPeakRssMib"]), printed).toBeLessThan(1150);
+    });
 });
 
 describe("the script worker of a script", () => {
@@ -485,6 +601,23 @@ describe("the script worker of a script", () => {
         expect(hostWorkerSlotsForTest().script).toMatchObject({ inUse: 0, waiting: 0 });
     }, 60_000);
 
+    test("a timeout while waiting for a script slot leaves the queue and spawns no ghost worker when a slot frees", async () => {
+        const held = await Promise.all(Array.from({ length: hostWorkerSlotsForTest().script.width }, () => acquireScriptSlot()));
+        try {
+            const result = (await createRunScriptToolWithTimeoutForTest([pubmed], 80).execute({ code: "return 1;" }, makeToolContext().ctx))._unsafeUnwrap();
+
+            expect(result.ok).toBe(false);
+            expect(result.error?.startsWith("timeout: ")).toBe(true);
+            expect(hostWorkerSlotsForTest().script.waiting).toBe(0);
+            expect(scriptWorkersForTest()).toEqual([]);
+        } finally {
+            for (const free of held) free();
+        }
+        await sleep(80);
+        expect(scriptWorkersForTest()).toEqual([]);
+        expect(hostWorkerSlotsForTest().script).toMatchObject({ inUse: 0, waiting: 0 });
+    }, 60_000);
+
     test("a failed worker start frees its slot, leaks no worker entry, formats the failure cleanly, and lets the next script run", async () => {
         const result = (
             await createRunScriptTool([], { workerUrl: "/no/such/dir/codemode-worker.js" }).execute({ code: "return 1;" }, makeToolContext().ctx)
@@ -510,16 +643,63 @@ describe("the script worker of a script", () => {
         expect(hostWorkerSlotsForTest().script).toMatchObject({ inUse: 0, waiting: 0 });
     }, 60_000);
 
-    test("posting to a stopped channel does nothing and leaves the script slot free", async () => {
+    test("posting to a stopped channel does nothing, emits no failure, and leaves the script slot free", async () => {
+        const failures: unknown[] = [];
         const channel = await scriptVmLauncherForTest({})(
             { code: "return 1;", tools: [], globals: [], memoryLimitBytes: VM_MEMORY, store: {} },
-            { message: () => undefined, failure: () => undefined },
+            { message: () => undefined, failure: (error) => failures.push(error) },
         );
         await channel.stop();
         await untilReady(() => hostWorkerSlotsForTest().script.inUse === 0);
+        const before = failures.length;
 
         expect(() => channel.post({ type: "result", id: 1, ok: true, payload: "1" })).not.toThrow();
+        await sleep(50);
+        expect(failures).toHaveLength(before);
         expect(hostWorkerSlotsForTest().script).toMatchObject({ inUse: 0, waiting: 0 });
+    }, 60_000);
+
+    test("posting an uncloneable message emits a sandbox failure and frees the script slot", async () => {
+        const failures: Array<{ kind: string; message: string }> = [];
+        const channel = await scriptVmLauncherForTest({})(
+            { code: "for (;;) {}", tools: [], globals: [], memoryLimitBytes: VM_MEMORY, store: {} },
+            { message: () => undefined, failure: (error) => failures.push(error) },
+        );
+        try {
+            // An enumerable function property is rejected synchronously by the structured-clone IPC serializer.
+            const uncloneable: Parameters<typeof channel.post>[0] = { type: "result", id: 1, ok: true, payload: "1" };
+            Object.defineProperty(uncloneable, "fn", { value: () => undefined, enumerable: true });
+            channel.post(uncloneable);
+            await untilReady(() => failures.length > 0 && hostWorkerSlotsForTest().script.inUse === 0);
+            expect(failures[0]?.kind).toBe("sandbox");
+            expect(failures[0]?.message).toContain("The script worker took no message");
+            expect(scriptWorkersForTest()).toEqual([]);
+        } finally {
+            await channel.stop();
+        }
+    }, 60_000);
+
+    test("exceeding the launcher pending reply ceiling fails the sandbox and frees its slot", async () => {
+        const failures: Array<{ kind: string; message: string }> = [];
+        const channel = await scriptVmLauncherForTest({})(
+            { code: "for (;;) {}", tools: [], globals: [], memoryLimitBytes: VM_MEMORY, store: {} },
+            { message: () => undefined, failure: (error) => failures.push(error) },
+            { maxPendingReplies: 2 },
+        );
+        try {
+            // First post is in-flight; next two fill the queue; fourth trips maxPendingReplies while the VM spins.
+            channel.post({ type: "result", id: 1, ok: true, payload: "1" });
+            channel.post({ type: "result", id: 2, ok: true, payload: "2" });
+            channel.post({ type: "result", id: 3, ok: true, payload: "3" });
+            channel.post({ type: "result", id: 4, ok: true, payload: "4" });
+
+            await untilReady(() => failures.length > 0 && hostWorkerSlotsForTest().script.inUse === 0);
+            expect(failures[0]?.kind).toBe("sandbox");
+            expect(failures[0]?.message).toContain("pending replies");
+            expect(scriptWorkersForTest()).toEqual([]);
+        } finally {
+            await channel.stop();
+        }
     }, 60_000);
 });
 
@@ -566,7 +746,6 @@ setInterval(() => {}, 1000);
             const printed = await host.stdout.getReader().read();
             worker = Number(new TextDecoder().decode(printed.value).trim());
             expect(worker).toBeGreaterThan(0);
-            await sleep(300);
             expect(isAlive(worker)).toBe(true);
 
             host.kill("SIGKILL");
@@ -610,6 +789,20 @@ setInterval(() => {}, 1000);
         }
     }, 60_000);
 
+    test("an unexpected VM thread exit emits a thread-exit crash and exits with code 1", async () => {
+        const { child, messages, ended } = startWorker();
+        try {
+            // A valid 8-byte empty wasm module compiles in the relay, spawns the VM thread, fails QuickJS init, and exits the thread.
+            child.send({ ...startData("return 1;"), wasm: new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]) });
+
+            expect(await ended).toEqual({ code: 1, signal: null });
+            const crashes = messages.map((message) => CrashSchema.safeParse(message).data?.message ?? "");
+            expect(crashes.some((message) => message.includes("VM thread of the script worker exited"))).toBe(true);
+        } finally {
+            child.kill("SIGKILL");
+        }
+    }, 60_000);
+
     test("a message of the host that comes before the thread runs loses nothing, and the script gets the answer", async () => {
         const { child, messages, ended } = startWorker();
         try {
@@ -627,7 +820,7 @@ setInterval(() => {}, 1000);
         }
     }, 60_000);
 
-    test("multiple early results are relayed one at a time and acknowledged individually", async () => {
+    test("multiple early results before thread start are buffered and acknowledged individually", async () => {
         const { child, messages, ended } = startWorker();
         try {
             child.send({
