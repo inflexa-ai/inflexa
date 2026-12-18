@@ -1445,9 +1445,12 @@ async function validateAndInit(input: ExecuteAnalysisInput, runId: string, deps:
                 recursive: true,
             });
             // Backup cleanup inside this existing step (zero new DBOS operations, so paused
-            // replays need no DBOS.patch): clears the launch intent if the host died right after
-            // DBOS persisted the workflow row and before the launcher's own cleanup ran.
-            await deleteRunLaunchIntent(deps.pool, runId).match(
+            // replays need no DBOS.patch): clears non-approval launch intents if the host died
+            // right after DBOS persisted the workflow row and before the launcher's cleanup ran.
+            // Intents carrying `approval_json` stay intact so `listResolvedRunLaunchIntents` in
+            // `bootHarness` step 7 can idempotently emit `approve-plan` even when DBOS recovers
+            // this workflow first during step 6.
+            await deleteRunLaunchIntent(deps.pool, runId, { onlyWithoutApproval: true }).match(
                 () => undefined,
                 () => undefined,
             );

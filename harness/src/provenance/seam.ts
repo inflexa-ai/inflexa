@@ -154,6 +154,13 @@ export type SessionProvenanceEvent =
           atMs: number;
           /** The user id of the person who approved the plan (`input.identity.user`). */
           approvedBy: string;
+          /**
+           * Optional host-supplied pseudonymous provenance actor id of the approver (`null` when
+           * explicitly anonymous). Persisted in `cortex_run_launch_intents.approval_json` so boot
+           * recovery attributes recovered approvals to the original approver rather than whoever is
+           * authenticated when the server restarts.
+           */
+          actorId?: string | null;
       }
     | {
           /**

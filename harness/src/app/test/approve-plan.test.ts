@@ -394,4 +394,75 @@ describe("approvePlan", () => {
         expect(parsedApproval.approvedBy).toBe(IDENTITY.user);
         expect(parsedApproval.approvedAtMs).toBeGreaterThan(0);
     });
+
+    it("emits approve-plan while the launch intent row still exists, then deletes the row, and persists pseudonymous actorId (26, 29, DB-21, F25, F56)", async () => {
+        const d = doubles();
+        let persistedApproval: unknown = null;
+        // The launch sends its next statement only after the read that the emit started, thus the read sees the rows
+        // of the moment of the emit.
+        const intentsAtEmit: Promise<number>[] = [];
+        const gatedPool: Querier & Connectable = {
+            query: async (textOrConfig, values) => {
+                await Promise.all(intentsAtEmit);
+                return pool.query(textOrConfig, values);
+            },
+            connect: () => pool.connect(),
+        };
+        const intentCount = async (runId: string): Promise<number> => {
+            const { rows } = await pool.query<{ n: number }>("SELECT COUNT(*)::int AS n FROM cortex_run_launch_intents WHERE run_id = $1", [runId]);
+            return rows[0]?.n ?? 0;
+        };
+        const observingProvenance: ProvenanceSeam = {
+            emitSessionEvent: (event) => {
+                if (event.type === "approve-plan") intentsAtEmit.push(intentCount(event.runId));
+                d.events.push(event);
+            },
+        };
+        const observingLauncher: RunLauncher = {
+            launch: async (_workflow, options) => {
+                const { rows } = await pool.query<{ approval_json: unknown }>("SELECT approval_json FROM cortex_run_launch_intents WHERE run_id = $1", [
+                    options.workflowId,
+                ]);
+                persistedApproval = rows[0]?.approval_json ?? null;
+                d.launches.push({ workflowId: options.workflowId, atMs: Date.now() });
+            },
+        };
+
+        const approval = (
+            await approvePlan(
+                depsOf(d, { pool: gatedPool, runLauncher: observingLauncher, provenance: observingProvenance }),
+                input({ actorId: "u-0123456789abcdef" }),
+            )
+        )._unsafeUnwrap();
+        expect(approval.started).toBe(true);
+        expect(await Promise.all(intentsAtEmit)).toEqual([1]);
+        expect(await intentCount(approval.runId)).toBe(0);
+        expect(persistedApproval).toMatchObject({
+            threadId: THREAD_ID,
+            approvedBy: IDENTITY.user,
+            actorId: "u-0123456789abcdef",
+        });
+        expect(d.events).toHaveLength(1);
+        expect(presentFirst(d.events)).toMatchObject({ type: "approve-plan", actorId: "u-0123456789abcdef" });
+
+        // Anonymous approval explicitly persists `actorId: null` so boot recovery does not re-attribute it.
+        const d2 = doubles();
+        let anonPersisted: unknown = null;
+        const anonLauncher: RunLauncher = {
+            launch: async (_workflow, options) => {
+                const { rows } = await pool.query<{ approval_json: unknown }>("SELECT approval_json FROM cortex_run_launch_intents WHERE run_id = $1", [
+                    options.workflowId,
+                ]);
+                anonPersisted = rows[0]?.approval_json ?? null;
+                d2.launches.push({ workflowId: options.workflowId, atMs: Date.now() });
+            },
+        };
+        (await updateRunStatus(pool, approval.runId, "completed"))._unsafeUnwrap();
+        const anonApproval = (
+            await approvePlan(depsOf(d2, { runLauncher: anonLauncher }), input({ newestRunId: approval.runId, actorId: null }))
+        )._unsafeUnwrap();
+        expect(anonApproval.started).toBe(true);
+        expect(anonPersisted).toMatchObject({ actorId: null });
+        expect(presentFirst(d2.events)).toMatchObject({ type: "approve-plan", actorId: null });
+    });
 });

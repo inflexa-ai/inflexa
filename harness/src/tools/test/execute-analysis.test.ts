@@ -2098,5 +2098,23 @@ describe("the launch of a stored plan, over a real database", () => {
             expect(rows).toHaveLength(1);
             expect(rows[0]?.status).toBe("running");
         });
+
+        it("skips RunAuthorizer.revoke and leaves cortex_runs running when the launch intent is gone and no workflow row exists after launch threw (DB-18, 28, F26)", async () => {
+            await seedPlan(validPlan);
+            const auth = recordingAuthorizer();
+            const launcher: RunLauncher = {
+                launch: async (_workflow, opts) => {
+                    await pool.query("DELETE FROM cortex_run_launch_intents WHERE run_id = $1", [opts.workflowId]);
+                    throw new Error("ambiguous launch timeout");
+                },
+            };
+
+            await expect(toolFor({ runAuthorizer: auth.authorizer, runLauncher: launcher }).run()).rejects.toThrow("ambiguous launch timeout");
+
+            expect(auth.revokes).toEqual([]);
+            const rows = await runRows();
+            expect(rows).toHaveLength(1);
+            expect(rows[0]?.status).toBe("running");
+        });
     });
 });

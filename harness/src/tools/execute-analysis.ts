@@ -32,6 +32,7 @@ import { deliverNotice, passGate } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import { buildRunCardData } from "../memory/card-builders.js";
+import { bindSessionEmit, type ProvenanceSeam, type SessionProvenanceEvent } from "../provenance/seam.js";
 import { formatQuery, parseQuery, type PackageQuery } from "../sandbox/package-identity.js";
 import type { ExtendAnalysisFarm } from "../sandbox/types.js";
 import { AnalysisPlanSchema, type AnalysisPlan } from "../schemas/workflow-state.js";
@@ -45,6 +46,7 @@ import {
     queryActiveRun,
     queryNewestPlanRun,
     queryRun,
+    queryRunWorkflowExists,
     reserveRunById,
     saveRunLaunchIntent,
     updateRunStatus,
@@ -236,7 +238,10 @@ export class PlanPackagesMissingError extends Error {
 export type LaunchPlanRunDeps = Pick<
     ExecuteAnalysisToolDeps,
     "pool" | "executeAnalysisWorkflow" | "runAuthorizer" | "runLauncher" | "extendAnalysisFarm" | "logger" | "services" | "runModels"
->;
+> & {
+    /** Optional provenance sink so an approval launch emits `approve-plan` before deleting the launch intent. */
+    readonly provenance?: ProvenanceSeam;
+};
 
 /**
  * The run of a stored plan. `started` is false when this call started nothing: `runId` then names the
@@ -717,17 +722,42 @@ async function launchReservedRun<E = LaunchPlanRunRefusal>(
         } else if (aborted.value) {
             await deliverNotice(logger, "RunAuthorizer.revoke", deps.runAuthorizer.revoke(runSession, "workflow-start-failed"));
         } else {
-            logger.warn("run is no longer running after launch error; skipping revoke", { runId });
+            // The start can throw after its workflow row commits: the run then lives, and its approval is a fact.
+            const launched = await queryRunWorkflowExists(deps.pool, runId);
+            if (launched.isOk() && launched.value) {
+                await settleStartedLaunch(deps, logger, { analysisId, planId, runId, approval: args.approval });
+            } else {
+                logger.warn("run is no longer running after launch error; skipping revoke", { runId });
+            }
         }
         return err({ type: "launch_failed", cause });
     }
 
+    await settleStartedLaunch(deps, logger, { analysisId, planId, runId, approval: args.approval });
+    logger.info("analysis launched", { analysisId, runId, planId, mode: args.mode, packageQueries });
+    return ok({ runId, started: true });
+}
+
+/**
+ * Emit the `approve-plan` of a started run, and then delete its launch intent. A SIGKILL between the two leaves
+ * `approval_json` in Postgres, thus the next boot of this executor emits the approval again.
+ */
+async function settleStartedLaunch(
+    deps: LaunchPlanRunDeps,
+    logger: Logger,
+    params: { analysisId: string; planId: string; runId: string; approval: RunLaunchApproval | undefined },
+): Promise<void> {
+    const { analysisId, planId, runId, approval } = params;
+    if (approval !== undefined) {
+        const baseEvent = { analysisId, threadId: approval.threadId, planId, runId, atMs: approval.approvedAtMs, approvedBy: approval.approvedBy };
+        const event: SessionProvenanceEvent =
+            approval.actorId === undefined ? { type: "approve-plan", ...baseEvent } : { type: "approve-plan", ...baseEvent, actorId: approval.actorId };
+        bindSessionEmit(deps.provenance, logger)(event);
+    }
     await deleteRunLaunchIntent(deps.pool, runId).match(
         () => {},
         (error) => logger.warn("could not remove launch intent after workflow start", { runId, ...logger.errorFields(error) }),
     );
-    logger.info("analysis launched", { analysisId, runId, planId, mode: args.mode, packageQueries });
-    return ok({ runId, started: true });
 }
 
 /** Subscribe the thread of a launch to its run with the mode `wake`, in the transaction of the reservation. */
