@@ -9,7 +9,8 @@ import type { AuthorizeRunInput, RunAuthorizer } from "../../execution/run-autho
 import type { RunLauncher } from "../../execution/run-launcher.js";
 import { createThreadHistory } from "../../memory/thread-history.js";
 import { createThreadStore } from "../../memory/thread-store.js";
-import { insertRun, queryRun, queryRunsByAnalysis, updateRunStatus, upsertAnalysis, upsertPlan } from "../../state/index.js";
+import { insertRun, queryRun, queryRunsByAnalysis, updateRunStatus, upsertAnalysis, upsertPlan, type RunStatus } from "../../state/index.js";
+import { seedStepExecutions, updateStepExecution, type UpdateStepExecutionInput } from "../../state/step-executions.js";
 import { subscribersOf } from "../../state/run-subscriptions.js";
 import { fileIndexScopeMove } from "../../tasks/file-index-move.js";
 import { launchRetryPlanRun } from "../../tools/execute-analysis.js";
@@ -72,11 +73,13 @@ afterEach(async () => {
 
 function doubles(over: { authorize?: RunAuthorizer["authorize"]; launchFails?: boolean } = {}) {
     const launches: Array<{ workflowId: string }> = [];
+    const inputs: unknown[] = [];
     const authorizations: AuthorizeRunInput[] = [];
     const runLauncher: RunLauncher = {
-        launch: (_workflow, options) => {
+        launch: (_workflow, options, input) => {
             if (over.launchFails) return Promise.reject(new Error("launch boom"));
             launches.push({ workflowId: options.workflowId });
+            inputs.push(input);
             return Promise.resolve();
         },
     };
@@ -98,7 +101,7 @@ function doubles(over: { authorize?: RunAuthorizer["authorize"]; launchFails?: b
         suspend: () => okAsync(undefined),
         renew: () => okAsync(undefined),
     };
-    return { launches, authorizations, runLauncher, runAuthorizer };
+    return { launches, inputs, authorizations, runLauncher, runAuthorizer };
 }
 
 function depsOf(d: ReturnType<typeof doubles>, over: Partial<RetryRunDeps> = {}): RetryRunDeps {
@@ -171,7 +174,7 @@ describe("retryRun", () => {
         expect(subs.map((s) => s.threadId)).toContain(THREAD_ID);
     });
 
-    it.each(["running", "completed", "partial", "canceled"] as const)("refuses a non-failed run (%s)", async (status) => {
+    it.each(["running", "completed"] as const)("refuses a run that is not failed, partial, or canceled (%s)", async (status) => {
         const runId = `run-${status}`;
         (
             await insertRun(pool, {
@@ -398,5 +401,137 @@ describe("retryRun", () => {
         });
         expect(res.isErr()).toBe(true);
         expect(res._unsafeUnwrapErr().type).toBe("constraint_violation");
+    });
+});
+
+const CHAIN_PLAN_ID = "pln-0000000c";
+
+function chainStep(id: string, dependsOn: string[]) {
+    return {
+        id,
+        name: `Step ${id}`,
+        track: "test",
+        step_type: "analysis",
+        question: `do ${id}`,
+        acceptance_criteria: ["completes"],
+        depends_on: dependsOn,
+        agent: "analyst",
+        maxSteps: 30,
+    };
+}
+
+const chainPlan = {
+    title: "Chain",
+    analytical_narrative: "three steps in a chain",
+    steps: [chainStep("step-a", []), chainStep("step-b", ["step-a"]), chainStep("step-c", ["step-b"])],
+    created_at: "2026-01-01T00:00:00Z",
+};
+
+type StepEnd = UpdateStepExecutionInput["status"] | "pending";
+
+/**
+ * A run of the chain plan with its step rows: each step of `steps` ends as given, each step of `reused` is a reused row
+ * of the run that ran it, and the run ends with `status`.
+ */
+async function chainRun(
+    runId: string,
+    status: RunStatus,
+    steps: Record<string, StepEnd>,
+    lineage: { readonly retriedFromRunId?: string; readonly reused?: Record<string, string>; readonly planId?: string } = {},
+): Promise<void> {
+    (
+        await insertRun(pool, {
+            runId,
+            analysisId: ANALYSIS_ID,
+            threadId: THREAD_ID,
+            workflowName: "executeAnalysis",
+            planId: lineage.planId ?? CHAIN_PLAN_ID,
+            userId: OWNER.user,
+            retriedFromRunId: lineage.retriedFromRunId ?? null,
+        })
+    )._unsafeUnwrap();
+    const reused = Object.entries(lineage.reused ?? {}).map(([stepId, reusedFromRunId]) => ({ stepId, reusedFromRunId }));
+    const fresh = Object.keys(steps).map((stepId) => ({ stepId, reusedFromRunId: undefined }));
+    const rows = [...reused, ...fresh].map((row, wave) => ({ runId, analysisId: ANALYSIS_ID, wave, agentId: "analyst", ...row }));
+    (await seedStepExecutions(pool, rows))._unsafeUnwrap();
+    for (const [stepId, end] of Object.entries(steps)) {
+        if (end === "pending") continue;
+        (await updateStepExecution(pool, runId, stepId, { status: end }))._unsafeUnwrap();
+    }
+    if (status !== "running") (await updateRunStatus(pool, runId, status))._unsafeUnwrap();
+}
+
+async function retryChain(runId: string) {
+    const d = doubles();
+    const res = await retryRun(depsOf(d), {
+        analysisId: ANALYSIS_ID,
+        projectId: PROJECT_ID,
+        runId,
+        threadId: THREAD_ID,
+        identity: OWNER,
+        auth: makeLocalAuth(),
+    });
+    expect(res.isOk()).toBe(true);
+    expect(d.inputs).toHaveLength(1);
+    return { retry: res._unsafeUnwrap(), input: d.inputs[0] };
+}
+
+describe("retryRun from the first unfinished step", () => {
+    beforeEach(async () => {
+        (await upsertPlan(pool, { planId: CHAIN_PLAN_ID, analysisId: ANALYSIS_ID, plan: chainPlan }))._unsafeUnwrap();
+    });
+
+    it("reuses the completed steps of a partial run, and runs the failed and skipped steps again", async () => {
+        await chainRun("run-partial-1", "partial", { "step-a": "completed", "step-b": "failed", "step-c": "skipped", synthesis: "skipped" });
+        const { retry, input } = await retryChain("run-partial-1");
+        expect(retry.retriedFromRunId).toBe("run-partial-1");
+        expect(input).toHaveProperty("reusedStepRunById", { "step-a": "run-partial-1" });
+    });
+
+    it("runs a blocked and a canceled step of a canceled run again", async () => {
+        await chainRun("run-canceled-1", "canceled", { "step-a": "completed", "step-b": "blocked", "step-c": "canceled" });
+        const { input } = await retryChain("run-canceled-1");
+        expect(input).toHaveProperty("reusedStepRunById", { "step-a": "run-canceled-1" });
+    });
+
+    it("runs a step that was still running, and a pending step, of a canceled run again", async () => {
+        await chainRun("run-canceled-2", "canceled", { "step-a": "completed", "step-b": "running", "step-c": "pending" });
+        const { input } = await retryChain("run-canceled-2");
+        expect(input).toHaveProperty("reusedStepRunById", { "step-a": "run-canceled-2" });
+    });
+
+    it("points a chained retry at the run that ran each reused step", async () => {
+        await chainRun("run-chain-1", "partial", { "step-a": "completed", "step-b": "failed", "step-c": "skipped" });
+        await chainRun(
+            "run-chain-2",
+            "partial",
+            { "step-b": "completed", "step-c": "failed" },
+            { retriedFromRunId: "run-chain-1", reused: { "step-a": "run-chain-1" } },
+        );
+        const { input } = await retryChain("run-chain-2");
+        expect(input).toHaveProperty("reusedStepRunById", { "step-a": "run-chain-1", "step-b": "run-chain-2" });
+    });
+
+    it("runs each step of a failed run again, also a step that completed", async () => {
+        await chainRun("run-failed-chain", "failed", { "step-a": "completed", "step-b": "failed", "step-c": "skipped" });
+        const { input } = await retryChain("run-failed-chain");
+        expect(input).toHaveProperty("reusedStepRunById", {});
+    });
+
+    it("needs no executor for a reused step: an agent retired after the source run does not refuse the retry", async () => {
+        const retiredPlan = {
+            ...chainPlan,
+            steps: [{ ...chainStep("step-a", []), agent: "retired-agent" }, chainStep("step-b", ["step-a"]), chainStep("step-c", ["step-b"])],
+        };
+        (await upsertPlan(pool, { planId: "pln-0000000d", analysisId: ANALYSIS_ID, plan: retiredPlan }))._unsafeUnwrap();
+        await chainRun("run-retired", "partial", { "step-a": "completed", "step-b": "failed", "step-c": "skipped" }, { planId: "pln-0000000d" });
+        const { input } = await retryChain("run-retired");
+        expect(input).toHaveProperty("reusedStepRunById", { "step-a": "run-retired" });
+    });
+
+    it("runs each step again when a partial run completed no step", async () => {
+        await chainRun("run-partial-none", "partial", { "step-a": "failed", "step-b": "skipped", "step-c": "skipped" });
+        const { input } = await retryChain("run-partial-none");
+        expect(input).toHaveProperty("reusedStepRunById", {});
     });
 });

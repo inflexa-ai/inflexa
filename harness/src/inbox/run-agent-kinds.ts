@@ -48,6 +48,10 @@ function renderStepsEnded(payload: ItemPayload): string {
         `Completed: ${completed.length === 0 ? "none" : completed.join(", ")}.`,
         `Failed, blocked, or not run: ${failed.length === 0 ? "none" : failed.join(", ")}.`,
     ];
+    const reused = listOf(payload.reused);
+    if (reused.length > 0) {
+        lines.push(`Completed in an earlier run and reused, thus no step item came for them. Their summaries: ${reused.join(", ")}.`);
+    }
     const undelivered = listOf(payload.undelivered);
     if (undelivered.length > 0) lines.push(`Your messages to steps that did not start reached no step: ${undelivered.join(", ")}.`);
     if (payload.synthesis !== true) {

@@ -203,6 +203,16 @@ describe("loadStepSummariesFromDisk", () => {
         expect(presentAt(out, 0).stepId).toBe("T1S1");
         expect(presentAt(out, 0).markdown).toContain("step one");
     });
+
+    it("reads a step whose id names an inherited property from the run, not from the prototype", async () => {
+        const out = await loadStepSummariesFromDisk({
+            workspaceRoot: join(tempDir, "analysis-001"),
+            runId: RUN_ID,
+            completedSteps: ["constructor", "T1S1"],
+            reusedStepRunById: {},
+        });
+        expect(out.map((summary) => [summary.stepId, summary.runId])).toEqual([["T1S1", RUN_ID]]);
+    });
 });
 
 describe("persistSynthesis", () => {

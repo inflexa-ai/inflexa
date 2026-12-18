@@ -50,6 +50,8 @@ type RunCase = {
     readonly synthesisEnabled: boolean;
     /** The dependencies of each step. Absent: none. */
     readonly dependsOn: Readonly<Record<string, readonly string[]>>;
+    /** The steps that a retry reused, each mapped to the run that ran it. */
+    readonly reused: Readonly<Record<string, string>>;
 };
 
 /** A watch of a test: the thread name, the step, and the event. The thread `run-agent` is the run agent of the run. */
@@ -152,6 +154,7 @@ const parent = DBOS.registerWorkflow(
                 planStepById: Object.fromEntries(stepIds.map((id) => [id, { ...planStep(id), depends_on: [...(current.dependsOn[id] ?? [])] }])),
                 agentByStepId: Object.fromEntries(stepIds.map((id) => [id, "analyst"])),
                 synthesisEnabled: current.synthesisEnabled,
+                reusedStepRunById: current.reused,
                 runSession: {
                     identity: { user: "u-1", org: "org-1" },
                     scope: { kind: "analysis", analysisId: input.analysisId, projectId: "p1", threadId: "chat-1" },
@@ -188,6 +191,8 @@ async function run(
         readonly dependsOn?: Readonly<Record<string, readonly string[]>>;
         /** The messages that the run agent sent to each step before the run started. */
         readonly messages?: Readonly<Record<string, string>>;
+        /** The steps that a retry reused, each mapped to the run that ran it. */
+        readonly reused?: Readonly<Record<string, string>>;
     } = {},
 ): Promise<RunCase & { runId: string }> {
     const runId = rig.nextWorkflowId(`${prefix}-`);
@@ -227,12 +232,13 @@ async function run(
         outcome: agent.outcome,
         synthesisEnabled: agent.synthesisEnabled ?? false,
         dependsOn: before.dependsOn ?? {},
+        reused: before.reused ?? {},
     };
     cases.set(runId, current);
     // A run with a synthesis needs the summary of a step on disk.
     if (current.synthesisEnabled)
         for (const stepId of Object.keys(outcomes)) {
-            const [path] = stepSummaryPaths(runId, stepId);
+            const [path] = stepSummaryPaths(current.reused[stepId] ?? runId, stepId);
             await mkdir(join(workspaceRoot, path, ".."), { recursive: true });
             await writeFile(join(workspaceRoot, path), `# ${stepId}\nThe step found 412 genes.\n`);
         }
@@ -257,6 +263,29 @@ const REPORTED: RunAgentOutcome = {
     findings: [],
     text: "The step found 412 genes at FDR 0.05.",
 };
+
+describe("the items of the run agent of a retry", () => {
+    it("names each reused step with the path of its summary in the end of the steps, and dispatches only the other steps", async () => {
+        // The ledger row of a reused step references its source run.
+        (await upsertAnalysis(rig.pool, "a-run-source", null))._unsafeUnwrap();
+        (await insertRun(rig.pool, { runId: "run-source", analysisId: "a-run-source", planId: null, workflowName: "executeAnalysis" }))._unsafeUnwrap();
+        const done = await run("retry", { s1: "complete", s2: "complete" }, {}, { outcome: REPORTED, synthesisEnabled: true }, [], {
+            dependsOn: { s2: ["s1"] },
+            reused: { s1: "run-source" },
+        });
+
+        const agentItems = await itemsOf(done.runThreadId);
+        expect(agentItems.filter((item) => item.kind === "step.started").map((item) => item.payload.stepId)).toEqual(["s2"]);
+        const ended = agentItems.find((item) => item.kind === "run.steps.ended");
+        expect(ended?.payload).toMatchObject({ completed: ["s1", "s2"], reused: [`s1 at ${stepSummaryPaths("run-source", "s1")[0]}`] });
+
+        const taken = unwrapOrThrow(await takeItems(rig.pool, done.runThreadId, { turnId: "turn-1", step: "opening" }));
+        const rendered = renderItems(kinds, taken).map((item) => item.text);
+        expect(rendered.at(-1)).toContain(
+            `Completed in an earlier run and reused, thus no step item came for them. Their summaries: s1 at runs/run-source/s1/`,
+        );
+    });
+});
 
 describe("the items of the run agent", () => {
     it("puts each submitted summary into one coalesced item that wakes nothing, wakes the run agent at the end of the steps, and reports to the launching thread", async () => {

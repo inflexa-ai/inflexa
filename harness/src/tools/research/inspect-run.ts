@@ -74,17 +74,18 @@ function countsOf(steps: readonly StepExecutionRow[]): { ended: number; total: n
 }
 
 /**
- * The steps of a run with their output locations. `summaryPaths` holds the registered summary of each step; a
- * completed step with no registered summary ran before the summary role existed, and it holds its summary at the
- * path of that time.
+ * The steps of a run with their output locations. A step that a retry reused holds its files in the run that ran it.
+ * `summaryPaths` holds the registered summary of each step for each run that holds steps; a completed step with no
+ * registered summary ran before the summary role existed, and it holds its summary at the path of that time.
  */
-function formatSteps(runId: string, stepRows: readonly StepExecutionRow[], summaryPaths: ReadonlyMap<string, string>): FormattedStep[] {
+function formatSteps(runId: string, stepRows: readonly StepExecutionRow[], summaryPaths: ReadonlyMap<string, ReadonlyMap<string, string>>): FormattedStep[] {
     return stepRows
         .filter((s) => s.stepId !== SYNTHESIS_STEP_ID)
         .map((s) => {
             const step: FormattedStep = { stepId: s.stepId, agentId: s.agentId, status: s.status };
-            if (s.status !== "pending" && s.status !== "skipped") step.outputDir = `${runStepDir(runId, s.stepId)}/${STEP_WORK_DIR}`;
-            const summary = summaryPaths.get(s.stepId) ?? (s.status === "completed" ? stepSummaryPaths(runId, s.stepId)[1] : undefined);
+            const filesRunId = s.reusedFromRunId ?? runId;
+            if (s.status !== "pending" && s.status !== "skipped") step.outputDir = `${runStepDir(filesRunId, s.stepId)}/${STEP_WORK_DIR}`;
+            const summary = summaryPaths.get(filesRunId)?.get(s.stepId) ?? (s.status === "completed" ? stepSummaryPaths(filesRunId, s.stepId)[1] : undefined);
             if (summary !== undefined) step.summaryPath = summary;
             return step;
         });
@@ -158,7 +159,9 @@ export function createInspectRunTool(pool: InspectRunQuerier): Tool<z.infer<type
                 return ok({ notFound: true, message: `Run ${input.runId} was not found in this analysis.` });
             }
             const stepRows = unwrapOrThrow(await queryStepsByRun(pool, input.runId));
-            const summaryPaths = unwrapOrThrow(await queryStepSummaryPaths(pool, resourceId, input.runId));
+            const filesRunIds = new Set([input.runId, ...stepRows.flatMap((s) => (s.reusedFromRunId === null ? [] : [s.reusedFromRunId]))]);
+            const summaryPaths = new Map<string, ReadonlyMap<string, string>>();
+            for (const filesRunId of filesRunIds) summaryPaths.set(filesRunId, unwrapOrThrow(await queryStepSummaryPaths(pool, resourceId, filesRunId)));
             return ok({ run: formatRun(run, countsOf(stepRows)), steps: formatSteps(input.runId, stepRows, summaryPaths) });
         },
     });

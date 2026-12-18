@@ -386,6 +386,7 @@ function workflowInput(
         synthesisEnabled: boolean;
         runMode: "plan" | "adhoc";
         setup: RunSetupSnapshot;
+        reusedStepRunById?: Readonly<Record<string, string>>;
     },
 ): ExecuteAnalysisInput {
     return {
@@ -406,7 +407,20 @@ function workflowInput(
         runnerBrief:
             plan.runner_brief ??
             defaultRunnerBrief(plan.request ?? (args.runMode === "plan" ? plan.analytical_narrative : (plan.steps[0]?.question ?? plan.analytical_narrative))),
+        reusedStepRunById: args.reusedStepRunById === undefined ? undefined : reusedStepsOfPlan(plan, args.reusedStepRunById),
     };
+}
+
+/** The plan with only the steps that the run dispatches: each step that a retry did not reuse. */
+function unfinishedStepsOf(plan: AnalysisPlan, reused: Readonly<Record<string, string>> | undefined): AnalysisPlan {
+    if (reused === undefined) return plan;
+    return { ...plan, steps: plan.steps.filter((step) => !Object.hasOwn(reused, step.id)) };
+}
+
+/** The reused steps that the plan holds. The ledger of a run also holds the row of the synthesis, which is no plan step. */
+function reusedStepsOfPlan(plan: AnalysisPlan, reused: Readonly<Record<string, string>>): Record<string, string> {
+    const stepIds = new Set(plan.steps.map((step) => step.id));
+    return Object.fromEntries(Object.entries(reused).filter(([stepId]) => stepIds.has(stepId)));
 }
 
 function parseStoredPlan(raw: unknown, planId: string): Result<AnalysisPlan, Extract<LaunchPlanRunRefusal, { type: "plan_invalid" }>> {
@@ -555,6 +569,8 @@ type LaunchTailArgs<E = LaunchPlanRunRefusal> = {
     runId: string;
     /** Whether to subscribe the caller's thread when an existing run already holds the plan slot. Default: true. */
     subscribeOnExisting?: boolean;
+    /** The completed steps of the source run of a retry, each mapped to the run that ran it. */
+    reusedStepRunById?: Readonly<Record<string, string>>;
     /**
      * Reserves the row of `runId`, or finds the row that a first attempt of the same call reserved. A
      * different run id names the run that holds the slot of the plan.
@@ -593,13 +609,15 @@ async function launchReservedRun<E = LaunchPlanRunRefusal>(
     const launchSession = { ...session, runFrame: { runId: args.runId } };
     const owned = catalogOf(deps.services, ownerOf("executor", launchSession), launchSession);
     const resolved = await resolveOwned(owned);
-    const executors = stepExecutors(resolved, planId, plan);
+    // A step that a retry reused does not run again, thus it needs no executor, no template, and no package.
+    const runnable = unfinishedStepsOf(plan, args.reusedStepRunById);
+    const executors = stepExecutors(resolved, planId, runnable);
     if (executors.isErr()) return err(executors.error);
     // The run builds each agent from this snapshot, thus an edit of the analysis after the launch never changes the run.
-    const setup = await snapshotOfRun(owned, resolved, executors.value, plan.steps, deps.runModels);
+    const setup = await snapshotOfRun(owned, resolved, executors.value, runnable.steps, deps.runModels);
     if (setup.isErr()) return err({ type: "template_not_shared", name: setup.error.name, owner: setup.error.owner });
 
-    const linked = await linkPlanPackages(deps.extendAnalysisFarm, analysisId, planId, plan);
+    const linked = await linkPlanPackages(deps.extendAnalysisFarm, analysisId, planId, runnable);
     if (linked.isErr()) return err(linked.error);
     const packageQueries = linked.value;
 
@@ -663,6 +681,7 @@ async function launchReservedRun<E = LaunchPlanRunRefusal>(
         synthesisEnabled: true,
         runMode: args.mode,
         setup: setup.value,
+        reusedStepRunById: args.reusedStepRunById,
     });
     try {
         await deps.runLauncher.launch(deps.executeAnalysisWorkflow, { workflowId: runId }, wfInput);
@@ -712,6 +731,11 @@ function refuseStaleView(view: StaleView): Result<PlanLaunch, LaunchPlanRunRefus
     return view.type === "newer" ? ok({ runId: view.runId, started: false }) : err({ type: "run_not_found", runId: view.runId });
 }
 
+/** A retry accepts a run that ended with no full result: failed, partial, or canceled. */
+export function isRetryableRunStatus(status: RunStatus): boolean {
+    return status === "failed" || status === "partial" || status === "canceled";
+}
+
 type PlanSlot = { type: "reserved" } | { type: "stale"; view: StaleView } | { type: "refused"; refusal: RetryLaunchRefusal };
 
 type RetryLineageOutcome = { readonly ok: true; readonly threadId: string | null } | { readonly ok: false; readonly refusal: RetryLaunchRefusal };
@@ -741,7 +765,7 @@ function checkRetryLineageInTx(
         if (parent === null || parent.analysis_id !== args.analysisId || parent.plan_id !== args.planId) {
             return okAsync({ ok: false, refusal: { type: "run_not_found", runId: args.retriedFromRunId } });
         }
-        if (parent.status !== "failed") {
+        if (!isRetryableRunStatus(parent.status)) {
             return okAsync({ ok: false, refusal: { type: "run_not_failed", runId: args.retriedFromRunId, status: parent.status } });
         }
         if (args.threadId === null) return okAsync({ ok: true, threadId: null });
@@ -891,9 +915,13 @@ async function reserveAdHocRun(
 
 async function launchStoredPlanInternal(
     deps: LaunchPlanRunDeps,
-    input: LaunchPlanRunInput & { readonly retriedFromRunId?: string; readonly explicitThread?: boolean },
+    input: LaunchPlanRunInput & {
+        readonly retriedFromRunId?: string;
+        readonly reusedStepRunById?: Readonly<Record<string, string>>;
+        readonly explicitThread?: boolean;
+    },
 ): Promise<Result<PlanLaunch, RetryLaunchRefusal>> {
-    const { session, planId, newestRunId, retriedFromRunId, explicitThread } = input;
+    const { session, planId, newestRunId, retriedFromRunId, reusedStepRunById, explicitThread } = input;
     const scope = launchScopeOf(session);
     if (scope.isErr()) return err(scope.error);
     const { analysisId } = scope.value;
@@ -937,6 +965,7 @@ async function launchStoredPlanInternal(
         mode: "plan",
         runId,
         subscribeOnExisting,
+        reusedStepRunById,
         reserve: (frame) =>
             reservePlanRun(deps, {
                 ...frame,
@@ -985,10 +1014,19 @@ export function launchPlanRun(deps: LaunchPlanRunDeps, input: LaunchPlanRunInput
     );
 }
 
-/** Internal retry launch: always allocates a fresh run id, never subscribes on existing runs, and enforces retry lineage in tx. */
+/**
+ * Internal retry launch: always allocates a fresh run id, never subscribes on existing runs, and enforces retry lineage in tx.
+ * The run dispatches no step of `reusedStepRunById`, and it reads each of them from the run that ran it.
+ */
 export function launchRetryPlanRun(
     deps: LaunchPlanRunDeps,
-    input: { readonly session: AgentSession; readonly planId: string; readonly retriedFromRunId: string; readonly explicitThread: boolean },
+    input: {
+        readonly session: AgentSession;
+        readonly planId: string;
+        readonly retriedFromRunId: string;
+        readonly reusedStepRunById?: Readonly<Record<string, string>>;
+        readonly explicitThread: boolean;
+    },
 ): ResultAsync<PlanLaunch, RetryLaunchRefusal> {
     return new ResultAsync(launchStoredPlanInternal(deps, input));
 }

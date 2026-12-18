@@ -58,8 +58,14 @@ async function makeWorkspace(): Promise<string> {
 }
 
 /** Write a completed step's `summary.md` beside its work directory, or at `output/summary.md` for a step of the earlier layout. */
-async function writeStepSummary(workspaceRoot: string, stepId: string, markdown: string, layout: "current" | "legacy" = "current"): Promise<void> {
-    const dir = layout === "current" ? join(workspaceRoot, "runs", RUN_ID, stepId) : join(workspaceRoot, "runs", RUN_ID, stepId, "output");
+async function writeStepSummary(
+    workspaceRoot: string,
+    stepId: string,
+    markdown: string,
+    layout: "current" | "legacy" = "current",
+    runId: string = RUN_ID,
+): Promise<void> {
+    const dir = layout === "current" ? join(workspaceRoot, "runs", runId, stepId) : join(workspaceRoot, "runs", runId, stepId, "output");
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "summary.md"), markdown, "utf8");
 }
@@ -71,6 +77,8 @@ type FakeState = {
     readonly profile?: DataProfileResult;
     /** `cortex_artifacts` step-output rows, keyed by step id. */
     readonly artifactsByStep?: Record<string, Array<{ path: string; file_type: string | null }>>;
+    /** The run that holds the artifacts of `artifactsByStep`. Absent: each run holds them. */
+    readonly artifactsRunId?: string;
     /** Analysis memory entries. A mutable holder, thus a test can edit it between two dispatches. */
     readonly memory?: { current: FakeMemoryEntries | undefined };
     /** Make the memory read fail at the driver. */
@@ -128,6 +136,7 @@ function fakePool(state: FakeState): Pool {
             const limit = q.values?.[3];
             if (typeof stepId !== "string" || typeof limit !== "number")
                 return Promise.reject(new Error(`unexpected artifact-list query values: ${JSON.stringify(q.values)}`));
+            if (state.artifactsRunId !== undefined && q.values?.[1] !== state.artifactsRunId) return Promise.resolve({ rows: [], rowCount: 0 });
             const rows = (state.artifactsByStep?.[stepId] ?? []).slice(0, limit);
             return Promise.resolve({ rows, rowCount: rows.length });
         }
@@ -308,6 +317,29 @@ describe("composeStepSeed", () => {
         expect(seed.prompt).toContain(`/${ANALYSIS_ID}/runs/${RUN_ID}/T1S2/work`);
         // An ungrounded step binds nothing.
         expect(seed.template?.binding).toBeUndefined();
+    });
+
+    it("hands off a dependency that a retry reused from the run that ran it", async () => {
+        const root = await makeWorkspace();
+        const sourceRun = "run-0";
+        await writeStepSummary(root, "T1S1", "# DE results\n\nREUSED_FINDING: 412 genes.", "current", sourceRun);
+
+        const seed = await composeStepSeed({
+            input: { ...input([planStep("T1S1"), planStep("T1S2", ["T1S1"])]), reusedStepRunById: { T1S1: sourceRun } },
+            stepId: "T1S2",
+            runId: RUN_ID,
+            deps: deps(root, {
+                artifactsByStep: { T1S1: [{ path: `runs/${sourceRun}/T1S1/work/de.csv`, file_type: "output" }] },
+                artifactsRunId: sourceRun,
+            }),
+        });
+
+        expect(seed.prompt).toContain("REUSED_FINDING");
+        expect(seed.prompt).toContain(`- Work directory: \`/${ANALYSIS_ID}/runs/${sourceRun}/T1S1/work\``);
+        expect(seed.prompt).toContain(`- Full summary: \`/${ANALYSIS_ID}/runs/${sourceRun}/T1S1/summary.md\``);
+        expect(seed.prompt).toContain(`/${ANALYSIS_ID}/runs/${sourceRun}/T1S1/work/de.csv`);
+        // The step itself runs in the new run.
+        expect(seed.prompt).toContain(`/${ANALYSIS_ID}/runs/${RUN_ID}/T1S2/work`);
     });
 
     it("carries the request of the plan into the seed of each step", async () => {
