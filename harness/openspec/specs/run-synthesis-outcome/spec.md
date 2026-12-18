@@ -30,12 +30,12 @@ outcome to the run workflow, and the run workflow records it. It SHALL be one of
 - `skipped_blocker` — the run agent called `report`; the carried reason is the
   reason of the report.
 - `failed` — the synthesis turn and its salvage gave no outcome, or the turn
-  threw; the run fails (per `workflow-failure-lifecycle`), and the outcome
-  carries the failure reason.
+  threw; the outcome carries the failure reason. The run keeps the status that
+  its steps give (per `workflow-failure-lifecycle`).
 
 The outcome SHALL carry an optional human-readable `reason` for every non-
 `produced` variant. The `produced` and `skipped_*` variants SHALL resolve
-normally (no throw); only `failed` fails the run. The quick-display `findings` SHALL
+normally (no throw). A `failed` outcome does not change the run status by itself. The quick-display `findings` SHALL
 remain empty for every non-`produced` outcome.
 
 #### Scenario: Blocker resolves to a skipped_blocker outcome
@@ -213,7 +213,7 @@ whether `synthesis.json` exists.
 - **GIVEN** the synthesis outcome is `failed`
 - **WHEN** the failure is recorded
 - **THEN** the `synthesis` row is `failed` with `error` = the synthesis failure
-  reason, stamped before the run row reports `failed` — a reader watching the
+  reason, stamped before the run row reports its terminal status — a reader watching the
   ledger sees which phase died
 
 ### Requirement: A non-fatal synthesis skip is logged
