@@ -30,10 +30,12 @@ enforces first-wins on `prov:startTime` via `occurrenceTime` / `ProvSeenState`.
 The provenance recorder SHALL handle execution events exactly as analysis-lifecycle
 events: verify the analysis row exists, load or reuse `ProvSeenState` (failing closed
 if stored provenance is corrupt or unreadable), strip the bus envelope, apply the
-single event through `@inflexa-ai/prov-kernel`'s `applyProvEventDelta` into a scratch
-copy of `ProvSeenState`, synchronously spool the delta PROV-JSON into
-`provenance_pending_events`, commit the updated `ProvSeenState`, and schedule a
-coalesced async flush into `provenance_chain`. Events whose `analysisId` has no
+single event in `O(1)` directly against `ProvSeenState` through
+`@inflexa-ai/prov-kernel`'s `applyProvEventDelta` (which never mutates `ProvSeenState`
+on error), synchronously spool the delta PROV-JSON into `provenance_pending_events`
+(evicting cached `ProvSeenState` on SQLite spool failure so the next event rebuilds
+from the single-snapshot DB state), and schedule a coalesced async flush into
+`provenance_chain`. Events whose `analysisId` has no
 analysis row SHALL be dropped. Signing failure SHALL fail the flush without
 removing spooled rows — provenance is never degraded to unsigned. A `prov.*` bus
 member whose stripped shape has no kernel event counterpart SHALL be a compile-time

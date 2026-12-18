@@ -562,19 +562,22 @@ function describeRunRefError(error: RunRefError, ref: string, analysisName: stri
     }
 }
 
-function loadAnalysisModel(analysis: Analysis): Result<LineageModel, AnalysisRunSummaryError> {
+/** Errors returned by {@link listAnalysisProvenanceRuns} (never includes a run-ref error). */
+export type AnalysisRunsListError = Exclude<AnalysisRunSummaryError, { type: "ref" }>;
+
+function loadAnalysisModel(analysis: Analysis): Result<LineageModel, AnalysisRunsListError> {
     return getAnalysisProvenance(analysis.id)
-        .mapErr((e): AnalysisRunSummaryError => e)
+        .mapErr((e): AnalysisRunsListError => e)
         .andThen((stored) =>
             stored === null
-                ? err<string, AnalysisRunSummaryError>({
+                ? err<string, AnalysisRunsListError>({
                       type: "no_provenance",
                       message: `No provenance recorded for "${analysis.name}" yet — run an analysis first.`,
                   })
                 : ok(stored),
         )
         .andThen((stored) =>
-            deriveLineageModel(stored).mapErr((e): AnalysisRunSummaryError => ({
+            deriveLineageModel(stored).mapErr((e): AnalysisRunsListError => ({
                 type: "corrupt",
                 detail: "stored PROV-JSON could not be parsed into a lineage model",
                 cause: e.cause,
@@ -583,7 +586,7 @@ function loadAnalysisModel(analysis: Analysis): Result<LineageModel, AnalysisRun
 }
 
 /** List all runs recorded in the stored provenance document of `analysis`. */
-export function listAnalysisProvenanceRuns(analysis: Analysis): Result<ProvRunListEntry[], AnalysisRunSummaryError> {
+export function listAnalysisProvenanceRuns(analysis: Analysis): Result<ProvRunListEntry[], AnalysisRunsListError> {
     return loadAnalysisModel(analysis).map(listRunsInModel);
 }
 

@@ -10,13 +10,16 @@ the server, and a name that more analyses share SHALL fail with each candidate
 rather than pick one. Before verifying, `GET {A}/provenance/verify` SHALL drain
 any pending events in the provenance recorder so newly spooled events are sealed
 first. The server SHALL verify the full genesis-to-tip `provenance_chain` against
-the local public key and external head anchor (`prov_chain_heads.json`), fail
-explicitly with `verify-error` if unsealed rows remain in
-`provenance_pending_events` for the analysis after drain (while `tampered` still
-takes precedence), and then check `provenance_drops` (`incomplete` when crypto
-passes and `droppedCount > 0`; `tampered` takes precedence over `incomplete`). The command SHALL print the result
-and SHALL exit non-zero for `tampered`, `incomplete`, `untrusted-key`, and
-`verify-error`.
+the local public key and external head anchor (`prov_chain_heads.json`) AND
+stored chunk parseability (`mergeProvChunks` -> `tampered` even when the local
+key is missing or corrupt), fail explicitly with `verify-error` if unsealed rows
+remain in `provenance_pending_events` for the analysis after drain (even when
+the local key is missing; `tampered` still takes precedence), and then check
+`provenance_drops` (`incomplete` when crypto/structure passes and
+`droppedCount > 0`, even when the local key is missing; `tampered` takes
+precedence over `incomplete`) before returning `no-key` or `valid`. The command
+SHALL print the result and SHALL exit non-zero for `tampered`, `incomplete`,
+`untrusted-key`, and `verify-error`.
 
 #### Scenario: Valid signed provenance
 
@@ -187,11 +190,14 @@ exhaustively, rendering `untrusted-key` and `incomplete` as `"error"` notices.
 ### Requirement: The export runs in the local server after a recorder flush
 
 `inflexa prov export` and the export entries of the TUI palette SHALL be clients
-of `POST {A}/provenance/export`. The server SHALL flush the pending provenance
-spool into `provenance_chain` before materializing and serializing the document,
-thus each export holds every event that the server recorded. If stored provenance
-is corrupt, export SHALL fail explicitly naming the corruption rather than
-exporting partial or reset data. The command SHALL resolve `--output` against its
+of `POST {A}/provenance/export`. The server SHALL flush the pending provenance spool into `provenance_chain`
+before materializing and serializing the document, thus each export holds every
+event that the server recorded. Before minting an export or `.sig.json`
+attestation for an analysis with a non-empty `provenance_chain`, the server
+SHALL cryptographically verify the full chain via `verifyProvenanceChain` so an
+altered or forged link can never be attested. If stored provenance is corrupt,
+tampered, or unsealed, export SHALL fail explicitly naming the failure rather
+than exporting partial, unverified, or reset data. The command SHALL resolve `--output` against its
 own working folder and send the absolute path. Without `--output`, the server SHALL
 write into the output folder of the analysis. A signing failure SHALL refuse the
 export with its signing error named, and nothing SHALL be written. The server SHALL

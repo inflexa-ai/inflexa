@@ -131,10 +131,15 @@ export async function verifyAnalysisIntegrity(analysisId: string): Promise<Verif
 
     const publicKeyResult = await loadPublicKey();
     if (publicKeyResult.isErr()) {
-        // Check structural/hash/anchor integrity even if the key file is corrupt so tampering still
-        // takes precedence, then fail closed with `verify-error` rather than degrading to `no-key`.
+        // Check structural/hash/anchor integrity AND stored PROV-JSON parseability even if the key
+        // file is corrupt so tampering always takes precedence, then fail closed with `verify-error`
+        // rather than degrading to `no-key`.
         const structural = await verifyProvenanceChain(kernelLinks, null, anchor !== null ? { anchor } : undefined);
         if (structural.status === "tampered") return structural;
+        const materialized = mergeProvChunks(links.map((row) => row.payloadJson));
+        if (materialized.isErr()) {
+            return { status: "tampered", detail: "stored PROV-JSON chunk in provenance_chain is corrupt" };
+        }
         return {
             status: "verify-error",
             detail: `local provenance signing keypair is corrupt (${publicKeyResult.error.type})`,
@@ -142,7 +147,7 @@ export async function verifyAnalysisIntegrity(analysisId: string): Promise<Verif
     }
 
     const chainResult = await verifyProvenanceChain(kernelLinks, publicKeyResult.value, anchor !== null ? { anchor } : undefined);
-    if (chainResult.status !== "valid") return chainResult;
+    if (chainResult.status !== "valid" && chainResult.status !== "no-key") return chainResult;
 
     const materialized = mergeProvChunks(links.map((row) => row.payloadJson));
     if (materialized.isErr()) {
@@ -155,7 +160,7 @@ export async function verifyAnalysisIntegrity(analysisId: string): Promise<Verif
     if (droppedCount > 0) {
         return { status: "incomplete", droppedCount, detail: `${droppedCount} provenance event(s) failed to record` };
     }
-    return { status: "valid" };
+    return chainResult;
 }
 
 /**

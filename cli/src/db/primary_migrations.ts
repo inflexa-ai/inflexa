@@ -695,20 +695,20 @@ export const migrations: Migration[] = [
         // `provenance_pending_events` uses `AUTOINCREMENT` so a drained spool id is never reused after
         // the table empties, keeping `DELETE ... WHERE analysis_id = ? AND id <= ?` watermarks monotonic.
         //
-        // `idx_prov_drops_analysis` covers `(analysis_id, created_at, id)` so `listProvenanceDrops`
-        // (`WHERE analysis_id = ? ORDER BY created_at ASC, id ASC`) reads in index order with no temp
-        // B-tree sort.
+        // `idx_prov_drops_analysis` covers `(analysis_id, created_at, id)` so per-analysis drop counts
+        // and ordered drop reads (`WHERE analysis_id = ? ORDER BY created_at ASC, id ASC`) use the index
+        // with no temp B-tree sort.
         //
         // The triggers are created AFTER the backfill so the backfill can insert `legacy_snapshot` rows
         // while runtime inserts are restricted to contiguous `'delta'` links. `trg_prov_chain_insert_order`
-        // guards `typeof(NEW.seq) = 'integer' AND NEW.seq >= 1` and non-empty `prev_chain_hash` so bad
-        // column values reach the column `CHECK` constraints (`constraint_violation` `check`) instead of
-        // aborting as a trigger error. For valid inputs it validates only `seq - 1`, so a concurrent
-        // cross-process flush on an existing `seq` passes the trigger and hits the primary key
-        // (`SQLITE_CONSTRAINT_PRIMARYKEY` → `constraint_violation` `unique`), while gaps and mismatched
-        // `prev_chain_hash` values abort in the trigger. `trg_prov_chain_no_delete` checks parent
-        // existence in `analyses` so direct link deletion aborts while `DELETE FROM analyses` cascades
-        // cleanly.
+        // guards `typeof(NEW.seq) = 'integer' AND NEW.seq >= 1`, `NEW.payload_kind IN ('delta',
+        // 'legacy_snapshot')`, and non-empty `prev_chain_hash` so bad column values reach the column
+        // `CHECK` constraints (`constraint_violation` `check`) instead of aborting as a trigger error. For
+        // valid inputs it validates only `seq - 1`, so a concurrent cross-process flush on an existing `seq`
+        // passes the trigger and hits the primary key (`SQLITE_CONSTRAINT_PRIMARYKEY` →
+        // `constraint_violation` `unique`), while gaps and mismatched `prev_chain_hash` values abort in the
+        // trigger. `trg_prov_chain_no_delete` checks parent existence in `analyses` so direct link deletion
+        // aborts while `DELETE FROM analyses` cascades cleanly.
         version: 15,
         up: `
             CREATE TABLE provenance_chain (
@@ -767,9 +767,10 @@ export const migrations: Migration[] = [
             CREATE TRIGGER trg_prov_chain_insert_order BEFORE INSERT ON provenance_chain
                 WHEN typeof(NEW.seq) = 'integer'
                     AND NEW.seq >= 1
+                    AND NEW.payload_kind IN ('delta', 'legacy_snapshot')
                     AND (NEW.prev_chain_hash IS NULL OR length(NEW.prev_chain_hash) > 0)
                     AND (
-                        NEW.payload_kind <> 'delta'
+                        NEW.payload_kind = 'legacy_snapshot'
                         OR (NEW.seq = 1 AND NEW.prev_chain_hash IS NOT NULL)
                         OR (NEW.seq > 1 AND (
                             NEW.prev_chain_hash IS NULL

@@ -91,7 +91,7 @@ export type RunTriggerSeams = {
     /** Authorize the run at the async edge; `revoke` ends the mandate of the run on launch failure. */
     readonly runAuthorizer: RunAuthorizer;
     /** Persist the post-authorization workflow input so a crash before DBOS launch resumes on next boot. */
-    readonly saveRunLaunchIntent: (runId: string, input: ExecuteAnalysisInput, opts?: SaveRunLaunchIntentOpts) => ReturnType<typeof saveRunLaunchIntent>;
+    readonly saveRunLaunchIntent: (runId: string, input: ExecuteAnalysisInput, opts: SaveRunLaunchIntentOpts) => ReturnType<typeof saveRunLaunchIntent>;
     /** Remove the persisted launch intent once DBOS launch succeeds. */
     readonly deleteRunLaunchIntent: (runId: string) => ReturnType<typeof deleteRunLaunchIntent>;
     /** Atomically delete the launch intent and fail `cortex_runs` (when still `running`) before revoking authorization. */

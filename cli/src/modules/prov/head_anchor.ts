@@ -94,6 +94,16 @@ function lookupHead(heads: Record<string, ProvChainHeadAnchor>, analysisId: stri
     return Object.hasOwn(heads, analysisId) ? heads[analysisId] : undefined;
 }
 
+/** Single-snapshot SQLite view read inside the `prov_chain_heads.json` advisory lock. */
+export type AnchorCheckSnapshot = {
+    /** Whether the parent `analyses` row still exists in SQLite (`false` means deleted concurrently). */
+    readonly analysisExists: boolean;
+    /** Stored `provenance_chain.chain_hash` at `nextSeq`, or `null` when absent. */
+    readonly hashAtNext: string | null;
+    /** Stored `provenance_chain.chain_hash` at `existingSeq`, or `null` when `existingSeq` is `null` or absent. */
+    readonly hashAtExisting: string | null;
+};
+
 /**
  * Read the external monotonic chain-head anchor for `analysisId`, or `null` when none exists yet.
  * Fails closed (`anchor_corrupt`) when `prov_chain_heads.json` is malformed.
@@ -104,17 +114,29 @@ export function readChainHeadAnchor(analysisId: string): Result<ProvChainHeadAnc
 }
 
 /**
+ * Read all external monotonic chain-head anchors in one file read (used by crash recovery to
+ * detect committed SQLite chain heads whose anchor update was interrupted before completion).
+ * Fails closed (`anchor_corrupt`) when `prov_chain_heads.json` is malformed.
+ */
+export function readAllChainHeadAnchors(): Result<ReadonlyMap<string, ProvChainHeadAnchor>, ChainHeadAnchorError> {
+    const path = chainHeadsPath();
+    return readChainHeadsFile(path).map((file) => new Map<string, ProvChainHeadAnchor>(Object.entries(file.heads)));
+}
+
+/**
  * Advance the external monotonic head anchor for `analysisId` under an advisory file lock.
  *
- * Always verifies via `lookupStoredHashAt(next.seq)` inside the lock (even when no prior anchor
- * exists) so a concurrent analysis deletion + prune can never be resurrected as an orphaned anchor,
- * and verifies `lookupStoredHashAt(existing.seq) === existing.chainHash` before replacing any
- * existing anchor so a rolled-back or forked database can never erase an earlier anchor.
+ * Reads `{ analysisExists, hashAtNext, hashAtExisting }` in ONE SQLite snapshot inside the lock so:
+ * - A concurrent analysis deletion (`!analysisExists`) returns `ok(undefined)` without writing an
+ *   orphaned entry or raising a false-positive `anchor_rollback` (even when a prior anchor exists
+ *   pending `pruneChainHeadAnchor`).
+ * - A rolled-back or forked database on an existing analysis can never overwrite or advance past an
+ *   earlier anchor whose hash it no longer extends.
  */
 export async function recordChainHeadAnchor(
     analysisId: string,
     next: ProvChainHeadAnchor,
-    lookupStoredHashAt: (seq: number) => Result<string | null, unknown>,
+    lookupSnapshot: (nextSeq: number, existingSeq: number | null) => Result<AnchorCheckSnapshot, unknown>,
 ): Promise<Result<void, ChainHeadAnchorError>> {
     const path = chainHeadsPath();
     const lockPath = `${path}.lock`;
@@ -124,27 +146,26 @@ export async function recordChainHeadAnchor(
         const file = readResult.value;
         const existing = lookupHead(file.heads, analysisId);
 
-        const storedAtNext = lookupStoredHashAt(next.seq);
-        if (storedAtNext.isErr()) {
-            return err({ type: "io_failed", path, cause: storedAtNext.error });
+        const snapResult = lookupSnapshot(next.seq, existing?.seq ?? null);
+        if (snapResult.isErr()) {
+            return err({ type: "io_failed", path, cause: snapResult.error });
         }
-        if (storedAtNext.value === null) {
-            // Analysis row (and its cascaded provenance_chain rows) was deleted while flush was
-            // in flight. Never write or resurrect an orphaned anchor entry.
-            if (existing === undefined) return ok(undefined);
-            return err({ type: "anchor_rollback", analysisId, anchorSeq: existing.seq, actualSeq: 0 });
+        const snap = snapResult.value;
+        if (!snap.analysisExists) {
+            // Analysis row (and its cascaded provenance_chain rows) was deleted while flush was in
+            // flight. Never write/resurrect an anchor or raise a false rollback alarm.
+            return ok(undefined);
         }
-        if (storedAtNext.value !== next.chainHash) {
+        if (snap.hashAtNext === null) {
+            return err({ type: "anchor_rollback", analysisId, anchorSeq: existing?.seq ?? next.seq, actualSeq: 0 });
+        }
+        if (snap.hashAtNext !== next.chainHash) {
             return err({ type: "anchor_fork", analysisId, seq: next.seq });
         }
 
         if (existing !== undefined) {
             if (next.seq < existing.seq) {
-                const storedAtExisting = lookupStoredHashAt(existing.seq);
-                if (storedAtExisting.isErr()) {
-                    return err({ type: "io_failed", path, cause: storedAtExisting.error });
-                }
-                if (storedAtExisting.value === existing.chainHash) {
+                if (snap.hashAtExisting === existing.chainHash) {
                     return ok(undefined);
                 }
                 return err({ type: "anchor_rollback", analysisId, anchorSeq: existing.seq, actualSeq: next.seq });
@@ -155,11 +176,7 @@ export async function recordChainHeadAnchor(
                 }
                 return ok(undefined);
             }
-            const storedAtAnchor = lookupStoredHashAt(existing.seq);
-            if (storedAtAnchor.isErr()) {
-                return err({ type: "io_failed", path, cause: storedAtAnchor.error });
-            }
-            if (storedAtAnchor.value !== existing.chainHash) {
+            if (snap.hashAtExisting !== existing.chainHash) {
                 return err({ type: "anchor_fork", analysisId, seq: existing.seq });
             }
         }

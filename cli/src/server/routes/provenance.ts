@@ -163,8 +163,6 @@ export function provenanceRoutes(): Hono<ServerEnv> {
                         return apiError(c, "internal_error", `Provenance flush incomplete: ${e.detail}`);
                     case "storage":
                         return internalError(c, e.cause, "read the stored provenance");
-                    case "ref":
-                        return apiError(c, "not_found", e.message);
                     default: {
                         const exhaustive: never = e;
                         throw new Error(`unhandled run list error: ${JSON.stringify(exhaustive)}`);

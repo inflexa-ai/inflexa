@@ -1123,8 +1123,12 @@ describe("DELETE {A} — the ordered delete", () => {
             const b = await seedAnalysis(tmp(), "Beta");
             const h1 = "aa".repeat(32);
             const h2 = "bb".repeat(32);
-            (await recordChainHeadAnchor(a.id, { seq: 1, chainHash: h1 }, () => ok(h1)))._unsafeUnwrap();
-            (await recordChainHeadAnchor(b.id, { seq: 1, chainHash: h2 }, () => ok(h2)))._unsafeUnwrap();
+            (
+                await recordChainHeadAnchor(a.id, { seq: 1, chainHash: h1 }, () => ok({ analysisExists: true, hashAtNext: h1, hashAtExisting: null }))
+            )._unsafeUnwrap();
+            (
+                await recordChainHeadAnchor(b.id, { seq: 1, chainHash: h2 }, () => ok({ analysisExists: true, hashAtNext: h2, hashAtExisting: null }))
+            )._unsafeUnwrap();
 
             const l = ladder();
             const res = await appWith(readyBoot, l.opts).request(`/api/v1/analyses/${a.id}`, { method: "DELETE" });

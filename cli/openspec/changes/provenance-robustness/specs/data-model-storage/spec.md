@@ -38,11 +38,11 @@ The system SHALL provide DB accessors in `src/db/primary_query.ts` and
 `src/db/primary_mutation.ts` over `provenance_chain`, `provenance_pending_events`,
 and `provenance_drops`:
 
-- `listProvenanceChain(analysisId)`, `getProvenanceChainHead(analysisId)`,
-  `getProvenanceChainHashAt(analysisId, seq)`,
-  `listPendingProvenanceEvents(analysisId)`, `countPendingProvenanceEvents(analysisId)`,
-  `listAnalysesWithPendingProvenance()`, `countProvenanceDrops(analysisId)`,
-  `listProvenanceDrops(analysisId)`,
+- `countPendingProvenanceEvents(analysisId)`,
+  `listAnalysesWithPendingProvenance()`,
+  `listProvenanceChainHeads()` (lightweight `(analysisId, seq, chainHash)` scan for crash-durable external anchor reconciliation),
+  `getProvenanceAnchorCheckSnapshot(analysisId, nextSeq, existingSeq)` (single SQLite read transaction distinguishing concurrent deletion from rollback/fork inside the anchor lock),
+  `withAnalysisProvenanceReadSnapshot(analysisId, anchorSeq, resolve)` (metadata-first single SQLite read transaction so read-cache hits skip scanning `payload_json`),
   `getAnalysisVerificationSnapshot(analysisId)` (single SQLite read transaction),
   `getAnalysisRecorderSnapshot(analysisId)` (single SQLite read transaction),
   and `getProvenanceFlushSnapshot(analysisId, anchorSeq)` (single `O(|batch|)` SQLite read transaction)
@@ -53,11 +53,13 @@ and `provenance_drops`:
   optionally clearing legacy `analyses.provenance*` columns when sealing `seq = 1`
   from an unsigned legacy row, all inside one `IMMEDIATE` transaction), and
   `insertProvenanceDrop(params)` in `src/db/primary_mutation.ts`.
-- `getAnalysisProvenance(id)` and `getAnalysisIntegrity(id)` in
-  `src/modules/prov/document.ts` SHALL materialize PROV-JSON from
-  `getAnalysisVerificationSnapshot(id)` (failing closed on quarantine, external
-  head-anchor rollback/fork, inconsistent legacy columns, corrupt chunks, and
-  unsealed pending rows) and preserve compatibility for callers reading head
+- `getAnalysisProvenance(id)`, `getAnalysisIntegrity(id)`, and
+  `getVerifiedAnalysisProvenance(id)` in `src/modules/prov/document.ts` SHALL
+  materialize PROV-JSON over the single-transaction SQLite snapshots (failing
+  closed on quarantine, external head-anchor rollback/fork, inconsistent legacy
+  columns, corrupt chunks, and unsealed pending rows; `getVerifiedAnalysisProvenance`
+  additionally runs full cryptographic `verifyProvenanceChain` before any export
+  or attestation signing) and preserve compatibility for callers reading head
   metadata and materialized PROV-JSON (including
   `cli/scripts/crash_recovery/run_worker.ts`), returning `ok(null)` for an
   unknown analysis id.

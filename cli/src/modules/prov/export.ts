@@ -6,7 +6,7 @@ import { errAsync, ok, okAsync, ResultAsync, type Result } from "neverthrow";
 import { mkdirResultAsync, writeFileResultAsync, type FsError } from "../../lib/fs.ts";
 import type { Analysis } from "../../types/analysis.ts";
 import { resolveOutputDir, type WorkspaceError } from "../analysis/output.ts";
-import { provModel, provSubject, serializeProvenance, type ProvDocumentReadError } from "./document.ts";
+import { provModel, provSubject, serializeVerifiedProvenance, type ProvDocumentReadError } from "./document.ts";
 import { buildAttestation } from "./verify.ts";
 
 // The export lives in the `prov` module. Its one cross-module import is `analysis/output.ts` for the
@@ -44,12 +44,19 @@ export type ExportProvenanceMode = {
 export type ExportProvenanceOpts = {
     /** The default destination folder: the live workspace root of the analysis. */
     readonly resolveOutputDir: typeof resolveOutputDir;
-    readonly serializeProvenance: typeof serializeProvenance;
+    readonly serializeProvenance: (
+        analysis: Analysis,
+        format: BuiltinProvFormat,
+    ) => Result<string, ProvDocumentReadError> | Promise<Result<string, ProvDocumentReadError>>;
     readonly buildAttestation: typeof buildAttestation;
 };
 
 /** The production {@link ExportProvenanceOpts}. */
-export const DEFAULT_EXPORT_PROVENANCE_OPTS: ExportProvenanceOpts = { resolveOutputDir, serializeProvenance, buildAttestation };
+export const DEFAULT_EXPORT_PROVENANCE_OPTS: ExportProvenanceOpts = {
+    resolveOutputDir,
+    serializeProvenance: serializeVerifiedProvenance,
+    buildAttestation,
+};
 
 function mapReadError(error: ProvDocumentReadError): ExportProvenanceError {
     switch (error.type) {
@@ -112,14 +119,15 @@ function serializeForExport(
     format: BuiltinProvFormat,
     opts: ExportProvenanceOpts,
     mode: ExportProvenanceMode,
-): Result<string, ExportProvenanceError> {
+): ResultAsync<string, ExportProvenanceError> {
     if (mode.deidentify !== true) {
-        return opts.serializeProvenance(analysis, format).mapErr(mapReadError);
+        return ResultAsync.fromSafePromise(Promise.resolve(opts.serializeProvenance(analysis, format))).andThen((res) =>
+            res.isOk() ? okAsync(res.value) : errAsync(mapReadError(res.error)),
+        );
     }
     const deidOpts = mode.opaqueActorId === undefined ? {} : { opaqueActorId: mode.opaqueActorId };
-    return opts
-        .serializeProvenance(analysis, "json")
-        .mapErr(mapReadError)
+    return ResultAsync.fromSafePromise(Promise.resolve(opts.serializeProvenance(analysis, "json")))
+        .andThen((res) => (res.isOk() ? okAsync(res.value) : errAsync(mapReadError(res.error))))
         .andThen((rawJson) => deidentifyProvDocument(rawJson, deidOpts).mapErr((error): ExportProvenanceError => ({ type: "deidentify", error })))
         .andThen((deidJson): Result<string, ExportProvenanceError> => {
             if (format === "json") return ok(deidJson);

@@ -11,10 +11,11 @@ import type {
     SessionProvenanceEvent,
 } from "@inflexa-ai/harness";
 
-import { getAnalysisProvenance } from "../prov/document.ts";
+import { getVerifiedAnalysisProvenance, provModel } from "../prov/document.ts";
 import { Bus } from "../../lib/bus.ts";
 import { getLogger } from "../../lib/log.ts";
 import type {
+    ProvActor,
     ProvCallRef,
     ProvCommandInputRef,
     ProvCommandRef,
@@ -28,7 +29,6 @@ import type {
     ProvStepRef,
     ProvUsedInputRef,
 } from "../../types/prov.ts";
-import { provModel } from "../prov/document.ts";
 import { currentUserActor, systemActor } from "../prov/actor.ts";
 import { flushProvenanceAsync } from "../prov/prov.ts";
 import { buildAttestation } from "../prov/verify.ts";
@@ -674,17 +674,27 @@ export function createSessionEmit(sessionModel: ReportSessionModel): (event: Ses
                 Bus.emit("inflexa", { type: "prov.repository_cloned", analysisId, actor, model, clone });
                 return;
             }
-            case "approve-plan":
+            case "approve-plan": {
                 // A person approves, and no model drives the act, thus the member carries the user
                 // actor and no model. The kernel writes the approval at `atMs` and not at the clock
-                // of the recorder, which is what places it before the start of its run.
+                // of the recorder, which is what places it before the start of its run. When the
+                // host persisted the original approver's pseudonymous `actorId` (including `null`
+                // for an anonymous approval), honor it so boot recovery never misattributes to the
+                // session signed in at restart time.
+                const approvalActor: ProvActor =
+                    event.actorId === undefined
+                        ? currentUserActor()
+                        : event.actorId === null || event.actorId.length === 0
+                          ? { kind: "anonymous" }
+                          : { kind: "user", id: event.actorId };
                 Bus.emit("inflexa", {
                     type: "prov.plan_approved",
                     analysisId,
-                    actor: currentUserActor(),
+                    actor: approvalActor,
                     approval: { threadId: event.threadId, planId: event.planId, runId: event.runId, approvedAtMs: event.atMs },
                 });
                 return;
+            }
             default: {
                 // Exhaustiveness: a new session event must add its mapping here.
                 const never: never = event;
@@ -702,10 +712,10 @@ export function createSessionEmit(sessionModel: ReportSessionModel): (event: Ses
  * the acts of the session that asks for it. The drain closes that window, and it costs one flush for
  * each preview.
  *
- * The read goes through `getAnalysisProvenance` over the validated append-only chain (refusing
- * quarantined, rolled-back, corrupt, or unsealed histories), not through `serializeProvenance`
- * which seeds an unrecorded document when nothing is stored yet. A document with no proof must not
- * reach a page.
+ * The read goes through `getVerifiedAnalysisProvenance` over the append-only chain (verifying
+ * full genesis-to-tip hashes, Ed25519 signatures, external rollback anchor, legacy consistency,
+ * and zero unsealed spool rows), not through `serializeProvenance` which seeds an unrecorded
+ * document when nothing is stored yet. A document with no proof must not reach a page.
  *
  * Absence is a normal result and never an error: a vanished analysis row, an analysis with no
  * recorded provenance yet, a corrupt/unsealed chain, and a failed attestation build all give
@@ -714,12 +724,12 @@ export function createSessionEmit(sessionModel: ReportSessionModel): (event: Ses
 export async function readProvenanceExport(analysisId: string): Promise<ProvenanceExport | undefined> {
     await flushProvenanceAsync();
 
-    const document = getAnalysisProvenance(analysisId).match(
+    const document = (await getVerifiedAnalysisProvenance(analysisId)).match(
         (json) => json,
         (e) => {
             log.error(
                 { analysisId, err: e.type, detail: "detail" in e ? e.detail : undefined, cause: "cause" in e ? e.cause : undefined },
-                "failed to read the stored provenance; the page gets none",
+                "failed to verify and read the stored provenance; the page gets none",
             );
             return null;
         },

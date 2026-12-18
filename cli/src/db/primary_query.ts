@@ -428,89 +428,6 @@ function pendingProvenanceFromRow(r: PendingProvenanceEventDbRow): PendingProven
     };
 }
 
-/** A row of the columnar `provenance_drops` table in house column order. */
-type ProvenanceDropDbRow = {
-    id: string;
-    created_at: number;
-    event_type: string;
-    error_message: string;
-    event_json: string;
-    analysis_id: string;
-};
-
-/** One recorded provenance builder or quarantine drop in `provenance_drops`. */
-export type ProvenanceDrop = {
-    /** UUIDv7 drop record id. */
-    id: string;
-    /** Epoch milliseconds when the drop was recorded. */
-    createdAt: number;
-    /** Provenance event type that failed or was quarantined. */
-    eventType: string;
-    /** Error message or quarantine reason. */
-    errorMessage: string;
-    /** Serialized event payload retained for diagnosis. */
-    eventJson: string;
-    /** Owning analysis id (`analyses.id`). */
-    analysisId: string;
-};
-
-const PROVENANCE_DROP_COLS = "id, created_at, event_type, error_message, event_json, analysis_id";
-
-function provenanceDropFromRow(r: ProvenanceDropDbRow): ProvenanceDrop {
-    return {
-        id: r.id,
-        createdAt: r.created_at,
-        eventType: r.event_type,
-        errorMessage: r.error_message,
-        eventJson: r.event_json,
-        analysisId: r.analysis_id,
-    };
-}
-
-/** All signed provenance chain links for an analysis, in contiguous `seq ASC` order. Empty when none exist. */
-export function listProvenanceChain(analysisId: string): Result<ProvenanceChainRow[], DbError> {
-    return tryQuery("listProvenanceChain", (conn) => {
-        const rows = conn
-            .query<ProvenanceChainDbRow, [string]>(`SELECT ${PROVENANCE_CHAIN_COLS} FROM provenance_chain WHERE analysis_id = ? ORDER BY seq ASC`)
-            .all(analysisId);
-        return rows.map(provenanceChainFromRow);
-    });
-}
-
-/** The highest-sequence link head for an analysis in one reverse PK seek, or `null` when the chain is empty. */
-export function getProvenanceChainHead(analysisId: string): Result<ProvenanceChainHead | null, DbError> {
-    return tryQuery("getProvenanceChainHead", (conn) => {
-        const row = conn
-            .query<{ seq: number; chain_hash: string }, [string]>(
-                "SELECT seq, chain_hash FROM provenance_chain WHERE analysis_id = ? ORDER BY seq DESC LIMIT 1",
-            )
-            .get(analysisId);
-        return row === null ? null : { seq: row.seq, chainHash: row.chain_hash };
-    });
-}
-
-/** The stored `chain_hash` at an exact `(analysisId, seq)` in one PK seek, or `null` when absent. Used for external head-anchor validation. */
-export function getProvenanceChainHashAt(analysisId: string, seq: number): Result<string | null, DbError> {
-    return tryQuery("getProvenanceChainHashAt", (conn) => {
-        const row = conn
-            .query<{ chain_hash: string }, [string, number]>("SELECT chain_hash FROM provenance_chain WHERE analysis_id = ? AND seq = ?")
-            .get(analysisId, seq);
-        return row?.chain_hash ?? null;
-    });
-}
-
-/** All unsealed spooled event deltas for an analysis, in monotonic `id ASC` order. */
-export function listPendingProvenanceEvents(analysisId: string): Result<PendingProvenanceEvent[], DbError> {
-    return tryQuery("listPendingProvenanceEvents", (conn) => {
-        const rows = conn
-            .query<PendingProvenanceEventDbRow, [string]>(
-                `SELECT ${PENDING_PROVENANCE_COLS} FROM provenance_pending_events WHERE analysis_id = ? ORDER BY id ASC`,
-            )
-            .all(analysisId);
-        return rows.map(pendingProvenanceFromRow);
-    });
-}
-
 /** How many unsealed spooled event deltas remain in `provenance_pending_events` for an analysis. */
 export function countPendingProvenanceEvents(analysisId: string): Result<number, DbError> {
     return tryQuery("countPendingProvenanceEvents", (conn) => {
@@ -527,21 +444,42 @@ export function listAnalysesWithPendingProvenance(): Result<string[], DbError> {
     });
 }
 
-/** How many provenance builder or quarantine drops are recorded in `provenance_drops` for an analysis. */
-export function countProvenanceDrops(analysisId: string): Result<number, DbError> {
-    return tryQuery("countProvenanceDrops", (conn) => {
-        const row = conn.query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM provenance_drops WHERE analysis_id = ?").get(analysisId);
-        return row?.n ?? 0;
-    });
-}
+/** Highest committed provenance chain link head for one analysis. */
+export type ProvenanceAnalysisHead = {
+    /** Owning analysis id (`analyses.id`). */
+    readonly analysisId: string;
+    /** Highest committed 1-based sequence number. */
+    readonly seq: number;
+    /** Hex SHA-256 chain digest at `seq`. */
+    readonly chainHash: string;
+};
 
-/** All provenance drop records for an analysis, oldest first (`created_at ASC, id ASC`). */
-export function listProvenanceDrops(analysisId: string): Result<ProvenanceDrop[], DbError> {
-    return tryQuery("listProvenanceDrops", (conn) => {
+/**
+ * Highest-`seq` `(analysisId, seq, chainHash)` for every analysis that has at least one row in
+ * `provenance_chain`, ordered by `analysis_id ASC`. Scans the covering PK index for `MAX(seq)`
+ * and performs one reverse PK seek per analysis for `chain_hash`, with no temp B-tree sort.
+ */
+export function listProvenanceChainHeads(): Result<ProvenanceAnalysisHead[], DbError> {
+    return tryQuery("listProvenanceChainHeads", (conn) => {
         const rows = conn
-            .query<ProvenanceDropDbRow, [string]>(`SELECT ${PROVENANCE_DROP_COLS} FROM provenance_drops WHERE analysis_id = ? ORDER BY created_at ASC, id ASC`)
-            .all(analysisId);
-        return rows.map(provenanceDropFromRow);
+            .query<{ analysis_id: string; seq: number; chain_hash: string }, []>(
+                `SELECT pc.analysis_id,
+                        MAX(pc.seq) AS seq,
+                        (SELECT p.chain_hash
+                         FROM provenance_chain p
+                         WHERE p.analysis_id = pc.analysis_id
+                         ORDER BY p.seq DESC
+                         LIMIT 1) AS chain_hash
+                 FROM provenance_chain pc
+                 GROUP BY pc.analysis_id
+                 ORDER BY pc.analysis_id ASC`,
+            )
+            .all();
+        return rows.map((r) => ({
+            analysisId: r.analysis_id,
+            seq: r.seq,
+            chainHash: r.chain_hash,
+        }));
     });
 }
 
@@ -767,6 +705,159 @@ export function getProvenanceFlushSnapshot(analysisId: string, anchorSeq: number
                 legacyChainHash: analysisRow.provenance_chain_hash,
                 legacySignature: analysisRow.provenance_signature,
             };
+        }),
+    );
+}
+
+/** Single-snapshot read of analysis existence and stored chain hashes needed to validate an external head anchor. */
+export type ProvenanceAnchorCheckSnapshot = {
+    /** `true` when the `analyses` row exists at this snapshot. */
+    readonly analysisExists: boolean;
+    /** Stored `chain_hash` at `nextSeq`, or `null` when absent (or when the analysis does not exist). */
+    readonly hashAtNext: string | null;
+    /** Stored `chain_hash` at `existingSeq`, or `null` when `existingSeq` is `null` or absent. */
+    readonly hashAtExisting: string | null;
+};
+
+/**
+ * Check whether `analysisId` exists and read the stored `chain_hash` at `nextSeq` and optional
+ * `existingSeq` inside one SQLite `BEGIN` read transaction. Reuses `hashAtNext` without a second
+ * seek when `existingSeq === nextSeq`.
+ */
+export function getProvenanceAnchorCheckSnapshot(
+    analysisId: string,
+    nextSeq: number,
+    existingSeq: number | null,
+): Result<ProvenanceAnchorCheckSnapshot, DbError> {
+    return tryQuery("getProvenanceAnchorCheckSnapshot", (conn) =>
+        withReadSnapshot(conn, (tx) => {
+            const existsRow = tx.query<{ ok: number }, [string]>("SELECT 1 AS ok FROM analyses WHERE id = ?").get(analysisId);
+            if (existsRow === null) {
+                return { analysisExists: false, hashAtNext: null, hashAtExisting: null };
+            }
+            const hashAtNext =
+                tx
+                    .query<{ chain_hash: string }, [string, number]>("SELECT chain_hash FROM provenance_chain WHERE analysis_id = ? AND seq = ?")
+                    .get(analysisId, nextSeq)?.chain_hash ?? null;
+            const hashAtExisting =
+                existingSeq === null
+                    ? null
+                    : existingSeq === nextSeq
+                      ? hashAtNext
+                      : (tx
+                            .query<{ chain_hash: string }, [string, number]>("SELECT chain_hash FROM provenance_chain WHERE analysis_id = ? AND seq = ?")
+                            .get(analysisId, existingSeq)?.chain_hash ?? null);
+            return { analysisExists: true, hashAtNext, hashAtExisting };
+        }),
+    );
+}
+
+/**
+ * Lightweight single-snapshot provenance metadata for read-side cache validation without
+ * loading historical `payload_json` blobs until the caller invokes `loadPayloads`.
+ */
+export type AnalysisProvenanceMetaSnapshot = {
+    /** Highest committed chain link metadata (without `payload_json`), or `null` when the chain is empty. */
+    readonly head: {
+        /** Highest committed 1-based sequence number. */
+        readonly seq: number;
+        /** `chainHash` of link `seq - 1`, or `null` at genesis (`seq = 1`). */
+        readonly prevChainHash: string | null;
+        /** Hex SHA-256 chain digest at `seq`. */
+        readonly chainHash: string;
+        /** 128-character hex Ed25519 signature over `chainHash`. */
+        readonly signature: string;
+    } | null;
+    /** Stored `chain_hash` at `anchorSeq`, or `null` when `anchorSeq` is `null` or absent. */
+    readonly hashAtAnchor: string | null;
+    /** Pre-migration `analyses.provenance` column, or `null` when absent or cleared. */
+    readonly legacyProvenance: string | null;
+    /** Pre-migration `analyses.provenance_prev_chain_hash` column, or `null`. */
+    readonly legacyPrevChainHash: string | null;
+    /** Pre-migration `analyses.provenance_chain_hash` column, or `null`. */
+    readonly legacyChainHash: string | null;
+    /** Pre-migration `analyses.provenance_signature` column, or `null`. */
+    readonly legacySignature: string | null;
+    /** Count of unsealed rows in `provenance_pending_events` at this snapshot. */
+    readonly pendingCount: number;
+};
+
+/**
+ * Read an analysis's provenance metadata (legacy columns, `pendingCount`, chain head without
+ * `payload_json`, and optional `hashAtAnchor`) inside one SQLite `BEGIN` read transaction and
+ * invoke `resolve(meta, loadPayloads)` before committing. Calling `loadPayloads()` synchronously
+ * inside `resolve` reads every `payload_json` in `seq ASC` order from the exact same WAL
+ * snapshot, while a cache hit skips payload I/O entirely. Returns `null` without calling
+ * `resolve` when the `analyses` row does not exist.
+ */
+export function withAnalysisProvenanceReadSnapshot<T>(
+    id: string,
+    anchorSeq: number | null,
+    resolve: (meta: AnalysisProvenanceMetaSnapshot, loadPayloads: () => string[]) => T,
+): Result<T | null, DbError> {
+    return tryQuery("withAnalysisProvenanceReadSnapshot", (conn) =>
+        withReadSnapshot(conn, (tx) => {
+            const analysisRow = tx
+                .query<
+                    {
+                        provenance: string | null;
+                        provenance_prev_chain_hash: string | null;
+                        provenance_chain_hash: string | null;
+                        provenance_signature: string | null;
+                        pending_count: number;
+                    },
+                    [string]
+                >(
+                    `SELECT provenance, provenance_prev_chain_hash, provenance_chain_hash, provenance_signature,
+                            (SELECT COUNT(*) FROM provenance_pending_events WHERE analysis_id = analyses.id) AS pending_count
+                     FROM analyses
+                     WHERE id = ?`,
+                )
+                .get(id);
+            if (analysisRow === null) return null;
+            const headRow = tx
+                .query<
+                    {
+                        seq: number;
+                        prev_chain_hash: string | null;
+                        chain_hash: string;
+                        signature: string;
+                    },
+                    [string]
+                >("SELECT seq, prev_chain_hash, chain_hash, signature FROM provenance_chain WHERE analysis_id = ? ORDER BY seq DESC LIMIT 1")
+                .get(id);
+            const head =
+                headRow === null
+                    ? null
+                    : {
+                          seq: headRow.seq,
+                          prevChainHash: headRow.prev_chain_hash,
+                          chainHash: headRow.chain_hash,
+                          signature: headRow.signature,
+                      };
+            const hashAtAnchor =
+                anchorSeq === null
+                    ? null
+                    : head !== null && anchorSeq === head.seq
+                      ? head.chainHash
+                      : (tx
+                            .query<{ chain_hash: string }, [string, number]>("SELECT chain_hash FROM provenance_chain WHERE analysis_id = ? AND seq = ?")
+                            .get(id, anchorSeq)?.chain_hash ?? null);
+            const meta: AnalysisProvenanceMetaSnapshot = {
+                head,
+                hashAtAnchor,
+                legacyProvenance: analysisRow.provenance,
+                legacyPrevChainHash: analysisRow.provenance_prev_chain_hash,
+                legacyChainHash: analysisRow.provenance_chain_hash,
+                legacySignature: analysisRow.provenance_signature,
+                pendingCount: analysisRow.pending_count,
+            };
+            const loadPayloads = (): string[] =>
+                tx
+                    .query<{ payload_json: string }, [string]>("SELECT payload_json FROM provenance_chain WHERE analysis_id = ? ORDER BY seq ASC")
+                    .all(id)
+                    .map((r) => r.payload_json);
+            return resolve(meta, loadPayloads);
         }),
     );
 }

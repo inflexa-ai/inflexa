@@ -252,12 +252,12 @@ export async function reclaimDeadAnchors(
     const deleted = Result.combine(dead.map((a) => deleteAnalysesForAnchor(a.id).andThen(() => deleteAnchor(a.id))));
     if (deleted.isErr()) return err({ type: "sqlite_failed", cause: deleted.error });
     forgetSearchMisses(dead.map((a) => a.id));
-    for (const analysisId of analysisIds) {
-        evictAnalysisProvenanceState(analysisId);
-    }
     (await pruneChainHeadAnchors(analysisIds)).match(
         () => undefined,
         (e) => getLogger("anchor").warn({ err: e, analysisIds }, "could not prune provenance head anchors for reclaimed dead anchors"),
     );
+    for (const analysisId of analysisIds) {
+        evictAnalysisProvenanceState(analysisId);
+    }
     return ok({ purged: analysisIds.length });
 }

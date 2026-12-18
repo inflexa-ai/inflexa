@@ -802,10 +802,11 @@ async function deleteLadder<R extends PoolRuntime>(
 
     // The farm dies with its analysis. The busy gate already showed that no live work holds it.
     void opts.removeFarm(a.id);
-    // Evict in-memory provenance recorder/cache state and prune the external monotonic rollback anchor
-    // at the server/module layer (never inside `src/db/`).
-    evictAnalysisProvenanceState(a.id);
+    // Prune the external monotonic rollback anchor first and then evict in-memory provenance
+    // recorder/cache/quarantine state so an in-flight flush settling before lock acquisition cannot
+    // re-populate memory after eviction (never called inside `src/db/`).
     await (opts.pruneChainHead ?? DEFAULT_ANALYSIS_ROUTE_OPTS.pruneChainHead)?.(a.id);
+    evictAnalysisProvenanceState(a.id);
     // No later request can name the analysis, thus its lock goes now, not at exit.
     releaseInstanceLock(a.id);
     return c.json({ deleted: true, workspace, export: exportOutcome } satisfies DeleteAnalysisResponse);

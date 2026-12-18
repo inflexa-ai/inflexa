@@ -16,7 +16,7 @@ import {
 import { z } from "zod";
 
 import { db } from "../../../db/primary.ts";
-import { getProvenanceChainHashAt } from "../../../db/primary_query.ts";
+import { getProvenanceAnchorCheckSnapshot } from "../../../db/primary_query.ts";
 import { appendPendingProvenanceEvent, commitProvenanceChainLink, insertAnchor, insertProvenanceDrop } from "../../../db/primary_mutation.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { present } from "../../../lib/present.ts";
@@ -489,12 +489,18 @@ describe("verifyAnalysisIntegrity (DB chain, head anchor, pending spool W1, drop
 
         const links = await appendSignedLinks(3);
         const head = present(links.at(-1));
-        (await recordChainHeadAnchor(ANALYSIS.id, head, (seq) => getProvenanceChainHashAt(ANALYSIS.id, seq)))._unsafeUnwrap();
+        (
+            await recordChainHeadAnchor(ANALYSIS.id, head, (nextSeq, existingSeq) => getProvenanceAnchorCheckSnapshot(ANALYSIS.id, nextSeq, existingSeq))
+        )._unsafeUnwrap();
         expect(await verifyAnalysisIntegrity(ANALYSIS.id)).toEqual({ status: "valid" });
 
         // Crash between DB commit (seq 3) and anchor write (anchor behind at seq 2 with matching hash) -> still valid (no false positive).
         resetChainHeadsForTests(join(present(tempDir), "behind_heads.json"));
-        (await recordChainHeadAnchor(ANALYSIS.id, present(links[1]), (seq) => getProvenanceChainHashAt(ANALYSIS.id, seq)))._unsafeUnwrap();
+        (
+            await recordChainHeadAnchor(ANALYSIS.id, present(links[1]), (nextSeq, existingSeq) =>
+                getProvenanceAnchorCheckSnapshot(ANALYSIS.id, nextSeq, existingSeq),
+            )
+        )._unsafeUnwrap();
         expect(await verifyAnalysisIntegrity(ANALYSIS.id)).toEqual({ status: "valid" });
 
         // Tamper middle link seq = 2 -> tampered!
@@ -584,6 +590,66 @@ describe("verifyAnalysisIntegrity (DB chain, head anchor, pending spool W1, drop
         conn.run("DROP TRIGGER trg_prov_chain_no_update");
         conn.query("UPDATE provenance_chain SET payload_json = ? WHERE analysis_id = ? AND seq = 1").run('{"prefix":{},"tampered":true}', ANALYSIS.id);
         expect(await verifyAnalysisIntegrity(ANALYSIS.id)).toMatchObject({ status: "tampered" });
+    });
+
+    test("corrupt payload_json with valid chain hash reports tampered even when local prov_key.json is corrupt or missing (25, DB-20, F24)", async () => {
+        const dir = useTempKeyDir();
+        seedAnalysis();
+        const kp = (await loadOrGenerateKeypair())._unsafeUnwrap();
+        const corruptJson = "{not valid prov json";
+        const chainHash = (await computeChainHash(null, corruptJson))._unsafeUnwrap();
+        const signature = (await signHexDigest(kp.privateKey, chainHash))._unsafeUnwrap();
+        commitProvenanceChainLink({
+            seq: 1,
+            payloadJson: corruptJson,
+            prevChainHash: null,
+            chainHash,
+            signature,
+            analysisId: ANALYSIS.id,
+            maxPendingId: null,
+        })._unsafeUnwrap();
+
+        // 1. Corrupt local key: mergeProvChunks must still report tampered (not verify-error).
+        const keyPath = join(dir, "prov_key.json");
+        writeFileSync(keyPath, "{corrupt json", { mode: 0o600 });
+        resetSigningForTests(keyPath);
+        expect(await verifyAnalysisIntegrity(ANALYSIS.id)).toMatchObject({ status: "tampered" });
+
+        // 2. Missing local key (ENOENT): mergeProvChunks must still report tampered (not no-key).
+        rmSync(keyPath, { force: true });
+        resetSigningForTests(keyPath);
+        expect(await verifyAnalysisIntegrity(ANALYSIS.id)).toMatchObject({ status: "tampered" });
+    });
+
+    test("missing prov_key.json (no-key) still checks unsealed pending spool and drops before returning no-key (25, DB-20, F24)", async () => {
+        const dir = useTempKeyDir();
+        seedAnalysis();
+        await appendSignedLinks(1);
+
+        // Remove prov_key.json so loadPublicKey() returns ok(null) (ENOENT).
+        const keyPath = join(dir, "prov_key.json");
+        rmSync(keyPath, { force: true });
+        resetSigningForTests(keyPath);
+
+        // Clean chain with missing key -> no-key.
+        expect(await verifyAnalysisIntegrity(ANALYSIS.id)).toEqual({ status: "no-key" });
+
+        // Unsealed pending spool row with missing key -> verify-error (must NOT mask as exit-0 no-key!).
+        appendPendingProvenanceEvent(ANALYSIS.id, '{"prefix":{}}')._unsafeUnwrap();
+        const withPending = await verifyAnalysisIntegrity(ANALYSIS.id);
+        expect(withPending).toMatchObject({ status: "verify-error" });
+        expect(withPending !== null && "detail" in withPending && withPending.detail).toContain("unsealed");
+
+        // Clear pending spool and record a drop -> incomplete (must NOT mask as exit-0 no-key!).
+        const conn = db()._unsafeUnwrap();
+        conn.query("DELETE FROM provenance_pending_events WHERE analysis_id = ?").run(ANALYSIS.id);
+        insertProvenanceDrop({
+            analysisId: ANALYSIS.id,
+            eventType: "prov.file_written",
+            errorMessage: "builder threw",
+            eventJson: "{}",
+        })._unsafeUnwrap();
+        expect(await verifyAnalysisIntegrity(ANALYSIS.id)).toMatchObject({ status: "incomplete", droppedCount: 1 });
     });
 
     test("inconsistent legacy analyses.provenance* columns report tampered (R2, R7, DB-08)", async () => {

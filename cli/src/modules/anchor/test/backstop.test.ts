@@ -201,9 +201,11 @@ describe("prune reclaims Postgres before it touches SQLite", () => {
             const h0 = "11".repeat(32);
             const h1 = "22".repeat(32);
             const hLive = "33".repeat(32);
-            (await recordChainHeadAnchor(present(seeded[0]).id, { seq: 1, chainHash: h0 }, (s) => ok(s === 1 ? h0 : null)))._unsafeUnwrap();
-            (await recordChainHeadAnchor(present(seeded[1]).id, { seq: 1, chainHash: h1 }, (s) => ok(s === 1 ? h1 : null)))._unsafeUnwrap();
-            (await recordChainHeadAnchor("live-analysis", { seq: 1, chainHash: hLive }, (s) => ok(s === 1 ? hLive : null)))._unsafeUnwrap();
+            const snapFor = (hash: string) => (nextSeq: number, existingSeq: number | null) =>
+                ok({ analysisExists: true, hashAtNext: nextSeq === 1 ? hash : null, hashAtExisting: existingSeq === 1 ? hash : null });
+            (await recordChainHeadAnchor(present(seeded[0]).id, { seq: 1, chainHash: h0 }, snapFor(h0)))._unsafeUnwrap();
+            (await recordChainHeadAnchor(present(seeded[1]).id, { seq: 1, chainHash: h1 }, snapFor(h1)))._unsafeUnwrap();
+            (await recordChainHeadAnchor("live-analysis", { seq: 1, chainHash: hLive }, snapFor(hLive)))._unsafeUnwrap();
 
             const t = recordingPurge();
             const outcome = await reclaimDeadAnchors([present(deadAnchor())], t.purge, idle);

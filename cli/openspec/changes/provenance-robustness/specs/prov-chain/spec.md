@@ -80,8 +80,10 @@ for signed provenance history, backfilling existing signed rows at `seq = 1` wit
 triggers MUST abort all updates; `BEFORE DELETE` triggers MUST abort direct
 deletes while the parent `analyses` row still exists (permitting `ON DELETE CASCADE`
 when the analysis itself is deleted); and `BEFORE INSERT` triggers (created after
-Migration 15 backfill) MUST reject runtime inserts with `payload_kind != 'delta'`
-and enforce contiguous `seq` and `prev_chain_hash` equality with `seq - 1`.
+Migration 15 backfill) MUST reject runtime inserts with
+`payload_kind = 'legacy_snapshot'` (while invalid enum strings fail the column
+`CHECK` constraint) and enforce contiguous `seq` and `prev_chain_hash` equality
+with `seq - 1`.
 
 #### Scenario: Direct update, direct delete, gap, fork, or runtime legacy_snapshot insert is rejected
 
@@ -98,10 +100,16 @@ that SQLite's current chain still extends any existing anchor for `analysisId`
 If the DB was rolled back or forked relative to the anchor, the recorder MUST
 fail closed (quarantine `analysisId`) and MUST NEVER overwrite the anchor.
 `verifyAnalysisIntegrity` SHALL pass the stored anchor for `analysisId` to
-`verifyProvenanceChain`, reporting `tampered` on rollback or fork. When an
-analysis is deleted at the server/module layer, its anchor entry SHALL be pruned
-from `prov_chain_heads.json` (never from `cli/src/db/`). A test-override hook
-(`resetChainHeadsForTests(overridePath?)`) SHALL isolate tests.
+`verifyProvenanceChain`, reporting `tampered` on rollback or fork. When an analysis is deleted at the server/module layer, its anchor entry SHALL
+be pruned from `prov_chain_heads.json` before evicting in-memory provenance
+state (never from `cli/src/db/`), and `recordChainHeadAnchor` SHALL read
+`{ analysisExists, hashAtNext, hashAtExisting }` in one SQLite snapshot inside
+the lock so concurrent deletion returns `ok(undefined)` without false rollback.
+Startup recovery (`recoverPendingProvenance`) and `flushProvenanceAsync` SHALL
+reconcile committed SQLite chain heads against `prov_chain_heads.json` so a
+crash between SQLite commit and anchor write catches up durably on restart. A
+test-override hook (`resetChainHeadsForTests(overridePath?)`) SHALL isolate
+tests.
 
 #### Scenario: Whole-database rollback to an older SQLite copy is detected
 

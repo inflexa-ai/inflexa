@@ -19,9 +19,10 @@ import {
     countPendingProvenanceEvents,
     findAnalysesByRefWithAnchor,
     getAnalysisRecorderSnapshot,
-    getProvenanceChainHashAt,
+    getProvenanceAnchorCheckSnapshot,
     getProvenanceFlushSnapshot,
     listAnalysesWithPendingProvenance,
+    listProvenanceChainHeads,
 } from "../../db/primary_query.ts";
 import { appendPendingProvenanceEvent, commitProvenanceChainLink, insertProvenanceDrop } from "../../db/primary_mutation.ts";
 import { Bus } from "../../lib/bus.ts";
@@ -35,9 +36,9 @@ import {
     provSubject,
     resetMaterializedProvenanceCacheForTests,
 } from "./document.ts";
-import { readChainHeadAnchor, recordChainHeadAnchor } from "./head_anchor.ts";
+import { readAllChainHeadAnchors, readChainHeadAnchor, recordChainHeadAnchor } from "./head_anchor.ts";
 import { clearAnalysisQuarantine, isAnalysisQuarantined, quarantineAnalysis, resetQuarantineForTests } from "./quarantine.ts";
-import { loadOrGenerateKeypair } from "./signing.ts";
+import { loadOrGenerateKeypair, type ImportedKeypair } from "./signing.ts";
 import { runAfter } from "@/lib/timer.ts";
 
 // The provenance recorder: a process-global bus subscriber that spools single-event PROV-JSON
@@ -111,10 +112,11 @@ function safeEventJson(event: StampedProvEvent): string {
 
 /** Synchronously persist a drop record to `provenance_drops`, logging without throwing on DB fault. */
 function recordDrop(analysisId: string, event: StampedProvEvent, errorMessage: string): void {
+    const normalizedMessage = errorMessage.length > 0 ? errorMessage : "unknown provenance error";
     insertProvenanceDrop({
         analysisId,
         eventType: event.type,
-        errorMessage,
+        errorMessage: normalizedMessage,
         eventJson: safeEventJson(event),
     }).match(
         () => undefined,
@@ -123,23 +125,55 @@ function recordDrop(analysisId: string, event: StampedProvEvent, errorMessage: s
 }
 
 /**
- * Scan `provenance_pending_events` for unsealed deltas left by a prior crash and schedule an async
- * seal pass. Call only when SQLite is already open (e.g. after `db()` in server boot) so passive
- * commands obey the no-litter policy.
+ * Compare committed SQLite `provenance_chain` heads against `prov_chain_heads.json` and enqueue
+ * any analysis whose SQLite head is ahead of its external anchor (e.g., after a SIGKILL between
+ * SQLite commit and anchor write). Returns true when at least one stale anchor was queued.
+ */
+function reconcileStaleChainHeadAnchors(): boolean {
+    const anchorsResult = readAllChainHeadAnchors();
+    if (anchorsResult.isErr()) {
+        log.warn({ err: anchorsResult.error.type }, "failed to read chain-head anchors during crash reconciliation");
+        return false;
+    }
+    const headsResult = listProvenanceChainHeads();
+    if (headsResult.isErr()) {
+        log.warn({ err: headsResult.error.type, cause: headsResult.error.cause }, "failed to scan provenance_chain heads during crash reconciliation");
+        return false;
+    }
+    const anchors = anchorsResult.value;
+    let added = false;
+    for (const head of headsResult.value) {
+        if (isAnalysisQuarantined(head.analysisId)) continue;
+        const anchor = anchors.get(head.analysisId);
+        if (anchor === undefined || anchor.seq < head.seq) {
+            pendingAnchorSync.add(head.analysisId);
+            dirty.add(head.analysisId);
+            added = true;
+        }
+    }
+    return added;
+}
+
+/**
+ * Scan `provenance_pending_events` for unsealed deltas and `provenance_chain` for heads ahead of
+ * `prov_chain_heads.json` left by a prior crash, and schedule an async seal/anchor-sync pass. Call
+ * only when SQLite is already open (e.g. after `db()` in server boot) so passive commands obey the
+ * no-litter policy.
  */
 export function recoverPendingProvenance(): void {
+    let added = false;
     listAnalysesWithPendingProvenance().match(
         (ids) => {
-            let added = false;
             for (const analysisId of ids) {
                 if (isAnalysisQuarantined(analysisId)) continue;
                 dirty.add(analysisId);
                 added = true;
             }
-            if (added) scheduleFlush();
         },
         (e) => log.warn({ err: e.type, cause: e.cause }, "failed to scan pending provenance spool at startup"),
     );
+    if (reconcileStaleChainHeadAnchors()) added = true;
+    if (added) scheduleFlush();
 }
 
 /**
@@ -208,8 +242,10 @@ function ensureSeenState(analysisId: string): LoadedSeenState {
     const anchorResult = readChainHeadAnchor(analysisId);
     if (anchorResult.isErr()) {
         if (anchorResult.error.type === "anchor_corrupt") {
-            log.error({ analysisId, detail: anchorResult.error.detail }, "external chain-head anchor is corrupt; quarantining analysis");
-            latchQuarantine(analysisId);
+            // Fail closed directly without inserting arbitrary/unknown IDs into `corruptAnalyses`.
+            log.error({ analysisId, detail: anchorResult.error.detail }, "external chain-head anchor is corrupt; failing closed");
+            seenStates.delete(analysisId);
+            evictMaterializedProvenanceCache(analysisId);
             return { kind: "corrupt" };
         }
         log.error({ analysisId, err: anchorResult.error.type }, "failed to read external chain-head anchor; refusing to reset chain");
@@ -394,6 +430,7 @@ export async function flushProvenanceAsync(options: FlushProvenanceOptions = {})
             },
             (e) => log.warn({ err: e.type, cause: e.cause }, "failed to scan pending provenance spool before flush"),
         );
+        reconcileStaleChainHeadAnchors();
     }
 
     if (dirty.size === 0) {
@@ -454,21 +491,18 @@ async function persistPendingBatch(analysisId: string): Promise<void> {
         return;
     }
 
-    const kpResult = await loadOrGenerateKeypair();
-    if (kpResult.isErr()) {
-        log.error({ analysisId, err: kpResult.error.type }, "signing key unavailable; provenance not persisted");
-        return;
-    }
-    const kp = kpResult.value;
-
+    let kp: ImportedKeypair | null = null;
     for (let attempt = 1; attempt <= MAX_CHAIN_COMMIT_RETRIES; attempt++) {
         // 1. Read external monotonic head anchor FIRST (reverse of writer order) and SQLite state
         //    inside ONE O(|batch|) read transaction BEFORE sealing a new link.
         const anchorResult = readChainHeadAnchor(analysisId);
         if (anchorResult.isErr()) {
             if (anchorResult.error.type === "anchor_corrupt") {
-                log.error({ analysisId, detail: anchorResult.error.detail }, "external chain-head anchor is corrupt; quarantining analysis");
-                latchQuarantine(analysisId);
+                log.error({ analysisId, detail: anchorResult.error.detail }, "external chain-head anchor is corrupt; aborting flush");
+                dirty.delete(analysisId);
+                pendingAnchorSync.delete(analysisId);
+                seenStates.delete(analysisId);
+                evictMaterializedProvenanceCache(analysisId);
             } else {
                 log.error({ analysisId, err: anchorResult.error.type }, "failed to read external chain-head anchor; leaving pending");
             }
@@ -517,15 +551,26 @@ async function persistPendingBatch(analysisId: string): Promise<void> {
             return;
         }
 
-        // 2. If no pending rows remain, retry any previously failed anchor sync before clearing `dirty`.
+        // 2. If no pending rows remain, retry any outstanding anchor sync without loading/generating
+        //    a signing key, and re-check pending rows after the async anchor write so concurrent
+        //    `onEvent` spool writes are never stranded.
         const lastPending = pendingRows.at(-1);
         if (lastPending === undefined) {
             if (pendingAnchorSync.has(analysisId) && head !== null) {
-                const synced = await recordChainHeadAnchor(analysisId, head, (seq) => getProvenanceChainHashAt(analysisId, seq));
+                const synced = await recordChainHeadAnchor(analysisId, head, (nextSeq, existingSeq) =>
+                    getProvenanceAnchorCheckSnapshot(analysisId, nextSeq, existingSeq),
+                );
                 if (synced.isErr()) {
-                    if (synced.error.type === "anchor_rollback" || synced.error.type === "anchor_fork" || synced.error.type === "anchor_corrupt") {
+                    if (synced.error.type === "anchor_rollback" || synced.error.type === "anchor_fork") {
                         log.error({ analysisId, err: synced.error }, "external chain-head anchor mismatch during sync retry; quarantining analysis");
                         latchQuarantine(analysisId);
+                        return;
+                    }
+                    if (synced.error.type === "anchor_corrupt") {
+                        log.error({ analysisId, err: synced.error }, "external chain-head anchor is corrupt during sync retry");
+                        dirty.delete(analysisId);
+                        pendingAnchorSync.delete(analysisId);
+                        evictMaterializedProvenanceCache(analysisId);
                         return;
                     }
                     log.warn({ analysisId, err: synced.error.type }, "retry of external chain-head anchor sync failed; keeping dirty");
@@ -535,7 +580,13 @@ async function persistPendingBatch(analysisId: string): Promise<void> {
             } else {
                 pendingAnchorSync.delete(analysisId);
             }
-            dirty.delete(analysisId);
+            const remaining = countPendingProvenanceEvents(analysisId);
+            if (remaining.isOk() && remaining.value === 0) {
+                dirty.delete(analysisId);
+            } else {
+                dirty.add(analysisId);
+                flushRequested = true;
+            }
             return;
         }
 
@@ -552,11 +603,21 @@ async function persistPendingBatch(analysisId: string): Promise<void> {
         }
         const payloadJson = mergedResult.value;
 
-        // 4. Compute chain hash and Ed25519 signature over ONLY this batch's merged delta chunk.
+        // 4. Load/generate the signing key only when sealing actual pending rows, then compute
+        //    chain hash and Ed25519 signature over ONLY this batch's merged delta chunk.
+        if (kp === null) {
+            const kpResult = await loadOrGenerateKeypair();
+            if (kpResult.isErr()) {
+                log.error({ analysisId, err: kpResult.error.type }, "signing key unavailable; provenance not persisted");
+                return;
+            }
+            kp = kpResult.value;
+        }
+        const activeKp = kp;
         const nextSeq = (head?.seq ?? 0) + 1;
         const prevChainHash = head?.chainHash ?? null;
         const signed = await computeChainHash(prevChainHash, payloadJson).andThen((chainHash) =>
-            signHexDigest(kp.privateKey, chainHash).map((signature) => ({ chainHash, signature })),
+            signHexDigest(activeKp.privateKey, chainHash).map((signature) => ({ chainHash, signature })),
         );
         if (signed.isErr()) {
             log.error({ analysisId, err: signed.error }, "signing failed; provenance batch stays in pending spool");
@@ -603,11 +664,20 @@ async function persistPendingBatch(analysisId: string): Promise<void> {
         }
 
         // 6. Advance the external monotonic head anchor under advisory file lock.
-        const anchored = await recordChainHeadAnchor(analysisId, { seq: nextSeq, chainHash }, (seq) => getProvenanceChainHashAt(analysisId, seq));
+        const anchored = await recordChainHeadAnchor(analysisId, { seq: nextSeq, chainHash }, (checkNextSeq, existingSeq) =>
+            getProvenanceAnchorCheckSnapshot(analysisId, checkNextSeq, existingSeq),
+        );
         if (anchored.isErr()) {
-            if (anchored.error.type === "anchor_rollback" || anchored.error.type === "anchor_fork" || anchored.error.type === "anchor_corrupt") {
+            if (anchored.error.type === "anchor_rollback" || anchored.error.type === "anchor_fork") {
                 log.error({ analysisId, err: anchored.error }, "external chain-head anchor mismatch after commit; quarantining analysis");
                 latchQuarantine(analysisId);
+                return;
+            }
+            if (anchored.error.type === "anchor_corrupt") {
+                log.error({ analysisId, err: anchored.error }, "external chain-head anchor is corrupt after commit");
+                dirty.delete(analysisId);
+                pendingAnchorSync.delete(analysisId);
+                evictMaterializedProvenanceCache(analysisId);
                 return;
             }
             // Keep `analysisId` in `pendingAnchorSync` and `dirty` so the next flush pass retries the anchor update.

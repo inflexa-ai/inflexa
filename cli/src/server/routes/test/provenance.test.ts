@@ -2,7 +2,15 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyProvEvent, applyProvEventDelta, auditProvPhi, PROV_UNIFY_OPTIONS, seedProvSeenState } from "@inflexa-ai/prov-kernel";
+import {
+    applyProvEvent,
+    applyProvEventDelta,
+    auditProvPhi,
+    computeChainHash,
+    PROV_UNIFY_OPTIONS,
+    seedProvSeenState,
+    signHexDigest,
+} from "@inflexa-ai/prov-kernel";
 import { Hono } from "hono";
 import { z } from "zod";
 
@@ -53,6 +61,24 @@ const ANALYSIS: Analysis = {
 
 const PLACEHOLDER_HASH = "ab".repeat(32);
 const PLACEHOLDER_SIG = "cd".repeat(64);
+
+async function seedSignedAnalysisLink(actor: ProvActor): Promise<void> {
+    const doc = provModel.freshDocument(provSubject(ANALYSIS));
+    applyProvEvent(provModel, doc, { type: "analysis_created", analysisId: ANALYSIS.id, actor });
+    const payloadJson = doc.unified(PROV_UNIFY_OPTIONS).serialize("json");
+    const kp = (await loadOrGenerateKeypair())._unsafeUnwrap();
+    const chainHash = (await computeChainHash(null, payloadJson))._unsafeUnwrap();
+    const signature = (await signHexDigest(kp.privateKey, chainHash))._unsafeUnwrap();
+    commitProvenanceChainLink({
+        seq: 1,
+        payloadJson,
+        prevChainHash: null,
+        chainHash,
+        signature,
+        analysisId: ANALYSIS.id,
+        maxPendingId: null,
+    })._unsafeUnwrap();
+}
 
 let home = "";
 
@@ -166,17 +192,7 @@ describe("POST {A}/provenance/export", () => {
 
     test("a de-identified PROV-JSON export omits inflexa:email, signs the de-identified bytes, and passes both audit and verify-file", async () => {
         const user: ProvActor = { kind: "user", id: "researcher@hospital.org", email: "researcher@hospital.org" };
-        const doc = provModel.freshDocument(provSubject(ANALYSIS));
-        applyProvEvent(provModel, doc, { type: "analysis_created", analysisId: ANALYSIS.id, actor: user });
-        commitProvenanceChainLink({
-            seq: 1,
-            payloadJson: doc.unified(PROV_UNIFY_OPTIONS).serialize("json"),
-            prevChainHash: null,
-            chainHash: PLACEHOLDER_HASH,
-            signature: PLACEHOLDER_SIG,
-            analysisId: ANALYSIS.id,
-            maxPendingId: null,
-        })._unsafeUnwrap();
+        await seedSignedAnalysisLink(user);
 
         const output = join(home, "zero-phi.json");
         const response = await post("export", { format: "prov-json", output, deidentify: true });
@@ -188,6 +204,62 @@ describe("POST {A}/provenance/export", () => {
         expect(exported).not.toContain("inflexa:email");
         expect(auditProvPhi(exported)._unsafeUnwrap().passed).toBe(true);
         expect(await verifyExportFile(output)).toEqual({ status: "valid" });
+    });
+
+    test("POST /export refuses to attest a provenance_chain whose payload_json was tampered into forged valid PROV-JSON (23, DB-23)", async () => {
+        const system: ProvActor = { kind: "system", label: "inflexa cli", version: "0.0.1", commit: "abc1234" };
+        await seedSignedAnalysisLink(system);
+
+        // Replace payload_json offline with forged-but-valid PROV-JSON while keeping chain_hash & signature unchanged.
+        const { db } = await import("../../../db/primary.ts");
+        const conn = db()._unsafeUnwrap();
+        conn.run("DROP TRIGGER trg_prov_chain_no_update");
+        const forgedJson = JSON.stringify({
+            prefix: { inflexa: "https://inflexa.ai/prov#" },
+            entity: { "inflexa:analysis-ana-1": { "prov:type": "inflexa:Analysis", "inflexa:name": "Forged" } },
+        });
+        conn.query("UPDATE provenance_chain SET payload_json = ? WHERE analysis_id = ? AND seq = 1").run(forgedJson, ANALYSIS.id);
+
+        const output = join(home, "forged-export.json");
+        const res = await post("export", { format: "prov-json", output });
+        expect(res.status).toBe(500);
+        expect(z.object({ message: z.string() }).parse(await jsonBody(res)).message).toContain("Stored provenance is corrupt:");
+        expect(existsSync(output)).toBe(false);
+        expect(existsSync(`${output}.sig.json`)).toBe(false);
+    });
+
+    test("malformed prov_key.json fails closed on both GET /verify and POST /export without regenerating the file (30, F23)", async () => {
+        const keyPath = join(home, "prov_key.json");
+        writeFileSync(keyPath, "{corrupt json", { mode: 0o600 });
+        resetSigningForTests(keyPath);
+
+        // Even with a valid signed chain committed under a prior key, GET /verify and POST /export fail closed without overwriting prov_key.json.
+        const system: ProvActor = { kind: "system", label: "inflexa cli", version: "0.0.1", commit: "abc1234" };
+        const doc = provModel.freshDocument(provSubject(ANALYSIS));
+        applyProvEvent(provModel, doc, { type: "analysis_created", analysisId: ANALYSIS.id, actor: system });
+        const payloadJson = doc.unified(PROV_UNIFY_OPTIONS).serialize("json");
+        const chainHash = (await computeChainHash(null, payloadJson))._unsafeUnwrap();
+        commitProvenanceChainLink({
+            seq: 1,
+            payloadJson,
+            prevChainHash: null,
+            chainHash,
+            signature: PLACEHOLDER_SIG,
+            analysisId: ANALYSIS.id,
+            maxPendingId: null,
+        })._unsafeUnwrap();
+
+        const verifyRes = await get("verify");
+        expect(verifyRes.status).toBe(200);
+        expect(await jsonBody(verifyRes)).toMatchObject({ status: "verify-error" });
+        expect(readFileSync(keyPath, "utf8")).toBe("{corrupt json");
+
+        const output = join(home, "corrupt-key-export.json");
+        const exportRes = await post("export", { format: "prov-json", output });
+        expect(exportRes.status).toBe(500);
+        expect(existsSync(output)).toBe(false);
+        expect(existsSync(`${output}.sig.json`)).toBe(false);
+        expect(readFileSync(keyPath, "utf8")).toBe("{corrupt json");
     });
 
     test("an unknown format, relative `output`, or invalid deidentify options is 400 `validation_error`", async () => {
@@ -396,10 +468,12 @@ describe("fail-closed corrupt, rolled-back, and unsealed provenance routes (R3, 
     });
 
     test("unsealed pending spool rows remaining after failed drain fail closed across export, lineage, and run routes", async () => {
-        storeLineageDocument();
-        // Corrupt local signing key so flushProvenanceAsync cannot seal the pending event.
+        const system: ProvActor = { kind: "system", label: "inflexa cli", version: "0.0.1", commit: "abc1234" };
+        await seedSignedAnalysisLink(system);
+
+        // Corrupt local signing key (malformed JSON) so flushProvenanceAsync cannot seal the pending event.
         const corruptKeyPath = join(home, "corrupt_prov_key.json");
-        writeFileSync(corruptKeyPath, JSON.stringify({ publicKey: {}, privateKey: {} }), { mode: 0o600 });
+        writeFileSync(corruptKeyPath, "{corrupt json", { mode: 0o600 });
         resetSigningForTests(corruptKeyPath);
         appendPendingProvenanceEvent(ANALYSIS.id, JSON.stringify({ prefix: { inflexa: "https://inflexa.ai/prov#" } }))._unsafeUnwrap();
 
@@ -417,5 +491,6 @@ describe("fail-closed corrupt, rolled-back, and unsealed provenance routes (R3, 
         }
         expect(existsSync(output)).toBe(false);
         expect(existsSync(`${output}.sig.json`)).toBe(false);
+        expect(readFileSync(corruptKeyPath, "utf8")).toBe("{corrupt json");
     });
 });

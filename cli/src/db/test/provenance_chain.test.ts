@@ -3,6 +3,7 @@ import type { Database } from "bun:sqlite";
 import { freshDb } from "../../test_support/db.ts";
 import { asStr256 } from "../../lib/types.ts";
 import { db } from "../primary.ts";
+import { tryMutation } from "../util.ts";
 import {
     appendPendingProvenanceEvent,
     commitProvenanceChainLink,
@@ -13,16 +14,13 @@ import {
 } from "../primary_mutation.ts";
 import {
     countPendingProvenanceEvents,
-    countProvenanceDrops,
     getAnalysisRecorderSnapshot,
     getAnalysisVerificationSnapshot,
-    getProvenanceChainHashAt,
-    getProvenanceChainHead,
+    getProvenanceAnchorCheckSnapshot,
     getProvenanceFlushSnapshot,
     listAnalysesWithPendingProvenance,
-    listPendingProvenanceEvents,
-    listProvenanceChain,
-    listProvenanceDrops,
+    listProvenanceChainHeads,
+    withAnalysisProvenanceReadSnapshot,
 } from "../primary_query.ts";
 
 function sharedConn(): Database {
@@ -61,7 +59,7 @@ beforeEach(() => {
 describe("pending provenance event spool", () => {
     test("appends events with strictly monotonic ids, lists per analysis, counts, and lists analyses with pending rows", () => {
         expect(countPendingProvenanceEvents("a1")._unsafeUnwrap()).toBe(0);
-        expect(listPendingProvenanceEvents("a1")._unsafeUnwrap()).toEqual([]);
+        expect(getProvenanceFlushSnapshot("a1", null)._unsafeUnwrap()?.pendingRows).toEqual([]);
         expect(listAnalysesWithPendingProvenance()._unsafeUnwrap()).toEqual([]);
 
         const id1 = appendPendingProvenanceEvent("a2", '{"delta":1}', 10)._unsafeUnwrap();
@@ -76,7 +74,7 @@ describe("pending provenance event spool", () => {
         expect(countPendingProvenanceEvents("a2")._unsafeUnwrap()).toBe(1);
         expect(countPendingProvenanceEvents("ghost")._unsafeUnwrap()).toBe(0);
 
-        expect(listPendingProvenanceEvents("a1")._unsafeUnwrap()).toEqual([
+        expect(getProvenanceFlushSnapshot("a1", null)._unsafeUnwrap()?.pendingRows).toEqual([
             { id: id2, createdAt: 11, deltaJson: '{"delta":2}', analysisId: "a1" },
             { id: id3, createdAt: 12, deltaJson: '{"delta":3}', analysisId: "a1" },
         ]);
@@ -126,8 +124,12 @@ describe("commitProvenanceChainLink and chain queries", () => {
         })._unsafeUnwrap();
 
         expect(a1First).toBeLessThan(a1Second);
-        expect(listPendingProvenanceEvents("a1")._unsafeUnwrap()).toEqual([{ id: a1MidFlushArrival, createdAt: 13, deltaJson: '{"e":3}', analysisId: "a1" }]);
-        expect(listPendingProvenanceEvents("a2")._unsafeUnwrap()).toEqual([{ id: a2Only, createdAt: 11, deltaJson: '{"e":9}', analysisId: "a2" }]);
+        expect(getProvenanceFlushSnapshot("a1", null)._unsafeUnwrap()?.pendingRows).toEqual([
+            { id: a1MidFlushArrival, createdAt: 13, deltaJson: '{"e":3}', analysisId: "a1" },
+        ]);
+        expect(getProvenanceFlushSnapshot("a2", null)._unsafeUnwrap()?.pendingRows).toEqual([
+            { id: a2Only, createdAt: 11, deltaJson: '{"e":9}', analysisId: "a2" },
+        ]);
         expect(listAnalysesWithPendingProvenance()._unsafeUnwrap()).toEqual(["a1", "a2"]);
 
         // Committing seq = 2 with maxPendingId = null leaves a1's remaining spool row untouched.
@@ -143,7 +145,7 @@ describe("commitProvenanceChainLink and chain queries", () => {
         })._unsafeUnwrap();
         expect(countPendingProvenanceEvents("a1")._unsafeUnwrap()).toBe(1);
 
-        const rows = listProvenanceChain("a1")._unsafeUnwrap();
+        const rows = getAnalysisVerificationSnapshot("a1")._unsafeUnwrap()?.links;
         expect(rows).toEqual([
             {
                 seq: 1,
@@ -167,12 +169,23 @@ describe("commitProvenanceChainLink and chain queries", () => {
             },
         ]);
 
-        expect(getProvenanceChainHead("a1")._unsafeUnwrap()).toEqual({ seq: 2, chainHash: "h2" });
-        expect(getProvenanceChainHead("a2")._unsafeUnwrap()).toBeNull();
-        expect(getProvenanceChainHashAt("a1", 1)._unsafeUnwrap()).toBe("h1");
-        expect(getProvenanceChainHashAt("a1", 2)._unsafeUnwrap()).toBe("h2");
-        expect(getProvenanceChainHashAt("a1", 3)._unsafeUnwrap()).toBeNull();
-        expect(getProvenanceChainHashAt("ghost", 1)._unsafeUnwrap()).toBeNull();
+        expect(getProvenanceFlushSnapshot("a1", null)._unsafeUnwrap()?.head).toEqual({ seq: 2, chainHash: "h2" });
+        expect(getProvenanceFlushSnapshot("a2", null)._unsafeUnwrap()?.head).toBeNull();
+        expect(getProvenanceAnchorCheckSnapshot("a1", 2, 1)._unsafeUnwrap()).toEqual({
+            analysisExists: true,
+            hashAtNext: "h2",
+            hashAtExisting: "h1",
+        });
+        expect(getProvenanceAnchorCheckSnapshot("a1", 3, null)._unsafeUnwrap()).toEqual({
+            analysisExists: true,
+            hashAtNext: null,
+            hashAtExisting: null,
+        });
+        expect(getProvenanceAnchorCheckSnapshot("ghost", 1, null)._unsafeUnwrap()).toEqual({
+            analysisExists: false,
+            hashAtNext: null,
+            hashAtExisting: null,
+        });
     });
 
     test("clearLegacyColumns atomically clears all four analyses.provenance* columns when sealing seq = 1", () => {
@@ -384,12 +397,42 @@ describe("commitProvenanceChainLink and chain queries", () => {
             op: "insertProvenanceDrop",
         });
     });
+
+    test("invalid payload_kind trips CHECK (constraint_violation check) while runtime legacy_snapshot aborts in trigger (mutation_failed)", () => {
+        const insertWithKind = (kind: string) =>
+            tryMutation("test.insertChainKind", (conn) =>
+                conn
+                    .query(
+                        `INSERT INTO provenance_chain (seq, created_at, payload_kind, payload_json, prev_chain_hash, chain_hash, signature, analysis_id)
+                         VALUES (1, 100, ?, '{}', NULL, 'h1', 's1', 'a1')`,
+                    )
+                    .run(kind),
+            );
+
+        expect(insertWithKind("bogus")._unsafeUnwrapErr()).toMatchObject({
+            type: "constraint_violation",
+            constraint: "check",
+            op: "test.insertChainKind",
+        });
+        expect(insertWithKind("legacy_snapshot")._unsafeUnwrapErr()).toMatchObject({
+            type: "mutation_failed",
+            op: "test.insertChainKind",
+        });
+    });
 });
 
 describe("provenance drop ledger", () => {
-    test("inserts drops with minted UUIDv7 or explicit id, counts, and lists in created_at ASC, id ASC order", () => {
-        expect(countProvenanceDrops("a1")._unsafeUnwrap()).toBe(0);
-        expect(listProvenanceDrops("a1")._unsafeUnwrap()).toEqual([]);
+    function readDropRows(analysisId: string) {
+        return sharedConn()
+            .query<{ id: string; created_at: number; event_type: string; error_message: string; event_json: string; analysis_id: string }, [string]>(
+                "SELECT id, created_at, event_type, error_message, event_json, analysis_id FROM provenance_drops WHERE analysis_id = ? ORDER BY created_at ASC, id ASC",
+            )
+            .all(analysisId);
+    }
+
+    test("inserts drops with minted UUIDv7 or explicit id, counts via verification snapshot, and stores rows in created_at ASC, id ASC order", () => {
+        expect(getAnalysisVerificationSnapshot("a1")._unsafeUnwrap()?.droppedCount).toBe(0);
+        expect(readDropRows("a1")).toEqual([]);
 
         const mintedId = insertProvenanceDrop({
             createdAt: 50,
@@ -426,32 +469,32 @@ describe("provenance drop ledger", () => {
             analysisId: "a2",
         })._unsafeUnwrap();
 
-        expect(countProvenanceDrops("a1")._unsafeUnwrap()).toBe(3);
-        expect(countProvenanceDrops("a2")._unsafeUnwrap()).toBe(1);
-        expect(listProvenanceDrops("a1")._unsafeUnwrap()).toEqual([
+        expect(getAnalysisVerificationSnapshot("a1")._unsafeUnwrap()?.droppedCount).toBe(3);
+        expect(getAnalysisVerificationSnapshot("a2")._unsafeUnwrap()?.droppedCount).toBe(1);
+        expect(readDropRows("a1")).toEqual([
             {
                 id: "drop-a",
-                createdAt: 20,
-                eventType: "file_written",
-                errorMessage: "missing call",
-                eventJson: '{"a":true}',
-                analysisId: "a1",
+                created_at: 20,
+                event_type: "file_written",
+                error_message: "missing call",
+                event_json: '{"a":true}',
+                analysis_id: "a1",
             },
             {
                 id: "drop-b",
-                createdAt: 20,
-                eventType: "step_completed",
-                errorMessage: "bad step",
-                eventJson: '{"b":true}',
-                analysisId: "a1",
+                created_at: 20,
+                event_type: "step_completed",
+                error_message: "bad step",
+                event_json: '{"b":true}',
+                analysis_id: "a1",
             },
             {
                 id: mintedId,
-                createdAt: 50,
-                eventType: "run_started",
-                errorMessage: "builder threw",
-                eventJson: '{"type":"run_started"}',
-                analysisId: "a1",
+                created_at: 50,
+                event_type: "run_started",
+                error_message: "builder threw",
+                event_json: '{"type":"run_started"}',
+                analysis_id: "a1",
             },
         ]);
     });
@@ -735,6 +778,180 @@ describe("single-snapshot provenance reads and cascade deletion", () => {
         });
     });
 
+    test("getProvenanceAnchorCheckSnapshot reads existence, nextSeq hash, and existingSeq hash in one snapshot", () => {
+        expect(getProvenanceAnchorCheckSnapshot("ghost", 1, null)._unsafeUnwrap()).toEqual({
+            analysisExists: false,
+            hashAtNext: null,
+            hashAtExisting: null,
+        });
+        expect(getProvenanceAnchorCheckSnapshot("ghost", 1, 1)._unsafeUnwrap()).toEqual({
+            analysisExists: false,
+            hashAtNext: null,
+            hashAtExisting: null,
+        });
+        expect(getProvenanceAnchorCheckSnapshot("a1", 1, null)._unsafeUnwrap()).toEqual({
+            analysisExists: true,
+            hashAtNext: null,
+            hashAtExisting: null,
+        });
+
+        seedTwoLinkFixture();
+
+        // existingSeq === null skips the second lookup.
+        expect(getProvenanceAnchorCheckSnapshot("a1", 2, null)._unsafeUnwrap()).toEqual({
+            analysisExists: true,
+            hashAtNext: "h2",
+            hashAtExisting: null,
+        });
+        // existingSeq === nextSeq reuses hashAtNext.
+        expect(getProvenanceAnchorCheckSnapshot("a1", 2, 2)._unsafeUnwrap()).toEqual({
+            analysisExists: true,
+            hashAtNext: "h2",
+            hashAtExisting: "h2",
+        });
+        // Distinct nextSeq and existingSeq both resolve; absent seqs resolve to null.
+        expect(getProvenanceAnchorCheckSnapshot("a1", 2, 1)._unsafeUnwrap()).toEqual({
+            analysisExists: true,
+            hashAtNext: "h2",
+            hashAtExisting: "h1",
+        });
+        expect(getProvenanceAnchorCheckSnapshot("a1", 3, 2)._unsafeUnwrap()).toEqual({
+            analysisExists: true,
+            hashAtNext: null,
+            hashAtExisting: "h2",
+        });
+        expect(sharedConn().inTransaction).toBe(false);
+
+        sharedConn().run("BEGIN");
+        try {
+            expect(getProvenanceAnchorCheckSnapshot("a1", 2, 1)._unsafeUnwrap()).toEqual({
+                analysisExists: true,
+                hashAtNext: "h2",
+                hashAtExisting: "h1",
+            });
+            expect(sharedConn().inTransaction).toBe(true);
+        } finally {
+            sharedConn().run("ROLLBACK");
+        }
+    });
+
+    test("listProvenanceChainHeads returns the highest-seq head per chained analysis ordered by analysis_id ASC", () => {
+        expect(listProvenanceChainHeads()._unsafeUnwrap()).toEqual([]);
+
+        seedAnalysis("a0");
+        seedAnalysis("a3");
+        // Insert out of analysis_id order (a2, then a1, then a0) while leaving a3 empty.
+        seedTwoLinkFixture();
+        commitProvenanceChainLink({
+            seq: 1,
+            createdAt: 300,
+            payloadJson: '{"z":1}',
+            prevChainHash: null,
+            chainHash: "a0-h1",
+            signature: "a0-s1",
+            analysisId: "a0",
+            maxPendingId: null,
+        })._unsafeUnwrap();
+
+        expect(listProvenanceChainHeads()._unsafeUnwrap()).toEqual([
+            { analysisId: "a0", seq: 1, chainHash: "a0-h1" },
+            { analysisId: "a1", seq: 2, chainHash: "h2" },
+            { analysisId: "a2", seq: 1, chainHash: "oh1" },
+        ]);
+    });
+
+    test("withAnalysisProvenanceReadSnapshot supports metadata-only cache hits and same-snapshot payload loads on cache miss", () => {
+        let calledForGhost = false;
+        expect(
+            withAnalysisProvenanceReadSnapshot("ghost", 1, () => {
+                calledForGhost = true;
+                return "unexpected";
+            })._unsafeUnwrap(),
+        ).toBeNull();
+        expect(calledForGhost).toBe(false);
+
+        // Empty analysis with legacy column set.
+        sharedConn().run(
+            `UPDATE analyses SET provenance = '{"legacy":"v0"}', provenance_prev_chain_hash = 'p0', provenance_chain_hash = 'c0', provenance_signature = 's0' WHERE id = 'a1'`,
+        );
+        const legacyRes = withAnalysisProvenanceReadSnapshot("a1", 1, (meta, loadPayloads) => {
+            expect(meta).toEqual({
+                head: null,
+                hashAtAnchor: null,
+                legacyProvenance: '{"legacy":"v0"}',
+                legacyPrevChainHash: "p0",
+                legacyChainHash: "c0",
+                legacySignature: "s0",
+                pendingCount: 0,
+            });
+            return loadPayloads();
+        })._unsafeUnwrap();
+        expect(legacyRes).toEqual([]);
+
+        seedTwoLinkFixture();
+
+        // Cache-hit path: inspect metadata only, never call loadPayloads, reuse head.chainHash when anchorSeq === head.seq.
+        let loadCallsOnHit = 0;
+        const hitResult = withAnalysisProvenanceReadSnapshot("a1", 2, (meta, loadPayloads) => {
+            expect(sharedConn().inTransaction).toBe(true);
+            expect(meta).toEqual({
+                head: { seq: 2, prevChainHash: "h1", chainHash: "h2", signature: "sig-2" },
+                hashAtAnchor: "h2",
+                legacyProvenance: null,
+                legacyPrevChainHash: null,
+                legacyChainHash: null,
+                legacySignature: null,
+                pendingCount: 2,
+            });
+            // Keep reference unused on hit path.
+            if (meta.head === null) {
+                loadCallsOnHit++;
+                loadPayloads();
+            }
+            return { cached: true, seq: meta.head?.seq ?? 0 };
+        })._unsafeUnwrap();
+        expect(hitResult).toEqual({ cached: true, seq: 2 });
+        expect(loadCallsOnHit).toBe(0);
+        expect(sharedConn().inTransaction).toBe(false);
+
+        // Cache-miss path: distinct anchorSeq (1) and loadPayloads executes inside the same active read transaction.
+        const missResult = withAnalysisProvenanceReadSnapshot("a1", 1, (meta, loadPayloads) => {
+            expect(sharedConn().inTransaction).toBe(true);
+            expect(meta.head).toEqual({ seq: 2, prevChainHash: "h1", chainHash: "h2", signature: "sig-2" });
+            expect(meta.hashAtAnchor).toBe("h1");
+            const payloads = loadPayloads();
+            expect(sharedConn().inTransaction).toBe(true);
+            return payloads;
+        })._unsafeUnwrap();
+        expect(missResult).toEqual(['{"chunk":1}', '{"chunk":2}']);
+        expect(sharedConn().inTransaction).toBe(false);
+
+        // Absent anchorSeq resolves to null while null anchorSeq skips lookup.
+        expect(withAnalysisProvenanceReadSnapshot("a1", 99, (meta) => meta.hashAtAnchor)._unsafeUnwrap()).toBeNull();
+        expect(withAnalysisProvenanceReadSnapshot("a1", null, (meta) => meta.hashAtAnchor)._unsafeUnwrap()).toBeNull();
+
+        // A throw inside resolve rolls back the read transaction and maps to query_failed.
+        const thrown = withAnalysisProvenanceReadSnapshot("a1", null, () => {
+            throw new Error("resolver boom");
+        })._unsafeUnwrapErr();
+        expect(thrown).toMatchObject({ type: "query_failed", op: "withAnalysisProvenanceReadSnapshot" });
+        expect(sharedConn().inTransaction).toBe(false);
+
+        // Nested inside an outer transaction: reuses outer snapshot without committing early.
+        sharedConn().run("BEGIN");
+        try {
+            const nested = withAnalysisProvenanceReadSnapshot("a1", 1, (meta, loadPayloads) => ({
+                anchor: meta.hashAtAnchor,
+                payloads: loadPayloads(),
+            }))._unsafeUnwrap();
+            expect(nested).toEqual({ anchor: "h1", payloads: ['{"chunk":1}', '{"chunk":2}'] });
+            expect(sharedConn().inTransaction).toBe(true);
+        } finally {
+            sharedConn().run("ROLLBACK");
+        }
+        expect(sharedConn().inTransaction).toBe(false);
+    });
+
     test("deleteAnalysis cascades across provenance_chain, provenance_pending_events, and provenance_drops without affecting sibling analyses", () => {
         for (const id of ["a1", "a2"]) {
             appendPendingProvenanceEvent(id, '{"prefix":{}}', 10)._unsafeUnwrap();
@@ -757,12 +974,14 @@ describe("single-snapshot provenance reads and cascade deletion", () => {
 
         expect(deleteAnalysis("a1")._unsafeUnwrap()).toBe(1);
 
-        expect(listProvenanceChain("a1")._unsafeUnwrap()).toEqual([]);
-        expect(listPendingProvenanceEvents("a1")._unsafeUnwrap()).toEqual([]);
-        expect(listProvenanceDrops("a1")._unsafeUnwrap()).toEqual([]);
+        expect(sharedConn().query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM provenance_chain WHERE analysis_id = ?").get("a1")?.n).toBe(0);
+        expect(countPendingProvenanceEvents("a1")._unsafeUnwrap()).toBe(0);
+        expect(sharedConn().query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM provenance_drops WHERE analysis_id = ?").get("a1")?.n).toBe(0);
+        expect(listProvenanceChainHeads()._unsafeUnwrap()).toEqual([{ analysisId: "a2", seq: 1, chainHash: "h1" }]);
 
-        expect(listProvenanceChain("a2")._unsafeUnwrap()).toHaveLength(1);
-        expect(countPendingProvenanceEvents("a2")._unsafeUnwrap()).toBe(1);
-        expect(countProvenanceDrops("a2")._unsafeUnwrap()).toBe(1);
+        const a2Snap = getAnalysisVerificationSnapshot("a2")._unsafeUnwrap();
+        expect(a2Snap?.links).toHaveLength(1);
+        expect(a2Snap?.pendingCount).toBe(1);
+        expect(a2Snap?.droppedCount).toBe(1);
     });
 });

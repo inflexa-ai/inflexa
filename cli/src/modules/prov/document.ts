@@ -1,12 +1,21 @@
 import { randomUUIDv7 } from "bun";
 import { err, ok, type Result } from "neverthrow";
 import type { BuiltinProvFormat } from "@inflexa-ai/tsprov";
-import { createProvDocumentModel, mergeProvChunks, PROV_UNIFY_OPTIONS, type ProvSubject } from "@inflexa-ai/prov-kernel";
+import {
+    createProvDocumentModel,
+    mergeProvChunks,
+    PROV_UNIFY_OPTIONS,
+    verifyProvenanceChain,
+    type ProvChainHeadAnchor,
+    type ProvChainLink,
+    type ProvSubject,
+} from "@inflexa-ai/prov-kernel";
 import type { Analysis } from "../../types/analysis.ts";
-import { getAnalysisVerificationSnapshot } from "../../db/primary_query.ts";
+import { getAnalysisVerificationSnapshot, withAnalysisProvenanceReadSnapshot } from "../../db/primary_query.ts";
 import { describeCause } from "../../lib/cause.ts";
 import { readChainHeadAnchor, type ChainHeadAnchorError } from "./head_anchor.ts";
 import { isAnalysisQuarantined, quarantineAnalysis } from "./quarantine.ts";
+import { loadPublicKey } from "./signing.ts";
 
 // The cli's construction of the kernel document model, plus the cli-specific read materialization
 // and serialization over SQLite provenance snapshots. Keeping `mergeProvChunks` here keeps
@@ -153,15 +162,14 @@ export function provSubject(analysis: Analysis): ProvSubject {
 /**
  * Read, validate, and materialize an analysis's provenance integrity snapshot:
  * 1. Reject already-quarantined analyses immediately.
- * 2. Read `prov_chain_heads.json` FIRST (reverse of writer order) and SQLite inside ONE read
- *    transaction via `getAnalysisVerificationSnapshot` so concurrent flushes cannot cause false
- *    rollbacks or torn reads.
- * 3. Enforce external anchor rollback/fork checks, legacy column consistency, and zero unsealed
- *    rows in `provenance_pending_events`.
- * 4. Materialize `provenance_chain` links (via bounded `(analysisId, headSeq, headChainHash)`
- *    cache) or validate unsigned legacy `analyses.provenance` via `mergeProvChunks`.
+ * 2. Read `prov_chain_heads.json` FIRST (reverse of writer order). Global `anchor_corrupt` fails
+ *    closed directly without inserting arbitrary IDs into `corruptAnalyses`.
+ * 3. Inside ONE SQLite read transaction (`withAnalysisProvenanceReadSnapshot`), read lightweight
+ *    head/anchor/legacy/pending metadata FIRST, enforce external anchor rollback/fork checks,
+ *    legacy column consistency, and zero unsealed pending rows, and consult `materializedCache`
+ *    BEFORE reading `payload_json` rows so cache hits do O(1) SQLite I/O.
  */
-function readValidatedIntegrity(id: string): Result<AnalysisIntegrity | null, ProvDocumentReadError> {
+function readAnchorIfNotQuarantined(id: string): Result<ProvChainHeadAnchor | null, ProvDocumentReadError> {
     if (isAnalysisQuarantined(id)) {
         evictMaterializedProvenanceCache(id);
         return err({ type: "corrupt", detail: "stored provenance for this analysis is quarantined due to corruption or rollback" });
@@ -170,11 +178,133 @@ function readValidatedIntegrity(id: string): Result<AnalysisIntegrity | null, Pr
     const anchorResult = readChainHeadAnchor(id);
     if (anchorResult.isErr()) {
         if (anchorResult.error.type === "anchor_corrupt") {
-            quarantineAnalysis(id);
             evictMaterializedProvenanceCache(id);
         }
         return err(describeReadAnchorError(anchorResult.error));
     }
+    return ok(anchorResult.value);
+}
+
+function readValidatedIntegrity(id: string): Result<AnalysisIntegrity | null, ProvDocumentReadError> {
+    const anchorResult = readAnchorIfNotQuarantined(id);
+    if (anchorResult.isErr()) return err(anchorResult.error);
+    const anchor = anchorResult.value;
+
+    const dbResult = withAnalysisProvenanceReadSnapshot<Result<AnalysisIntegrity, ProvDocumentReadError>>(id, anchor?.seq ?? null, (meta, loadPayloads) => {
+        if (anchor !== null) {
+            if (meta.head === null || meta.head.seq < anchor.seq) {
+                quarantineAnalysis(id);
+                evictMaterializedProvenanceCache(id);
+                return err({
+                    type: "corrupt",
+                    detail: `provenance chain rollback detected: stored head seq ${meta.head?.seq ?? 0} is behind external anchor seq ${anchor.seq}`,
+                });
+            }
+            if (meta.hashAtAnchor !== anchor.chainHash) {
+                quarantineAnalysis(id);
+                evictMaterializedProvenanceCache(id);
+                return err({
+                    type: "corrupt",
+                    detail: `provenance chain fork detected at seq ${anchor.seq}: stored chain hash does not match external anchor`,
+                });
+            }
+        }
+
+        const legacyInconsistency = checkLegacyProvenanceConsistency({
+            links: meta.head === null ? [] : [{ seq: meta.head.seq }],
+            legacyProvenance: meta.legacyProvenance,
+            legacyPrevChainHash: meta.legacyPrevChainHash,
+            legacyChainHash: meta.legacyChainHash,
+            legacySignature: meta.legacySignature,
+        });
+        if (legacyInconsistency !== null) {
+            quarantineAnalysis(id);
+            evictMaterializedProvenanceCache(id);
+            return err({ type: "corrupt", detail: legacyInconsistency });
+        }
+
+        if (meta.pendingCount > 0) {
+            return err({
+                type: "unsealed",
+                pendingCount: meta.pendingCount,
+                detail: `${meta.pendingCount} unsealed provenance event(s) remain in provenance_pending_events`,
+            });
+        }
+
+        if (meta.head !== null) {
+            const cached = getCachedMaterialization(id, meta.head.seq, meta.head.chainHash);
+            if (cached !== null) {
+                return ok({
+                    provenance: cached,
+                    prevChainHash: meta.head.prevChainHash,
+                    chainHash: meta.head.chainHash,
+                    signature: meta.head.signature,
+                });
+            }
+            const merged = mergeProvChunks(loadPayloads());
+            if (merged.isErr()) {
+                quarantineAnalysis(id);
+                evictMaterializedProvenanceCache(id);
+                return err({
+                    type: "corrupt",
+                    detail: "stored PROV-JSON chunk in provenance_chain is corrupt",
+                    cause: merged.error.cause,
+                });
+            }
+            setCachedMaterialization(id, { headSeq: meta.head.seq, headChainHash: meta.head.chainHash, json: merged.value });
+            return ok({
+                provenance: merged.value,
+                prevChainHash: meta.head.prevChainHash,
+                chainHash: meta.head.chainHash,
+                signature: meta.head.signature,
+            });
+        }
+
+        if (meta.legacyProvenance !== null) {
+            const validated = mergeProvChunks([meta.legacyProvenance]);
+            if (validated.isErr()) {
+                quarantineAnalysis(id);
+                evictMaterializedProvenanceCache(id);
+                return err({
+                    type: "corrupt",
+                    detail: "stored unsigned legacy PROV-JSON in analyses.provenance is corrupt",
+                    cause: validated.error.cause,
+                });
+            }
+            return ok({
+                provenance: validated.value,
+                prevChainHash: null,
+                chainHash: null,
+                signature: null,
+            });
+        }
+
+        return ok({
+            provenance: null,
+            prevChainHash: null,
+            chainHash: null,
+            signature: null,
+        });
+    });
+
+    if (dbResult.isErr()) {
+        return err({ type: "storage", cause: dbResult.error });
+    }
+    if (dbResult.value === null) return ok(null);
+    return dbResult.value;
+}
+
+/**
+ * Cryptographically verify the entire genesis-to-tip `provenance_chain` (hashes, Ed25519
+ * signatures, external rollback anchor, chunk parseability, and zero unsealed spool rows) and
+ * materialize the PROV-JSON document from the exact same SQLite read snapshot.
+ *
+ * Used by every export/attestation path (`exportAnalysisProvenance` and `readProvenanceExport`) so
+ * an altered `payload_json` or forged link can never be signed into a fresh `.sig.json` attestation.
+ */
+export async function getVerifiedAnalysisProvenance(id: string): Promise<Result<string | null, ProvDocumentReadError>> {
+    const anchorResult = readAnchorIfNotQuarantined(id);
+    if (anchorResult.isErr()) return err(anchorResult.error);
     const anchor = anchorResult.value;
 
     const snapshotResult = getAnalysisVerificationSnapshot(id);
@@ -184,31 +314,73 @@ function readValidatedIntegrity(id: string): Result<AnalysisIntegrity | null, Pr
     const snapshot = snapshotResult.value;
     if (snapshot === null) return ok(null);
 
-    if (anchor !== null) {
-        if (snapshot.links.length < anchor.seq) {
-            quarantineAnalysis(id);
-            evictMaterializedProvenanceCache(id);
-            return err({
-                type: "corrupt",
-                detail: `provenance chain rollback detected: stored head seq ${snapshot.links.length} is behind external anchor seq ${anchor.seq}`,
-            });
-        }
-        const anchoredLink = snapshot.links[anchor.seq - 1];
-        if (anchoredLink === undefined || anchoredLink.seq !== anchor.seq || anchoredLink.chainHash !== anchor.chainHash) {
-            quarantineAnalysis(id);
-            evictMaterializedProvenanceCache(id);
-            return err({
-                type: "corrupt",
-                detail: `provenance chain fork detected at seq ${anchor.seq}: stored chain hash does not match external anchor`,
-            });
-        }
-    }
-
     const legacyInconsistency = checkLegacyProvenanceConsistency(snapshot);
     if (legacyInconsistency !== null) {
         quarantineAnalysis(id);
         evictMaterializedProvenanceCache(id);
         return err({ type: "corrupt", detail: legacyInconsistency });
+    }
+
+    if (snapshot.links.length === 0) {
+        if (anchor !== null) {
+            quarantineAnalysis(id);
+            evictMaterializedProvenanceCache(id);
+            return err({
+                type: "corrupt",
+                detail: `provenance chain rollback detected: stored head seq 0 is behind external anchor seq ${anchor.seq}`,
+            });
+        }
+        if (snapshot.pendingCount > 0) {
+            return err({
+                type: "unsealed",
+                pendingCount: snapshot.pendingCount,
+                detail: `${snapshot.pendingCount} unsealed provenance event(s) remain in provenance_pending_events`,
+            });
+        }
+        if (snapshot.legacyProvenance !== null) {
+            const validated = mergeProvChunks([snapshot.legacyProvenance]);
+            if (validated.isErr()) {
+                quarantineAnalysis(id);
+                evictMaterializedProvenanceCache(id);
+                return err({
+                    type: "corrupt",
+                    detail: "stored unsigned legacy PROV-JSON in analyses.provenance is corrupt",
+                    cause: validated.error.cause,
+                });
+            }
+            return ok(validated.value);
+        }
+        return ok(null);
+    }
+
+    const kernelLinks: ProvChainLink[] = snapshot.links.map((row) => ({
+        seq: row.seq,
+        payloadKind: row.payloadKind,
+        payloadJson: row.payloadJson,
+        prevChainHash: row.prevChainHash,
+        chainHash: row.chainHash,
+        signature: row.signature,
+    }));
+
+    const publicKeyResult = await loadPublicKey();
+    const publicKey = publicKeyResult.isOk() ? publicKeyResult.value : null;
+
+    const verified = await verifyProvenanceChain(kernelLinks, publicKey, anchor !== null ? { anchor } : undefined);
+    if (verified.status === "tampered") {
+        quarantineAnalysis(id);
+        evictMaterializedProvenanceCache(id);
+        return err({ type: "corrupt", detail: verified.detail });
+    }
+
+    const merged = mergeProvChunks(snapshot.links.map((l) => l.payloadJson));
+    if (merged.isErr()) {
+        quarantineAnalysis(id);
+        evictMaterializedProvenanceCache(id);
+        return err({
+            type: "corrupt",
+            detail: "stored PROV-JSON chunk in provenance_chain is corrupt",
+            cause: merged.error.cause,
+        });
     }
 
     if (snapshot.pendingCount > 0) {
@@ -219,61 +391,30 @@ function readValidatedIntegrity(id: string): Result<AnalysisIntegrity | null, Pr
         });
     }
 
+    if (publicKeyResult.isErr()) {
+        return err({
+            type: "corrupt",
+            detail: `local provenance signing keypair is corrupt (${publicKeyResult.error.type}); refusing to export unverified chain`,
+        });
+    }
+    if (publicKey === null) {
+        return err({
+            type: "corrupt",
+            detail: "local provenance signing key is missing; refusing to export unverified provenance_chain",
+        });
+    }
+    if (verified.status !== "valid") {
+        return err({
+            type: "corrupt",
+            detail: "detail" in verified ? verified.detail : `provenance chain verification failed (${verified.status})`,
+        });
+    }
+
     const head = snapshot.links.at(-1);
     if (head !== undefined) {
-        const cached = getCachedMaterialization(id, head.seq, head.chainHash);
-        if (cached !== null) {
-            return ok({
-                provenance: cached,
-                prevChainHash: head.prevChainHash,
-                chainHash: head.chainHash,
-                signature: head.signature,
-            });
-        }
-        const merged = mergeProvChunks(snapshot.links.map((l) => l.payloadJson));
-        if (merged.isErr()) {
-            quarantineAnalysis(id);
-            evictMaterializedProvenanceCache(id);
-            return err({
-                type: "corrupt",
-                detail: "stored PROV-JSON chunk in provenance_chain is corrupt",
-                cause: merged.error.cause,
-            });
-        }
         setCachedMaterialization(id, { headSeq: head.seq, headChainHash: head.chainHash, json: merged.value });
-        return ok({
-            provenance: merged.value,
-            prevChainHash: head.prevChainHash,
-            chainHash: head.chainHash,
-            signature: head.signature,
-        });
     }
-
-    if (snapshot.legacyProvenance !== null) {
-        const validated = mergeProvChunks([snapshot.legacyProvenance]);
-        if (validated.isErr()) {
-            quarantineAnalysis(id);
-            evictMaterializedProvenanceCache(id);
-            return err({
-                type: "corrupt",
-                detail: "stored unsigned legacy PROV-JSON in analyses.provenance is corrupt",
-                cause: validated.error.cause,
-            });
-        }
-        return ok({
-            provenance: validated.value,
-            prevChainHash: null,
-            chainHash: null,
-            signature: null,
-        });
-    }
-
-    return ok({
-        provenance: null,
-        prevChainHash: null,
-        chainHash: null,
-        signature: null,
-    });
+    return ok(merged.value);
 }
 
 /**
@@ -294,25 +435,33 @@ export function getAnalysisIntegrity(id: string): Result<AnalysisIntegrity | nul
     return readValidatedIntegrity(id);
 }
 
+function formatSerializedProvenance(analysis: Analysis, json: string | null, format: BuiltinProvFormat): Result<string, ProvDocumentReadError> {
+    if (format === "json" && json !== null) {
+        return ok(json);
+    }
+    return provModel
+        .loadDocument(provSubject(analysis), json)
+        .map((doc) => doc.unified(PROV_UNIFY_OPTIONS).serialize(format))
+        .mapErr((e): ProvDocumentReadError => ({
+            type: "corrupt",
+            detail: "stored PROV-JSON could not be deserialized for export",
+            cause: e.cause,
+        }));
+}
+
 /**
- * Serialize an analysis's provenance for export. For JSON format, returns the already-validated
- * materialized PROV-JSON bytes directly (no double deserialization), which the export signs via
- * its self-contained `payloadDigest = SHA-256(bytes)` attestation. For other formats (PROV-N),
- * deserializes and re-serializes into the target format (a lossy conversion that carries no
- * attestation).
+ * Serialize an analysis's provenance for read/formatting callers. For JSON format, returns the
+ * already-validated materialized PROV-JSON bytes directly (no double deserialization).
  */
 export function serializeProvenance(analysis: Analysis, format: BuiltinProvFormat): Result<string, ProvDocumentReadError> {
-    return getAnalysisProvenance(analysis.id).andThen((json): Result<string, ProvDocumentReadError> => {
-        if (format === "json" && json !== null) {
-            return ok(json);
-        }
-        return provModel
-            .loadDocument(provSubject(analysis), json)
-            .map((doc) => doc.unified(PROV_UNIFY_OPTIONS).serialize(format))
-            .mapErr((e): ProvDocumentReadError => ({
-                type: "corrupt",
-                detail: "stored PROV-JSON could not be deserialized for export",
-                cause: e.cause,
-            }));
-    });
+    return getAnalysisProvenance(analysis.id).andThen((json) => formatSerializedProvenance(analysis, json, format));
+}
+
+/**
+ * Verify full genesis-to-tip chain integrity via {@link getVerifiedAnalysisProvenance} and
+ * serialize the exact verified document bytes for export and attestation signing.
+ */
+export async function serializeVerifiedProvenance(analysis: Analysis, format: BuiltinProvFormat): Promise<Result<string, ProvDocumentReadError>> {
+    const verified = await getVerifiedAnalysisProvenance(analysis.id);
+    return verified.andThen((json) => formatSerializedProvenance(analysis, json, format));
 }
