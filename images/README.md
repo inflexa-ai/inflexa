@@ -77,6 +77,27 @@ mechanism:
   [`package-store/manifest.yaml`](./package-store/manifest.yaml), never to a
   Dockerfile. A new entry takes the object form, with its `reason`.
 
+### Medical imaging packages
+
+`pydicom`, `SimpleITK`, `tifffile`, and `scikit-image` install dynamically
+through `inflexa store add` and pass offline load validation inside
+`sandbox-base` on both `linux/amd64` and `linux/arm64`. No base-image rebuild is
+necessary because all four publish pure-Python or manylinux wheels for both
+architectures.
+
+`openslide-python` fails `load-check.py` when you install it alone, because
+`sandbox-base` does not include native `libopenslide0`. Whole-slide imaging
+quality control for pyramidal TIFF, OME-TIFF, and tiled SVS files uses
+`tifffile` and `scikit-image`. Thus `sandbox-base` stays lean without
+`libopenslide0`. If an analysis must use OpenSlide for a proprietary slide
+format, queue and link `openslide-bin` together with `openslide-python` in one
+batch and one analysis farm. `openslide-bin` ships prebuilt manylinux
+`libopenslide` wheels for both `linux/amd64` and `linux/arm64`.
+
+Run [`scripts/imaging-smoke/run.sh`](../scripts/imaging-smoke/run.sh) to do a
+test of dynamic acquire, offline DICOM and pyramidal TIFF feature extraction,
+and signed PROV `used` entities inside `sandbox-base`.
+
 ## The manifest
 
 [`package-store/manifest.yaml`](./package-store/manifest.yaml) is the intent

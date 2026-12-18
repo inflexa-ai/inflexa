@@ -703,6 +703,51 @@ describe("the spelling of a request", () => {
         const pending = listPendingStoreAdds()._unsafeUnwrap();
         expect(pending.map((entry) => entry.spelling).sort()).toEqual(["GO.db", "go.db"]);
     });
+
+    test("unqualified mixed-case Python packages (SimpleITK) commit under PEP 503 names while a failed load-check spec drops cleanly", async () => {
+        const root = tempStore();
+        for (const spelling of ["pydicom", "SimpleITK", "tifffile", "scikit-image", "openslide-python"]) {
+            enqueueStoreAdd({ query: { spelling }, analysisId: null })._unsafeUnwrap();
+        }
+        const PYDICOM_DIR = "pydicom-3.0.2-0000000000img01";
+        const SITK_DIR = "simpleitk-2.6.0-0000000000img02";
+        const TIFF_DIR = "tifffile-2026.12.12-00000000img03";
+        const SKIMAGE_DIR = "scikit-image-0.26.0-000000img04";
+        const OPENSLIDE_DIR = "openslide-python-1.4.7-00img05";
+        const run = acquiringRunner(
+            {
+                pydicom: { outcome: "acquired", store_dirs: [PYDICOM_DIR] },
+                SimpleITK: { outcome: "acquired", store_dirs: [SITK_DIR] },
+                tifffile: { outcome: "acquired", store_dirs: [TIFF_DIR] },
+                "scikit-image": { outcome: "acquired", store_dirs: [SKIMAGE_DIR, TIFF_DIR] },
+                "openslide-python": { outcome: "acquired", store_dirs: [OPENSLIDE_DIR] },
+            },
+            {
+                [PYDICOM_DIR]: { track: "python", name: "pydicom", version: "3.0.2", order: "0a", edges: [] },
+                [SITK_DIR]: { track: "python", name: "simpleitk", version: "2.6.0", order: "0a", edges: [] },
+                [TIFF_DIR]: { track: "python", name: "tifffile", version: "2026.12.12", order: "0a", edges: [] },
+                [SKIMAGE_DIR]: { track: "python", name: "scikit-image", version: "0.26.0", order: "0a", edges: [TIFF_DIR] },
+                [OPENSLIDE_DIR]: { track: "python", name: "openslide-python", version: "1.4.7", order: "0a", edges: [] },
+            },
+        );
+
+        const result = (await flushPendingStoreAdds(root, { run, loadCheck: loadCheck([OPENSLIDE_DIR]) }))._unsafeUnwrap();
+
+        if (result.type !== "flew") throw new Error(`expected a flight, got ${result.type}`);
+        const kinds = new Map(result.outcomes.map((outcome) => [outcome.spec.spelling, outcome.kind]));
+        expect(kinds.get("pydicom")).toBe("acquired");
+        expect(kinds.get("SimpleITK")).toBe("acquired");
+        expect(kinds.get("tifffile")).toBe("acquired");
+        expect(kinds.get("scikit-image")).toBe("acquired");
+        expect(kinds.get("openslide-python")).toBe("refused");
+
+        const graph = parsedJson(readFileSync(join(root, "deps.json"), "utf8"), graphSchema);
+        expect(graph.by_name.python["pydicom"]).toEqual([PYDICOM_DIR]);
+        expect(graph.by_name.python["simpleitk"]).toEqual([SITK_DIR]);
+        expect(graph.by_name.python["tifffile"]).toEqual([TIFF_DIR]);
+        expect(graph.by_name.python["scikit-image"]).toEqual([SKIMAGE_DIR]);
+        expect(graph.nodes[OPENSLIDE_DIR]).toBeUndefined();
+    });
 });
 
 describe("packageQuery", () => {

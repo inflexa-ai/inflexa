@@ -303,6 +303,9 @@ dependencies, tools, and documents.
   own conventions. The root has no shared set of conventions.
 - Run `scripts/provenance-bench/run.sh --image <ref>` from the root to measure
   the precision and recall of sandbox provenance capture against `strace`.
+- Run `scripts/imaging-smoke/run.sh` from the root to do a test of dynamic
+  medical imaging package add (`pydicom`, `SimpleITK`, `tifffile`,
+  `scikit-image`), offline sandbox reads, and signed PROV `used` entities.
 
 ## The boundary between the CLI and the harness
 
