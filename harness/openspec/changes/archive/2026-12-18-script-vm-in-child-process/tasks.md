@@ -20,4 +20,4 @@
 
 - [x] 3.1 `harness/CLAUDE.md` names the script worker as a child process. Verify: the paragraph on the heavy workers matches the spec.
 - [x] 3.2 The latency of a small script before and after, under Node and Bun, is in the report. Verify: the report holds the numbers.
-- [ ] 3.3 The Purpose of `host-memory-bounds` names the child process at sync. Verify: `openspec validate` passes after the sync.
+- [x] 3.3 The Purpose of `host-memory-bounds` names the child process at sync. Verify: `openspec validate` passes after the sync.
