@@ -649,6 +649,75 @@ function input(steps: Array<{ id: string; depends_on?: readonly string[] }>, syn
     };
 }
 
+// ── Retry from step ──────────────────────────────────────────────────
+
+describe("executeAnalysis retry from step", () => {
+    const chain = [{ id: "A" }, { id: "B", depends_on: ["A"] }, { id: "C", depends_on: ["B"] }];
+    const retryInput = (): ExecuteAnalysisInput => ({ ...input(chain, false), reusedStepRunById: { A: "run-src" } });
+
+    it("dispatches only the steps that the source run did not complete, and ends completed", async () => {
+        const pool = makeFakePool(WON_STATUS_WRITE);
+        const events: RunProvenanceEvent[] = [];
+        const { deps } = makeDeps({ pool, emitRunEvent: (e) => events.push(e), childResults: completeResults("B", "C") });
+
+        const result = await runExecuteAnalysisBody(retryInput(), deps);
+
+        expect(dbosState.childInputs.map((child) => child.stepId)).toEqual(["B", "C"]);
+        expect(result.status).toBe("completed");
+        expect([...result.completedSteps].sort()).toEqual(["A", "B", "C"]);
+        // The source run emitted the end of A, thus this run emits none.
+        expect(events.flatMap((e) => (e.type === "step_completed" ? [e.stepId] : []))).toEqual(["B", "C"]);
+    });
+
+    it("seeds the ledger row of a reused step as completed with the run that ran it", async () => {
+        const pool = makeFakePool(WON_STATUS_WRITE);
+        const { deps } = makeDeps({ pool, childResults: completeResults("B", "C") });
+
+        await runExecuteAnalysisBody(retryInput(), deps);
+
+        const seeds = pool.queries.filter((q) => STEP_SEED_INSERT.test(q.text));
+        expect(seeds.length).toBe(1);
+        // The tuples are 6 wide (runId, stepId, analysisId, wave, agentId, reusedFromRunId), in plan order.
+        expect(presentAt(seeds, 0).values?.slice(0, 18)).toEqual([
+            "run-test",
+            "A",
+            "a1",
+            0,
+            "agent-x",
+            "run-src",
+            "run-test",
+            "B",
+            "a1",
+            1,
+            "agent-x",
+            null,
+            "run-test",
+            "C",
+            "a1",
+            2,
+            "agent-x",
+            null,
+        ]);
+    });
+
+    it("shows a reused step completed in the opening observation and in each DAG snapshot", async () => {
+        const pool = makeFakePool(WON_STATUS_WRITE);
+        const observations: RunObservation[] = [];
+        const { deps, record } = makeDeps({ pool, observeRun: (o) => observations.push(o), childResults: completeResults("B", "C") });
+
+        await runExecuteAnalysisBody(retryInput(), deps);
+
+        expect(presentAt(observations, 0).steps.map((s) => [s.id, s.status])).toEqual([
+            ["A", "completed"],
+            ["B", "pending"],
+            ["C", "pending"],
+        ]);
+        const dagParts = dagStatesOf(record.emittedParts.filter((p) => p.type === "data-dag-state"));
+        expect(dagParts.length).toBeGreaterThan(0);
+        for (const part of dagParts) expect(presentFind(part.steps, (s) => s.id === "A").status).toBe("completed");
+    });
+});
+
 // ── 10.7 Failure isolation ───────────────────────────────────────────
 
 describe("executeAnalysis body", () => {
@@ -1288,7 +1357,7 @@ describe("executeAnalysis body", () => {
     // write executed" is asserted from the write timeline itself — the
     // point-in-time ledger state, not a call-count.
 
-    /** The one seed insert (`ON CONFLICT … DO NOTHING`) — its VALUES are 5-wide row tuples. */
+    /** The one seed insert (`ON CONFLICT … DO NOTHING`) — its VALUES are 6-wide row tuples. */
     const seedWrites = (pool: FakePool): Array<{ text: string; values?: readonly unknown[] }> =>
         pool.queries.filter((q) => STEP_SEED_INSERT.test(q.text) && ON_CONFLICT_DO_NOTHING.test(q.text));
 
@@ -1323,8 +1392,8 @@ describe("executeAnalysis body", () => {
         const seeds = seedWrites(pool);
         expect(seeds.length).toBe(1);
         const values = [...(presentAt(seeds, 0).values ?? [])];
-        // 2 DAG rows + the synthesis row, 5 values per tuple (runId, stepId, analysisId, wave, agentId).
-        expect(values.length).toBe(15);
+        // 2 DAG rows + the synthesis row, 6 values per tuple (runId, stepId, analysisId, wave, agentId, reusedFromRunId).
+        expect(values.length).toBe(18);
         const at = values.indexOf("synthesis");
         expect(at).toBeGreaterThan(-1);
         // A is level 0, B level 1 → the synthesis row's wave sits after every DAG level.
@@ -1344,7 +1413,7 @@ describe("executeAnalysis body", () => {
         const seeds = seedWrites(pool);
         expect(seeds.length).toBe(1);
         const values = [...(presentAt(seeds, 0).values ?? [])];
-        expect(values.length).toBe(5);
+        expect(values.length).toBe(6);
         expect(values).not.toContain("synthesis");
     });
 
@@ -1475,9 +1544,9 @@ describe("executeAnalysis body", () => {
 
         const seeds = pool.queries.filter((q) => STEP_SEED_INSERT.test(q.text) && q.text.includes("'pending'"));
         expect(seeds.length).toBe(1);
-        // One 5-value tuple per step (runId, stepId, analysisId, wave, agentId);
+        // One 6-value tuple per step (runId, stepId, analysisId, wave, agentId, reusedFromRunId);
         // B's wave is 1 (depends on A), and each row keeps the agent id of the step.
-        expect(presentAt(seeds, 0).values).toEqual(["run-test", "A", "a1", 0, "agent-x", "run-test", "B", "a1", 1, "agent-x"]);
+        expect(presentAt(seeds, 0).values).toEqual(["run-test", "A", "a1", 0, "agent-x", null, "run-test", "B", "a1", 1, "agent-x", null]);
         expect(presentAt(seeds, 0).text).toContain("ON CONFLICT (run_id, step_id) DO NOTHING");
     });
 

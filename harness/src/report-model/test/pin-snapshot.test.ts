@@ -489,7 +489,8 @@ describe("the citation evidence of the pin", () => {
         // A store fault is not absence. A table with no columns makes the listing fail against a real driver
         // error, thus the pin refuses instead of writing an empty citation list. A plain drop is not enough:
         // the search path of the test schema ends at `public`, which can hold a `cortex_runs` that answers.
-        await pool.query("DROP TABLE cortex_runs");
+        // CASCADE drops only the foreign keys that reference the table, for example the step ledger's `reused_from_run_id`.
+        await pool.query("DROP TABLE cortex_runs CASCADE");
         await pool.query("CREATE TABLE cortex_runs ()");
 
         const result = await pinReportSnapshot(pool, ANALYSIS, { resolveWorkspaceRoot: resolveRoot });

@@ -137,6 +137,8 @@ export const StepExecutionRowSchema = z.object({
     agentName: z.string().nullable().default(null),
     /** The SHA-256 hash of the prompt that the step ran on; null on a row from before the agent catalog. */
     promptHash: z.string().nullable().default(null),
+    /** The run that ran the step, when this run reused its result instead of running it; null for a step that this run ran. */
+    reusedFromRunId: z.string().nullable().default(null),
 });
 export type StepExecutionRow = z.infer<typeof StepExecutionRowSchema>;
 

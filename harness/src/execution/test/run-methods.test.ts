@@ -5,6 +5,8 @@ import { withSchema } from "../../__tests__/setup/postgres.js";
 import { upsertAnalysis } from "../../state/analyses.js";
 import { upsertArtifacts } from "../../state/artifacts.js";
 import { insertPlan } from "../../state/plans.js";
+import { insertRun, updateRunStatus } from "../../state/runs.js";
+import { seedStepExecutions } from "../../state/step-executions.js";
 import type { Querier } from "../../state/db.js";
 import { readRunMethods } from "../run-methods.js";
 
@@ -116,6 +118,23 @@ describe("readRunMethods", () => {
         )._unsafeUnwrap();
 
         expect(methods.map((entry) => entry.stepId)).toEqual(["T1S1"]);
+    });
+
+    it("reads the rendered script of a step that a retry reused from the run that ran it", async () => {
+        await registerRenderedScript();
+        const planId = await storePlan(PLAN);
+        for (const runId of [RUN_ID, "run-2"]) {
+            (await insertRun(pool, { runId, analysisId: "an-1", planId, workflowName: "executeAnalysis" }))._unsafeUnwrap();
+            // One plan holds one active run.
+            (await updateRunStatus(pool, runId, "partial"))._unsafeUnwrap();
+        }
+        (
+            await seedStepExecutions(pool, [{ runId: "run-2", stepId: "T1S1", analysisId: "an-1", wave: 0, agentId: "analyst", reusedFromRunId: RUN_ID }])
+        )._unsafeUnwrap();
+
+        const methods = (await readRunMethods({ pool, analysisId: "an-1", runId: "run-2", planId, stepIds: ["T1S1"] }))._unsafeUnwrap();
+
+        expect(methods.map((entry) => [entry.stepId, entry.methods.templates.map((template) => template.script)])).toEqual([["T1S1", ["work/qc.R"]]]);
     });
 
     it("gives an error when the plan read fails", async () => {

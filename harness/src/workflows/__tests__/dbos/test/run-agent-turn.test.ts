@@ -131,7 +131,16 @@ const ADAPT: RunnerBrief = { ...FIXED, latitude: "adapt", limits: ["Keep the des
 type RunCase = { readonly runId: string; readonly analysisId: string; readonly chat: string; readonly runThreadId: string };
 
 /** A run with its run agent, a chat that subscribes with `wake`, and the run workflow that waits for the outcome. */
-async function runOf(brief: RunnerBrief, options: { readonly synthesisEnabled?: boolean; readonly runMode?: "plan" | "adhoc" } = {}): Promise<RunCase> {
+async function runOf(
+    brief: RunnerBrief,
+    options: {
+        readonly synthesisEnabled?: boolean;
+        readonly runMode?: "plan" | "adhoc";
+        readonly reusedStepRunById?: Readonly<Record<string, string>>;
+        /** A second step, independent of T2S1. */
+        readonly secondStep?: string;
+    } = {},
+): Promise<RunCase> {
     // The handle of a run agent takes the hex digits of its run id.
     const runId = randomUUID();
     const analysisId = `a-${runId}`;
@@ -157,12 +166,13 @@ async function runOf(brief: RunnerBrief, options: { readonly synthesisEnabled?: 
     await DBOS.startWorkflow(runWorkflow, { workflowID: runId })({
         analysisId,
         planSummary: "A DE analysis of treated against control.",
-        steps: [{ id: "T2S1", depends_on: [] }],
-        planStepById: { T2S1: step },
+        steps: [{ id: "T2S1", depends_on: [] }, ...(options.secondStep === undefined ? [] : [{ id: options.secondStep, depends_on: [] }])],
+        planStepById: options.secondStep === undefined ? { T2S1: step } : { T2S1: step, [options.secondStep]: { ...step, id: options.secondStep } },
         setup: testRunSetup(),
         runnerBrief: brief,
         synthesisEnabled: options.synthesisEnabled ?? true,
         runMode: options.runMode,
+        reusedStepRunById: options.reusedStepRunById,
         runSession: {
             identity: { user: "u-1", org: "org-1" },
             scope: { kind: "analysis", analysisId, projectId: "p1", threadId: chat },
@@ -732,6 +742,105 @@ describe("the outcome of a run agent", () => {
             }),
         );
         expect(evidence.confirmedFindings.map((finding) => finding.title)).toContain("STAT1 elevated in responders");
+    });
+});
+
+describe("the synthesis of a run that a retry continued", () => {
+    it("reads the summary of a reused step from its run, and admits only the indexed files of the reused step", async () => {
+        const sourceRunId = randomUUID();
+        const run = await runOf(FIXED, { reusedStepRunById: { T2S1: sourceRunId } });
+        const [relative] = stepSummaryPaths(sourceRunId, "T2S1");
+        await mkdir(dirname(join(workspaceRoot, relative)), { recursive: true });
+        await writeFile(join(workspaceRoot, relative), "# T2S1\n\n- STAT1 is elevated 2.4-fold (FDR 0.004) in responders.");
+        await stepsEnded(run, ["T2S1"]);
+        const reusedFile = `runs/${sourceRunId}/T2S1/output/de.tsv`;
+        const otherFile = `runs/${sourceRunId}/T2S9/output/partial.tsv`;
+        await rig.pool.query(`INSERT INTO cortex_file_index_projects (analysis_id, project_id) VALUES ($1, 'proj-test') ON CONFLICT (analysis_id) DO NOTHING`, [
+            run.analysisId,
+        ]);
+        for (const [entry, stepId] of [
+            [reusedFile, "T2S1"],
+            [otherFile, "T2S9"],
+        ]) {
+            await rig.pool.query(
+                `INSERT INTO cortex_file_index (analysis_id, type, entry, owner_kind, run_id, step_id, description, embedding)
+                 VALUES ($1, 'output', $2, 'run', $3, $4, 'source run artifact', array_fill(0::real, ARRAY[1536])::vector)`,
+                [run.analysisId, entry, sourceRunId, stepId],
+            );
+        }
+        const synthesisCiting = (file: string) => ({
+            findings: [
+                {
+                    title: "STAT1 elevated in responders",
+                    description: "STAT1 increases 2.4-fold (FDR 0.004) across responder samples.",
+                    verdict: "supported" as const,
+                    confidence: "high" as const,
+                    confirmation: "DESeq2 FDR 0.004 in responder contrast",
+                    stepId: "T2S1",
+                    references: [],
+                    files: [file],
+                    deliverables: [],
+                },
+            ],
+            limitations: ["One contrast."],
+        });
+
+        await DBOS.retrieveWorkflow(
+            await wakeTurn(run, [
+                callTools(toolCall("s1", "submit", { synthesis: synthesisCiting(otherFile) })),
+                callTools(toolCall("s2", "submit", { synthesis: synthesisCiting(reusedFile) })),
+            ]),
+        ).getResult();
+
+        expect(toolResultsOf(current.calls[1]).s1).toContain(`files entry \\"${otherFile}\\" is not an indexed artifact of this run`);
+        expect(await outcomeOf(run)).toMatchObject({ status: "produced", synthesisPath: `runs/${run.runId}/synthesis.json` });
+    });
+});
+
+describe("the known files of a run that a retry continued", () => {
+    it("checks no cited file when the fresh steps indexed none, also when a reused step indexed some", async () => {
+        const sourceRunId = randomUUID();
+        const run = await runOf(FIXED, { reusedStepRunById: { T2S1: sourceRunId }, secondStep: "T2S2" });
+        const summaries: ReadonlyArray<readonly [string, string]> = [
+            [sourceRunId, "T2S1"],
+            [run.runId, "T2S2"],
+        ];
+        for (const [runId, stepId] of summaries) {
+            const [relative] = stepSummaryPaths(runId, stepId);
+            await mkdir(dirname(join(workspaceRoot, relative)), { recursive: true });
+            await writeFile(join(workspaceRoot, relative), `# ${stepId}\n\n- STAT1 is elevated 2.4-fold (FDR 0.004) in responders.`);
+        }
+        await stepsEnded(run, ["T2S1", "T2S2"]);
+        await rig.pool.query(`INSERT INTO cortex_file_index_projects (analysis_id, project_id) VALUES ($1, 'proj-test') ON CONFLICT (analysis_id) DO NOTHING`, [
+            run.analysisId,
+        ]);
+        // Only the reused step indexed a file: the indexing of the fresh step failed.
+        await rig.pool.query(
+            `INSERT INTO cortex_file_index (analysis_id, type, entry, owner_kind, run_id, step_id, description, embedding)
+             VALUES ($1, 'output', $2, 'run', $3, 'T2S1', 'source run artifact', array_fill(0::real, ARRAY[1536])::vector)`,
+            [run.analysisId, `runs/${sourceRunId}/T2S1/output/de.tsv`, sourceRunId],
+        );
+        const freshFile = `runs/${run.runId}/T2S2/output/de.tsv`;
+        const synthesis = {
+            findings: [
+                {
+                    title: "STAT1 elevated in responders",
+                    description: "STAT1 increases 2.4-fold (FDR 0.004) across responder samples.",
+                    verdict: "supported" as const,
+                    confidence: "high" as const,
+                    confirmation: "DESeq2 FDR 0.004 in responder contrast",
+                    stepId: "T2S2",
+                    references: [],
+                    files: [freshFile],
+                    deliverables: [],
+                },
+            ],
+            limitations: ["One contrast."],
+        };
+
+        await DBOS.retrieveWorkflow(await wakeTurn(run, [callTools(toolCall("s1", "submit", { synthesis }))])).getResult();
+
+        expect(await outcomeOf(run)).toMatchObject({ status: "produced" });
     });
 });
 

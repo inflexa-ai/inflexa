@@ -16,7 +16,8 @@ import type { DbError } from "../lib/db-result.js";
 import { ClaimViewSchema, GroundingSchema } from "../schemas/workflow-state.js";
 import type { Querier } from "../state/db.js";
 import { loadPlan } from "../state/plans.js";
-import { isSafeId } from "../workspace/paths.js";
+import { queryReusedStepRuns } from "../state/step-executions.js";
+import { isSafeId, stepRunId } from "../workspace/paths.js";
 import { readStepMethods, type StepMethods, type StepMethodsSource } from "./step-methods.js";
 
 /** The two fields of a stored plan that the methods read. Each other field passes. */
@@ -54,6 +55,10 @@ export async function readRunMethods(args: {
         if (parsed.success) plan = parsed.data;
     }
 
+    // A step that a retry reused keeps its scripts in the run that ran it.
+    const reused = await queryReusedStepRuns(args.pool, args.runId);
+    if (reused.isErr()) return err(reused.error);
+
     const groundingById = new Map(plan.steps.map((step) => [step.id, step.grounding]));
     const out: RunStepMethods[] = [];
     for (const stepId of args.stepIds ?? plan.steps.map((step) => step.id)) {
@@ -62,7 +67,7 @@ export async function readRunMethods(args: {
         const read = await readStepMethods({
             pool: args.pool,
             analysisId: args.analysisId,
-            runId: args.runId,
+            runId: stepRunId(reused.value, stepId, args.runId),
             stepId,
             grounding: groundingById.get(stepId),
             claimViews: plan.claims ?? [],

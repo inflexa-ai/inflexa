@@ -136,6 +136,7 @@ const RunInputSchema = z.looseObject({
     runnerBrief: RunnerBriefSchema.optional(),
     synthesisEnabled: z.boolean().optional(),
     runMode: z.enum(["plan", "adhoc"]).optional(),
+    reusedStepRunById: z.record(z.string(), z.string()).optional(),
     setup: RunSetupSnapshotSchema,
     // The run authorizer minted the session and DBOS serialized it, thus its shape holds. Its auth stays opaque.
     runSession: z.custom<RunSession>((value) => RunFrameHolderSchema.safeParse(value).success),
@@ -160,6 +161,7 @@ export async function readRunOf(runId: string): Promise<{ readonly run: RunAgent
             runMode: input.runMode ?? "plan",
             steps: runStepsOf(input.planStepById, input.steps),
             planSummary: input.planSummary,
+            reusedStepRunById: input.reusedStepRunById ?? {},
         },
     };
 }
@@ -189,13 +191,26 @@ async function snapshotRoleSetup(services: CatalogServices, owned: OwnedCatalog,
 async function synthesisInputsOf(deps: RunAgentDeps, run: RunAgentRun): Promise<SynthesisInputs> {
     const workspaceRoot = await deps.resolveWorkspaceRoot(run.analysisId);
     const stepIds = run.steps.map((step) => step.id);
-    const summaries = await loadStepSummariesFromDisk({ workspaceRoot, runId: run.runId, completedSteps: stepIds });
-    const { rows } = await deps.pool.query<{ entry: string }>("SELECT entry FROM cortex_file_index WHERE analysis_id = $1 AND run_id = $2", [
-        run.analysisId,
-        run.runId,
-    ]);
-    // File indexing is best-effort (embedding can fail); enforce membership only when the run has indexed entries.
-    return { summaries, knownFiles: rows.length > 0 ? new Set(rows.map((row) => row.entry)) : undefined };
+    const summaries = await loadStepSummariesFromDisk({ workspaceRoot, runId: run.runId, completedSteps: stepIds, reusedStepRunById: run.reusedStepRunById });
+    const rows = await knownFileRows(deps.pool, run);
+    // File indexing is best-effort (embedding can fail): enforce membership only when each source of files indexed
+    // some. The indexed files of a reused step must not refuse the files of a fresh step whose indexing failed.
+    const ranFresh = stepIds.some((stepId) => !Object.hasOwn(run.reusedStepRunById, stepId));
+    const freshIndexed = rows.some((row) => row.run_id === run.runId);
+    const enforced = rows.length > 0 && (freshIndexed || !ranFresh);
+    return { summaries, knownFiles: enforced ? new Set(rows.map((row) => row.entry)) : undefined };
+}
+
+/** The indexed files of the run, and of each exact step that the run reused from an earlier run. */
+async function knownFileRows(pool: RunAgentDeps["pool"], run: RunAgentRun): Promise<{ entry: string; run_id: string }[]> {
+    const reused = Object.entries(run.reusedStepRunById);
+    const { rows } = await pool.query<{ entry: string; run_id: string }>(
+        `SELECT entry, run_id FROM cortex_file_index
+          WHERE analysis_id = $1
+            AND (run_id = $2 OR (run_id, step_id) IN (SELECT * FROM unnest($3::text[], $4::text[])))`,
+        [run.analysisId, run.runId, reused.map(([, runId]) => runId), reused.map(([stepId]) => stepId)],
+    );
+    return rows;
 }
 
 /** Send the outcome to the run workflow one time. The mark on the thread keeps a later turn from a second outcome. */

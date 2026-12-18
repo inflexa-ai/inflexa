@@ -28,7 +28,7 @@ import type { RunStepMethods } from "./run-methods.js";
 import { citationKeyOfSource } from "./step-methods.js";
 import type { RunSynthesisPart } from "../contracts/chat-parts.js";
 import type { StepSummary } from "../schemas/step-summary.js";
-import { isSafeId, runDir, stepSummaryPaths } from "../workspace/paths.js";
+import { isSafeId, runDir, stepRunId, stepSummaryPaths } from "../workspace/paths.js";
 
 import type { ChatDataPart } from "../loop/types.js";
 import { readToolResultImages, withToolCallRecord, withToolResultImages, type Tool } from "../tools/define-tool.js";
@@ -213,10 +213,12 @@ export type LoadStepSummariesInput = {
     readonly runId: string;
     readonly completedSteps: readonly string[];
     readonly agentByStepId?: Readonly<Record<string, string>>;
+    /** The steps that a retry reused, each mapped to the run that ran it. Each other step ran in `runId`. */
+    readonly reusedStepRunById?: Readonly<Record<string, string>>;
 };
 
-/** A summary that a step wrote, with its workspace-relative path. */
-export type LoadedStepSummary = StepSummary & { readonly path: string };
+/** A summary that a step wrote, with the run that holds it and its workspace-relative path. */
+export type LoadedStepSummary = StepSummary & { readonly runId: string; readonly path: string };
 
 /**
  * Read the summary of each completed step: `summary.md` of the step directory, or `output/summary.md` for a step
@@ -226,7 +228,8 @@ export type LoadedStepSummary = StepSummary & { readonly path: string };
 export async function loadStepSummariesFromDisk(args: LoadStepSummariesInput): Promise<LoadedStepSummary[]> {
     const out: LoadedStepSummary[] = [];
     for (const stepId of args.completedSteps) {
-        for (const path of stepSummaryPaths(args.runId, stepId)) {
+        const runId = stepRunId(args.reusedStepRunById, stepId, args.runId);
+        for (const path of stepSummaryPaths(runId, stepId)) {
             let markdown: string;
             try {
                 markdown = await readFile(join(args.workspaceRoot, path), "utf8");
@@ -235,7 +238,7 @@ export async function loadStepSummariesFromDisk(args: LoadStepSummariesInput): P
                 // contribute to synthesis.
                 continue;
             }
-            if (markdown.trim().length > 0) out.push({ stepId, agentId: args.agentByStepId?.[stepId] ?? "analyst", markdown, path });
+            if (markdown.trim().length > 0) out.push({ stepId, agentId: args.agentByStepId?.[stepId] ?? "analyst", markdown, runId, path });
             break;
         }
     }

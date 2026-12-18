@@ -84,6 +84,8 @@ export type RunAgentRun = {
     readonly runMode?: "plan" | "adhoc";
     readonly steps: readonly AnalysisStep[];
     readonly planSummary: string;
+    /** The steps that a retry reused, each mapped to the run that ran it. */
+    readonly reusedStepRunById: Readonly<Record<string, string>>;
 };
 
 /** The first message of the run agent: the plan, the brief, the latitude, and the orientation of the data profile. */

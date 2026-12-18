@@ -26,13 +26,16 @@ export type SeedStepExecutionRow = {
     analysisId: string;
     wave: number;
     agentId: string;
+    /** The run that ran the step, for a step that this run reuses: the row seeds `completed`, not `pending`. */
+    reusedFromRunId?: string;
 };
 
 /**
  * Seed one `pending` row per plan step at run start (`started_at` NULL — no
  * attempt has happened yet; `attempts`/`hit_max_steps` lean on their column
- * defaults). `ON CONFLICT DO NOTHING`, NOT the mark-running upsert: on DBOS
- * recovery the parent body replays this seed against rows a prior execution
+ * defaults). A row with `reusedFromRunId` seeds `completed` instead: the step is
+ * never dispatched, thus nothing advances it. `ON CONFLICT DO NOTHING`, NOT the
+ * mark-running upsert: on DBOS recovery the parent body replays this seed against rows a prior execution
  * already advanced, and an upsert would reset them — DO NOTHING makes the seed
  * idempotent and monotone (it can only ever add missing rows). From the first
  * seed, `queryStepsByRun` returns the run's full DAG, so consumers can render
@@ -41,15 +44,16 @@ export type SeedStepExecutionRow = {
 export function seedStepExecutions(pool: Querier, rows: readonly SeedStepExecutionRow[]): ResultAsync<void, DbError> {
     return tryMutation("stepExecutions.seedStepExecutions", async () => {
         if (rows.length === 0) return;
-        const values: (string | number)[] = [];
+        const values: (string | number | null)[] = [];
         const tuples = rows.map((row) => {
-            values.push(row.runId, row.stepId, row.analysisId, row.wave, row.agentId);
-            const base = values.length - 5;
-            return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, 'pending')`;
+            values.push(row.runId, row.stepId, row.analysisId, row.wave, row.agentId, row.reusedFromRunId ?? null);
+            const base = values.length - 6;
+            const status = row.reusedFromRunId === undefined ? "'pending'" : "'completed'";
+            return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, ${status}, $${base + 6})`;
         });
         await pool.query({
             text: `INSERT INTO cortex_step_executions
-          (run_id, step_id, analysis_id, wave, agent_id, status)
+          (run_id, step_id, analysis_id, wave, agent_id, status, reused_from_run_id)
           VALUES ${tuples.join(", ")}
           ON CONFLICT (run_id, step_id) DO NOTHING`,
             values,
@@ -281,13 +285,30 @@ export function queryStepsByRun(pool: StepRowQuerier, runId: string): ResultAsyn
             text: `SELECT run_id, step_id, analysis_id, wave, agent_id,
                  status, started_at, completed_at, duration_ms, error,
                  attempts, last_error_class, finish_reason, hit_max_steps,
-                 blocked_reason, child_workflow_id, agent_name, prompt_hash
+                 blocked_reason, child_workflow_id, agent_name, prompt_hash,
+                 reused_from_run_id
           FROM cortex_step_executions
           WHERE run_id = $1
           ORDER BY wave, started_at NULLS LAST, step_id`,
             values: [runId],
         });
         return result.rows.map(mapStepExecutionRow);
+    });
+}
+
+/**
+ * The run that ran each reused step of a run, by step id. A step that the run ran itself has no entry. A step id is
+ * model text, thus a reader tests a key with `Object.hasOwn`, never with `in` or a bare read.
+ */
+export function queryReusedStepRuns(pool: Querier, runId: string): ResultAsync<Record<string, string>, DbError> {
+    return tryQuery("stepExecutions.queryReusedStepRuns", async () => {
+        const result = await pool.query<{ step_id: string; reused_from_run_id: string }>({
+            text: `SELECT step_id, reused_from_run_id
+          FROM cortex_step_executions
+          WHERE run_id = $1 AND reused_from_run_id IS NOT NULL`,
+            values: [runId],
+        });
+        return Object.fromEntries(result.rows.map((row) => [row.step_id, row.reused_from_run_id]));
     });
 }
 
@@ -342,5 +363,6 @@ function mapStepExecutionRow(row: Record<string, unknown>): StepExecutionRow {
         childWorkflowId: row.child_workflow_id ?? null,
         agentName: row.agent_name ?? null,
         promptHash: row.prompt_hash ?? null,
+        reusedFromRunId: row.reused_from_run_id ?? null,
     });
 }
