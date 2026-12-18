@@ -4,7 +4,7 @@
  * requests, the decisions of the run, the items of the subscribed chats, and the outcome that the run got.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -54,6 +54,11 @@ if (DBOS.isInitialized()) {
 /** The run workflow of a test: it keeps its input, which the run agent reads, and waits for the outcome of its run agent. */
 const runWorkflow = DBOS.registerWorkflow(async (_input: unknown): Promise<unknown> => await DBOS.recv(RUN_AGENT_OUTCOME_TOPIC, 60), {
     name: "run-agent-turn-run",
+});
+
+/** A step workflow of a run that runs until a cancel ends it. */
+const runningStepWorkflow = DBOS.registerWorkflow(async (): Promise<unknown> => await DBOS.recv("never", 60), {
+    name: "run-agent-turn-running-step",
 });
 
 /** The wait of an ask with a fallback in this file, short, thus a test sees the fallback apply. */
@@ -668,6 +673,54 @@ describe("the outcome of a run agent", () => {
         const answer = (await itemsOf(stepThread)).find((item) => item.kind === "agent.answer");
         expect(answer?.payload).toMatchObject({ askId: "ask-2" });
         expect(typeof answer?.payload.error).toBe("string");
+    });
+
+    it("marks the failure of the run before it cancels a running step, thus the run sees the failure at the end of its steps", async () => {
+        const run = await runOf(FIXED);
+        await putRunItem(run, "step.failed", { stepId: "T9S9", error: "boom" });
+        const step = await DBOS.startWorkflow(runningStepWorkflow, { workflowID: `${run.runId}-T2S1` })();
+        const markAtCancel: (string | null)[] = [];
+        const cancel = DBOS.cancelWorkflow.bind(DBOS);
+        const spy = spyOn(DBOS, "cancelWorkflow").mockImplementation(async (workflowID, options) => {
+            markAtCancel.push(await runOutcomeColumn(run.runThreadId));
+            return await cancel(workflowID, options);
+        });
+        try {
+            const failure = new APICallError({
+                message: "bad request",
+                url: "https://model.test/v1/messages",
+                requestBodyValues: {},
+                statusCode: 400,
+                isRetryable: false,
+            });
+            const turnId = await wakeTurn(run, [{ fail: failure }]);
+            await expect(DBOS.retrieveWorkflow(turnId).getResult()).rejects.toThrow();
+        } finally {
+            spy.mockRestore();
+        }
+
+        expect(markAtCancel).toEqual(["failed"]);
+        expect((await step.getStatus())?.status).toBe("CANCELLED");
+    });
+
+    it("sends the outcome when the cleanup of a failed turn fails, and the turn keeps its own error", async () => {
+        const run = await runOf(FIXED);
+        await runningStep(run, "T2S1", "ask-3");
+        await putRunItem(run, "step.failed", { stepId: "T9S9", error: "boom" });
+        // Postgres refuses NUL in the jsonb payload of the answer to the open ask, thus the cleanup fails.
+        const failure = new APICallError({
+            message: "bad\u0000 request",
+            url: "https://model.test/v1/messages",
+            requestBodyValues: {},
+            statusCode: 400,
+            isRetryable: false,
+        });
+
+        const turnId = await wakeTurn(run, [{ fail: failure }]);
+        await expect(DBOS.retrieveWorkflow(turnId).getResult()).rejects.toThrow("bad");
+
+        expect(await outcomeOf(run)).toMatchObject({ status: "failed" });
+        expect(await runOutcomeColumn(run.runThreadId)).toBe("failed");
     });
 
     it("ends a no-synthesis run with report, and the report gives the result of the step", async () => {

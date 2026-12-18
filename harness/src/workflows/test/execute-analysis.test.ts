@@ -65,7 +65,7 @@ import { createPostgresMemory } from "../../memory/postgres-memory.js";
 import type { AgentSession } from "../../auth/types.js";
 import type { RunChargeOutcome } from "../../billing/run-charge.js";
 
-import { runExecuteAnalysisBody, synthesisRowUpdate } from "../execute-analysis.js";
+import { runExecuteAnalysisBody, SYNTHESIS_FAILED_NOTE, synthesisRowUpdate } from "../execute-analysis.js";
 import type { ExecuteAnalysisDeps, ExecuteAnalysisInput, RunObservation } from "../execute-analysis.js";
 import type { RunProvenanceEvent } from "../../provenance/seam.js";
 import type { SandboxStepInput, SandboxStepResult } from "../sandbox-step.js";
@@ -83,6 +83,7 @@ import { presentAt, presentFind, presentGet } from "../../lib/present.js";
 import { singleCatalog } from "../../catalog/owner.js";
 import { testRunSetup, createInMemoryCatalog } from "../../catalog/memory.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
+import { isRetryableRunStatus } from "../../tools/execute-analysis.js";
 
 // ── Fake DBOS surface ────────────────────────────────────────────────
 
@@ -156,14 +157,17 @@ type RunAgentScript =
     | { readonly kind: "produced" }
     | { readonly kind: "blocker"; readonly reason: string }
     | { readonly kind: "no-summaries" }
-    | { readonly kind: "failed"; readonly reason: string };
+    | { readonly kind: "failed"; readonly reason: string; readonly beforeStepsEnded?: boolean };
 
 /**
  * End the run with one outcome of the run agent. The end of the steps is stubbed with whether a step submitted a
- * summary, and the fake `DBOS.recv` gives the outcome that the run agent sends.
+ * summary and whether the run agent failed before it, and the fake `DBOS.recv` gives the outcome that the run agent sends.
  */
 function scriptRunAgent(script: RunAgentScript): void {
-    dbosState.resultOnStep.set("run-agent.steps-ended", { summaries: script.kind !== "no-summaries" });
+    dbosState.resultOnStep.set("run-agent.steps-ended", {
+        summaries: script.kind !== "no-summaries",
+        runAgentFailed: script.kind === "failed" && script.beforeStepsEnded === true,
+    });
     dbosState.runAgentOutcome =
         script.kind === "produced"
             ? {
@@ -433,7 +437,7 @@ beforeEach(async () => {
     };
     // The run agent of the run, and the end of its steps with a summary, which the fake pool does not hold.
     dbosState.resultOnStep.set("run-agent.thread", "run-thread-test");
-    dbosState.resultOnStep.set("run-agent.steps-ended", { summaries: true });
+    dbosState.resultOnStep.set("run-agent.steps-ended", { summaries: true, runAgentFailed: false });
     dbosState.resultOnStep.set("run-agent.read-synthesis", null);
     await mockDbos();
 });
@@ -1316,13 +1320,13 @@ describe("executeAnalysis body", () => {
         expect(presentAt(writes, 0).values).toEqual(["skipped_blocker", BLOCKER_REASON, "run-test"]);
     });
 
-    it("a failed run agent → records synthesis_status 'failed' with its reason before the throw", async () => {
+    it("a run agent that failed before the end of the steps → records synthesis_status 'failed' with its reason before the throw", async () => {
         const pool = makeFakePool();
         const { deps } = makeDeps({
             pool,
             childResults: completeResults("A"),
         });
-        scriptRunAgent({ kind: "failed", reason: "synth boom" });
+        scriptRunAgent({ kind: "failed", reason: "synth boom", beforeStepsEnded: true });
 
         await expect(runExecuteAnalysisBody(input([{ id: "A" }]), deps)).rejects.toThrow("synth boom");
 
@@ -1473,7 +1477,7 @@ describe("executeAnalysis body", () => {
         }
     });
 
-    it("a failed run agent → row failed with the same reason as cortex_runs, stamped before the run fails", async () => {
+    it("a failed synthesis → row failed with the same reason as cortex_runs, stamped before the run row", async () => {
         const pool = makeFakePool();
         const { deps } = makeDeps({
             pool,
@@ -1481,7 +1485,7 @@ describe("executeAnalysis body", () => {
         });
         scriptRunAgent({ kind: "failed", reason: "synth boom" });
 
-        await expect(runExecuteAnalysisBody(input([{ id: "A" }]), deps)).rejects.toThrow("synth boom");
+        await runExecuteAnalysisBody(input([{ id: "A" }]), deps);
 
         const updates = synthesisStepUpdates(pool);
         expect(updates.length).toBe(1);
@@ -2165,7 +2169,7 @@ describe("executeAnalysis run end ownership", () => {
         it("a failed status write does not mask the failure of the run agent, and the record carries the failed status and its error", async () => {
             const pool = makeFakePool(alwaysFails);
             const { deps } = makeDeps({ pool, childResults: completeA() });
-            scriptRunAgent({ kind: "failed", reason: "synth boom" });
+            scriptRunAgent({ kind: "failed", reason: "synth boom", beforeStepsEnded: true });
 
             await expect(runExecuteAnalysisBody(input([{ id: "A" }]), deps)).rejects.toThrow("synth boom");
 
@@ -2712,7 +2716,7 @@ describe("executeAnalysis DAG detail", () => {
         const failing = makeFakePool();
         const { deps: failingDeps } = makeDeps({ pool: failing, childResults: completeResults("A") });
         scriptRunAgent({ kind: "failed", reason: "synth boom" });
-        await expect(runExecuteAnalysisBody(input([{ id: "A" }]), failingDeps)).rejects.toThrow("synth boom");
+        await runExecuteAnalysisBody(input([{ id: "A" }]), failingDeps);
         const failedLast = dagSteps(dbosState.emittedParts).at(-1) ?? [];
         expect(entryOf(failedLast, "synthesis")).toMatchObject({ status: "failed", error: "synth boom" });
         expect(typeof entryOf(failedLast, "synthesis").durationMs).toBe("number");
@@ -2825,5 +2829,141 @@ describe("executeAnalysis DAG detail", () => {
             expect(matched).toBe(replayed.length);
             expect(added).toEqual(["now", "now", "write:data-dag-state", "write:data-dag-state"]);
         });
+    });
+});
+
+// ── A synthesis failure and the run status ───────────────────────────
+
+describe("a failure of the run agent and the run status", () => {
+    const runStatusWritten = (pool: FakePool): unknown[] => pool.queries.filter((q) => RUNS_STATUS_WRITE.test(q.text)).map((q) => q.values?.[0]);
+    const runErrorWritten = (pool: FakePool): unknown[] => pool.queries.filter((q) => RUNS_STATUS_WRITE.test(q.text)).map((q) => q.values?.[2]);
+    const synthesisOutcomeWritten = (pool: FakePool): unknown[] =>
+        pool.queries.filter((q) => SYNTHESIS_STATUS_WRITE.test(q.text)).map((q) => q.values?.slice(0, 2));
+    const completedPart = () =>
+        z.looseObject({ type: z.literal("data-run-completed"), status: z.string(), note: z.string() }).parse(terminalOf(dbosState.emittedParts));
+
+    it("keeps a completed run completed when only the synthesis failed, and closes the run as completed", async () => {
+        const pool = makeFakePool(WON_STATUS_WRITE);
+        const observations: RunObservation[] = [];
+        const { deps, record } = makeDeps({ pool, observeRun: (o) => observations.push(o), childResults: completeResults("A", "B") });
+        scriptRunAgent({ kind: "failed", reason: "synth boom" });
+
+        const result = await runExecuteAnalysisBody(input([{ id: "A" }, { id: "B" }]), deps);
+
+        expect(result.status).toBe("completed");
+        expect(runStatusWritten(pool)).toEqual(["completed"]);
+        expect(runErrorWritten(pool)).toEqual([null]);
+        expect(synthesisOutcomeWritten(pool)).toEqual([["failed", "synth boom"]]);
+        expect(record.chargeCloseCalls).toEqual([{ outcome: { kind: "ok" } }]);
+        expect(record.mandateRevokeCalls).toEqual([{ reason: "workflow-completed" }]);
+        const part = completedPart();
+        expect(part.status).toBe("completed");
+        expect(part.note).toBe(SYNTHESIS_FAILED_NOTE);
+        expect(observations.at(-1)?.status).toBe("completed");
+        expect(isRetryableRunStatus(result.status)).toBe(false);
+    });
+
+    it("keeps a partial run partial when the synthesis failed, and the run stays retryable", async () => {
+        const pool = makeFakePool(WON_STATUS_WRITE);
+        const observations: RunObservation[] = [];
+        const { deps, record } = makeDeps({
+            pool,
+            observeRun: (o) => observations.push(o),
+            childResults: new Map<string, SandboxStepResult | Error>([
+                ["A", { status: "complete", durationMs: 1, finishReason: "stop", error: null }],
+                ["B", { status: "failed", durationMs: 1, finishReason: null, error: "boom" }],
+            ]),
+        });
+        scriptRunAgent({ kind: "failed", reason: "synth boom" });
+
+        const result = await runExecuteAnalysisBody(input([{ id: "A" }, { id: "B" }]), deps);
+
+        expect(result.status).toBe("partial");
+        expect(runStatusWritten(pool)).toEqual(["partial"]);
+        expect(synthesisOutcomeWritten(pool)).toEqual([["failed", "synth boom"]]);
+        expect(record.chargeCloseCalls).toEqual([{ outcome: { kind: "ok" } }]);
+        expect(record.mandateRevokeCalls).toEqual([{ reason: "workflow-completed" }]);
+        const part = completedPart();
+        expect(part.note).toBe(`1 of 2 steps completed; results are partial. ${SYNTHESIS_FAILED_NOTE}`);
+        expect(observations.at(-1)?.status).toBe("partial");
+        expect(isRetryableRunStatus(result.status)).toBe(true);
+    });
+
+    it("records a synthesis failure whose reason holds a NUL character without it", async () => {
+        const pool = makeFakePool(WON_STATUS_WRITE);
+        const { deps } = makeDeps({ pool, childResults: completeResults("A") });
+        scriptRunAgent({ kind: "failed", reason: "synth\u0000 boom" });
+
+        await runExecuteAnalysisBody(input([{ id: "A" }]), deps);
+
+        expect(synthesisOutcomeWritten(pool)).toEqual([["failed", "synth boom"]]);
+    });
+
+    it("gives a run with no synthesis whose run agent failed after the steps a note that names no synthesis", async () => {
+        const pool = makeFakePool(WON_STATUS_WRITE);
+        const { deps } = makeDeps({ pool, childResults: completeResults("A") });
+        scriptRunAgent({ kind: "failed", reason: "report boom" });
+
+        const result = await runExecuteAnalysisBody(input([{ id: "A" }], false), deps);
+
+        expect(result.status).toBe("completed");
+        expect(synthesisOutcomeWritten(pool)).toEqual([]);
+        expect(completedPart().note).toBe("The run agent failed after the steps. The step results are available.");
+    });
+
+    it("gives the note of a failed synthesis no text of the provider error", async () => {
+        const pool = makeFakePool(WON_STATUS_WRITE);
+        const { deps } = makeDeps({ pool, childResults: completeResults("A") });
+        scriptRunAgent({ kind: "failed", reason: "401 from https://model.test: invalid x-api-key sk-test-1234" });
+
+        await runExecuteAnalysisBody(input([{ id: "A" }]), deps);
+
+        const note = completedPart().note;
+        expect(note).toBe(SYNTHESIS_FAILED_NOTE);
+        expect(note).not.toContain("sk-test-1234");
+    });
+
+    it("fails the run when the run agent failed before the end of the steps, and throws", async () => {
+        const pool = makeFakePool(WON_STATUS_WRITE);
+        const observations: RunObservation[] = [];
+        const { deps, record } = makeDeps({ pool, observeRun: (o) => observations.push(o), childResults: completeResults("A") });
+        scriptRunAgent({ kind: "failed", reason: "agent boom", beforeStepsEnded: true });
+
+        await expect(runExecuteAnalysisBody(input([{ id: "A" }]), deps)).rejects.toThrow("agent boom");
+
+        expect(runStatusWritten(pool)).toEqual(["failed"]);
+        expect(runErrorWritten(pool)).toEqual(["run-agent-failed: agent boom"]);
+        expect(synthesisOutcomeWritten(pool)).toEqual([["failed", "agent boom"]]);
+        expect(record.chargeCloseCalls).toEqual([{ outcome: { kind: "error" } }]);
+        expect(record.mandateRevokeCalls).toEqual([{ reason: "workflow-failed" }]);
+        expect(terminalOf(dbosState.emittedParts)).toMatchObject({ type: "data-run-failed", error: "run-agent-failed: agent boom" });
+        expect(observations.at(-1)?.status).toBe("failed");
+    });
+
+    it("keeps a compute failure failed and retryable", async () => {
+        const pool = makeFakePool(WON_STATUS_WRITE);
+        const { deps, record } = makeDeps({
+            pool,
+            childResults: new Map<string, SandboxStepResult | Error>([["A", { status: "failed", durationMs: 1, finishReason: null, error: "boom" }]]),
+        });
+        scriptRunAgent({ kind: "no-summaries" });
+
+        const result = await runExecuteAnalysisBody(input([{ id: "A" }]), deps);
+
+        expect(result.status).toBe("failed");
+        expect(record.chargeCloseCalls).toEqual([{ outcome: { kind: "error" } }]);
+        expect(isRetryableRunStatus(result.status)).toBe(true);
+    });
+
+    it("keeps the earlier rule for a run that recorded the end of its steps before the change: a synthesis failure fails the run", async () => {
+        const pool = makeFakePool(WON_STATUS_WRITE);
+        const { deps, record } = makeDeps({ pool, childResults: completeResults("A") });
+        scriptRunAgent({ kind: "failed", reason: "synth boom" });
+        dbosState.resultOnStep.set("run-agent.steps-ended", { summaries: true });
+
+        await expect(runExecuteAnalysisBody(input([{ id: "A" }]), deps)).rejects.toThrow("synth boom");
+
+        expect(runStatusWritten(pool)).toEqual(["failed"]);
+        expect(record.chargeCloseCalls).toEqual([{ outcome: { kind: "error" } }]);
     });
 });
