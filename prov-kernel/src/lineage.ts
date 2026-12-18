@@ -16,7 +16,7 @@ import {
     ProvUsage,
     type ProvRecord,
 } from "@inflexa-ai/tsprov";
-import { PROV_UNIFY_OPTIONS } from "./document.js";
+import { parseProvJsonChunk, PROV_UNIFY_OPTIONS } from "./document.js";
 import { z } from "zod";
 
 import { type ProvFileKey, type ProvReadError, type ProvTemplateRender } from "./types.js";
@@ -437,11 +437,13 @@ function modelOf(doc: ProvDocument): LineageModel {
  * last-write-wins survivor of each record. Bytes that do not parse or unify return `prov_corrupt`.
  */
 export function deriveLineageModel(provJson: string): Result<LineageModel, ProvReadError> {
-    try {
-        return ok(modelOf(ProvDocument.deserialize(provJson, "json").unified(PROV_UNIFY_OPTIONS)));
-    } catch (cause) {
-        return err({ type: "prov_corrupt", cause });
-    }
+    return parseProvJsonChunk(provJson).andThen((doc): Result<LineageModel, ProvReadError> => {
+        try {
+            return ok(modelOf(doc.unified(PROV_UNIFY_OPTIONS)));
+        } catch (cause) {
+            return err({ type: "prov_corrupt", cause });
+        }
+    });
 }
 
 /** The lineage walk's result: the reached sub-model plus the QNames the depth bound cut. */

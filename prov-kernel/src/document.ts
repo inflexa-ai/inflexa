@@ -191,13 +191,15 @@ function countAnonEntries(container: Record<string, unknown>): number {
 function decodeOrderedProvJsonContainer(container: Record<string, unknown>): ProvDocument {
     const prefix = container.prefix;
     const bundle = container.bundle;
-    const queues: {
+    type OrderedSectionQueue = {
         readonly sec: string;
         readonly secIdx: number;
         emittedAny: boolean;
         readonly items: { readonly id: string; readonly val: unknown; readonly anonNum: number | null }[];
         pos: number;
-    }[] = [];
+        nextAnonIdx: number;
+    };
+    const queues: OrderedSectionQueue[] = [];
 
     let secIdx = 0;
     for (const [sec, section] of Object.entries(container)) {
@@ -208,7 +210,14 @@ function decodeOrderedProvJsonContainer(container: Record<string, unknown>): Pro
             const match = ANON_ID_RE.exec(id);
             return { id, val, anonNum: match !== null ? Number(match[1]) : null };
         });
-        queues.push({ sec, secIdx: secIdx++, emittedAny: false, items, pos: 0 });
+        let nextAnonIdx = items.length;
+        for (let i = 0; i < items.length; i++) {
+            if (items[i].anonNum !== null) {
+                nextAnonIdx = i;
+                break;
+            }
+        }
+        queues.push({ sec, secIdx: secIdx++, emittedAny: false, items, pos: 0, nextAnonIdx });
     }
 
     const doc = new ProvDocument();
@@ -219,23 +228,27 @@ function decodeOrderedProvJsonContainer(container: Record<string, unknown>): Pro
         doc.update(ProvDocument.deserialize(JSON.stringify(header), "json"));
     }
 
-    const nextAnonNum = (): number => {
-        let min = Infinity;
-        for (const q of queues) {
-            for (let i = q.pos; i < q.items.length; i++) {
-                const n = q.items[i].anonNum;
-                if (n !== null) {
-                    if (n < min) min = n;
-                    break;
-                }
-            }
+    const advanceNextAnon = (q: OrderedSectionQueue): void => {
+        let i = q.pos;
+        while (i < q.items.length && q.items[i].anonNum === null) {
+            i += 1;
         }
-        return min;
+        q.nextAnonIdx = i;
     };
 
     for (;;) {
-        const minAnon = nextAnonNum();
-        if (minAnon === Infinity) {
+        let minAnon = Infinity;
+        let owner: OrderedSectionQueue | undefined;
+        for (const q of queues) {
+            if (q.nextAnonIdx < q.items.length) {
+                const n = q.items[q.nextAnonIdx].anonNum;
+                if (n !== null && n < minAnon) {
+                    minAnon = n;
+                    owner = q;
+                }
+            }
+        }
+        if (owner === undefined) {
             // No anonymous entries remain: flush all remaining named entries in section order in one deserialize pass.
             const tail: Record<string, unknown> = {};
             if (prefix !== undefined) tail.prefix = prefix;
@@ -256,15 +269,6 @@ function decodeOrderedProvJsonContainer(container: Record<string, unknown>): Pro
             break;
         }
 
-        const owner = queues.find((q) => {
-            for (let i = q.pos; i < q.items.length; i++) {
-                if (q.items[i].anonNum === minAnon) return true;
-                if (q.items[i].anonNum !== null) return false;
-            }
-            return false;
-        });
-        if (owner === undefined) break;
-
         let picked = owner;
         for (const q of queues) {
             if (q.secIdx >= owner.secIdx) break;
@@ -277,12 +281,23 @@ function decodeOrderedProvJsonContainer(container: Record<string, unknown>): Pro
             }
         }
 
-        const item = picked.items[picked.pos++];
+        // Batch contiguous named records into one deserialize pass: for an earlier un-emitted
+        // section, emit all named items before its next anonymous record; for the owner (or a
+        // tie on `minAnon`), emit the contiguous named prefix together with that anonymous item.
+        const end = picked !== owner && picked.items[picked.pos].anonNum === null ? picked.nextAnonIdx : picked.nextAnonIdx + 1;
+        const group: Record<string, unknown> = {};
+        while (picked.pos < end) {
+            const item = picked.items[picked.pos++];
+            group[item.id] = item.val;
+        }
         picked.emittedAny = true;
-        const single: Record<string, unknown> = {};
-        if (prefix !== undefined) single.prefix = prefix;
-        single[picked.sec] = { [item.id]: item.val };
-        doc.update(ProvDocument.deserialize(JSON.stringify(single), "json"));
+        if (end > picked.nextAnonIdx) {
+            advanceNextAnon(picked);
+        }
+        const batch: Record<string, unknown> = {};
+        if (prefix !== undefined) batch.prefix = prefix;
+        batch[picked.sec] = group;
+        doc.update(ProvDocument.deserialize(JSON.stringify(batch), "json"));
     }
 
     return doc;
@@ -292,7 +307,7 @@ function decodeOrderedProvJsonContainer(container: Record<string, unknown>): Pro
  * Parse one serialized PROV-JSON chunk, validating its container structure and preserving
  * anonymous blank-node ordering across merges when multiple anonymous records are present.
  */
-function parseProvJsonChunk(chunk: string, preserveAnonOrder = false): Result<ProvDocument, ProvReadError> {
+export function parseProvJsonChunk(chunk: string, preserveAnonOrder = false): Result<ProvDocument, ProvReadError> {
     try {
         const parsed: unknown = JSON.parse(chunk);
         const validated = validateProvJsonContainer(parsed, true);

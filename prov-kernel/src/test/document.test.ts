@@ -513,4 +513,47 @@ describe("incremental delta recording and chunk merging", () => {
             expect(seedProvSeenState("a1", [malformed])._unsafeUnwrapErr().type).toBe("prov_corrupt");
         }
     });
+
+    test("decodeOrderedProvJsonContainer preserves exact bytes when hundreds of named records precede anonymous _:idN records (R4, DB-28, F29)", () => {
+        const modelId = "anthropic/test-model" as const;
+        const makeModel = makeModelFactory();
+        const events: ProvEvent[] = [
+            { type: "analysis_created", analysisId: "a-scale", actor },
+            { type: "run_started", analysisId: "a-scale", actor, run: { runId: "r-scale", planSummary: "Scale run", startedAtMs: 1_700_000_000_000 } },
+        ];
+        for (let i = 0; i < 200; i++) {
+            events.push({
+                type: "step_completed",
+                analysisId: "a-scale",
+                actor,
+                outcome: { runId: "r-scale", stepId: `s-${i}`, status: "completed", completedAtMs: 1_700_000_000_000 + i * 10, durationMs: 10 },
+                model: modelId,
+            });
+        }
+        events.push(
+            { type: "session_created", analysisId: "a-scale", actor, model: modelId, session: { threadId: "rep-scale", kind: "report" } },
+            {
+                type: "report_version_recorded",
+                analysisId: "a-scale",
+                actor,
+                model: modelId,
+                version: { threadId: "rep-scale", versionId: "v1", replaced: false },
+            },
+        );
+
+        const monoModel = makeModel();
+        const monoDoc = monoModel.freshDocument({ analysisId: "a-scale", name: "Scale", slug: "scale" });
+        for (const ev of events) applyProvEvent(monoModel, monoDoc, ev);
+        const monoJson = monoDoc.unified(PROV_UNIFY_OPTIONS).serialize("json");
+
+        // 2-level batch merge: first chunk has 1 anonymous record + 200 named steps + report session (many named before _:idN).
+        const deltaModel = makeModel();
+        const seen = seedProvSeenState("a-scale", [])._unsafeUnwrap();
+        const deltas = events.map((ev) => applyProvEventDelta(deltaModel, seen, ev, { analysisId: "a-scale", name: "Scale", slug: "scale" })._unsafeUnwrap());
+        const batch1 = mergeProvChunks(deltas.slice(0, deltas.length - 1))._unsafeUnwrap();
+        const batch2 = deltas[deltas.length - 1];
+        const merged = mergeProvChunks([batch1, batch2])._unsafeUnwrap();
+
+        expect(merged).toBe(monoJson);
+    });
 });
