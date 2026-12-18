@@ -28,14 +28,13 @@ terminal transition those mechanisms feed into.
 
 `collectAndComplete` SHALL persist the run's synthesis outcome onto the run row
 via `setRunSynthesisOutcome` as part of the terminal finalisation, whenever run-
-level synthesis ran (`synthesisEnabled` and at least one step completed). The
-parent workflow body SHALL thread the synthesizer's classified outcome — one of
+level synthesis ran (`synthesisEnabled` and at least one step completed), or the
+run agent failed while synthesis is enabled. The parent workflow body SHALL thread the classified outcome of the run agent — one of
 `produced`, `skipped_no_summaries`, `skipped_blocker`, or `failed`, with an
-optional reason string — into `collectAndComplete`. This composes with, and does
-not replace, the existing rule that a thrown synthesis forces `status =
-"failed"`: the run status and the synthesis outcome are recorded independently,
-so a `failed` synthesis outcome always accompanies a `failed` run status, while a
-`skipped_*` outcome may accompany a `completed` run status.
+optional reason string — into `collectAndComplete`. The run status and the
+synthesis outcome are recorded independently: a `failed` or `skipped_*` outcome
+can accompany a `completed` or `partial` run status, and the run status reflects
+the compute steps (see "A synthesis failure keeps the compute-derived status").
 
 The write SHALL be its own concern within finalisation (log-don't-rollback like
 the other terminal writes): a `setRunSynthesisOutcome` failure SHALL be logged
@@ -55,8 +54,14 @@ columns SHALL be left NULL (unknown).
 
 #### Scenario: A synthesis failure is recorded alongside the failed status
 
-- **WHEN** `synthesizeFindings` throws (forcing `status = "failed"`)
+- **WHEN** the run agent fails before the end of the steps (forcing `status = "failed"`)
 - **THEN** `collectAndComplete` persists `synthesis_status = "failed"` with the failure reason AND sets `status = "failed"`, and the body re-throws so the workflow record is `ERROR`
+
+#### Scenario: A synthesis failure is recorded beside the compute-derived status
+
+- **GIVEN** each step completed
+- **WHEN** the synthesis turn of the run agent fails
+- **THEN** `collectAndComplete` persists `synthesis_status = "failed"` with the failure reason AND sets `status = "completed"`, and the workflow record is `SUCCESS`
 
 #### Scenario: Synthesis that never ran leaves the columns unknown
 
@@ -356,7 +361,7 @@ analysis. The tool result MUST carry the reason of the host.
 ### Requirement: collectAndComplete derives the terminal status of the run
 
 `collectAndComplete` MUST set `cortex_runs.status` through `deriveFinalStatus`,
-unless an override applies. The synthesis-failure requirement and the charge-open
+unless an override applies. The run-agent-failure requirement and the charge-open
 requirement give the overrides. `deriveFinalStatus` MUST return one of
 `"completed"`, `"partial"`, `"failed"`, or `"canceled"`. It MUST apply these
 rules in this order:
@@ -410,10 +415,10 @@ step.
 
 #### Scenario: persist-final-status failure does not mask the workflow error
 
-- **GIVEN** a run whose synthesis failed
+- **GIVEN** a run whose run agent failed before the end of the steps
 - **WHEN** each attempt of the status write of `persist-final-status` fails
 - **THEN** the error is logged with the `runId` and intended status
-- **AND** the body still throws the synthesis error, and the DBOS workflow record keeps it
+- **AND** the body still throws the error of the run agent, and the DBOS workflow record keeps it
 
 #### Scenario: An error text with a NUL character is written without it
 
@@ -455,23 +460,55 @@ step.
 - **WHEN** the `persist-final-status` step changes a `running` row to `partial`
 - **THEN** the step records one run outcome metric with the status `partial`
 
-### Requirement: A synthesis failure gives a failed terminal status
+### Requirement: A synthesis failure keeps the compute-derived status
 
-When the parent's `synthesizeFindings` step throws, the body MUST pass
-`forceFailed: true` to `collectAndComplete`. `collectAndComplete` MUST then set the
-status to `"failed"`. A synthesis failure is terminal. `collectAndComplete` MUST still
-close the charge with the outcome `{ kind: "error" }`, and it MUST revoke the run
-authorization. The body MUST then re-throw the synthesis error, thus the DBOS
-workflow record goes to `ERROR`.
+A failure of the run agent after the end of the steps is a synthesis failure. It
+MUST NOT change the run status: `collectAndComplete` MUST set the status that
+`deriveFinalStatus` gives, close the charge with that status, and end with no
+throw. A `"completed"` or `"partial"` run then MUST report to the subscribed
+threads and carry a fixed note, with no text of the error, on `data-run-completed`.
 
-A failure of the synthesis with a cause of a pause is not a synthesis failure,
-and this rule does not apply to it. The synthesis pauses, and it sends the
-request again after the resume (see the `work-pause` capability).
+A synthesis that pauses is not a synthesis failure (see `work-pause`).
 
-#### Scenario: Synthesis throws after steps completed
+#### Scenario: The synthesis fails after each step completed
 
-- **WHEN** `synthesizeFindings` throws and at least one step had completed
-- **THEN** `collectAndComplete` sets `cortex_runs.status = "failed"` with the `synthesis-failed: …` error, closes the charge and revokes authorization, and the body re-throws so the workflow record is `ERROR`
+- **GIVEN** each step completed
+- **WHEN** the synthesis turn of the run agent fails
+- **THEN** `cortex_runs.status = "completed"`, `synthesis_status = "failed"`, and `synthesis_reason` holds the failure reason
+- **AND** the charge closes with `{ kind: "ok" }`, and the run authorization is revoked
+- **AND** `data-run-completed` carries the fixed note of a failed run agent, with no text of the error, and the workflow record is `SUCCESS`
+- **AND** the launching thread holds the report of the run agent, and no `run.failed` item
+
+#### Scenario: The synthesis fails after some steps failed
+
+- **GIVEN** a step completed and a step failed
+- **WHEN** the synthesis turn of the run agent fails
+- **THEN** `cortex_runs.status = "partial"` and `synthesis_status = "failed"`
+- **AND** a retry of the run is permitted, and it runs only the step that did not complete
+
+#### Scenario: A compute failure keeps the retry of the whole plan
+
+- **GIVEN** each step failed
+- **WHEN** the run ends
+- **THEN** `cortex_runs.status = "failed"`, and a retry of the run is permitted, and it runs each step
+
+#### Scenario: A recovery of the end of the steps keeps its classification
+
+- **GIVEN** the end-of-steps item committed with no early failure, and the synthesis then failed before the step was recorded
+- **WHEN** the end of the steps runs again
+- **THEN** the run keeps the classification of the item, and it ends `completed`
+
+#### Scenario: A failed cleanup does not stop the outcome
+
+- **GIVEN** a run agent that fails while a step asks
+- **WHEN** the answer to the open ask cannot be written
+- **THEN** the run still gets the outcome `failed`, and the turn ends with its own error
+
+#### Scenario: The run agent marks its failure before it cancels a step
+
+- **GIVEN** a run agent that fails while a step runs
+- **WHEN** the run reads the end of its steps
+- **THEN** the run sees the failure of the run agent, and the run ends `failed`
 
 #### Scenario: A synthesis that pauses does not fail the run
 
@@ -479,3 +516,27 @@ request again after the resume (see the `work-pause` capability).
 - **WHEN** the user resumes the run
 - **THEN** the synthesis sends the request again, and `collectAndComplete` runs after the synthesis ends
 - **AND** the run row stays `running` during the pause
+
+### Requirement: A run agent failure before the end of the steps fails the run
+
+A failure of the run agent before the end of the steps cuts the compute. Then
+`collectAndComplete` MUST set the status `"failed"` with the error
+`run-agent-failed: <reason>`, close the charge `error`, put `run.failed` into the
+subscribed threads, and the body MUST throw. The run agent MUST record its
+failure before it cancels a step. A run that recorded
+the end of its steps before this rule keeps the earlier rule: each failure of the run agent
+sets `"failed"`.
+
+#### Scenario: A run before this rule keeps the earlier rule
+
+- **GIVEN** a run that recorded the end of its steps before this rule
+- **WHEN** the synthesis turn of the run agent fails after each step completed
+- **THEN** `cortex_runs.status = "failed"`, and the replay of the body gives the same operations
+
+#### Scenario: The run agent fails before the end of the steps
+
+- **GIVEN** a run with a step that runs
+- **WHEN** a turn of the run agent fails before the end of the steps
+- **THEN** `cortex_runs.status = "failed"` with the error `run-agent-failed: <reason>`, and `synthesis_status = "failed"`
+- **AND** the charge closes with `{ kind: "error" }`, the launching thread holds one `run.failed` item, and the workflow record is `ERROR`
+

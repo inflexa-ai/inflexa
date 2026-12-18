@@ -37,7 +37,7 @@ An item MUST wake the run agent only when it asks for a decision: `step.reported
 
 ### Requirement: A failed run agent ends the run
 
-No wait of the run or of a step MUST depend on a run agent that failed. When a turn of the run agent ends failed, because it threw or its model calls failed after their retries, the run MUST end `failed`. The run MUST cancel the steps that run, end each open step `ask` with an error result, record the synthesis outcome `failed`, and put `run.failed` into the subscribed threads. A failure that pauses the turn MUST NOT end the run.
+No wait of the run or of a step MUST depend on a run agent that failed. When a turn of the run agent ends failed, because it threw or its model calls failed after their retries, the run MUST cancel the steps that run, end each open step `ask` with an error result, and record the synthesis outcome `failed`. When the turn failed before the end of the steps, the run MUST end `failed` and put `run.failed` into the subscribed threads. When the turn failed after the end of the steps, the run MUST keep its compute-derived status (see the `workflow-failure-lifecycle` capability). A failure that pauses the turn MUST NOT end the run.
 
 #### Scenario: The run agent fails during the run
 
@@ -50,7 +50,7 @@ No wait of the run or of a step MUST depend on a run agent that failed. When a t
 
 - **GIVEN** a run whose steps ended
 - **WHEN** the synthesis turn of the run agent throws
-- **THEN** the run records the synthesis outcome `failed`, and the run ends `failed`
+- **THEN** the run records the synthesis outcome `failed`, and the run keeps the status that its steps give
 
 #### Scenario: A paused turn does not end the run
 
