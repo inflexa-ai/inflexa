@@ -1122,6 +1122,128 @@ describe("the script worker of a script", () => {
         expect(throwFrames.filter((frame) => frame?.type === "tool-started" && frame.name === "boom_op")).toHaveLength(1);
         expect(throwFrames.filter((frame) => frame?.type === "tool-finished" && frame.name === "boom_op" && frame.outcome === "error")).toHaveLength(1);
     }, 60_000);
+
+    test("rejected finish emission causes no unhandledRejection and still drains sibling finishes before settlement", async () => {
+        const unhandled: unknown[] = [];
+        const onUnhandled = (reason: unknown): void => {
+            unhandled.push(reason);
+        };
+        process.on("unhandledRejection", onUnhandled);
+        let releaseStartB!: () => void;
+        const startBGate = new Promise<void>((resolve) => {
+            releaseStartB = resolve;
+        });
+        let releaseTools!: () => void;
+        const toolsGate = new Promise<void>((resolve) => {
+            releaseTools = resolve;
+        });
+        let slowBFinished = false;
+        const { ctx: baseCtx } = makeToolContext();
+        const FrameSchema = z.looseObject({ type: z.string(), name: z.string().optional(), outcome: z.string().optional() });
+        const emitCtx = {
+            ...baseCtx,
+            emit: async (event: Parameters<typeof baseCtx.emit>[0]) => {
+                const parsed = FrameSchema.safeParse(event).data;
+                if (parsed?.type === "tool-started" && parsed.name === "slow_b") {
+                    await startBGate;
+                    return;
+                }
+                if (parsed?.type === "tool-finished" && parsed.name === "slow_a") {
+                    // Release slow_b's start emission right as slow_a's finish rejects; finalizePending must drain slow_b before settled = true.
+                    releaseStartB();
+                    throw new Error("emit-finish-failed");
+                }
+                if (parsed?.type === "tool-finished" && parsed.name === "slow_b") {
+                    slowBFinished = true;
+                }
+            },
+        };
+        const makeSlowTool = (id: string) =>
+            defineTool({
+                id,
+                description: "Blocks until script timeout.",
+                inputSchema: z.object({}),
+                concurrent: true,
+                view: "none",
+                describeCall: "none",
+                execute: async () => {
+                    await toolsGate;
+                    return ok({});
+                },
+            });
+
+        let caught: unknown;
+        try {
+            (
+                await createRunScriptToolWithTimeoutForTest([makeSlowTool("slow_a"), makeSlowTool("slow_b")], 1000).execute(
+                    { code: "await Promise.all([tools.slow_a({}), tools.slow_b({})]);" },
+                    emitCtx,
+                )
+            )._unsafeUnwrap();
+        } catch (error) {
+            caught = error;
+        } finally {
+            releaseStartB();
+            releaseTools();
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            process.off("unhandledRejection", onUnhandled);
+        }
+
+        expect(caught).toMatchObject({ message: "emit-finish-failed" });
+        expect(slowBFinished).toBe(true);
+        expect(unhandled).toEqual([]);
+    }, 60_000);
+
+    test("rejected tool-started emission closes the local activity tracker entry as error", async () => {
+        const { ctx: baseCtx, emitted } = makeToolContext();
+        const FrameSchema = z.looseObject({ type: z.string(), name: z.string().optional() });
+        const ActivitySchema = z.object({
+            type: z.literal("data-subagent-activity"),
+            transient: z.boolean().optional(),
+            data: z.object({
+                entries: z.array(z.looseObject({ tool: z.string(), outcome: z.string().optional() })),
+            }),
+        });
+        const emitCtx = {
+            ...baseCtx,
+            emit: async (event: Parameters<typeof baseCtx.emit>[0]) => {
+                const parsed = FrameSchema.safeParse(event).data;
+                if (parsed?.type === "tool-started" && parsed.name === "bad_start") throw new Error("start-emit-failed");
+                await baseCtx.emit(event);
+            },
+        };
+        const badStart = defineTool({
+            id: "bad_start",
+            description: "Start emission fails.",
+            inputSchema: z.object({}),
+            concurrent: true,
+            view: "none",
+            describeCall: "none",
+            execute: () => Promise.resolve(ok({ ok: true })),
+        });
+        const goodOp = defineTool({
+            id: "good_op",
+            description: "Succeeds.",
+            inputSchema: z.object({}),
+            concurrent: true,
+            view: "none",
+            describeCall: "none",
+            execute: () => Promise.resolve(ok({ ok: true })),
+        });
+
+        const result = (
+            await createRunScriptTool([badStart, goodOp]).execute(
+                { code: "try { await tools.bad_start({}); } catch {} return await tools.good_op({});" },
+                emitCtx,
+            )
+        )._unsafeUnwrap();
+        expect(result.ok).toBe(true);
+        const finalActivity = emitted.map((event) => ActivitySchema.safeParse(event)).find((parsed) => parsed.success && parsed.data.transient !== true);
+        expect(finalActivity?.success).toBe(true);
+        const entries = finalActivity?.success ? finalActivity.data.data.entries : [];
+        expect(entries.find((entry) => entry.tool === "bad_start")?.outcome).toBe("error");
+        expect(entries.find((entry) => entry.tool === "good_op")?.outcome).toBe("ok");
+    }, 60_000);
 });
 
 describe("the role script of the worker entry", () => {
