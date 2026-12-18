@@ -18,7 +18,7 @@ import { isMainThread, parentPort, Worker, workerData } from "node:worker_thread
 
 import { z } from "zod";
 
-import { DECODE_ANSWER_LIMIT_BYTES, DECODE_WORKER_ROLE, packAnswer, SCRIPT_WORKER_ROLE } from "../../lib/host-workers.js";
+import { DECODE_ANSWER_LIMIT_BYTES, DECODE_WORKER_ROLE, packAnswer, SCRIPT_WORKER_ACK, SCRIPT_WORKER_ROLE } from "../../lib/host-workers.js";
 import { errorMessageOf, errorNameOf } from "../../lib/thrown.js";
 import type { HostTask, HostTaskAnswer } from "../../workspace/decode-tasks.js";
 
@@ -46,6 +46,7 @@ const HostTaskSchema = z.custom<HostTask>((task) => task !== undefined);
  * trusts the shape of the data.
  */
 const ScriptStartSchema = z.looseObject({ code: z.string(), wasm: z.instanceof(Uint8Array).optional() });
+const AckSchema = z.object({ type: z.literal(SCRIPT_WORKER_ACK) });
 
 const memoryThread = MemoryThreadDataSchema.safeParse(workerData);
 
@@ -92,35 +93,71 @@ if (isMainThread && process.argv[2] === DECODE_WORKER_ROLE) {
     process.once("disconnect", () => process.exit(0));
     if (!process.connected) process.exit(0);
     const send = (message: unknown): void => {
-        if (process.connected) process.send?.(message);
+        if (!process.connected || process.send === undefined) return;
+        try {
+            process.send(message);
+        } catch {
+            // The channel closed between the check and the send; `disconnect` exits this process.
+        }
     };
     /** End the worker with a code other than 0, after the fault reaches the host. */
     const fail = (message: string): void => {
         const exit = (): void => process.exit(1);
-        if (process.connected) process.send?.({ type: "crash", message }, exit);
-        else exit();
+        if (process.connected && process.send !== undefined) {
+            try {
+                process.send({ type: "crash", message }, exit);
+                return;
+            } catch {
+                // Fall through to exit when the channel rejects the final crash report.
+            }
+        }
+        exit();
     };
     // The listener goes on before the first wait, because a message that comes with no listener is lost.
     process.once("message", (start: unknown) => {
-        const thread = (async (): Promise<Worker | undefined> => {
+        let started: Worker | undefined;
+        let inFlight = false;
+        const pending: unknown[] = [];
+        const pump = (): void => {
+            if (started === undefined || inFlight || pending.length === 0) return;
+            const next = pending.shift();
+            inFlight = true;
+            try {
+                started.postMessage(next);
+            } catch (cause) {
+                fail(`the script worker did not relay a message: ${errorNameOf(cause) ?? "Error"}: ${errorMessageOf(cause) ?? "an unknown fault"}`);
+            }
+        };
+        // A message that comes before the thread runs waits for it; each message waits for the VM to consume the previous one.
+        process.on("message", (message: unknown) => {
+            pending.push(message);
+            pump();
+        });
+        void (async () => {
             try {
                 const { wasm, ...data } = ScriptStartSchema.parse(start);
                 const module = wasm === undefined ? await (await import("@earendil-works/pi-codemode")).loadQuickJSWasm() : await WebAssembly.compile(wasm);
-                const started = new Worker(new URL(import.meta.url), { workerData: { ...data, wasm: module, interrupt: new SharedArrayBuffer(4) } });
-                started.on("message", send);
-                started.on("error", (error) =>
+                const thread = new Worker(new URL(import.meta.url), { workerData: { ...data, wasm: module, interrupt: new SharedArrayBuffer(4) } });
+                thread.on("message", (message: unknown) => {
+                    if (AckSchema.safeParse(message).success) {
+                        inFlight = false;
+                        send(message);
+                        pump();
+                        return;
+                    }
+                    send(message);
+                });
+                thread.on("error", (error) =>
                     send({ type: "crash", message: `${errorNameOf(error) ?? "Error"}: ${errorMessageOf(error) ?? "an unknown fault"}` }),
                 );
                 // The thread stays alive until the host ends this worker, thus its exit is a fault.
-                started.once("exit", (code) => fail(`the VM thread of the script worker exited with code ${String(code)} before the script settled`));
-                return started;
+                thread.once("exit", (code) => fail(`the VM thread of the script worker exited with code ${String(code)} before the script settled`));
+                started = thread;
+                pump();
             } catch (cause) {
                 fail(`the script worker did not start: ${errorNameOf(cause) ?? "Error"}: ${errorMessageOf(cause) ?? "an unknown fault"}`);
-                return undefined;
             }
         })();
-        // A message that comes before the thread runs waits for it.
-        process.on("message", (message: unknown) => void thread.then((started) => started?.postMessage(message)));
     });
 } else if (memoryThread.success) {
     const { memoryLimitMib, host } = memoryThread.data;
@@ -132,5 +169,27 @@ if (isMainThread && process.argv[2] === DECODE_WORKER_ROLE) {
     }, MEMORY_SAMPLE_MS);
     parentPort?.postMessage(SAMPLING);
 } else {
+    if (parentPort !== null) {
+        const port = parentPort;
+        const on = port.on.bind(port);
+        // pi-codemode does not export `startVm` and attaches its one `"message"` listener after the VM starts.
+        // Wrapping that single registration keeps `parentPort` paused until the VM is ready (buffering early messages)
+        // and posts an ack right after `session.deliver` returns so the host keeps at most one message in flight.
+        Object.defineProperty(port, "on", {
+            configurable: true,
+            writable: true,
+            value: (event: string, listener: (...args: unknown[]) => void): typeof port => {
+                if (event !== "message") return on(event, listener);
+                Object.defineProperty(port, "on", { configurable: true, writable: true, value: on });
+                return on("message", (message: unknown) => {
+                    try {
+                        listener(message);
+                    } finally {
+                        port.postMessage({ type: SCRIPT_WORKER_ACK });
+                    }
+                });
+            },
+        });
+    }
     await import("@earendil-works/pi-codemode/worker");
 }

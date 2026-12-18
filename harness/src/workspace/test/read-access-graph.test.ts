@@ -20,7 +20,7 @@ const DIRECT_READERS: Readonly<Record<string, string>> = {
     "execution/post-step.ts": "the walk of the step directory that the harness made, for the manifest of the step",
     "execution/run-synthesis.ts": "the summaries and the synthesis of a run of the own tree, at paths that the harness builds from safe ids",
     "input-scan/enrich.ts": "the decoder script of the harness",
-    "lib/host-workers.ts": "the entry of the decode worker inside the executable of the host, which a child process needs as a file",
+    "lib/host-workers.ts": "the entry of the heavy workers inside the executable of the host, which a child process needs as a file",
     "report-render/gallery/gallery.ts": "the fixed tables of the design gallery",
     "sandbox/cpu-files.ts": "the cgroup files of the host",
     "sandbox/farm.ts": "the lock file of a farm, at the path that the embedder gives",

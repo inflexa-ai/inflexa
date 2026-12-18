@@ -25,7 +25,7 @@
 import { fork, type ChildProcess } from "node:child_process";
 import { lstatSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deserialize } from "node:v8";
 
@@ -58,8 +58,9 @@ const WORKER_YOUNG_GENERATION_MIB = 3 * WORKER_SEMI_SPACE_MIB;
 /**
  * The process of a script worker beside its isolates and its VM: the runtime at rest, the code of the wasm module, and
  * the thread stacks. A Node child has 50 MiB of resident memory before its isolates and its VM, a Bun child 30 MiB.
- * Measured under Node: 143 MiB while the VM waits in a tool call, and 486 MiB at the most under a legal load near the
- * limits of the isolates and of the VM.
+ * Measured under Node: 143 MiB while the VM waits in a tool call, 675 MiB under a 62 MiB UTF-16 nested result plus
+ * 160 MiB held in the VM, and 855 MiB under 4 concurrent 62 MiB UTF-16 results (plateauing at 1049 MiB at 16
+ * concurrent calls, identical to sequential).
  */
 const SCRIPT_WORKER_BASELINE_MIB = 64;
 
@@ -110,6 +111,9 @@ export const DECODE_WORKER_ROLE = "decode";
 
 /** The argument that starts the worker entry as a script worker, the child process of the VM of a script. */
 export const SCRIPT_WORKER_ROLE = "script";
+
+/** The message type a script worker emits after its VM thread finishes consuming one host message, keeping at most one in flight. */
+export const SCRIPT_WORKER_ACK = "script-worker:ack";
 
 /**
  * The most bytes of the reply to one task, as the channel carries it. A decode worker refuses a larger answer as
@@ -227,7 +231,7 @@ export function configureHostWorkers(config: { readonly memoryMib?: number; read
 }
 
 /** The entry of each heavy worker. A source run under Bun (the tests) names the `.ts` file, and the published package the `.js` file. */
-export function hostWorkerEntry(): string | URL {
+function hostWorkerEntry(): string | URL {
     if (entryOverride !== undefined) return entryOverride;
     return new URL(import.meta.url.endsWith(".ts") ? "../tools/script/codemode-worker.ts" : "../tools/script/codemode-worker.js", import.meta.url);
 }
@@ -276,11 +280,13 @@ async function acquire(slots: Slots, signal?: AbortSignal): Promise<(() => void)
     };
 }
 
-/** Wait for a script slot, and give the function that frees it. The VM launcher of `run_script` holds it until its worker exits. */
-export async function acquireScriptSlot(): Promise<() => void> {
-    const free = await acquire(scriptSlots);
-    // A wait with no signal ends only with a grant.
-    if (free === undefined) throw new Error("a script slot wait with no signal ended with no slot");
+/** Wait for a script slot, and give the function that frees it. Rejects with `signal`'s abort reason if `signal` aborts while waiting. */
+export async function acquireScriptSlot(signal?: AbortSignal): Promise<() => void> {
+    const free = await acquire(scriptSlots, signal);
+    if (free === undefined) {
+        signal?.throwIfAborted();
+        throw new Error("a script slot wait with no signal ended with no slot");
+    }
     return free;
 }
 
@@ -320,7 +326,7 @@ type Outcome<T extends HostTask> = { ok: true; answer: HostTaskAnswer<T> } | { o
 const BUN_EMBEDDED_ROOTS = ["/$bunfs/", "B:/~BUN/", "B:\\~BUN\\"];
 
 /** The name of the copy of an embedded entry in its directory. */
-const ENTRY_COPY = "decode-worker.js";
+const ENTRY_COPY = "host-worker.js";
 
 /** The copy of an embedded entry: its private directory, and the embedded entry that it copies. */
 let entryCopy: { readonly directory: string; readonly embedded: string } | undefined;
@@ -382,7 +388,7 @@ function copyOfEmbeddedEntry(embedded: string): string {
         !isPrivateDirectory(entryCopy.directory) ||
         !isOwnFile(join(entryCopy.directory, ENTRY_COPY))
     ) {
-        const directory = mkdtempSync(join(tmpdir(), "harness-decode-"));
+        const directory = mkdtempSync(join(tmpdir(), "harness-worker-"));
         if (copyDirectories.length === 0) process.once("exit", removeEntryCopies);
         copyDirectories.push(directory);
         const part = join(directory, `${ENTRY_COPY}.part`);
@@ -403,13 +409,15 @@ function copyOfEmbeddedEntry(embedded: string): string {
  * `.env` file with `--no-env-file`.
  */
 function forkWorker(entry: string | URL, args: readonly string[], nodeExecArgv: readonly string[]): ChildProcess {
-    const path = entry instanceof URL ? fileURLToPath(entry) : entry;
-    const embedded = BUN_EMBEDDED_ROOTS.some((root) => path.startsWith(root));
-    const file = embedded ? copyOfEmbeddedEntry(path) : path;
+    const raw = entry instanceof URL ? fileURLToPath(entry) : entry;
+    const embedded = BUN_EMBEDDED_ROOTS.some((root) => raw.startsWith(root));
+    const file = embedded ? copyOfEmbeddedEntry(raw) : resolve(raw);
     const underBun = Object.hasOwn(process.versions, "bun");
+    // Node propagates `NODE_V8_COVERAGE` through `env: {}` unless the key is present with `undefined`.
+    const env: NodeJS.ProcessEnv = embedded ? { BUN_BE_BUN: "1", NODE_V8_COVERAGE: undefined } : { NODE_V8_COVERAGE: undefined };
     return fork(file, [...args], {
         cwd: dirname(file),
-        env: embedded ? { BUN_BE_BUN: "1" } : {},
+        env,
         execArgv: underBun ? ["--no-env-file"] : [...nodeExecArgv],
         serialization: "advanced",
         stdio: ["ignore", "ignore", "ignore", "ipc"],
@@ -419,10 +427,12 @@ function forkWorker(entry: string | URL, args: readonly string[], nodeExecArgv: 
 /** Start a decode worker. See {@link forkWorker} for its environment and its flags. */
 function startDecodeWorker(): ChildProcess {
     const worker = forkWorker(hostWorkerEntry(), [DECODE_WORKER_ROLE, String(DECODE_SLOT_MIB)], [`--max-old-space-size=${String(2 * DECODE_SLOT_MIB)}`]);
-    worker.once("exit", () => {
+    const drop = (): void => {
         const at = idleDecodeWorkers.indexOf(worker);
         if (at !== -1) idleDecodeWorkers.splice(at, 1);
-    });
+    };
+    worker.once("exit", drop);
+    worker.once("close", drop);
     // A decode worker sends only the reply to its task, thus a message while it waits is a fault.
     worker.on("message", () => {
         if (idleDecodeWorkers.includes(worker)) worker.kill("SIGKILL");
@@ -434,9 +444,10 @@ function startDecodeWorker(): ChildProcess {
 const scriptWorkers: ChildProcess[] = [];
 
 /**
- * Start a script worker from `entry`, the entry beside this module with none, and hold the host open while it runs.
- * Each isolate of the child gets the V8 limits of a script worker. The caller owns the worker: it ends it with
- * `SIGKILL` when the VM stops, and it frees the script slot when the worker exited.
+ * Start a script worker from `entry`, defaulting to the configured worker entry override or the entry beside this
+ * module, and hold the host open while it runs. Each isolate of the child gets the V8 limits of a script worker. The
+ * caller owns the worker: it ends it with `SIGKILL` when the VM stops, and it frees the script slot when the worker
+ * exited.
  */
 export function startScriptWorker(entry?: string | URL): ChildProcess {
     const worker = forkWorker(
@@ -445,11 +456,15 @@ export function startScriptWorker(entry?: string | URL): ChildProcess {
         [`--max-old-space-size=${String(SCRIPT_WORKER_HEAP_MIB)}`, `--max-semi-space-size=${String(WORKER_SEMI_SPACE_MIB)}`],
     );
     holdOpen(worker, true);
-    scriptWorkers.push(worker);
-    worker.once("exit", () => {
-        const at = scriptWorkers.indexOf(worker);
-        if (at !== -1) scriptWorkers.splice(at, 1);
-    });
+    if (worker.pid !== undefined) {
+        scriptWorkers.push(worker);
+        const drop = (): void => {
+            const at = scriptWorkers.indexOf(worker);
+            if (at !== -1) scriptWorkers.splice(at, 1);
+        };
+        worker.once("exit", drop);
+        worker.once("close", drop);
+    }
     return worker;
 }
 
@@ -512,7 +527,7 @@ function runInDecodeWorker<T extends HostTask>(task: T, options: HostTaskOptions
                     ? { kind: "out_of_memory" }
                     : {
                           kind: "crashed",
-                          detail: `the decode worker exited with ${signal === null ? `code ${String(code)}` : `signal ${signal}`} and no answer`,
+                          detail: `the decode worker exited with ${typeof signal === "string" ? `signal ${signal}` : `code ${String(code)}`} and no answer`,
                       });
             resolve({ ok: false, failure });
         };
