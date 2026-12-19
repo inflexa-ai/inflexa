@@ -20,7 +20,7 @@ const DIRECT_READERS: Readonly<Record<string, string>> = {
     "execution/post-step.ts": "the walk of the step directory that the harness made, for the manifest of the step",
     "execution/run-synthesis.ts": "the summaries and the synthesis of a run of the own tree, at paths that the harness builds from safe ids",
     "input-scan/enrich.ts": "the decoder script of the harness",
-    "lib/host-workers.ts": "the entry of the decode worker inside the executable of the host, which a child process needs as a file",
+    "lib/host-workers.ts": "the entry of the heavy workers inside the executable of the host, which a child process needs as a file",
     "report-render/gallery/gallery.ts": "the fixed tables of the design gallery",
     "sandbox/cpu-files.ts": "the cgroup files of the host",
     "sandbox/farm.ts": "the lock file of a farm, at the path that the embedder gives",
@@ -31,6 +31,7 @@ const DIRECT_READERS: Readonly<Record<string, string>> = {
     "tools/sandbox/list-available-refs.ts": "the reference store, which has its own confinement and is not a part of the project view",
     "tools/sandbox/ref-mounts.ts": "the reference store, which has its own confinement and is not a part of the project view",
     "tools/script/archive.ts": "the extraction of an archive into the scratch directory of a script: it opens its targets for a write",
+    "tools/script/run-script.ts": "the QuickJS wasm of the VM, at the path that the embedder gives as `ScriptRuntime.wasmPath`",
     "tools/script/scratch.ts": "the listing of the scratch directory of a conversation, at a path that the harness builds",
     "tools/workspace/mutator.ts": "the landing of a confined write: it opens its staging file for a write",
 };

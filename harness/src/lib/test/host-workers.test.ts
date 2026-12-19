@@ -199,8 +199,8 @@ describe("the heavy workers", () => {
 
     test("the slots fit in the worker memory of the host, with at least one of each kind", () => {
         expect(hostWorkerBudget(DEFAULT_HOST_WORKER_MEMORY_MIB)).toEqual({ decodeSlots: 2, scriptSlots: 3, memoryMib: DEFAULT_HOST_WORKER_MEMORY_MIB });
-        expect(hostWorkerBudget(912)).toEqual({ decodeSlots: 1, scriptSlots: 1, memoryMib: DECODE_SLOT_MIB + SCRIPT_SLOT_MIB });
-        expect(hostWorkerBudget(4000)).toEqual({ decodeSlots: 3, scriptSlots: 5, memoryMib: 3 * DECODE_SLOT_MIB + 5 * SCRIPT_SLOT_MIB });
+        expect(hostWorkerBudget(1136)).toEqual({ decodeSlots: 1, scriptSlots: 1, memoryMib: DECODE_SLOT_MIB + SCRIPT_SLOT_MIB });
+        expect(hostWorkerBudget(4000)).toEqual({ decodeSlots: 2, scriptSlots: 4, memoryMib: 2 * DECODE_SLOT_MIB + 4 * SCRIPT_SLOT_MIB });
         expect(hostWorkerBudget(100)).toEqual({ decodeSlots: 1, scriptSlots: 1, memoryMib: DECODE_SLOT_MIB + SCRIPT_SLOT_MIB });
     });
 

@@ -8,7 +8,9 @@
  * Node and Bun. A decode past it ends only its decode worker, and its caller gets `out_of_memory`. A decode worker that
  * gave an answer serves the next decode of its slot, thus a small read starts no process.
  *
- * The VM of a script runs in a worker thread with a V8 heap limit. Its VM memory is wasm memory with its own limit.
+ * The VM of a script runs in a script worker, a child process too: a relay on its main thread, and the VM in a
+ * worker thread of that process. The child starts with the V8 limits of a script worker as its own flags, thus no heap
+ * flag of the host loosens them. Its VM memory is wasm memory with its own limit.
  *
  * The memory of a container belongs to the process, thus the slots are module state for the whole process, the
  * same as the per-host budgets of `host-concurrency.ts`. A task that finds each slot held waits for one. The host gives
@@ -23,7 +25,7 @@
 import { fork, type ChildProcess } from "node:child_process";
 import { lstatSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deserialize } from "node:v8";
 
@@ -40,21 +42,35 @@ import { errorMessageOf } from "./thrown.js";
 export const DECODE_DEADLINE_MS = 60_000;
 
 /**
- * The V8 old-generation limit of each script worker, and the memory of its VM. The worker holds the JSON of each
- * nested result and the printed output. The VM is wasm memory outside V8.
+ * The V8 old-generation limit of each isolate of a script worker, and the memory of its VM. An isolate holds the JSON of
+ * a nested result and the printed output. The VM is wasm memory outside V8.
  */
 export const SCRIPT_WORKER_HEAP_MIB = 128;
 export const SCRIPT_VM_MEMORY_MIB = 256;
 
-/** The young generation of each heavy worker. Without a value V8 sizes it from the memory of the machine. */
-const WORKER_YOUNG_GENERATION_MIB = 16;
+/**
+ * The semi-space of each isolate of a script worker. `--max-semi-space-size` sets it, and V8 makes a young generation
+ * of three semi-spaces.
+ */
+const WORKER_SEMI_SPACE_MIB = 8;
+const WORKER_YOUNG_GENERATION_MIB = 3 * WORKER_SEMI_SPACE_MIB;
 
 /**
- * The most memory that one slot holds: a decode worker, or a script worker with its VM. The memory thread of a decode
- * worker ends it past {@link DECODE_SLOT_MIB} of resident memory.
+ * The process of a script worker beside its isolates and its VM: the runtime at rest, the code of the wasm module, and
+ * the thread stacks. A Node child has 50 MiB of resident memory before its isolates and its VM, a Bun child 30 MiB.
+ * Measured under Node: 143 MiB while the VM waits in a tool call, 675 MiB under a 62 MiB UTF-16 nested result plus
+ * 160 MiB held in the VM, and 855 MiB under 4 concurrent 62 MiB UTF-16 results (plateauing at 1049 MiB at 16
+ * concurrent calls, identical to sequential).
+ */
+const SCRIPT_WORKER_BASELINE_MIB = 64;
+
+/**
+ * The budget of one slot: a decode worker, or a script worker with its two isolates and its VM. The memory thread of a
+ * decode worker ends it past {@link DECODE_SLOT_MIB} of resident memory. A script worker passes its budget by the
+ * buffers that one message takes in its channel, its relay, and its thread, and the spec names that margin for the host.
  */
 export const DECODE_SLOT_MIB = 512;
-export const SCRIPT_SLOT_MIB = SCRIPT_WORKER_HEAP_MIB + WORKER_YOUNG_GENERATION_MIB + SCRIPT_VM_MEMORY_MIB;
+export const SCRIPT_SLOT_MIB = 2 * (SCRIPT_WORKER_HEAP_MIB + WORKER_YOUNG_GENERATION_MIB) + SCRIPT_VM_MEMORY_MIB + SCRIPT_WORKER_BASELINE_MIB;
 
 /** The most worker memory that a host can give, 1 TiB. A larger value is a mistake, for example bytes in place of MiB. */
 const MAX_HOST_WORKER_MEMORY_MIB = 1024 * 1024;
@@ -92,6 +108,15 @@ export type HostTaskFailure =
 
 /** The argument that starts the worker entry as a decode worker, before the memory limit in MiB. */
 export const DECODE_WORKER_ROLE = "decode";
+
+/** The argument that starts the worker entry as a script worker, the child process of the VM of a script. */
+export const SCRIPT_WORKER_ROLE = "script";
+
+/** The message type a script worker emits after its VM thread finishes consuming one host message, keeping at most one in flight. */
+export const SCRIPT_WORKER_ACK = "script-worker:ack";
+
+/** Zod schema matching a script worker reply acknowledgement message. */
+export const ScriptWorkerAckSchema = z.object({ type: z.literal(SCRIPT_WORKER_ACK) });
 
 /**
  * The most bytes of the reply to one task, as the channel carries it. A decode worker refuses a larger answer as
@@ -209,17 +234,23 @@ export function configureHostWorkers(config: { readonly memoryMib?: number; read
 }
 
 /** The entry of each heavy worker. A source run under Bun (the tests) names the `.ts` file, and the published package the `.js` file. */
-export function hostWorkerEntry(): string | URL {
+function hostWorkerEntry(): string | URL {
     if (entryOverride !== undefined) return entryOverride;
     return new URL(import.meta.url.endsWith(".ts") ? "../tools/script/codemode-worker.ts" : "../tools/script/codemode-worker.js", import.meta.url);
 }
 
-/** The V8 limits of a heavy worker with the old-generation limit `heapMib`. */
-export function workerLimits(heapMib: number): { maxOldGenerationSizeMb: number; maxYoungGenerationSizeMb: number } {
-    return { maxOldGenerationSizeMb: heapMib, maxYoungGenerationSizeMb: WORKER_YOUNG_GENERATION_MIB };
-}
-
 type Slots = { width: number; inUse: number; readonly waiting: Array<() => void> };
+
+/** An abortable bounded-concurrency slot queue. */
+export type SlotQueue = {
+    readonly acquire: (signal?: AbortSignal) => Promise<(() => void) | undefined>;
+};
+
+/** Create an abortable bounded-concurrency slot queue of `width` permits. */
+export function createSlotQueue(width: number): SlotQueue {
+    const slots: Slots = { width, inUse: 0, waiting: [] };
+    return { acquire: (signal?: AbortSignal) => acquire(slots, signal) };
+}
 
 const defaultBudget = hostWorkerBudget(DEFAULT_HOST_WORKER_MEMORY_MIB);
 const decodeSlots: Slots = { width: defaultBudget.decodeSlots, inUse: 0, waiting: [] };
@@ -263,11 +294,13 @@ async function acquire(slots: Slots, signal?: AbortSignal): Promise<(() => void)
     };
 }
 
-/** Wait for a script slot, and give the function that frees it. The VM launcher of `run_script` holds it until its worker exits. */
-export async function acquireScriptSlot(): Promise<() => void> {
-    const free = await acquire(scriptSlots);
-    // A wait with no signal ends only with a grant.
-    if (free === undefined) throw new Error("a script slot wait with no signal ended with no slot");
+/** Wait for a script slot, and give the function that frees it. Rejects with `signal`'s abort reason if `signal` aborts while waiting. */
+export async function acquireScriptSlot(signal?: AbortSignal): Promise<() => void> {
+    const free = await acquire(scriptSlots, signal);
+    if (free === undefined) {
+        signal?.throwIfAborted();
+        throw new Error("a script slot wait with no signal ended with no slot");
+    }
     return free;
 }
 
@@ -287,6 +320,11 @@ export function hostWorkerSlotsForTest(): {
     };
 }
 
+/** The process ids of the script workers that run, for a test. */
+export function scriptWorkersForTest(): number[] {
+    return scriptWorkers.map((worker) => worker.pid ?? -1);
+}
+
 /** The options of one task: the cancel, and the deadline. */
 export type HostTaskOptions = {
     readonly signal?: AbortSignal;
@@ -302,7 +340,7 @@ type Outcome<T extends HostTask> = { ok: true; answer: HostTaskAnswer<T> } | { o
 const BUN_EMBEDDED_ROOTS = ["/$bunfs/", "B:/~BUN/", "B:\\~BUN\\"];
 
 /** The name of the copy of an embedded entry in its directory. */
-const ENTRY_COPY = "decode-worker.js";
+const ENTRY_COPY = "host-worker.js";
 
 /** The copy of an embedded entry: its private directory, and the embedded entry that it copies. */
 let entryCopy: { readonly directory: string; readonly embedded: string } | undefined;
@@ -364,41 +402,57 @@ function copyOfEmbeddedEntry(embedded: string): string {
         !isPrivateDirectory(entryCopy.directory) ||
         !isOwnFile(join(entryCopy.directory, ENTRY_COPY))
     ) {
-        const directory = mkdtempSync(join(tmpdir(), "harness-decode-"));
+        const bytes = readFileSync(embedded);
+        const directory = mkdtempSync(join(tmpdir(), "harness-worker-"));
+        const part = join(directory, `${ENTRY_COPY}.part`);
+        try {
+            writeFileSync(part, bytes, { mode: 0o600, flag: "wx" });
+            renameSync(part, join(directory, ENTRY_COPY));
+        } catch (error) {
+            rmSync(directory, { recursive: true, force: true });
+            throw error;
+        }
         if (copyDirectories.length === 0) process.once("exit", removeEntryCopies);
         copyDirectories.push(directory);
-        const part = join(directory, `${ENTRY_COPY}.part`);
-        writeFileSync(part, readFileSync(embedded), { mode: 0o600, flag: "wx" });
-        renameSync(part, join(directory, ENTRY_COPY));
         entryCopy = { directory, embedded };
     }
     return join(entryCopy.directory, ENTRY_COPY);
 }
 
 /**
- * Start a decode worker with no environment variable of the host, in the directory of its entry, which holds no
- * `bunfig.toml` and no `.env` of the host. The empty environment prevents an accidental leak only: a decode worker runs
- * as the user of the host, thus it is a bound of memory, not of access. Under Node, the V8 heap limit sits past the
- * memory limit, thus the memory thread ends the decode worker first, and a small container does not give V8 a default
- * heap under the limit. Bun has no V8 heap, and it loads no `.env` file with `--no-env-file`.
+ * Start a heavy worker from `entry`: a child process with no environment variable of the host, in the directory of the
+ * entry, which holds no `bunfig.toml` and no `.env` of the host. The empty environment prevents an accidental leak only:
+ * a worker runs as the user of the host, thus it is a bound of memory, not of access. Under Node, `nodeExecArgv` is the
+ * whole list of flags of the child, never `process.execArgv` of the host: a V8 heap flag of the host loosens each limit
+ * that the child sets. The heap limit of a decode worker sits past its memory limit, thus the memory thread ends it
+ * first, and a small container does not give V8 a default heap under the limit. Bun has no V8 heap, and it loads no
+ * `.env` file with `--no-env-file`.
  */
-function startDecodeWorker(): ChildProcess {
-    const entry = hostWorkerEntry();
-    const path = entry instanceof URL ? fileURLToPath(entry) : entry;
-    const embedded = BUN_EMBEDDED_ROOTS.some((root) => path.startsWith(root));
-    const file = embedded ? copyOfEmbeddedEntry(path) : path;
+function forkWorker(entry: string | URL, args: readonly string[], nodeExecArgv: readonly string[]): ChildProcess {
+    const raw = entry instanceof URL ? fileURLToPath(entry) : entry;
+    const embedded = BUN_EMBEDDED_ROOTS.some((root) => raw.startsWith(root));
+    const file = embedded ? copyOfEmbeddedEntry(raw) : resolve(raw);
     const underBun = Object.hasOwn(process.versions, "bun");
-    const worker = fork(file, [DECODE_WORKER_ROLE, String(DECODE_SLOT_MIB)], {
+    // Node propagates `NODE_V8_COVERAGE` through `env: {}` unless the key is present with `undefined`.
+    const env: NodeJS.ProcessEnv = embedded ? { BUN_BE_BUN: "1", NODE_V8_COVERAGE: undefined } : { NODE_V8_COVERAGE: undefined };
+    return fork(file, [...args], {
         cwd: dirname(file),
-        env: embedded ? { BUN_BE_BUN: "1" } : {},
-        execArgv: underBun ? ["--no-env-file"] : [`--max-old-space-size=${String(2 * DECODE_SLOT_MIB)}`],
+        env,
+        execArgv: underBun ? ["--no-env-file"] : [...nodeExecArgv],
         serialization: "advanced",
         stdio: ["ignore", "ignore", "ignore", "ipc"],
     });
-    worker.once("exit", () => {
+}
+
+/** Start a decode worker. See {@link forkWorker} for its environment and its flags. */
+function startDecodeWorker(): ChildProcess {
+    const worker = forkWorker(hostWorkerEntry(), [DECODE_WORKER_ROLE, String(DECODE_SLOT_MIB)], [`--max-old-space-size=${String(2 * DECODE_SLOT_MIB)}`]);
+    const drop = (): void => {
         const at = idleDecodeWorkers.indexOf(worker);
         if (at !== -1) idleDecodeWorkers.splice(at, 1);
-    });
+    };
+    worker.once("exit", drop);
+    worker.once("close", drop);
     // A decode worker sends only the reply to its task, thus a message while it waits is a fault.
     worker.on("message", () => {
         if (idleDecodeWorkers.includes(worker)) worker.kill("SIGKILL");
@@ -406,8 +460,36 @@ function startDecodeWorker(): ChildProcess {
     return worker;
 }
 
+/** The script workers that run. */
+const scriptWorkers: ChildProcess[] = [];
+
+/**
+ * Start a script worker from `entry`, defaulting to the configured worker entry override or the entry beside this
+ * module, and hold the host open while it runs. Each isolate of the child gets the V8 limits of a script worker. The
+ * caller owns the worker: it ends it with `SIGKILL` when the VM stops, and it frees the script slot when the worker
+ * exited.
+ */
+export function startScriptWorker(entry?: string | URL): ChildProcess {
+    const worker = forkWorker(
+        entry ?? hostWorkerEntry(),
+        [SCRIPT_WORKER_ROLE],
+        [`--max-old-space-size=${String(SCRIPT_WORKER_HEAP_MIB)}`, `--max-semi-space-size=${String(WORKER_SEMI_SPACE_MIB)}`],
+    );
+    holdOpen(worker, true);
+    if (worker.pid !== undefined) {
+        scriptWorkers.push(worker);
+        const drop = (): void => {
+            const at = scriptWorkers.indexOf(worker);
+            if (at !== -1) scriptWorkers.splice(at, 1);
+        };
+        worker.once("exit", drop);
+        worker.once("close", drop);
+    }
+    return worker;
+}
+
 /** Let the host process end while `worker` waits for a task, or keep it alive while `worker` runs one. */
-function holdOpen(worker: ChildProcess, open: boolean): void {
+export function holdOpen(worker: ChildProcess, open: boolean): void {
     // Node holds the IPC channel apart from the process. Bun gives a channel with no `ref`, and the process holds it.
     const channel: { readonly ref?: () => void; readonly unref?: () => void } | null | undefined = worker.channel;
     if (open) {
@@ -465,7 +547,7 @@ function runInDecodeWorker<T extends HostTask>(task: T, options: HostTaskOptions
                     ? { kind: "out_of_memory" }
                     : {
                           kind: "crashed",
-                          detail: `the decode worker exited with ${signal === null ? `code ${String(code)}` : `signal ${signal}`} and no answer`,
+                          detail: `the decode worker exited with ${typeof signal === "string" ? `signal ${signal}` : `code ${String(code)}`} and no answer`,
                       });
             resolve({ ok: false, failure });
         };
