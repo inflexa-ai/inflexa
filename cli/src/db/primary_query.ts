@@ -1,3 +1,4 @@
+import type { Database } from "bun:sqlite";
 import type { Result } from "neverthrow";
 // The data profile's synthetic run id, imported so the CLI never writes it: the harness authors the
 // value where it stamps the frame, and a copy here would keep compiling through a rename there —
@@ -335,44 +336,530 @@ export function listAnalysisPage(page: {
 
 // --- Data model: provenance ---
 
-/** The stored PROV-JSON serialization of an analysis's provenance document; `null` when nothing has been recorded yet (treated as an empty document). */
-export function getAnalysisProvenance(id: string): Result<string | null, DbError> {
-    return tryQuery("getAnalysisProvenance", (conn) => {
-        const row = conn.query<{ provenance: string | null }, [string]>("SELECT provenance FROM analyses WHERE id = ?").get(id);
-        return row?.provenance ?? null;
+/** Payload kind stored in `provenance_chain.payload_kind`, structurally identical to `ProvChainPayloadKind` from `@inflexa-ai/prov-kernel`. */
+export type ProvenancePayloadKind = "delta" | "legacy_snapshot";
+
+/**
+ * A row of the columnar `provenance_chain` table in house column order. The CHECK constraint on
+ * `payload_kind` names exactly the members of `ProvenancePayloadKind`, so SQLite refuses any other value.
+ */
+type ProvenanceChainDbRow = {
+    seq: number;
+    created_at: number;
+    payload_kind: ProvenancePayloadKind;
+    payload_json: string;
+    prev_chain_hash: string | null;
+    chain_hash: string;
+    signature: string;
+    analysis_id: string;
+};
+
+/** One immutable signed link in `provenance_chain`, structurally compatible with `ProvChainLink` from `@inflexa-ai/prov-kernel`. */
+export type ProvenanceChainRow = {
+    /** 1-based contiguous sequence number within the analysis. */
+    seq: number;
+    /** Epoch milliseconds when the link was committed. */
+    createdAt: number;
+    /** Whether `payloadJson` holds an incremental delta batch or a migrated pre-chain snapshot. */
+    payloadKind: ProvenancePayloadKind;
+    /** Signed PROV-JSON chunk bytes covered by `chainHash`. */
+    payloadJson: string;
+    /** `chainHash` of link `seq - 1`, or `null` at genesis (`seq = 1`). */
+    prevChainHash: string | null;
+    /** Hex SHA-256 chain digest over `bytes(prevChainHash) || bytes(payloadJson)`. */
+    chainHash: string;
+    /** 128-character hex Ed25519 signature over `chainHash`. */
+    signature: string;
+    /** Owning analysis id (`analyses.id`). */
+    analysisId: string;
+};
+
+const PROVENANCE_CHAIN_COLS = "seq, created_at, payload_kind, payload_json, prev_chain_hash, chain_hash, signature, analysis_id";
+
+function provenanceChainFromRow(r: ProvenanceChainDbRow): ProvenanceChainRow {
+    return {
+        seq: r.seq,
+        createdAt: r.created_at,
+        payloadKind: r.payload_kind,
+        payloadJson: r.payload_json,
+        prevChainHash: r.prev_chain_hash,
+        chainHash: r.chain_hash,
+        signature: r.signature,
+        analysisId: r.analysis_id,
+    };
+}
+
+/** Tip of an analysis's provenance chain (`seq` and `chainHash`). */
+export type ProvenanceChainHead = {
+    /** Highest committed 1-based sequence number. */
+    seq: number;
+    /** Hex SHA-256 chain digest at `seq`. */
+    chainHash: string;
+};
+
+/** A row of the columnar `provenance_pending_events` spool table in house column order. */
+type PendingProvenanceEventDbRow = {
+    id: number;
+    created_at: number;
+    delta_json: string;
+    analysis_id: string;
+};
+
+/** One crash-durable unsealed PROV-JSON event delta waiting in `provenance_pending_events`. */
+export type PendingProvenanceEvent = {
+    /** Strictly monotonic autoincrement spool id. */
+    id: number;
+    /** Epoch milliseconds when the event was spooled. */
+    createdAt: number;
+    /** Single-event delta PROV-JSON text. */
+    deltaJson: string;
+    /** Owning analysis id (`analyses.id`). */
+    analysisId: string;
+};
+
+const PENDING_PROVENANCE_COLS = "id, created_at, delta_json, analysis_id";
+
+function pendingProvenanceFromRow(r: PendingProvenanceEventDbRow): PendingProvenanceEvent {
+    return {
+        id: r.id,
+        createdAt: r.created_at,
+        deltaJson: r.delta_json,
+        analysisId: r.analysis_id,
+    };
+}
+
+/** How many unsealed spooled event deltas remain in `provenance_pending_events` for an analysis. */
+export function countPendingProvenanceEvents(analysisId: string): Result<number, DbError> {
+    return tryQuery("countPendingProvenanceEvents", (conn) => {
+        const row = conn.query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM provenance_pending_events WHERE analysis_id = ?").get(analysisId);
+        return row?.n ?? 0;
     });
 }
 
-/** The integrity columns for an analysis's provenance. All are `null` when unsigned. */
-export type AnalysisIntegrity = {
-    provenance: string | null;
-    prevChainHash: string | null;
-    chainHash: string | null;
-    signature: string | null;
+/** Distinct analysis ids that currently have unsealed rows in `provenance_pending_events`, sorted by `analysis_id`. */
+export function listAnalysesWithPendingProvenance(): Result<string[], DbError> {
+    return tryQuery("listAnalysesWithPendingProvenance", (conn) => {
+        const rows = conn.query<{ analysis_id: string }, []>("SELECT DISTINCT analysis_id FROM provenance_pending_events ORDER BY analysis_id").all();
+        return rows.map((r) => r.analysis_id);
+    });
+}
+
+/** Highest committed provenance chain link head for one analysis. */
+export type ProvenanceAnalysisHead = {
+    /** Owning analysis id (`analyses.id`). */
+    readonly analysisId: string;
+    /** Highest committed 1-based sequence number. */
+    readonly seq: number;
+    /** Hex SHA-256 chain digest at `seq`. */
+    readonly chainHash: string;
 };
 
-/** Read provenance + integrity columns in one query — the verifier's single DB round-trip. */
-export function getAnalysisIntegrity(id: string): Result<AnalysisIntegrity | null, DbError> {
-    return tryQuery("getAnalysisIntegrity", (conn) => {
-        const row = conn
-            .query<
-                {
-                    provenance: string | null;
-                    provenance_prev_chain_hash: string | null;
-                    provenance_chain_hash: string | null;
-                    provenance_signature: string | null;
-                },
-                [string]
-            >("SELECT provenance, provenance_prev_chain_hash, provenance_chain_hash, provenance_signature FROM analyses WHERE id = ?")
-            .get(id);
-        if (!row) return null;
-        return {
-            provenance: row.provenance,
-            prevChainHash: row.provenance_prev_chain_hash,
-            chainHash: row.provenance_chain_hash,
-            signature: row.provenance_signature,
-        };
+/**
+ * Highest-`seq` `(analysisId, seq, chainHash)` for every analysis that has at least one row in
+ * `provenance_chain`, ordered by `analysis_id ASC`. Scans the covering PK index for `MAX(seq)`
+ * and performs one reverse PK seek per analysis for `chain_hash`, with no temp B-tree sort.
+ */
+export function listProvenanceChainHeads(): Result<ProvenanceAnalysisHead[], DbError> {
+    return tryQuery("listProvenanceChainHeads", (conn) => {
+        const rows = conn
+            .query<{ analysis_id: string; seq: number; chain_hash: string }, []>(
+                `SELECT pc.analysis_id,
+                        MAX(pc.seq) AS seq,
+                        (SELECT p.chain_hash
+                         FROM provenance_chain p
+                         WHERE p.analysis_id = pc.analysis_id
+                         ORDER BY p.seq DESC
+                         LIMIT 1) AS chain_hash
+                 FROM provenance_chain pc
+                 GROUP BY pc.analysis_id
+                 ORDER BY pc.analysis_id ASC`,
+            )
+            .all();
+        return rows.map((r) => ({
+            analysisId: r.analysis_id,
+            seq: r.seq,
+            chainHash: r.chain_hash,
+        }));
     });
+}
+
+/**
+ * Execute multiple read statements against one SQLite WAL snapshot inside a single DEFERRED
+ * transaction (`BEGIN` ... `COMMIT`), rolling back on throw. When `conn` is already inside an
+ * outer transaction, runs directly on that existing snapshot.
+ */
+function withReadSnapshot<T>(conn: Database, fn: (conn: Database) => T): T {
+    if (conn.inTransaction) return fn(conn);
+    conn.run("BEGIN");
+    try {
+        const result = fn(conn);
+        conn.run("COMMIT");
+        return result;
+    } catch (cause) {
+        try {
+            conn.run("ROLLBACK");
+        } catch {
+            // Connection already closed or rolled back; propagate the original failure.
+        }
+        throw cause;
+    }
+}
+
+/**
+ * Single-snapshot read of every SQLite provenance table needed to verify an analysis:
+ * ordered `provenance_chain` links, legacy `analyses.provenance*` columns, and pending/drop counts.
+ */
+export type AnalysisVerificationSnapshot = {
+    /** Signed provenance chain links in contiguous `seq ASC` order. */
+    readonly links: readonly ProvenanceChainRow[];
+    /** Pre-migration `analyses.provenance` column, or `null` when absent or cleared. */
+    readonly legacyProvenance: string | null;
+    /** Pre-migration `analyses.provenance_prev_chain_hash` column, or `null`. */
+    readonly legacyPrevChainHash: string | null;
+    /** Pre-migration `analyses.provenance_chain_hash` column, or `null`. */
+    readonly legacyChainHash: string | null;
+    /** Pre-migration `analyses.provenance_signature` column, or `null`. */
+    readonly legacySignature: string | null;
+    /** Count of unsealed rows in `provenance_pending_events` at this snapshot. */
+    readonly pendingCount: number;
+    /** Count of drop records in `provenance_drops` at this snapshot. */
+    readonly droppedCount: number;
+};
+
+/**
+ * Read an analysis's legacy `analyses.provenance*` columns, ordered `provenance_chain` links,
+ * `provenance_pending_events` count, and `provenance_drops` count inside one SQLite `BEGIN`
+ * read transaction so concurrent commits cannot tear the snapshot. Returns `null` when the
+ * `analyses` row does not exist.
+ */
+export function getAnalysisVerificationSnapshot(id: string): Result<AnalysisVerificationSnapshot | null, DbError> {
+    return tryQuery("getAnalysisVerificationSnapshot", (conn) =>
+        withReadSnapshot(conn, (tx) => {
+            const analysisRow = tx
+                .query<
+                    {
+                        provenance: string | null;
+                        provenance_prev_chain_hash: string | null;
+                        provenance_chain_hash: string | null;
+                        provenance_signature: string | null;
+                        pending_count: number;
+                        dropped_count: number;
+                    },
+                    [string]
+                >(
+                    `SELECT provenance, provenance_prev_chain_hash, provenance_chain_hash, provenance_signature,
+                            (SELECT COUNT(*) FROM provenance_pending_events WHERE analysis_id = analyses.id) AS pending_count,
+                            (SELECT COUNT(*) FROM provenance_drops WHERE analysis_id = analyses.id) AS dropped_count
+                     FROM analyses
+                     WHERE id = ?`,
+                )
+                .get(id);
+            if (analysisRow === null) return null;
+            const linkRows = tx
+                .query<ProvenanceChainDbRow, [string]>(`SELECT ${PROVENANCE_CHAIN_COLS} FROM provenance_chain WHERE analysis_id = ? ORDER BY seq ASC`)
+                .all(id);
+            return {
+                links: linkRows.map(provenanceChainFromRow),
+                legacyProvenance: analysisRow.provenance,
+                legacyPrevChainHash: analysisRow.provenance_prev_chain_hash,
+                legacyChainHash: analysisRow.provenance_chain_hash,
+                legacySignature: analysisRow.provenance_signature,
+                pendingCount: analysisRow.pending_count,
+                droppedCount: analysisRow.dropped_count,
+            };
+        }),
+    );
+}
+
+/**
+ * Single-snapshot read of an analysis row, its ordered `provenance_chain` links, its unsealed
+ * `provenance_pending_events` spool rows, and its legacy `analyses.provenance*` columns.
+ */
+export type AnalysisRecorderSnapshot = {
+    /** Analysis entity metadata for building the PROV subject. */
+    readonly analysis: Analysis;
+    /** Signed provenance chain links in contiguous `seq ASC` order. */
+    readonly links: readonly ProvenanceChainRow[];
+    /** Unsealed spooled event deltas in monotonic `id ASC` order. */
+    readonly pendingRows: readonly PendingProvenanceEvent[];
+    /** Pre-migration `analyses.provenance` column, or `null` when absent or cleared. */
+    readonly legacyProvenance: string | null;
+    /** Pre-migration `analyses.provenance_prev_chain_hash` column, or `null`. */
+    readonly legacyPrevChainHash: string | null;
+    /** Pre-migration `analyses.provenance_chain_hash` column, or `null`. */
+    readonly legacyChainHash: string | null;
+    /** Pre-migration `analyses.provenance_signature` column, or `null`. */
+    readonly legacySignature: string | null;
+};
+
+/**
+ * Read an analysis row, its ordered `provenance_chain` links, its pending spool rows, and its
+ * legacy `analyses.provenance*` columns inside one SQLite `BEGIN` read transaction so concurrent
+ * commits cannot tear the recorder's initial state. Returns `null` when the `analyses` row does
+ * not exist.
+ */
+export function getAnalysisRecorderSnapshot(id: string): Result<AnalysisRecorderSnapshot | null, DbError> {
+    return tryQuery("getAnalysisRecorderSnapshot", (conn) =>
+        withReadSnapshot(conn, (tx) => {
+            const analysisRow = tx
+                .query<
+                    AnalysisRow & {
+                        provenance: string | null;
+                        provenance_prev_chain_hash: string | null;
+                        provenance_chain_hash: string | null;
+                        provenance_signature: string | null;
+                    },
+                    [string]
+                >(
+                    `SELECT ${ANALYSIS_COLS}, provenance, provenance_prev_chain_hash, provenance_chain_hash, provenance_signature
+                     FROM analyses
+                     WHERE id = ?`,
+                )
+                .get(id);
+            if (analysisRow === null) return null;
+            const linkRows = tx
+                .query<ProvenanceChainDbRow, [string]>(`SELECT ${PROVENANCE_CHAIN_COLS} FROM provenance_chain WHERE analysis_id = ? ORDER BY seq ASC`)
+                .all(id);
+            const pendingDbRows = tx
+                .query<PendingProvenanceEventDbRow, [string]>(
+                    `SELECT ${PENDING_PROVENANCE_COLS} FROM provenance_pending_events WHERE analysis_id = ? ORDER BY id ASC`,
+                )
+                .all(id);
+            return {
+                analysis: analysisFromRow(analysisRow),
+                links: linkRows.map(provenanceChainFromRow),
+                pendingRows: pendingDbRows.map(pendingProvenanceFromRow),
+                legacyProvenance: analysisRow.provenance,
+                legacyPrevChainHash: analysisRow.provenance_prev_chain_hash,
+                legacyChainHash: analysisRow.provenance_chain_hash,
+                legacySignature: analysisRow.provenance_signature,
+            };
+        }),
+    );
+}
+
+/**
+ * Single-snapshot `O(|batch|)` read of an analysis's provenance chain head, optional hash at an
+ * external head anchor sequence, pending spool rows, and legacy `analyses.provenance*` columns.
+ */
+export type ProvenanceFlushSnapshot = {
+    /** Highest committed link head, or `null` when the chain is empty. */
+    readonly head: ProvenanceChainHead | null;
+    /** Stored `chain_hash` at `anchorSeq`, or `null` when `anchorSeq` is `null` or absent. */
+    readonly hashAtAnchor: string | null;
+    /** Unsealed spooled event deltas in monotonic `id ASC` order. */
+    readonly pendingRows: readonly PendingProvenanceEvent[];
+    /** Pre-migration `analyses.provenance` column, or `null` when absent or cleared. */
+    readonly legacyProvenance: string | null;
+    /** Pre-migration `analyses.provenance_prev_chain_hash` column, or `null`. */
+    readonly legacyPrevChainHash: string | null;
+    /** Pre-migration `analyses.provenance_chain_hash` column, or `null`. */
+    readonly legacyChainHash: string | null;
+    /** Pre-migration `analyses.provenance_signature` column, or `null`. */
+    readonly legacySignature: string | null;
+};
+
+/**
+ * Read an analysis's legacy `analyses.provenance*` columns, chain head, optional chain hash at
+ * `anchorSeq`, and pending spool rows inside one SQLite `BEGIN` read transaction so a flush seals
+ * against a consistent snapshot without scanning historical chain payloads. Returns `null` when
+ * the `analyses` row does not exist.
+ */
+export function getProvenanceFlushSnapshot(analysisId: string, anchorSeq: number | null): Result<ProvenanceFlushSnapshot | null, DbError> {
+    return tryQuery("getProvenanceFlushSnapshot", (conn) =>
+        withReadSnapshot(conn, (tx) => {
+            const analysisRow = tx
+                .query<
+                    {
+                        provenance: string | null;
+                        provenance_prev_chain_hash: string | null;
+                        provenance_chain_hash: string | null;
+                        provenance_signature: string | null;
+                    },
+                    [string]
+                >("SELECT provenance, provenance_prev_chain_hash, provenance_chain_hash, provenance_signature FROM analyses WHERE id = ?")
+                .get(analysisId);
+            if (analysisRow === null) return null;
+            const headRow = tx
+                .query<{ seq: number; chain_hash: string }, [string]>(
+                    "SELECT seq, chain_hash FROM provenance_chain WHERE analysis_id = ? ORDER BY seq DESC LIMIT 1",
+                )
+                .get(analysisId);
+            const hashAtAnchor =
+                anchorSeq === null
+                    ? null
+                    : (tx
+                          .query<{ chain_hash: string }, [string, number]>("SELECT chain_hash FROM provenance_chain WHERE analysis_id = ? AND seq = ?")
+                          .get(analysisId, anchorSeq)?.chain_hash ?? null);
+            const pendingDbRows = tx
+                .query<PendingProvenanceEventDbRow, [string]>(
+                    `SELECT ${PENDING_PROVENANCE_COLS} FROM provenance_pending_events WHERE analysis_id = ? ORDER BY id ASC`,
+                )
+                .all(analysisId);
+            return {
+                head: headRow === null ? null : { seq: headRow.seq, chainHash: headRow.chain_hash },
+                hashAtAnchor,
+                pendingRows: pendingDbRows.map(pendingProvenanceFromRow),
+                legacyProvenance: analysisRow.provenance,
+                legacyPrevChainHash: analysisRow.provenance_prev_chain_hash,
+                legacyChainHash: analysisRow.provenance_chain_hash,
+                legacySignature: analysisRow.provenance_signature,
+            };
+        }),
+    );
+}
+
+/** Single-snapshot read of analysis existence and stored chain hashes needed to validate an external head anchor. */
+export type ProvenanceAnchorCheckSnapshot = {
+    /** `true` when the `analyses` row exists at this snapshot. */
+    readonly analysisExists: boolean;
+    /** Stored `chain_hash` at `nextSeq`, or `null` when absent (or when the analysis does not exist). */
+    readonly hashAtNext: string | null;
+    /** Stored `chain_hash` at `existingSeq`, or `null` when `existingSeq` is `null` or absent. */
+    readonly hashAtExisting: string | null;
+};
+
+/**
+ * Check whether `analysisId` exists and read the stored `chain_hash` at `nextSeq` and optional
+ * `existingSeq` inside one SQLite `BEGIN` read transaction. Reuses `hashAtNext` without a second
+ * seek when `existingSeq === nextSeq`.
+ */
+export function getProvenanceAnchorCheckSnapshot(
+    analysisId: string,
+    nextSeq: number,
+    existingSeq: number | null,
+): Result<ProvenanceAnchorCheckSnapshot, DbError> {
+    return tryQuery("getProvenanceAnchorCheckSnapshot", (conn) =>
+        withReadSnapshot(conn, (tx) => {
+            const existsRow = tx.query<{ ok: number }, [string]>("SELECT 1 AS ok FROM analyses WHERE id = ?").get(analysisId);
+            if (existsRow === null) {
+                return { analysisExists: false, hashAtNext: null, hashAtExisting: null };
+            }
+            const hashAtNext =
+                tx
+                    .query<{ chain_hash: string }, [string, number]>("SELECT chain_hash FROM provenance_chain WHERE analysis_id = ? AND seq = ?")
+                    .get(analysisId, nextSeq)?.chain_hash ?? null;
+            const hashAtExisting =
+                existingSeq === null
+                    ? null
+                    : existingSeq === nextSeq
+                      ? hashAtNext
+                      : (tx
+                            .query<{ chain_hash: string }, [string, number]>("SELECT chain_hash FROM provenance_chain WHERE analysis_id = ? AND seq = ?")
+                            .get(analysisId, existingSeq)?.chain_hash ?? null);
+            return { analysisExists: true, hashAtNext, hashAtExisting };
+        }),
+    );
+}
+
+/**
+ * Lightweight single-snapshot provenance metadata for read-side cache validation without
+ * loading historical `payload_json` blobs until the caller invokes `loadPayloads`.
+ */
+export type AnalysisProvenanceMetaSnapshot = {
+    /** Highest committed chain link metadata (without `payload_json`), or `null` when the chain is empty. */
+    readonly head: {
+        /** Highest committed 1-based sequence number. */
+        readonly seq: number;
+        /** `chainHash` of link `seq - 1`, or `null` at genesis (`seq = 1`). */
+        readonly prevChainHash: string | null;
+        /** Hex SHA-256 chain digest at `seq`. */
+        readonly chainHash: string;
+        /** 128-character hex Ed25519 signature over `chainHash`. */
+        readonly signature: string;
+    } | null;
+    /** Stored `chain_hash` at `anchorSeq`, or `null` when `anchorSeq` is `null` or absent. */
+    readonly hashAtAnchor: string | null;
+    /** Pre-migration `analyses.provenance` column, or `null` when absent or cleared. */
+    readonly legacyProvenance: string | null;
+    /** Pre-migration `analyses.provenance_prev_chain_hash` column, or `null`. */
+    readonly legacyPrevChainHash: string | null;
+    /** Pre-migration `analyses.provenance_chain_hash` column, or `null`. */
+    readonly legacyChainHash: string | null;
+    /** Pre-migration `analyses.provenance_signature` column, or `null`. */
+    readonly legacySignature: string | null;
+    /** Count of unsealed rows in `provenance_pending_events` at this snapshot. */
+    readonly pendingCount: number;
+};
+
+/**
+ * Read an analysis's provenance metadata (legacy columns, `pendingCount`, chain head without
+ * `payload_json`, and optional `hashAtAnchor`) inside one SQLite `BEGIN` read transaction and
+ * invoke `resolve(meta, loadPayloads)` before committing. Calling `loadPayloads()` synchronously
+ * inside `resolve` reads every `payload_json` in `seq ASC` order from the exact same WAL
+ * snapshot, while a cache hit skips payload I/O entirely. Returns `null` without calling
+ * `resolve` when the `analyses` row does not exist.
+ */
+export function withAnalysisProvenanceReadSnapshot<T>(
+    id: string,
+    anchorSeq: number | null,
+    resolve: (meta: AnalysisProvenanceMetaSnapshot, loadPayloads: () => string[]) => T,
+): Result<T | null, DbError> {
+    return tryQuery("withAnalysisProvenanceReadSnapshot", (conn) =>
+        withReadSnapshot(conn, (tx) => {
+            const analysisRow = tx
+                .query<
+                    {
+                        provenance: string | null;
+                        provenance_prev_chain_hash: string | null;
+                        provenance_chain_hash: string | null;
+                        provenance_signature: string | null;
+                        pending_count: number;
+                    },
+                    [string]
+                >(
+                    `SELECT provenance, provenance_prev_chain_hash, provenance_chain_hash, provenance_signature,
+                            (SELECT COUNT(*) FROM provenance_pending_events WHERE analysis_id = analyses.id) AS pending_count
+                     FROM analyses
+                     WHERE id = ?`,
+                )
+                .get(id);
+            if (analysisRow === null) return null;
+            const headRow = tx
+                .query<
+                    {
+                        seq: number;
+                        prev_chain_hash: string | null;
+                        chain_hash: string;
+                        signature: string;
+                    },
+                    [string]
+                >("SELECT seq, prev_chain_hash, chain_hash, signature FROM provenance_chain WHERE analysis_id = ? ORDER BY seq DESC LIMIT 1")
+                .get(id);
+            const head =
+                headRow === null
+                    ? null
+                    : {
+                          seq: headRow.seq,
+                          prevChainHash: headRow.prev_chain_hash,
+                          chainHash: headRow.chain_hash,
+                          signature: headRow.signature,
+                      };
+            const hashAtAnchor =
+                anchorSeq === null
+                    ? null
+                    : head !== null && anchorSeq === head.seq
+                      ? head.chainHash
+                      : (tx
+                            .query<{ chain_hash: string }, [string, number]>("SELECT chain_hash FROM provenance_chain WHERE analysis_id = ? AND seq = ?")
+                            .get(id, anchorSeq)?.chain_hash ?? null);
+            const meta: AnalysisProvenanceMetaSnapshot = {
+                head,
+                hashAtAnchor,
+                legacyProvenance: analysisRow.provenance,
+                legacyPrevChainHash: analysisRow.provenance_prev_chain_hash,
+                legacyChainHash: analysisRow.provenance_chain_hash,
+                legacySignature: analysisRow.provenance_signature,
+                pendingCount: analysisRow.pending_count,
+            };
+            const loadPayloads = (): string[] =>
+                tx
+                    .query<{ payload_json: string }, [string]>("SELECT payload_json FROM provenance_chain WHERE analysis_id = ? ORDER BY seq ASC")
+                    .all(id)
+                    .map((r) => r.payload_json);
+            return resolve(meta, loadPayloads);
+        }),
+    );
 }
 
 // --- Data model: LLM usage ledger ---

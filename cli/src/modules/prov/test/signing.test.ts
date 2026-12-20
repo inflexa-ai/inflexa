@@ -53,13 +53,14 @@ describe("keypair lifecycle", () => {
         expect(sig1).toBe(sig2);
     });
 
-    test("corrupt keypair file is replaced with a fresh keypair", async () => {
+    test("corrupt unparseable keypair file fails closed with keypair_corrupt and leaves the file untouched (R5, 30, F23)", async () => {
         const dir = useTempKeyDir();
-        writeFileSync(join(dir, "prov_key.json"), "not json");
+        const file = join(dir, "prov_key.json");
+        writeFileSync(file, "{corrupt json");
         const result = await loadOrGenerateKeypair();
-        expect(result.isOk()).toBe(true);
-        const stored: unknown = await Bun.file(join(dir, "prov_key.json")).json();
-        expect(stored).toMatchObject({ publicKey: { kty: "OKP" } });
+        expect(result._unsafeUnwrapErr().type).toBe("keypair_corrupt");
+        expect(await Bun.file(file).text()).toBe("{corrupt json");
+        expect((await loadPublicKey())._unsafeUnwrapErr().type).toBe("keypair_corrupt");
     });
 
     test("structurally valid but wrong JWK returns keypair_corrupt error", async () => {
@@ -78,6 +79,7 @@ describe("keypair lifecycle", () => {
         ["the number zero", 0],
         ["false", false],
         ["a string", "x"],
+        ["JSON null", null],
     ])("a parseable keypair file with %s returns keypair_corrupt and keeps the file", async (_label, body) => {
         const dir = useTempKeyDir();
         const file = join(dir, "prov_key.json");
@@ -87,17 +89,23 @@ describe("keypair lifecycle", () => {
         expect(await Bun.file(file).json()).toEqual(body);
     });
 
-    test("a keypair file that is JSON null is replaced with a fresh keypair", async () => {
+    test("non-ENOENT read error (e.g. directory at prov_key.json) fails closed with keypair_corrupt without replacing it (R5, 30, F23)", async () => {
         const dir = useTempKeyDir();
-        writeFileSync(join(dir, "prov_key.json"), "null");
-        const result = await loadOrGenerateKeypair();
-        expect(result.isOk()).toBe(true);
-        expect(await Bun.file(join(dir, "prov_key.json")).json()).toMatchObject({ publicKey: { kty: "OKP" } });
+        const keyDir = join(dir, "prov_key.json");
+        mkdirSync(keyDir, { recursive: true });
+        expect((await loadOrGenerateKeypair())._unsafeUnwrapErr().type).toBe("keypair_corrupt");
+        expect((await loadPublicKey())._unsafeUnwrapErr().type).toBe("keypair_corrupt");
     });
 
-    test("loadPublicKey returns null when no file exists", async () => {
-        useTempKeyDir();
-        expect(await loadPublicKey()).toBeNull();
+    test("loadPublicKey returns ok(null) when missing and err(keypair_corrupt) when corrupt (R5)", async () => {
+        const dir = useTempKeyDir();
+        expect((await loadPublicKey())._unsafeUnwrap()).toBeNull();
+
+        writeFileSync(join(dir, "prov_key.json"), "{corrupt json");
+        expect((await loadPublicKey())._unsafeUnwrapErr().type).toBe("keypair_corrupt");
+
+        writeFileSync(join(dir, "prov_key.json"), JSON.stringify({ publicKey: { kty: "OKP", crv: "Ed25519", x: "AAAA" } }));
+        expect((await loadPublicKey())._unsafeUnwrapErr().type).toBe("keypair_corrupt");
     });
 });
 

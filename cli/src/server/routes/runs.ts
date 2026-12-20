@@ -92,6 +92,7 @@ import { recordRunSeen } from "../../db/primary_mutation.ts";
 import { env } from "../../lib/env.ts";
 import { unknownRecordSchema } from "../../lib/json_record.ts";
 import { getLogger } from "../../lib/log.ts";
+import { currentUserActor } from "../../modules/prov/actor.ts";
 import { sourceWork } from "../source_queue.ts";
 import { noteAnalysisActivity } from "../../modules/analysis/activity.ts";
 import { noteDataProfileState } from "../../modules/harness/agent_switch.ts";
@@ -376,7 +377,9 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         if (held.value === null) return apiError(c, "not_found", "Analysis not found.");
         const { projectId } = held.value;
         const { identity, auth } = buildChatSession(analysisId, projectId, threadId);
-        const approval = await opts.approvePlan(c.get("runtime"), { analysisId, projectId, threadId, planId, newestRunId, identity, auth });
+        const actor = currentUserActor();
+        const actorId = actor.kind === "user" ? actor.id : null;
+        const approval = await opts.approvePlan(c.get("runtime"), { analysisId, projectId, threadId, planId, newestRunId, identity, auth, actorId });
         held.value.release();
         return approval.match(
             (result) => {

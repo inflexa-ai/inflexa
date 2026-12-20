@@ -1,6 +1,7 @@
-import { linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { randomUUIDv7 } from "bun";
 import { err, ok, type Result } from "neverthrow";
@@ -490,4 +491,114 @@ export function releaseInstanceLock(key: string): void {
  */
 export function releaseHeldInstanceLocks(): void {
     for (const key of [...heldKeys]) releaseInstanceLock(key);
+}
+
+// --- Token-owned cross-process advisory file locks ---
+
+const DEFAULT_TOKEN_LOCK_WAIT_MS = 5_000;
+const DEFAULT_TOKEN_LOCK_POLL_MS = 20;
+const DEFAULT_TOKEN_LOCK_STALE_MS = 30_000;
+
+/** One acquisition of a token-owned advisory lock file. `record` is the exact lock-file text while held. */
+export type TokenFileLock = { readonly path: string; readonly record: string };
+
+/** Why acquiring a token-owned advisory lock file failed. */
+export type TokenFileLockError = { readonly type: "timed_out" } | { readonly type: "io_failed"; readonly cause: unknown };
+
+/** Timing and directory options for {@link withTokenFileLock}. */
+export type TokenFileLockOpts = {
+    readonly waitMs?: number;
+    readonly pollMs?: number;
+    readonly staleMs?: number;
+    /** When true, create the parent directory (`mode 0o700`) before creating the lock file. */
+    readonly ensureParentDir?: boolean;
+};
+
+/** Age of the lock file from its mtime; 0 if it has vanished, so the caller's next create decides. */
+function tokenLockAgeMs(lockPath: string): number {
+    try {
+        return Date.now() - statSync(lockPath).mtimeMs;
+    } catch {
+        return 0;
+    }
+}
+
+/**
+ * Whether `lock.path` still holds `lock.record`. A missing file is `false`; any other read error
+ * returns `err` so callers fail closed rather than assuming ownership.
+ */
+export function holdsTokenFileLock(lock: TokenFileLock): Result<boolean, unknown> {
+    try {
+        return ok(readFileSync(lock.path, "utf8") === lock.record);
+    } catch (cause) {
+        return errnoCode(cause) === "ENOENT" ? ok(false) : err(cause);
+    }
+}
+
+async function acquireTokenFileLock(lockPath: string, opts: TokenFileLockOpts): Promise<Result<TokenFileLock, TokenFileLockError>> {
+    const waitMs = opts.waitMs ?? DEFAULT_TOKEN_LOCK_WAIT_MS;
+    const pollMs = opts.pollMs ?? DEFAULT_TOKEN_LOCK_POLL_MS;
+    const staleMs = opts.staleMs ?? DEFAULT_TOKEN_LOCK_STALE_MS;
+    const record = JSON.stringify({ ...ownProcessIdentity(), token: randomUUIDv7() }) + "\n";
+    const giveUpAt = Date.now() + waitMs;
+
+    if (opts.ensureParentDir === true) {
+        try {
+            mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 });
+        } catch (cause) {
+            return err({ type: "io_failed", cause });
+        }
+    }
+
+    for (;;) {
+        try {
+            writeFileSync(lockPath, record, { flag: "wx", mode: 0o600 });
+            return ok({ path: lockPath, record });
+        } catch (cause) {
+            if (errnoCode(cause) !== "EEXIST") {
+                return err({ type: "io_failed", cause });
+            }
+        }
+
+        if (Date.now() >= giveUpAt) {
+            return err({ type: "timed_out" });
+        }
+
+        const read = readLockFile(lockPath);
+        if (read.isErr()) return err({ type: "io_failed", cause: read.error });
+        const file = read.value;
+        if (file === null) continue;
+        const dead = file.holder === null ? tokenLockAgeMs(lockPath) > staleMs : !isProcessAlive(file.holder);
+        if (dead) {
+            const reclaimed = reclaimDeadLock(lockPath, file.raw);
+            if (reclaimed.isErr()) return err({ type: "io_failed", cause: reclaimed.error });
+            continue;
+        }
+
+        await sleep(pollMs);
+    }
+}
+
+function releaseTokenFileLock(lock: TokenFileLock): void {
+    if (holdsTokenFileLock(lock).unwrapOr(false)) {
+        rmSync(lock.path, { force: true });
+    }
+}
+
+/**
+ * Run `fn` under a token-owned cross-process advisory lock at `lockPath`, reclaiming dead holders
+ * and releasing the lock only if this acquisition still owns it when `fn` settles.
+ */
+export async function withTokenFileLock<T>(
+    lockPath: string,
+    opts: TokenFileLockOpts,
+    fn: (lock: TokenFileLock) => PromiseLike<T> | T,
+): Promise<Result<T, TokenFileLockError>> {
+    const acquired = await acquireTokenFileLock(lockPath, opts);
+    if (acquired.isErr()) return err(acquired.error);
+    try {
+        return ok(await fn(acquired.value));
+    } finally {
+        releaseTokenFileLock(acquired.value);
+    }
 }

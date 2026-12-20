@@ -48,3 +48,114 @@ export type LineageJson = {
 
 /** The body of `GET {A}/provenance/lineage`: the graph for `json`, else the rendered text. */
 export type LineageView = { format: "json"; lineage: LineageJson } | { format: Exclude<LineageFormat, "json">; text: string };
+
+/** Summary metadata of one recorded run in an analysis's provenance document. */
+export type ProvRunListEntry = {
+    readonly qn: string;
+    readonly runId: string;
+    readonly status?: string;
+    readonly startedAt?: string;
+    readonly endedAt?: string;
+    readonly durationMs?: number;
+    readonly planSummary?: string;
+};
+
+/** The body of `GET {A}/provenance/runs`. */
+export type ProvRunsListResponse = {
+    readonly runs: readonly ProvRunListEntry[];
+};
+
+/** One input or output file entity scoped to a run. */
+export type ProvRunFileEntry = {
+    readonly qn: string;
+    readonly path: string | null;
+    readonly hash: string | null;
+    readonly size?: number;
+    readonly producer?: string;
+    readonly source?: string;
+};
+
+/** One agent (user, system, or model) associated with a run or its steps. */
+export type ProvRunAgentEntry = {
+    readonly qn: string;
+    readonly agent: "system" | "user" | "model";
+    readonly label: string;
+    readonly model?: string;
+};
+
+/** The plan approval activity informing a run, when recorded. */
+export type ProvRunApprovalEntry = {
+    readonly qn: string;
+    readonly approvedAt?: string;
+    readonly actors: readonly ProvRunAgentEntry[];
+};
+
+/** One sandbox command executed inside a step of the run. */
+export type ProvRunCommandEntry = {
+    readonly qn: string;
+    readonly command?: string;
+    readonly args?: string;
+    readonly exitCode?: number;
+    readonly durationMs?: number;
+    readonly unresolvedScript?: string;
+    readonly models: readonly string[];
+    readonly inputs: readonly ProvRunFileEntry[];
+    readonly outputs: readonly ProvRunFileEntry[];
+};
+
+/** One file-tool invocation (`write_file` / `edit_file`) inside a step of the run. */
+export type ProvRunFileToolEntry = {
+    readonly qn: string;
+    readonly tool?: string;
+    readonly invocationId?: string;
+    readonly template?: ProvTemplateRender;
+    readonly models: readonly string[];
+    readonly outputs: readonly ProvRunFileEntry[];
+};
+
+/** One workflow step executed inside a run. */
+export type ProvRunStepEntry = {
+    readonly qn: string;
+    readonly stepId: string;
+    readonly status?: string;
+    readonly endedAt?: string;
+    readonly durationMs?: number;
+    readonly models: readonly string[];
+    readonly commands: readonly ProvRunCommandEntry[];
+    readonly fileTools: readonly ProvRunFileToolEntry[];
+    readonly inputs: readonly ProvRunFileEntry[];
+    readonly leafOutputs: readonly ProvRunFileEntry[];
+};
+
+/** One unresolved script attribution gap observed inside a run's command activity. */
+export type ProvRunUnresolvedScript = {
+    readonly activityQn: string;
+    readonly stepId?: string;
+    readonly command?: string;
+    readonly scriptPath: string;
+};
+
+/** One directed PROV edge inside the isolated run subgraph. */
+export type ProvRunGraphEdge = {
+    readonly id: string;
+    readonly kind: string;
+    readonly from: string;
+    readonly to: string;
+};
+
+/** Structured JSON projection of one isolated analysis run. */
+export type ProvRunSummaryJson = {
+    readonly run: ProvRunListEntry;
+    readonly approval: ProvRunApprovalEntry | null;
+    readonly actors: readonly ProvRunAgentEntry[];
+    readonly models: readonly string[];
+    readonly steps: readonly ProvRunStepEntry[];
+    readonly inputs: readonly ProvRunFileEntry[];
+    readonly outputs: readonly ProvRunFileEntry[];
+    readonly unresolvedScripts: readonly ProvRunUnresolvedScript[];
+    readonly edges: readonly ProvRunGraphEdge[];
+};
+
+/** The body of `GET {A}/provenance/runs/:runId`: structured JSON or rendered text (`tree`, `dot`, `mermaid`). */
+export type ProvRunSummaryView =
+    { readonly format: "json"; readonly summary: ProvRunSummaryJson } | { readonly format: Exclude<LineageFormat, "json">; readonly text: string };

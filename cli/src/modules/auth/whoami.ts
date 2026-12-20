@@ -43,9 +43,8 @@ function printIdentity(auth: StoredAuth): void {
 /**
  * The email of the signed-in identity, or `null` when the cli cannot name a person.
  *
- * The single answer to "who is the user" for the cli: the provenance recorder attributes a user
- * action to this value, and the chat turn engine stamps it as the author of a message. One rule
- * keeps a transcript and a provenance document on the same person.
+ * Used for user-facing display such as chat turn authorship and license UI. Provenance recording
+ * instead uses {@link currentUserSubject} to keep user agent keys opaque and free of email PII.
  *
  * Absence rides the ok channel, because a signed-out cli is a normal condition and not a fault.
  * Every failure of the read collapses to `null`: no stored session, an unreadable file, a file that
@@ -57,6 +56,20 @@ export function currentUserEmail(): string | null {
         .map((auth) => decodeIdTokenClaims(auth.idToken)?.email)
         .match(
             (email) => email || null,
+            () => null,
+        );
+}
+
+/**
+ * The OIDC subject (`sub`) of the signed-in identity, or `null` when unauthenticated or when the
+ * stored ID token carries no non-empty `sub` claim. Used by provenance recording to derive an
+ * opaque user agent key with zero email PII.
+ */
+export function currentUserSubject(): string | null {
+    return loadAuth()
+        .map((auth) => decodeIdTokenClaims(auth.idToken)?.sub)
+        .match(
+            (sub) => sub || null,
             () => null,
         );
 }

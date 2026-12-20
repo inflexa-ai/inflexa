@@ -41,7 +41,6 @@ const APPROVAL_ANALYSIS_ID = "analysis-approval-recovery-fixed";
 
 const CHILD_WATCHDOG_MS = 120_000;
 const WORKER_WAIT_MS = 90_000;
-const LAUNCH_WINDOW_RECOVER_WAIT_MS = 5_000;
 const KILL_POLL_INTERVAL_MS = 5;
 
 const RunDoneEventSchema = z.object({
@@ -195,9 +194,14 @@ async function hasRunRowStrict(pool: TrialPool, runId: string): Promise<boolean>
     return res.rows.length > 0;
 }
 
-async function hasRunRowPoll(pool: TrialPool, runId: string): Promise<boolean> {
+async function hasRunLaunchIntentStrict(pool: TrialPool, runId: string): Promise<boolean> {
+    const res = await queryBounded(pool, "SELECT run_id FROM cortex_run_launch_intents WHERE run_id = $1 LIMIT 1", RunIdRowSchema, [runId]);
+    return res.rows.length > 0;
+}
+
+async function hasRunLaunchIntentPoll(pool: TrialPool, runId: string): Promise<boolean> {
     try {
-        return await hasRunRowStrict(pool, runId);
+        return await hasRunLaunchIntentStrict(pool, runId);
     } catch (cause) {
         if (isUndefinedTableError(cause)) return false;
         throw cause;
@@ -215,13 +219,14 @@ const STEP_B_WF = `${RUN_ID}-1`;
 const BOUNDARY_SPECS: readonly BoundarySpec[] = [
     {
         id: "launch-window",
-        boundary: "after cortex_runs insert, before DBOS workflow launch",
+        boundary: "after cortex_runs & launch-intent insert, before DBOS workflow launch",
         trigger: { kind: "launch-window" },
         async verifyWindow(pool) {
             const runExists = await hasRunRowStrict(pool, RUN_ID);
+            const intentExists = await hasRunLaunchIntentStrict(pool, RUN_ID);
             const wfStatus = await workflowStatusStrict(pool, RUN_ID);
-            const ok = runExists && wfStatus === null;
-            return { ok, detail: `runRow=${String(runExists)} wf=${String(wfStatus)}` };
+            const ok = runExists && intentExists && wfStatus === null;
+            return { ok, detail: `runRow=${String(runExists)} intent=${String(intentExists)} wf=${String(wfStatus)}` };
         },
     },
     {
@@ -551,7 +556,7 @@ async function runBoundaryTrial(
                 try {
                     let hit = false;
                     if (spec.trigger.kind === "launch-window") {
-                        hit = await hasRunRowPoll(pool, RUN_ID);
+                        hit = await hasRunLaunchIntentPoll(pool, RUN_ID);
                     } else if (spec.trigger.kind === "op") {
                         hit = await hasOpPoll(pool, `${RUN_ID}${spec.trigger.wfSuffix}`, spec.trigger.fnName);
                     } else {
@@ -624,8 +629,7 @@ async function runBoundaryTrial(
             windowCheck = { ok: false, detail: `inspection query failed: ${inspectionError}` };
         }
 
-        const recoverWaitMs = inLaunchWindow ? LAUNCH_WINDOW_RECOVER_WAIT_MS : WORKER_WAIT_MS;
-        const p2 = spawnRunWorker(registry, home, "p2", pg.adminConfig, dbName, mockLlm.baseURL, "recover", recoverWaitMs, 0);
+        const p2 = spawnRunWorker(registry, home, "p2", pg.adminConfig, dbName, mockLlm.baseURL, "recover", WORKER_WAIT_MS, 0);
         const waited2 = await p2.watchdog.awaitExit();
         const wallClockMs = performance.now() - startedAt;
         const statsFinal = mockLlm.readTrialStats();

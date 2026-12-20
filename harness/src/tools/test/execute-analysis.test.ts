@@ -580,6 +580,7 @@ describe("createExecuteAnalysisTool plan mode", () => {
         setEnv();
         const { pool, queries } = fakePool({
             "SELECT plan FROM cortex_plans": [{ plan: validPlan }],
+            "UPDATE cortex_runs": [{ run_id: "aborted-run" }],
         });
         const { authorizer, revokes } = recordingAuthorizer();
         const { launcher } = fakeLauncher({ failLaunch: true });
@@ -595,7 +596,13 @@ describe("createExecuteAnalysisTool plan mode", () => {
         await expect(tool.execute({ mode: "plan", planId: PLAN_ID }, fakeContext())).rejects.toThrow("launch boom");
 
         expect(revokes).toContain("workflow-start-failed");
-        expect(queries.some((q) => q.text.includes("SET status") && q.values.includes("failed"))).toBe(true);
+        expect(
+            queries.some(
+                (q) =>
+                    q.text.includes("DELETE FROM cortex_run_launch_intents") &&
+                    (q.text.includes("SET status = 'failed'") || (q.text.includes("SET status") && q.values.includes("failed"))),
+            ),
+        ).toBe(true);
     });
 });
 
@@ -2013,6 +2020,101 @@ describe("the launch of a stored plan, over a real database", () => {
                 { type: "data-run-card", data: { runId: first.runId, planId: PLAN_ID } },
             ]);
             expect(await runRows()).toHaveLength(1);
+        });
+
+        it("persists the launch intent before runLauncher.launch and deletes it after launch succeeds", async () => {
+            await seedPlan(validPlan);
+            let intentsDuringLaunch = 0;
+            const launcher: RunLauncher = {
+                launch: async (_workflow, opts) => {
+                    const { rows } = await pool.query<{ n: number }>("SELECT COUNT(*)::int AS n FROM cortex_run_launch_intents WHERE run_id = $1", [
+                        opts.workflowId,
+                    ]);
+                    intentsDuringLaunch = rows[0]?.n ?? 0;
+                },
+            };
+
+            const res = (await toolFor({ runLauncher: launcher }).run())._unsafeUnwrap();
+            expect(res.status).toBe("in_progress");
+            expect(intentsDuringLaunch).toBe(1);
+
+            const after = await pool.query<{ n: number }>("SELECT COUNT(*)::int AS n FROM cortex_run_launch_intents WHERE run_id = $1", [res.runId]);
+            expect(after.rows[0]?.n).toBe(0);
+        });
+
+        it("compensates (revokes authorization, fails run, skips launcher) when launch intent persistence fails", async () => {
+            await seedPlan(validPlan);
+            const auth = recordingAuthorizer();
+            const fl = fakeLauncher();
+            const failing = poolFailingOn(pool, (text) =>
+                text.includes("INSERT INTO cortex_run_launch_intents") ? new Error("intent write boom") : undefined,
+            );
+
+            await expect(toolFor({ pool: failing, runAuthorizer: auth.authorizer, runLauncher: fl.launcher }).run()).rejects.toThrow();
+
+            expect(fl.launches).toHaveLength(0);
+            expect(auth.revokes).toEqual(["workflow-start-failed"]);
+            const rows = await runRows();
+            expect(rows).toHaveLength(1);
+            expect(rows[0]?.status).toBe("failed");
+        });
+
+        it("deletes the launch intent and fails the run atomically before revoking authorization when runLauncher.launch throws", async () => {
+            await seedPlan(validPlan);
+            const auth = recordingAuthorizer();
+            const launcher: RunLauncher = {
+                launch: () => Promise.reject(new Error("launch boom")),
+            };
+
+            await expect(toolFor({ runAuthorizer: auth.authorizer, runLauncher: launcher }).run()).rejects.toThrow("launch boom");
+
+            const remaining = await pool.query<{ n: number }>("SELECT COUNT(*)::int AS n FROM cortex_run_launch_intents");
+            expect(remaining.rows[0]?.n).toBe(0);
+            expect(auth.revokes).toEqual(["workflow-start-failed"]);
+            const rows = await runRows();
+            expect(rows).toHaveLength(1);
+            expect(rows[0]?.status).toBe("failed");
+        });
+
+        it("skips RunAuthorizer.revoke when atomic abortRunLaunchIntent fails on launch throw so boot recovery never resumes a revoked mandate (DB-06)", async () => {
+            await seedPlan(validPlan);
+            const auth = recordingAuthorizer();
+            const launcher: RunLauncher = {
+                launch: () => Promise.reject(new Error("launch boom")),
+            };
+            const failingAbort = poolFailingOn(pool, (text) =>
+                text.includes("DELETE FROM cortex_run_launch_intents") && text.includes("UPDATE cortex_runs")
+                    ? new Error("postgres transient outage")
+                    : undefined,
+            );
+
+            await expect(toolFor({ pool: failingAbort, runAuthorizer: auth.authorizer, runLauncher: launcher }).run()).rejects.toThrow("launch boom");
+
+            // Compensation failed -> mandate stays unrevoked, intent stays persisted, run stays running for boot recovery.
+            expect(auth.revokes).toEqual([]);
+            const remaining = await pool.query<{ n: number }>("SELECT COUNT(*)::int AS n FROM cortex_run_launch_intents");
+            expect(remaining.rows[0]?.n).toBe(1);
+            const rows = await runRows();
+            expect(rows).toHaveLength(1);
+            expect(rows[0]?.status).toBe("running");
+        });
+
+        it("skips RunAuthorizer.revoke and leaves cortex_runs running when the launch intent is gone and no workflow row exists after launch threw (DB-18, 28, F26)", async () => {
+            await seedPlan(validPlan);
+            const auth = recordingAuthorizer();
+            const launcher: RunLauncher = {
+                launch: async (_workflow, opts) => {
+                    await pool.query("DELETE FROM cortex_run_launch_intents WHERE run_id = $1", [opts.workflowId]);
+                    throw new Error("ambiguous launch timeout");
+                },
+            };
+
+            await expect(toolFor({ runAuthorizer: auth.authorizer, runLauncher: launcher }).run()).rejects.toThrow("ambiguous launch timeout");
+
+            expect(auth.revokes).toEqual([]);
+            const rows = await runRows();
+            expect(rows).toHaveLength(1);
+            expect(rows[0]?.status).toBe("running");
         });
     });
 });

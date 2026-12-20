@@ -136,7 +136,7 @@ function expectInvariants(db: Database, analysesOfDeadAnchors: readonly string[]
         })
         .sort();
     expect(violations).toEqual(analysesOfDeadAnchors.map((id) => `analyses:${id}->anchors`).sort());
-    expect(db.query<{ v: number }, []>("SELECT MAX(version) AS v FROM _migrations").get()?.v).toBe(14);
+    expect(db.query<{ v: number }, []>("SELECT MAX(version) AS v FROM _migrations").get()?.v).toBe(present(migrations.at(-1)).version);
 }
 
 describe("migration 14 — the projects of the analyses", () => {

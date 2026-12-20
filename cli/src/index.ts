@@ -39,8 +39,10 @@ initBusLogging();
 // as the simple, correct choice now that the package builds; lazy-load the recorder if that cost bites.
 initProvenanceRecording();
 // Flush un-persisted provenance (with signing) during shutdown — registered as a hook so the
-// dependency direction stays correct (module → lib, never lib → module).
-onShutdown(flushProvenanceAsync);
+// dependency direction stays correct (module → lib, never lib → module). `onlyIfDbOpen` keeps
+// passive/standalone commands (`--help`, `prov verify-file`) and failed DB opens from creating or
+// touching SQLite on exit (no-litter policy).
+onShutdown(() => flushProvenanceAsync({ onlyIfDbOpen: true }));
 
 // Commands that exit by event-loop drain (sessions, telemetry) never call
 // shutdown() themselves; beforeExit catches them. It does not fire on the

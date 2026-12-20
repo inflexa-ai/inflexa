@@ -15,7 +15,7 @@ import {
     type AuthError,
     type StoredAuth,
 } from "../auth.ts";
-import { currentUserEmail, decodeIdTokenClaims } from "../whoami.ts";
+import { currentUserEmail, currentUserSubject, decodeIdTokenClaims } from "../whoami.ts";
 import { env } from "../../../lib/env.ts";
 import { refreshHoldingLock } from "../../../test_support/auth0_child.ts";
 import { fakeFetch, fetchInputUrl } from "../../../test_support/fake_fetch.ts";
@@ -488,5 +488,24 @@ describe("bounded Auth0 answers", () => {
 
         expect(error).toEqual({ type: "token_poll_failed", detail: "the answer of Auth0 is larger than 64.0 KiB (HTTP 200)" });
         expect(polls).toBe(5);
+    });
+});
+
+describe("currentUserSubject", () => {
+    afterEach(() => rmSync(env.authPath, { force: true }));
+
+    test("returns the sub claim from the stored ID token", () => {
+        mkdirSync(dirname(env.authPath), { recursive: true });
+        writeFileSync(env.authPath, JSON.stringify(storedAuth({ idToken: jwtWithPayload(JSON.stringify({ sub: "auth0|user-42", email: "a@b.com" })) })));
+        expect(currentUserSubject()).toBe("auth0|user-42");
+    });
+
+    test("returns null when unauthenticated or when sub is absent or empty", () => {
+        expect(currentUserSubject()).toBeNull();
+        mkdirSync(dirname(env.authPath), { recursive: true });
+        writeFileSync(env.authPath, JSON.stringify(storedAuth({ idToken: jwtWithPayload(JSON.stringify({ email: "a@b.com" })) })));
+        expect(currentUserSubject()).toBeNull();
+        writeFileSync(env.authPath, JSON.stringify(storedAuth({ idToken: jwtWithPayload(JSON.stringify({ sub: "" })) })));
+        expect(currentUserSubject()).toBeNull();
     });
 });

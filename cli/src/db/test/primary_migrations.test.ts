@@ -25,22 +25,33 @@ function tableNames(db: Database): string[] {
 
 describe("runMigrations", () => {
     test("creates the full schema", () => {
-        const tables = tableNames(migratedMemoryDb());
-        for (const table of [
-            "anchors",
-            "projects",
+        const tables = tableNames(migratedMemoryDb())
+            .filter((name) => !name.startsWith("sqlite_"))
+            .sort();
+        expect(tables).toEqual([
+            "_migrations",
             "analyses",
-            "sources",
-            "source_items",
-            "source_item_states",
-            "source_states",
-            "source_reports",
+            "anchors",
             "legacy_input_moves",
             "llm_usage",
-            "_migrations",
-        ]) {
-            expect(tables).toContain(table);
-        }
+            "package_store_flight_subscriptions",
+            "package_store_flights",
+            "pending_store_adds",
+            "picker_pins",
+            "projects",
+            "provenance_chain",
+            "provenance_drops",
+            "provenance_pending_events",
+            "recent_files",
+            "run_seen_baseline",
+            "run_seen_marks",
+            "source_item_states",
+            "source_items",
+            "source_reports",
+            "source_states",
+            "sources",
+            "transfers",
+        ]);
     });
 
     test("a fresh database ends without the chat tables and without analysis_inputs", () => {
@@ -99,7 +110,7 @@ describe("runMigrations", () => {
             .query<{ version: number }, []>("SELECT version FROM _migrations ORDER BY version")
             .all()
             .map((r) => r.version);
-        expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+        expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
     });
 
     test("is idempotent: re-running applies nothing new", () => {
@@ -124,6 +135,8 @@ describe("runMigrations", () => {
             "idx_analyses_anchor",
             "idx_analyses_project_activity",
             "idx_llm_usage_scope",
+            "idx_prov_drops_analysis",
+            "idx_prov_pending_analysis",
             "idx_ps_flight_subs_flight",
             "idx_recent_files_scope",
             "idx_run_seen_marks_analysis",
@@ -216,7 +229,7 @@ describe("migration 2: dropping the chat tables", () => {
             .query<{ version: number }, []>("SELECT version FROM _migrations ORDER BY version")
             .all()
             .map((r) => r.version);
-        expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+        expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
 
         const tables = tableNames(db);
         for (const table of ["sessions", "messages", "parts"]) {
@@ -598,9 +611,331 @@ describe("migration 14 — the shape of the tables", () => {
         expect(triggers).toEqual([
             "trg_analyses_project_insert",
             "trg_analyses_project_update",
+            "trg_prov_chain_insert_order",
+            "trg_prov_chain_no_delete",
+            "trg_prov_chain_no_update",
             "trg_source_items_entry_insert",
             "trg_source_items_entry_update",
             "trg_source_items_tombstone",
         ]);
+    });
+});
+
+describe("migration 15 — provenance chain, pending spool, and drop ledger", () => {
+    function columnsOf(db: Database, table: string): string[] {
+        return db
+            .query<{ name: string }, []>(`PRAGMA table_info(${table})`)
+            .all()
+            .map((c) => c.name);
+    }
+
+    function isWithoutRowid(db: Database, table: string): boolean {
+        return db.query<{ sql: string }, [string]>("SELECT sql FROM sqlite_master WHERE name = ?").get(table)?.sql.includes("WITHOUT ROWID") ?? false;
+    }
+
+    function dbWithTwoAnalyses(): Database {
+        const db = new Database(":memory:");
+        db.run("PRAGMA foreign_keys = ON");
+        runMigrations(db, migrations)._unsafeUnwrap();
+        db.run("INSERT INTO anchors (id, created_at, updated_at, cached_path, marker_written, last_seen) VALUES ('anc', 1, 1, '/x', 1, 1)");
+        db.run("INSERT INTO projects (id, created_at, updated_at, name, description, tags, anchor_id) VALUES ('prj', 1, 1, 'P', NULL, '', 'anc')");
+        db.run("INSERT INTO analyses (id, created_at, updated_at, name, slug, anchor_id, project_id) VALUES ('a1', 1, 1, 'A1', 'a1', 'anc', 'prj')");
+        db.run("INSERT INTO analyses (id, created_at, updated_at, name, slug, anchor_id, project_id) VALUES ('a2', 1, 1, 'A2', 'a2', 'anc', 'prj')");
+        return db;
+    }
+
+    test("the three tables obey house column order, keep their rowid, and cascade from analyses", () => {
+        const db = migratedMemoryDb();
+
+        expect(columnsOf(db, "provenance_chain")).toEqual([
+            "seq",
+            "created_at",
+            "payload_kind",
+            "payload_json",
+            "prev_chain_hash",
+            "chain_hash",
+            "signature",
+            "analysis_id",
+        ]);
+        expect(columnsOf(db, "provenance_pending_events")).toEqual(["id", "created_at", "delta_json", "analysis_id"]);
+        expect(columnsOf(db, "provenance_drops")).toEqual(["id", "created_at", "event_type", "error_message", "event_json", "analysis_id"]);
+
+        for (const table of ["provenance_chain", "provenance_pending_events", "provenance_drops"]) {
+            expect(isWithoutRowid(db, table)).toBe(false);
+            const fks = db
+                .query<{ table: string; from: string; to: string; on_delete: string }, []>(`PRAGMA foreign_key_list(${table})`)
+                .all()
+                .map((f) => ({ table: f.table, from: f.from, to: f.to, on_delete: f.on_delete }));
+            expect(fks).toEqual([{ table: "analyses", from: "analysis_id", to: "id", on_delete: "CASCADE" }]);
+        }
+
+        const chainPk = db
+            .query<{ name: string; pk: number }, []>("PRAGMA table_info(provenance_chain)")
+            .all()
+            .filter((c) => c.pk > 0)
+            .sort((a, b) => a.pk - b.pk)
+            .map((c) => c.name);
+        expect(chainPk).toEqual(["analysis_id", "seq"]);
+        // No extra declared index on provenance_chain: composite PK (analysis_id, seq) leads with analysis_id.
+        const chainDeclaredIndexes = db
+            .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'provenance_chain' AND sql IS NOT NULL")
+            .all();
+        expect(chainDeclaredIndexes).toEqual([]);
+
+        const dropsIndexCols = db
+            .query<{ name: string }, []>("PRAGMA index_info(idx_prov_drops_analysis)")
+            .all()
+            .map((c) => c.name);
+        expect(dropsIndexCols).toEqual(["analysis_id", "created_at", "id"]);
+    });
+
+    test("upgrading from v14 backfills signed analyses into provenance_chain and leaves unsigned legacy rows untouched", () => {
+        const db = new Database(":memory:");
+        db.run("PRAGMA foreign_keys = ON");
+        runMigrations(
+            db,
+            migrations.filter((m) => m.version <= 14),
+        )._unsafeUnwrap();
+        db.run("INSERT INTO anchors (id, created_at, updated_at, cached_path, marker_written, last_seen) VALUES ('anc', 1, 1, '/x', 1, 1)");
+        db.run("INSERT INTO projects (id, created_at, updated_at, name, description, tags, anchor_id) VALUES ('prj', 1, 1, 'P', NULL, '', 'anc')");
+        // Signed analysis with prior prev_chain_hash (multi-flush pre-migration row)
+        db.run(
+            `INSERT INTO analyses (id, created_at, updated_at, name, slug, provenance, provenance_chain_hash, provenance_signature, provenance_prev_chain_hash, anchor_id, project_id, last_activity_at)
+             VALUES ('signed', 10, 200, 'Signed', 'signed', '{"prefix":{}}', 'hash-1', 'sig-1', 'hash-0', 'anc', 'prj', 300)`,
+        );
+        // Unsigned pre-signing legacy row
+        db.run(
+            `INSERT INTO analyses (id, created_at, updated_at, name, slug, provenance, provenance_chain_hash, provenance_signature, provenance_prev_chain_hash, anchor_id, project_id, last_activity_at)
+             VALUES ('unsigned', 10, 250, 'Unsigned', 'unsigned', '{"prefix":{"inflexa":"https://inflexa.ai/prov#"}}', NULL, NULL, NULL, 'anc', 'prj', 350)`,
+        );
+        // Empty analysis (no provenance)
+        db.run(
+            `INSERT INTO analyses (id, created_at, updated_at, name, slug, anchor_id, project_id, last_activity_at)
+             VALUES ('empty', 10, 260, 'Empty', 'empty', 'anc', 'prj', 360)`,
+        );
+        // Degenerate empty-string signature stays in analyses without failing CHECK constraints.
+        db.run(
+            `INSERT INTO analyses (id, created_at, updated_at, name, slug, provenance, provenance_chain_hash, provenance_signature, provenance_prev_chain_hash, anchor_id, project_id, last_activity_at)
+             VALUES ('empty-sig', 10, 270, 'EmptySig', 'empty-sig', '{"prefix":{}}', 'hash-bad', '', NULL, 'anc', 'prj', 370)`,
+        );
+
+        runMigrations(db, migrations)._unsafeUnwrap();
+
+        const chainRows = db
+            .query<
+                {
+                    seq: number;
+                    created_at: number;
+                    payload_kind: string;
+                    payload_json: string;
+                    prev_chain_hash: string | null;
+                    chain_hash: string;
+                    signature: string;
+                    analysis_id: string;
+                },
+                []
+            >("SELECT seq, created_at, payload_kind, payload_json, prev_chain_hash, chain_hash, signature, analysis_id FROM provenance_chain")
+            .all();
+        expect(chainRows).toEqual([
+            {
+                seq: 1,
+                created_at: 200,
+                payload_kind: "legacy_snapshot",
+                payload_json: '{"prefix":{}}',
+                prev_chain_hash: "hash-0",
+                chain_hash: "hash-1",
+                signature: "sig-1",
+                analysis_id: "signed",
+            },
+        ]);
+
+        // Migrated row has its four provenance* columns cleared while keeping timestamps intact.
+        expect(
+            db
+                .query<
+                    {
+                        updated_at: number;
+                        last_activity_at: number;
+                        provenance: string | null;
+                        provenance_chain_hash: string | null;
+                        provenance_signature: string | null;
+                        provenance_prev_chain_hash: string | null;
+                    },
+                    []
+                >(
+                    "SELECT updated_at, last_activity_at, provenance, provenance_chain_hash, provenance_signature, provenance_prev_chain_hash FROM analyses WHERE id = 'signed'",
+                )
+                .get(),
+        ).toEqual({
+            updated_at: 200,
+            last_activity_at: 300,
+            provenance: null,
+            provenance_chain_hash: null,
+            provenance_signature: null,
+            provenance_prev_chain_hash: null,
+        });
+
+        // Unsigned legacy row and degenerate empty-signature row stay untouched in analyses with no provenance_chain row.
+        expect(db.query<{ provenance: string | null }, []>("SELECT provenance FROM analyses WHERE id = 'unsigned'").get()).toEqual({
+            provenance: '{"prefix":{"inflexa":"https://inflexa.ai/prov#"}}',
+        });
+        expect(
+            db
+                .query<{ provenance: string | null; provenance_signature: string | null }, []>(
+                    "SELECT provenance, provenance_signature FROM analyses WHERE id = 'empty-sig'",
+                )
+                .get(),
+        ).toEqual({
+            provenance: '{"prefix":{}}',
+            provenance_signature: "",
+        });
+
+        // Subsequent delta link seq = 2 chains cleanly off the backfilled legacy_snapshot at seq = 1.
+        db.run(
+            `INSERT INTO provenance_chain (seq, created_at, payload_kind, payload_json, prev_chain_hash, chain_hash, signature, analysis_id)
+             VALUES (2, 201, 'delta', '{}', 'hash-1', 'hash-2', 'sig-2', 'signed')`,
+        );
+        expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM provenance_chain WHERE analysis_id = 'signed'").get()?.n).toBe(2);
+    });
+
+    test("CHECK constraints and triggers reject runtime legacy_snapshot, updates, direct deletes, gaps, forks, and duplicate seq", () => {
+        const db = dbWithTwoAnalyses();
+        const insert = (seq: number, kind: string, prevHash: string | null, hash: string, analysisId = "a1"): void => {
+            db.query(
+                `INSERT INTO provenance_chain (seq, created_at, payload_kind, payload_json, prev_chain_hash, chain_hash, signature, analysis_id)
+                 VALUES (?, 100, ?, '{}', ?, ?, 'sig', ?)`,
+            ).run(seq, kind, prevHash, hash, analysisId);
+        };
+
+        // Runtime legacy_snapshot insert refused by trigger.
+        expect(() => insert(1, "legacy_snapshot", null, "h1")).toThrow(expect.objectContaining({ code: "SQLITE_CONSTRAINT_TRIGGER" }));
+        // seq < 1 refused by CHECK.
+        expect(() => insert(0, "delta", null, "h0")).toThrow(expect.objectContaining({ code: "SQLITE_CONSTRAINT_CHECK" }));
+        // seq = 1 with non-null prev_chain_hash refused by trigger.
+        expect(() => insert(1, "delta", "bad-prev", "h1")).toThrow(expect.objectContaining({ code: "SQLITE_CONSTRAINT_TRIGGER" }));
+
+        // Valid genesis link seq = 1 succeeds.
+        insert(1, "delta", null, "h1");
+
+        // Duplicate (analysis_id, seq) at seq = 1 passes trigger and hits PRIMARY KEY.
+        expect(() => insert(1, "delta", null, "h1-dup")).toThrow(expect.objectContaining({ code: "SQLITE_CONSTRAINT_PRIMARYKEY" }));
+
+        // UPDATE refused by trg_prov_chain_no_update.
+        expect(() => db.run("UPDATE provenance_chain SET payload_json = '{\"tampered\":true}' WHERE analysis_id = 'a1' AND seq = 1")).toThrow(
+            expect.objectContaining({ code: "SQLITE_CONSTRAINT_TRIGGER" }),
+        );
+
+        // Direct DELETE while parent analysis exists refused by trg_prov_chain_no_delete.
+        expect(() => db.run("DELETE FROM provenance_chain WHERE analysis_id = 'a1' AND seq = 1")).toThrow(
+            expect.objectContaining({ code: "SQLITE_CONSTRAINT_TRIGGER" }),
+        );
+
+        // Gap (seq = 3 after seq = 1) refused.
+        expect(() => insert(3, "delta", "h1", "h3")).toThrow(expect.objectContaining({ code: "SQLITE_CONSTRAINT_TRIGGER" }));
+        // seq > 1 with NULL prev_chain_hash refused.
+        expect(() => insert(2, "delta", null, "h2")).toThrow(expect.objectContaining({ code: "SQLITE_CONSTRAINT_TRIGGER" }));
+        // Fork (prev_chain_hash mismatch) refused.
+        expect(() => insert(2, "delta", "wrong-hash", "h2")).toThrow(expect.objectContaining({ code: "SQLITE_CONSTRAINT_TRIGGER" }));
+
+        // Valid seq = 2 succeeds; duplicate seq = 2 hits PRIMARY KEY (allowing cross-process retry classification).
+        insert(2, "delta", "h1", "h2");
+        expect(() => insert(2, "delta", "h1", "h2-race")).toThrow(expect.objectContaining({ code: "SQLITE_CONSTRAINT_PRIMARYKEY" }));
+    });
+
+    test("CHECK constraints reject non-integer seq and empty strings across provenance_chain, provenance_pending_events, and provenance_drops", () => {
+        const db = dbWithTwoAnalyses();
+
+        // Non-integer and non-positive seq values fail CHECK (not trigger).
+        for (const badSeq of [0, -1, 1.5, "abc"]) {
+            expect(() =>
+                db
+                    .query(
+                        `INSERT INTO provenance_chain (seq, created_at, payload_kind, payload_json, prev_chain_hash, chain_hash, signature, analysis_id)
+                         VALUES (?, 100, 'delta', '{}', NULL, 'h1', 'sig', 'a1')`,
+                    )
+                    .run(badSeq),
+            ).toThrow(expect.objectContaining({ code: "SQLITE_CONSTRAINT_CHECK" }));
+        }
+
+        // Empty payload_json, prev_chain_hash, chain_hash, and signature fail CHECK on provenance_chain.
+        expect(() =>
+            db.run(
+                `INSERT INTO provenance_chain (seq, created_at, payload_kind, payload_json, prev_chain_hash, chain_hash, signature, analysis_id)
+                 VALUES (1, 100, 'delta', '', NULL, 'h1', 'sig', 'a1')`,
+            ),
+        ).toThrow(expect.objectContaining({ code: "SQLITE_CONSTRAINT_CHECK" }));
+        expect(() =>
+            db.run(
+                `INSERT INTO provenance_chain (seq, created_at, payload_kind, payload_json, prev_chain_hash, chain_hash, signature, analysis_id)
+                 VALUES (1, 100, 'delta', '{}', '', 'h1', 'sig', 'a1')`,
+            ),
+        ).toThrow(expect.objectContaining({ code: "SQLITE_CONSTRAINT_CHECK" }));
+        expect(() =>
+            db.run(
+                `INSERT INTO provenance_chain (seq, created_at, payload_kind, payload_json, prev_chain_hash, chain_hash, signature, analysis_id)
+                 VALUES (1, 100, 'delta', '{}', NULL, '', 'sig', 'a1')`,
+            ),
+        ).toThrow(expect.objectContaining({ code: "SQLITE_CONSTRAINT_CHECK" }));
+        expect(() =>
+            db.run(
+                `INSERT INTO provenance_chain (seq, created_at, payload_kind, payload_json, prev_chain_hash, chain_hash, signature, analysis_id)
+                 VALUES (1, 100, 'delta', '{}', NULL, 'h1', '', 'a1')`,
+            ),
+        ).toThrow(expect.objectContaining({ code: "SQLITE_CONSTRAINT_CHECK" }));
+
+        db.run(
+            `INSERT INTO provenance_chain (seq, created_at, payload_kind, payload_json, prev_chain_hash, chain_hash, signature, analysis_id)
+             VALUES (1, 100, 'delta', '{}', NULL, 'h1', 'sig', 'a1')`,
+        );
+        expect(() =>
+            db.run(
+                `INSERT INTO provenance_chain (seq, created_at, payload_kind, payload_json, prev_chain_hash, chain_hash, signature, analysis_id)
+                 VALUES (2, 101, 'delta', '{}', '', 'h2', 'sig2', 'a1')`,
+            ),
+        ).toThrow(expect.objectContaining({ code: "SQLITE_CONSTRAINT_CHECK" }));
+
+        // Empty delta_json fails CHECK on provenance_pending_events.
+        expect(() => db.run("INSERT INTO provenance_pending_events (created_at, delta_json, analysis_id) VALUES (10, '', 'a1')")).toThrow(
+            expect.objectContaining({ code: "SQLITE_CONSTRAINT_CHECK" }),
+        );
+
+        // Empty id, event_type, error_message, and event_json fail CHECK on provenance_drops.
+        expect(() =>
+            db.run("INSERT INTO provenance_drops (id, created_at, event_type, error_message, event_json, analysis_id) VALUES ('', 10, 'e', 'm', '{}', 'a1')"),
+        ).toThrow(expect.objectContaining({ code: "SQLITE_CONSTRAINT_CHECK" }));
+        expect(() =>
+            db.run("INSERT INTO provenance_drops (id, created_at, event_type, error_message, event_json, analysis_id) VALUES ('d1', 10, '', 'm', '{}', 'a1')"),
+        ).toThrow(expect.objectContaining({ code: "SQLITE_CONSTRAINT_CHECK" }));
+        expect(() =>
+            db.run("INSERT INTO provenance_drops (id, created_at, event_type, error_message, event_json, analysis_id) VALUES ('d2', 10, 'e', '', '{}', 'a1')"),
+        ).toThrow(expect.objectContaining({ code: "SQLITE_CONSTRAINT_CHECK" }));
+        expect(() =>
+            db.run("INSERT INTO provenance_drops (id, created_at, event_type, error_message, event_json, analysis_id) VALUES ('d3', 10, 'e', 'm', '', 'a1')"),
+        ).toThrow(expect.objectContaining({ code: "SQLITE_CONSTRAINT_CHECK" }));
+    });
+
+    test("DELETE FROM analyses cascades cleanly across provenance_chain, provenance_pending_events, and provenance_drops", () => {
+        const db = dbWithTwoAnalyses();
+        for (const id of ["a1", "a2"]) {
+            db.query(
+                `INSERT INTO provenance_chain (seq, created_at, payload_kind, payload_json, prev_chain_hash, chain_hash, signature, analysis_id)
+                 VALUES (1, 10, 'delta', '{}', NULL, 'h1', 's1', ?)`,
+            ).run(id);
+            db.query(
+                `INSERT INTO provenance_chain (seq, created_at, payload_kind, payload_json, prev_chain_hash, chain_hash, signature, analysis_id)
+                 VALUES (2, 11, 'delta', '{}', 'h1', 'h2', 's2', ?)`,
+            ).run(id);
+            db.query("INSERT INTO provenance_pending_events (created_at, delta_json, analysis_id) VALUES (12, '{}', ?)").run(id);
+            db.query(
+                "INSERT INTO provenance_drops (id, created_at, event_type, error_message, event_json, analysis_id) VALUES (?, 13, 'x', 'boom', '{}', ?)",
+            ).run(`drop-${id}`, id);
+        }
+
+        db.run("DELETE FROM analyses WHERE id = 'a1'");
+
+        expect(db.query<{ analysis_id: string }, []>("SELECT DISTINCT analysis_id FROM provenance_chain").all()).toEqual([{ analysis_id: "a2" }]);
+        expect(db.query<{ analysis_id: string }, []>("SELECT DISTINCT analysis_id FROM provenance_pending_events").all()).toEqual([{ analysis_id: "a2" }]);
+        expect(db.query<{ analysis_id: string }, []>("SELECT DISTINCT analysis_id FROM provenance_drops").all()).toEqual([{ analysis_id: "a2" }]);
+        expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM provenance_chain WHERE analysis_id = 'a1'").get()?.n).toBe(0);
     });
 });

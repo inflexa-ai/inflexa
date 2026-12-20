@@ -3,11 +3,10 @@ import type { BuiltinProvFormat } from "@inflexa-ai/tsprov";
 import { deidentifyProvDocument, PROV_UNIFY_OPTIONS, type DeidentifyProvError, type ProvAttestation, type ProvSigningError } from "@inflexa-ai/prov-kernel";
 import { errAsync, ok, okAsync, ResultAsync, type Result } from "neverthrow";
 
-import type { DbError } from "../../db/errors.ts";
 import { mkdirResultAsync, writeFileResultAsync, type FsError } from "../../lib/fs.ts";
 import type { Analysis } from "../../types/analysis.ts";
 import { resolveOutputDir, type WorkspaceError } from "../analysis/output.ts";
-import { provModel, provSubject, serializeProvenance } from "./document.ts";
+import { provModel, provSubject, serializeVerifiedProvenance, type ProvDocumentReadError } from "./document.ts";
 import { buildAttestation } from "./verify.ts";
 
 // The export lives in the `prov` module. Its one cross-module import is `analysis/output.ts` for the
@@ -17,7 +16,11 @@ import { buildAttestation } from "./verify.ts";
 /** Why an export wrote nothing, or wrote the document without its attestation. */
 export type ExportProvenanceError =
     | { type: "output_dir"; error: WorkspaceError }
-    | { type: "serialize"; error: DbError }
+    /** Stored provenance is corrupt, quarantined, or rolled back; nothing was written. */
+    | { type: "corrupt"; detail: string; cause?: unknown }
+    /** Unsealed pending provenance events remain after flush; nothing was written. */
+    | { type: "unsealed"; pendingCount: number; detail: string }
+    | { type: "serialize"; cause: unknown }
     /** De-identification failed before signing, thus nothing was written. */
     | { type: "deidentify"; error: DeidentifyProvError }
     /** No signing key: provenance is never exported unsigned, thus nothing was written. */
@@ -41,12 +44,34 @@ export type ExportProvenanceMode = {
 export type ExportProvenanceOpts = {
     /** The default destination folder: the live workspace root of the analysis. */
     readonly resolveOutputDir: typeof resolveOutputDir;
-    readonly serializeProvenance: typeof serializeProvenance;
+    readonly serializeProvenance: (
+        analysis: Analysis,
+        format: BuiltinProvFormat,
+    ) => Result<string, ProvDocumentReadError> | Promise<Result<string, ProvDocumentReadError>>;
     readonly buildAttestation: typeof buildAttestation;
 };
 
 /** The production {@link ExportProvenanceOpts}. */
-export const DEFAULT_EXPORT_PROVENANCE_OPTS: ExportProvenanceOpts = { resolveOutputDir, serializeProvenance, buildAttestation };
+export const DEFAULT_EXPORT_PROVENANCE_OPTS: ExportProvenanceOpts = {
+    resolveOutputDir,
+    serializeProvenance: serializeVerifiedProvenance,
+    buildAttestation,
+};
+
+function mapReadError(error: ProvDocumentReadError): ExportProvenanceError {
+    switch (error.type) {
+        case "corrupt":
+            return { type: "corrupt", detail: error.detail, cause: error.cause };
+        case "unsealed":
+            return { type: "unsealed", pendingCount: error.pendingCount, detail: error.detail };
+        case "storage":
+            return { type: "serialize", cause: error.cause };
+        default: {
+            const exhaustive: never = error;
+            throw new Error(`unhandled prov read error: ${String(exhaustive)}`);
+        }
+    }
+}
 
 /**
  * Serialize the provenance of `analysis` to `output`, or to `provenance.<format>` in its output folder,
@@ -94,14 +119,15 @@ function serializeForExport(
     format: BuiltinProvFormat,
     opts: ExportProvenanceOpts,
     mode: ExportProvenanceMode,
-): Result<string, ExportProvenanceError> {
+): ResultAsync<string, ExportProvenanceError> {
     if (mode.deidentify !== true) {
-        return opts.serializeProvenance(analysis, format).mapErr((error): ExportProvenanceError => ({ type: "serialize", error }));
+        return ResultAsync.fromSafePromise(Promise.resolve(opts.serializeProvenance(analysis, format))).andThen((res) =>
+            res.isOk() ? okAsync(res.value) : errAsync(mapReadError(res.error)),
+        );
     }
     const deidOpts = mode.opaqueActorId === undefined ? {} : { opaqueActorId: mode.opaqueActorId };
-    return opts
-        .serializeProvenance(analysis, "json")
-        .mapErr((error): ExportProvenanceError => ({ type: "serialize", error }))
+    return ResultAsync.fromSafePromise(Promise.resolve(opts.serializeProvenance(analysis, "json")))
+        .andThen((res) => (res.isOk() ? okAsync(res.value) : errAsync(mapReadError(res.error))))
         .andThen((rawJson) => deidentifyProvDocument(rawJson, deidOpts).mapErr((error): ExportProvenanceError => ({ type: "deidentify", error })))
         .andThen((deidJson): Result<string, ExportProvenanceError> => {
             if (format === "json") return ok(deidJson);
@@ -109,8 +135,9 @@ function serializeForExport(
                 .loadDocument(provSubject(analysis), deidJson)
                 .map((doc) => doc.unified(PROV_UNIFY_OPTIONS).serialize(format))
                 .mapErr((e): ExportProvenanceError => ({
-                    type: "serialize",
-                    error: { type: "query_failed", op: "exportProvenance:deidentifyProvn", cause: e.cause },
+                    type: "corrupt",
+                    detail: "de-identified PROV-JSON could not be serialized to target format",
+                    cause: e.cause,
                 }));
         });
 }

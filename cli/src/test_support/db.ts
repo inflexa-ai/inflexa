@@ -19,10 +19,14 @@ export function resetDb(): void {
     // sandbox. assertTestSandbox is the ONE authorization shared by every destructive env-path op in
     // the suite — the full data-loss WHY lives in src/test_support/sandbox.ts.
     assertTestSandbox(env.dbPath);
+    assertTestSandbox(env.provChainHeadsPath);
 
     closeDb();
     for (const suffix of ["", "-wal", "-shm"]) {
         rmSync(env.dbPath + suffix, { force: true });
+    }
+    for (const suffix of ["", ".lock"]) {
+        rmSync(env.provChainHeadsPath + suffix, { force: true });
     }
 }
 

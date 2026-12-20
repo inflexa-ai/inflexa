@@ -81,7 +81,11 @@ type Recorder = {
     insertRun: number;
     authorize: number;
     revoke: number;
+    saveIntent: number;
+    deleteIntent: number;
+    abortIntent: { runId: string; error: string }[];
     launch: number;
+    order: string[];
     updateRunStatus: Array<{ runId: string; status: RunStatus; error: string }>;
     launched: { input: ExecuteAnalysisInput; runId: string } | null;
 };
@@ -100,10 +104,24 @@ function makeSeams(
         insertThrows?: Error;
         insertErr?: boolean;
         authorizeRefusal?: string;
+        saveIntentErr?: boolean;
+        abortIntentResult?: "ok_true" | "ok_false" | "err";
         launchThrows?: Error;
     } = {},
 ): { seams: RunTriggerSeams; rec: Recorder } {
-    const rec: Recorder = { queryActiveRun: 0, insertRun: 0, authorize: 0, revoke: 0, launch: 0, updateRunStatus: [], launched: null };
+    const rec: Recorder = {
+        queryActiveRun: 0,
+        insertRun: 0,
+        authorize: 0,
+        revoke: 0,
+        saveIntent: 0,
+        deleteIntent: 0,
+        abortIntent: [],
+        launch: 0,
+        order: [],
+        updateRunStatus: [],
+        launched: null,
+    };
     const activeQueue = [...(behavior.activeRuns ?? [])];
     const seams: RunTriggerSeams = {
         queryActiveRun: () => {
@@ -112,6 +130,7 @@ function makeSeams(
         },
         insertRun: () => {
             rec.insertRun++;
+            rec.order.push("insertRun");
             if (behavior.insertThrows !== undefined) throw behavior.insertThrows;
             if (behavior.insertErr) return errAsync(DB_ERROR);
             return okAsync(undefined);
@@ -123,6 +142,7 @@ function makeSeams(
         runAuthorizer: {
             authorize: () => {
                 rec.authorize++;
+                rec.order.push("authorize");
                 if (behavior.authorizeRefusal !== undefined) return errAsync({ reason: behavior.authorizeRefusal, suspend: false });
                 return okAsync(RUN_SESSION);
             },
@@ -134,9 +154,28 @@ function makeSeams(
             suspend: () => okAsync(undefined),
             renew: () => okAsync(undefined),
         },
+        saveRunLaunchIntent: () => {
+            rec.saveIntent++;
+            rec.order.push("saveIntent");
+            if (behavior.saveIntentErr) return errAsync(DB_ERROR);
+            return okAsync(undefined);
+        },
+        deleteRunLaunchIntent: () => {
+            rec.deleteIntent++;
+            rec.order.push("deleteIntent");
+            return okAsync(undefined);
+        },
+        abortRunLaunchIntent: (runId, error) => {
+            rec.abortIntent.push({ runId, error });
+            rec.order.push("abortIntent");
+            if (behavior.abortIntentResult === "err") return errAsync(DB_ERROR);
+            if (behavior.abortIntentResult === "ok_false") return okAsync(false);
+            return okAsync(true);
+        },
         launch: (input, runId) =>
             Promise.try(() => {
                 rec.launch++;
+                rec.order.push("launch");
                 if (behavior.launchThrows !== undefined) throw behavior.launchThrows;
                 rec.launched = { input, runId };
             }),
@@ -221,25 +260,55 @@ describe("triggerAnalysisRun — post-reserve failures release the slot", () => 
         expect(rec.launch).toBe(0);
     });
 
-    test("launch failure revokes the authorization and marks the reserved row failed", async () => {
+    test("launch-intent save failure revokes authorization, marks the run failed, and skips launch", async () => {
+        const { seams, rec } = makeSeams({ saveIntentErr: true });
+
+        const e = (await triggerAnalysisRun(seams, PARAMS))._unsafeUnwrapErr();
+
+        expect(e.type).toBe("launch_failed");
+        if (e.type === "launch_failed") expect(e.runId).toBe("run-fixed");
+        expect(rec.saveIntent).toBe(1);
+        expect(rec.launch).toBe(0);
+        expect(rec.deleteIntent).toBe(0);
+        expect(rec.revoke).toBe(1);
+        expect(rec.updateRunStatus).toEqual([{ runId: "run-fixed", status: "failed", error: "workflow start failed" }]);
+    });
+
+    test("launch failure atomically aborts intent + run before revoking authorization", async () => {
         const { seams, rec } = makeSeams({ launchThrows: new Error("dbos down") });
 
         const e = (await triggerAnalysisRun(seams, PARAMS))._unsafeUnwrapErr();
 
         expect(e.type).toBe("launch_failed");
         if (e.type === "launch_failed") expect(e.runId).toBe("run-fixed");
+        expect(rec.saveIntent).toBe(1);
+        expect(rec.deleteIntent).toBe(0);
+        expect(rec.abortIntent).toEqual([{ runId: "run-fixed", error: "workflow start failed" }]);
         expect(rec.revoke).toBe(1);
-        expect(rec.updateRunStatus).toEqual([{ runId: "run-fixed", status: "failed", error: "workflow start failed" }]);
+        expect(rec.order).toEqual(["insertRun", "authorize", "saveIntent", "launch", "abortIntent"]);
+    });
+
+    test("launch failure skips revoke when abortRunLaunchIntent fails or returns false (DB-06)", async () => {
+        const errCase = makeSeams({ launchThrows: new Error("pg down"), abortIntentResult: "err" });
+        expect((await triggerAnalysisRun(errCase.seams, PARAMS))._unsafeUnwrapErr().type).toBe("launch_failed");
+        expect(errCase.rec.abortIntent).toHaveLength(1);
+        expect(errCase.rec.revoke).toBe(0);
+
+        const falseCase = makeSeams({ launchThrows: new Error("timeout after start"), abortIntentResult: "ok_false" });
+        expect((await triggerAnalysisRun(falseCase.seams, PARAMS))._unsafeUnwrapErr().type).toBe("launch_failed");
+        expect(falseCase.rec.abortIntent).toHaveLength(1);
+        expect(falseCase.rec.revoke).toBe(0);
     });
 });
 
 describe("triggerAnalysisRun — happy path", () => {
-    test("launches under workflowId = runId with a correctly-shaped input", async () => {
+    test("persists launch intent before launch, deletes it after launch, and passes a correctly-shaped input", async () => {
         const { seams, rec } = makeSeams();
 
         const out = (await triggerAnalysisRun(seams, PARAMS))._unsafeUnwrap();
 
         expect(out).toEqual({ kind: "started", runId: "run-fixed" });
+        expect(rec.order).toEqual(["insertRun", "authorize", "saveIntent", "launch", "deleteIntent"]);
         expect(rec.launched?.runId).toBe("run-fixed");
 
         const input = rec.launched?.input;

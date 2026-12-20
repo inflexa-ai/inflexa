@@ -173,12 +173,12 @@ export function testStepSetup(over: Partial<StepSetupSnapshot> = {}): StepSetupS
 
 /** The setup of a run of a test: one step setup for each agent id, and the built-in run agent. */
 export function testRunSetup(agentIds: readonly string[] = ["analyst"]): RunSetupSnapshot {
-    const step = testStepSetup();
+    const { templates, ...agent } = testStepSetup();
     const runner = builtinOfRole("run");
     return {
-        agents: Object.fromEntries(agentIds.map((id) => [id, { ...step, identity: { ...step.identity, id } }])),
-        runAgent: { identity: agentIdentityOf(runner), attachments: runner.attachments, skills: {}, model: step.model },
-        templates: {},
+        agents: Object.fromEntries(agentIds.map((id) => [id, { ...agent, identity: { ...agent.identity, id } }])),
+        runAgent: { identity: agentIdentityOf(runner), attachments: runner.attachments, skills: {}, model: agent.model },
+        templates,
     };
 }
 

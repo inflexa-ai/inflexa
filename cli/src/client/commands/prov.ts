@@ -5,7 +5,7 @@ import { formatVerifyResult } from "@inflexa-ai/prov-kernel";
 import type { ProvExportFormat } from "../../api/provenance.ts";
 import { fail } from "../../lib/cli.ts";
 import { describeClientError, DEFAULT_CLIENT_OPTS, type ClientOpts } from "../api.ts";
-import { createProvenanceExport, fetchLineage, fetchProvenanceVerification } from "../provenance.ts";
+import { createProvenanceExport, fetchLineage, fetchProvenanceRuns, fetchProvenanceRunSummary, fetchProvenanceVerification } from "../provenance.ts";
 
 /** The analysis that a provenance command acts on: the id for the route, the name for the output. */
 export type ProvAnalysis = { id: string; name: string };
@@ -48,7 +48,9 @@ export async function provVerify(analysis: ProvAnalysis, opts: ClientOpts = DEFA
         (e) => fail(describeClientError(e)),
     );
     console.log(formatVerifyResult(result));
-    if (result.status === "tampered" || result.status === "verify-error") process.exitCode = 1;
+    if (result.status === "tampered" || result.status === "incomplete" || result.status === "untrusted-key" || result.status === "verify-error") {
+        process.exitCode = 1;
+    }
 }
 
 /**
@@ -73,4 +75,49 @@ export async function provLineage(
         (e) => fail(describeClientError(e)),
     );
     console.log(view.format === "json" ? JSON.stringify(view.lineage, null, 2) : view.text);
+}
+
+/**
+ * `inflexa prov run <analysis> [runId] [--format tree|json|dot|mermaid]` — when `runId` is omitted,
+ * lists the runs recorded in the analysis's provenance document; when supplied, prints the isolated
+ * run summary in the requested format.
+ */
+export async function provRun(
+    analysis: ProvAnalysis,
+    runId: string | undefined,
+    flags: { format?: string },
+    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): Promise<void> {
+    if (runId === undefined) {
+        const format = (flags.format ?? "tree").toLowerCase();
+        if (format !== "tree" && format !== "json") {
+            fail(`Unknown format "${flags.format ?? format}" for listing runs. Use "tree" or "json" (or pass a <runId> for "dot" or "mermaid").`);
+        }
+        const listed = (await fetchProvenanceRuns(analysis.id, opts)).match(
+            (v) => v,
+            (e) => fail(describeClientError(e)),
+        );
+        if (format === "json") {
+            console.log(JSON.stringify(listed, null, 2));
+            return;
+        }
+        if (listed.runs.length === 0) {
+            console.log(`No runs recorded in the provenance of "${analysis.name}".`);
+            return;
+        }
+        for (const run of listed.runs) {
+            const bits = [run.runId];
+            if (run.status !== undefined) bits.push(`[${run.status}]`);
+            if (run.startedAt !== undefined) bits.push(`started ${run.startedAt}`);
+            if (run.durationMs !== undefined) bits.push(`(${run.durationMs}ms)`);
+            if (run.planSummary !== undefined) bits.push(`— ${run.planSummary}`);
+            console.log(bits.join("  "));
+        }
+        return;
+    }
+    const view = (await fetchProvenanceRunSummary(analysis.id, runId, flags.format, opts)).match(
+        (v) => v,
+        (e) => fail(describeClientError(e)),
+    );
+    console.log(view.format === "json" ? JSON.stringify(view.summary, null, 2) : view.text);
 }

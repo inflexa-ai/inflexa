@@ -6,43 +6,161 @@ import {
     createKeypairSigner,
     formatPhiAuditReport,
     formatVerifyResult,
-    verifyProvenance,
+    mergeProvChunks,
+    verifyProvenanceChain,
     type ProvAttestation,
+    type ProvChainLink,
     type ProvSigningError,
 } from "@inflexa-ai/prov-kernel";
 import type { VerifyResult } from "../../types/prov.ts";
-import { getAnalysisIntegrity } from "../../db/primary_query.ts";
+import { getAnalysisVerificationSnapshot } from "../../db/primary_query.ts";
+import { describeCause } from "../../lib/cause.ts";
 import { readFileResult } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
-import { loadOrGenerateKeypair, loadPublicKey } from "./signing.ts";
 import { fail } from "../../lib/cli.ts";
-import { verifyExportFile } from "./verify_file.ts";
+import { checkLegacyProvenanceConsistency } from "./document.ts";
+import { readChainHeadAnchor, type ChainHeadAnchorError } from "./head_anchor.ts";
+import { loadOrGenerateKeypair, loadPublicKey } from "./signing.ts";
+import { verifyExportFile, type VerifyExportFileOptions } from "./verify_file.ts";
 
-// The cli's verification surface: the storage reads (DB integrity columns, the key file) and the
-// command wiring around `@inflexa-ai/prov-kernel`'s verify/attestation primitives. The read of an
-// exported file and its `.sig.json` is in `verify_file.ts`, because the TUI client runs it too. The
-// verification logic and the attestation schema are the kernel's.
+// The cli's verification surface: storage reads (append-only `provenance_chain`, pending spool,
+// drop ledger, external head anchor, local signing key) and command wiring around
+// `@inflexa-ai/prov-kernel`'s verify/attestation primitives. Standalone export verification lives
+// in `verify_file.ts` so the TUI client can import it without crossing the client/server boundary.
 
 const log = getLogger("prov:verify");
 
+function describeAnchorError(error: ChainHeadAnchorError): string {
+    switch (error.type) {
+        case "anchor_corrupt":
+            return `external chain-head anchor at ${error.path} is corrupt: ${error.detail}`;
+        case "anchor_rollback":
+            return `chain rollback detected: anchor expects seq >= ${error.anchorSeq}, found ${error.actualSeq}`;
+        case "anchor_fork":
+            return `chain fork detected at seq ${error.seq}`;
+        case "lock_timed_out":
+            return `timed out waiting for chain-head anchor lock at ${error.path}`;
+        case "io_failed":
+            return `could not read external chain-head anchor at ${error.path}: ${describeCause(error.cause)}`;
+        default: {
+            const exhaustive: never = error;
+            throw new Error(`unhandled chain-head anchor error: ${String(exhaustive)}`);
+        }
+    }
+}
+
 /**
- * Verify an analysis's stored provenance from its DB integrity columns: load the integrity data,
- * load the public key, and run the kernel's chained verification. Returns `null` when the analysis row
- * does not exist, or when its integrity columns cannot be read. The route `GET {A}/provenance/verify`
- * serves it to the `prov verify` command and to the TUI palette command.
+ * Verify an analysis's full provenance chain from genesis (`seq = 1`) to tip against the local
+ * Ed25519 public key and the external monotonic head anchor (`prov_chain_heads.json`), plus
+ * unsealed pending-spool and dropped-event ledgers.
+ *
+ * Writer commits SQLite first and updates `prov_chain_heads.json` second, so this reader ALWAYS
+ * reads `prov_chain_heads.json` FIRST and then reads all SQLite provenance tables inside ONE
+ * `BEGIN` read transaction (`getAnalysisVerificationSnapshot`), guaranteeing zero torn reads and
+ * zero false-positive rollback verdicts under concurrent flushes.
+ *
+ * Precedence:
+ * 1. Corrupt/unreadable external anchor → `verify-error`; unknown analysis row → `null`.
+ * 2. Inconsistent legacy `analyses.provenance*` columns → `tampered`.
+ * 3. Full genesis-to-tip chain + external anchor verification → `tampered` / `no-key` / `verify-error`
+ *    (crypto tampering and rollback/fork checks always run BEFORE `no-key` and take precedence over
+ *    `incomplete` or unsealed pending rows; a corrupt local `prov_key.json` fails closed as
+ *    `verify-error`, never degrading to `no-key`).
+ * 4. Stored chunk parseability check via `mergeProvChunks` → `tampered` if corrupt.
+ * 5. Remaining unsealed rows in `provenance_pending_events` → `verify-error` (fail closed).
+ * 6. Recorded rows in `provenance_drops` → `incomplete` with `droppedCount`.
+ * 7. Otherwise `valid` (or `unsigned` / `empty` when no chain links exist).
  */
 export async function verifyAnalysisIntegrity(analysisId: string): Promise<VerifyResult | null> {
-    const integrity = getAnalysisIntegrity(analysisId).match(
-        (i) => i,
-        (e) => {
-            log.error({ analysisId, err: e.type, cause: e.cause }, "failed to read integrity columns");
-            return null;
-        },
-    );
-    if (!integrity) return null;
+    const anchorResult = readChainHeadAnchor(analysisId);
+    if (anchorResult.isErr()) {
+        log.error({ analysisId, err: anchorResult.error }, "failed to read external chain-head anchor");
+        return { status: "verify-error", detail: describeAnchorError(anchorResult.error) };
+    }
+    const anchor = anchorResult.value;
 
-    const publicKey = await loadPublicKey();
-    return verifyProvenance(integrity.provenance, integrity.prevChainHash, integrity.chainHash, integrity.signature, publicKey);
+    const snapshotResult = getAnalysisVerificationSnapshot(analysisId);
+    if (snapshotResult.isErr()) {
+        log.error({ analysisId, err: snapshotResult.error.type, cause: snapshotResult.error.cause }, "failed to read provenance verification snapshot");
+        return { status: "verify-error", detail: `failed to read provenance snapshot (${snapshotResult.error.type})` };
+    }
+    const snapshot = snapshotResult.value;
+    if (snapshot === null) return null;
+
+    const { links, pendingCount, droppedCount } = snapshot;
+
+    const legacyInconsistency = checkLegacyProvenanceConsistency(snapshot);
+    if (legacyInconsistency !== null) {
+        return { status: "tampered", detail: legacyInconsistency };
+    }
+
+    if (links.length === 0) {
+        if (anchor !== null) {
+            return verifyProvenanceChain([], null, { anchor });
+        }
+        if (snapshot.legacyProvenance !== null) {
+            const parsed = mergeProvChunks([snapshot.legacyProvenance]);
+            if (parsed.isErr()) {
+                return { status: "tampered", detail: "stored unsigned legacy PROV-JSON is corrupt" };
+            }
+            if (pendingCount > 0) {
+                return { status: "verify-error", detail: `${pendingCount} unsealed provenance event(s) remain in provenance_pending_events` };
+            }
+            if (droppedCount > 0) {
+                return { status: "incomplete", droppedCount, detail: `${droppedCount} provenance event(s) failed to record` };
+            }
+            return { status: "unsigned" };
+        }
+        if (pendingCount > 0) {
+            return { status: "verify-error", detail: `${pendingCount} unsealed provenance event(s) remain in provenance_pending_events` };
+        }
+        if (droppedCount > 0) {
+            return { status: "incomplete", droppedCount, detail: `${droppedCount} provenance event(s) failed to record` };
+        }
+        return { status: "empty" };
+    }
+
+    const kernelLinks: ProvChainLink[] = links.map((row) => ({
+        seq: row.seq,
+        payloadKind: row.payloadKind,
+        payloadJson: row.payloadJson,
+        prevChainHash: row.prevChainHash,
+        chainHash: row.chainHash,
+        signature: row.signature,
+    }));
+
+    const publicKeyResult = await loadPublicKey();
+    if (publicKeyResult.isErr()) {
+        // Check structural/hash/anchor integrity AND stored PROV-JSON parseability even if the key
+        // file is corrupt so tampering always takes precedence, then fail closed with `verify-error`
+        // rather than degrading to `no-key`.
+        const structural = await verifyProvenanceChain(kernelLinks, null, anchor !== null ? { anchor } : undefined);
+        if (structural.status === "tampered") return structural;
+        const materialized = mergeProvChunks(links.map((row) => row.payloadJson));
+        if (materialized.isErr()) {
+            return { status: "tampered", detail: "stored PROV-JSON chunk in provenance_chain is corrupt" };
+        }
+        return {
+            status: "verify-error",
+            detail: `local provenance signing keypair is corrupt (${publicKeyResult.error.type})`,
+        };
+    }
+
+    const chainResult = await verifyProvenanceChain(kernelLinks, publicKeyResult.value, anchor !== null ? { anchor } : undefined);
+    if (chainResult.status !== "valid" && chainResult.status !== "no-key") return chainResult;
+
+    const materialized = mergeProvChunks(links.map((row) => row.payloadJson));
+    if (materialized.isErr()) {
+        return { status: "tampered", detail: "stored PROV-JSON chunk in provenance_chain is corrupt" };
+    }
+
+    if (pendingCount > 0) {
+        return { status: "verify-error", detail: `${pendingCount} unsealed provenance event(s) remain in provenance_pending_events` };
+    }
+    if (droppedCount > 0) {
+        return { status: "incomplete", droppedCount, detail: `${droppedCount} provenance event(s) failed to record` };
+    }
+    return chainResult;
 }
 
 /**
@@ -57,21 +175,37 @@ export async function buildAttestation(provJson: string): Promise<Result<ProvAtt
 }
 
 /**
- * CLI action for `inflexa prov verify-file <path>`: verify an exported provenance file against
- * its `.sig.json` attestation. No database or analysis row needed — a colleague who receives the
- * exported files can run this to confirm integrity.
+ * CLI action for `inflexa prov verify-file <path> [--key <file|fingerprint>] [--allow-untrusted]`:
+ * verify an exported provenance file against its `.sig.json` attestation and origin trust pins.
+ * No database or analysis row needed — a colleague who receives the exported files can run this.
  */
-export async function runVerifyFile(path: string): Promise<void> {
+export async function runVerifyFile(path: string, options: VerifyExportFileOptions = {}): Promise<void> {
     if (!existsSync(path)) fail(`File not found: ${path}`);
+    if (options.key !== undefined && options.allowUntrusted === true) {
+        fail("Cannot combine --key with --allow-untrusted; choose either explicit key pinning or --allow-untrusted.");
+    }
 
-    const result = await verifyExportFile(path);
+    const result = await verifyExportFile(path, options);
     if (!result) {
         console.log("No attestation found: the provenance file cannot be verified without a .sig.json attestation.");
+        process.exitCode = 1;
         return;
     }
     console.log(formatVerifyResult(result));
-    if (result.status === "tampered" || result.status === "invalid-attestation" || result.status === "invalid-key" || result.status === "verify-error")
+    if (result.status === "untrusted-key") {
+        console.log(`To pin this signer key, run:\n  inflexa prov key trust <name> ${result.actualFingerprint}`);
+        console.log("To verify cryptographic integrity without origin pinning, re-run with --allow-untrusted.");
+    }
+    if (
+        result.status === "tampered" ||
+        result.status === "untrusted-key" ||
+        result.status === "incomplete" ||
+        result.status === "invalid-attestation" ||
+        result.status === "invalid-key" ||
+        result.status === "verify-error"
+    ) {
         process.exitCode = 1;
+    }
 }
 
 /**

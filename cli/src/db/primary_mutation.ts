@@ -980,27 +980,117 @@ export function upsertLlmUsage(entry: LlmUsageEntry): Result<void, DbError> {
 // --- Data model: provenance ---
 
 /**
- * Persists the PROV-JSON serialization of an analysis's provenance document and its integrity
- * columns. All three are required — unsigned provenance is never written (the signing key is
- * generated on first use, so absence is a hard fault, not a graceful-degradation case). The
- * UPDATE atomically rotates the chain: the current `provenance_chain_hash` becomes
- * `provenance_prev_chain_hash` before the new values land, so the verifier can always recompute
- * `chainHash = SHA-256(prevChainHash || provJson)` from stored data alone. Deliberately does NOT
- * bump `updated_at`: provenance is recorded metadata flushed asynchronously, not a user data-edit
- * — the same reasoning as `touchAnchor` leaving `updatedAt` alone. Returns rows changed.
+ * Synchronously spools one single-event PROV-JSON delta into `provenance_pending_events`,
+ * returning its strictly monotonic autoincrement id.
  */
-export function updateAnalysisProvenance(id: string, provenance: string, chainHash: string, signature: string): Result<number, DbError> {
-    return tryMutation("updateAnalysisProvenance", (conn) => {
-        return conn
-            .query(
-                `UPDATE analyses
-                 SET provenance = ?,
-                     provenance_prev_chain_hash = provenance_chain_hash,
-                     provenance_chain_hash = ?,
-                     provenance_signature = ?
-                 WHERE id = ?`,
+export function appendPendingProvenanceEvent(analysisId: string, deltaJson: string, createdAt = Date.now()): Result<number, DbError> {
+    return tryMutation("appendPendingProvenanceEvent", (conn) =>
+        conn
+            .query<{ id: number }, [number, string, string]>(
+                "INSERT INTO provenance_pending_events (created_at, delta_json, analysis_id) VALUES (?, ?, ?) RETURNING id",
             )
-            .run(provenance, chainHash, signature, id).changes;
+            .get(createdAt, deltaJson, analysisId),
+    ).andThen((row): Result<number, DbError> => {
+        if (row === null) {
+            return err({
+                type: "mutation_failed",
+                op: "appendPendingProvenanceEvent",
+                cause: new Error("the pending provenance insert returned no row"),
+            });
+        }
+        return ok(row.id);
+    });
+}
+
+/** Input for sealing one signed delta link into `provenance_chain` and draining its spooled events. */
+export type CommitProvenanceChainLinkInput = {
+    /** 1-based contiguous sequence number (`headSeq + 1`). */
+    seq: number;
+    /** Epoch milliseconds for the link's `created_at` column. Defaults to `Date.now()`. */
+    createdAt?: number;
+    /** Merged PROV-JSON delta chunk covered by `chainHash`. */
+    payloadJson: string;
+    /** `chainHash` of link `seq - 1`, or `null` when `seq === 1`. */
+    prevChainHash: string | null;
+    /** Hex SHA-256 chain digest over `bytes(prevChainHash) || bytes(payloadJson)`. */
+    chainHash: string;
+    /** 128-character hex Ed25519 signature over `chainHash`. */
+    signature: string;
+    /** Owning analysis id (`analyses.id`). */
+    analysisId: string;
+    /** Highest spooled `provenance_pending_events.id` drained into this link (`null` when committing without spool rows). */
+    maxPendingId: number | null;
+    /** True when sealing `seq = 1` from an unsigned legacy `analyses.provenance` row so the 4 legacy columns clear atomically. */
+    clearLegacyColumns?: boolean;
+};
+
+/**
+ * Atomically appends one signed delta link to `provenance_chain`, deletes the drained pending
+ * spool rows (`id <= maxPendingId`), and optionally clears legacy `analyses.provenance*` columns
+ * in one `IMMEDIATE` transaction. A concurrent sequence race fails with `constraint_violation`
+ * (`unique`) and rolls back the spool delete and legacy clear.
+ */
+export function commitProvenanceChainLink(input: CommitProvenanceChainLinkInput): Result<void, DbError> {
+    const createdAt = input.createdAt ?? Date.now();
+    return withTransaction(
+        "commitProvenanceChainLink",
+        () =>
+            tryMutation("commitProvenanceChainLink", (conn) => {
+                conn.query(
+                    `INSERT INTO provenance_chain (seq, created_at, payload_kind, payload_json, prev_chain_hash, chain_hash, signature, analysis_id)
+                     VALUES (?, ?, 'delta', ?, ?, ?, ?, ?)`,
+                ).run(input.seq, createdAt, input.payloadJson, input.prevChainHash, input.chainHash, input.signature, input.analysisId);
+                if (input.maxPendingId !== null) {
+                    conn.query("DELETE FROM provenance_pending_events WHERE analysis_id = ? AND id <= ?").run(input.analysisId, input.maxPendingId);
+                }
+                if (input.clearLegacyColumns === true) {
+                    conn.query(
+                        `UPDATE analyses
+                         SET provenance = NULL,
+                             provenance_chain_hash = NULL,
+                             provenance_signature = NULL,
+                             provenance_prev_chain_hash = NULL
+                         WHERE id = ?`,
+                    ).run(input.analysisId);
+                }
+            }),
+        "immediate",
+    );
+}
+
+/** Input for recording a failed or quarantined provenance event in `provenance_drops`. */
+export type InsertProvenanceDropInput = {
+    /** Optional caller-supplied drop id. Defaults to `randomUUIDv7()`. */
+    id?: string;
+    /** Epoch milliseconds when the drop occurred. Defaults to `Date.now()`. */
+    createdAt?: number;
+    /** Provenance event type that failed or was quarantined. */
+    eventType: string;
+    /** Error message or quarantine reason. */
+    errorMessage: string;
+    /** Serialized event payload retained for diagnosis. */
+    eventJson: string;
+    /** Owning analysis id (`analyses.id`). */
+    analysisId: string;
+};
+
+/**
+ * Synchronously records a dropped provenance event in `provenance_drops` so builder failures and
+ * quarantined-chain drops remain visible to verification and operators. Returns the stored drop id.
+ */
+export function insertProvenanceDrop(input: InsertProvenanceDropInput): Result<string, DbError> {
+    const id = input.id ?? randomUUIDv7();
+    const createdAt = input.createdAt ?? Date.now();
+    return tryMutation("insertProvenanceDrop", (conn) => {
+        conn.query("INSERT INTO provenance_drops (id, created_at, event_type, error_message, event_json, analysis_id) VALUES (?, ?, ?, ?, ?, ?)").run(
+            id,
+            createdAt,
+            input.eventType,
+            input.errorMessage,
+            input.eventJson,
+            input.analysisId,
+        );
+        return id;
     });
 }
 

@@ -670,6 +670,121 @@ export const migrations: Migration[] = [
         `,
         run: moveInputsIntoItems,
     },
+    {
+        // Append-only provenance hash chain, crash-durable pending event spool, and drop ledger.
+        //
+        // Lock level and duration: the migration runner holds the `db-migrate` instance lock across CLI
+        // processes and executes this step in one `BEGIN IMMEDIATE` database-wide write transaction
+        // (WAL readers continue concurrently on the pre-migration snapshot until commit). This is a
+        // single-user local SQLite database; at typical production size (tens to hundreds of analyses),
+        // the DDL and signed-row backfill complete in milliseconds, scaling linearly with the total
+        // migrated `analyses.provenance` blob bytes.
+        //
+        // `analyses` is NOT rebuilt: rebuilding `analyses` under `PRAGMA foreign_keys = ON` cascades
+        // into its child tables (see migration 10). Instead, signed pre-migration rows backfill at
+        // `seq = 1` with `payload_kind = 'legacy_snapshot'` and clear `analyses.provenance*` via
+        // `WHERE id IN (SELECT analysis_id FROM provenance_chain)`, while unsigned or incomplete legacy
+        // rows stay in `analyses` so read-only verification keeps reporting `unsigned` without
+        // fabricating a signature.
+        //
+        // `provenance_chain` keeps its rowid (not `WITHOUT ROWID`) because `payload_json` can be large
+        // text. Its composite `PRIMARY KEY (analysis_id, seq)` leads with `analysis_id`, so it serves
+        // ordered chain reads, reverse head lookups, exact `seq` seeks, and `ON DELETE CASCADE` without
+        // an extra declared index.
+        //
+        // `provenance_pending_events` uses `AUTOINCREMENT` so a drained spool id is never reused after
+        // the table empties, keeping `DELETE ... WHERE analysis_id = ? AND id <= ?` watermarks monotonic.
+        //
+        // `idx_prov_drops_analysis` covers `(analysis_id, created_at, id)` so per-analysis drop counts
+        // and ordered drop reads (`WHERE analysis_id = ? ORDER BY created_at ASC, id ASC`) use the index
+        // with no temp B-tree sort.
+        //
+        // The triggers are created AFTER the backfill so the backfill can insert `legacy_snapshot` rows
+        // while runtime inserts are restricted to contiguous `'delta'` links. `trg_prov_chain_insert_order`
+        // guards `typeof(NEW.seq) = 'integer' AND NEW.seq >= 1`, `NEW.payload_kind IN ('delta',
+        // 'legacy_snapshot')`, and non-empty `prev_chain_hash` so bad column values reach the column
+        // `CHECK` constraints (`constraint_violation` `check`) instead of aborting as a trigger error. For
+        // valid inputs it validates only `seq - 1`, so a concurrent cross-process flush on an existing `seq`
+        // passes the trigger and hits the primary key (`SQLITE_CONSTRAINT_PRIMARYKEY` →
+        // `constraint_violation` `unique`), while gaps and mismatched `prev_chain_hash` values abort in the
+        // trigger. `trg_prov_chain_no_delete` checks parent existence in `analyses` so direct link deletion
+        // aborts while `DELETE FROM analyses` cascades cleanly.
+        version: 15,
+        up: `
+            CREATE TABLE provenance_chain (
+                seq INTEGER NOT NULL CHECK (typeof(seq) = 'integer' AND seq >= 1),
+                created_at INTEGER NOT NULL,
+                payload_kind TEXT NOT NULL CHECK (payload_kind IN ('delta', 'legacy_snapshot')),
+                payload_json TEXT NOT NULL CHECK (length(payload_json) > 0),
+                prev_chain_hash TEXT CHECK (prev_chain_hash IS NULL OR length(prev_chain_hash) > 0),
+                chain_hash TEXT NOT NULL CHECK (length(chain_hash) > 0),
+                signature TEXT NOT NULL CHECK (length(signature) > 0),
+                analysis_id TEXT NOT NULL REFERENCES analyses(id) ON DELETE CASCADE,
+                PRIMARY KEY (analysis_id, seq),
+                CHECK (
+                    (seq = 1 AND payload_kind = 'delta' AND prev_chain_hash IS NULL)
+                    OR (seq = 1 AND payload_kind = 'legacy_snapshot')
+                    OR (seq > 1 AND payload_kind = 'delta' AND prev_chain_hash IS NOT NULL)
+                )
+            );
+            CREATE TABLE provenance_pending_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at INTEGER NOT NULL,
+                delta_json TEXT NOT NULL CHECK (length(delta_json) > 0),
+                analysis_id TEXT NOT NULL REFERENCES analyses(id) ON DELETE CASCADE
+            );
+            CREATE INDEX idx_prov_pending_analysis ON provenance_pending_events(analysis_id, id);
+            CREATE TABLE provenance_drops (
+                id TEXT NOT NULL PRIMARY KEY CHECK (length(id) > 0),
+                created_at INTEGER NOT NULL,
+                event_type TEXT NOT NULL CHECK (length(event_type) > 0),
+                error_message TEXT NOT NULL CHECK (length(error_message) > 0),
+                event_json TEXT NOT NULL CHECK (length(event_json) > 0),
+                analysis_id TEXT NOT NULL REFERENCES analyses(id) ON DELETE CASCADE
+            );
+            CREATE INDEX idx_prov_drops_analysis ON provenance_drops(analysis_id, created_at, id);
+            INSERT INTO provenance_chain (seq, created_at, payload_kind, payload_json, prev_chain_hash, chain_hash, signature, analysis_id)
+                SELECT 1, updated_at, 'legacy_snapshot', provenance, provenance_prev_chain_hash, provenance_chain_hash, provenance_signature, id
+                FROM analyses
+                WHERE provenance IS NOT NULL
+                  AND length(provenance) > 0
+                  AND provenance_chain_hash IS NOT NULL
+                  AND length(provenance_chain_hash) > 0
+                  AND provenance_signature IS NOT NULL
+                  AND length(provenance_signature) > 0
+                  AND (provenance_prev_chain_hash IS NULL OR length(provenance_prev_chain_hash) > 0);
+            UPDATE analyses
+                SET provenance = NULL,
+                    provenance_chain_hash = NULL,
+                    provenance_signature = NULL,
+                    provenance_prev_chain_hash = NULL
+                WHERE id IN (SELECT analysis_id FROM provenance_chain);
+            CREATE TRIGGER trg_prov_chain_no_update BEFORE UPDATE ON provenance_chain
+                BEGIN SELECT RAISE(ABORT, 'provenance_chain is append-only'); END;
+            CREATE TRIGGER trg_prov_chain_no_delete BEFORE DELETE ON provenance_chain
+                WHEN EXISTS (SELECT 1 FROM analyses WHERE id = OLD.analysis_id)
+                BEGIN SELECT RAISE(ABORT, 'provenance_chain rows cannot be deleted directly'); END;
+            CREATE TRIGGER trg_prov_chain_insert_order BEFORE INSERT ON provenance_chain
+                WHEN typeof(NEW.seq) = 'integer'
+                    AND NEW.seq >= 1
+                    AND NEW.payload_kind IN ('delta', 'legacy_snapshot')
+                    AND (NEW.prev_chain_hash IS NULL OR length(NEW.prev_chain_hash) > 0)
+                    AND (
+                        NEW.payload_kind = 'legacy_snapshot'
+                        OR (NEW.seq = 1 AND NEW.prev_chain_hash IS NOT NULL)
+                        OR (NEW.seq > 1 AND (
+                            NEW.prev_chain_hash IS NULL
+                            OR NOT EXISTS (
+                                SELECT 1 FROM provenance_chain p
+                                WHERE p.analysis_id = NEW.analysis_id
+                                  AND p.seq = NEW.seq - 1
+                                  AND p.chain_hash = NEW.prev_chain_hash
+                            )
+                        ))
+                    )
+                BEGIN SELECT RAISE(ABORT, 'provenance_chain insert violates contiguous delta chain order'); END;
+        `,
+    },
 ];
 
 /** The most skipped inputs that one log line of migration 14 names. The line also gives the count of each one. */

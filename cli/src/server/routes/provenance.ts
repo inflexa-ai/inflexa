@@ -4,13 +4,14 @@ import { Hono, type Context } from "hono";
 import { err, ok, ResultAsync, type Result } from "neverthrow";
 import { z } from "zod";
 
-import type { ExportProvenanceResult, LineageFormat } from "../../api/provenance.ts";
+import type { ExportProvenanceResult, LineageFormat, ProvRunsListResponse } from "../../api/provenance.ts";
 import { getAnalysis } from "../../db/primary_query.ts";
 import { getLogger } from "../../lib/log.ts";
 import { isMember } from "../../lib/types.ts";
 import { DEFAULT_EXPORT_PROVENANCE_OPTS, exportAnalysisProvenance } from "../../modules/prov/export.ts";
 import { walkAnalysisLineage } from "../../modules/prov/lineage.ts";
 import { flushProvenanceAsync } from "../../modules/prov/prov.ts";
+import { listAnalysisProvenanceRuns, summarizeAnalysisRun } from "../../modules/prov/run_summary.ts";
 import { verifyAnalysisIntegrity } from "../../modules/prov/verify.ts";
 import type { Analysis } from "../../types/analysis.ts";
 import { apiError, internalError, readBody, type ServerEnv } from "../http.ts";
@@ -31,9 +32,10 @@ const exportBody = z
 const LINEAGE_FORMATS = ["tree", "json", "dot", "mermaid"] as const satisfies readonly LineageFormat[];
 
 /**
- * The routes under `{A}/provenance` (draft 2.5). They read the signed chain from SQLite and the signing
- * key from disk, thus they need no runtime. The export and the lineage flush the recorder first, thus they
- * include the appends that this process holds in memory.
+ * The routes under `{A}/provenance` (draft 2.5). They read the append-only signed chain from SQLite
+ * and the signing key / external head anchor from disk, thus they need no runtime. Every route
+ * flushes the pending spool first and fails closed if unsealed rows remain or stored provenance is
+ * corrupt or rolled back.
  */
 export function provenanceRoutes(): Hono<ServerEnv> {
     const routes = new Hono<ServerEnv>();
@@ -66,8 +68,14 @@ export function provenanceRoutes(): Hono<ServerEnv> {
                     case "signing":
                         getLogger("server").error({ err: e.error }, "could not sign a provenance export");
                         return apiError(c, "internal_error", `Signing failed (${e.error.type}) — provenance is never exported unsigned.`);
+                    case "corrupt":
+                        getLogger("server").error({ detail: e.detail, cause: e.cause }, "stored provenance is corrupt; refusing export");
+                        return apiError(c, "internal_error", `Stored provenance is corrupt: ${e.detail}`);
+                    case "unsealed":
+                        getLogger("server").error({ pendingCount: e.pendingCount, detail: e.detail }, "unsealed provenance events remain; refusing export");
+                        return apiError(c, "internal_error", `Provenance flush incomplete: ${e.detail}`);
                     case "serialize":
-                        return internalError(c, e.error, "build the provenance document");
+                        return internalError(c, e.cause, "build the provenance document");
                     case "write":
                         return internalError(c, e.cause, `write the provenance to ${e.path}`);
                     case "attestation_write":
@@ -84,8 +92,8 @@ export function provenanceRoutes(): Hono<ServerEnv> {
     routes.get("/verify", async (c) => {
         const analysis = analysisOf(c);
         if (analysis.isErr()) return analysis.error;
-        // `null` is the miss of the analysis row, which the lookup above excludes, or a failed read of the
-        // integrity columns, which `verifyAnalysisIntegrity` logs.
+        await flushRecorder();
+        // `null` is the miss of the analysis row, which the lookup above excludes.
         const result = await verifyAnalysisIntegrity(analysis.value.id);
         return result === null ? apiError(c, "internal_error", "Could not read the provenance of the analysis.") : c.json(result);
     });
@@ -118,12 +126,84 @@ export function provenanceRoutes(): Hono<ServerEnv> {
                             ? apiError(c, "not_found", e.message, { knownPaths: e.error.knownPaths })
                             : apiError(c, "conflict", e.message, { candidates: e.error.candidates });
                     case "corrupt":
-                        return internalError(c, e.cause, "read the stored provenance");
+                        getLogger("server").error({ detail: e.detail, cause: e.cause }, "stored provenance is corrupt; refusing lineage read");
+                        return apiError(c, "internal_error", `Stored provenance is corrupt: ${e.detail}`);
+                    case "unsealed":
+                        getLogger("server").error(
+                            { pendingCount: e.pendingCount, detail: e.detail },
+                            "unsealed provenance events remain; refusing lineage read",
+                        );
+                        return apiError(c, "internal_error", `Provenance flush incomplete: ${e.detail}`);
                     case "storage":
                         return internalError(c, e.cause, "read the stored provenance");
                     default: {
                         const exhaustive: never = e;
                         throw new Error(`unhandled lineage error: ${JSON.stringify(exhaustive)}`);
+                    }
+                }
+            },
+        );
+    });
+
+    routes.get("/runs", async (c) => {
+        const analysis = analysisOf(c);
+        if (analysis.isErr()) return analysis.error;
+        await flushRecorder();
+        return listAnalysisProvenanceRuns(analysis.value).match(
+            (runs) => c.json({ runs } satisfies ProvRunsListResponse),
+            (e) => {
+                switch (e.type) {
+                    case "no_provenance":
+                        return c.json({ runs: [] } satisfies ProvRunsListResponse);
+                    case "corrupt":
+                        getLogger("server").error({ detail: e.detail, cause: e.cause }, "stored provenance is corrupt; refusing runs read");
+                        return apiError(c, "internal_error", `Stored provenance is corrupt: ${e.detail}`);
+                    case "unsealed":
+                        getLogger("server").error({ pendingCount: e.pendingCount, detail: e.detail }, "unsealed provenance events remain; refusing runs read");
+                        return apiError(c, "internal_error", `Provenance flush incomplete: ${e.detail}`);
+                    case "storage":
+                        return internalError(c, e.cause, "read the stored provenance");
+                    default: {
+                        const exhaustive: never = e;
+                        throw new Error(`unhandled run list error: ${JSON.stringify(exhaustive)}`);
+                    }
+                }
+            },
+        );
+    });
+
+    routes.get("/runs/:runId", async (c) => {
+        const runId = c.req.param("runId");
+        const rawFormat = c.req.query("format") ?? "tree";
+        const format = rawFormat.toLowerCase();
+        if (!isLineageFormat(format)) return apiError(c, "validation_error", `Unknown format "${rawFormat}". Use "tree", "json", "dot", or "mermaid".`);
+        const analysis = analysisOf(c);
+        if (analysis.isErr()) return analysis.error;
+        await flushRecorder();
+        return summarizeAnalysisRun(analysis.value, runId, format).match(
+            (view) => c.json(view),
+            (e) => {
+                switch (e.type) {
+                    case "no_provenance":
+                        return apiError(c, "not_found", e.message);
+                    case "ref":
+                        return e.error.type === "not_found"
+                            ? apiError(c, "not_found", e.message, { knownRuns: e.error.knownRuns })
+                            : apiError(c, "conflict", e.message, { candidates: e.error.candidates });
+                    case "corrupt":
+                        getLogger("server").error({ detail: e.detail, cause: e.cause }, "stored provenance is corrupt; refusing run summary read");
+                        return apiError(c, "internal_error", `Stored provenance is corrupt: ${e.detail}`);
+                    case "unsealed":
+                        getLogger("server").error(
+                            { pendingCount: e.pendingCount, detail: e.detail },
+                            "unsealed provenance events remain; refusing run summary read",
+                        );
+                        return apiError(c, "internal_error", `Provenance flush incomplete: ${e.detail}`);
+                    case "storage":
+                        return internalError(c, e.cause, "read the stored provenance");
+                    default: {
+                        const exhaustive: never = e;
+                        throw new Error(`unhandled run summary error: ${JSON.stringify(exhaustive)}`);
                     }
                 }
             },
@@ -147,8 +227,10 @@ function analysisOf(c: Context): Result<Analysis, Response> {
 }
 
 /**
- * Drain the in-memory appends of the recorder into the signed column. A flush that fails leaves the
- * stored chain as it was, thus the read continues on it: it then misses only the newest appends.
+ * Drain the pending provenance spool into `provenance_chain`. If the flush fails or cannot seal
+ * every spooled event, downstream readers (`getAnalysisProvenance` / `verifyAnalysisIntegrity`)
+ * observe remaining rows in `provenance_pending_events` and fail closed rather than serving
+ * partial histories.
  */
 async function flushRecorder(): Promise<void> {
     (await ResultAsync.fromPromise(flushProvenanceAsync(), (cause) => cause)).match(

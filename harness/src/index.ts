@@ -1053,6 +1053,17 @@ export type { UpsertPlanInput, PlanRecord, PlanPage, PlanPageEntry } from "./sta
 export {
     insertRun,
     reserveRunById,
+    saveRunLaunchIntent,
+    deleteRunLaunchIntent,
+    deleteRunLaunchIntents,
+    abortRunLaunchIntent,
+    listResolvedRunLaunchIntents,
+    failExhaustedRunLaunchIntents,
+    failCorruptRunLaunchIntents,
+    claimPendingRunLaunchIntents,
+    MAX_LAUNCH_INTENT_ATTEMPTS,
+    LAUNCH_INTENT_EXPIRY_MS,
+    DEFAULT_LAUNCH_INTENT_BATCH_LIMIT,
     queryActiveRun,
     queryActiveRunsByAnalysis,
     updateRunStatus,
@@ -1064,7 +1075,15 @@ export {
     RunDedupCollisionError,
     RunIdentityCollisionError,
 } from "./state/runs.js";
-export type { InsertRunInput, RunReservation } from "./state/runs.js";
+export type {
+    FailedRunLaunchIntent,
+    InsertRunInput,
+    PendingRunLaunchIntent,
+    ResolvedRunLaunchIntent,
+    RunLaunchApproval,
+    RunReservation,
+    SaveRunLaunchIntentOpts,
+} from "./state/runs.js";
 // The step ledger reads of a run, and the step counts of each run of a list in one statement.
 export { queryStepsByRun, countStepsByRuns } from "./state/step-executions.js";
 export type { RunStepCounts } from "./state/step-executions.js";

@@ -997,3 +997,17 @@ describe("the render of a template on a call activity", () => {
         expect(node).not.toHaveProperty(["template", "environmentMatch"]);
     });
 });
+
+describe("deriveLineageModel — malformed PROV-JSON containers (R7, F30)", () => {
+    test.each([
+        ["non-object record section", `{"entity":42}`],
+        ["array record section", `{"entity":[]}`],
+        ["non-object record entry", `{"entity":{"inflexa:a":42}}`],
+        ["non-object prefix", `{"prefix":42}`],
+        ["nested malformed bundle", `{"bundle":{"b1":{"entity":42}}}`],
+    ])("rejects %s with prov_corrupt instead of decoding an empty model", (_label, malformed) => {
+        const res = deriveLineageModel(malformed);
+        expect(res.isErr()).toBe(true);
+        expect(res._unsafeUnwrapErr().type).toBe("prov_corrupt");
+    });
+});

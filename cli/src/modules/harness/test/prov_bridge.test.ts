@@ -8,7 +8,7 @@ import type { ArtifactManifestEntry, ArtifactRegistrationInput, RunProvenanceEve
 import { attestationSchema, verifyAttestation } from "@inflexa-ai/prov-kernel";
 
 import { insertAnchor } from "../../../db/primary_mutation.ts";
-import { getAnalysisProvenance } from "../../../db/primary_query.ts";
+import { getAnalysisProvenance } from "../../prov/document.ts";
 import { Bus } from "../../../lib/bus.ts";
 import { env } from "../../../lib/env.ts";
 import { asStr256 } from "../../../lib/types.ts";
@@ -995,7 +995,9 @@ describe("createSessionEmit — the approval of a plan", () => {
         const event = onlyEvent();
         if (event.type !== "prov.plan_approved") throw new Error(`expected prov.plan_approved, got ${event.type}`);
         expect(event.analysisId).toBe(sessionAnalysisId);
-        expect(event.actor).toEqual({ kind: "user", id: "ada@example.com", email: "ada@example.com" });
+        const expectedActorId = `u-${new Bun.CryptoHasher("sha256").update("auth0|1").digest("hex").slice(0, 16)}`;
+        expect(event.actor).toEqual({ kind: "user", id: expectedActorId });
+        expect("email" in event.actor).toBe(false);
         expect("model" in event).toBe(false);
         expect(event.approval).toEqual({ threadId: "thread-conv-1", planId: "pln-0000000a", runId: "r1", approvedAtMs: 1_700_000_000_000 });
     });
@@ -1006,6 +1008,22 @@ describe("createSessionEmit — the approval of a plan", () => {
         const event = onlyEvent();
         if (event.type !== "prov.plan_approved") throw new Error(`expected prov.plan_approved, got ${event.type}`);
         expect(event.actor).toEqual({ kind: "anonymous" });
+    });
+
+    test("an explicit persisted actorId overrides live auth state on recovery (29, R9)", () => {
+        // Alice signed in now, yet recovered approval carries Bob's pseudonymous actor id -> attributes to Bob.
+        signIn("alice@example.com");
+        emitSession({ ...approval, actorId: "u-bbbbbbbbbbbbbbbb" });
+        const recoveredUser = onlyEvent();
+        if (recoveredUser.type !== "prov.plan_approved") throw new Error(`expected prov.plan_approved, got ${recoveredUser.type}`);
+        expect(recoveredUser.actor).toEqual({ kind: "user", id: "u-bbbbbbbbbbbbbbbb" });
+
+        // Alice signed in now, yet recovered approval was explicitly anonymous (`actorId: null`) -> stays anonymous.
+        emitSession({ ...approval, actorId: null });
+        const events = busEvents();
+        const recoveredAnon = events[1];
+        if (recoveredAnon?.type !== "prov.plan_approved") throw new Error("expected prov.plan_approved");
+        expect(recoveredAnon.actor).toEqual({ kind: "anonymous" });
     });
 });
 
@@ -1069,7 +1087,6 @@ describe("readProvenanceExport", () => {
     test("an analysis whose provenance column is null gives absence", async () => {
         // The row exists, and no act has flushed a document onto it.
         expect(getAnalysisProvenance("a1")._unsafeUnwrap()).toBeNull();
-
         expect(await readProvenanceExport("a1")).toBeUndefined();
     });
 
@@ -1083,8 +1100,61 @@ describe("readProvenanceExport", () => {
         const corruptPath = join(tmpDir, "corrupt_key.json");
         writeFileSync(corruptPath, JSON.stringify({ publicKey: {}, privateKey: {} }));
         resetSigningForTests(corruptPath);
-
         expect(await readProvenanceExport("a1")).toBeUndefined();
+
+        // Malformed non-JSON keypair file also fails closed without regenerating or overwriting prov_key.json (30, F23).
+        const malformedPath = join(tmpDir, "malformed_key.json");
+        writeFileSync(malformedPath, "{corrupt json", { mode: 0o600 });
+        resetSigningForTests(malformedPath);
+        expect(await readProvenanceExport("a1")).toBeUndefined();
+        expect(await Bun.file(malformedPath).text()).toBe("{corrupt json");
+    });
+
+    test("refuses to attest a provenance_chain whose payload_json was altered on disk to forged valid PROV-JSON (23, DB-23)", async () => {
+        const { db } = await import("../../../db/primary.ts");
+        emitSession({ type: "add-block", analysisId: "a1", threadId: reportThreadId, blockId: "b1", blockKind: "text" });
+        await flushProvenanceAsync();
+        expect(await readProvenanceExport("a1")).toBeDefined();
+
+        // Bypass append-only trigger offline to replace payload_json with forged-but-valid PROV-JSON while leaving chain_hash unchanged.
+        const conn = db()._unsafeUnwrap();
+        conn.run("DROP TRIGGER trg_prov_chain_no_update");
+        const forgedJson = JSON.stringify({
+            prefix: { inflexa: "https://inflexa.ai/prov#" },
+            entity: { "inflexa:analysis-a1": { "prov:type": "inflexa:Analysis", "inflexa:name": "Forged" } },
+        });
+        conn.query("UPDATE provenance_chain SET payload_json = ? WHERE analysis_id = ? AND seq = 1").run(forgedJson, "a1");
+
+        // Pre-attestation chain verification MUST detect the hash/signature mismatch and refuse to sign!
+        expect(await readProvenanceExport("a1")).toBeUndefined();
+    });
+
+    test("a rolled-back or unsealed analysis gives absence instead of signing partial/rolled-back bytes (R3, R6, DB-03)", async () => {
+        const { resetChainHeadsForTests } = await import("../../prov/head_anchor.ts");
+        const { appendPendingProvenanceEvent } = await import("../../../db/primary_mutation.ts");
+        const anchorPath = join(tmpDir, "prov_chain_heads.json");
+        resetChainHeadsForTests(anchorPath);
+        try {
+            emitSession({ type: "add-block", analysisId: "a1", threadId: reportThreadId, blockId: "b1", blockKind: "text" });
+            await flushProvenanceAsync();
+            expect(await readProvenanceExport("a1")).toBeDefined();
+
+            // External anchor ahead of SQLite (rollback) -> must refuse to sign/export.
+            writeFileSync(anchorPath, JSON.stringify({ version: 1, heads: { a1: { seq: 5, chainHash: "ff".repeat(32) } } }), { mode: 0o600 });
+            expect(await readProvenanceExport("a1")).toBeUndefined();
+
+            // Restore clean anchor and inject unsealed pending row with corrupt key so drain cannot seal -> must refuse.
+            resetChainHeadsForTests(join(tmpDir, "prov_chain_heads_clean.json"));
+            const { evictAnalysisProvenanceState } = await import("../../prov/prov.ts");
+            evictAnalysisProvenanceState("a1");
+            const brokenKeyPath = join(tmpDir, "broken_key.json");
+            writeFileSync(brokenKeyPath, JSON.stringify({ publicKey: {}, privateKey: {} }), { mode: 0o600 });
+            resetSigningForTests(brokenKeyPath);
+            appendPendingProvenanceEvent("a1", JSON.stringify({ prefix: { inflexa: "https://inflexa.ai/prov#" } }))._unsafeUnwrap();
+            expect(await readProvenanceExport("a1")).toBeUndefined();
+        } finally {
+            resetChainHeadsForTests(null);
+        }
     });
 });
 

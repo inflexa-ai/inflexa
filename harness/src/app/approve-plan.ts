@@ -22,7 +22,7 @@ import { buildRunCardData, type RunCardData } from "../memory/card-builders.js";
 import { conversationUIToChatMessages } from "../memory/conversation-display-storage.js";
 import { conversationRecordTurn, createThreadHistory } from "../memory/thread-history.js";
 import { createThreadStore } from "../memory/thread-store.js";
-import { bindSessionEmit, type ProvenanceSeam } from "../provenance/seam.js";
+import type { ProvenanceSeam } from "../provenance/seam.js";
 import { loadPlanRecord } from "../state/index.js";
 import type { MoveFileIndexToScope } from "../tasks/file-index-move.js";
 import { launchPlanRun, type LaunchPlanRunDeps, type LaunchPlanRunRefusal } from "../tools/execute-analysis.js";
@@ -43,6 +43,12 @@ export type ApprovePlanInput = {
     newestRunId: string | null;
     identity: Identity;
     auth: AuthContext;
+    /**
+     * Optional host-supplied pseudonymous provenance actor id of the approving user (`null` when
+     * explicitly anonymous). Persisted alongside the launch intent so boot recovery preserves the
+     * original approving actor.
+     */
+    actorId?: string | null;
 };
 
 /**
@@ -97,14 +103,19 @@ async function approve(deps: ApprovePlanDeps, input: ApprovePlanInput): Promise<
         scope: { kind: "analysis", analysisId, projectId, threadId },
         provenance: APPROVAL_PROVENANCE,
     };
+    const approvedBy = input.identity.user;
     await deps.moveFileIndexToScope(session);
-    const launched = await launchPlanRun(deps, { session, planId, newestRunId: input.newestRunId });
+    const launchApproval =
+        input.actorId === undefined ? { threadId, approvedAtMs, approvedBy } : { threadId, approvedAtMs, approvedBy, actorId: input.actorId };
+    const launched = await launchPlanRun(deps, {
+        session,
+        planId,
+        newestRunId: input.newestRunId,
+        approval: launchApproval,
+    });
     if (launched.isErr()) return err(launched.error);
     const { runId, started } = launched.value;
     if (!started) return ok({ planId, runId, started: false, message: null });
-
-    const approvedBy = input.identity.user;
-    bindSessionEmit(deps.provenance, logger)({ type: "approve-plan", analysisId, threadId, planId, runId, atMs: approvedAtMs, approvedBy });
 
     const card = await buildRunCardData(deps.pool, { planId, analysisId, runId }).match(
         (data): RunCardData | null => data,
