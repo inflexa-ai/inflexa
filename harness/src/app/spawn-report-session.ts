@@ -131,6 +131,11 @@ export type ReportSessionPaging = {
  * because the report session reads those from the workspace itself.
  */
 export type ReportBrief = {
+    /**
+     * The title of the report. The child thread takes it, because the title of the parent conversation is private to
+     * its owner and a report is shared with each member of the project.
+     */
+    readonly title: string;
     /** The question that the report must answer. */
     readonly objective: string;
     /** The reader of the report. */
@@ -317,16 +322,6 @@ const NO_BROWSER_DETAIL = "the composition gives no browser, thus a report sessi
  */
 export const REPORT_CHILD_PAGE_SIZE = 100;
 
-/**
- * Compose the child title. N counts the existing report children of the parent
- * plus one. A parent with no title yields `Report N` alone, because the seed of
- * the parent title is best-effort and can be absent.
- */
-function composeTitle(parentTitle: string | null, n: number): string {
-    const suffix = `Report ${n}`;
-    return parentTitle && parentTitle.length > 0 ? `${parentTitle} — ${suffix}` : suffix;
-}
-
 /** Whether the caller gave text for an optional field of the brief. */
 function hasText(field: string | undefined): field is string {
     return field !== undefined && field.trim().length > 0;
@@ -480,51 +475,44 @@ export function createReportSessionSpawn(deps: ReportSessionSpawnDeps): ReportSe
                 // no row. The seed and the tail carry the context, not the parent
                 // transcript. `-1` is the point before seq 0.
                 const anchor = latest ?? -1;
-                // `total`, not the page length: N counts every existing report child,
-                // not the count on one page. Two concurrent spawns can compose one N.
-                // The result is two titles a user renames, and no identifier collides.
-                return store
-                    .listThreads({ analysisId: parent.analysisId, type: "report", parentThreadId })
-                    .andThen((children): ResultAsync<Thread, DbError | ThreadInputError> =>
-                        // The snapshot follows the anchor read, thus the frozen copy of
-                        // analysis memory is the state at the anchor. Compose from the complete
-                        // `evidence` view plus newest active constraints/decisions so no 50-entry
-                        // recall cap drops goals, findings, or rules.
-                        memory
-                            .readView({ view: "evidence", scope: { kind: "analysis", analysisId: parent.analysisId }, viewer: { userId } })
-                            .andThen((evidence) =>
-                                memory
-                                    .recall({
-                                        scope: { kind: "analysis", analysisId: parent.analysisId },
-                                        query: "",
-                                        types: ["constraint", "decision"],
-                                        limit: 50,
-                                    })
-                                    .map((rules) =>
-                                        renderReportMemorySeedFromView(evidence, rules.kind === "analysis" ? rules.hits.map((hit) => hit.entry) : []),
-                                    ),
-                            )
-                            .mapErr((fault): DbError =>
-                                fault.type === "memory_access_denied" ? { type: "query_failed", op: `${OP}.memory`, cause: new Error(fault.reason) } : fault,
-                            )
-                            .andThen((memorySeed) =>
-                                store.createThread({
-                                    threadId: childThreadId,
-                                    analysisId: parent.analysisId,
-                                    title: composeTitle(parent.title, children.total + 1),
-                                    type: "report",
-                                    parentThreadId,
-                                    parentSeq: anchor,
-                                    userId,
-                                    // The seed rides as a record, not as user input: nobody typed it in
-                                    // the child thread, and a record is displayed but it never opens a turn.
-                                    firstTurn: conversationRecordTurn(composeSeed(brief, memorySeed)),
-                                }),
-                            )
-                            // The pin follows the seed. `pinSessionSnapshot` never
-                            // rejects, thus the safe bridge adds no error variant.
-                            .andThen((child) => ResultAsync.fromSafePromise(pinSessionSnapshot(child))),
-                    );
+                // The snapshot follows the anchor read, thus the frozen copy of
+                // analysis memory is the state at the anchor. Compose from the complete
+                // `evidence` view plus newest active constraints/decisions so no 50-entry
+                // recall cap drops goals, findings, or rules.
+                return (
+                    memory
+                        .readView({ view: "evidence", scope: { kind: "analysis", analysisId: parent.analysisId }, viewer: { userId } })
+                        .andThen((evidence) =>
+                            memory
+                                .recall({
+                                    scope: { kind: "analysis", analysisId: parent.analysisId },
+                                    query: "",
+                                    types: ["constraint", "decision"],
+                                    limit: 50,
+                                })
+                                .map((rules) => renderReportMemorySeedFromView(evidence, rules.kind === "analysis" ? rules.hits.map((hit) => hit.entry) : [])),
+                        )
+                        .mapErr((fault): DbError =>
+                            fault.type === "memory_access_denied" ? { type: "query_failed", op: `${OP}.memory`, cause: new Error(fault.reason) } : fault,
+                        )
+                        .andThen((memorySeed) =>
+                            store.createThread({
+                                threadId: childThreadId,
+                                analysisId: parent.analysisId,
+                                title: brief.title,
+                                type: "report",
+                                parentThreadId,
+                                parentSeq: anchor,
+                                userId,
+                                // The seed rides as a record, not as user input: nobody typed it in
+                                // the child thread, and a record is displayed but it never opens a turn.
+                                firstTurn: conversationRecordTurn(composeSeed(brief, memorySeed)),
+                            }),
+                        )
+                        // The pin follows the seed. `pinSessionSnapshot` never
+                        // rejects, thus the safe bridge adds no error variant.
+                        .andThen((child) => ResultAsync.fromSafePromise(pinSessionSnapshot(child)))
+                );
             });
         });
         // The emit rides the ok channel alone, thus a refusal and a fault tell the

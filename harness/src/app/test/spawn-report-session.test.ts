@@ -31,6 +31,7 @@ const WITH_BROWSER = { browserUrl: "http://localhost:9222" };
 
 /** The intent brief that each spawn carries. Every field is present, thus the seed shows each label. */
 const BRIEF: ReportBrief = {
+    title: "Sample quality for the lab lead",
     objective: "Explain the sample quality outcome",
     audience: "The lab lead",
     angle: "The samples that the study keeps",
@@ -292,23 +293,22 @@ describe("spawnReportSession refusals", () => {
 });
 
 describe("spawnReportSession title", () => {
-    it("composes 'T — Report 1' then 'T — Report 2' across two spawns", async () => {
-        await seedConversation("p1", ANALYSIS_A, "RNA-seq QC");
+    it("takes the title of the brief and no text of the private parent title", async () => {
+        await seedConversation("p1", ANALYSIS_A, "Private notes on cohort B");
 
-        const first = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
-        expect(first.title).toBe("RNA-seq QC — Report 1");
+        const child = (await spawn.spawnReportSession("p1", { ...BRIEF, title: "Interferon response for the lab meeting" }, undefined, "u-1"))._unsafeUnwrap();
 
-        const second = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
-        expect(second.title).toBe("RNA-seq QC — Report 2");
+        expect(child.title).toBe("Interferon response for the lab meeting");
+        expect(child.title).not.toContain("Private notes");
     });
 
-    it("falls back to 'Report 1' when the parent has no title", async () => {
-        // The parent needs a transcript to pass the empty-transcript gate, but its
-        // title stays null so the fallback branch composes the whole title.
-        await seedConversation("p1", ANALYSIS_A, null);
+    it("gives a second report session the title of its own brief", async () => {
+        await seedConversation("p1", ANALYSIS_A, "RNA-seq QC");
 
-        const child = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
-        expect(child.title).toBe("Report 1");
+        (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
+        const second = (await spawn.spawnReportSession("p1", { ...BRIEF, title: "Committee one-pager" }, undefined, "u-1"))._unsafeUnwrap();
+
+        expect(second.title).toBe("Committee one-pager");
     });
 });
 
