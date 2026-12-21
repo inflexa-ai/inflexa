@@ -416,15 +416,21 @@ describe("migration 12 — the seen marks of the runs", () => {
             migrations.filter((m) => m.version <= 11),
         )._unsafeUnwrap();
 
-        const before = Date.now();
+        // The clock of SQLite, not `Date.now()`: on Windows SQLite reads a coarser system clock, which can lag the clock
+        // of Bun by a few milliseconds.
+        const sqliteNow = (): number =>
+            present(db.query<{ ms: number }, []>("SELECT CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS INTEGER) AS ms").get()).ms;
+        const before = sqliteNow();
         runMigrations(db, migrations)._unsafeUnwrap();
-        const after = Date.now();
+        const after = sqliteNow();
 
         const rows = db.query<{ since: number }, []>("SELECT since FROM run_seen_baseline").all();
         expect(rows).toHaveLength(1);
-        expect(present(rows[0]).since).toBeGreaterThanOrEqual(before - 1);
-        expect(present(rows[0]).since).toBeLessThanOrEqual(after + 1);
+        expect(present(rows[0]).since).toBeGreaterThanOrEqual(before);
+        expect(present(rows[0]).since).toBeLessThanOrEqual(after);
         expect(Number.isInteger(present(rows[0]).since)).toBe(true);
+        // Milliseconds of the Unix epoch: within a second of the clock of Bun.
+        expect(Math.abs(present(rows[0]).since - Date.now())).toBeLessThan(1_000);
     });
 
     test("the marks table has the run id as its key and a cascading foreign key to the analyses", () => {
