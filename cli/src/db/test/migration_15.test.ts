@@ -6,6 +6,8 @@ import { migrations, runMigrations } from "../primary_migrations.ts";
 // Each test seeds a database at version 14 as an installed user has it, then applies migration 15. The connection
 // enforces foreign keys while it migrates, as `db()` does.
 
+const TO_V15 = migrations.filter((m) => m.version <= 15);
+
 function v14Db(): Database {
     const db = new Database(":memory:");
     db.run("PRAGMA foreign_keys = ON");
@@ -69,7 +71,7 @@ describe("migration 15 — the consent to a copy", () => {
         expect(itemsBefore).toHaveLength(4);
         expect(statesBefore).toHaveLength(3);
 
-        runMigrations(db, migrations)._unsafeUnwrap();
+        runMigrations(db, TO_V15)._unsafeUnwrap();
 
         expect(items(db, ITEM_COLUMNS)).toEqual(itemsBefore);
         expect(states(db, STATE_COLUMNS)).toEqual(statesBefore);
@@ -98,7 +100,7 @@ describe("migration 15 — the consent to a copy", () => {
                 .all();
         const before = schema();
 
-        runMigrations(db, migrations)._unsafeUnwrap();
+        runMigrations(db, TO_V15)._unsafeUnwrap();
 
         expect(schema()).toEqual(before);
         const names = before.map((entry) => entry.name);
@@ -127,7 +129,7 @@ describe("migration 15 — the consent to a copy", () => {
     test("after the migration a row takes the default, the CHECK holds, and the old constraints still refuse", () => {
         const db = v14Db();
         seed(db);
-        runMigrations(db, migrations)._unsafeUnwrap();
+        runMigrations(db, TO_V15)._unsafeUnwrap();
 
         db.run(
             "INSERT INTO source_items (id, created_at, updated_at, path, entry, entry_key, is_dir, source_id) VALUES ('i-new', 1, 1, '/b/y.csv', 'b/y.csv', 'b/y.csv/', 0, 's1')",
@@ -146,7 +148,7 @@ describe("migration 15 — the consent to a copy", () => {
     test("an insert of an older build, which names neither new column, takes the defaults", () => {
         const db = v14Db();
         seed(db);
-        runMigrations(db, migrations)._unsafeUnwrap();
+        runMigrations(db, TO_V15)._unsafeUnwrap();
 
         db.run("UPDATE source_item_states SET staged_files = 7 WHERE item_id = 'i-file'");
         db.run(
@@ -164,7 +166,7 @@ describe("migration 15 — the consent to a copy", () => {
     test("the item-state upsert of a build at version 14 lowers skipped_files and succeeds while uncopied_files stays", () => {
         const db = v14Db();
         seed(db);
-        runMigrations(db, migrations)._unsafeUnwrap();
+        runMigrations(db, TO_V15)._unsafeUnwrap();
         db.run("UPDATE source_item_states SET skipped_files = 2, uncopied_files = 2 WHERE item_id = 'i-file'");
 
         const states = JSON.stringify([

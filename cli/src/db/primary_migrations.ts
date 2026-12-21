@@ -694,6 +694,23 @@ export const migrations: Migration[] = [
             ALTER TABLE source_item_states ADD COLUMN uncopied_files INTEGER NOT NULL DEFAULT 0 CHECK (typeof(uncopied_files) = 'integer' AND uncopied_files >= 0);
         `,
     },
+    {
+        // The standing item of the project folder, the download folder of a project, and the answer of the person about a copy.
+        //
+        // `uq_source_items_standing` holds a source to one live standing item. It leaves out tombstones, thus a tombstone
+        // that was standing does not block the next standing item. `download_dir` NULL is the default folder, and
+        // `copy_answer` NULL is no answer yet.
+        //
+        // Each `ADD COLUMN` appends its column after the foreign keys, for the reason of migration 15: a rebuild of
+        // `source_items` or of `projects` deletes the rows that cascade from it. No row is rewritten.
+        version: 16,
+        up: `
+            ALTER TABLE source_items ADD COLUMN standing INTEGER NOT NULL DEFAULT 0 CHECK (standing IN (0, 1));
+            CREATE UNIQUE INDEX uq_source_items_standing ON source_items(source_id) WHERE standing = 1 AND removed_at IS NULL;
+            ALTER TABLE projects ADD COLUMN download_dir TEXT CHECK (download_dir <> '');
+            ALTER TABLE projects ADD COLUMN copy_answer INTEGER CHECK (copy_answer IN (0, 1));
+        `,
+    },
 ];
 
 /** The most skipped inputs that one log line of migration 14 names. The line also gives the count of each one. */

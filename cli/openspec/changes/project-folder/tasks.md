@@ -1,6 +1,6 @@
 ## 1. The store
 
-- [ ] 1.1 Add the migration, the write that makes sure of the standing item, and the reads and writes of the download folder and of the copy answer.
+- [x] 1.1 Add the migration, the write that makes sure of the standing item, and the reads and writes of the download folder and of the copy answer.
 
 ## 2. The project folder
 

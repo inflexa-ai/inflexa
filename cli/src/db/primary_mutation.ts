@@ -519,6 +519,118 @@ export function addItems(
     return withTransaction("addItems", () => tryMutation("addItems", (conn) => addItemsIn(conn, projectId, { refs, newSourceId, copyPaths }, Date.now())));
 }
 
+/** The standing item after {@link setStandingItem}: its source, its id, and whether the call wrote. */
+export type StandingItem = { sourceId: string; itemId: string; changed: boolean };
+
+/** One row for a project: its answer about a copy, its Local files source, the live standing item, and the live item at `?2`. Exported for the plan test. */
+export const PROBE_STANDING_SQL = `SELECT p.copy_answer, s.id AS source_id, st.id AS standing_id, st.path AS standing_path, h.id AS item_id
+ FROM projects p
+ LEFT JOIN sources s ON s.project_id = p.id AND s.kind = 'local'
+ LEFT JOIN source_items st ON st.source_id = s.id AND st.standing = 1 AND st.removed_at IS NULL
+ LEFT JOIN source_items h ON h.source_id = s.id AND h.path = ?2 AND h.removed_at IS NULL
+ WHERE p.id = ?1`;
+
+type StandingProbeRow = {
+    copy_answer: number | null;
+    source_id: string | null;
+    standing_id: string | null;
+    standing_path: string | null;
+    item_id: string | null;
+};
+
+/**
+ * Makes the folder of `ref` the standing item of the Local files source of a project, in one `IMMEDIATE` transaction.
+ * The caller gives a canonical real path that the source rules passed, and mints the ids.
+ *
+ * - The standing item has the path: nothing changes.
+ * - A different live item has the path: it becomes the standing item, and an old standing item becomes a tombstone.
+ * - The standing item has a different path, and no live item has this one: the standing item gets the path, and keeps its
+ *   id, its entry, and its consent.
+ * - Else a new item, with the entry rules of {@link addItems}, as standing.
+ *
+ * Each item that this call writes has the consent to a copy when the person answered yes for the project. A live item
+ * whose kind changes loses its own consent, as in an add. A project row that is gone fails the upsert of the source: a
+ * `constraint_violation` of kind `foreign_key`.
+ */
+export function setStandingItem(projectId: ProjectId, ref: ItemRef, newSourceId: string): Result<StandingItem, DbError> {
+    return withTransaction("setStandingItem", () =>
+        tryMutation("setStandingItem", (conn): StandingItem => {
+            const now = Date.now();
+            const found = conn.query<StandingProbeRow, [string, string]>(PROBE_STANDING_SQL).get(projectId, ref.path);
+            const consent = found?.copy_answer === 1;
+            const sourceId = found?.source_id ?? null;
+            if (found !== null && sourceId !== null) {
+                if (found.standing_id !== null && found.standing_path === ref.path) return { sourceId, itemId: found.standing_id, changed: false };
+                const itemId = found.item_id ?? found.standing_id;
+                if (itemId !== null) {
+                    // The tombstone comes first, because `uq_source_items_standing` refuses a second live standing item in the statement itself.
+                    if (found.item_id !== null && found.standing_id !== null) {
+                        conn.query("UPDATE source_items SET updated_at = ?1, removed_at = ?1 WHERE id = ?2").run(now, found.standing_id);
+                    }
+                    conn.query(
+                        `UPDATE source_items SET updated_at = ?1, path = ?2, standing = 1,
+                                 copy_allowed = max(iif(is_dir = ?3, copy_allowed, 0), ?4), is_dir = ?3
+                             WHERE id = ?5`,
+                    ).run(now, ref.path, ref.isDir ? 1 : 0, consent ? 1 : 0, itemId);
+                    return { sourceId, itemId, changed: true };
+                }
+            }
+            const added = addItemsIn(conn, projectId, { refs: [ref], newSourceId, copyPaths: new Set(consent ? [ref.path] : []) }, now);
+            const [item] = added.items;
+            if (added.sourceId === null || item === undefined) throw new Error("the add of one ref gave no item");
+            conn.query("UPDATE source_items SET standing = 1 WHERE id = ?").run(item.id);
+            return { sourceId: added.sourceId, itemId: item.id, changed: true };
+        }),
+    );
+}
+
+/**
+ * The consent that a yes of the person gives: to the live standing item of the project, and to the live item whose path
+ * is the download folder. With no yes it changes no row. Each branch is one probe of a unique index of `source_items`.
+ */
+export const GRANT_PROJECT_COPY_SQL = `UPDATE source_items SET updated_at = ?2, copy_allowed = 1
+ WHERE id IN (
+   SELECT i.id FROM projects p
+   CROSS JOIN sources s ON s.project_id = p.id AND s.kind = 'local'
+   CROSS JOIN source_items i ON i.source_id = s.id AND i.standing = 1 AND i.removed_at IS NULL
+   WHERE p.id = ?1 AND p.copy_answer = 1
+   UNION ALL
+   SELECT i.id FROM projects p
+   CROSS JOIN sources s ON s.project_id = p.id AND s.kind = 'local'
+   CROSS JOIN source_items i ON i.source_id = s.id AND i.path = p.download_dir AND i.removed_at IS NULL
+   WHERE p.id = ?1 AND p.copy_answer = 1
+ ) AND copy_allowed = 0`;
+
+/**
+ * Sets the download folder of a project to a canonical absolute path that the source rules passed. A live item at that
+ * path gets the consent to a copy when the person answered yes before. Returns rows changed — `0` when no such project exists.
+ */
+export function setDownloadDir(projectId: ProjectId, dir: string): Result<number, DbError> {
+    return withTransaction("setDownloadDir", () =>
+        tryMutation("setDownloadDir", (conn) => {
+            const now = Date.now();
+            const changes = conn.query("UPDATE projects SET updated_at = ?, download_dir = ? WHERE id = ?").run(now, dir, projectId).changes;
+            conn.query(GRANT_PROJECT_COPY_SQL).run(projectId, now);
+            return changes;
+        }),
+    );
+}
+
+/**
+ * Stores the answer of the person about a copy. A yes also gives the consent to the standing item and to the item of the
+ * download folder. A no takes no consent back. Returns rows changed — `0` when no such project exists.
+ */
+export function setCopyAnswer(projectId: ProjectId, copy: boolean): Result<number, DbError> {
+    return withTransaction("setCopyAnswer", () =>
+        tryMutation("setCopyAnswer", (conn) => {
+            const now = Date.now();
+            const changes = conn.query("UPDATE projects SET updated_at = ?, copy_answer = ? WHERE id = ?").run(now, copy ? 1 : 0, projectId).changes;
+            conn.query(GRANT_PROJECT_COPY_SQL).run(projectId, now);
+            return changes;
+        }),
+    );
+}
+
 /** What {@link removeItem} made a tombstone: the item, its source, and its entry, whose staged files and records the pass of the source removes. */
 export type RemovedItem = { id: string; sourceId: string; path: string; entry: string };
 
@@ -526,7 +638,8 @@ export type RemovedItem = { id: string; sourceId: string; path: string; entry: s
  * Removes a live item of the Local files source of a project, in one statement: it sets `removed_at` and keeps the row as a
  * tombstone. The pass of the source removes the staged files and the records of its entry, marks the profile pending, and
  * then deletes the tombstone ({@link deleteTombstones}). The source stays, also with no live item. `null` when no live
- * item has that id in a source of the project, also for a tombstone and for an item of another project.
+ * item has that id in a source of the project, also for a tombstone and for an item of another project, and for the
+ * standing item, which stays.
  */
 export function removeItem(projectId: ProjectId, itemId: string, at: number): Result<RemovedItem | null, DbError> {
     return tryMutation("removeItem", (conn) => {
@@ -534,7 +647,7 @@ export function removeItem(projectId: ProjectId, itemId: string, at: number): Re
         const row = conn
             .query<{ id: string; source_id: string; path: string; entry: string }, [string, string, number]>(
                 `UPDATE source_items SET updated_at = ?3, removed_at = ?3
-                 WHERE id = ?2 AND removed_at IS NULL AND source_id IN (SELECT id FROM sources WHERE project_id = ?1)
+                 WHERE id = ?2 AND removed_at IS NULL AND standing = 0 AND source_id IN (SELECT id FROM sources WHERE project_id = ?1)
                  RETURNING id, source_id, path, entry`,
             )
             .get(projectId, itemId, at);
@@ -632,6 +745,17 @@ const RELOCATE_MOUNTS_SQL = `WITH requested_mounts AS MATERIALIZED (
        AND NOT EXISTS (SELECT 1 FROM relocate_items p WHERE p.id = e.id)
  ))`;
 
+/**
+ * Makes the live item at the path of each merged standing item, whose ids are in `?2` as a JSON array, the standing item of
+ * its source. It has the consent to a copy when the person answered yes for its project. Exported for the plan test.
+ */
+export const HAND_OVER_STANDING_SQL = `UPDATE source_items SET updated_at = ?1, standing = 1,
+     copy_allowed = max(copy_allowed, (SELECT coalesce(p.copy_answer, 0) FROM sources s JOIN projects p ON p.id = s.project_id
+                                       WHERE s.id = source_items.source_id))
+ WHERE id IN (SELECT t.id FROM json_each(?2) j
+              CROSS JOIN source_items m ON m.id = j.value
+              CROSS JOIN source_items t ON t.source_id = m.source_id AND t.path = m.path AND t.removed_at IS NULL)`;
+
 type PlannedMove = { cursor: number; id: string; path: string; target: string; entry: string; is_dir: number; source_id: string };
 
 function decideRelocateMounts(conn: Database, fromPrefix: string, separator: string): void {
@@ -677,16 +801,16 @@ function decideRelocateMounts(conn: Database, fromPrefix: string, separator: str
 }
 
 function insertRelocatedItems(conn: Database, now: number): void {
-    const page = conn.query<{ cursor: number; source_id: string; path: string; is_dir: number; copy_allowed: number }, [number, number]>(
-        `SELECT p.rowid AS cursor, i.source_id, p.path, i.is_dir, i.copy_allowed
+    const page = conn.query<{ cursor: number; source_id: string; path: string; is_dir: number; standing: number; copy_allowed: number }, [number, number]>(
+        `SELECT p.rowid AS cursor, i.source_id, p.path, i.is_dir, i.standing, i.copy_allowed
          FROM relocate_items p CROSS JOIN source_items i ON i.id = p.id
          WHERE p.rowid > ?1 AND p.keep_entry = 0 ORDER BY p.rowid LIMIT ?2`,
     );
     const probe = conn.query<ItemProbeRow, [string]>(PROBE_REPLACEMENTS_SQL);
     const insert = conn.query(
-        `INSERT INTO source_items (id, created_at, updated_at, path, entry, entry_key, is_dir, copy_allowed, source_id)
+        `INSERT INTO source_items (id, created_at, updated_at, path, entry, entry_key, is_dir, standing, copy_allowed, source_id)
          SELECT r.value ->> 'id', ?1, ?1, r.value ->> 'path', r.value ->> 'entry', r.value ->> 'key',
-                r.value ->> 'isDir', r.value ->> 'copyAllowed', r.value ->> 'sourceId' FROM json_each(?2) r`,
+                r.value ->> 'isDir', r.value ->> 'standing', r.value ->> 'copyAllowed', r.value ->> 'sourceId' FROM json_each(?2) r`,
     );
     let cursor = 0;
     for (;;) {
@@ -701,14 +825,13 @@ function insertRelocatedItems(conn: Database, now: number): void {
             probe.all(JSON.stringify(prepared.map(({ sourceId, folders, mountKeys }) => ({ sourceId, folders, mountKeys })))),
             (row) => row.source_id,
         );
-        // A moved item keeps the consent of the person: its replacement is the same item at a new path. A path is unique among the live items of a source.
-        const consent = new Map(rows.map((row) => [JSON.stringify([row.source_id, row.path]), row.copy_allowed]));
+        // A moved item keeps its standing and the consent of the person: its replacement is the same item at a new path. A path is unique among the live items of a source.
+        const kept = new Map(rows.map((row) => [JSON.stringify([row.source_id, row.path]), row]));
         const replacements = prepared.flatMap(({ sourceId, items }) =>
-            decideEntries(items, probed.get(sourceId) ?? []).map((item) => ({
-                ...item,
-                copyAllowed: consent.get(JSON.stringify([sourceId, item.path])) ?? 0,
-                sourceId,
-            })),
+            decideEntries(items, probed.get(sourceId) ?? []).map((item) => {
+                const old = kept.get(JSON.stringify([sourceId, item.path]));
+                return { ...item, standing: old?.standing ?? 0, copyAllowed: old?.copy_allowed ?? 0, sourceId };
+            }),
         );
         insert.run(now, JSON.stringify(replacements));
         const last = rows.at(-1);
@@ -750,16 +873,21 @@ export function relocateAnchors(relocations: readonly AnchorRelocation[], fromPr
                          WHERE i.source_id = s.id AND i.removed_at IS NULL AND ${underPathSql("i.path", "$old")}`,
                 )
                 .run({ $sep: separator, $bound: pathBound(form), $old: fromPrefix, $new: toPrefix }).changes;
-            const merged = conn
-                .query<{ id: string; source_id: string; entry: string }, [number]>(
+            const tombstoned = conn
+                .query<{ id: string; source_id: string; entry: string; standing: number }, [number]>(
                     `UPDATE source_items SET updated_at = ?1, removed_at = ?1, path = p.path
                          FROM relocate_items p WHERE source_items.id = p.id
                            AND EXISTS (SELECT 1 FROM source_items e WHERE e.removed_at IS NULL AND e.source_id = source_items.source_id
                                        AND e.path = p.path AND NOT EXISTS (SELECT 1 FROM relocate_items q WHERE q.id = e.id))
-                         RETURNING source_items.id, source_id, entry`,
+                         RETURNING source_items.id, source_id, entry, standing`,
                 )
-                .all(now)
-                .map((row) => ({ id: row.id, sourceId: row.source_id, entry: row.entry }));
+                .all(now);
+            const merged = tombstoned.map((row) => ({ id: row.id, sourceId: row.source_id, entry: row.entry }));
+            const standing = tombstoned.filter((row) => row.standing === 1).map((row) => row.id);
+            // Each tombstone holds its target path, thus the live item at that path of its source takes its place.
+            if (standing.length > 0) {
+                conn.query(HAND_OVER_STANDING_SQL).run(now, JSON.stringify(standing));
+            }
             decideRelocateMounts(conn, fromPrefix, separator);
             // Vacate the live paths before publishing any targets, since a target can be another moved row's old path.
             conn.query(
