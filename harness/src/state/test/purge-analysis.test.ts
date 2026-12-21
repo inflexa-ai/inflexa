@@ -396,6 +396,20 @@ describe("createAnalysisPurge", () => {
                    SELECT id, org_id, user_id, ARRAY[id] FROM preference`,
             values: [preferenceId, doomed.threadIds[0]],
         });
+        // The attempt of a retry run has no analysis id: the foreign key of its run removes it.
+        await rig.pool.query({
+            text: `INSERT INTO cortex_retry_attempts (attempt_id, run_id, source_run_id, org_id, project_id, dispatch_token)
+                   VALUES (gen_random_uuid(), $1, $2, 'org-1', 'p-1', gen_random_uuid())`,
+            values: [doomed.runIds[1], doomed.runIds[0]],
+        });
+        const countAttempts = async (): Promise<number> =>
+            (
+                await rig.pool.query<{ n: number }>({
+                    text: "SELECT count(*)::int AS n FROM cortex_retry_attempts WHERE run_id = ANY($1::text[])",
+                    values: [doomed.runIds],
+                })
+            ).rows[0]?.n ?? -1;
+        expect(await countAttempts()).toBe(1);
 
         expect(await countsByAnalysis(doomed.analysisId)).toEqual(FULLY_SEEDED);
         expect(await countMessages(doomed.threadIds)).toBe(SEEDED_MESSAGES);
@@ -407,6 +421,7 @@ describe("createAnalysisPurge", () => {
         expect(outcome).toEqual({ threads: 2, messages: SEEDED_MESSAGES, workflows: 5, vectorIndexDropped: true });
 
         expect(await countsByAnalysis(doomed.analysisId)).toEqual(NOTHING_LEFT);
+        expect(await countAttempts()).toBe(0);
         const { rows: preferences } = await rig.pool.query({
             text: `SELECT p.id, p.text, w.entry_ids FROM cortex_user_memory p
                    JOIN cortex_memory_writes w ON w.call_key = p.id AND w.org_id = p.org_id AND w.user_id = p.user_id

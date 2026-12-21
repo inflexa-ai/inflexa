@@ -1,20 +1,29 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { errAsync, okAsync } from "neverthrow";
-import type { Pool } from "pg";
+import { ResultAsync, err, errAsync, okAsync } from "neverthrow";
+import pg, { type Pool } from "pg";
 
-import { withSchema } from "../../__tests__/setup/postgres.js";
+import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import { createInMemoryCatalog, testCatalogServices, TEST_RUN_MODELS } from "../../catalog/memory.js";
 import type { AuthorizeRunInput, RunAuthorizer } from "../../execution/run-authorizer.js";
 import type { RunLauncher } from "../../execution/run-launcher.js";
 import { createThreadHistory } from "../../memory/thread-history.js";
 import { createThreadStore } from "../../memory/thread-store.js";
-import { insertRun, queryRun, queryRunsByAnalysis, updateRunStatus, upsertAnalysis, upsertPlan, type RunStatus } from "../../state/index.js";
+import {
+    insertRun,
+    ORPHANED_RUN_GRACE_MS,
+    queryRun,
+    queryRunsByAnalysis,
+    updateRunStatus,
+    upsertAnalysis,
+    upsertPlan,
+    type RunStatus,
+} from "../../state/index.js";
 import { seedStepExecutions, updateStepExecution, type UpdateStepExecutionInput } from "../../state/step-executions.js";
 import { subscribersOf } from "../../state/run-subscriptions.js";
 import { fileIndexScopeMove } from "../../tasks/file-index-move.js";
 import { launchRetryPlanRun } from "../../tools/execute-analysis.js";
-import { retryRun, type RetryRunDeps } from "../retry-run.js";
+import { retryRun, type RetryRunDeps, type RetryRunInput } from "../retry-run.js";
 import * as barrel from "../../index.js";
 
 const ANALYSIS_ID = "analysis-retry-1";
@@ -45,11 +54,13 @@ const plan = {
     created_at: "2026-01-01T00:00:00Z",
 };
 
+let rig: DbosTestRig;
 let pool: Pool;
-let drop: () => Promise<void>;
 
 beforeEach(async () => {
-    ({ pool, drop } = await withSchema("retry_run"));
+    // A retry attempt reads `dbos.workflow_status`, thus the tests run against a launched engine.
+    rig = await setupDbosForTests("retry_run");
+    pool = rig.pool;
     (await upsertAnalysis(pool, ANALYSIS_ID, null))._unsafeUnwrap();
     (await upsertAnalysis(pool, OTHER_ANALYSIS_ID, null))._unsafeUnwrap();
     (await createThreadStore(pool).createThread({ userId: OWNER.user, threadId: THREAD_ID, analysisId: ANALYSIS_ID }))._unsafeUnwrap();
@@ -68,13 +79,14 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-    await drop();
+    await rig.drop();
 });
 
 function doubles(over: { authorize?: RunAuthorizer["authorize"]; launchFails?: boolean } = {}) {
     const launches: Array<{ workflowId: string }> = [];
     const inputs: unknown[] = [];
     const authorizations: AuthorizeRunInput[] = [];
+    let revokes = 0;
     const runLauncher: RunLauncher = {
         launch: (_workflow, options, input) => {
             if (over.launchFails) return Promise.reject(new Error("launch boom"));
@@ -96,12 +108,15 @@ function doubles(over: { authorize?: RunAuthorizer["authorize"]; launchFails?: b
                     auth: input.auth,
                 });
             }),
-        revoke: () => okAsync(undefined),
+        revoke: () => {
+            revokes += 1;
+            return okAsync(undefined);
+        },
         revokeByMandateId: () => okAsync(undefined),
         suspend: () => okAsync(undefined),
         renew: () => okAsync(undefined),
     };
-    return { launches, inputs, authorizations, runLauncher, runAuthorizer };
+    return { launches, inputs, authorizations, runLauncher, runAuthorizer, revokes: () => revokes };
 }
 
 function depsOf(d: ReturnType<typeof doubles>, over: Partial<RetryRunDeps> = {}): RetryRunDeps {
@@ -121,6 +136,42 @@ function depsOf(d: ReturnType<typeof doubles>, over: Partial<RetryRunDeps> = {})
     };
 }
 
+function retryAttempt(threadId: string | null) {
+    return {
+        attemptId: crypto.randomUUID(),
+        userId: OWNER.user,
+        orgId: OWNER.org,
+        analysisId: ANALYSIS_ID,
+        projectId: PROJECT_ID,
+        sourceRunId: FAILED_RUN_ID,
+        requestedThreadId: threadId,
+    };
+}
+
+function retryInput(over: Partial<RetryRunInput> = {}): RetryRunInput {
+    return {
+        attemptId: crypto.randomUUID(),
+        analysisId: ANALYSIS_ID,
+        projectId: PROJECT_ID,
+        runId: FAILED_RUN_ID,
+        identity: OWNER,
+        auth: makeLocalAuth(),
+        ...over,
+    };
+}
+
+/** Move the `started_at` of a run past the repair grace, as if its dispatcher stopped long ago. */
+async function ageRun(runId: string): Promise<void> {
+    const stale = new Date(Date.now() - ORPHANED_RUN_GRACE_MS - 1_000).toISOString();
+    await pool.query("UPDATE cortex_runs SET started_at = $2 WHERE run_id = $1", [runId, stale]);
+}
+
+async function retryRunOf(): Promise<string> {
+    const run = (await queryRunsByAnalysis(pool, ANALYSIS_ID))._unsafeUnwrap().find((row) => row.runId !== FAILED_RUN_ID);
+    if (run === undefined) throw new Error("the retry reserved no run");
+    return run.runId;
+}
+
 function countingMove() {
     let count = 0;
     return {
@@ -137,10 +188,247 @@ describe("retryRun", () => {
         expect(barrel.retryRun).toBe(retryRun);
     });
 
+    it("returns the same run when the caller replays the attempt after completion", async () => {
+        const d = doubles();
+        const mover = countingMove();
+        const deps = depsOf(d, { moveFileIndexToScope: mover.moveFileIndexToScope });
+        const input = {
+            attemptId: "25a98360-2907-4a2d-b0d8-c7a196046e4c",
+            analysisId: ANALYSIS_ID,
+            projectId: PROJECT_ID,
+            runId: FAILED_RUN_ID,
+            identity: OWNER,
+            auth: makeLocalAuth(),
+        };
+        const first = (await retryRun(deps, input))._unsafeUnwrap();
+        (await updateRunStatus(pool, first.runId, "completed"))._unsafeUnwrap();
+
+        const replay = (await retryRun(deps, input))._unsafeUnwrap();
+
+        expect(replay).toEqual(first);
+        expect(d.launches).toEqual([{ workflowId: first.runId }]);
+        expect(mover.count()).toBe(1);
+        const runs = (await queryRunsByAnalysis(pool, ANALYSIS_ID))._unsafeUnwrap();
+        expect(runs.map((run) => run.runId)).toEqual([first.runId, FAILED_RUN_ID]);
+
+        const intentional = (await retryRun(deps, { ...input, attemptId: crypto.randomUUID() }))._unsafeUnwrap();
+        expect(intentional.runId).not.toBe(first.runId);
+        expect((await queryRun(pool, intentional.runId))._unsafeUnwrap()?.retriedFromRunId).toBe(FAILED_RUN_ID);
+        expect((await retryRun(deps, input))._unsafeUnwrap()).toEqual(first);
+    });
+
+    it("returns the accepted run on a replay after the requested thread is archived", async () => {
+        const d = doubles();
+        const input: RetryRunInput = {
+            attemptId: crypto.randomUUID(),
+            analysisId: ANALYSIS_ID,
+            projectId: PROJECT_ID,
+            runId: FAILED_RUN_ID,
+            threadId: THREAD_ID,
+            identity: OWNER,
+            auth: makeLocalAuth(),
+        };
+        const first = (await retryRun(depsOf(d), input))._unsafeUnwrap();
+        (await createThreadStore(pool).archiveThread(THREAD_ID))._unsafeUnwrap();
+
+        expect((await retryRun(depsOf(d), input))._unsafeUnwrap()).toEqual(first);
+        expect(d.launches).toEqual([{ workflowId: first.runId }]);
+    });
+
+    it("returns the accepted run after the source run is deleted", async () => {
+        const input = retryInput();
+        const first = (await retryRun(depsOf(doubles()), input))._unsafeUnwrap();
+        await pool.query("DELETE FROM cortex_runs WHERE run_id = $1", [FAILED_RUN_ID]);
+
+        expect((await retryRun(depsOf(doubles()), input))._unsafeUnwrap()).toEqual(first);
+    });
+
+    it("returns pending before any preflight while a dispatch holds the reservation, and fences the late refusal of an old dispatch", async () => {
+        const entered = Promise.withResolvers<undefined>();
+        const gate = Promise.withResolvers<undefined>();
+        const accepting = doubles();
+        let calls = 0;
+        const d = doubles({
+            authorize: (authorization) => {
+                calls += 1;
+                if (calls > 1) return accepting.runAuthorizer.authorize(authorization);
+                entered.resolve(undefined);
+                return new ResultAsync(gate.promise.then(() => err({ reason: "late refusal", suspend: false, credential: true })));
+            },
+        });
+        const input = retryInput();
+        const first = retryRun(depsOf(d), input);
+        await entered.promise;
+        const runId = await retryRunOf();
+
+        // A preflight reads the catalog services, and this proxy throws on each read. Thus the pending answer must come first.
+        const noPreflight = new Proxy(testCatalogServices(createInMemoryCatalog()), {
+            get() {
+                throw new Error("the preflight ran");
+            },
+        });
+        expect((await retryRun(depsOf(d, { services: noPreflight }), input))._unsafeUnwrapErr()).toEqual({ type: "retry_attempt_pending" });
+        const raced = await launchRetryPlanRun(depsOf(d), {
+            session: {
+                identity: OWNER,
+                auth: makeLocalAuth(),
+                scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: PROJECT_ID },
+                provenance: { agentId: "run-retry", callPath: ["run-retry"] },
+            },
+            planId: PLAN_ID,
+            retriedFromRunId: FAILED_RUN_ID,
+            retryAttempt: {
+                attemptId: input.attemptId,
+                userId: OWNER.user,
+                orgId: OWNER.org,
+                analysisId: ANALYSIS_ID,
+                projectId: PROJECT_ID,
+                sourceRunId: FAILED_RUN_ID,
+                requestedThreadId: null,
+            },
+        });
+        expect(raced._unsafeUnwrapErr()).toEqual({ type: "retry_attempt_pending" });
+
+        await ageRun(runId);
+        const takeover = (await retryRun(depsOf(d), input))._unsafeUnwrap();
+        expect(takeover.runId).toBe(runId);
+
+        gate.resolve(undefined);
+        expect((await first)._unsafeUnwrapErr()).toMatchObject({ type: "not_authorized", reason: "late refusal" });
+        expect((await queryRun(pool, runId))._unsafeUnwrap()).toMatchObject({ status: "running", error: null });
+        expect(d.launches).toEqual([{ workflowId: runId }]);
+    });
+
+    it("keeps the run and its mandate when the start of a retry is ambiguous, and starts it on a replay after the grace", async () => {
+        const failing = doubles({ launchFails: true });
+        const input = retryInput();
+
+        expect((await retryRun(depsOf(failing), input))._unsafeUnwrapErr()).toEqual({ type: "retry_attempt_pending" });
+        const runId = await retryRunOf();
+        expect((await queryRun(pool, runId))._unsafeUnwrap()).toMatchObject({ status: "running" });
+        expect(failing.revokes()).toBe(0);
+        expect((await retryRun(depsOf(doubles()), input))._unsafeUnwrapErr()).toEqual({ type: "retry_attempt_pending" });
+
+        await ageRun(runId);
+        const d = doubles();
+        expect((await retryRun(depsOf(d), input))._unsafeUnwrap().runId).toBe(runId);
+        expect(d.launches).toEqual([{ workflowId: runId }]);
+    });
+
+    it("starts a reopened run with no thread when its saved thread ID now names a thread of another user", async () => {
+        const refusing = doubles({ authorize: () => errAsync({ reason: "credential_expired", credential: true, suspend: false }) });
+        const input = retryInput();
+        expect((await retryRun(depsOf(refusing), input)).isErr()).toBe(true);
+        const runId = await retryRunOf();
+        expect((await subscribersOf(pool, runId))._unsafeUnwrap()).toHaveLength(1);
+        (await createThreadStore(pool).purgeThread(THREAD_ID))._unsafeUnwrap();
+        (await createThreadStore(pool).createThread({ userId: OTHER_USER.user, threadId: THREAD_ID, analysisId: ANALYSIS_ID }))._unsafeUnwrap();
+
+        const d = doubles();
+        expect((await retryRun(depsOf(d), input))._unsafeUnwrap().runId).toBe(runId);
+        expect(d.inputs[0]).toMatchObject({ threadId: null });
+        expect((await queryRun(pool, runId))._unsafeUnwrap()?.threadId).toBeNull();
+        expect((await subscribersOf(pool, runId))._unsafeUnwrap()).toEqual([]);
+    });
+
+    it("refuses an attempt id that is not a UUID", async () => {
+        const d = doubles();
+        const res = await retryRun(depsOf(d), {
+            attemptId: "attempt-1",
+            analysisId: ANALYSIS_ID,
+            projectId: PROJECT_ID,
+            runId: FAILED_RUN_ID,
+            identity: OWNER,
+            auth: makeLocalAuth(),
+        });
+        expect(res._unsafeUnwrapErr()).toEqual({ type: "scope_refused", reason: "attemptId must be a UUID" });
+        expect((await queryRunsByAnalysis(pool, ANALYSIS_ID))._unsafeUnwrap()).toHaveLength(1);
+    });
+
+    it("starts the reserved run of a refused attempt on a replay, with its saved thread after the thread is archived", async () => {
+        const refusing = doubles({ authorize: () => errAsync({ reason: "credential_expired", credential: true, suspend: false }) });
+        const input: RetryRunInput = {
+            attemptId: crypto.randomUUID(),
+            analysisId: ANALYSIS_ID,
+            projectId: PROJECT_ID,
+            runId: FAILED_RUN_ID,
+            identity: OWNER,
+            auth: makeLocalAuth(),
+        };
+        expect((await retryRun(depsOf(refusing), input))._unsafeUnwrapErr()).toEqual({
+            type: "not_authorized",
+            kind: "credential",
+            reason: "credential_expired",
+        });
+        const reserved = (await queryRunsByAnalysis(pool, ANALYSIS_ID))._unsafeUnwrap().find((run) => run.runId !== FAILED_RUN_ID);
+        if (reserved === undefined) throw new Error("the refused retry reserved no run");
+        expect(reserved).toMatchObject({ status: "failed", threadId: THREAD_ID });
+        (await createThreadStore(pool).archiveThread(THREAD_ID))._unsafeUnwrap();
+
+        const d = doubles();
+        const replay = (await retryRun(depsOf(d), input))._unsafeUnwrap();
+
+        expect(replay).toEqual({ runId: reserved.runId, retriedFromRunId: FAILED_RUN_ID, planId: PLAN_ID });
+        expect(d.launches).toEqual([{ workflowId: reserved.runId }]);
+        expect(d.inputs[0]).toMatchObject({ threadId: THREAD_ID });
+        expect((await queryRun(pool, replay.runId))._unsafeUnwrap()).toMatchObject({ status: "running", error: null });
+        expect((await queryRunsByAnalysis(pool, ANALYSIS_ID))._unsafeUnwrap()).toHaveLength(2);
+    });
+
+    it("refuses a replay that changes the caller, scope, source run, or requested thread", async () => {
+        const d = doubles();
+        const deps = depsOf(d);
+        const input: RetryRunInput = {
+            attemptId: crypto.randomUUID(),
+            analysisId: ANALYSIS_ID,
+            projectId: PROJECT_ID,
+            runId: FAILED_RUN_ID,
+            identity: OWNER,
+            auth: makeLocalAuth(),
+        };
+        const first = (await retryRun(deps, input))._unsafeUnwrap();
+        (await updateRunStatus(pool, first.runId, "completed"))._unsafeUnwrap();
+
+        const mismatches: readonly Partial<RetryRunInput>[] = [
+            { identity: OTHER_USER },
+            { identity: { ...OWNER, org: "org-2" } },
+            { analysisId: OTHER_ANALYSIS_ID },
+            { projectId: "proj-retry-2" },
+            { runId: "another-source-run" },
+            { threadId: THREAD_ID },
+        ];
+        for (const mismatch of mismatches) {
+            const refused = await retryRun(deps, { ...input, ...mismatch });
+            expect(refused._unsafeUnwrapErr()).toEqual({ type: "retry_attempt_conflict" });
+        }
+        const runs = (await queryRunsByAnalysis(pool, ANALYSIS_ID))._unsafeUnwrap();
+        expect(runs.map((run) => run.runId)).toEqual([first.runId, FAILED_RUN_ID]);
+        expect(d.launches).toEqual([{ workflowId: first.runId }]);
+    });
+
+    it("reserves a retry when the application pool has one connection", async () => {
+        const single = new pg.Pool({ ...pool.options, password: pool.options.password, max: 1, connectionTimeoutMillis: 1_000 });
+        try {
+            const result = await retryRun(depsOf(doubles(), { pool: single }), {
+                attemptId: crypto.randomUUID(),
+                analysisId: ANALYSIS_ID,
+                projectId: PROJECT_ID,
+                runId: FAILED_RUN_ID,
+                identity: OWNER,
+                auth: makeLocalAuth(),
+            });
+            const run = (await queryRun(pool, result._unsafeUnwrap().runId))._unsafeUnwrap();
+            expect(run?.retriedFromRunId).toBe(FAILED_RUN_ID);
+        } finally {
+            await single.end();
+        }
+    });
+
     it("starts a new run linked to the failed run under caller authorization and appends no synthetic chat prose", async () => {
         const d = doubles();
         const auth = makeLocalAuth();
         const res = await retryRun(depsOf(d), {
+            attemptId: crypto.randomUUID(),
             analysisId: ANALYSIS_ID,
             projectId: PROJECT_ID,
             runId: FAILED_RUN_ID,
@@ -191,6 +479,7 @@ describe("retryRun", () => {
         }
         const d = doubles();
         const res = await retryRun(depsOf(d), {
+            attemptId: crypto.randomUUID(),
             analysisId: ANALYSIS_ID,
             projectId: PROJECT_ID,
             runId,
@@ -206,6 +495,7 @@ describe("retryRun", () => {
     it("refuses a run belonging to another analysis as run_not_found", async () => {
         const d = doubles();
         const res = await retryRun(depsOf(d), {
+            attemptId: crypto.randomUUID(),
             analysisId: OTHER_ANALYSIS_ID,
             projectId: PROJECT_ID,
             runId: FAILED_RUN_ID,
@@ -232,6 +522,7 @@ describe("retryRun", () => {
 
         const d = doubles();
         const res = await retryRun(depsOf(d), {
+            attemptId: crypto.randomUUID(),
             analysisId: ANALYSIS_ID,
             projectId: PROJECT_ID,
             runId: noPlanRun,
@@ -245,6 +536,7 @@ describe("retryRun", () => {
     it("enforces thread ownership when threadId is explicit and protects private threads when omitted", async () => {
         const d = doubles();
         const explicitOther = await retryRun(depsOf(d), {
+            attemptId: crypto.randomUUID(),
             analysisId: ANALYSIS_ID,
             projectId: PROJECT_ID,
             runId: FAILED_RUN_ID,
@@ -257,6 +549,7 @@ describe("retryRun", () => {
 
         // Omitting threadId as another user launches without attaching or subscribing OWNER's private thread.
         const omittedOther = await retryRun(depsOf(d), {
+            attemptId: crypto.randomUUID(),
             analysisId: ANALYSIS_ID,
             projectId: PROJECT_ID,
             runId: FAILED_RUN_ID,
@@ -279,6 +572,7 @@ describe("retryRun", () => {
             authorize: () => errAsync({ reason: "credential_expired", credential: true, suspend: false }),
         });
         const res = await retryRun(depsOf(d, { moveFileIndexToScope: mover.moveFileIndexToScope }), {
+            attemptId: crypto.randomUUID(),
             analysisId: ANALYSIS_ID,
             projectId: PROJECT_ID,
             runId: FAILED_RUN_ID,
@@ -303,6 +597,7 @@ describe("retryRun", () => {
             },
         });
         const thrownRes = await retryRun(depsOf(throwingD), {
+            attemptId: crypto.randomUUID(),
             analysisId: ANALYSIS_ID,
             projectId: PROJECT_ID,
             runId: FAILED_RUN_ID,
@@ -333,6 +628,7 @@ describe("retryRun", () => {
         const mover = countingMove();
         const d = doubles();
         const res = await retryRun(depsOf(d, { moveFileIndexToScope: mover.moveFileIndexToScope }), {
+            attemptId: crypto.randomUUID(),
             analysisId: ANALYSIS_ID,
             projectId: PROJECT_ID,
             runId: FAILED_RUN_ID,
@@ -363,8 +659,8 @@ describe("retryRun", () => {
                 provenance: { agentId: "test", callPath: ["test"] },
             },
             planId: otherPlanId,
+            retryAttempt: retryAttempt(THREAD_ID),
             retriedFromRunId: FAILED_RUN_ID,
-            explicitThread: true,
         });
         expect(wrongPlan.isErr()).toBe(true);
         expect(wrongPlan._unsafeUnwrapErr()).toEqual({ type: "run_not_found", runId: FAILED_RUN_ID });
@@ -382,8 +678,8 @@ describe("retryRun", () => {
                 provenance: { agentId: "run-retry", callPath: ["run-retry"] },
             },
             planId: PLAN_ID,
+            retryAttempt: retryAttempt(null),
             retriedFromRunId: FAILED_RUN_ID,
-            explicitThread: false,
         });
         expect(res.isOk()).toBe(true);
         const row = (await queryRun(pool, res._unsafeUnwrap().runId))._unsafeUnwrap();
@@ -464,6 +760,7 @@ async function chainRun(
 async function retryChain(runId: string) {
     const d = doubles();
     const res = await retryRun(depsOf(d), {
+        attemptId: crypto.randomUUID(),
         analysisId: ANALYSIS_ID,
         projectId: PROJECT_ID,
         runId,
