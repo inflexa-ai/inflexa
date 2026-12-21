@@ -227,7 +227,7 @@ describe("design gallery — token figures are legible on a light theme", () => 
                     </box>
                 );
             },
-            { width: 120, height: 40 },
+            { width: 120, height: 160 },
         );
         try {
             await setup.renderOnce();
@@ -237,6 +237,21 @@ describe("design gallery — token figures are legible on a light theme", () => 
             await setup.renderOnce();
 
             expect(setup.captureCharFrame()).toContain("Design system");
+            setup.mockInput.pressKey("END");
+            await setup.renderOnce();
+            const findings = setup.captureCharFrame();
+            for (const text of [
+                "Treatment increased marker A",
+                "PMID 99999999",
+                "[v] Limitations",
+                "Loading findings",
+                "No high-confidence findings for this run.",
+                "Synthesis skipped: The comparison group was absent.",
+                "Synthesis failed: The synthesis did not complete.",
+                "Could not read findings: The synthesis record for this run could not be read.",
+            ]) {
+                expect(findings).toContain(text);
+            }
         } finally {
             setup.renderer.destroy();
         }

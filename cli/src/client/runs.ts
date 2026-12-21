@@ -14,6 +14,7 @@ import type {
     RunDetail,
     RunList,
     RunMethodsView,
+    RunSynthesisView,
 } from "../api/runs.ts";
 import { DEFAULT_CLIENT_OPTS, request, streamRequest, type ClientError, type ClientOpts } from "./api.ts";
 
@@ -45,6 +46,16 @@ export function fetchRuns(analysisId: string, query: RunListQuery = {}, opts: Cl
 /** `GET {A}/run/:runId`: one run with its steps and the usage of each step. 404 `not_found` for a run of a different analysis. */
 export function fetchRun(analysisId: string, runId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<RunDetail, ClientError> {
     return request<RunDetail>("GET", `${analysisPath(analysisId)}/run/${encodeURIComponent(runId)}`, {}, opts);
+}
+
+/** Read the recorded synthesis outcome and any findings of the run. */
+export function fetchRunSynthesis(
+    analysisId: string,
+    runId: string,
+    signal: AbortSignal,
+    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): ResultAsync<RunSynthesisView, ClientError> {
+    return request<RunSynthesisView>("GET", `${analysisPath(analysisId)}/run/${encodeURIComponent(runId)}/synthesis`, { signal }, opts);
 }
 
 /**

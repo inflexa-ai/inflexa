@@ -8,8 +8,8 @@
 // Ids are literal `mock-*` sentinels (not `randomUUIDv7()`) precisely so a reader
 // can tell at a glance that a value is fixture data, never a real row.
 
-import type { PlanPart, RunCardPart, TextPart } from "@inflexa-ai/harness/contracts/index.js";
-import { okAsync } from "neverthrow";
+import type { PlanPart, RunCardPart, RunSynthesisPart, TextPart } from "@inflexa-ai/harness/contracts/index.js";
+import { okAsync, ResultAsync } from "neverthrow";
 
 import type { PausedWaitView } from "../../lib/pause_words.ts";
 import { formatTokenFigure } from "../../lib/usage_format.ts";
@@ -28,6 +28,8 @@ import type { UsageTotals } from "../../api/usage.ts";
 import type { PlanView, RunDecisionList, RunDetail, RunMethodsView, RunStepSummary, RunSummary } from "../../api/runs.ts";
 import type { PlanDetailOpts } from "./plan_detail_pane.tsx";
 import type { RunDetailOpts } from "./run_detail_pane.tsx";
+import type { RunSynthesisView } from "../../api/runs.ts";
+import type { ClientError } from "../../client/api.ts";
 
 /** A run step's lifecycle state (mirrors `RunStepView.state`). */
 export type StepState = "done" | "running" | "failed" | "queued";
@@ -772,6 +774,21 @@ export const mockRunDetail: RunDetail = {
     unattributedUsage: { calls: 15, inputTokens: 284_900, outputTokens: 15_500 },
 };
 
+/** MOCK: {@link mockRunDetail} after each step completed, the run that the findings exhibits show. */
+export const mockFinishedRunDetail: RunDetail = {
+    ...mockRunDetail,
+    status: "completed",
+    completedAt: "2026-12-17T10:05:00Z",
+    steps: mockRunDetail.steps.map((step) => ({
+        ...step,
+        status: "completed",
+        startedAt: step.startedAt ?? Date.ago(60_000),
+        completedAt: step.completedAt ?? Date.ago(30_000),
+        durationMs: step.durationMs ?? 30_000,
+        error: null,
+    })),
+};
+
 /**
  * MOCK: the report-session entry that a conversation renders for a report session it spawned.
  *
@@ -1166,6 +1183,7 @@ export const mockPlanDetailOpts: PlanDetailOpts = {
 export const mockRunDetailOpts: RunDetailOpts = {
     loadRuns: () => okAsync({ runs: mockCortexRuns, total: mockCortexRuns.length, page: 1, perPage: 100, hasMore: false }),
     loadRun: () => okAsync(mockRunDetail),
+    loadSynthesis: () => okAsync({ status: "skipped_no_summaries", reason: null, synthesis: null }),
     loadMethods: () => okAsync(mockRunMethods),
     loadDecisions: () => okAsync(mockRunDecisions),
     loadArtifacts: () => okAsync(mockRunArtifacts),
@@ -1186,3 +1204,47 @@ export const mockRunDetailOpts: RunDetailOpts = {
     openFile: () => undefined,
     notify: () => undefined,
 };
+
+/** A stored synthesis for a fictional run in the gallery. */
+export const mockRunSynthesis: RunSynthesisPart = {
+    type: "data-run-synthesis",
+    id: "synthesis-mock-run",
+    runId: mockRunDetail.runId,
+    findings: [
+        {
+            stepId: "fit-de-model",
+            title: "Treatment increased marker A",
+            description: "Marker A doubled in the treated samples.",
+            verdict: "supported",
+            confidence: "high",
+            confirmation: "The contrast passed the effect size threshold.",
+            references: [{ pmid: "99999999", citation: "Example et al., 2024", concordance: "supports" }],
+            files: [],
+            deliverables: [],
+        },
+    ],
+    limitations: ["The cohort had no independent replication."],
+};
+
+/** Run detail fixtures for the result of a synthesis read. The live exhibit shows pending findings. */
+export const mockRunFindingsExhibits: readonly { label: string; loadSynthesis: RunDetailOpts["loadSynthesis"] }[] = [
+    { label: "Findings with a source and citation", loadSynthesis: () => okAsync({ status: "produced", reason: null, synthesis: mockRunSynthesis }) },
+    {
+        label: "Loading",
+        // The read never settles, so the exhibit stays in loading past the read deadline until the gallery closes.
+        loadSynthesis: () => new ResultAsync<RunSynthesisView, ClientError>(new Promise(() => {})),
+    },
+    {
+        label: "Empty result",
+        loadSynthesis: () => okAsync({ status: "produced", reason: null, synthesis: { ...mockRunSynthesis, findings: [], limitations: [] } }),
+    },
+    {
+        label: "Skipped synthesis",
+        loadSynthesis: () => okAsync({ status: "skipped_blocker", reason: "The comparison group was absent.", synthesis: null }),
+    },
+    {
+        label: "Failed synthesis",
+        loadSynthesis: () => okAsync({ status: "failed", reason: "The synthesis did not complete.", synthesis: null }),
+    },
+    { label: "Read failure", loadSynthesis: () => okAsync({ status: "produced", reason: null, synthesis: null }) },
+];

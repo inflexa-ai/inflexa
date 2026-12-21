@@ -2,7 +2,7 @@ import { For } from "solid-js";
 import type { JSX } from "solid-js";
 import { TextareaRenderable } from "@opentui/core";
 import { useRenderer } from "@opentui/solid";
-import { err, ok } from "neverthrow";
+import { err, ok, okAsync } from "neverthrow";
 
 import { GLYPHS, space } from "../../lib/design_system.ts";
 import { formatTokenFigure } from "../../lib/usage_format.ts";
@@ -69,7 +69,9 @@ import {
     mockPlanDetailOpts,
     mockToolStatusCalls,
     mockRunCard,
+    mockFinishedRunDetail,
     mockRunDetailOpts,
+    mockRunFindingsExhibits,
     mockScriptLookups,
     mockRunCardIds,
     galleryRun,
@@ -1267,6 +1269,30 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                             runOpts={mockRunDetailOpts}
                         />
                     </box>
+                </State>
+                <State n="37" label="run findings">
+                    <For each={mockRunFindingsExhibits}>
+                        {(exhibit) => (
+                            <box flexDirection="column" paddingBottom={space.sm}>
+                                <text fg={theme().fgMuted}>{exhibit.label}</text>
+                                <box height={18} width="100%" backgroundColor={theme().bg}>
+                                    <RunDetailPane
+                                        analysisId="mock-analysis"
+                                        runId={mockFinishedRunDetail.runId}
+                                        focusOnMount={false}
+                                        onConfirmCancel={noop}
+                                        onDiagnoseInChat={noop}
+                                        onReference={noop}
+                                        opts={{
+                                            ...mockRunDetailOpts,
+                                            loadRun: () => okAsync(mockFinishedRunDetail),
+                                            loadSynthesis: exhibit.loadSynthesis,
+                                        }}
+                                    />
+                                </box>
+                            </box>
+                        )}
+                    </For>
                 </State>
             </ScrollPane>
         </DialogPanel>

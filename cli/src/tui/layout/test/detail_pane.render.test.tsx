@@ -6,14 +6,16 @@ import { okAsync } from "neverthrow";
 
 import type { AnswerRunAskBody } from "../../../api/runs.ts";
 import { DEFAULT_THEME_ID, GLYPHS, themes } from "../../../lib/design_system.ts";
-import { spanFg } from "../../../test_support/tui.ts";
+import { present } from "../../../lib/present.ts";
+import { makeSettle, spanFg } from "../../../test_support/tui.ts";
 import { claimPendingDialogFocus, dialogClear, dialogClose, DialogOverlay, dialogPush } from "../../components/dialog/dialog_host.tsx";
 import { DialogPanel } from "../../components/dialog/dialog_panel.tsx";
 import { RunAskPrompt } from "../../components/run_ask_prompt.tsx";
-import { detailOpen, detailTop, openDetail, popDetail, __resetDetailPaneForTest } from "../../hooks/detail_pane.ts";
+import { detailDepth, detailOpen, detailTop, openDetail, popDetail, pushDetail, __resetDetailPaneForTest } from "../../hooks/detail_pane.ts";
 import { useKeymapRoot } from "../../keymap.ts";
 import { setTheme } from "../../theme.ts";
 import { DetailPane } from "../detail_pane.tsx";
+import { mockRunArtifacts, mockRunSynthesis } from "../design_gallery_fixtures.ts";
 import type { RunDetailOpts } from "../run_detail_pane.tsx";
 
 const LIGHT = "github-light";
@@ -68,6 +70,7 @@ const mockRunOpts: RunDetailOpts = {
             ],
             unattributedUsage: null,
         }),
+    loadSynthesis: () => okAsync({ status: "skipped_no_summaries", reason: null, synthesis: null }),
     loadMethods: () => okAsync({ steps: [] }),
     loadDecisions: () => okAsync({ decisions: [] }),
     loadArtifacts: () => okAsync({ artifacts: [], total: 0, page: 0, perPage: 20, hasMore: false, extensionCounts: [] }),
@@ -88,6 +91,92 @@ const mockRunOpts: RunDetailOpts = {
     openFile: () => undefined,
     notify: () => undefined,
 };
+
+async function renderFindingsPath(width: number, height: number): Promise<{ setup: Awaited<ReturnType<typeof testRender>>; opener: () => BoxRenderable }> {
+    const runId = "run-abcd1234";
+    const firstFinding = present(mockRunSynthesis.findings[0]);
+    const sourceFile = present(mockRunArtifacts.artifacts[0]);
+    const opts: RunDetailOpts = {
+        ...mockRunOpts,
+        loadRun: (analysisId, selectedRunId) =>
+            mockRunOpts.loadRun(analysisId, selectedRunId).map((run) => ({
+                ...run,
+                plan: {
+                    planId: "p1",
+                    steps: [{ id: "prep", name: "Prepare counts", agent: "analyst", level: 0, dependsOn: [] }, ...(run.plan?.steps ?? [])],
+                },
+            })),
+        loadSynthesis: () =>
+            okAsync({
+                status: "produced",
+                reason: null,
+                synthesis: {
+                    ...mockRunSynthesis,
+                    runId,
+                    findings: [
+                        { ...firstFinding, stepId: "prep" },
+                        { ...firstFinding, confidence: "low", title: "Hidden low-confidence result" },
+                        { ...firstFinding, confidence: "medium", title: "Hidden medium-confidence result" },
+                        { ...firstFinding, stepId: "s1", title: "Marker B stayed stable", verdict: "not_supported" },
+                    ],
+                },
+            }),
+        loadArtifacts: (_analysisId, query) => {
+            const artifacts =
+                query.stepId === "s1"
+                    ? ["qc.csv", ...Array.from({ length: 12 }, (_, index) => `table-${index}.csv`)].map((name) => ({
+                          ...sourceFile,
+                          path: `runs/run-abcd1234/${name}`,
+                          runId,
+                          stepId: "s1",
+                      }))
+                    : [];
+            return okAsync({ ...mockRunArtifacts, artifacts, total: artifacts.length });
+        },
+    };
+    const openerRef: { current: BoxRenderable | null } = { current: null };
+    const setup = await testRender(
+        () => {
+            useKeymapRoot();
+            return (
+                <box width="100%" height="100%" flexDirection="row">
+                    <box
+                        focusable
+                        visible={width >= 120 || !detailOpen()}
+                        flexGrow={1}
+                        ref={(r: BoxRenderable) => {
+                            openerRef.current = r;
+                        }}
+                    >
+                        <text fg={themes[LIGHT].colors.fg}>CHAT COMPOSER</text>
+                    </box>
+                    <Show when={detailTop()}>
+                        {(target) => (
+                            <DetailPane
+                                analysisId="a1"
+                                threadId="t1"
+                                target={target()}
+                                depth={detailDepth()}
+                                wide={width >= 120}
+                                onBack={popDetail}
+                                onClose={popDetail}
+                                onOpenRun={() => undefined}
+                                onPushRun={(run) => pushDetail({ kind: "run", runId: run.runId })}
+                                onOpenPlan={() => undefined}
+                                onConfirmCancel={() => undefined}
+                                onDiagnoseInChat={() => undefined}
+                                onReference={() => undefined}
+                                runOpts={opts}
+                            />
+                        )}
+                    </Show>
+                </box>
+            );
+        },
+        { width, height },
+    );
+    return { setup, opener: () => present(openerRef.current) };
+}
 
 describe("DetailPane", () => {
     afterEach(() => {
@@ -247,6 +336,104 @@ describe("DetailPane", () => {
             await setup.renderOnce();
             expect(detailOpen()).toBe(false);
             expect(setup.renderer.currentFocusedRenderable).toBe(openerRef.current);
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test.each([90, 130])("reads findings, opens their source, and restores keyboard focus at %d columns", async (width) => {
+        const firstFinding = present(mockRunSynthesis.findings[0]);
+        const { setup, opener: openerOf } = await renderFindingsPath(width, 24);
+        try {
+            const settle = makeSettle(setup, 0);
+            await settle();
+            const opener = openerOf();
+            opener.focus();
+            openDetail({ kind: "runs" }, opener);
+            await settle();
+            expect(setup.captureCharFrame()).toContain("DE analysis");
+            setup.mockInput.pressEnter();
+            await settle();
+            const runFocus = setup.renderer.currentFocusedRenderable;
+            const first = setup.captureCharFrame();
+            expect(runFocus).not.toBe(opener);
+            expect(first).toContain(firstFinding.title);
+            expect(first).toContain("Example et al., 2024");
+            expect(first).toContain("PMID 99999999");
+            expect(first).not.toContain("The cohort had no independent replication.");
+            expect(first.includes("CHAT COMPOSER")).toBe(width >= 120);
+
+            setup.mockInput.pressKey("f");
+            await settle();
+            const second = setup.captureCharFrame();
+            expect(second).toContain("Marker B stayed stable");
+            expect(second).toContain("Not supported");
+            expect(second).toContain("[s] Source: QC");
+            setup.mockInput.pressKey("f");
+            await settle();
+            expect(setup.captureCharFrame()).toContain(firstFinding.title);
+            setup.mockInput.pressKey("f");
+            await settle();
+
+            setup.mockInput.pressKey("v");
+            await settle();
+            expect(setup.captureCharFrame()).toContain("The cohort had no independent replication.");
+            setup.mockInput.pressKey("v");
+            await settle();
+            expect(setup.captureCharFrame()).not.toContain("The cohort had no independent replication.");
+
+            setup.mockInput.pressKey("s");
+            await settle();
+            expect(setup.captureCharFrame()).toContain("QC · completed");
+            expect(setup.captureCharFrame()).toContain("runs/run-abcd1234/qc.csv");
+            expect(setup.renderer.currentFocusedRenderable).toBe(runFocus);
+
+            const settleEscape = makeSettle(setup, 45);
+            setup.mockInput.pressEscape();
+            await settleEscape();
+            expect(setup.captureCharFrame()).toContain("RUNS");
+            expect(setup.renderer.currentFocusedRenderable).not.toBe(runFocus);
+            setup.mockInput.pressEscape();
+            await settleEscape();
+            expect(detailOpen()).toBe(false);
+            expect(setup.renderer.currentFocusedRenderable).toBe(opener);
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test("opens a source step below the viewport into view on a short terminal", async () => {
+        const { setup, opener: openerOf } = await renderFindingsPath(65, 16);
+        try {
+            const settle = makeSettle(setup, 0);
+            await settle();
+            const opener = openerOf();
+            opener.focus();
+            openDetail({ kind: "runs" }, opener);
+            await settle();
+            setup.mockInput.pressEnter();
+            await settle();
+            setup.mockInput.pressKey("f");
+            await settle();
+            expect(setup.captureCharFrame()).toContain("[s] Source: QC");
+            setup.mockInput.pressKey("s");
+            await settle();
+            expect(setup.captureCharFrame()).toContain("QC · completed");
+            for (let wheel = 0; wheel < 20; wheel++) await setup.mockMouse.scroll(10, 6, "up");
+            await settle();
+            expect(setup.captureCharFrame()).not.toContain("QC · completed");
+            setup.mockInput.pressKey("s");
+            await settle();
+            expect(setup.captureCharFrame()).toContain("QC · completed");
+
+            for (let wheel = 0; wheel < 4; wheel++) await setup.mockMouse.scroll(10, 6, "down");
+            await settle();
+            const insideInspector = setup.captureCharFrame();
+            expect(insideInspector).toContain("table-");
+            expect(insideInspector).not.toContain("QC · completed");
+            setup.mockInput.pressKey("s");
+            await settle();
+            expect(setup.captureCharFrame()).toContain("QC · completed");
         } finally {
             setup.renderer.destroy();
         }
