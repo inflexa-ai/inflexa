@@ -15,6 +15,8 @@
 3. **`input_used` takes an optional `download`.** It writes the source entity and the edge `deriv-source-{fileDigest}`, the same edge that a download writes. In a document that holds the download and the read, the two merge.
 4. **A source has a `prov:label`.** The read model gives a source as a node of the kind `file` today, and a new kind breaks each exhaustive consumer. The label makes the node readable with no new kind.
 
+5. **The lineage walk goes from a file to its source.** The walk goes over the generation and the usage edges only, and a file that a step reads with no download event has neither. A `used` edge from the activity to each source is no alternative: a walk from one file then reaches the sources of its siblings. The derivation from the analysis stays out of the walk.
+
 ## Risks / Trade-offs
 
 - [A host that still emits `repository_cloned` does not compile] → The event union is closed, thus the compiler names the place.

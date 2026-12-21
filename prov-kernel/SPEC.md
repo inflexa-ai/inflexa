@@ -81,9 +81,11 @@ The model identifier is the vendor-qualified `{provider}/{model}` name.
 | file | `inflexa:file-{digest("{path}\|{hash}")}` | see below |
 | report | `inflexa:report-{digest(threadId)}` | `prov:type` `inflexa:Report`, `inflexa:threadId`, optional `inflexa:parentThreadId` |
 | report version | `inflexa:report-version-{digest(versionId)}` | `prov:type` `inflexa:ReportVersion`, `inflexa:versionId`, `inflexa:threadId` |
-| repository commit | `inflexa:commit-{digest("{host}\|{repository}\|{commit}")}` | `prov:type` `inflexa:RepositoryCommit`, `inflexa:host`, `inflexa:repository`, `inflexa:commit` |
+| repository commit | `inflexa:commit-{digest("{host}\|{repository}\|{commit}")}` | `prov:type` `inflexa:RepositoryCommit`, `prov:label` `{host}/{repository}@{commit}`, `inflexa:host`, `inflexa:repository`, `inflexa:commit` |
+| download source | `inflexa:source-{digest("{accession}\|{dataset}\|{version}\|{url}")}` | `prov:type` `inflexa:DownloadSource`, `prov:label` and `inflexa:url` the URL, optional `inflexa:accession`, optional `inflexa:dataset` and `inflexa:version` |
 
-For the staged-input QName, a null `anchorId` contributes the empty string.
+For the staged-input QName, a null `anchorId` contributes the empty string. For
+the download source, each absent field contributes the empty string.
 
 The file digest is `fileDigest = digest("{path}|{hash}")` over the
 analysis-relative path and the content hash. A written file and an input read
@@ -92,7 +94,7 @@ the entity that the write generated.
 
 A written file carries `prov:type` `inflexa:File`, `inflexa:path`,
 `inflexa:hash`, `inflexa:size`, and `inflexa:producer` (`command`,
-`file_tool`, `script`, or `clone`). A read input carries `inflexa:path`, `inflexa:hash`,
+`file_tool`, `script`, or `download`). A read input carries `inflexa:path`, `inflexa:hash`,
 `inflexa:source` (`input`, `project`, or `artifact`), optional
 `inflexa:fileId`, and optional `inflexa:analysisId`, with no `prov:type`. The
 path of a `project` input is its canonical `/project/{sourceId}/{path in source}`,
@@ -111,7 +113,7 @@ names it, thus the read keys the entity that the producing analysis generated.
 | command | `inflexa:cmd-{runId}-{stepId}-{groupDigest}` | none |
 | call | `inflexa:call-{callDigest}` | none |
 | script run | `inflexa:script-{scriptDigest}` | none |
-| repository clone | `inflexa:clone-{cloneDigest}` | none |
+| download | `inflexa:download-{downloadDigest}` | none |
 
 `mintActionId` mints one fresh id per genuine user action. The default minter
 is a random UUID. The model clock (`now`) defaults to the wall clock. Both are
@@ -168,18 +170,18 @@ called, in call order, and `inflexa:ok`. It carries no `inflexa:tool` when the
 script called no tool. It carries **no formal time**, for the same reason as a
 command activity.
 
-A repository clone activity records one copy of a repository, or of one
-directory of it, at one commit into the analysis tree. The clone digest is:
+A download activity records one call that wrote files from the internet. The
+download digest is:
 
 ```
-cloneDigest = digest( "{threadId}|{invocationId}" )
+downloadDigest = digest( "{threadId}|{invocationId}" )
 ```
 
 An absent thread id contributes the empty string. The activity carries
-`prov:type` `inflexa:CloneRepository`, `inflexa:invocationId`, the optional
-`inflexa:threadId`, and `inflexa:directory`. The directory is empty for the
-whole repository. The activity carries **no formal time**, for the same
-reason as a command activity.
+`prov:type` `inflexa:Download`, `inflexa:invocationId`, and the optional
+`inflexa:threadId`. The activity carries **no formal time**, for the same
+reason as a command activity. It has no edge to a source, because the files of
+one download can have different sources.
 
 Run and step activities carry terminal attributes on completion:
 `inflexa:status` and optional `inflexa:durationMs`. A run also carries
@@ -252,9 +254,8 @@ the formal time argument. `aDigest = digest(agentQName)`.
 | call associated with agent | `inflexa:assoc-call-{callDigest}-{aDigest}` |
 | script run associated with agent | `inflexa:assoc-script-{scriptDigest}-{aDigest}` |
 | script run used file | `inflexa:used-script-{scriptDigest}-{fileDigest}` |
-| clone associated with agent | `inflexa:assoc-clone-{cloneDigest}-{aDigest}` |
-| clone used commit | `inflexa:used-clone-{cloneDigest}-{commitDigest}` |
-| file derived from commit | `inflexa:deriv-commit-{fileDigest}` |
+| download associated with agent | `inflexa:assoc-download-{downloadDigest}-{aDigest}` |
+| file derived from source | `inflexa:deriv-source-{fileDigest}` |
 | run informed by plan approval | `inflexa:informed-approval-{runId}` |
 | model delegation | `inflexa:delegation-{digest(modelQn)}-{digest(responsibleQn)}` |
 | model association | `{assocIdBase}-{digest(modelQn)}` |
@@ -272,7 +273,7 @@ Exactly **one generation edge exists per file entity**. A file that a command
 produced gets its `inflexa:gen-{fileDigest}` edge from the command activity. A
 file that a file-tool call wrote gets the same id from its call activity. A
 file that a script wrote gets the same id from its script run activity. A file
-that a clone copied gets the same id from its clone activity. A leaf file with
+that a download wrote gets the same id from its download activity. A leaf file with
 no producing activity gets the same id from its step activity. The five
 authorities write the same identifier, thus re-emission merges.
 
@@ -523,34 +524,41 @@ command input. Thus a read of a run output resolves to the entity that the run
 generated. The script entity has no generation edge: the agent wrote the code
 in the call itself.
 
-### repository_cloned
+### files_downloaded
 
-Payload: the model id and the clone ref: the invocation id, the optional
-thread id, the host, the repository (`<owner>/<repo>`), the commit SHA, the
-directory, and the files that the clone wrote (path, hash, size).
+Payload: the model id and the download ref: the invocation id, the optional
+thread id, and the files that the download wrote (path, hash, size, source).
+The source is one of these:
 
-1. the clone activity `inflexa:clone-{cloneDigest}` with the clone
+- a URL
+- a URL and the accession that publishes it
+- a URL, and the name and the version of a dataset
+- the host, the repository (`<owner>/<repo>`), the commit SHA, and the path of
+  the file in the repository
+
+1. the download activity `inflexa:download-{downloadDigest}` with the download
    attributes and no formal time
-2. `wasAssociatedWith(clone, actor)`, id
-   `inflexa:assoc-clone-{cloneDigest}-{aDigest}`
+2. `wasAssociatedWith(download, actor)`, id
+   `inflexa:assoc-download-{downloadDigest}-{aDigest}`
 3. the model-agent statements, with
-   `assocIdBase = inflexa:assoc-clone-{cloneDigest}`
-4. the commit entity `inflexa:commit-{commitDigest}`, with
-   `commitDigest = digest("{host}|{repository}|{commit}")`
-5. `used(clone, commit)`, id `inflexa:used-clone-{cloneDigest}-{commitDigest}`
+   `assocIdBase = inflexa:assoc-download-{downloadDigest}`
 
-For each file that the clone wrote, in payload order:
+For each file that the download wrote, in payload order:
 
-6. the file entity, `prov:type` `inflexa:File`, `inflexa:path`,
-   `inflexa:hash`, `inflexa:size`, `inflexa:producer` `clone`
-7. `wasGeneratedBy(file, clone)`, id `inflexa:gen-{fileDigest}`
-8. `wasAttributedTo(file, actor)`, id `inflexa:attr-{fileDigest}-{aDigest}`
-9. `wasDerivedFrom(file, commit)`, id `inflexa:deriv-commit-{fileDigest}`
-10. `wasDerivedFrom(file, analysis)`, id `inflexa:deriv-{fileDigest}`
+4. the file entity, `prov:type` `inflexa:File`, `inflexa:path`,
+   `inflexa:hash`, `inflexa:size`, `inflexa:producer` `download`
+5. `wasGeneratedBy(file, download)`, id `inflexa:gen-{fileDigest}`
+6. `wasAttributedTo(file, actor)`, id `inflexa:attr-{fileDigest}-{aDigest}`
+7. the source entity: the commit entity for a repository, else the download
+   source entity
+8. `wasDerivedFrom(file, source)`, id `inflexa:deriv-source-{fileDigest}`, with
+   `inflexa:repositoryPath` for a repository
+9. `wasDerivedFrom(file, analysis)`, id `inflexa:deriv-{fileDigest}`
 
-A step that reads a copied file records an `input_used` with the source
-`artifact`. The read keys into the shared file space, thus it resolves to the
-entity that the clone generated.
+An `input_used` whose input names the source of a download writes the
+statements 7 and 8 after its own statements. Thus a document with no
+`files_downloaded` of the file still names its source, and a document with the
+two holds one source entity and one derivation.
 
 ### The session and report family
 

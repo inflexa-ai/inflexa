@@ -20,7 +20,7 @@ import type { ProvActor, ProvModelId } from "../types.js";
  * adds both session kinds (the conversation arm mints no entity), a parent thread, the four block
  * acts, a repeated `inflexa:source` attribute, and the version entity with its specialization. The
  * plan approval carries a payload time that precedes the start of its run, and the run `wasInformedBy` it. A
- * repository clone adds the commit entity and a file that derives from it.
+ * download adds the source entities, and a file that derives from each one.
  */
 
 const user: ProvActor = { kind: "user", id: "u-42", email: "golden@example.com" };
@@ -140,18 +140,27 @@ export function buildGoldenDocument(m: ProvDocumentModelInternal): ProvDocument 
     m.appendReportPreviewed(doc, "a-golden", user, { threadId: "t-report", documentHash: "sha256:333" }, model);
     m.appendReportVersionRecorded(doc, "a-golden", user, { threadId: "t-report", versionId: "v-1", replaced: false }, model);
     m.appendPlanApproved(doc, "a-golden", user, { threadId: "t-chat", planId: "pln-0000000a", runId: "r1", approvedAtMs: 1_699_999_999_900 });
-    m.appendRepositoryCloned(
+    m.appendFilesDownloaded(
         doc,
         "a-golden",
         user,
         {
-            invocationId: "call-clone",
+            invocationId: "call-download",
             threadId: "t-chat",
-            host: "github.com",
-            repository: "acme/pipelines",
-            commit: "0a1b2c3d",
-            directory: "rnaseq",
-            files: [{ path: "imports/github/acme/pipelines@0a1b2c3d/rnaseq/de.R", hash: "sha256:444", size: 30 }],
+            files: [
+                {
+                    path: "/project/s1/downloads/github.com/acme/pipelines@0a1b2c3d/rnaseq/de.R",
+                    hash: "sha256:444",
+                    size: 30,
+                    source: { kind: "repository", host: "github.com", repository: "acme/pipelines", commit: "0a1b2c3d", path: "rnaseq/de.R" },
+                },
+                {
+                    path: "/project/s1/downloads/GSE1/GSE1.txt.gz",
+                    hash: "sha256:555",
+                    size: 40,
+                    source: { kind: "geo", accession: "GSE1", url: "https://example.org/GSE1/GSE1.txt.gz" },
+                },
+            ],
         },
         model,
     );

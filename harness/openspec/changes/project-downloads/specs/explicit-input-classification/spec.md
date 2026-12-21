@@ -93,7 +93,7 @@ attested edge.
 fields (no overloaded `sourceId`):
 
 - `input` reads: `stepId` and `runId` SHALL be absent (analysis inputs are analysis-level, not step-scoped).
-- `project` reads of a staged project file: `stepId`, `runId`, `analysisId`, and `fileId` SHALL be absent. The path `/project/{indexRootId}/{path in index root}` names the file of the project: a consumer maps it to the path `{indexRootId}/{path in index root}` of the project files without a lookup, and a consumer that records PROV keeps the canonical path, thus two analyses that read one file record one entity. When the download ledger names the file with the hash that the step read, `download` MUST hold the source of the file.
+- `project` reads of a staged project file: `stepId`, `runId`, `analysisId`, and `fileId` SHALL be absent. The path `/project/{indexRootId}/{path in index root}` names the file of the project: a consumer maps it to the path `{indexRootId}/{path in index root}` of the project files without a lookup, and a consumer that records PROV keeps the canonical path, thus two analyses that read one file record one entity. When the download ledger names the file with the hash that the step read, `download` MUST hold the source of the file. A read of a file that was downloaded during the step MUST keep its edge with the hash of the ledger, because a download never replaces a file.
 - `artifact` reads of a step output: `stepId` and `runId` SHALL be the producing step's and run's ids — the current run for a declared dependency, an earlier run for a prior-run read.
 - `artifact` reads of a step output of a sibling analysis: `analysisId` SHALL be the sibling, and `stepId` and `runId` SHALL be the producing step's and run's ids. `analysisId` SHALL be absent on each read of the own analysis.
 - `own` reads: `stepId` and `runId` SHALL be the current step's and run's ids.
@@ -118,6 +118,11 @@ fields (no overloaded `sourceId`):
 - **GIVEN** a file that analysis `A` downloaded from `https://ftp.ensembl.org/pub/x.fa.gz`
 - **WHEN** step `de` of analysis `B` of the same project reads it
 - **THEN** the InputRef has `source: "project"`, and `download` names that URL
+
+#### Scenario: A step reads its own download
+
+- **WHEN** step `de` downloads a file and then reads it
+- **THEN** the InputRef has `source: "project"`, the hash of the download, and `download`
 
 #### Scenario: A file that changed after its download names no source
 

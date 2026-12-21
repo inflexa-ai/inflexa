@@ -2,7 +2,7 @@
 
 ### Requirement: The host binds the download folder of the project
 
-The harness MUST take an optional port `projectDownloads` with two calls. `folderOf(session)` MUST give the host path of the download folder, and it can give the most bytes of one file and the most bytes that the call can add. `filesComplete(session, files)` MUST get each completed file with its path in the folder, its size, and its SHA-256, and MUST give for each file its index root and its path in that index root, or the reason that no agent can read it. The harness MUST call `filesComplete` only for complete files at their final path. It MUST NOT name a host. The conversation agent and each executor MUST get the tool `download` only when the port is bound. The planner and the data profiler MUST NOT get it.
+The harness MUST take an optional port `projectDownloads` with two calls. `folderOf(session)` MUST give the host path of the download folder, and it can give the most bytes of one file and the most bytes that the call can add. `filesComplete(session, folder, files)` MUST get the folder that `folderOf` gave to the call, and each completed file with its path in the folder, its size, and its SHA-256, and MUST give for each file its index root and its path in that index root, or the reason that no agent can read it. The harness MUST call `filesComplete` only for complete files at their final path. It MUST NOT name a host. The conversation agent and each executor MUST get the tool `download` only when the port is bound. The planner and the data profiler MUST NOT get it.
 
 #### Scenario: A host with the port
 
@@ -38,7 +38,7 @@ The harness MUST take an optional port `projectDownloads` with two calls. `folde
 
 ### Requirement: The source gives the place in the folder
 
-A URL MUST go to `{host}/{path of the URL}` with no query string, and a name in `Content-Disposition` MUST replace the last segment. A GEO Series MUST go to `{accession}/`, a repository to `github.com/{owner}/{repo}@{commit}/{directory}`, and a curated dataset to `{name}/`. The tool MUST remove the leading dots of each segment that the caller names. It MUST refuse a segment that is then empty, or that holds a separator or a NUL. It MUST refuse a target whose real parent folder is outside the real download folder.
+A URL MUST go to `{host}/{path of the URL}` with no query string, and a name in `Content-Disposition` MUST replace the last segment. A GEO Series MUST go to `{accession}/`, a repository to `github.com/{owner}/{repo}@{commit}/{directory}`, and a curated dataset to `{name}/`. The tool MUST remove the leading dots of each segment that the caller names. It MUST refuse a segment that is then empty, or that holds a separator or a NUL. It MUST refuse a target whose real parent folder is outside the real download folder, and MUST do this check again directly before the file moves to its target.
 
 #### Scenario: A query string and a header name
 
@@ -58,13 +58,19 @@ A URL MUST go to `{host}/{path of the URL}` with no query string, and a name in 
 
 ### Requirement: A download never replaces a file
 
-When a file is at the target of a download, the tool MUST compare the bytes. Equal bytes MUST count as complete. For other bytes, the source MUST fail with an error that names the file, and the file MUST stay as it is.
+When a file is at the target of a download, the tool MUST compare the bytes. Equal bytes MUST count as complete. For other bytes, the source MUST fail with an error that names the file, and the file MUST stay as it is. The move of a file to its target MUST itself fail when a file came to the target after the comparison.
 
 #### Scenario: A file of the person at the target
 
 - **GIVEN** a file `GSE1/notes.txt` that a person wrote in the download folder
 - **WHEN** an agent downloads a Series `GSE1` that publishes another `notes.txt`
 - **THEN** the call names the file, and the file of the person keeps its bytes
+
+#### Scenario: A file that comes during the call
+
+- **GIVEN** a call that found the target free
+- **WHEN** a person writes a file at the target before the download moves there
+- **THEN** the download fails with an error that names the file, and the file of the person keeps its bytes
 
 ### Requirement: A file is visible in full or not at all
 
@@ -82,7 +88,7 @@ The tool MUST write each partial file into a folder of the download folder whose
 
 ### Requirement: Each connection goes to a checked public address
 
-Each hop of each request MUST use HTTPS, with at most 5 redirects. The tool MUST resolve the name of each hop, MUST refuse the hop when one address is not public, and MUST connect to a checked address. A URL with a user name or a password MUST be refused. A request MUST NOT send the GitHub credential to a host other than `api.github.com`.
+Each hop of each request MUST use HTTPS, with at most 5 redirects. The tool MUST resolve the name of each hop, MUST refuse the hop when one address is not public, and MUST connect to a checked address. A URL with a user name or a password MUST be refused, also as the target of a redirect. A redirect to another host MUST NOT ask, because archives redirect to their storage. A request MUST NOT send the GitHub credential to a host other than `api.github.com`.
 
 #### Scenario: A redirect to a private address
 
@@ -97,7 +103,7 @@ Each hop of each request MUST use HTTPS, with at most 5 redirects. The tool MUST
 
 ### Requirement: A broken transfer continues
 
-When a transfer breaks after its first byte, the tool MUST continue it with a `Range` request that carries `If-Range` with the strong ETag of the first response, else with its modification time. When the server answers with the whole file, or the first response had neither, the tool MUST start the file again. It MUST try a file at most 4 times, with a pause that doubles from 500 ms. It MUST also try again after HTTP 429 and 5xx, and after HTTP 403 of an NCBI host, because NCBI sheds load with it.
+When a transfer breaks after its first byte, the tool MUST continue it with a `Range` request that carries `If-Range` with the strong ETag of the first response, else with its modification time. When the server answers with the whole file, or the first response had neither, the tool MUST start the file again. The tool MUST continue with a partial response only when its `Content-Range` starts at the first missing byte, and when its ETag, its modification time, and its total size are those of the first response. Each other partial response MUST start the file again. A file MUST be complete only at the declared total size. When no response declared the size of the file, a partial response with no total MUST start the file again. It MUST try a file at most 4 times, with a pause that doubles from 500 ms. It MUST also try again after HTTP 429 and 5xx, and after HTTP 403 of an NCBI host, because NCBI sheds load with it.
 
 #### Scenario: A connection that breaks in the middle
 
@@ -111,6 +117,11 @@ When a transfer breaks after its first byte, the tool MUST continue it with a `R
 - **WHEN** the tool tries again
 - **THEN** the file holds the new bytes only
 
+#### Scenario: A part in place of the file
+
+- **WHEN** a server answers each request with HTTP 206 for the first 100 bytes, and no request asked for a range
+- **THEN** the file fails, and no part of it stays
+
 ### Requirement: The hash comes from the transfer
 
 The tool MUST compute the SHA-256 of each file while it writes the file, also of each file that it extracts from an archive or a tarball. It MUST NOT read a completed file again to compute a hash, except to compare it with a file that is at its target.
@@ -122,7 +133,7 @@ The tool MUST compute the SHA-256 of each file while it writes the file, also of
 
 ### Requirement: An unknown host needs the approval of the person
 
-A download of URLs from a host on the list of known hosts, a GEO Series, and a curated dataset MUST run with no ask. A host matches an entry when it is the entry or a subdomain of it. The host can add entries. URLs of another host MUST ask with the host and each URL, with the grant key `download:{host}`. A repository MUST ask with the repository, the commit, the directory, the file count, and the bytes, with the grant key `download:github.com/{owner}/{repo}`. Each grant MUST have the scope `user`. The call MUST download the commit that the ask showed.
+A download of URLs from a host on the list of known hosts, a GEO Series, and a curated dataset MUST run with no ask. A host matches an entry when it is the entry or a subdomain of it. The host can add entries. URLs of another host MUST ask with the host and each URL, with the grant key `download:{host}`. A repository MUST ask with the repository, the commit, the directory, the file count, and the bytes, with the grant key `download:github.com/{owner}/{repo}`. Each grant MUST have the scope `user`. The call MUST download the commit that the ask showed, also when the workflow recovers after the answer and the branch moved. A source that needs an ask MUST NOT transfer in a call that raised none, for example because the source did not resolve at the ask, or because the project lost its files after the ask step. Such a call MUST give the files that the project has, or fail with a text that names the approval.
 
 #### Scenario: A host on the list
 
@@ -142,9 +153,21 @@ A download of URLs from a host on the list of known hosts, a GEO Series, and a c
 - **WHEN** `main` moves before the person approves
 - **THEN** the call downloads `0a1b2c`
 
+#### Scenario: A recovery after the answer
+
+- **GIVEN** a person who approved the commit `0a1b2c` of `main`, and a host that stops before the copy
+- **WHEN** `main` moves, and the workflow recovers
+- **THEN** the call downloads `0a1b2c`
+
+#### Scenario: A repository that did not resolve at the ask
+
+- **GIVEN** a call whose ask step got no commit from GitHub, thus it raised no ask
+- **WHEN** GitHub answers when the call runs
+- **THEN** the call fails with a text that names the approval, and no file is written
+
 ### Requirement: Each source obeys its limits
 
-The tool MUST refuse a file past the most bytes of one file, and a call past the bytes that the call can add, by the declared size before the transfer and by the count of the bytes during it. A repository MUST have at most 5,000 files, 64 MiB in total, and 16 MiB for each file, unless the host sets lower limits. A repository selection that holds a symbolic link or a submodule MUST be refused. A GEO Series whose declared size passes 32 GiB MUST ask the person with the size, and no standing grant MUST cover that ask.
+The tool MUST refuse a file past the most bytes of one file, and a call past the bytes that the call can add, by the declared size before the transfer and by the count of the bytes during it. A repository MUST have at most 5,000 files, 64 MiB in total, and 16 MiB for each file, unless the host sets lower limits. The limits MUST hold for the sizes of the tree before the copy, and for the bytes of the tarball during it. A repository selection that holds a symbolic link or a submodule MUST be refused. A GEO Series whose declared size passes 32 GiB MUST ask the person with the size, and no standing grant MUST cover that ask.
 
 #### Scenario: A file past its limit
 
@@ -225,13 +248,28 @@ The tool MUST NOT write an entry of an archive or of a repository whose path has
 
 ### Requirement: The ledger holds the source of each file
 
-For each completed file that an agent can read, the harness MUST write one row with the index root, the path, the hash, the source, the analysis, and the time from the clock of the database. The source MUST be the URL, the accession with the URL, the repository with the commit and the path in it, or the dataset with its version and the URL. A row MUST go when the record of its staged file goes. The row MUST stay when the analysis is deleted.
+For each completed file that an agent can read, the harness MUST write one row with the index root, the path, the hash, the source, the analysis, and the time from the clock of the database. A stored or shown URL MUST hold no value of a credential parameter of its query, for example `X-Amz-Signature` or `token`: the ledger, the lineage, the ask, the result, and the detail of the call. Two URLs that differ only in such a value MUST be two sources, because the value can also name the file. The source MUST be the URL, the accession with the URL, the repository with the commit and the path in it, or the dataset with its version and the URL. A row MUST go when the record of its staged file goes. The row MUST stay when the analysis is deleted.
 
 #### Scenario: A person deletes a downloaded file
 
 - **GIVEN** a downloaded file with its row
 - **WHEN** a person deletes the file, and the host removes its staged record
 - **THEN** the row is gone
+
+#### Scenario: A signed URL
+
+- **WHEN** an agent downloads `https://zenodo.org/a.csv?file=a&token=s3cr3t`
+- **THEN** the ask, the result, the row, and the lineage show `file=a`, and none of them holds `s3cr3t`
+
+### Requirement: A file that the host does not publish can be published later
+
+When the host gives a reason in place of a path, the result MUST name the file with the reason, the file MUST stay in the download folder, and the ledger MUST hold no row for it. A later call for the same source MUST transfer the source again, MUST take the equal file at the target as complete, and MUST give the file to the host again.
+
+#### Scenario: A host that fails one time
+
+- **GIVEN** a host whose `filesComplete` gave a reason for a file
+- **WHEN** an agent downloads the URL again, and the host gives a path
+- **THEN** the result gives that path, and the folder holds one copy of the file
 
 ### Requirement: The listing and the search show the source of a downloaded file
 
@@ -255,13 +293,19 @@ For each completed file that an agent can read, the harness MUST write one row w
 
 ### Requirement: A source that the project has is not downloaded again
 
-Before a transfer, the tool MUST look for the source in the ledger, in the index roots of the view of the session. When each file of that request is staged with the hash of its row, the call MUST give those paths and MUST transfer nothing. Two calls for one source at the same time in one process MUST make one transfer.
+Before a transfer, the tool MUST look for the source in the ledger, in the index roots of the view of the session. Each row MUST hold the count of the files of its request, thus a row that went shows. When the count of the staged files with the hash of their row is that count, the call MUST give those paths and MUST transfer nothing. Two calls for one source at the same time in one process MUST make one transfer.
 
 #### Scenario: A second analysis asks for the same URL
 
 - **GIVEN** a URL that analysis `A` downloaded
 - **WHEN** an agent of analysis `B` of the same project downloads it
 - **THEN** the call gives the existing path, and no request goes out
+
+#### Scenario: A Series with a deleted file
+
+- **GIVEN** a downloaded Series, and one file of it that a person deleted
+- **WHEN** an agent downloads the Series again
+- **THEN** the call transfers the Series, and the deleted file is back
 
 #### Scenario: A changed file is not the source
 

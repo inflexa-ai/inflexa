@@ -21,7 +21,8 @@ import type {
     ProvReportTitleRef,
     ProvReportVersionRef,
     ProvCallRef,
-    ProvRepositoryCloneRef,
+    ProvDownloadRef,
+    ProvDownloadSource,
     ProvScriptRunRef,
     ProvSessionRef,
     ProvTemplateRender,
@@ -126,7 +127,7 @@ export type ProvDocumentModelInternal = {
     ): void;
     appendInputUsed(doc: ProvDocument, analysisId: string, actor: ProvActor, step: ProvStepRef, input: ProvUsedInputRef): void;
     appendScriptRun(doc: ProvDocument, analysisId: string, actor: ProvActor, run: ProvScriptRunRef, model: ProvModelId): void;
-    appendRepositoryCloned(doc: ProvDocument, analysisId: string, actor: ProvActor, clone: ProvRepositoryCloneRef, model: ProvModelId): void;
+    appendFilesDownloaded(doc: ProvDocument, analysisId: string, actor: ProvActor, download: ProvDownloadRef, model: ProvModelId): void;
     appendSessionCreated(doc: ProvDocument, analysisId: string, actor: ProvActor, session: ProvSessionRef, model: ProvModelId): void;
     appendReportBlockAdded(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void;
     appendReportBlockChanged(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void;
@@ -776,36 +777,60 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
     }
 
     /**
-     * Append the records of one clone: a deterministic `inflexa:CloneRepository` activity
-     * (`inflexa:clone-{cloneDigest}`), associated with the actor's agent and the model agent, with no formal time; the
-     * commit entity, `used` by the activity; and for each copied file, the file entity, its one generation edge under
-     * the shared `gen-{fileDigest}` id, and its derivation from the commit. The digest keys on the thread and the
-     * invocation id, as a script run does, thus a durable re-emission dedupes.
+     * Declare the entity of a source and the derivation of the file from it. A download and a read of the same file write
+     * the same identifiers, thus the records of a document that holds the two merge.
      */
-    function appendRepositoryCloned(doc: ProvDocument, analysisId: string, actor: ProvActor, clone: ProvRepositoryCloneRef, model: ProvModelId): void {
-        const { analysisQn, agentQn } = recordPreamble(doc, analysisId, actor);
-        const cDigest = digest(`${clone.threadId ?? ""}|${clone.invocationId}`);
-        const cQn = `${NS_PREFIX}:clone-${cDigest}`;
-        doc.activity(cQn, undefined, undefined, {
-            "prov:type": "inflexa:CloneRepository",
-            "inflexa:invocationId": clone.invocationId,
-            "inflexa:threadId": clone.threadId,
-            "inflexa:directory": clone.directory,
+    function appendDownloadSource(doc: ProvDocument, file: ProvFileKey, source: ProvDownloadSource): void {
+        const derivationId = `${NS_PREFIX}:deriv-source-${fileDigest(file)}`;
+        if (source.kind === "repository") {
+            const commitQn = `${NS_PREFIX}:commit-${digest(`${source.host}|${source.repository}|${source.commit}`)}`;
+            doc.entity(commitQn, {
+                "prov:type": "inflexa:RepositoryCommit",
+                "prov:label": `${source.host}/${source.repository}@${source.commit}`,
+                "inflexa:host": source.host,
+                "inflexa:repository": source.repository,
+                "inflexa:commit": source.commit,
+            });
+            doc.wasDerivedFrom(fileQName(file), commitQn, undefined, undefined, undefined, derivationId, { "inflexa:repositoryPath": source.path });
+            return;
+        }
+        const accession = source.kind === "geo" ? source.accession : undefined;
+        const dataset = source.kind === "dataset" ? source.name : undefined;
+        const version = source.kind === "dataset" ? source.version : undefined;
+        // The digest covers each attribute, thus two entities with one identifier never differ under the last-write-wins unify.
+        const sourceQn = `${NS_PREFIX}:source-${digest(`${accession ?? ""}|${dataset ?? ""}|${version ?? ""}|${source.url}`)}`;
+        doc.entity(sourceQn, {
+            "prov:type": "inflexa:DownloadSource",
+            "prov:label": source.url,
+            "inflexa:url": source.url,
+            "inflexa:accession": accession,
+            "inflexa:dataset": dataset,
+            "inflexa:version": version,
         });
-        const assocIdBase = `${NS_PREFIX}:assoc-clone-${cDigest}`;
-        doc.wasAssociatedWith(cQn, agentQn, undefined, `${assocIdBase}-${agentDigest(agentQn)}`);
-        appendModelAgent(doc, model, agentQn, cQn, assocIdBase);
+        doc.wasDerivedFrom(fileQName(file), sourceQn, undefined, undefined, undefined, derivationId);
+    }
 
-        const commitDigest = digest(`${clone.host}|${clone.repository}|${clone.commit}`);
-        const commitQn = `${NS_PREFIX}:commit-${commitDigest}`;
-        doc.entity(commitQn, {
-            "prov:type": "inflexa:RepositoryCommit",
-            "inflexa:host": clone.host,
-            "inflexa:repository": clone.repository,
-            "inflexa:commit": clone.commit,
+    /**
+     * Append the records of one download: a deterministic `inflexa:Download` activity
+     * (`inflexa:download-{downloadDigest}`), associated with the actor's agent and the model agent, with no formal time;
+     * and for each file, the file entity, its one generation edge under the shared `gen-{fileDigest}` id, and its
+     * derivation from its source. The activity has no edge to a source: a walk from one file must not reach the source of
+     * another file of the same call. The digest keys on the thread and the invocation id, as a script run does, thus a
+     * durable re-emission dedupes.
+     */
+    function appendFilesDownloaded(doc: ProvDocument, analysisId: string, actor: ProvActor, download: ProvDownloadRef, model: ProvModelId): void {
+        const { analysisQn, agentQn } = recordPreamble(doc, analysisId, actor);
+        const dDigest = digest(`${download.threadId ?? ""}|${download.invocationId}`);
+        const dQn = `${NS_PREFIX}:download-${dDigest}`;
+        doc.activity(dQn, undefined, undefined, {
+            "prov:type": "inflexa:Download",
+            "inflexa:invocationId": download.invocationId,
+            "inflexa:threadId": download.threadId,
         });
-        doc.used(cQn, commitQn, undefined, `${NS_PREFIX}:used-clone-${cDigest}-${commitDigest}`);
-        for (const file of clone.files) {
+        const assocIdBase = `${NS_PREFIX}:assoc-download-${dDigest}`;
+        doc.wasAssociatedWith(dQn, agentQn, undefined, `${assocIdBase}-${agentDigest(agentQn)}`);
+        appendModelAgent(doc, model, agentQn, dQn, assocIdBase);
+        for (const file of download.files) {
             const fQn = fileQName(file);
             const suffix = fileDigest(file);
             doc.entity(fQn, {
@@ -813,11 +838,11 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
                 "inflexa:path": file.path,
                 "inflexa:hash": file.hash,
                 "inflexa:size": file.size,
-                "inflexa:producer": "clone",
+                "inflexa:producer": "download",
             });
-            doc.wasGeneratedBy(fQn, cQn, undefined, `${NS_PREFIX}:gen-${suffix}`);
+            doc.wasGeneratedBy(fQn, dQn, undefined, `${NS_PREFIX}:gen-${suffix}`);
             doc.wasAttributedTo(fQn, agentQn, `${NS_PREFIX}:attr-${suffix}-${agentDigest(agentQn)}`);
-            doc.wasDerivedFrom(fQn, commitQn, undefined, undefined, undefined, `${NS_PREFIX}:deriv-commit-${suffix}`);
+            appendDownloadSource(doc, file, file.source);
             doc.wasDerivedFrom(fQn, analysisQn, undefined, undefined, undefined, `${NS_PREFIX}:deriv-${suffix}`);
         }
     }
@@ -846,6 +871,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
             "inflexa:analysisId": input.analysisId,
         });
         doc.used(sQn, eQn, undefined, `${NS_PREFIX}:used-input-${step.runId}-${step.stepId}-${fileDigest(input)}`);
+        if (input.download !== undefined) appendDownloadSource(doc, input, input.download);
     }
 
     // The session and report family: the session start plus the eight acts on a report document.
@@ -1063,7 +1089,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         appendFileWritten,
         appendInputUsed,
         appendScriptRun,
-        appendRepositoryCloned,
+        appendFilesDownloaded,
         appendSessionCreated,
         appendReportBlockAdded,
         appendReportBlockChanged,

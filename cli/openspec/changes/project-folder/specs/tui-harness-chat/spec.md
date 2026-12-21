@@ -2,13 +2,19 @@
 
 ### Requirement: The TUI asks one time before a copy of the project files
 
-After the ask for the chat context, the TUI MUST read the copy question of the project (`project-sources`, "A project has one answer about a copy"). When the server gives a warning, the TUI MUST show it in a confirm dialog, and MUST send the answer. A cancel of the dialog MUST send no answer, thus the next open asks again.
+After the ask for the chat context, and at the end of each turn, the TUI MUST read the copy question of the project (`project-sources`, "A project has one answer about a copy"). When the server gives a warning, the TUI MUST show it in a confirm dialog, and MUST send the answer. A cancel of the dialog MUST send no answer, thus the next open asks again. After a cancel, the TUI MUST NOT ask again before the next open.
 
 #### Scenario: A project folder on another volume
 
 - **GIVEN** a project with no answer, whose folder is on another volume than the sources dir
 - **WHEN** the person opens a chat, and confirms the dialog
 - **THEN** the TUI sends `copy: true`, and the next open shows no dialog
+
+#### Scenario: A download folder on another volume
+
+- **GIVEN** a project with no answer, whose download folder is on another volume
+- **WHEN** a turn downloads a file and ends, and the person confirms the dialog
+- **THEN** a pass copies the file, and an agent can read it
 
 ## MODIFIED Requirements
 

@@ -11,13 +11,14 @@ The core union MUST carry a `files_downloaded` member with the model id and a do
 
 ### Requirement: A downloaded file chains to its source
 
-The source of a file MUST be a URL, a URL of a GEO accession, a URL of a curated dataset with its version, or a repository with its host and commit. A repository MUST map to the entity `inflexa:commit-{commitDigest}`, and each other source to an entity `inflexa:source-{sourceDigest}` with the type `inflexa:DownloadSource`. Each source entity MUST carry a `prov:label` that names the source. The activity MUST have one `used` edge to each source of its files. Each file MUST get its entity with the producer `download`, its generation edge to the activity under the shared `gen-{fileDigest}` id, and a derivation from its source with the id `inflexa:deriv-source-{fileDigest}`.
+The source of a file MUST be a URL, a URL of a GEO accession, a URL of a curated dataset with its version, or a repository with its host and commit. A repository MUST map to the entity `inflexa:commit-{commitDigest}`, and each other source to an entity `inflexa:source-{sourceDigest}` with the type `inflexa:DownloadSource`. Each source entity MUST carry a `prov:label` that names the source. The activity MUST have no edge to a source, because one download can have many sources. Each file MUST get its entity with the producer `download`, its generation edge to the activity under the shared `gen-{fileDigest}` id, and a derivation from its source with the id `inflexa:deriv-source-{fileDigest}`. The derivation of a file of a repository MUST carry the path of the file in the repository. The kernel MUST record no time of a download: the ledger of the host holds it. A lineage walk MUST also go over the derivation of a file from its source, and over no other derivation.
 
 #### Scenario: Two files of one Series
 
 - **GIVEN** a `files_downloaded` with two files of `GSE1`, each with its own URL
 - **WHEN** a lineage walk goes backward from one file
 - **THEN** the walk reaches the download activity, and the source entity with the URL of that file and the accession `GSE1`
+- **AND** the walk does not reach the source of the other file
 
 #### Scenario: A file of a repository
 

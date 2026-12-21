@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createProvDocumentModel, defaultProvDigest, PROV_UNIFY_OPTIONS, type ProvDocumentModel } from "../document.js";
 import { applyProvEvent, type ProvEvent } from "../events.js";
-import type { ProvActor } from "../types.js";
+import type { ProvActor, ProvDownloadSource } from "../types.js";
 import { parseProvJson, relationRecords } from "./prov-json.js";
 
 /**
@@ -612,49 +612,80 @@ describe("a script run", () => {
     });
 });
 
-describe("a repository clone", () => {
-    const clone: ProvEvent = {
-        type: "repository_cloned",
+describe("a download", () => {
+    const path = "/project/s1/downloads/x.fa.gz";
+    const url = "https://ftp.example.org/x.fa.gz";
+    const fileDigest = defaultProvDigest(`${path}|sha256:x`);
+    const fileQn = `inflexa:file-${fileDigest}`;
+    const downloadOf = (source: ProvDownloadSource): ProvEvent => ({
+        type: "files_downloaded",
         analysisId: "a1",
         actor,
         model: "anthropic/test-model",
-        clone: {
-            invocationId: "toolu_c",
-            threadId: "t-chat",
-            host: "github.com",
-            repository: "acme/pipelines",
-            commit: "0a1b2c",
-            directory: "rnaseq",
-            files: [{ path: "imports/github/acme/pipelines@0a1b2c/rnaseq/de.R", hash: "sha256:r", size: 30 }],
-        },
-    };
-    const cloneQn = `inflexa:clone-${defaultProvDigest("t-chat|toolu_c")}`;
-    const commitQn = `inflexa:commit-${defaultProvDigest("github.com|acme/pipelines|0a1b2c")}`;
-    const fileDigest = defaultProvDigest("imports/github/acme/pipelines@0a1b2c/rnaseq/de.R|sha256:r");
-    const fileQn = `inflexa:file-${fileDigest}`;
+        download: { invocationId: "toolu_c", threadId: "t-chat", files: [{ path, hash: "sha256:x", size: 30, source }] },
+    });
+    const downloadQn = `inflexa:download-${defaultProvDigest("t-chat|toolu_c")}`;
 
-    test("records a clone activity that uses the commit and generates each file, derived from the commit", () => {
-        const doc = serialize(makeModel(), [clone]);
+    test("records an activity that generates each file and uses no source", () => {
+        const doc = serialize(makeModel(), [downloadOf({ kind: "url", url })]);
 
-        expect(doc.activity?.[cloneQn]).toEqual({
-            "prov:type": "inflexa:CloneRepository",
-            "inflexa:invocationId": "toolu_c",
-            "inflexa:threadId": "t-chat",
-            "inflexa:directory": "rnaseq",
-        });
-        expect(doc.entity?.[commitQn]).toEqual({
-            "prov:type": "inflexa:RepositoryCommit",
-            "inflexa:host": "github.com",
-            "inflexa:repository": "acme/pipelines",
-            "inflexa:commit": "0a1b2c",
-        });
-        expect(doc.entity?.[fileQn]).toMatchObject({ "prov:type": "inflexa:File", "inflexa:producer": "clone" });
-        expect(doc.wasGeneratedBy?.[`inflexa:gen-${fileDigest}`]).toMatchObject({ "prov:entity": fileQn, "prov:activity": cloneQn });
-        expect(doc.wasDerivedFrom?.[`inflexa:deriv-commit-${fileDigest}`]).toMatchObject({ "prov:generatedEntity": fileQn, "prov:usedEntity": commitQn });
-        expect(Object.values(doc.used ?? {})).toMatchObject([{ "prov:activity": cloneQn, "prov:entity": commitQn }]);
+        expect(doc.activity?.[downloadQn]).toEqual({ "prov:type": "inflexa:Download", "inflexa:invocationId": "toolu_c", "inflexa:threadId": "t-chat" });
+        expect(doc.entity?.[fileQn]).toMatchObject({ "prov:type": "inflexa:File", "inflexa:producer": "download" });
+        expect(doc.wasGeneratedBy?.[`inflexa:gen-${fileDigest}`]).toMatchObject({ "prov:entity": fileQn, "prov:activity": downloadQn });
+        expect(doc.used).toBeUndefined();
+    });
+
+    const sources: [ProvDownloadSource, string, Record<string, string>][] = [
+        [{ kind: "url", url }, `inflexa:source-${defaultProvDigest(`|||${url}`)}`, { "prov:label": url, "inflexa:url": url }],
+        [
+            { kind: "geo", accession: "GSE1", url },
+            `inflexa:source-${defaultProvDigest(`GSE1|||${url}`)}`,
+            { "prov:label": url, "inflexa:url": url, "inflexa:accession": "GSE1" },
+        ],
+        [
+            { kind: "dataset", name: "hallmark", version: "2024.1", url },
+            `inflexa:source-${defaultProvDigest(`|hallmark|2024.1|${url}`)}`,
+            { "prov:label": url, "inflexa:url": url, "inflexa:dataset": "hallmark", "inflexa:version": "2024.1" },
+        ],
+        [
+            { kind: "repository", host: "github.com", repository: "acme/pipelines", commit: "0a1b2c", path: ".claude/de.R" },
+            `inflexa:commit-${defaultProvDigest("github.com|acme/pipelines|0a1b2c")}`,
+            {
+                "prov:label": "github.com/acme/pipelines@0a1b2c",
+                "inflexa:host": "github.com",
+                "inflexa:repository": "acme/pipelines",
+                "inflexa:commit": "0a1b2c",
+            },
+        ],
+    ];
+    test.each(sources)("the file derives from its source %j", (source, sourceQn, attributes) => {
+        const doc = serialize(makeModel(), [downloadOf(source)]);
+
+        expect(doc.entity?.[sourceQn]).toMatchObject(attributes);
+        const derivation: Record<string, unknown> = { "prov:generatedEntity": fileQn, "prov:usedEntity": sourceQn };
+        if (source.kind === "repository") derivation["inflexa:repositoryPath"] = source.path;
+        expect(relationRecords(doc, "wasDerivedFrom")).toContainEqual(derivation);
     });
 
     test("a re-emission merges into the same records", () => {
-        expect(serialize(makeModel(), [clone, clone])).toEqual(serialize(makeModel(), [clone]));
+        const event = downloadOf({ kind: "url", url });
+        expect(serialize(makeModel(), [event, event])).toEqual(serialize(makeModel(), [event]));
+    });
+
+    test("a read that names the source adds no second source and no second derivation", () => {
+        const source: ProvDownloadSource = { kind: "url", url };
+        const read: ProvEvent = {
+            type: "input_used",
+            analysisId: "a1",
+            actor,
+            step: { runId: "r1", stepId: "s1" },
+            input: { path, hash: "sha256:x", source: "project", download: source },
+        };
+        const alone = serialize(makeModel(), [downloadOf(source)]);
+        const both = serialize(makeModel(), [downloadOf(source), read]);
+
+        const sourcesOf = (doc: typeof both): string[] => Object.keys(doc.entity ?? {}).filter((qn) => qn.startsWith("inflexa:source-"));
+        expect(sourcesOf(both)).toEqual(sourcesOf(alone));
+        expect(Object.keys(both.wasDerivedFrom ?? {})).toEqual(Object.keys(alone.wasDerivedFrom ?? {}));
     });
 });
