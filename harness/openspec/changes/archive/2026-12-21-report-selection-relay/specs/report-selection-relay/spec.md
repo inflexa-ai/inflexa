@@ -7,16 +7,27 @@ Lets the host of a framed report page learn what text a person selected in the p
 ## ADDED Requirements
 
 ### Requirement: The selection message contract
-A selection message MUST be one plain object with exactly these members: `type` is `"inflexa.report-selection"`, `version` is `1`, `kind` is the kind of the originating block, `blockId` is the id of that block, `text` is the quoted text, and `truncated` tells whether the page cut the text. The harness MUST publish the schema of the message in a module that imports only `zod`, thus a browser host validates with the same schema.
+A selection message MUST be one plain object with exactly these members: `type` is `"inflexa.report-selection"`, `version` is `1`, `reportId` is the report session that the page renders, `kind` is the kind of the originating block, `blockId` is the id of that block, `text` is the quoted text, and `truncated` tells whether the page cut the text. The harness MUST publish the schema of the message in a module that imports only `zod`, thus a browser host validates with the same schema.
 
 #### Scenario: The exact message of a valid selection
 - **WHEN** a person selects `First paragraph.` inside the text block `t1` of a page that the render gave a host origin
-- **THEN** the page posts `{ "type": "inflexa.report-selection", "version": 1, "kind": "text", "blockId": "t1", "text": "First paragraph.", "truncated": false }`
+- **THEN** the page of the report session `report-1` posts `{ "type": "inflexa.report-selection", "version": 1, "reportId": "report-1", "kind": "text", "blockId": "t1", "text": "First paragraph.", "truncated": false }`
 - **AND** the published schema accepts the message
 
 #### Scenario: The schema refuses a message of a different shape
-- **WHEN** a host validates an object with an extra member, an unknown kind, an empty text, or a different version
+- **WHEN** a host validates an object with an extra member, an unknown kind, a text of white space alone, an id outside printable ASCII, no report id, or a different version
 - **THEN** the published schema refuses it
+
+### Requirement: The message names the report session
+The render MUST take the id of the report session with the host origin, and each message MUST carry it as `reportId`. One origin serves each report session, and the frame of a host can navigate to a different session. Thus a host accepts a message only when `reportId` is the session that it opened. A report id MUST be 1 to 128 characters of printable ASCII, and the render MUST refuse a different one.
+
+#### Scenario: A message names the session of its page
+- **WHEN** the preview of the report thread `t1` renders the page with a host origin
+- **THEN** each message of the page carries `reportId: "t1"`
+
+#### Scenario: A report id outside printable ASCII fails the render
+- **WHEN** a caller renders a page with the report id `reporté`
+- **THEN** the render fails, and it gives no page
 
 ### Requirement: The message goes only to the configured host origin
 The page MUST post each message to `window.parent` with the configured host origin as the target origin, and never with `"*"`. A configured origin MUST be one `http` or `https` origin with no path, query, fragment, or credentials. Text that is not such an origin MUST be refused before it reaches a render, and the render MUST refuse it again at run time.
@@ -56,7 +67,7 @@ The page MUST find the nearest marked element of the start and of the end of the
 - **THEN** the message names `s` and the kind `section`
 
 ### Requirement: A selection that names no single block sends nothing
-The page MUST post no message when the selection has more than one range, when the range holds no text after a trim of white space, when no block is found, or when the block id is longer than 128 UTF-16 code units or holds a character outside printable ASCII (U+0020 to U+007E). Such an id reads back from its attribute unchanged, and no other id reads back as one.
+The page MUST post no message when the selection has more than one range, when the range holds no text after a trim of white space, when no block is found, when the block id is longer than 128 UTF-16 code units or holds a character outside printable ASCII (U+0020 to U+007E), or when a second block holds the same id. Such an id reads back from its attribute unchanged, and no other id reads back as one.
 
 #### Scenario: A block id at the bound
 - **WHEN** a person selects text in a block whose id is 128 code units long, and in a block whose id is 129 code units long
@@ -66,6 +77,10 @@ The page MUST post no message when the selection has more than one range, when t
 #### Scenario: A block id with markup stays data
 - **WHEN** a block id holds `</script><script>`
 - **THEN** the page script still runs, and a selection in that block posts its id unchanged
+
+#### Scenario: An id that two blocks share
+- **WHEN** a text block and a claim block hold the id `twin`, and a person selects text in the text block
+- **THEN** the page posts no message
 
 #### Scenario: A selection of two ranges
 - **WHEN** a person selects two ranges in two blocks at one time
