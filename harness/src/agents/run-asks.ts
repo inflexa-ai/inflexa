@@ -71,12 +71,12 @@ function runAskOf(row: unknown): RunAsk {
     };
 }
 
-/** The open asks of the run agents of an analysis, oldest run first. */
+/** The open asks of the run agents of an analysis, oldest run first. A run thread that is deleted gives none. */
 export function openRunAsksOf(pool: Querier, analysisId: string): ResultAsync<RunAsk[], DbError> {
     return tryQuery("runAsks.open", async () => {
         const { rows } = await pool.query(
             `SELECT run_id, instance_key, pending_ask_id, pending_ask_detail FROM cortex_analysis_threads
-              WHERE analysis_id = $1 AND thread_type = 'run' AND pending_ask_id IS NOT NULL AND pending_ask_detail IS NOT NULL
+              WHERE analysis_id = $1 AND thread_type = 'run' AND deleted_at IS NULL AND pending_ask_id IS NOT NULL AND pending_ask_detail IS NOT NULL
               ORDER BY created_at`,
             [analysisId],
         );
@@ -84,15 +84,20 @@ export function openRunAsksOf(pool: Querier, analysisId: string): ResultAsync<Ru
     });
 }
 
-/** The open asks of the run agents of the runs `runIds`, over the analyses, in one read. A run with no open ask gives none. */
-export function openRunAsksOfRuns(pool: Querier, runIds: readonly string[]): ResultAsync<RunAsk[], DbError> {
+/**
+ * The open asks of the run agents of the runs `runIds`, in one read. A run with no open ask gives none, and neither does a
+ * run thread that is deleted. With a `scope`, the read holds only the runs of that analysis. Without one, it reads over the
+ * analyses.
+ */
+export function openRunAsksOfRuns(pool: Querier, runIds: readonly string[], scope?: { readonly analysisId: string }): ResultAsync<RunAsk[], DbError> {
     if (runIds.length === 0) return okAsync([]);
     return tryQuery("runAsks.openOfRuns", async () => {
         const { rows } = await pool.query(
             `SELECT run_id, instance_key, pending_ask_id, pending_ask_detail FROM cortex_analysis_threads
-              WHERE run_id = ANY($1::text[]) AND thread_type = 'run' AND pending_ask_id IS NOT NULL AND pending_ask_detail IS NOT NULL
+              WHERE run_id = ANY($1::text[]) AND thread_type = 'run' AND deleted_at IS NULL AND pending_ask_id IS NOT NULL AND pending_ask_detail IS NOT NULL
+              ${scope === undefined ? "" : "AND analysis_id = $2"}
               ORDER BY created_at`,
-            [[...runIds]],
+            scope === undefined ? [[...runIds]] : [[...runIds], scope.analysisId],
         );
         return rows.map(runAskOf);
     });

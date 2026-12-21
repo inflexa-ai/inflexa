@@ -461,15 +461,17 @@ export function promoteFailedToPartial(pool: Querier, runId: string): ResultAsyn
     });
 }
 
-export function queryRun(pool: RunRowQuerier, runId: string): ResultAsync<CortexRunRow | null, DbError> {
+/** One run by id. With a `scope`, a run of a different analysis reads as `null`, the same as an absent run. */
+export function queryRun(pool: RunRowQuerier, runId: string, scope?: { readonly analysisId: string }): ResultAsync<CortexRunRow | null, DbError> {
     return tryQuery("runs.queryRun", async () => {
+        const values = scope === undefined ? [runId] : [runId, scope.analysisId];
         const result = await pool.query({
             text: `SELECT run_id, analysis_id, thread_id, workflow_name,
                    status, started_at, completed_at, error, synthesis_status, synthesis_reason, parts,
                    mandate_id, plan_id, user_id, retried_from_run_id -- oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
             FROM cortex_runs
-            WHERE run_id = $1`,
-            values: [runId],
+            WHERE run_id = $1${scope === undefined ? "" : " AND analysis_id = $2"}`,
+            values,
         });
         const row = result.rows[0];
         return row ? mapRunRow(row) : null;
@@ -696,7 +698,8 @@ export function setRunSynthesisOutcome(
     });
 }
 
-function mapRunRow(row: Record<string, unknown>): CortexRunRow {
+/** Decode a row of `cortex_runs` that selects the columns of `queryRun`. */
+export function mapRunRow(row: Record<string, unknown>): CortexRunRow {
     // JSONB is parsed by `pg` into native arrays/objects. Treat legacy TEXT
     // rows (if anything slipped through) as strings and parse them. A parts
     // value that survives neither shape reads as null, like a row with no parts.
