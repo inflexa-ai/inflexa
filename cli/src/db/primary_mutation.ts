@@ -139,7 +139,7 @@ export type InsertAnalysisOutcome = {
 export function insertAnalysis(
     analysis: Omit<Analysis, "projectId">,
     project: AnalysisProjectChoice,
-    items: ItemsToAdd = { refs: [], newSourceId: "" },
+    items: ItemsToAdd = { refs: [], newSourceId: "", copyPaths: new Set() },
 ): Result<InsertAnalysisOutcome | null, DbError> {
     return withTransaction(
         "insertAnalysis",
@@ -323,8 +323,12 @@ function distinctByPath(refs: readonly ItemRef[]): ItemRef[] {
     });
 }
 
-/** The refs of an add and the id of the source that the add makes when the project has none. The caller mints each id (`randomUUIDv7()`). */
-export type ItemsToAdd = { refs: readonly ItemRef[]; newSourceId: string };
+/**
+ * The refs of an add, the id of the source that the add makes when the project has none, and the paths whose copy warning
+ * the person saw and accepted. A ref whose path is in `copyPaths` has the consent of the add, and each other ref has none.
+ * The caller mints each id (`randomUUIDv7()`).
+ */
+export type ItemsToAdd = { refs: readonly ItemRef[]; newSourceId: string; copyPaths: ReadonlySet<string> };
 
 /** An item that an add gave: the stored id and entry of a path that the source held, else the new id and the decided entry. */
 export type AddedItem = Pick<SourceItem, "id" | "path" | "entry" | "isDir">;
@@ -393,13 +397,18 @@ const PROBE_REPLACEMENTS_SQL = probeItemsSql(`SELECT value ->> 'sourceId' AS sou
 /**
  * The upsert of the items. The conflict target names the partial `uq_source_items_path`, thus a tombstone at the path is no
  * conflict, and the add makes a new row with a new id and a new entry. A ref that is a live item already carries its stored
- * entry, thus the upsert changes only its kind and its `updated_at`, and its id, its entry, and its `created_at` stay.
- * `WHERE true` is the parse rule of SQLite for an upsert after a `SELECT`.
+ * entry, thus the upsert changes only its kind, its consent, and its `updated_at`, and its id, its entry, and its `created_at`
+ * stay. The consent of each ref rides in its JSON as `copy`. A live item of the same kind keeps the greater of the stored
+ * value and `copy`, because an add never takes a consent back. A live item whose kind changes takes `copy`: the person
+ * consented to a copy of a file, not of a tree, and the other way round. `is_dir` on the right side of `SET` is the stored
+ * value, because SQLite reads each expression of an upsert before it writes the row. `WHERE true` is the parse rule of
+ * SQLite for an upsert after a `SELECT`.
  */
-const UPSERT_ITEMS_SQL = `INSERT INTO source_items (id, created_at, updated_at, path, entry, entry_key, is_dir, source_id)
- SELECT r.value ->> 'id', ?1, ?1, r.value ->> 'path', r.value ->> 'entry', r.value ->> 'key', r.value ->> 'isDir', ?2
+const UPSERT_ITEMS_SQL = `INSERT INTO source_items (id, created_at, updated_at, path, entry, entry_key, is_dir, copy_allowed, source_id)
+ SELECT r.value ->> 'id', ?1, ?1, r.value ->> 'path', r.value ->> 'entry', r.value ->> 'key', r.value ->> 'isDir', r.value ->> 'copy', ?2
  FROM json_each(?3) r WHERE true
- ON CONFLICT (source_id, path) WHERE removed_at IS NULL DO UPDATE SET updated_at = excluded.updated_at, is_dir = excluded.is_dir
+ ON CONFLICT (source_id, path) WHERE removed_at IS NULL DO UPDATE SET updated_at = excluded.updated_at, is_dir = excluded.is_dir,
+     copy_allowed = iif(is_dir = excluded.is_dir, max(copy_allowed, excluded.copy_allowed), excluded.copy_allowed)
  RETURNING id, path, entry`;
 
 type FolderProbe = {
@@ -493,7 +502,7 @@ function addItemsIn(conn: Database, projectId: string, request: ItemsToAdd, now:
     const decided = decideEntries(items, rows);
     const written = conn
         .query<{ id: string; path: string; entry: string }, [number, string, string]>(UPSERT_ITEMS_SQL)
-        .all(now, sourceId, JSON.stringify(decided));
+        .all(now, sourceId, JSON.stringify(decided.map((item) => ({ ...item, copy: request.copyPaths.has(item.path) ? 1 : 0 }))));
     const byPath = new Map(written.map((row) => [row.path, row]));
     return {
         sourceId,
@@ -508,13 +517,25 @@ function addItemsIn(conn: Database, projectId: string, request: ItemsToAdd, now:
  * Adds items to the Local files source of a project in one `IMMEDIATE` transaction: it makes the source at the first add
  * (with the id `newSourceId`), decides the entry of each new ref with the clash rule in the transaction, and upserts the
  * items. The caller gives canonical real paths that the source rules passed, mints an id for each ref, and gives no path two
- * times. A path that the source holds already keeps its stored id, its entry, and its `created_at`, and takes the kind of this add
- * in `is_dir` and the time of this add in `updated_at`. A path whose item is a tombstone gets a new item, with a new id and a
- * new entry. A project row that is gone fails the upsert of the source: a `constraint_violation` of kind `foreign_key`, and
+ * times. `copyPaths` holds the paths whose copy warning the person accepted: a ref whose path is in it has the consent of this
+ * add to a copy of its files, and each other ref has none. A new item stores the consent of this add. A path that the source
+ * holds already keeps its stored id, its entry, and its `created_at`, and takes the kind of this add in `is_dir` and the time
+ * of this add in `updated_at`. It keeps the greater of its stored consent and the consent of this add, but when its kind
+ * changes it takes the consent of this add. A path whose item is a tombstone gets a new item, with a new id, a new entry, and
+ * the consent of this add. A project row that is gone fails the upsert of the source: a `constraint_violation` of kind `foreign_key`, and
  * nothing is written. It writes no `source_states` row.
  */
-export function addItems(projectId: ProjectId, refs: readonly ItemRef[], newSourceId: string): Result<AddItemsOutcome, DbError> {
-    return withTransaction("addItems", () => tryMutation("addItems", (conn) => addItemsIn(conn, projectId, { refs, newSourceId }, Date.now())), "immediate");
+export function addItems(
+    projectId: ProjectId,
+    refs: readonly ItemRef[],
+    newSourceId: string,
+    copyPaths: ReadonlySet<string>,
+): Result<AddItemsOutcome, DbError> {
+    return withTransaction(
+        "addItems",
+        () => tryMutation("addItems", (conn) => addItemsIn(conn, projectId, { refs, newSourceId, copyPaths }, Date.now())),
+        "immediate",
+    );
 }
 
 /** What {@link removeItem} made a tombstone: the item, its source, and its entry, whose staged files and records the pass of the source removes. */
@@ -675,16 +696,16 @@ function decideRelocateMounts(conn: Database, fromPrefix: string, separator: str
 }
 
 function insertRelocatedItems(conn: Database, now: number): void {
-    const page = conn.query<{ cursor: number; source_id: string; path: string; is_dir: number }, [number, number]>(
-        `SELECT p.rowid AS cursor, i.source_id, p.path, i.is_dir
+    const page = conn.query<{ cursor: number; source_id: string; path: string; is_dir: number; copy_allowed: number }, [number, number]>(
+        `SELECT p.rowid AS cursor, i.source_id, p.path, i.is_dir, i.copy_allowed
          FROM relocate_items p CROSS JOIN source_items i ON i.id = p.id
          WHERE p.rowid > ?1 AND p.keep_entry = 0 ORDER BY p.rowid LIMIT ?2`,
     );
     const probe = conn.query<ItemProbeRow, [string]>(PROBE_REPLACEMENTS_SQL);
     const insert = conn.query(
-        `INSERT INTO source_items (id, created_at, updated_at, path, entry, entry_key, is_dir, source_id)
+        `INSERT INTO source_items (id, created_at, updated_at, path, entry, entry_key, is_dir, copy_allowed, source_id)
          SELECT r.value ->> 'id', ?1, ?1, r.value ->> 'path', r.value ->> 'entry', r.value ->> 'key',
-                r.value ->> 'isDir', r.value ->> 'sourceId' FROM json_each(?2) r`,
+                r.value ->> 'isDir', r.value ->> 'copyAllowed', r.value ->> 'sourceId' FROM json_each(?2) r`,
     );
     let cursor = 0;
     for (;;) {
@@ -699,7 +720,15 @@ function insertRelocatedItems(conn: Database, now: number): void {
             probe.all(JSON.stringify(prepared.map(({ sourceId, folders, mountKeys }) => ({ sourceId, folders, mountKeys })))),
             (row) => row.source_id,
         );
-        const replacements = prepared.flatMap(({ sourceId, items }) => decideEntries(items, probed.get(sourceId) ?? []).map((item) => ({ ...item, sourceId })));
+        // A moved item keeps the consent of the person: its replacement is the same item at a new path. A path is unique among the live items of a source.
+        const consent = new Map(rows.map((row) => [JSON.stringify([row.source_id, row.path]), row.copy_allowed]));
+        const replacements = prepared.flatMap(({ sourceId, items }) =>
+            decideEntries(items, probed.get(sourceId) ?? []).map((item) => ({
+                ...item,
+                copyAllowed: consent.get(JSON.stringify([sourceId, item.path])) ?? 0,
+                sourceId,
+            })),
+        );
         insert.run(now, JSON.stringify(replacements));
         const last = rows.at(-1);
         if (last === undefined || rows.length < RELOCATE_PAGE_SIZE) return;
@@ -817,18 +846,18 @@ export const ITEM_STATE_CHUNK = 1000;
  * form with `JOIN` scanned the items of the source for each element. The `WHERE` of the update writes no row whose outcome
  * did not change, thus a pass that changes nothing writes no page of the table.
  */
-const UPSERT_ITEM_STATES_SQL = `INSERT INTO source_item_states (state, rule, reason, staged_files, staged_bytes, skipped_files, refused_files, item_id)
+const UPSERT_ITEM_STATES_SQL = `INSERT INTO source_item_states (state, rule, reason, staged_files, staged_bytes, skipped_files, refused_files, uncopied_files, item_id)
  SELECT j.value ->> 'state', j.value ->> 'rule', j.value ->> 'reason', j.value ->> 'stagedFiles', j.value ->> 'stagedBytes',
-        j.value ->> 'skippedFiles', j.value ->> 'refusedFiles', i.id
+        j.value ->> 'skippedFiles', j.value ->> 'refusedFiles', j.value ->> 'uncopiedFiles', i.id
  FROM json_each($states) j CROSS JOIN source_items i
       ON i.id = j.value ->> 'itemId' AND i.source_id = $sourceId AND i.removed_at IS NULL
  WHERE true
  ON CONFLICT (item_id) DO UPDATE SET state = excluded.state, rule = excluded.rule, reason = excluded.reason,
      staged_files = excluded.staged_files, staged_bytes = excluded.staged_bytes,
-     skipped_files = excluded.skipped_files, refused_files = excluded.refused_files
- WHERE (state, rule, reason, staged_files, staged_bytes, skipped_files, refused_files) IS NOT
+     skipped_files = excluded.skipped_files, refused_files = excluded.refused_files, uncopied_files = excluded.uncopied_files
+ WHERE (state, rule, reason, staged_files, staged_bytes, skipped_files, refused_files, uncopied_files) IS NOT
        (excluded.state, excluded.rule, excluded.reason, excluded.staged_files, excluded.staged_bytes,
-        excluded.skipped_files, excluded.refused_files)`;
+        excluded.skipped_files, excluded.refused_files, excluded.uncopied_files)`;
 
 /**
  * The last write of a pass, in one transaction: an upsert of the state row with the staged bytes, an upsert of the report

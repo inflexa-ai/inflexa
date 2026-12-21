@@ -99,7 +99,7 @@ describe("runMigrations", () => {
             .query<{ version: number }, []>("SELECT version FROM _migrations ORDER BY version")
             .all()
             .map((r) => r.version);
-        expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+        expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
     });
 
     test("is idempotent: re-running applies nothing new", () => {
@@ -216,7 +216,7 @@ describe("migration 2: dropping the chat tables", () => {
             .query<{ version: number }, []>("SELECT version FROM _migrations ORDER BY version")
             .all()
             .map((r) => r.version);
-        expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+        expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
 
         const tables = tableNames(db);
         for (const table of ["sessions", "messages", "parts"]) {
@@ -510,7 +510,7 @@ describe("migration 14 — the shape of the tables", () => {
         return db.query<{ sql: string }, [string]>("SELECT sql FROM sqlite_master WHERE name = ?").get(table)?.sql.includes("WITHOUT ROWID") ?? false;
     }
 
-    test("each table holds its columns in the house order, and analyses is not rebuilt", () => {
+    test("each table holds its columns in the house order, and analyses is not rebuilt, and migration 15 appends its two columns", () => {
         const db = migratedMemoryDb();
         expect(columnsOf(db, "projects")).toEqual(["id", "created_at", "updated_at", "name", "description", "tags", "anchor_id"]);
         expect(columnsOf(db, "analyses")).toEqual([
@@ -528,7 +528,18 @@ describe("migration 14 — the shape of the tables", () => {
             "last_activity_at",
         ]);
         expect(columnsOf(db, "sources")).toEqual(["id", "created_at", "updated_at", "kind", "project_id"]);
-        expect(columnsOf(db, "source_items")).toEqual(["id", "created_at", "updated_at", "path", "entry", "entry_key", "is_dir", "removed_at", "source_id"]);
+        expect(columnsOf(db, "source_items")).toEqual([
+            "id",
+            "created_at",
+            "updated_at",
+            "path",
+            "entry",
+            "entry_key",
+            "is_dir",
+            "removed_at",
+            "source_id",
+            "copy_allowed",
+        ]);
         expect(columnsOf(db, "source_item_states")).toEqual([
             "state",
             "rule",
@@ -538,6 +549,7 @@ describe("migration 14 — the shape of the tables", () => {
             "skipped_files",
             "refused_files",
             "item_id",
+            "uncopied_files",
         ]);
         expect(columnsOf(db, "source_states")).toEqual(["staged_bytes", "profile_pending", "blocked", "source_id"]);
         expect(columnsOf(db, "source_reports")).toEqual(["report", "source_id"]);

@@ -58,6 +58,7 @@ import {
     type AnalysisSummary,
     type CreateAnalysisResponse,
     type DeleteAnalysisResponse,
+    type LinkProbeResult,
     type WorkspaceDisposalMode,
 } from "../api/analyses.ts";
 import type { ItemView } from "../api/sources.ts";
@@ -709,13 +710,14 @@ function NewAnalysisDialog(): JSX.Element {
 }
 
 /**
- * Run `proceed` at once when `copyWarning` is `null`. Otherwise ask first: staging will copy the sources, which for a
- * large data set takes long and doubles the disk use. A probe that failed proceeds without a question, because the
- * probe only advises, and the attach applies the source rules again.
+ * Run `proceed` at once, with no consent to a copy, when the probe has no copy warning. Otherwise ask first: staging will
+ * copy the sources, which for a large data set takes long and doubles the disk use. "Continue" runs `proceed` with the
+ * consent of the person: the paths that the warning names.
  */
-function confirmCopy(ws: Workspace, copyWarning: string | null, proceed: () => void): void {
+function confirmCopy(ws: Workspace, probe: LinkProbeResult, proceed: (copy: string[]) => void): void {
+    const copyWarning = probe.copyWarning;
     if (copyWarning === null) {
-        proceed();
+        proceed([]);
         return;
     }
     ws.openDialog(() => (
@@ -726,7 +728,7 @@ function confirmCopy(ws: Workspace, copyWarning: string | null, proceed: () => v
             onCancel={() => ws.closeDialog()}
             onConfirm={() => {
                 ws.closeDialog();
-                proceed();
+                proceed(probe.copyPaths);
             }}
         />
     ));
@@ -751,8 +753,8 @@ function NewAnalysisInputsDialog(props: { name: Str256 }): JSX.Element {
                 // project of the folder can hold its sources already.
                 const name = props.name;
                 const folder = ws.workingDir;
-                const create = (): void => {
-                    void createAnalysis({ name, folder, sources: paths }).match(
+                const create = (copy: string[]): void => {
+                    void createAnalysis({ name, folder, sources: paths, copy }).match(
                         (created) => {
                             void openAnalysis(ws, toAnalysis(created));
                             notify({ kind: "info", text: createdNotice(created) });
@@ -761,11 +763,11 @@ function NewAnalysisInputsDialog(props: { name: Str256 }): JSX.Element {
                     );
                 };
                 if (paths.length === 0) {
-                    create();
+                    create([]);
                     return;
                 }
                 void probeNewAnalysisSources({ folder, paths }).match(
-                    (probe) => confirmCopy(ws, probe.copyWarning, create),
+                    (probe) => confirmCopy(ws, probe, create),
                     (e) => notify({ kind: "error", text: clientErrorText(e) }),
                 );
             }}
@@ -1702,6 +1704,15 @@ async function removeEach(
     return { removed, failure: null };
 }
 
+/**
+ * The paths that "Manage Local files" probes for a copy: each added path, and each picked item whose last pass did not
+ * copy files, because no add permitted a copy. A kept item that staged with no uncopied file needs no probe.
+ */
+export function pathsToProbe(added: readonly string[], picked: ReadonlySet<string>, items: readonly ItemView[]): string[] {
+    const uncopied = items.filter((item) => picked.has(item.path) && item.state.kind === "ready" && item.state.uncopiedFiles > 0);
+    return [...added, ...uncopied.map((item) => item.path)];
+}
+
 function ManageSourcesDialog(props: { projectId: string; files: LocalFiles }): JSX.Element {
     const ws = useWorkspace();
     // oxlint-disable-next-line solid/reactivity -- seed-once: the dialog mounts one time with the project and the list that its opener read, and a new read opens a new dialog
@@ -1720,9 +1731,13 @@ function ManageSourcesDialog(props: { projectId: string; files: LocalFiles }): J
                 const picked = new Set(paths);
                 const added = paths.filter((path) => !seed.has(path));
                 const dropped = files.items.filter((item) => !picked.has(item.path));
-                const apply = async (): Promise<void> => {
-                    if (added.length > 0) {
-                        const result = await addItems(projectId, added);
+                const probed = pathsToProbe(added, picked, files.items);
+                const apply = async (copy: string[]): Promise<void> => {
+                    // "continue" adds an item whose last pass did not copy files again, with the consent to the copy.
+                    const consented = new Set(copy);
+                    const toAdd = [...added, ...probed.filter((path) => seed.has(path) && consented.has(path))];
+                    if (toAdd.length > 0) {
+                        const result = await addItems(projectId, toAdd, copy);
                         if (result.isErr()) {
                             notify({ kind: "error", text: `Add failed (${clientErrorText(result.error)})` });
                             return;
@@ -1738,12 +1753,12 @@ function ManageSourcesDialog(props: { projectId: string; files: LocalFiles }): J
                     const current = ws.analysis;
                     if (current !== null) void refreshSidebarData(current.id);
                 };
-                if (added.length === 0) {
-                    void apply();
+                if (probed.length === 0) {
+                    void apply([]);
                     return;
                 }
-                void probeSources(projectId, added).match(
-                    (probe) => confirmCopy(ws, probe.copyWarning, () => void apply()),
+                void probeSources(projectId, probed).match(
+                    (probe) => confirmCopy(ws, probe, (copy) => void apply(copy)),
                     (e) => notify({ kind: "error", text: clientErrorText(e) }),
                 );
             }}

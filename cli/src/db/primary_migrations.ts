@@ -670,6 +670,29 @@ export const migrations: Migration[] = [
         `,
         run: moveInputsIntoItems,
     },
+    {
+        // The consent of the person to a copy, and the count of the files that a pass left uncopied for want of it.
+        //
+        // `copy_allowed` is 0 for each item that exists now: no earlier add asked the person about a copy, thus no
+        // item has the consent. The pass of an item with no consent stages no copy, and counts the file in
+        // `uncopied_files` of the state of its item. The CHECK holds `uncopied_files` to an integer that is 0 or more. The
+        // column has INTEGER affinity, thus a text of digits becomes an integer before the CHECK, and any other text or a
+        // fraction fails it. The CHECK has no bound by `skipped_files`: the upsert of an older build writes
+        // `skipped_files` and not `uncopied_files`, thus it can lower the first and keep the second, and a bound would
+        // refuse that write and fail the pass of the older build.
+        //
+        // Each `ADD COLUMN` appends its column after the foreign key, against the house order. A rebuild of
+        // `source_items` would put the column in order, but `source_item_states` cascades from it, and a drop of the
+        // parent under `foreign_keys = ON` deletes each state (see migrations 10 and 11). The rebuild would also remake
+        // six indexes and three triggers, one of them made by code. The `ADD COLUMN` with a constant default changes
+        // only the schema text, and no row is rewritten. An older build ignores both columns: its inserts get the
+        // default 0.
+        version: 15,
+        up: `
+            ALTER TABLE source_items ADD COLUMN copy_allowed INTEGER NOT NULL DEFAULT 0 CHECK (copy_allowed IN (0, 1));
+            ALTER TABLE source_item_states ADD COLUMN uncopied_files INTEGER NOT NULL DEFAULT 0 CHECK (typeof(uncopied_files) = 'integer' AND uncopied_files >= 0);
+        `,
+    },
 ];
 
 /** The most skipped inputs that one log line of migration 14 names. The line also gives the count of each one. */

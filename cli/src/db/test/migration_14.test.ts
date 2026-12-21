@@ -14,6 +14,9 @@ import { migrations, runMigrations } from "../primary_migrations.ts";
 // enforces foreign keys while it migrates, as `db()` does. A row that only a hand edit makes (a dead anchor, a dead
 // project) is seeded with the foreign keys off.
 
+/** The migrations up to 14, the ones that this file tests. A later migration has its own file. */
+const through14 = migrations.filter((m) => m.version <= 14);
+
 function v13Db(): Database {
     const db = new Database(":memory:");
     db.run("PRAGMA foreign_keys = ON");
@@ -67,7 +70,7 @@ const logLine = z.object({
 /** Applies migration 14 and gives the lines that it logged at `warn`. */
 async function migrate(db: Database): Promise<z.infer<typeof logLine>[]> {
     const log = captureLog();
-    const result = runMigrations(db, migrations);
+    const result = runMigrations(db, through14);
     await log.stop();
     expect(result.isOk()).toBe(true);
     return log.lines.map((line) => parsedJson(line, logLine)).filter((line) => line.level === 40);

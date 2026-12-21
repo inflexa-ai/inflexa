@@ -115,7 +115,7 @@ export async function sourceAdd(paths: string[], flags: { project?: string }, op
         console.log("Cancelled.");
         return;
     }
-    const added = (await addItems(project.id, absolute, opts)).match((v) => v, failClient);
+    const added = (await addItems(project.id, absolute, probe.copyPaths, opts)).match((v) => v, failClient);
     console.log(`  Added to the Local files of project "${displayPath(project.name)}":`);
     for (const item of added.items) console.log(`    ${displayPath(item.entry)}  ${displayPath(item.path)}`);
 }

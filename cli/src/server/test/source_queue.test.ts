@@ -118,7 +118,7 @@ function folderSource(): { id: string; projectId: ProjectId; dir: string; itemId
     mkdirSync(dir);
     writeFileSync(join(dir, "counts.csv"), "a");
     const project = createProject({ name: asStr256(`p-${randomUUIDv7()}`), description: null, tags: [] })._unsafeUnwrap();
-    const outcome = addItems(project.id, [{ id: randomUUIDv7(), path: dir, isDir: true }], randomUUIDv7())._unsafeUnwrap();
+    const outcome = addItems(project.id, [{ id: randomUUIDv7(), path: dir, isDir: true }], randomUUIDv7(), new Set())._unsafeUnwrap();
     const item = outcome.items[0];
     if (outcome.sourceId === null || item === undefined) throw new Error("no add");
     return { id: outcome.sourceId, projectId: project.id, dir, itemId: item.id };

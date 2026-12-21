@@ -117,7 +117,7 @@ describe.skipIf(process.platform !== "win32")("the facts of win32", () => {
             symlinkSync(join(itemDir, ".secret"), join(itemDir, "jn"), "junction");
 
             const projectId = createProject({ name: asStr256(`win-${randomUUIDv7()}`), description: null, tags: [] })._unsafeUnwrap().id;
-            const added = addItems(projectId, [{ id: randomUUIDv7(), path: itemDir, isDir: true }], randomUUIDv7())._unsafeUnwrap();
+            const added = addItems(projectId, [{ id: randomUUIDv7(), path: itemDir, isDir: true }], randomUUIDv7(), new Set())._unsafeUnwrap();
             if (added.sourceId === null) throw new Error("expected sourceId");
             const sourceId = added.sourceId;
             const outcome = (
@@ -151,7 +151,12 @@ describe.skipIf(process.platform !== "win32")("the facts of win32", () => {
             chmodSync(file, 0o444);
             const sourcesDir = join(top, "sources");
             const projectId = createProject({ name: asStr256(`win-${randomUUIDv7()}`), description: null, tags: [] })._unsafeUnwrap().id;
-            const added = addItems(projectId, [{ id: randomUUIDv7(), path: join(top, "trial"), isDir: true }], randomUUIDv7())._unsafeUnwrap();
+            const added = addItems(
+                projectId,
+                [{ id: randomUUIDv7(), path: join(top, "trial"), isDir: true }],
+                randomUUIDv7(),
+                new Set([join(top, "trial")]),
+            )._unsafeUnwrap();
             if (added.sourceId === null) throw new Error("expected sourceId");
             const outcome = (
                 await runPass(added.sourceId, "add", {
@@ -178,6 +183,38 @@ describe.skipIf(process.platform !== "win32")("the facts of win32", () => {
         }
     });
 
+    test("a read-only file of an item with no consent is not copied", async () => {
+        freshDb();
+        const top = scratch();
+        const file = join(top, "trial", "counts.csv");
+        try {
+            mkdirSync(join(top, "trial"));
+            writeFileSync(file, "a,b\n1,2\n");
+            chmodSync(file, 0o444);
+            const sourcesDir = join(top, "sources");
+            const projectId = createProject({ name: asStr256(`win-${randomUUIDv7()}`), description: null, tags: [] })._unsafeUnwrap().id;
+            const added = addItems(projectId, [{ id: randomUUIDv7(), path: join(top, "trial"), isDir: true }], randomUUIDv7(), new Set())._unsafeUnwrap();
+            if (added.sourceId === null) throw new Error("expected sourceId");
+            const outcome = (
+                await runPass(added.sourceId, "add", {
+                    sourcesDir,
+                    records: memorySourceStore(),
+                    link: DEFAULT_LINK,
+                    protectedFolders: () => readProtectedFolders(),
+                    publish: (_id, fn) => fn(),
+                })
+            )._unsafeUnwrap();
+
+            expect(outcome.kind).toBe("passed");
+            if (outcome.kind !== "passed") return;
+            expect(outcome.report.counts).toMatchObject({ uncopied: 1, copied: 0 });
+            expect(existsSync(join(sourcesDir, added.sourceId, "files", "trial", "counts.csv"))).toBe(false);
+        } finally {
+            if (existsSync(file)) chmodSync(file, 0o666);
+            rmSync(top, { recursive: true, force: true });
+        }
+    });
+
     test("scenario: A staged file in use is tried again", async () => {
         freshDb();
         const top = scratch();
@@ -189,7 +226,7 @@ describe.skipIf(process.platform !== "win32")("the facts of win32", () => {
             mkdirSync(join(top, "trial"));
             writeFileSync(file, "first");
             const projectId = createProject({ name: asStr256(`win-${randomUUIDv7()}`), description: null, tags: [] })._unsafeUnwrap().id;
-            const added = addItems(projectId, [{ id: randomUUIDv7(), path: join(top, "trial"), isDir: true }], randomUUIDv7())._unsafeUnwrap();
+            const added = addItems(projectId, [{ id: randomUUIDv7(), path: join(top, "trial"), isDir: true }], randomUUIDv7(), new Set())._unsafeUnwrap();
             if (added.sourceId === null) throw new Error("expected sourceId");
             const sourceId = added.sourceId;
             const opts: PassOpts = { sourcesDir, records, link: DEFAULT_LINK, protectedFolders: () => readProtectedFolders(), publish: (_id, fn) => fn() };

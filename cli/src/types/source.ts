@@ -87,6 +87,8 @@ export type ItemOutcome = {
     skippedFiles: number;
     /** The files that the pass found and could not stage: a path that breaks the path rule, an unreadable file, a file that changed on each try, a failed copy. */
     refusedFiles: number;
+    /** The files of the item that needed a copy and had no consent. */
+    uncopiedFiles: number;
 };
 
 /**

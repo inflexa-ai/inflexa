@@ -83,9 +83,9 @@ function newProject(): ProjectId {
 /** An item of the Local files source of `projectId`. */
 type Added = { sourceId: string; itemId: string; entry: string; projectId: ProjectId };
 
-/** Add `path` to the Local files source of `projectId` (a new project by default). */
-function add(path: string, isDir = true, projectId: ProjectId = newProject()): Added {
-    const outcome = addItems(projectId, [{ id: randomUUIDv7(), path, isDir }], randomUUIDv7())._unsafeUnwrap();
+/** Add `path` to the Local files source of `projectId` (a new project by default), with the consent of `copyAllowed` to a copy. */
+function add(path: string, isDir = true, projectId: ProjectId = newProject(), copyAllowed = false): Added {
+    const outcome = addItems(projectId, [{ id: randomUUIDv7(), path, isDir }], randomUUIDv7(), new Set(copyAllowed ? [path] : []))._unsafeUnwrap();
     const item = outcome.items[0];
     if (item === undefined || outcome.sourceId === null) throw new Error(`no add of ${path}`);
     return { sourceId: outcome.sourceId, itemId: item.id, entry: item.entry, projectId };
@@ -469,7 +469,7 @@ describe("staging links each file, and copies only a file that cannot be linked"
     for (const code of ["EXDEV", "EPERM", "EACCES", "EMLINK", "ENOTSUP", "EOPNOTSUPP"]) {
         test(`a link that fails with ${code} copies the file, and each report counts the copy`, async () => {
             const dir = folderWith({ "counts.csv": "abc" });
-            const { sourceId } = add(dir);
+            const { sourceId } = add(dir, true, newProject(), true);
 
             const first = passed(await pass(sourceId, optsWith({ link: failingLink(code) })));
             const second = passed(await pass(sourceId, optsWith({ link: failingLink(code) }), "chat_open"));
@@ -483,6 +483,39 @@ describe("staging links each file, and copies only a file that cannot be linked"
         });
     }
 
+    test("scenario: A clean probe does not let a pass copy", async () => {
+        const dir = folderWith({ "counts.csv": "abc", "notes.txt": "n" });
+        const { sourceId, itemId, projectId } = add(dir);
+        // The mount of another device inside the item: each link of `counts.csv` fails, and `notes.txt` links.
+        const mounted: LinkCall = (existing, target) =>
+            existing.endsWith("counts.csv") ? Promise.reject(Object.assign(new Error("EXDEV"), { code: "EXDEV" })) : DEFAULT_LINK(existing, target);
+
+        const outcome = passed(await pass(sourceId, optsWith({ link: mounted })));
+
+        expect(staged(sourceId)).toEqual(["trial/notes.txt"]);
+        expect(recordOf(sourceId, "trial/counts.csv")).toBeUndefined();
+        expect(outcome.report.counts).toMatchObject({ uncopied: 1, copied: 0 });
+        expect(outcome.report.paths.uncopied).toEqual(["trial/counts.csv"]);
+        expect(itemOf(projectId, itemId)?.outcome).toMatchObject({ stagedFiles: 1, skippedFiles: 1, uncopiedFiles: 1 });
+        expect(readdirSync(join(sourcesDir, sourceId, ".staging"))).toEqual([]);
+    });
+
+    test("scenario: An add again with the consent stages the copy", async () => {
+        const dir = folderWith({ "counts.csv": "abc" });
+        const { sourceId, itemId, projectId } = add(dir);
+        await pass(sourceId, optsWith({ link: failingLink("EXDEV") }));
+
+        const again = addItems(projectId, [{ id: randomUUIDv7(), path: dir, isDir: true }], randomUUIDv7(), new Set([dir]))._unsafeUnwrap();
+        const outcome = passed(await pass(sourceId, optsWith({ link: failingLink("EXDEV") }), "refresh"));
+
+        expect(again.items[0]?.id).toBe(itemId);
+        expect(staged(sourceId)).toEqual(["trial/counts.csv"]);
+        expect(recordOf(sourceId, "trial/counts.csv")?.sha256).toBe(sha256("abc"));
+        expect(outcome.report.counts).toMatchObject({ copied: 1 });
+        expect(outcome.report.counts.uncopied).toBeUndefined();
+        expect(itemOf(projectId, itemId)?.outcome?.uncopiedFiles).toBe(0);
+    });
+
     test("a link that fails with another error stages nothing, and the report names the file", async () => {
         const { sourceId } = add(folderWith({ "counts.csv": "abc" }));
 
@@ -494,7 +527,7 @@ describe("staging links each file, and copies only a file that cannot be linked"
 
     test("scenario: A write during the stage of a copy is not paired with a hash", async () => {
         const dir = folderWith({ "busy.log": "start", "counts.csv": "a" });
-        const { sourceId } = add(dir);
+        const { sourceId } = add(dir, true, newProject(), true);
         // The write of the program comes after the first `fstat` of each try, and the link fails, thus the pass copies.
         const writing: LinkCall = (existing) => {
             if (existing.endsWith("busy.log")) appendFileSync(existing, "x");
@@ -618,6 +651,7 @@ describe("the state of each item", () => {
             stagedBytes: 3,
             skippedFiles: 1,
             refusedFiles: 0,
+            uncopiedFiles: 0,
         });
     });
 
@@ -789,7 +823,7 @@ describe("the pending profile of a source", () => {
 
     test("a changed file of a copy marks the profile before the clear of its hash", async () => {
         const dir = folderWith({ "counts.csv": "a" });
-        const { sourceId } = add(dir);
+        const { sourceId } = add(dir, true, newProject(), true);
         await pass(sourceId, optsWith({ link: failingLink("EXDEV") }));
         profiled(sourceId);
         writeFileSync(join(dir, "counts.csv"), "changed");
@@ -1022,7 +1056,7 @@ describe("review regressions", () => {
             writeFileSync(p, `v${i}`);
             refs.push({ id: randomUUIDv7(), path: p, isDir: false });
         }
-        const added = addItems(projectId, refs, randomUUIDv7())._unsafeUnwrap();
+        const added = addItems(projectId, refs, randomUUIDv7(), new Set())._unsafeUnwrap();
         if (added.sourceId === null) throw new Error("expected sourceId");
         const sourceId = added.sourceId;
 
@@ -1054,7 +1088,7 @@ describe("review regressions", () => {
             path: join(dir, `r${String(i).padStart(2, "0")}.csv`),
             isDir: false,
         }));
-        const added = addItems(projectId, refs, randomUUIDv7())._unsafeUnwrap();
+        const added = addItems(projectId, refs, randomUUIDv7(), new Set())._unsafeUnwrap();
         if (added.sourceId === null) throw new Error("expected sourceId");
         const sourceId = added.sourceId;
         await pass(sourceId);
@@ -1103,7 +1137,7 @@ describe("review regressions", () => {
                 mkdirSync(d);
                 refs.push({ id: randomUUIDv7(), path: d, isDir: true });
             }
-            const added = addItems(projectId, refs, randomUUIDv7())._unsafeUnwrap();
+            const added = addItems(projectId, refs, randomUUIDv7(), new Set())._unsafeUnwrap();
             if (added.sourceId === null) throw new Error("expected sourceId");
             const sourceId = added.sourceId;
             await pass(sourceId);

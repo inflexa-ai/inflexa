@@ -209,8 +209,9 @@ describe("DELETE /api/v1/projects/:projectId", () => {
                 { id: randomUUIDv7(), path: shared, isDir: true },
             ],
             randomUUIDv7(),
+            new Set(),
         )._unsafeUnwrap();
-        addItems(other.id, [{ id: randomUUIDv7(), path: shared, isDir: true }], randomUUIDv7())._unsafeUnwrap();
+        addItems(other.id, [{ id: randomUUIDv7(), path: shared, isDir: true }], randomUUIDv7(), new Set())._unsafeUnwrap();
 
         const deleted = await routes.request(`/${project.id}`, { method: "DELETE" });
 

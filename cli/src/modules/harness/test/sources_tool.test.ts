@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { DETAIL_MAX_LENGTH, type AskRequest, type ToolContext } from "@inflexa-ai/harness";
 
-import { getAnalysis, getProjectSource } from "../../../db/primary_query.ts";
+import { getAnalysis, getProjectSource, listItemsOfSource } from "../../../db/primary_query.ts";
 import { str256 } from "../../../lib/types.ts";
 import { buildAgentSession, buildToolContext } from "../../../test_support/builders.ts";
 import { freshDb, itemsOf } from "../../../test_support/db.ts";
@@ -46,6 +46,16 @@ async function runCall(
 /** The real paths of the items of the Local files of the project of `analysisId`, in the order of their entries. */
 function sourcePaths(analysisId: string): string[] {
     return itemsOf(getAnalysis(analysisId)._unsafeUnwrap()?.projectId ?? "").map((item) => item.path);
+}
+
+/** The consent to a copy of each item of the Local files of the project of `analysisId`, in the order of the walk. */
+function consentsOf(analysisId: string): boolean[] {
+    const source = getProjectSource(getAnalysis(analysisId)._unsafeUnwrap()?.projectId ?? "")._unsafeUnwrap();
+    return source === null
+        ? []
+        : listItemsOfSource(source.source.id, "", 100)
+              ._unsafeUnwrap()
+              .map((item) => item.copyAllowed);
 }
 
 /**
@@ -185,6 +195,20 @@ describe("manage_sources: the agent attaches a source only after the approval of
         expect(sourcePaths(analysis.analysisId)).toEqual([]);
     });
 
+    test("a file that becomes a folder after the approval attaches nothing", async () => {
+        const path = join(analysis.dir, "counts");
+        writeFileSync(path, "x\n");
+        const ctx = ctxFor(analysis.analysisId);
+        const input = { action: "add" as const, paths: ["counts"] };
+        await tool.approval?.(input, { invocationId: ctx.invocationId, session: ctx.session });
+        rmSync(path);
+        mkdirSync(path);
+
+        expect((await tool.execute(input, ctx))._unsafeUnwrap()).toEqual({ status: "not_approved" });
+        expect(sourcePaths(analysis.analysisId)).toEqual([]);
+        expect(queuedPasses).toEqual([]);
+    });
+
     test("an approval in one project attaches nothing to another project through a call with the same id", async () => {
         const counts = join(analysis.dir, "counts");
         mkdirSync(counts);
@@ -217,6 +241,7 @@ describe("manage_sources: the agent attaches a source only after the approval of
 
         expect(call.request?.detail).toContain("cannot link files");
         expect(call.result._unsafeUnwrap()).toMatchObject({ status: "added" });
+        expect(consentsOf(analysis.analysisId)).toEqual([true]);
     });
 
     test("the request shows no copy warning when the sources dir links on the device of the path", async () => {
@@ -225,6 +250,7 @@ describe("manage_sources: the agent attaches a source only after the approval of
         const call = await runCall(tool, { action: "add", paths: ["a.csv"] }, analysis.analysisId);
 
         expect(call.request?.detail).toBe("Each analysis of the project can read these files. The agent asks again for each add.");
+        expect(consentsOf(analysis.analysisId)).toEqual([false]);
     });
 
     test("an attach with no path asks nothing and attaches nothing", async () => {

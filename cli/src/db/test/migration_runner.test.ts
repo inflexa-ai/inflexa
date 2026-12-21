@@ -31,6 +31,9 @@ afterEach(() => {
 });
 
 /** A connection to the database file of the test, set up as `db()` sets up the shared one. */
+/** The migrations up to 14, the ones that this file tests. A later migration has its own file. */
+const through14 = migrations.filter((m) => m.version <= 14);
+
 function connect(): Database {
     const conn = new Database(dbPath);
     conn.run("PRAGMA journal_mode = WAL");
@@ -133,7 +136,7 @@ describe("migration 14 keeps a copy of the database", () => {
     test("the copy is the rollback: agent.db.pre-14 is at version 13 with analysis_inputs, and no partial file stays", () => {
         const conn = v13Db();
 
-        runMigrations(conn, migrations)._unsafeUnwrap();
+        runMigrations(conn, through14)._unsafeUnwrap();
 
         const copy = readFile(join(dir, "agent.db.pre-14"));
         expect(copy.version).toBe(13);
@@ -149,7 +152,7 @@ describe("migration 14 keeps a copy of the database", () => {
         stale.run("CREATE TABLE stale_marker (x)");
         stale.close();
 
-        runMigrations(conn, migrations)._unsafeUnwrap();
+        runMigrations(conn, through14)._unsafeUnwrap();
 
         const copy = readFile(join(dir, "agent.db.pre-14"));
         expect(copy.tables).not.toContain("stale_marker");
@@ -163,7 +166,7 @@ describe("migration 14 keeps a copy of the database", () => {
         writeFileSync(stalePartial, Buffer.alloc(4096, 1));
         const log = captureLog();
 
-        runMigrations(conn, migrations)._unsafeUnwrap();
+        runMigrations(conn, through14)._unsafeUnwrap();
         await log.stop();
 
         expect(existsSync(stalePartial)).toBe(false);
@@ -184,7 +187,7 @@ describe("migration 14 keeps a copy of the database", () => {
         if (hadLocks) renameSync(env.locksDir, aside);
         writeFileSync(env.locksDir, "not a folder");
         try {
-            runMigrations(conn, migrations)._unsafeUnwrap();
+            runMigrations(conn, through14)._unsafeUnwrap();
         } finally {
             rmSync(env.locksDir, { force: true });
             if (hadLocks) renameSync(aside, env.locksDir);
@@ -220,7 +223,7 @@ describe("migration 14 keeps a copy of the database", () => {
             },
         };
 
-        runMigrations(conn, migrations, opts)._unsafeUnwrap();
+        runMigrations(conn, through14, opts)._unsafeUnwrap();
 
         expect(partialFiles()).toEqual([]);
         const copy = readFile(join(dir, "agent.db.pre-14"));
@@ -233,7 +236,7 @@ describe("migration 14 keeps a copy of the database", () => {
     test("a new database gets no copy", () => {
         const conn = connect();
 
-        runMigrations(conn, migrations)._unsafeUnwrap();
+        runMigrations(conn, through14)._unsafeUnwrap();
 
         expect(existsSync(join(dir, "agent.db.pre-14"))).toBe(false);
         expect(versionOf(conn)).toBe(14);
@@ -255,7 +258,7 @@ describe("migration 14 keeps a copy of the database", () => {
         };
 
         try {
-            runMigrations(conn, migrations, opts)._unsafeUnwrap();
+            runMigrations(conn, through14, opts)._unsafeUnwrap();
         } finally {
             Object.defineProperty(process, "platform", platform);
             chmodSync(dir, 0o700);
@@ -279,7 +282,7 @@ describe("a failed copy refuses the migration", () => {
             },
         };
 
-        const error = runMigrations(conn, migrations, opts)._unsafeUnwrapErr();
+        const error = runMigrations(conn, through14, opts)._unsafeUnwrapErr();
 
         expect(error.type).toBe("migration_failed");
         if (error.type === "migration_failed") expect(error.message).toContain(`${bound} bytes of free space`);
@@ -306,7 +309,7 @@ describe("a failed copy refuses the migration", () => {
 
             let result: ReturnType<typeof runMigrations>;
             try {
-                result = runMigrations(conn, migrations, opts);
+                result = runMigrations(conn, through14, opts);
             } finally {
                 chmodSync(dir, 0o700);
             }
@@ -345,7 +348,7 @@ describe("two processes apply a migration once", () => {
             },
         };
 
-        const result = runMigrations(second, migrations, counting);
+        const result = runMigrations(second, through14, counting);
 
         expect(result.isOk()).toBe(true);
         expect(opts.sleeps()).toBe(1);
@@ -356,11 +359,11 @@ describe("two processes apply a migration once", () => {
 
     test("a current database takes no lock and gives ok at once, while a live process holds the lock", () => {
         const conn = connect();
-        runMigrations(conn, migrations)._unsafeUnwrap();
+        runMigrations(conn, through14)._unsafeUnwrap();
         const holder = seedForeignHolder();
         const opts = fakeClockOpts();
 
-        expect(runMigrations(conn, migrations, opts).isOk()).toBe(true);
+        expect(runMigrations(conn, through14, opts).isOk()).toBe(true);
 
         expect(opts.sleeps()).toBe(0);
         expect(instanceLockHolder(MIGRATE_LOCK_KEY)).toBe(holder);
@@ -371,7 +374,7 @@ describe("two processes apply a migration once", () => {
         const holder = seedForeignHolder();
         const opts = fakeClockOpts();
 
-        const error = runMigrations(conn, migrations, opts)._unsafeUnwrapErr();
+        const error = runMigrations(conn, through14, opts)._unsafeUnwrapErr();
 
         expect(error).toMatchObject({ type: "migration_failed", message: `process ${holder} migrates agent.db; start inflexa again after it ends` });
         expect(opts.waitedMs()).toBe(20_000);

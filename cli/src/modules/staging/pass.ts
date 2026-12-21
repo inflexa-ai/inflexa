@@ -111,7 +111,7 @@ const SLASH = Buffer.from("/");
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
 
 /** The reasons of a file that the walk left out by a rule of the walk. The other reasons are files that the pass could not stage. */
-const SKIP_REASONS: ReadonlySet<PassReason> = new Set(["dot", "link", "noise", "quarantined", "protected", "special", "name", "case_clash"]);
+const SKIP_REASONS: ReadonlySet<PassReason> = new Set(["dot", "link", "noise", "quarantined", "protected", "special", "name", "case_clash", "uncopied"]);
 
 /** Platforms where `openBelow` has no `O_NOFOLLOW` and would follow an internal junction or symlink without an `lstat` check first. */
 const NO_O_NOFOLLOW = CONFINEMENT_RULE === "win32" || CONFINEMENT_RULE === "realpath";
@@ -138,6 +138,7 @@ const itemPassOutcomeSchema = z.object({
     stagedBytes: z.number(),
     skippedFiles: z.number(),
     refusedFiles: z.number(),
+    uncopiedFiles: z.number(),
 }) satisfies z.ZodType<ItemPassOutcome>;
 
 /** Read an NDJSON spool file in fixed 64 KB chunks, yielding non-empty lines with bounded memory. */
@@ -222,6 +223,7 @@ class ReportBuilder {
         if (item === null) return;
         if (SKIP_REASONS.has(reason)) item.outcome.skippedFiles += 1;
         else item.outcome.refusedFiles += 1;
+        if (reason === "uncopied") item.outcome.uncopiedFiles += 1;
     }
 
     /** A staged or kept file of the item of `rel`, with a hash. */
@@ -556,6 +558,8 @@ type StageResult =
     | { kind: "gone" }
     | { kind: "unreadable" }
     | { kind: "link" }
+    /** The file needs a copy, and its item has no consent to one. */
+    | { kind: "uncopied" }
     | { kind: "copy_failed"; cause: unknown };
 
 type PassRun = {
@@ -741,6 +745,7 @@ async function prepareNew(handle: FileHandle, realPath: string, run: PassRun, en
             if (!COPY_ON_LINK_ERRORS.has(errnoCode(cause) ?? "")) return { kind: "copy_failed", cause };
         }
     }
+    if (!linked && !entry.item.item.copyAllowed) return { kind: "uncopied" };
     if (linked) {
         // A writer that swapped a folder above the file between the open and the link gives another inode.
         const made = await lstat(temp, { bigint: true }).catch(() => null);
@@ -937,6 +942,9 @@ async function applyBatch(run: PassRun, batch: Batch, last: boolean): Promise<Re
                 // The record keeps no hash: the bytes under it can be of an earlier version than the source.
                 run.report.add("unreadable", rel);
                 break;
+            case "uncopied":
+                run.report.add("uncopied", rel);
+                break;
             case "copy_failed":
                 getLogger("sources").warn({ err: result.cause, sourceId: run.sourceId, path: rel }, "the stage of a source file failed");
                 run.report.add("copy_failed", rel);
@@ -1035,7 +1043,7 @@ function lastFileCount(reportJson: string | null): number | null {
 
 /** An outcome with no file, in the state `state`. */
 function emptyOutcome(itemId: string): ItemPassOutcome {
-    return { itemId, state: "staged", rule: null, reason: null, stagedFiles: 0, stagedBytes: 0, skippedFiles: 0, refusedFiles: 0 };
+    return { itemId, state: "staged", rule: null, reason: null, stagedFiles: 0, stagedBytes: 0, skippedFiles: 0, refusedFiles: 0, uncopiedFiles: 0 };
 }
 
 /** True when `files/{entry}` holds a staged file or folder: an empty folder of a folder item then means a disk that is not mounted. */

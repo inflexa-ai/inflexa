@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { Readable } from "node:stream";
 import { z } from "zod";
 
+import type { ClientOpts } from "../../api.ts";
 import { runCliAsync } from "../../../test_support/cli.ts";
 import { captureConsole } from "../../../test_support/console_capture.ts";
 import { freshDb } from "../../../test_support/db.ts";
@@ -261,6 +263,61 @@ async function projectOf(name: string): Promise<string | undefined> {
     const page = (await fetchAnalyses({ page: 0, perPage: 10 }, server.clientOpts))._unsafeUnwrap();
     return page.analyses.find((analysis) => analysis.name === name)?.projectId;
 }
+
+describe("inflexa new with paths", () => {
+    const createBody = z.object({ name: z.string(), folder: z.string(), sources: z.array(z.string()), copy: z.array(z.string()).optional() });
+
+    /** A folder with `counts`, a stdin that gives `answer` to the confirm, and client opts whose probe warns about `counts`. */
+    function warnedFolder(answer: string): { folder: string; bodies: unknown[]; opts: ClientOpts } {
+        const folder = tmp();
+        mkdirSync(join(folder, "counts"));
+        replaceProperty(process, "cwd", () => folder);
+        // The confirm reads a piped answer from a stdin that is no TTY.
+        replaceProperty(process.stdin, "isTTY", false);
+        replaceProperty(process.stdin, Symbol.asyncIterator, () => Readable.from([Buffer.from(`${answer}\n`)])[Symbol.asyncIterator]());
+        replaceProperty(process, "exit", ((code?: number) => {
+            throw new Error(`the command exited with ${String(code)}`);
+        }) satisfies (code?: number) => never);
+        const bodies: unknown[] = [];
+        // The probe warns on each runner; the create goes to the server.
+        const opts: ClientOpts = {
+            ...server.clientOpts,
+            fetch: (url, init) => {
+                if (url.endsWith("/api/v1/analyses/link-probe")) {
+                    return Promise.resolve(Response.json({ copyWarning: "Staging copies counts.", copyPaths: [join(folder, "counts")] }));
+                }
+                if (url.endsWith("/api/v1/analyses")) bodies.push(typeof init.body === "string" ? JSON.parseWith(init.body, createBody) : null);
+                return server.clientOpts.fetch(url, init);
+            },
+        };
+        return { folder, bodies, opts };
+    }
+
+    test("sends the paths of the copy warning as the consent after the person continued", async () => {
+        const { folder, bodies, opts } = warnedFolder("y");
+
+        await captureConsole(async () => {
+            await resolveNewTarget({ name: "QC", paths: ["counts"] }, opts);
+        });
+
+        expect(bodies).toEqual([{ name: "QC", folder, sources: [join(folder, "counts")], copy: [join(folder, "counts")] }]);
+    });
+
+    test("an answer of no to the copy warning exits, and no analysis exists", async () => {
+        const { bodies, opts } = warnedFolder("n");
+
+        let failure: unknown = null;
+        await captureConsole(async () => {
+            await resolveNewTarget({ name: "QC", paths: ["counts"] }, opts).catch((e: unknown) => {
+                failure = e;
+            });
+        });
+
+        expect(failure).toEqual(new Error("the command exited with 1"));
+        expect(bodies).toEqual([]);
+        expect((await fetchAnalyses({ page: 0, perPage: 10 }, server.clientOpts))._unsafeUnwrap().analyses).toEqual([]);
+    });
+});
 
 describe("inflexa new names the project of the analysis", () => {
     test("the first analysis in a folder makes its project, and the second joins it (scenario: The first analysis in a folder makes its project)", async () => {

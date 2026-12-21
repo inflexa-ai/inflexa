@@ -1231,6 +1231,7 @@ type ItemOutcomeCols = {
     staged_bytes: number | null;
     skipped_files: number | null;
     refused_files: number | null;
+    uncopied_files: number | null;
 };
 
 function itemOutcomeFromCols(r: ItemOutcomeCols): ItemOutcome | null {
@@ -1245,6 +1246,7 @@ function itemOutcomeFromCols(r: ItemOutcomeCols): ItemOutcome | null {
         stagedBytes: r.staged_bytes ?? 0,
         skippedFiles: r.skipped_files ?? 0,
         refusedFiles: r.refused_files ?? 0,
+        uncopiedFiles: r.uncopied_files ?? 0,
     };
 }
 
@@ -1265,7 +1267,7 @@ export type ItemPageItem = { item: SourceItem; outcome: ItemOutcome | null };
  * the plan test.
  */
 export const LIST_ITEMS_SQL = `SELECT i.id, i.created_at, i.updated_at, i.path, i.entry, i.is_dir,
-        t.state, t.rule, t.reason, t.staged_files, t.staged_bytes, t.skipped_files, t.refused_files
+        t.state, t.rule, t.reason, t.staged_files, t.staged_bytes, t.skipped_files, t.refused_files, t.uncopied_files
  FROM (SELECT rowid AS r, entry_key FROM source_items
        WHERE source_id = (SELECT id FROM sources WHERE project_id = ?1 AND kind = 'local') AND removed_at IS NULL
        ORDER BY entry_key LIMIT ?2 OFFSET ?3) pg
@@ -1295,14 +1297,14 @@ export function listItems(projectId: string, page: { limit: number; offset: numb
 }
 
 /** A live item in the order of the walk of a pass. */
-export type WalkItem = { id: string; path: string; entry: string; isDir: boolean; walkKey: string };
+export type WalkItem = { id: string; path: string; entry: string; isDir: boolean; copyAllowed: boolean; walkKey: string };
 
 /**
  * The page of the live items of a source after a walk key, in the order of the walk: the byte order of the record
  * keys, where a folder item sorts by its entry and then `/`. The expression must be the text of the index
  * `idx_source_items_walk`, else the planner does not use the index. Exported for the plan test.
  */
-export const LIST_WALK_ITEMS_SQL = `SELECT id, path, entry, is_dir, iif(is_dir, entry || '/', entry) AS walk_key FROM source_items
+export const LIST_WALK_ITEMS_SQL = `SELECT id, path, entry, is_dir, copy_allowed, iif(is_dir, entry || '/', entry) AS walk_key FROM source_items
  WHERE source_id = ?1 AND removed_at IS NULL AND iif(is_dir, entry || '/', entry) > ?2
  ORDER BY iif(is_dir, entry || '/', entry) LIMIT ?3`;
 
@@ -1314,9 +1316,11 @@ export function listItemsOfSource(sourceId: string, afterWalkKey: string, limit:
     return tryQuery("listItemsOfSource", (conn) => {
         // The statement selects each column of the row type by name, so the row shape below holds.
         const rows = conn
-            .query<{ id: string; path: string; entry: string; is_dir: number; walk_key: string }, [string, string, number]>(LIST_WALK_ITEMS_SQL)
+            .query<{ id: string; path: string; entry: string; is_dir: number; copy_allowed: number; walk_key: string }, [string, string, number]>(
+                LIST_WALK_ITEMS_SQL,
+            )
             .all(sourceId, afterWalkKey, limit);
-        return rows.map((r) => ({ id: r.id, path: r.path, entry: r.entry, isDir: r.is_dir === 1, walkKey: r.walk_key }));
+        return rows.map((r) => ({ id: r.id, path: r.path, entry: r.entry, isDir: r.is_dir === 1, copyAllowed: r.copy_allowed === 1, walkKey: r.walk_key }));
     });
 }
 
@@ -1487,6 +1491,37 @@ export function listLiveItemPaths(projectId: string, paths: readonly string[]): 
             for (const r of rows) live.set(r.path, r.is_dir === 1);
         }
         return live;
+    });
+}
+
+/**
+ * The live items of the Local files source of a project at the paths of one chunk, in `?2` as a JSON array, whose state counts an
+ * uncopied file. The first `CROSS JOIN` makes the paths the outer loop, as in {@link LIST_LIVE_ITEM_PATHS_SQL}, and the second one
+ * reads the state of each hit by its primary key. Exported for the plan test.
+ */
+export const LIST_UNCOPIED_ITEM_PATHS_SQL = `SELECT i.path FROM json_each(?2) j
+ CROSS JOIN source_items i ON i.path = j.value AND i.removed_at IS NULL
+ CROSS JOIN source_item_states t ON t.item_id = i.id
+ WHERE i.source_id = (SELECT id FROM sources WHERE project_id = ?1 AND kind = 'local') AND t.uncopied_files > 0`;
+
+/**
+ * Of `paths`, the ones that are the path of a live item of the Local files source of a project whose last pass left an
+ * uncopied file, in one statement for each chunk of {@link LIVE_ITEM_PATHS_CHUNK} paths. A path with an item that has no state,
+ * an item with no uncopied file, a tombstone, the item of another project, and a path that is no item are not in the set.
+ * An empty list sends no query.
+ */
+export function listUncopiedItemPaths(projectId: string, paths: readonly string[]): Result<Set<string>, DbError> {
+    return tryQuery("listUncopiedItemPaths", (conn) => {
+        const distinct = [...new Set(paths)];
+        const uncopied = new Set<string>();
+        for (let from = 0; from < distinct.length; from += LIVE_ITEM_PATHS_CHUNK) {
+            // The statement selects each column of the row type by name, so the row shape below holds.
+            const rows = conn
+                .query<{ path: string }, [string, string]>(LIST_UNCOPIED_ITEM_PATHS_SQL)
+                .all(projectId, JSON.stringify(distinct.slice(from, from + LIVE_ITEM_PATHS_CHUNK)));
+            for (const r of rows) uncopied.add(r.path);
+        }
+        return uncopied;
     });
 }
 

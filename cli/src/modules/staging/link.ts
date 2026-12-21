@@ -140,19 +140,50 @@ export const DEFAULT_COPY_PROBE_OPTS: CopyProbeOpts = {
         ),
 };
 
+/** A copy warning: its text, and the paths of the add that it names. A consent to the copy covers these paths only. */
+export type CopyWarning = { readonly text: string; readonly paths: readonly string[] };
+
+/**
+ * Whether `copy`, the paths of the copy warning that a client showed to the person, names each path of `warning`. The
+ * add computes the warning again, thus a path that the shown warning did not name gets no consent.
+ */
+export function copyConsented(warning: CopyWarning, copy: readonly string[] | undefined): boolean {
+    const shown = new Set(copy);
+    return warning.paths.every((path) => shown.has(path));
+}
+
 /**
  * The copy warning of the paths of an add, or `null` when staging can link each of them: a warning when the sources
- * dir cannot link, or when a path is on another device than the sources dir. Call it after the source rules passed. It
- * reads only the `stat` of each path and opens no file of it.
+ * dir cannot link, when a path is on another device than the sources dir, or when a path is in `uncopied`, the items
+ * whose last pass found files that it could not link. Call it after the source rules passed. It reads only the `stat`
+ * of each path and opens no file of it.
  */
-export async function copyWarningOf(paths: readonly string[], opts: CopyProbeOpts = DEFAULT_COPY_PROBE_OPTS): Promise<string | null> {
+export async function copyWarningOf(
+    paths: readonly string[],
+    opts: CopyProbeOpts = DEFAULT_COPY_PROBE_OPTS,
+    uncopied: ReadonlySet<string> = new Set(),
+): Promise<CopyWarning | null> {
     if (paths.length === 0) return null;
     if (!(await opts.links())) {
-        return "The data folder of Inflexa cannot link files, thus staging copies each file of a source, and the copy uses disk space equal to the size of the source.";
+        return {
+            text: "The data folder of Inflexa cannot link files, thus staging copies each file of a source, and the copy uses disk space equal to the size of the source.",
+            paths,
+        };
     }
     const own = await opts.deviceOf(opts.sourcesDir);
     const devices = await Promise.all(paths.map((path) => opts.deviceOf(path)));
-    const other = paths.filter((_, index) => own !== null && devices[index] !== null && devices[index] !== own);
-    if (other.length === 0) return null;
-    return `${other.map(displayPath).join(", ")} ${other.length === 1 ? "is" : "are"} on another volume than the data folder of Inflexa, thus staging copies each file, and the copy uses disk space equal to the size of the source.`;
+    const other = new Set(paths.filter((_, index) => own !== null && devices[index] !== null && devices[index] !== own));
+    const known = paths.filter((path) => uncopied.has(path) && !other.has(path));
+    const texts: string[] = [];
+    if (other.size > 0) {
+        texts.push(
+            `${[...other].map(displayPath).join(", ")} ${other.size === 1 ? "is" : "are"} on another volume than the data folder of Inflexa, thus staging copies each file, and the copy uses disk space equal to the size of the source.`,
+        );
+    }
+    if (known.length > 0) {
+        texts.push(
+            `Staging could not link some files of ${known.map(displayPath).join(", ")}, thus it copies them, and each copy uses disk space equal to the size of its file.`,
+        );
+    }
+    return texts.length === 0 ? null : { text: texts.join(" "), paths: [...other, ...known] };
 }

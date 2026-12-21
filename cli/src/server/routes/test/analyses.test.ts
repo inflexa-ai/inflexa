@@ -12,7 +12,7 @@ import { z } from "zod";
 import type { BusyReason } from "../../../api/analyses.ts";
 import type { ServerBootState } from "../../../api/server.ts";
 import { createProject, insertAnchor, recordAnalysisActivity, upsertLlmUsage } from "../../../db/primary_mutation.ts";
-import { getAnalysis, getAnchor, listAnalyses } from "../../../db/primary_query.ts";
+import { getAnalysis, getAnchor, listAnalyses, listItemsOfSource } from "../../../db/primary_query.ts";
 import { instanceLockPath, processIdentity } from "../../../lib/lock.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { defaultOutputSubdir, disposeWorkspace, type WorkspaceDisposal, type WorkspaceError } from "../../../modules/analysis/output.ts";
@@ -571,6 +571,41 @@ describe("POST /api/v1/analyses", () => {
         expect(list.total).toBe(0);
     });
 
+    test("scenario: A creation with a warning and no consent makes nothing; with `copy` that names the warned path the item has the consent", async () => {
+        const dir = tmp();
+        writeFileSync(join(dir, "a.csv"), "x");
+        const copying: AnalysisListOpts<PoolRuntime> = {
+            ...LIST_DEFAULT,
+            copyProbe: { sourcesDir: "/sources", links: () => Promise.resolve(false), deviceOf: () => Promise.resolve(1) },
+        };
+        const app = appWith(idleBoot(), IDLE, copying);
+
+        const refused = await app.request("/api/v1/analyses", json("POST", { name: "x", folder: dir, sources: [join(dir, "a.csv")] }));
+
+        expect(refused.status).toBe(409);
+        expect(await errorBody(refused)).toMatchObject({
+            error: "conflict",
+            details: { copyWarning: stringContaining("cannot link"), copyPaths: [join(dir, "a.csv")] },
+        });
+        expect(listAnalyses()._unsafeUnwrap()).toEqual([]);
+        expect(existsSync(join(dir, ".inflexa"))).toBe(false);
+        expect(queuedPasses).toEqual([]);
+
+        const created = await app.request(
+            "/api/v1/analyses",
+            json("POST", { name: "x", folder: dir, sources: [join(dir, "a.csv")], copy: [join(dir, "a.csv")] }),
+        );
+
+        expect(created.status).toBe(201);
+        const body = z.looseObject({ sourceId: z.string(), copyWarning: z.string() }).parse(await jsonBody(created));
+        expect(body.copyWarning).toContain("cannot link");
+        expect(
+            listItemsOfSource(body.sourceId, "", 10)
+                ._unsafeUnwrap()
+                .map((item) => item.copyAllowed),
+        ).toEqual([true]);
+    });
+
     test("a path that does not exist is a 400 with the rule `unresolved`", async () => {
         const dir = tmp();
         const response = await appWith(idleBoot()).request("/api/v1/analyses", json("POST", { name: "x", folder: dir, sources: [join(dir, "gone.csv")] }));
@@ -644,6 +679,7 @@ describe("POST /api/v1/analyses/link-probe", () => {
         const app = appWith(idleBoot(), IDLE, probing(true, { "/sources": 1, [join(dir, "a.csv")]: 1 }));
         expect(await jsonBody(app.request("/api/v1/analyses/link-probe", json("POST", { folder: dir, paths: [join(dir, "a.csv")] })))).toEqual({
             copyWarning: null,
+            copyPaths: [],
         });
     });
 
@@ -656,11 +692,11 @@ describe("POST /api/v1/analyses/link-probe", () => {
                 json("POST", { folder: dir, paths: [join(dir, "a.csv")] }),
             ),
         );
-        expect(other).toEqual({ copyWarning: stringContaining("another volume") });
+        expect(other).toEqual({ copyWarning: stringContaining("another volume"), copyPaths: [join(dir, "a.csv")] });
         const noLink = await jsonBody(
             appWith(idleBoot(), IDLE, probing(false, {})).request("/api/v1/analyses/link-probe", json("POST", { folder: dir, paths: [join(dir, "a.csv")] })),
         );
-        expect(noLink).toEqual({ copyWarning: stringContaining("cannot link") });
+        expect(noLink).toEqual({ copyWarning: stringContaining("cannot link"), copyPaths: [join(dir, "a.csv")] });
     });
 
     test("a refused path gets no probe: 400 `validation_error` (scenario: A refused path gets no probe)", async () => {

@@ -18,6 +18,7 @@ import { ASCII_DIGITS, ASCII_LOWERCASE, consistsOf } from "../../lib/text.ts";
 import { getOrCreateAnchorForCwd } from "../anchor/anchor.ts";
 import { findMarkerUpwards } from "../anchor/marker.ts";
 import { DEFAULT_JOIN_CHECK_OPTS, folderOnOtherFileSystem, lockProjects, type JoinCheckOpts } from "../project/project.ts";
+import { copyConsented, copyWarningOf, DEFAULT_COPY_PROBE_OPTS, type CopyProbeOpts, type CopyWarning } from "../staging/link.ts";
 import { checkSourcePaths, type RefusedSource } from "../staging/rules.ts";
 import { defaultOutputSubdir, type WorkspaceError } from "./output.ts";
 
@@ -31,13 +32,23 @@ export type CreateAnalysisInput = {
     sourcePaths?: readonly string[];
     /** The project that the person named. Absent: the project of the folder, else a new project of the folder. */
     projectId?: ProjectId;
+    /** The consent of the person to a copy: the paths of the copy warning that the person saw. */
+    copyPaths?: readonly string[];
 };
 
 /**
  * A new analysis: its project, whether the creation made that project, and the items that it added to the Local files
  * source of the project, which is `null` when the creation added no item to a project with no source.
  */
-export type CreatedAnalysis = { analysis: Analysis; project: Project; projectCreated: boolean; sourceId: string | null; items: AddedItem[] };
+export type CreatedAnalysis = {
+    analysis: Analysis;
+    project: Project;
+    projectCreated: boolean;
+    sourceId: string | null;
+    items: AddedItem[];
+    /** The copy warning of `sourcePaths`, which the person consented to, or `null`. */
+    copyWarning: string | null;
+};
 
 /**
  * Why a creation wrote no analysis, beyond {@link WorkspaceError}:
@@ -45,9 +56,14 @@ export type CreatedAnalysis = { analysis: Analysis; project: Project; projectCre
  * - `source_refused` — a source rule refused a path of `sourcePaths`.
  * - `project_gone` — the named project was deleted before the write.
  * - `other_file_system` — `folder` holds an analysis of the project on another file system than the new analysis.
+ * - `copy_unconsented` — staging must copy `sourcePaths`, and `copyPaths` does not name each path of the copy warning.
  */
 export type CreateAnalysisError =
-    WorkspaceError | ({ type: "source_refused" } & RefusedSource) | { type: "project_gone" } | { type: "other_file_system"; folder: string };
+    | WorkspaceError
+    | ({ type: "source_refused" } & RefusedSource)
+    | { type: "project_gone" }
+    | { type: "other_file_system"; folder: string }
+    | { type: "copy_unconsented"; copyWarning: CopyWarning };
 
 const SLUG_CHARS = ASCII_LOWERCASE + ASCII_DIGITS;
 
@@ -112,6 +128,7 @@ export function uniqueSlugForAnchor(anchor: { id: string; path: string | null },
 export async function createAnalysis(
     input: CreateAnalysisInput,
     opts: JoinCheckOpts = DEFAULT_JOIN_CHECK_OPTS,
+    copyProbe: CopyProbeOpts = DEFAULT_COPY_PROBE_OPTS,
 ): Promise<Result<CreatedAnalysis, CreateAnalysisError>> {
     if (!(await isDirWritable(input.cwd))) {
         return err({
@@ -123,6 +140,11 @@ export async function createAnalysis(
     }
     const sources = await checkSourcePaths(input.sourcePaths ?? [], null);
     if (sources.isErr()) return err({ type: "source_refused", ...sources.error });
+    const copyWarning = await copyWarningOf(
+        sources.value.map((ref) => ref.path),
+        copyProbe,
+    );
+    if (copyWarning !== null && !copyConsented(copyWarning, input.copyPaths)) return err({ type: "copy_unconsented", copyWarning });
 
     const anchor = await getOrCreateAnchorForCwd(input.cwd);
     if (anchor.isErr()) {
@@ -162,7 +184,7 @@ export async function createAnalysis(
             if (other.isErr()) return err(other.error);
             if (other.value !== null) return err({ type: "other_file_system", folder: other.value });
         }
-        return await insertWithFarm(input, anchor.value.id, slug.value, sources.value);
+        return await insertWithFarm(input, anchor.value.id, slug.value, sources.value, copyWarning);
     } finally {
         release();
     }
@@ -179,6 +201,7 @@ async function insertWithFarm(
     anchorId: string,
     slug: string,
     refs: ItemRef[],
+    copyWarning: CopyWarning | null,
 ): Promise<Result<CreatedAnalysis, CreateAnalysisError>> {
     const now = Date.now();
     const analysis: Omit<Analysis, "projectId"> = { id: randomUUIDv7(), anchorId, name: input.name, slug, createdAt: now, updatedAt: now };
@@ -195,10 +218,17 @@ async function insertWithFarm(
     const inserted = insertAnalysis(
         analysis,
         input.projectId === undefined ? { type: "folder", newProjectId: randomUUIDv7() } : { type: "named", projectId: input.projectId },
-        { refs, newSourceId: randomUUIDv7() },
+        { refs, newSourceId: randomUUIDv7(), copyPaths: new Set(copyWarning?.paths) },
     ).andThen((outcome): Result<CreatedAnalysis, CreateAnalysisError> => {
         if (outcome === null) return err({ type: "project_gone" });
-        return ok({ analysis: outcome.analysis, project: outcome.project, projectCreated: outcome.projectCreated, sourceId: outcome.sourceId, items: outcome.items });
+        return ok({
+            analysis: outcome.analysis,
+            project: outcome.project,
+            projectCreated: outcome.projectCreated,
+            sourceId: outcome.sourceId,
+            items: outcome.items,
+            copyWarning: copyWarning?.text ?? null,
+        });
     });
     if (inserted.isErr()) {
         (await removeAnalysisFarm({ storeRoot: env.packageStoreDir, analysisId: analysis.id })).match(

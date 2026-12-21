@@ -129,6 +129,12 @@ export type CreateAnalysisRequest = {
     project?: string;
     /** Absolute paths that become items of the Local files source of the project. */
     sources?: string[];
+    /**
+     * The consent of the person to a copy: the `copyPaths` of the link probe, sent only after the person saw its copy
+     * warning. When it does not name each path of the warning, the creation gives 409 `conflict` with a
+     * {@link LinkProbeResult} in its details.
+     */
+    copy?: string[];
 };
 
 /** The body of a `POST /api/v1/analyses` response (201). */
@@ -241,4 +247,6 @@ export type LinkProbeRequest = {
 /** The body of a link probe response. `copyWarning` is present when staging will copy a source, because the sources dir cannot link it, or it is on another device. */
 export type LinkProbeResult = {
     copyWarning: string | null;
+    /** The paths that `copyWarning` names. Empty when it is `null`. */
+    copyPaths: string[];
 };

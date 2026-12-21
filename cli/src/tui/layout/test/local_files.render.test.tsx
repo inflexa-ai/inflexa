@@ -28,7 +28,7 @@ const ITEMS: ItemView[] = [
         entry: "counts",
         path: "/data/trial/counts",
         isDir: true,
-        state: { kind: "ready", stagedFiles: 12, stagedBytes: 2048, skippedFiles: 0, refusedFiles: 0 },
+        state: { kind: "ready", stagedFiles: 12, stagedBytes: 2048, skippedFiles: 0, refusedFiles: 0, uncopiedFiles: 0 },
     },
     { id: "i2", entry: "raw", path: "/Volumes/lab/raw", isDir: true, state: { kind: "unreachable", reason: "absent" } },
     { id: "i3", entry: "meta.tsv", path: "/data/.cache/meta.tsv", isDir: false, state: { kind: "refused", rule: "dot_segment" } },
