@@ -17,6 +17,7 @@
  * changes the row, thus a refused cancel emits nothing.
  */
 
+import type { DownloadSource } from "../downloads/source.js";
 import type { AgentSession } from "../auth/types.js";
 import type { Logger } from "../lib/logger.js";
 import type { AuthoringBlock } from "../report-model/authoring-grammar.js";
@@ -97,7 +98,7 @@ type BlockAct = {
  *
  * The union names one event for each act: the start of a session, the four block operations, the title,
  * the derivation, the preview, the record, the file write of a conversation turn, a script that read or wrote a
- * file, the approval of a plan, and the clone of a repository. Each event carries
+ * file, the approval of a plan, and a download. Each event carries
  * the analysis and the thread, thus a consumer places it with no lookup. The title sits on the document,
  * thus the title event names no block.
  *
@@ -198,26 +199,20 @@ export type SessionProvenanceEvent =
       }
     | {
           /**
-           * One clone of a repository, or of one directory of it, at one commit into `imports/`. Each copied file carries
-           * the hash of its exact bytes, thus a step that reads a copied file chains to the clone and the commit. The
-           * tool emits it after the files land, and a replay of the call emits it again with the same values.
+           * One download into the project. Each file carries the hash of its exact bytes and its source, thus a step that
+           * reads the file chains to the download and the source. The tool emits it after the files are files of the
+           * project, and a replay of the call emits it again with the same values.
            */
-          type: "clone-repository";
+          type: "download";
           analysisId: string;
-          /** The thread whose turn cloned. Absent when the scope carries none. */
+          /** The thread whose turn downloaded. Absent when the scope carries none. */
           threadId?: string;
-          /** The loop's tool-call id of the clone. */
+          /** The step whose agent downloaded, thus a host can name the model of that agent. Absent when a chat turn downloaded. */
+          step?: { readonly runId: string; readonly stepId: string };
+          /** The loop's tool-call id of the download. */
           invocationId: string;
-          /** The host of the repository, for example `github.com`. */
-          host: string;
-          /** The repository as `<owner>/<repo>`. */
-          repository: string;
-          /** The full commit SHA. */
-          commit: string;
-          /** The directory of the repository that the clone copied. Empty for the whole repository. */
-          directory: string;
-          /** Each copied file, analysis-root-relative. */
-          files: ReadonlyArray<{ path: string; hash: string; size: number }>;
+          /** Each file, with its canonical `/project/...` path. */
+          files: ReadonlyArray<{ path: string; hash: string; size: number; source: DownloadSource }>;
       };
 
 /**

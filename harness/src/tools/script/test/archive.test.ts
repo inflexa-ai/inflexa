@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +8,7 @@ import { gzipSync } from "node:zlib";
 
 import { zipSync } from "fflate";
 
-import { archiveKindOf, extractTarStream, extractZipStream, listArchive, MAX_ZIP_ENTRIES, readArchiveEntry } from "../archive.js";
+import { archiveKindOf, extractTarStream, extractZipStream, listArchive, MAX_ZIP_ENTRIES, readArchiveEntry, type ExtractOpts } from "../archive.js";
 
 /** One tar header block for a regular file, with the checksum that a reader does not check. */
 function tarHeader(name: string, size: number, type = "0"): Buffer {
@@ -36,6 +37,13 @@ function tarOf(files: Record<string, string>): Buffer {
     }
     blocks.push(Buffer.alloc(1024));
     return Buffer.concat(blocks);
+}
+
+/** An extraction that takes each entry at its own path. */
+const ALL: ExtractOpts = { place: (segments) => segments, maxFiles: 1000, byteRefusal: () => undefined };
+
+function sha256(text: string): string {
+    return createHash("sha256").update(text).digest("hex");
 }
 
 describe("archiveKindOf", () => {
@@ -188,8 +196,16 @@ describe("a streamed extraction", () => {
         const longName = `${"deep/".repeat(25)}counts.csv`;
         const tar = tarOf({ "GSE1/meta.tsv": "a\tb\n", [longName]: "gene,n\n" });
         const withLink = Buffer.concat([tarHeader("GSE1/link", 0, "2"), tar]);
-        const summary = (await extractTarStream(chunks(withLink), dest))._unsafeUnwrap();
-        expect(summary).toEqual({ files: 2, directories: 0, skippedLinks: 1, paths: ["GSE1/meta.tsv", longName] });
+        const summary = (await extractTarStream(chunks(withLink), dest, ALL))._unsafeUnwrap();
+        expect(summary).toEqual({
+            files: [
+                { path: "GSE1/meta.tsv", sizeBytes: 4, sha256: sha256("a\tb\n") },
+                { path: longName, sizeBytes: 7, sha256: sha256("gene,n\n") },
+            ],
+            skippedLinks: 1,
+            leftOut: 0,
+            clashes: 0,
+        });
         expect(await readFile(join(dest, "GSE1/meta.tsv"), "utf8")).toBe("a\tb\n");
         expect(await readFile(join(dest, longName), "utf8")).toBe("gene,n\n");
         expect(await readdir(join(dest, "GSE1"))).toEqual(["meta.tsv"]);
@@ -198,28 +214,50 @@ describe("a streamed extraction", () => {
     test("a tar entry that leaves the directory stops the extraction, and writes nothing outside", async () => {
         const inner = join(dest, "inner");
         await mkdir(inner);
-        const refusal = (await extractTarStream(chunks(tarOf({ "../../escape.txt": "x" })), inner))._unsafeUnwrapErr();
+        const refusal = (await extractTarStream(chunks(tarOf({ "../../escape.txt": "x" })), inner, ALL))._unsafeUnwrapErr();
         expect(refusal).toEqual({ kind: "unsafe_entry", entry: "../../escape.txt" });
         expect(await readdir(dest)).toEqual(["inner"]);
-        expect((await extractTarStream(chunks(tarOf({ "/etc/x": "x" })), inner))._unsafeUnwrapErr()).toEqual({ kind: "unsafe_entry", entry: "/etc/x" });
+        expect((await extractTarStream(chunks(tarOf({ "/etc/x": "x" })), inner, ALL))._unsafeUnwrapErr()).toEqual({ kind: "unsafe_entry", entry: "/etc/x" });
     });
 
     test("a tar that ends inside an entry is unparsable", async () => {
         const tar = tarOf({ "a.txt": "x".repeat(2000) });
-        const refusal = (await extractTarStream(chunks(tar.subarray(0, 1024)), dest))._unsafeUnwrapErr();
+        const refusal = (await extractTarStream(chunks(tar.subarray(0, 1024)), dest, ALL))._unsafeUnwrapErr();
         expect(refusal.kind).toBe("unparsable");
     });
 
-    test("a zip writes each file and directory", async () => {
+    test("a zip writes each file", async () => {
         const zip = Buffer.from(zipSync({ "set/": {}, "set/a.gmt": new TextEncoder().encode("HALLMARK_X\tna\tTP53\n".repeat(500)) }));
-        const summary = (await extractZipStream(chunks(zip), dest))._unsafeUnwrap();
-        expect(summary.files).toBe(1);
+        const summary = (await extractZipStream(chunks(zip), dest, ALL))._unsafeUnwrap();
+        expect(summary.files.map((file) => file.path)).toEqual(["set/a.gmt"]);
         expect(await readFile(join(dest, "set/a.gmt"), "utf8")).toBe("HALLMARK_X\tna\tTP53\n".repeat(500));
+    });
+
+    test("the first of two entries with one path wins, and the second counts as a clash", async () => {
+        const tar = Buffer.concat([tarOf({ "a.txt": "first" }).subarray(0, 1024), tarOf({ "a.txt": "second" })]);
+        const summary = (await extractTarStream(chunks(tar), dest, ALL))._unsafeUnwrap();
+        expect(summary).toMatchObject({ files: [{ path: "a.txt", sizeBytes: 5 }], clashes: 1 });
+        expect(await readFile(join(dest, "a.txt"), "utf8")).toBe("first");
+    });
+
+    test("an archive with one file past the count stops", async () => {
+        const opts = { ...ALL, maxFiles: 1 };
+        const tar = tarOf({ "a.txt": "a", "b.txt": "b" });
+        const zip = Buffer.from(zipSync({ "a.txt": new Uint8Array(1), "b.txt": new Uint8Array(1) }));
+        await mkdir(join(dest, "zip"));
+        expect((await extractTarStream(chunks(tar), dest, opts))._unsafeUnwrapErr().kind).toBe("over_limit");
+        expect((await extractZipStream(chunks(zip), join(dest, "zip"), opts))._unsafeUnwrapErr().kind).toBe("over_limit");
+    });
+
+    test("the bytes of a zip stop at the limit", async () => {
+        const opts = { ...ALL, byteRefusal: (bytes: number, fileBytes: number) => (bytes + fileBytes > 10 ? "over 10 bytes" : undefined) };
+        const zip = Buffer.from(zipSync({ "a.txt": new Uint8Array(100_000) }));
+        expect((await extractZipStream(chunks(zip), dest, opts))._unsafeUnwrapErr()).toEqual({ kind: "over_limit", detail: "over 10 bytes" });
     });
 
     test("a zip entry that leaves the directory stops the extraction", async () => {
         const zip = Buffer.from(zipSync({ "../x.txt": new TextEncoder().encode("x") }));
-        expect((await extractZipStream(chunks(zip), dest))._unsafeUnwrapErr()).toEqual({ kind: "unsafe_entry", entry: "../x.txt" });
+        expect((await extractZipStream(chunks(zip), dest, ALL))._unsafeUnwrapErr()).toEqual({ kind: "unsafe_entry", entry: "../x.txt" });
         expect(await readdir(dest)).toEqual([]);
     });
 });

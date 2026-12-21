@@ -10,11 +10,14 @@
  */
 
 import { mkdir, open, type FileHandle } from "node:fs/promises";
-import { basename, dirname, relative, resolve, sep } from "node:path";
+import { createHash } from "node:crypto";
+import { basename, dirname, join } from "node:path";
 import { gunzipSync } from "node:zlib";
 
 import { Unzip, UnzipInflate, unzipSync } from "fflate";
 import { err, ok, type Result } from "neverthrow";
+
+import { errnoOf } from "../../lib/fs-result.js";
 
 export type ArchiveKind = "zip" | "tar" | "tar-gzip" | "gzip";
 
@@ -222,36 +225,52 @@ export function readArchiveEntry(kind: ArchiveKind, path: string, content: Buffe
     }
 }
 
-/** Why a streamed extraction stopped. `unsafe_entry` names an entry whose path leaves the directory of the extraction. */
-export type ExtractRefusal = { readonly kind: "unsafe_entry"; readonly entry: string } | { readonly kind: "unparsable"; readonly detail: string };
+/**
+ * Why a streamed extraction stopped. `unsafe_entry` names an entry whose path leaves the directory of the extraction,
+ * and `over_limit` gives the limit that the archive passed.
+ */
+export type ExtractRefusal =
+    | { readonly kind: "unsafe_entry"; readonly entry: string }
+    | { readonly kind: "unparsable"; readonly detail: string }
+    | { readonly kind: "over_limit"; readonly detail: string };
 
-/** The most file paths that an extraction summary names. */
-export const EXTRACT_SUMMARY_MAX_PATHS = 50;
+/** A file that a streamed extraction wrote. `path` is relative to the directory of the extraction, and `sha256` is 64 lowercase hex digits. */
+export type ExtractedFile = { readonly path: string; readonly sizeBytes: number; readonly sha256: string };
 
-/** What a streamed extraction wrote, and the link entries that it skipped. `paths` names the first files, relative to the directory of the extraction. */
+/** Each file that a streamed extraction wrote, and the count of the entries that it left out. */
 export type ExtractSummary = {
-    readonly files: number;
-    readonly directories: number;
+    readonly files: readonly ExtractedFile[];
     readonly skippedLinks: number;
-    readonly paths: readonly string[];
+    /** The entries that `place` left out. */
+    readonly leftOut: number;
+    /** The files whose path an earlier entry holds, also with a different case on a disk that ignores the case. */
+    readonly clashes: number;
 };
 
-function countFile(summary: { files: number; paths: string[] }, dest: string, target: string): void {
-    summary.files += 1;
-    if (summary.paths.length < EXTRACT_SUMMARY_MAX_PATHS) summary.paths.push(relative(dest, target).split(sep).join("/"));
-}
+/** Where the entries of an extraction land, and what they can take. */
+export type ExtractOpts = {
+    /** The segments below the directory at which a file lands, or `null` to leave it out. It gets the checked segments of the entry. */
+    readonly place: (segments: readonly string[]) => readonly string[] | null;
+    readonly maxFiles: number;
+    /** The reason that `fileBytes` of one file, after `bytes` of the files before it, break a limit. */
+    readonly byteRefusal: (bytes: number, fileBytes: number) => string | undefined;
+};
 
 class ExtractStop extends Error {
     constructor(readonly refusal: ExtractRefusal) {
-        super(refusal.kind === "unsafe_entry" ? `the entry ${refusal.entry} leaves the directory` : refusal.detail);
+        super(describeExtractRefusal(refusal));
     }
 }
 
+export function describeExtractRefusal(refusal: ExtractRefusal): string {
+    return refusal.kind === "unsafe_entry" ? `the entry ${refusal.entry} leaves the directory of the archive` : refusal.detail;
+}
+
 /**
- * The host path of one archive entry below `dest`, or a refusal for an absolute entry or an entry with a `..`
- * segment. A backslash counts as a separator, because a zip made on Windows can use it.
+ * The segments of one archive entry, or a refusal for an absolute entry or an entry with a `..` segment. A backslash
+ * counts as a separator, because a zip made on Windows can use it.
  */
-function entryTarget(dest: string, entry: string): string {
+function entrySegments(entry: string): string[] {
     const driveLetter = entry.charAt(1) === ":" && entry.charAt(0).toLowerCase() !== entry.charAt(0).toUpperCase();
     if (entry.startsWith("/") || entry.startsWith("\\") || driveLetter) throw new ExtractStop({ kind: "unsafe_entry", entry });
     const segments = entry
@@ -259,9 +278,79 @@ function entryTarget(dest: string, entry: string): string {
         .split("/")
         .filter((segment) => segment !== "" && segment !== ".");
     if (segments.some((segment) => segment === ".." || segment.includes("\0"))) throw new ExtractStop({ kind: "unsafe_entry", entry });
-    const target = resolve(dest, ...segments);
-    if (target !== resolve(dest) && !target.startsWith(resolve(dest) + sep)) throw new ExtractStop({ kind: "unsafe_entry", entry });
-    return target;
+    return segments;
+}
+
+/** One file of an extraction: its handle, and the hash of the bytes that reached it. */
+class ExtractSink {
+    private size = 0;
+    private readonly hash = createHash("sha256");
+
+    constructor(
+        private readonly target: ExtractTarget,
+        private readonly path: string,
+        private readonly handle: FileHandle,
+    ) {}
+
+    async write(chunk: Buffer): Promise<void> {
+        this.size += chunk.length;
+        const refusal = this.target.opts.byteRefusal(this.target.bytes, this.size);
+        if (refusal !== undefined) throw new ExtractStop({ kind: "over_limit", detail: refusal });
+        this.hash.update(chunk);
+        await this.handle.appendFile(chunk);
+    }
+
+    /** Count the complete file. */
+    finish(): void {
+        this.target.bytes += this.size;
+        this.target.files.push({ path: this.path, sizeBytes: this.size, sha256: this.hash.digest("hex") });
+    }
+
+    async close(): Promise<void> {
+        await this.handle.close();
+    }
+}
+
+/** The directory of an extraction, and what landed in it. */
+class ExtractTarget {
+    readonly files: ExtractedFile[] = [];
+    bytes = 0;
+    skippedLinks = 0;
+    leftOut = 0;
+    clashes = 0;
+    private opened = 0;
+
+    constructor(
+        private readonly dest: string,
+        readonly opts: ExtractOpts,
+    ) {}
+
+    /** Open the file of an entry, or give `undefined` for an entry that does not land. */
+    async open(segments: readonly string[]): Promise<ExtractSink | undefined> {
+        const placed = this.opts.place(segments);
+        if (placed === null || placed.length === 0) {
+            this.leftOut += 1;
+            return undefined;
+        }
+        if (this.opened >= this.opts.maxFiles) throw new ExtractStop({ kind: "over_limit", detail: `the archive holds more than ${this.opts.maxFiles} files` });
+        const host = join(this.dest, ...placed);
+        try {
+            await mkdir(dirname(host), { recursive: true });
+            const handle = await open(host, "wx");
+            this.opened += 1;
+            return new ExtractSink(this, placed.join("/"), handle);
+        } catch (cause) {
+            // `ENOTDIR` and `EEXIST` also come from a folder of the entry that an earlier file holds.
+            const code = errnoOf(cause);
+            if (code !== "EEXIST" && code !== "ENOTDIR") throw cause;
+            this.clashes += 1;
+            return undefined;
+        }
+    }
+
+    summary(): ExtractSummary {
+        return { files: this.files, skippedLinks: this.skippedLinks, leftOut: this.leftOut, clashes: this.clashes };
+    }
 }
 
 /** Reads exact byte counts from a stream of chunks, and holds at most one chunk beyond the bytes that it gives. */
@@ -322,14 +411,13 @@ const TAR_META_CAP_BYTES = 1024 * 1024;
 
 /**
  * Extract a tar stream into `dest`, a directory that exists. The memory holds one chunk of the stream at a time, and
- * a GNU long name or a pax header up to {@link TAR_META_CAP_BYTES}. Only a regular file and a directory reach the
- * disk. A link entry is skipped, and each other special entry is skipped too. An entry whose path is absolute or holds
- * `..` stops the extraction.
+ * a GNU long name or a pax header up to {@link TAR_META_CAP_BYTES}. Only a regular file and the directories above it
+ * reach the disk: a link, an empty directory, and each other special entry do not. An entry whose path is absolute or
+ * holds `..` stops the extraction.
  */
-export async function extractTarStream(source: AsyncIterable<Uint8Array>, dest: string): Promise<Result<ExtractSummary, ExtractRefusal>> {
+export async function extractTarStream(source: AsyncIterable<Uint8Array>, dest: string, opts: ExtractOpts): Promise<Result<ExtractSummary, ExtractRefusal>> {
     const reader = new ChunkReader(source);
-    const paths: string[] = [];
-    const summary = { files: 0, directories: 0, skippedLinks: 0, paths };
+    const target = new ExtractTarget(dest, opts);
     let longName: string | undefined;
     try {
         for (;;) {
@@ -352,28 +440,17 @@ export async function extractTarStream(source: AsyncIterable<Uint8Array>, dest: 
             }
             longName = undefined;
 
-            let sink: ((chunk: Buffer) => Promise<void>) | undefined;
-            let handle: FileHandle | undefined;
-            if (type === "0" || type === "\0" || type === "7") {
-                const target = entryTarget(dest, name);
-                await mkdir(dirname(target), { recursive: true });
-                const opened = await open(target, "w");
-                handle = opened;
-                sink = async (chunk) => {
-                    await opened.write(chunk);
-                };
-                countFile(summary, dest, target);
-            } else if (type === "5") {
-                await mkdir(entryTarget(dest, name), { recursive: true });
-                summary.directories += 1;
-            } else if (type === "1" || type === "2") {
-                summary.skippedLinks += 1;
-            }
+            let sink: ExtractSink | undefined;
+            if (type === "0" || type === "\0" || type === "7") sink = await target.open(entrySegments(name));
+            else if (type === "1" || type === "2") target.skippedLinks += 1;
             try {
-                const whole = await reader.pipe(size, sink ?? (() => Promise.resolve()));
+                const whole = await reader.pipe(size, async (chunk) => {
+                    await sink?.write(chunk);
+                });
                 if (!whole) return err({ kind: "unparsable", detail: "the tar ends inside an entry" });
+                sink?.finish();
             } finally {
-                await handle?.close();
+                await sink?.close();
             }
             if ((await reader.take(padding)) === undefined) return err({ kind: "unparsable", detail: "the tar ends inside an entry" });
         }
@@ -381,7 +458,7 @@ export async function extractTarStream(source: AsyncIterable<Uint8Array>, dest: 
         if (cause instanceof ExtractStop) return err(cause.refusal);
         throw cause;
     }
-    return ok(summary);
+    return ok(target.summary());
 }
 
 /**
@@ -396,33 +473,28 @@ const ZIP_PIECE_BYTES = 16 * 1024;
  * regular file that holds the target text, and no link is ever made. An entry whose path is absolute or holds `..`
  * stops the extraction.
  */
-export async function extractZipStream(source: AsyncIterable<Uint8Array>, dest: string): Promise<Result<ExtractSummary, ExtractRefusal>> {
-    const paths: string[] = [];
-    const summary = { files: 0, directories: 0, skippedLinks: 0, paths };
+export async function extractZipStream(source: AsyncIterable<Uint8Array>, dest: string, opts: ExtractOpts): Promise<Result<ExtractSummary, ExtractRefusal>> {
+    const target = new ExtractTarget(dest, opts);
+    let entries = 0;
     const work: Array<() => Promise<void>> = [];
-    const handles = new Map<string, Promise<FileHandle>>();
+    const sinks = new Set<ExtractSink>();
     let failure: ExtractRefusal | undefined;
 
     const unzip = new Unzip((file) => {
         if (failure !== undefined) return;
-        let target: string;
+        entries += 1;
+        let segments: string[];
         try {
-            target = entryTarget(dest, file.name);
+            segments = entrySegments(file.name);
         } catch (cause) {
             if (cause instanceof ExtractStop) failure = cause.refusal;
             return;
         }
-        if (file.name.endsWith("/") || file.name.endsWith("\\")) {
-            summary.directories += 1;
-            work.push(async () => {
-                await mkdir(target, { recursive: true });
-            });
-            return;
-        }
-        countFile(summary, dest, target);
+        if (file.name.endsWith("/") || file.name.endsWith("\\")) return;
+        let sink: ExtractSink | undefined;
         work.push(async () => {
-            await mkdir(dirname(target), { recursive: true });
-            handles.set(target, open(target, "w"));
+            sink = await target.open(segments);
+            if (sink !== undefined) sinks.add(sink);
         });
         file.ondata = (error, data, final) => {
             if (error !== null) {
@@ -431,13 +503,12 @@ export async function extractZipStream(source: AsyncIterable<Uint8Array>, dest: 
             }
             const copy = Buffer.from(data);
             work.push(async () => {
-                const handle = await handles.get(target);
-                if (handle === undefined) return;
-                if (copy.length > 0) await handle.write(copy);
-                if (final) {
-                    handles.delete(target);
-                    await handle.close();
-                }
+                if (sink === undefined) return;
+                if (copy.length > 0) await sink.write(copy);
+                if (!final) return;
+                sink.finish();
+                sinks.delete(sink);
+                await sink.close();
             });
         };
         try {
@@ -471,10 +542,13 @@ export async function extractZipStream(source: AsyncIterable<Uint8Array>, dest: 
             push(new Uint8Array(0), true);
             await drain();
         }
+    } catch (cause) {
+        if (!(cause instanceof ExtractStop)) throw cause;
+        failure = cause.refusal;
     } finally {
-        for (const handle of handles.values()) await handle.then((opened) => opened.close()).catch(() => undefined);
+        for (const sink of sinks) await sink.close().catch(() => undefined);
     }
     if (failure !== undefined) return err(failure);
-    if (summary.files + summary.directories === 0) return err({ kind: "unparsable", detail: "the zip holds no entry" });
-    return ok(summary);
+    if (entries === 0) return err({ kind: "unparsable", detail: "the zip holds no entry" });
+    return ok(target.summary());
 }

@@ -55,7 +55,11 @@ function pagesOf<T>(items: readonly T[], size = INDEX_ROOT_FILE_PAGE_PATHS): T[]
 }
 
 /** Run `run` for each page in order, and stop at the first error. */
-function eachPage<T, R>(items: readonly T[], run: (page: T[]) => ResultAsync<R[], DbError>, size = INDEX_ROOT_FILE_PAGE_PATHS): ResultAsync<R[], DbError> {
+export function eachPage<T, R>(
+    items: readonly T[],
+    run: (page: T[]) => ResultAsync<R[], DbError>,
+    size = INDEX_ROOT_FILE_PAGE_PATHS,
+): ResultAsync<R[], DbError> {
     return pagesOf(items, size).reduce<ResultAsync<R[], DbError>>(
         (done, page) => done.andThen((rows) => run(page).map((more) => [...rows, ...more])),
         okAsync([]),

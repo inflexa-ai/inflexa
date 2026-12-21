@@ -315,7 +315,7 @@ Before a transfer, the tool MUST look for the source in the ledger, in the index
 
 ### Requirement: A curated dataset has a name
 
-The harness MUST hold a list of curated datasets, each with a name, a version, a title, a license, and its files with their HTTPS URLs and a text of their contents. A call with a name of the list MUST download each file of it, and the result MUST give the contents text of each file. A call with another text MUST download nothing, and MUST give the name and the title of each dataset that matches it, or of each dataset when none matches. The list MUST hold no digest: the ledger holds the hash of the bytes that came.
+The harness MUST hold a list of curated datasets, each with a name, a version, a title, a license, and its files with their HTTPS URLs and a text of their contents. A call with a name of the list MUST download each file of it, and the result MUST give the contents text of each file. A call with another text MUST download nothing, and MUST name each dataset of the list, with the title of each one that matches the text, or of each one when none matches. The input schema of the tool MUST name each dataset of the list, thus an agent makes no call only to read the names. The list MUST hold no digest: the ledger holds the hash of the bytes that came.
 
 #### Scenario: A known name
 
@@ -325,7 +325,7 @@ The harness MUST hold a list of curated datasets, each with a name, a version, a
 #### Scenario: A word in place of a name
 
 - **WHEN** an agent downloads the dataset `hallmark`
-- **THEN** the call fails, and the error names the datasets whose name or title holds the word
+- **THEN** the call fails, and the error gives the title of each dataset whose name or title holds the word, and it names each other dataset
 
 ### Requirement: A URL that the server does not have gives the files of its folder
 
