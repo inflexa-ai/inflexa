@@ -1,17 +1,21 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+
+import { realTempDir } from "../../../test_support/temp_dir.ts";
 
 import { isIgnoredWalkDir, STAGING_WALK_FILTER, walkFiles } from "../staging.ts";
 
 // The walk of a folder of the person, which `list_launch_dir` reads: the files under a folder, relative to it, in the
 // depth-first `readdir` order, with the noise folders left out and each entry that cannot be read named.
 
+/** win32 keeps only the read-only attribute of a POSIX mode, thus `chmod 000` cannot make a folder that the owner cannot read. */
+const noPosixModes = process.platform === "win32";
+
 let dir = "";
 
 beforeEach(() => {
-    dir = realpathSync(mkdtempSync(join(tmpdir(), "walk-test-")));
+    dir = realTempDir("walk-test-");
 });
 
 afterEach(() => {
@@ -29,7 +33,7 @@ describe("walkFiles", () => {
     });
 
     test("gives the target of a file link, and enters a folder link", async () => {
-        const outside = realpathSync(mkdtempSync(join(tmpdir(), "walk-outside-")));
+        const outside = realTempDir("walk-outside-");
         try {
             writeFileSync(join(dir, "real.txt"), "r");
             symlinkSync(join(dir, "real.txt"), join(dir, "alias.txt"));
@@ -60,7 +64,7 @@ describe("walkFiles", () => {
         expect((await walkFiles(dir, STAGING_WALK_FILTER)).files).toEqual([join("data", "counts.csv")]);
     });
 
-    test("names a folder that it cannot read, and gives the rest", async () => {
+    test.skipIf(noPosixModes)("names a folder that it cannot read, and gives the rest", async () => {
         mkdirSync(join(dir, "locked"));
         writeFileSync(join(dir, "open.csv"), "o");
         writeFileSync(join(dir, "locked", "hidden.csv"), "h");
@@ -74,9 +78,11 @@ describe("walkFiles", () => {
         }
     });
 
-    test("names the walked folder itself as `` when it cannot be read", async () => {
-        const walked = await walkFiles(join(dir, "absent"), STAGING_WALK_FILTER);
-        expect(walked).toEqual({ files: [], skipped: [] });
+    test("an absent walked folder gives no file and names nothing", async () => {
+        expect(await walkFiles(join(dir, "absent"), STAGING_WALK_FILTER)).toEqual({ files: [], skipped: [] });
+    });
+
+    test.skipIf(noPosixModes)("names the walked folder itself as `` when it cannot be read", async () => {
         chmodSync(dir, 0o000);
         try {
             expect((await walkFiles(dir, STAGING_WALK_FILTER)).skipped).toEqual([""]);
@@ -93,7 +99,7 @@ describe("walkFiles", () => {
     });
 
     test("two aliases of one folder give its files under the alias that comes first in the depth-first readdir order, on each run", async () => {
-        const outside = realpathSync(mkdtempSync(join(tmpdir(), "walk-alias-")));
+        const outside = realTempDir("walk-alias-");
         try {
             writeFileSync(join(outside, "f.csv"), "f");
             mkdirSync(join(dir, "a", "deep"), { recursive: true });

@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, parse } from "node:path";
 
 import type { Result } from "neverthrow";
 
+import { realTempDir } from "../../../test_support/temp_dir.ts";
 import type { SourceRule } from "../../../types/source.ts";
 import { checkSourcePath, readProtectedFolders, stringRuleOf, type CheckedSource, type ProtectedFolders } from "../rules.ts";
 
@@ -17,7 +17,7 @@ let config = "";
 let folders: ProtectedFolders;
 
 beforeEach(async () => {
-    top = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-source-rules-")));
+    top = realTempDir("inflexa-source-rules-");
     home = join(top, "home", "ana");
     dataRoot = join(top, "data", "inflexa");
     config = join(top, "config", "inflexa");
@@ -39,7 +39,7 @@ describe("the source rules", () => {
     });
 
     test("the root folder and a folder that holds the home folder are refused", async () => {
-        expect((await person("/"))._unsafeUnwrapErr()).toBe("root_or_home");
+        expect((await person(parse(top).root))._unsafeUnwrapErr()).toBe("root_or_home");
         expect((await person(join(top, "home")))._unsafeUnwrapErr()).toBe("root_or_home");
     });
 
@@ -103,7 +103,9 @@ describe("the source rules", () => {
     });
 
     test("A path that the records cannot name is refused: a control character, a bidi mark, a backslash, or more than 1024 bytes", async () => {
-        for (const name of ["new\nline", "rtl\u202emark", "back\\slash"]) {
+        // NTFS refuses a control character and a backslash in a name, thus on win32 no folder on the disk has one.
+        const names = process.platform === "win32" ? ["rtl\u202emark"] : ["new\nline", "rtl\u202emark", "back\\slash"];
+        for (const name of names) {
             mkdirSync(join(top, "data", name));
             expect((await person(join(top, "data", name)))._unsafeUnwrapErr()).toBe("path_rule");
         }
