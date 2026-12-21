@@ -31,6 +31,7 @@ import type { TurnAgent, TurnScope } from "./turn-agent.js";
 import type { Pool } from "pg";
 
 import { analysisScopeOf } from "../auth/types.js";
+import type { ReportHostOrigin } from "../contracts/report-selection.js";
 import type { CompactionRules } from "../loop/compaction.js";
 import type { ToolOutputStore } from "../loop/tool-output.js";
 import type { AgentDefinition } from "../loop/types.js";
@@ -142,6 +143,8 @@ export type ReportSessionAgentDeps = {
      * beside the path. Omitted, the result carries the page path alone.
      */
     readonly makeSessionPages?: MakeSessionPagePublisher;
+    /** The origin of the host that frames the session page. Omitted, the page sends no selection. */
+    readonly hostOrigin?: ReportHostOrigin;
     /**
      * Page-URL formation of the eyes -- the URL that one look opens. A composition whose
      * browser cannot reach the workspace tree binds a resolver that names a served URL, and
@@ -206,6 +209,7 @@ export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgen
             makeResolver,
             resolvePageAsset,
             makeSessionPages,
+            hostOrigin: deps.hostOrigin,
             // The preview is the one site that carries the document into the page, thus the read member
             // reaches this tool alone.
             ...observation,

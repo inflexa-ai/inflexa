@@ -51,6 +51,7 @@ import type { ReadAccess } from "../../workspace/read-access.js";
 import type { AgentSession, AuthContext } from "../../auth/types.js";
 import { buildReportSessionUrl } from "../../contracts/content-url.js";
 import type { Block, ReportDocument } from "../../contracts/report-blocks.js";
+import type { ReportHostOrigin } from "../../contracts/report-selection.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { describeFsError, tryFsWrite, type FsError } from "../../lib/fs-result.js";
 import { defaultErrorFields, type Logger } from "../../lib/logger.js";
@@ -141,6 +142,8 @@ export type PreviewReportToolDeps = {
      * then carries no provenance asset.
      */
     readonly provenance?: ProvenanceSeam;
+    /** The origin of the host that frames the page. The page names its thread as the report. Omitted, the page sends no selection. */
+    readonly hostOrigin?: ReportHostOrigin;
     /** Names the report thread after the rendered document. Omitted, the thread keeps its title. */
     readonly threads?: Pick<ThreadStore, "setAutoTitle">;
     readonly logger?: Logger;
@@ -582,6 +585,7 @@ export function createPreviewReportTool(deps: PreviewReportToolDeps): Tool<Previ
             const provenance = await readProvenance(analysisId);
             const rendered = await renderReportPage(document, bridged.value, {
                 records: snapshot.citationRecords,
+                selection: deps.hostOrigin === undefined ? undefined : { hostOrigin: deps.hostOrigin, reportId: threadId },
                 derivations: used.map((record) => chainOf(record, sessionDir)),
                 provenance,
             });

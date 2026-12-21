@@ -698,6 +698,17 @@ export type {
     FindingTurnReference,
     TurnReference,
 } from "./contracts/turn-references.js";
+export {
+    REPORT_SELECTION_MESSAGE_TYPE,
+    REPORT_SELECTION_MESSAGE_VERSION,
+    MAX_REPORT_SELECTION_TEXT_CHARS,
+    MAX_REPORT_SELECTION_ID_CHARS,
+    isSelectionId,
+    ReportSelectionKindSchema,
+    ReportSelectionMessageSchema,
+    ReportHostOriginSchema,
+} from "./contracts/report-selection.js";
+export type { ReportSelectionKind, ReportSelectionMessage, ReportHostOrigin } from "./contracts/report-selection.js";
 
 // Embedder runtime surface — what a same-process host needs to run durable
 // workflows itself: the DBOS lifecycle, per-workflow registration + triggers,

@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { AuthContext, Scope } from "../../../auth/types.js";
+import { REPORT_SELECTION_MESSAGE_TYPE, ReportHostOriginSchema } from "../../../contracts/report-selection.js";
 import type { DraftDocument } from "../../../report-model/draft.js";
 import { computeDraftHash } from "../../../report-model/draft-hash.js";
 import { createFixtureResolver } from "../../../report-model/fixture-resolver.js";
@@ -274,6 +275,30 @@ describe("the pass path", () => {
             expect(result.warnings).toEqual([]);
         }
         assertNoLegacyDirs(root);
+    });
+
+    it("gives the page the selection relay of the configured host origin, and none without an origin", async () => {
+        const pages: string[] = [];
+        for (const hostOrigin of [ReportHostOriginSchema.parse("https://app.example.com"), undefined]) {
+            const root = await makeRoot();
+            const gateway = makeFakeGateway();
+            gateway.seed("t1", { document: metricDoc(), snapshot: metricSnapshot });
+            const tool = createPreviewReportTool({
+                gateway,
+                makeResolver: () => Promise.resolve(createFixtureResolver()),
+                resolveWorkspaceRoot: () => Promise.resolve(root),
+                readAccess: readAccessOver(root),
+                hostOrigin,
+            });
+            const result = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
+            if (result.outcome !== "rendered") throw new Error(`the preview gave ${result.outcome}`);
+            pages.push(await readFile(result.pagePath, "utf8"));
+        }
+        const [framed, plain] = pages;
+
+        expect(framed).toContain(REPORT_SELECTION_MESSAGE_TYPE);
+        expect(framed).toContain('})("https://app.example.com", "t1", new Map(');
+        expect(plain).not.toContain(REPORT_SELECTION_MESSAGE_TYPE);
     });
 
     it("carries the advisory warnings of the finish on the rendered page", async () => {
