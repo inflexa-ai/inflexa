@@ -124,11 +124,13 @@ export async function resolveNewTarget(
               );
     const sources = flags.paths.map((p) => expandAndResolve(cwd, p));
     // The probe applies the source rules, thus a refused path stops the command before the analysis exists.
+    let copy: string[] = [];
     if (sources.length > 0) {
         const probe = (await probeNewAnalysisSources({ folder: cwd, paths: sources }, opts)).match((v) => v, failClient);
         if (probe.copyWarning !== null && !(await confirm(`${probe.copyWarning} Continue?`))) fail("Cancelled. No analysis was made.");
+        copy = probe.copyPaths;
     }
-    const created = (await createAnalysis({ name, folder: cwd, sources, project: flags.project }, opts)).match((v) => v, failClient);
+    const created = (await createAnalysis({ name, folder: cwd, sources, project: flags.project, copy }, opts)).match((v) => v, failClient);
     console.log(
         `\n  Created analysis "${displayPath(created.name)}" in project "${displayPath(created.project.name)}"${created.projectCreated ? " (new project)" : ""}`,
     );

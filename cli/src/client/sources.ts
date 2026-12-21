@@ -31,9 +31,18 @@ export function fetchItems(projectId: string, sourceId: string, page: PageQuery,
     return request<ItemList>("GET", `${sourcesPath(projectId)}/${encodeURIComponent(sourceId)}/items?page=${page.page}&perPage=${page.perPage}`, {}, opts);
 }
 
-/** `POST {P}/sources`: add `paths`, each one absolute, to the Local files of the project. 400 names a path that a source rule refuses. */
-export function addItems(projectId: string, paths: string[], opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<AddItemsResponse, ClientError> {
-    return request<AddItemsResponse>("POST", sourcesPath(projectId), { body: { paths } }, opts);
+/**
+ * `POST {P}/sources`: add `paths`, each one absolute, to the Local files of the project. 400 names a path that a source
+ * rule refuses. `copy` is the consent of the person to a copy: the `copyPaths` of the link probe, sent only after the
+ * person saw its copy warning. A warning with a path that `copy` does not name is 409 `conflict`.
+ */
+export function addItems(
+    projectId: string,
+    paths: string[],
+    copy: string[],
+    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): ResultAsync<AddItemsResponse, ClientError> {
+    return request<AddItemsResponse>("POST", sourcesPath(projectId), { body: { paths, copy } }, opts);
 }
 
 /** `POST {P}/sources/:sourceId/refresh`: run a pass of the source, and give the source with the report of that pass. 503 before the runtime is ready. */

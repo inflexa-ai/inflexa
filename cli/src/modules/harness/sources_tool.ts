@@ -17,7 +17,7 @@ import { ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { addItems } from "../../db/primary_mutation.ts";
-import { listItems } from "../../db/primary_query.ts";
+import { listItems, listUncopiedItemPaths } from "../../db/primary_query.ts";
 import { resolveAnchor, resolvedPathOrCached } from "../anchor/anchor.ts";
 import { findAnalysis } from "../analysis/analysis.ts";
 import { copyWarningOf, DEFAULT_COPY_PROBE_OPTS, type CopyProbeOpts } from "../staging/link.ts";
@@ -102,9 +102,8 @@ function refusedOf(refused: RefusedSource): ManageSourcesResult {
  * The approval request of an add: the real path of each item and the copy warning. The grant key is new for each
  * call, thus an `always` reply records a grant that no later call matches, and each add asks the person again.
  */
-async function addRequest(refs: readonly ItemRef[], opts: ManageSourcesToolOpts): Promise<AskRequest> {
+function addRequest(refs: readonly ItemRef[], warning: string | null): AskRequest {
     const paths = refs.map((ref) => ref.path);
-    const warning = await copyWarningOf(paths, opts.copyProbe);
     return {
         title: "Add to the Local files of the project",
         command: `add: ${paths.map(displayPath).join(", ")}`,
@@ -117,10 +116,14 @@ async function addRequest(refs: readonly ItemRef[], opts: ManageSourcesToolOpts)
 export function createManageSourcesTool(
     opts: ManageSourcesToolOpts = DEFAULT_MANAGE_SOURCES_TOOL_OPTS,
 ): Tool<{ action: "add" | "list"; paths?: string[] | undefined }, ManageSourcesResult> {
-    // The project and the real paths of each request that the person saw, by the id of the call. The loop asks again
+    // The project and the real paths and kinds of each request that the person saw, by the id of the call. The loop asks again
     // at a replay, thus a recovery that runs `execute` in a new process finds the entry of its call. The provider
     // mints the id and each session of the process shares this map, thus an entry also names its project.
-    const approved = new Map<string, { readonly projectId: string; readonly paths: readonly string[] }>();
+    // `copyPaths` is the consent to a copy: the paths that the copy warning of the approved request named.
+    const approved = new Map<
+        string,
+        { readonly projectId: string; readonly refs: readonly { readonly path: string; readonly isDir: boolean }[]; readonly copyPaths: readonly string[] }
+    >();
     return defineTool({
         id: "manage_sources",
         description:
@@ -159,12 +162,19 @@ export function createManageSourcesTool(
             if (input.action === "list") return undefined;
             const add = await checkedAdd(input.paths ?? [], ctx.session);
             if ("status" in add) return undefined;
-            approved.set(ctx.invocationId, { projectId: add.analysis.projectId, paths: add.refs.map((ref) => ref.path) });
+            const paths = add.refs.map((ref) => ref.path);
+            const uncopied = listUncopiedItemPaths(add.analysis.projectId, paths).unwrapOr(new Set<string>());
+            const warning = await copyWarningOf(paths, opts.copyProbe, uncopied);
+            approved.set(ctx.invocationId, {
+                projectId: add.analysis.projectId,
+                refs: add.refs.map((ref) => ({ path: ref.path, isDir: ref.isDir })),
+                copyPaths: warning?.paths ?? [],
+            });
             for (const oldest of approved.keys()) {
                 if (approved.size <= APPROVED_ADDS_MAX) break;
                 approved.delete(oldest);
             }
-            return addRequest(add.refs, opts);
+            return addRequest(add.refs, warning?.text ?? null);
         },
         execute: async (input, ctx): Promise<Result<ManageSourcesResult, ToolError>> => {
             if (input.action === "list") {
@@ -180,21 +190,24 @@ export function createManageSourcesTool(
             }
 
             // The rules run again: the disk can change between the approval and the add. The add takes only the real
-            // paths of the request that the person approved for this call.
+            // paths of the request that the person approved for this call, each of the kind that the person saw: a file
+            // that became a folder would carry the consent of the file to each file of the folder.
             const add = await checkedAdd(input.paths ?? [], ctx.session);
             const seen = approved.get(ctx.invocationId);
             approved.delete(ctx.invocationId);
             if ("status" in add) return ok(add);
-            const paths = add.refs.map((ref) => ref.path);
             if (
                 seen === undefined ||
                 seen.projectId !== add.analysis.projectId ||
-                seen.paths.length !== paths.length ||
-                seen.paths.some((path, index) => path !== paths[index])
+                seen.refs.length !== add.refs.length ||
+                seen.refs.some((ref, index) => {
+                    const now = add.refs[index];
+                    return now === undefined || ref.path !== now.path || ref.isDir !== now.isDir;
+                })
             ) {
                 return ok({ status: "not_approved" as const });
             }
-            const added = addItems(add.analysis.projectId, add.refs, randomUUIDv7());
+            const added = addItems(add.analysis.projectId, add.refs, randomUUIDv7(), new Set(seen.copyPaths));
             if (added.isErr()) return ok({ status: "error" as const, message: `could not add the items: ${added.error.type}` });
             const sourceId = added.value.sourceId;
             if (sourceId === null) return ok({ status: "error" as const, message: "the add wrote no source" });

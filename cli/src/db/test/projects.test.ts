@@ -93,8 +93,8 @@ function planOf(sql: string, ...params: (string | number)[]): string[] {
 }
 
 /** The items of an add: `n` files at `/data/f{i}`, and the id of the source that the add makes when the project has none. */
-function itemsOf(...paths: string[]): { refs: { id: string; path: string; isDir: boolean }[]; newSourceId: string } {
-    return { refs: paths.map((path) => ({ id: `item-${path}`, path, isDir: false })), newSourceId: `src-${paths[0] ?? ""}` };
+function itemsOf(...paths: string[]): { refs: { id: string; path: string; isDir: boolean }[]; newSourceId: string; copyPaths: ReadonlySet<string> } {
+    return { refs: paths.map((path) => ({ id: `item-${path}`, path, isDir: false })), newSourceId: `src-${paths[0] ?? ""}`, copyPaths: new Set() };
 }
 
 function files(n: number, dir = "data"): string[] {
@@ -224,6 +224,21 @@ describe("insertAnalysis", () => {
         ]);
     });
 
+    test("a creation stores the consent of its items, and a creation with no consent stores 0", () => {
+        insertAnalysis(
+            analysis("qc", "anc"),
+            { type: "folder", newProjectId: "prj" },
+            { ...itemsOf("/a/x/counts.csv"), copyPaths: new Set(["/a/x/counts.csv"]) },
+        )._unsafeUnwrap();
+        insertAnalysis(analysis("de", "anc"), { type: "named", projectId: "prj" }, itemsOf("/b/y/counts.csv"))._unsafeUnwrap();
+        insertAnalysis(analysis("gs", "anc"), { type: "named", projectId: "prj" }, itemsOf("/a/x/counts.csv"))._unsafeUnwrap();
+
+        expect(conn.query("SELECT path, copy_allowed FROM source_items ORDER BY path").all()).toEqual([
+            { path: "/a/x/counts.csv", copy_allowed: 1 },
+            { path: "/b/y/counts.csv", copy_allowed: 0 },
+        ]);
+    });
+
     test("a creation with no source path makes no source", () => {
         const outcome = insertAnalysis(analysis("qc", "anc"), { type: "folder", newProjectId: "prj" })._unsafeUnwrap();
 
@@ -233,7 +248,7 @@ describe("insertAnalysis", () => {
 
     test("a creation in a project with a source adds to that source, and keeps its id", () => {
         const p1 = newProject("P1");
-        const first = addItems(p1.id, itemsOf("/a/x/counts.csv").refs, "src-first")._unsafeUnwrap();
+        const first = addItems(p1.id, itemsOf("/a/x/counts.csv").refs, "src-first", new Set())._unsafeUnwrap();
 
         const outcome = insertAnalysis(analysis("qc", "anc"), { type: "named", projectId: p1.id }, itemsOf("/b/y/counts.csv"))._unsafeUnwrap();
 
@@ -321,7 +336,7 @@ describe("deleteProject", () => {
     test("a project with an analysis gives project_not_empty, and the project, its source, and its items stay", () => {
         const p1 = newProject("P1");
         seed("a1", "anc", p1.id);
-        addItems(p1.id, itemsOf(...files(2)).refs, "src-1")._unsafeUnwrap();
+        addItems(p1.id, itemsOf(...files(2)).refs, "src-1", new Set())._unsafeUnwrap();
 
         expect(deleteProject(p1.id)._unsafeUnwrapErr()).toEqual({ type: "project_not_empty", projectId: p1.id });
 
@@ -333,8 +348,8 @@ describe("deleteProject", () => {
     test("an empty project goes with its source and what hangs on it, and the source of another project stays", () => {
         const p1 = newProject("P1");
         const p2 = newProject("P2");
-        addItems(p1.id, itemsOf("/data/only", "/data/shared").refs, "src-1")._unsafeUnwrap();
-        addItems(p2.id, [{ id: "other-item", path: "/data/shared", isDir: true }], "src-2")._unsafeUnwrap();
+        addItems(p1.id, itemsOf("/data/only", "/data/shared").refs, "src-1", new Set())._unsafeUnwrap();
+        addItems(p2.id, [{ id: "other-item", path: "/data/shared", isDir: true }], "src-2", new Set())._unsafeUnwrap();
         conn.run("INSERT INTO source_states (source_id) VALUES ('src-1')");
         conn.run("INSERT INTO source_reports (report, source_id) VALUES ('{}', 'src-1')");
 

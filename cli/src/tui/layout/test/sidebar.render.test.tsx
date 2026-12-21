@@ -403,7 +403,7 @@ describe("Sidebar shows the Local files of the project", () => {
                         entry: "counts",
                         path: "/data/counts",
                         isDir: true,
-                        state: { kind: "ready", stagedFiles: 2, stagedBytes: 10, skippedFiles: 0, refusedFiles: 0 },
+                        state: { kind: "ready", stagedFiles: 2, stagedBytes: 10, skippedFiles: 0, refusedFiles: 0, uncopiedFiles: 0 },
                     },
                 ];
                 return { status: 200, body: { items, total: 1, page: 0, perPage: 8, hasMore: false } };

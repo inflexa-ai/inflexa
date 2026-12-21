@@ -145,15 +145,30 @@ describe("copyWarningOf", () => {
 
     test("a sources dir that cannot link warns that staging copies each file", async () => {
         const warning = await copyWarningOf(["/data/a"], { ...linking, links: () => Promise.resolve(false) });
-        expect(warning).toContain("cannot link files");
-        expect(warning).toContain("copies each file");
+        expect(warning?.text).toContain("cannot link files");
+        expect(warning?.text).toContain("copies each file");
+        expect(warning?.paths).toEqual(["/data/a"]);
     });
 
     test("a path on another device than the sources dir is named in the warning, and a path on the device is not", async () => {
         const devices: Record<string, number> = { "/sources": 1, "/data/a": 1, "/Volumes/ext/b": 7 };
         const warning = await copyWarningOf(["/data/a", "/Volumes/ext/b"], { ...linking, deviceOf: (path) => Promise.resolve(devices[path] ?? null) });
-        expect(warning).toContain("/Volumes/ext/b is on another volume");
-        expect(warning).not.toContain("/data/a");
+        expect(warning?.text).toContain("/Volumes/ext/b is on another volume");
+        expect(warning?.text).not.toContain("/data/a");
+        expect(warning?.paths).toEqual(["/Volumes/ext/b"]);
+    });
+
+    test("a mixed add names each path that staging copies: another volume, and an item with uncopied files", async () => {
+        const devices: Record<string, number> = { "/sources": 1, "/data/a": 1, "/data/b": 1, "/Volumes/ext/c": 7 };
+        const warning = await copyWarningOf(
+            ["/data/a", "/data/b", "/Volumes/ext/c"],
+            { ...linking, deviceOf: (path) => Promise.resolve(devices[path] ?? null) },
+            new Set(["/data/b"]),
+        );
+        expect(warning?.text).toContain("/Volumes/ext/c is on another volume");
+        expect(warning?.text).toContain("could not link some files of /data/b");
+        expect(warning?.text).not.toContain("/data/a");
+        expect(warning?.paths).toEqual(["/Volumes/ext/c", "/data/b"]);
     });
 
     test("a path whose stat fails gives no warning of its own", async () => {

@@ -30,19 +30,21 @@ import {
     getSourceReport,
     listAnalysesByProject,
     listItems,
+    listUncopiedItemPaths,
     listUsageTotalsByScope,
     type ItemPageItem,
     type LlmUsageTotals,
     type SourceDetail as StoredSource,
 } from "../../db/primary_query.ts";
+import type { DbError } from "../../db/errors.ts";
 import { isMember } from "../../lib/types.ts";
 import { getLogger } from "../../lib/log.ts";
 import { farmIdOf } from "../../modules/harness/runtime.ts";
 import { lockProjects } from "../../modules/project/project.ts";
-import { copyWarningOf, DEFAULT_COPY_PROBE_OPTS, type CopyProbeOpts } from "../../modules/staging/link.ts";
+import { copyConsented, copyWarningOf, DEFAULT_COPY_PROBE_OPTS, type CopyProbeOpts, type CopyWarning } from "../../modules/staging/link.ts";
 import type { PassProgress } from "../../modules/staging/pass.ts";
 import { checkSourcePaths, readProtectedFolders, stringRuleOf, type ProtectedFolders } from "../../modules/staging/rules.ts";
-import { SOURCE_KIND_NAMES, type SourceRule } from "../../types/source.ts";
+import { SOURCE_KIND_NAMES, type ItemRef, type SourceRule } from "../../types/source.ts";
 import type { ServerBoot } from "../boot.ts";
 import { workspaceBusyReasons } from "../busy_gate.ts";
 import { DEFAULT_SANDBOX_GATE_OPTS, sandboxRefusal } from "../sandbox_gate.ts";
@@ -88,6 +90,9 @@ const reportSchema = z.object({
 export const MAX_REQUEST_PATHS = 1000;
 
 const pathsBody = z.object({ paths: z.array(absolutePath).min(1).max(MAX_REQUEST_PATHS) });
+
+/** An add: the paths, and the consent of the person to a copy: the `copyPaths` of the copy warning that the client showed. */
+const addBody = pathsBody.extend({ copy: z.array(absolutePath).max(MAX_REQUEST_PATHS).optional() });
 
 /** What the routes of the sources read beyond SQLite. Tests replace each one. */
 export type SourceRouteOpts<R extends PoolRuntime> = {
@@ -140,21 +145,23 @@ export function sourceRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: S
         if (body.isErr()) return body.error;
         const checked = await checkSourcePaths(body.value.paths, null);
         if (checked.isErr()) return sourceRefused(c, checked.error.path, checked.error.rule);
-        const copyWarning = await copyWarningOf(
-            checked.value.map((ref) => ref.path),
-            opts.copyProbe,
-        );
-        return c.json({ copyWarning } satisfies LinkProbeResult);
+        const copyWarning = await projectCopyWarning(project.value, checked.value, opts.copyProbe);
+        if (copyWarning.isErr()) return internalError(c, copyWarning.error, "read the items of the source");
+        return c.json(probeResult(copyWarning.value));
     });
 
     routes.post("/", async (c) => {
         const project = projectOfRoute(c);
         if (project.isErr()) return project.error;
-        const body = await readBody(c, pathsBody, { maxBytes: SOURCE_PATHS_BODY_MAX_BYTES });
+        const body = await readBody(c, addBody, { maxBytes: SOURCE_PATHS_BODY_MAX_BYTES });
         if (body.isErr()) return body.error;
         const checked = await checkSourcePaths(body.value.paths, null);
         if (checked.isErr()) return sourceRefused(c, checked.error.path, checked.error.rule);
-        const added = addItems(project.value, checked.value, randomUUIDv7());
+        const copyWarning = await projectCopyWarning(project.value, checked.value, opts.copyProbe);
+        if (copyWarning.isErr()) return internalError(c, copyWarning.error, "read the items of the source");
+        const warning = copyWarning.value;
+        if (warning !== null && !copyConsented(warning, body.value.copy)) return copyRefused(c, warning);
+        const added = addItems(project.value, checked.value, randomUUIDv7(), new Set(warning?.paths));
         if (added.isErr()) {
             const e = added.error;
             // The source of a project row that is gone fails its foreign key, and the transaction writes no item.
@@ -165,11 +172,7 @@ export function sourceRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: S
         if (sourceId === null) return internalError(c, null, "add the items");
         // The pass waits in the queue of the source for the runtime, thus an add before the boot stages later.
         void opts.work.pass(sourceId, "add");
-        const copyWarning = await copyWarningOf(
-            added.value.items.map((item) => item.path),
-            opts.copyProbe,
-        );
-        return c.json({ sourceId, items: added.value.items, copyWarning: copyWarning ?? undefined } satisfies AddItemsResponse, 201);
+        return c.json({ sourceId, items: added.value.items, copyWarning: warning?.text } satisfies AddItemsResponse, 201);
     });
 
     routes.get("/:sourceId", async (c) => {
@@ -260,6 +263,24 @@ export function sourceRefused(c: Context, path: string, rule: SourceRule): Respo
     return apiError(c, "validation_error", `${path}: ${describeSourceRule(rule)}`, { path, rule });
 }
 
+/** The answer of a link probe: the copy warning and the paths that it names, which a client sends as `copy` after "Continue". */
+export function probeResult(warning: CopyWarning | null): LinkProbeResult {
+    return { copyWarning: warning?.text ?? null, copyPaths: [...(warning?.paths ?? [])] };
+}
+
+/** The 409 of an add whose `copy` does not name each path of the copy warning: the client asks, and sends `copyPaths` after "Continue". */
+export function copyRefused(c: Context, warning: CopyWarning): Response {
+    return apiError(c, "conflict", warning.text, probeResult(warning));
+}
+
+/** The copy warning of the checked paths of an add to the project, with the items of the project whose last pass found uncopied files. */
+async function projectCopyWarning(projectId: string, refs: readonly ItemRef[], probe: CopyProbeOpts): Promise<Result<CopyWarning | null, DbError>> {
+    const paths = refs.map((ref) => ref.path);
+    const uncopied = listUncopiedItemPaths(projectId, paths);
+    if (uncopied.isErr()) return err(uncopied.error);
+    return ok(await copyWarningOf(paths, probe, uncopied.value));
+}
+
 /** The view of the source with the whole report of its last pass. */
 async function sourceDetail<R extends PoolRuntime>(c: Context, source: StoredSource, runtime: R | null, opts: SourceRouteOpts<R>): Promise<Response> {
     const report = getSourceReport(source.source.id);
@@ -300,9 +321,18 @@ function profileViewOf(row: BoundedIndexRootProfile | undefined): SourceProfileV
     return row === undefined ? null : { status: row.status, error: row.error, completedAt: row.completedAt };
 }
 
-/** The warning of a source whose last report counts a staged copy. */
-function copiedWarning(copied: number): string {
-    return `Staging copied ${copied} ${copied === 1 ? "file" : "files"} that it could not link, and each copy uses disk space equal to the size of its file.`;
+/**
+ * The copy warning of a source from the counts of its last report. Uncopied files come first, because they ask the
+ * person to act: a file that needs a copy stages only after an add again with the consent.
+ */
+function copyWarningOfCounts(copied: number, uncopied: number): string | null {
+    if (uncopied > 0) {
+        return `Staging did not copy ${uncopied} ${uncopied === 1 ? "file" : "files"} that it could not link, because no add permitted a copy. Add the item again to permit the copy.`;
+    }
+    if (copied > 0) {
+        return `Staging copied ${copied} ${copied === 1 ? "file" : "files"} that it could not link, and each copy uses disk space equal to the size of its file.`;
+    }
+    return null;
 }
 
 function sourceView(source: StoredSource, usage: LlmUsageTotals | undefined, progress: PassProgress | null, workPending: boolean): SourceView {
@@ -325,7 +355,7 @@ function sourceView(source: StoredSource, usage: LlmUsageTotals | undefined, pro
         stagedFiles,
         stagedBytes,
         sizeAlert: stagedBytes > SIZE_ALERT_BYTES,
-        copyWarning: copied > 0 ? copiedWarning(copied) : null,
+        copyWarning: copyWarningOfCounts(copied, lastPassCounts?.uncopied ?? 0),
         lastPassCounts,
         usage,
         workPending,
@@ -354,6 +384,7 @@ function itemStateOf(row: ItemPageItem, folders: Pick<ProtectedFolders, "homeRea
                 stagedBytes: outcome.stagedBytes,
                 skippedFiles: outcome.skippedFiles,
                 refusedFiles: outcome.refusedFiles,
+                uncopiedFiles: outcome.uncopiedFiles,
             };
         case "refused":
             return { kind: "refused", rule: outcome.rule ?? "unresolved" };

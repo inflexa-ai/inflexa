@@ -11,11 +11,12 @@ import { z } from "zod";
 import type { BusyReason } from "../../../api/analyses.ts";
 import type { PassCause, PassReport } from "../../../api/sources.ts";
 import { addItems, createProject, insertAnchor, writeSourceState } from "../../../db/primary_mutation.ts";
-import { listTombstones, TOMBSTONES_FROM_START } from "../../../db/primary_query.ts";
+import { listItemsOfSource, listTombstones, TOMBSTONES_FROM_START } from "../../../db/primary_query.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { lockProjects } from "../../../modules/project/project.ts";
 import type { PassOutcome, PassProgress } from "../../../modules/staging/pass.ts";
 import { freshDb, insertTestAnalysis, itemsOf } from "../../../test_support/db.ts";
+import { stringContaining } from "../../../test_support/matchers.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { idleBoot } from "../../../test_support/server.ts";
 import type { Project } from "../../../types/project.ts";
@@ -137,7 +138,7 @@ function project(name = "trial"): Project {
 
 /** Add the folder `path` to the Local files of the project with no source rule, as migration 14 can leave an item. */
 function addRaw(projectId: string, path: string): { sourceId: string; itemId: string } {
-    const outcome = addItems(projectId, [{ id: randomUUIDv7(), path, isDir: true }], randomUUIDv7())._unsafeUnwrap();
+    const outcome = addItems(projectId, [{ id: randomUUIDv7(), path, isDir: true }], randomUUIDv7(), new Set())._unsafeUnwrap();
     const item = outcome.items[0];
     if (outcome.sourceId === null || item === undefined) throw new Error(`no add of ${path}`);
     return { sourceId: outcome.sourceId, itemId: item.id };
@@ -191,6 +192,16 @@ describe("GET /api/v1/projects/:projectId/sources", () => {
         expect(view?.copyWarning).toContain("copied 2 files that it could not link");
     });
 
+    test("a last report with uncopied files gives the warning that asks for an add again", async () => {
+        const p = project();
+        const { sourceId } = addRaw(p.id, "/data/trial/a");
+        writeSourceState(sourceId, { stagedBytes: 3, reportJson: JSON.stringify(reportOf({ copied: 1, uncopied: 2 })), items: [] })._unsafeUnwrap();
+
+        const [view] = sourceList.parse(await jsonBody(appWith().request(`/api/v1/projects/${p.id}/sources`))).sources;
+
+        expect(view?.copyWarning).toContain("did not copy 2 files that it could not link");
+    });
+
     test("names the project by its name, and 404 `not_found` for an unknown project", async () => {
         project("trial");
 
@@ -210,7 +221,19 @@ describe("GET /api/v1/projects/:projectId/sources/:sourceId/items", () => {
         writeSourceState(sourceId, {
             stagedBytes: 1,
             reportJson: JSON.stringify(reportOf()),
-            items: [{ itemId: staged, state: "staged", rule: null, reason: null, stagedFiles: 1, stagedBytes: 1, skippedFiles: 2, refusedFiles: 0 }],
+            items: [
+                {
+                    itemId: staged,
+                    state: "staged",
+                    rule: null,
+                    reason: null,
+                    stagedFiles: 1,
+                    stagedBytes: 1,
+                    skippedFiles: 2,
+                    refusedFiles: 0,
+                    uncopiedFiles: 0,
+                },
+            ],
         })._unsafeUnwrap();
 
         const list = itemList.parse(await jsonBody(appWith().request(`/api/v1/projects/${p.id}/sources/${sourceId}/items?page=0&perPage=2`)));
@@ -222,7 +245,7 @@ describe("GET /api/v1/projects/:projectId/sources/:sourceId/items", () => {
         ]);
         const next = itemList.parse(await jsonBody(appWith().request(`/api/v1/projects/${p.id}/sources/${sourceId}/items?page=1&perPage=2`)));
         expect(next.items.map((item) => [item.entry, item.state])).toEqual([
-            ["b", { kind: "ready", stagedFiles: 1, stagedBytes: 1, skippedFiles: 2, refusedFiles: 0 }],
+            ["b", { kind: "ready", stagedFiles: 1, stagedBytes: 1, skippedFiles: 2, refusedFiles: 0, uncopiedFiles: 0 }],
         ]);
     });
 
@@ -261,15 +284,90 @@ describe("POST /api/v1/projects/:projectId/sources", () => {
         ]);
     });
 
-    test("gives the copy warning when the sources dir cannot link, and adds the item", async () => {
+    test("scenario: An add with a warning and no consent adds nothing; with `copy` that names the warned path it adds the item with the consent", async () => {
         const p = project();
         const dir = tmp();
-        const copying = appWith({ ...IDLE, copyProbe: { ...IDLE.copyProbe, links: () => Promise.resolve(false) } });
+        const copying = appWith({ ...IDLE, copyProbe: { ...IDLE.copyProbe, deviceOf: (path) => Promise.resolve(path === dir ? 2 : 1) } });
 
-        const body = addedBody.parse(await jsonBody(post(copying, `/api/v1/projects/${p.id}/sources`, { paths: [dir] })));
+        for (const body of [{ paths: [dir] }, { paths: [dir], copy: [] }]) {
+            const refused = await post(copying, `/api/v1/projects/${p.id}/sources`, body);
+            expect(refused.status).toBe(409);
+            const error = await errorBody(refused);
+            expect(error).toMatchObject({ error: "conflict", details: { copyWarning: stringContaining("another volume"), copyPaths: [dir] } });
+        }
+        expect(itemsOf(p.id)).toEqual([]);
+        expect(queued.passes).toEqual([]);
 
-        expect(body.copyWarning).toContain("cannot link files");
-        expect(body.items.map((item) => item.path)).toEqual([dir]);
+        const added = addedBody.parse(await jsonBody(post(copying, `/api/v1/projects/${p.id}/sources`, { paths: [dir], copy: [dir] })));
+
+        expect(added.copyWarning).toContain("another volume");
+        expect(
+            listItemsOfSource(added.sourceId, "", 10)
+                ._unsafeUnwrap()
+                .map((item) => [item.path, item.copyAllowed]),
+        ).toEqual([[dir, true]]);
+        expect(queued.passes).toEqual([[added.sourceId, "add"]]);
+    });
+
+    test("the consent covers only the paths that the warning names: an add with no warning stores none, also when `copy` names the path", async () => {
+        const p = project();
+        const other = tmp();
+        const clean = tmp();
+        const copying = appWith({ ...IDLE, copyProbe: { ...IDLE.copyProbe, deviceOf: (path) => Promise.resolve(path === other ? 2 : 1) } });
+
+        const added = addedBody.parse(await jsonBody(post(copying, `/api/v1/projects/${p.id}/sources`, { paths: [other, clean], copy: [other, clean] })));
+        await post(appWith(), `/api/v1/projects/${p.id}/sources`, { paths: [clean], copy: [clean] });
+
+        const consent = new Map(
+            listItemsOfSource(added.sourceId, "", 10)
+                ._unsafeUnwrap()
+                .map((item) => [item.path, item.copyAllowed]),
+        );
+        expect(consent).toEqual(
+            new Map([
+                [other, true],
+                [clean, false],
+            ]),
+        );
+    });
+
+    test("scenario: An add again of an item with uncopied files asks for the consent, and the probe warns", async () => {
+        const p = project();
+        const dir = tmp();
+        const first = addedBody.parse(await jsonBody(post(appWith(), `/api/v1/projects/${p.id}/sources`, { paths: [dir] })));
+        const itemId = first.items[0]?.id ?? "";
+        writeSourceState(first.sourceId, {
+            stagedBytes: 0,
+            reportJson: JSON.stringify(reportOf({ uncopied: 2 })),
+            items: [{ itemId, state: "staged", rule: null, reason: null, stagedFiles: 0, stagedBytes: 0, skippedFiles: 2, refusedFiles: 0, uncopiedFiles: 2 }],
+        })._unsafeUnwrap();
+
+        const probe = z
+            .object({ copyWarning: z.string(), copyPaths: z.array(z.string()) })
+            .parse(await jsonBody(post(appWith(), `/api/v1/projects/${p.id}/sources/link-probe`, { paths: [dir] })));
+        expect(probe.copyWarning).toContain(dir);
+        expect(probe.copyPaths).toEqual([dir]);
+        expect((await post(appWith(), `/api/v1/projects/${p.id}/sources`, { paths: [dir] })).status).toBe(409);
+        expect((await post(appWith(), `/api/v1/projects/${p.id}/sources`, { paths: [dir], copy: probe.copyPaths })).status).toBe(201);
+        expect(
+            listItemsOfSource(first.sourceId, "", 10)
+                ._unsafeUnwrap()
+                .map((item) => item.copyAllowed),
+        ).toEqual([true]);
+    });
+
+    test("a `copy` that misses a path of the warning is 409 with the paths of the new warning, and the add writes nothing", async () => {
+        const p = project();
+        const shown = tmp();
+        const later = tmp();
+        const copying = appWith({ ...IDLE, copyProbe: { ...IDLE.copyProbe, deviceOf: (path) => Promise.resolve(path === shown || path === later ? 2 : 1) } });
+
+        const refused = await post(copying, `/api/v1/projects/${p.id}/sources`, { paths: [shown, later], copy: [shown] });
+
+        expect(refused.status).toBe(409);
+        expect(await errorBody(refused)).toMatchObject({ error: "conflict", details: { copyPaths: [shown, later] } });
+        expect(itemsOf(p.id)).toEqual([]);
+        expect(queued.passes).toEqual([]);
     });
 
     test("400 `validation_error` with the path and the rule for a path that a rule refuses, and the project has no item", async () => {
@@ -487,7 +585,7 @@ describe("POST /api/v1/projects/:projectId/sources/link-probe", () => {
         writeFileSync(join(dir, ".env"), "SECRET=1");
         const otherDevice = appWith({ ...IDLE, copyProbe: { ...IDLE.copyProbe, deviceOf: (path) => Promise.resolve(path === dir ? 2 : 1) } });
 
-        expect(await jsonBody(post(appWith(), `/api/v1/projects/${p.id}/sources/link-probe`, { paths: [dir] }))).toEqual({ copyWarning: null });
+        expect(await jsonBody(post(appWith(), `/api/v1/projects/${p.id}/sources/link-probe`, { paths: [dir] }))).toEqual({ copyWarning: null, copyPaths: [] });
         const warned = z
             .object({ copyWarning: z.string() })
             .parse(await jsonBody(post(otherDevice, `/api/v1/projects/${p.id}/sources/link-probe`, { paths: [dir] })));

@@ -51,7 +51,7 @@ function analysis(projectId: string, activity: number, name = orderedId("a")): s
 
 /** The Local files source of `projectId` with the item `path`, with a pass unless `passed` is false. */
 function source(projectId: string, path: string, passed = true): string {
-    const outcome = addItems(projectId, [{ id: orderedId("i"), path, isDir: true }], orderedId("s"))._unsafeUnwrap();
+    const outcome = addItems(projectId, [{ id: orderedId("i"), path, isDir: true }], orderedId("s"), new Set())._unsafeUnwrap();
     if (outcome.sourceId === null) throw new Error(`no add of ${path}`);
     if (passed) writeSourceState(outcome.sourceId, { stagedBytes: 1, reportJson: "{}", items: [] })._unsafeUnwrap();
     return outcome.sourceId;
@@ -166,7 +166,7 @@ describe("the view of an index root scope", () => {
 
     test("both scopes omit a source while it holds a tombstone", () => {
         const p1 = project("trial");
-        const added = addItems(p1, [{ id: orderedId("i"), path: "/data/trial/counts", isDir: true }], orderedId("s"))._unsafeUnwrap();
+        const added = addItems(p1, [{ id: orderedId("i"), path: "/data/trial/counts", isDir: true }], orderedId("s"), new Set())._unsafeUnwrap();
         const s1 = added.sourceId;
         const itemId = added.items[0]?.id;
         if (s1 === null || itemId === undefined) throw new Error("expected source and item");

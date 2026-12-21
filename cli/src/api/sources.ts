@@ -25,6 +25,7 @@ export const PASS_REASONS = [
     "case_clash",
     "unstable",
     "copy_failed",
+    "uncopied",
 ] as const;
 
 /** A reason of {@link PASS_REASONS}. */
@@ -122,7 +123,15 @@ export type SourceDetail = SourceView & {
  */
 export type ItemStateView =
     | { kind: "new" }
-    | { kind: "ready"; stagedFiles: number; stagedBytes: number; skippedFiles: number; refusedFiles: number }
+    | {
+          kind: "ready";
+          stagedFiles: number;
+          stagedBytes: number;
+          skippedFiles: number;
+          refusedFiles: number;
+          /** The files that the last pass could not link and did not copy, because no add permitted a copy. */
+          uncopiedFiles: number;
+      }
     | { kind: "unreachable"; reason: UnreachableReason }
     | { kind: "refused"; rule: SourceRule };
 
@@ -234,6 +243,8 @@ export function describePassReason(reason: PassReason): string {
             return "The file changed during each copy. Stop the program that writes it, then refresh the source.";
         case "copy_failed":
             return "The copy of the file failed. The server log names the cause.";
+        case "uncopied":
+            return "Staging could not link the file, and the item has no consent to a copy. Add the item again, and continue after the copy warning.";
         default: {
             const exhaustive: never = reason;
             throw new Error(`unhandled pass reason: ${JSON.stringify(exhaustive)}`);

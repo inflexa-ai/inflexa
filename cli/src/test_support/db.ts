@@ -54,7 +54,7 @@ export function insertTestAnalysis(analysis: Analysis): Analysis {
 export function attachTestSource(analysisId: string, path: string, isDir: boolean): string {
     const analysis = getAnalysis(analysisId)._unsafeUnwrap();
     if (analysis === null) throw new Error(`no test analysis ${analysisId}`);
-    const outcome = addItems(analysis.projectId, [{ id: randomUUIDv7(), path, isDir }], randomUUIDv7())._unsafeUnwrap();
+    const outcome = addItems(analysis.projectId, [{ id: randomUUIDv7(), path, isDir }], randomUUIDv7(), new Set())._unsafeUnwrap();
     const item = outcome.items[0];
     if (item === undefined) throw new Error(`the test item ${path} was not added`);
     return item.id;

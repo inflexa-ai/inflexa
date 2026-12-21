@@ -59,6 +59,7 @@ describe("list_launch_dir tool", () => {
                 { id: randomUUIDv7(), path: join(dir, "raw"), isDir: true },
             ],
             randomUUIDv7(),
+            new Set(),
         )._unsafeUnwrap();
 
         const result = (await tool.execute({}, ctxFor(analysisId)))._unsafeUnwrap();

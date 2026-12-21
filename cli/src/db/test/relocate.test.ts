@@ -24,6 +24,7 @@ function add(projectId: string, ...paths: string[]): { sourceId: string; ids: st
         projectId,
         paths.map((path) => ({ id: randomUUIDv7(), path, isDir: false })),
         randomUUIDv7(),
+        new Set(),
     )._unsafeUnwrap();
     return { sourceId: outcome.sourceId ?? "", ids: outcome.items.map((item) => item.id) };
 }
@@ -33,6 +34,7 @@ function addDirs(projectId: string, ...paths: string[]): string[] {
         projectId,
         paths.map((path) => ({ id: randomUUIDv7(), path, isDir: true })),
         randomUUIDv7(),
+        new Set(),
     )
         ._unsafeUnwrap()
         .items.map((item) => item.id);
@@ -379,9 +381,26 @@ describe("relocateAnchors gives each moved item the mount of its new parent fold
             p1,
             ["/b/other/f3.csv", "/a/study/f4.csv"].map((path) => ({ id: randomUUIDv7(), path, isDir: false })),
             randomUUIDv7(),
+            new Set(),
         )._unsafeUnwrap();
 
         expect(later.items.map((item) => item.entry)).toEqual(["other/f3.csv", "study/f4.csv"]);
+    });
+
+    test("an item that moves to a new entry keeps its consent to a copy, and the item that stays keeps its own", () => {
+        const p1 = newProjectId("P1");
+        addItems(p1, [{ id: randomUUIDv7(), path: "/a/study/f1.csv", isDir: false }], randomUUIDv7(), new Set(["/a/study/f1.csv"]))._unsafeUnwrap();
+        add(p1, "/a/study/f2.csv");
+
+        relocateAnchors([], "/a/study/f1.csv", "/b/other/f1.csv")._unsafeUnwrap();
+
+        const consent = (path: string): number | null =>
+            conn.query<{ copy_allowed: number }, [string]>("SELECT copy_allowed FROM source_items WHERE path = ? AND removed_at IS NULL").get(path)
+                ?.copy_allowed ?? null;
+        expect(liveAt("/b/other/f1.csv")?.entry).toBe("other/f1.csv");
+        expect(consent("/b/other/f1.csv")).toBe(1);
+        expect(consent("/a/study/f2.csv")).toBe(0);
+        expect(consent("/a/study/f1.csv")).toBeNull();
     });
 
     test("a partial relocate to a parent folder of the same name takes the hashed mount of the new parent, and a later add there shares it", () => {
@@ -403,6 +422,7 @@ describe("relocateAnchors gives each moved item the mount of its new parent fold
             p1,
             ["/b/study/f3.csv", "/a/study/f4.csv"].map((path) => ({ id: randomUUIDv7(), path, isDir: false })),
             randomUUIDv7(),
+            new Set(),
         )._unsafeUnwrap();
 
         expect(later.items.map((item) => item.entry)).toEqual([`${hashed}/f3.csv`, "study/f4.csv"]);

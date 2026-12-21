@@ -14,6 +14,7 @@ import {
     exportProvenanceToFile,
     modelStatusLines,
     openAnalysis,
+    pathsToProbe,
     type AnalysisDeleteOpts,
     type CommandId,
     type SessionOpts,
@@ -28,6 +29,7 @@ import type { Notice } from "../theme.ts";
 import type { ClientError } from "../../client/api.ts";
 import type { DeleteAnalysisResponse, WorkspaceDisposalMode } from "../../api/analyses.ts";
 import type { ApiError } from "../../api/common.ts";
+import type { ItemView } from "../../api/sources.ts";
 import type { Analysis } from "../../types/analysis.ts";
 import { present } from "../../lib/present.ts";
 import { parsedJson } from "../../test_support/json.ts";
@@ -575,5 +577,21 @@ describe("the palette command that resumes paused work", () => {
             ["info", "Run DE is no longer paused."],
             ["error", "Could not resume Run DE"],
         ]);
+    });
+});
+
+describe("pathsToProbe", () => {
+    const item = (path: string, uncopiedFiles: number): ItemView => ({
+        id: path,
+        entry: path.slice(1),
+        path,
+        isDir: true,
+        state: { kind: "ready", stagedFiles: 1, stagedBytes: 1, skippedFiles: uncopiedFiles, refusedFiles: 0, uncopiedFiles },
+    });
+
+    test("probes the added paths and the picked items whose last pass did not copy files, and no other kept item", () => {
+        const items = [item("/kept", 0), item("/uncopied", 2), item("/dropped", 3), { ...item("/new", 0), state: { kind: "new" as const } }];
+
+        expect(pathsToProbe(["/added"], new Set(["/added", "/kept", "/uncopied", "/new"]), items)).toEqual(["/added", "/uncopied"]);
     });
 });

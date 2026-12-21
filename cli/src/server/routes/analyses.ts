@@ -26,7 +26,6 @@ import {
     type BusyReason,
     type DeleteAnalysisResponse,
     type DeleteExportOutcome,
-    type LinkProbeResult,
     type CreateAnalysisResponse,
     type OutputDirView,
     type ResolvedContextView,
@@ -82,7 +81,7 @@ import { present } from "../../lib/present.ts";
 import { toProjectView } from "./projects.ts";
 import { copyWarningOf, DEFAULT_COPY_PROBE_OPTS, type CopyProbeOpts } from "../../modules/staging/link.ts";
 import { checkSourcePaths } from "../../modules/staging/rules.ts";
-import { MAX_REQUEST_PATHS, sourceRefused } from "./sources.ts";
+import { copyRefused, MAX_REQUEST_PATHS, probeResult, sourceRefused } from "./sources.ts";
 import { sourceWork, type SourceWork } from "../source_queue.ts";
 
 /** How many existence checks of the anchor folders of a page run at one time. */
@@ -192,6 +191,7 @@ const createBody = z.object({
     folder: absolutePath,
     project: z.string().optional(),
     sources: z.array(absolutePath).max(MAX_REQUEST_PATHS).optional(),
+    copy: z.array(absolutePath).max(MAX_REQUEST_PATHS).optional(),
 });
 
 const resolveBody = z.object({
@@ -310,13 +310,14 @@ export function analysisCollectionRoutes<R extends PoolRuntime>(boot: ServerBoot
             if (project.value === null) return apiError(c, "not_found", `No project found matching "${body.value.project}".`);
             projectId = project.value.id;
         }
-        const created = await createAnalysis({ cwd: body.value.folder, name: name.value, sourcePaths: body.value.sources, projectId }, opts.joinCheck);
-        if (created.isErr()) return createRefusal(c, created.error, body.value.project);
-        if (created.value.sourceId !== null && created.value.items.length > 0) void opts.work.pass(created.value.sourceId, "add");
-        const copyWarning = await copyWarningOf(
-            created.value.items.map((item) => item.path),
+        const created = await createAnalysis(
+            { cwd: body.value.folder, name: name.value, sourcePaths: body.value.sources, projectId, copyPaths: body.value.copy },
+            opts.joinCheck,
             opts.copyProbe,
         );
+        if (created.isErr()) return createRefusal(c, created.error, body.value.project);
+        if (created.value.sourceId !== null && created.value.items.length > 0) void opts.work.pass(created.value.sourceId, "add");
+        const copyWarning = created.value.copyWarning;
         return (await analysisDetail(created.value.analysis, null, DEFAULT_ANALYSIS_ROUTE_OPTS, { touch: false })).match(
             (detail) =>
                 c.json(
@@ -344,7 +345,7 @@ export function analysisCollectionRoutes<R extends PoolRuntime>(boot: ServerBoot
             checked.value.map((source) => source.path),
             opts.copyProbe,
         );
-        return c.json({ copyWarning } satisfies LinkProbeResult);
+        return c.json(probeResult(copyWarning));
     });
 
     return routes;
@@ -687,6 +688,8 @@ function createRefusal(c: Context, e: CreateAnalysisError, projectRef: string | 
             return apiError(c, "not_found", `No project found matching "${projectRef ?? ""}".`);
         case "other_file_system":
             return otherFileSystem(c, e.folder);
+        case "copy_unconsented":
+            return copyRefused(c, e.copyWarning);
         default:
             return internalError(c, e, "create an analysis");
     }
