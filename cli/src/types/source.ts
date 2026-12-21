@@ -50,7 +50,7 @@ export type SourceItem = {
     id: SourceItemId;
     /** The time of the first add of the path to the source. */
     createdAt: number;
-    /** The time of the last add of the path, or of the last relocate of its path. */
+    /** The time of the last add of the path, of the last change of its path, or of a later consent to a copy. */
     updatedAt: number;
 
     /** The canonical real path, in the POSIX or the win32 form: never a root. Unique among the live items of the source. */
@@ -59,6 +59,8 @@ export type SourceItem = {
     entry: string;
     /** The kind of the path at its last add: a folder, or a file. */
     isDir: boolean;
+    /** True for the item of the project folder, which no remove takes. A source has at most one live standing item. */
+    standing: boolean;
 };
 
 /** An item as an add names it: the id that the caller minted, the canonical real path, and its kind. A path that the source holds already keeps its stored id. */

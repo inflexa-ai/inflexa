@@ -15,7 +15,7 @@ import { DATA_PROFILE_RUN_LITERAL } from "@inflexa-ai/harness/contracts/data-pro
 import type { StoreEcosystem, StoreFlightRow, StoreFlightStatus, TransferKind, TransferPhase, TransferRow, TransferStatus } from "../types/store.ts";
 import type { DbError } from "./errors.ts";
 import type { Anchor } from "../types/anchor.ts";
-import type { Project } from "../types/project.ts";
+import type { Project, ProjectDownloads } from "../types/project.ts";
 import type { Analysis, AnalysisId } from "../types/analysis.ts";
 import type { PickerPin, RecentFile } from "../types/picker.ts";
 import {
@@ -181,6 +181,19 @@ export function findProjectByRef(ref: IdOrName): Result<Project | null, DbError>
             .query<ProjectRow, { $ref: string }>(`SELECT ${PROJECT_COLS} FROM projects WHERE id = $ref OR name = $ref ORDER BY (id = $ref) DESC LIMIT 1`)
             .get({ $ref: ref });
         return row ? projectFromRow(row) : null;
+    });
+}
+
+/** The download settings of a project, or `null` when the project is gone. */
+export function getProjectDownloads(projectId: string): Result<ProjectDownloads | null, DbError> {
+    return tryQuery("getProjectDownloads", (conn) => {
+        const row = conn
+            .query<{ download_dir: string | null; copy_answer: number | null; anchor_id: string | null }, [string]>(
+                "SELECT download_dir, copy_answer, anchor_id FROM projects WHERE id = ?",
+            )
+            .get(projectId);
+        if (row === null) return null;
+        return { downloadDir: row.download_dir, copyAnswer: row.copy_answer === null ? null : row.copy_answer === 1, homeAnchorId: row.anchor_id };
     });
 }
 
@@ -1251,10 +1264,10 @@ function itemOutcomeFromCols(r: ItemOutcomeCols): ItemOutcome | null {
 }
 
 /** A row of `source_items` as a page reads it. */
-type ItemRow = { id: string; created_at: number; updated_at: number; path: string; entry: string; is_dir: number };
+type ItemRow = { id: string; created_at: number; updated_at: number; path: string; entry: string; is_dir: number; standing: number };
 
 function itemFromRow(r: ItemRow): SourceItem {
-    return { id: r.id, createdAt: r.created_at, updatedAt: r.updated_at, path: r.path, entry: r.entry, isDir: r.is_dir === 1 };
+    return { id: r.id, createdAt: r.created_at, updatedAt: r.updated_at, path: r.path, entry: r.entry, isDir: r.is_dir === 1, standing: r.standing === 1 };
 }
 
 /** An item of a page with the outcome of its last pass, or `null` when it had no pass. The list applies the string rules to such an item. */
@@ -1266,7 +1279,7 @@ export type ItemPageItem = { item: SourceItem; outcome: ItemOutcome | null };
  * and then the state of each row. The form that joins before the offset is 20 times slower at a deep offset. Exported for
  * the plan test.
  */
-export const LIST_ITEMS_SQL = `SELECT i.id, i.created_at, i.updated_at, i.path, i.entry, i.is_dir,
+export const LIST_ITEMS_SQL = `SELECT i.id, i.created_at, i.updated_at, i.path, i.entry, i.is_dir, i.standing,
         t.state, t.rule, t.reason, t.staged_files, t.staged_bytes, t.skipped_files, t.refused_files, t.uncopied_files
  FROM (SELECT rowid AS r, entry_key FROM source_items
        WHERE source_id = (SELECT id FROM sources WHERE project_id = ?1 AND kind = 'local') AND removed_at IS NULL
@@ -1420,12 +1433,12 @@ export function listTombstonesOfAllSources(after: AllTombstonesCursor | null, li
 type TombstoneAllRow = { source_id: string; id: string; entry: string; removed_at: number };
 
 /** A live item with its kind, for a caller that maps a path to the item that holds it. */
-export type LiveItem = Pick<SourceItem, "id" | "path" | "entry" | "isDir">;
+export type LiveItem = Pick<SourceItem, "id" | "path" | "entry" | "isDir" | "standing">;
 
-type LiveItemRow = { id: string; path: string; entry: string; is_dir: number };
+type LiveItemRow = { id: string; path: string; entry: string; is_dir: number; standing: number };
 
 function liveItemFromRow(r: LiveItemRow): LiveItem {
-    return { id: r.id, path: r.path, entry: r.entry, isDir: r.is_dir === 1 };
+    return { id: r.id, path: r.path, entry: r.entry, isDir: r.is_dir === 1, standing: r.standing === 1 };
 }
 
 /**
@@ -1436,7 +1449,7 @@ function liveItemFromRow(r: LiveItemRow): LiveItem {
  * stored. `w` is 1 for the candidate that is the whole record path: a proper prefix matches a folder item only, because
  * a file has nothing below it. Exported for the plan test.
  */
-export const ITEM_OF_RECORD_PATH_SQL = `SELECT i.id, i.path, i.entry, i.is_dir FROM json_each(?2) c
+export const ITEM_OF_RECORD_PATH_SQL = `SELECT i.id, i.path, i.entry, i.is_dir, i.standing FROM json_each(?2) c
  CROSS JOIN source_items i ON i.source_id = ?1 AND i.entry_key = c.value ->> 'k' AND i.removed_at IS NULL
  WHERE i.entry = c.value ->> 'e' AND (i.is_dir = 1 OR c.value ->> 'w' = 1)`;
 
@@ -1526,7 +1539,7 @@ export function listUncopiedItemPaths(projectId: string, paths: readonly string[
 }
 
 /** The live item by its id, when it is in the Local files source of a project. Exported for the plan test. */
-export const LIVE_ITEM_SQL = `SELECT i.id, i.path, i.entry, i.is_dir FROM source_items i
+export const LIVE_ITEM_SQL = `SELECT i.id, i.path, i.entry, i.is_dir, i.standing FROM source_items i
  WHERE i.id = ?2 AND i.removed_at IS NULL AND i.source_id = (SELECT id FROM sources WHERE project_id = ?1 AND kind = 'local')`;
 
 /** The live item by its id, in one statement on the primary key, or `null`: an unknown id, a tombstone, and the item of another project give `null`. */

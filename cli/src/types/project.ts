@@ -27,3 +27,13 @@ export type Project = {
     /** The home folder of the project, or `null` for a project with no folder. At most one project has a given folder. */
     anchorId: AnchorId | null;
 };
+
+/** What decides where the downloads of a project go, and whether their files can be copied. */
+export type ProjectDownloads = {
+    /** The folder that a person set, as a canonical absolute path, or `null` for the default folder. */
+    downloadDir: string | null;
+    /** The answer of the person about a copy of the files of the project folder and of the download folder, or `null` with no answer. */
+    copyAnswer: boolean | null;
+    /** The home folder of the project, or `null` for a project with no folder. */
+    homeAnchorId: AnchorId | null;
+};

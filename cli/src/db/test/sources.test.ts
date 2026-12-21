@@ -1142,6 +1142,7 @@ describe("the live item of a record path", () => {
             path: "/a/x/counts.csv",
             entry: "x/counts.csv",
             isDir: false,
+            standing: false,
         });
         expect(getItemOfRecordPath(s1, "y/counts.csv")._unsafeUnwrap()?.id).toBe(y?.id ?? "");
         expect(getItemOfRecordPath(s1, "d/other.csv")._unsafeUnwrap()?.id).toBe(other?.id ?? "");
@@ -1150,6 +1151,7 @@ describe("the live item of a record path", () => {
             path: "/d/run1",
             entry: "run1",
             isDir: true,
+            standing: false,
         });
         expect(getItemOfRecordPath(s1, "run1/sub/deep/z.csv")._unsafeUnwrap()?.id).toBe(run1?.id ?? "");
         expect(getItemOfRecordPath(s1, "y/other.csv")._unsafeUnwrap()).toBeNull();
@@ -1410,8 +1412,8 @@ describe("the live item by its id", () => {
         const [x, dir, gone] = added.items;
         removeItem(p1, gone?.id ?? "", 5)._unsafeUnwrap();
 
-        expect(getLiveItem(p1, x?.id ?? "")._unsafeUnwrap()).toEqual({ id: x?.id ?? "", path: "/a/x", entry: "a/x", isDir: false });
-        expect(getLiveItem(p1, dir?.id ?? "")._unsafeUnwrap()).toEqual({ id: dir?.id ?? "", path: "/a/dir", entry: "dir", isDir: true });
+        expect(getLiveItem(p1, x?.id ?? "")._unsafeUnwrap()).toEqual({ id: x?.id ?? "", path: "/a/x", entry: "a/x", isDir: false, standing: false });
+        expect(getLiveItem(p1, dir?.id ?? "")._unsafeUnwrap()).toEqual({ id: dir?.id ?? "", path: "/a/dir", entry: "dir", isDir: true, standing: false });
         expect(getLiveItem(p1, gone?.id ?? "")._unsafeUnwrap()).toBeNull();
         expect(getLiveItem(p1, "unknown")._unsafeUnwrap()).toBeNull();
         expect(getLiveItem(p1, other.items[0]?.id ?? "")._unsafeUnwrap()).toBeNull();
