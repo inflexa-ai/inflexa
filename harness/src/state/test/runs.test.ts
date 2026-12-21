@@ -756,3 +756,37 @@ describe("a driver failure of the run count", () => {
         expect(error).toMatchObject({ type: "query_failed", op: "runs.countRunsByAnalysis" });
     });
 });
+
+describe("queryRun: the scope of an analysis", () => {
+    let pool: Pool;
+    let drop: () => Promise<void>;
+
+    beforeAll(async () => {
+        const ctx = await withSchema("runs_query_run_scope");
+        pool = ctx.pool;
+        drop = ctx.drop;
+        (await insertRun(pool, { runId: "run-scoped", analysisId: "analysis-a", workflowName: "executeAnalysis" }))._unsafeUnwrap();
+    });
+
+    afterAll(async () => {
+        await drop();
+    });
+
+    it("gives the run for the scope of the analysis of the run", async () => {
+        const row = (await queryRun(pool, "run-scoped", { analysisId: "analysis-a" }))._unsafeUnwrap();
+
+        expect(row).toMatchObject({ runId: "run-scoped", analysisId: "analysis-a" });
+    });
+
+    it("gives null for the scope of a different analysis", async () => {
+        const row = (await queryRun(pool, "run-scoped", { analysisId: "analysis-b" }))._unsafeUnwrap();
+
+        expect(row).toBeNull();
+    });
+
+    it("gives the run with no scope", async () => {
+        const row = (await queryRun(pool, "run-scoped"))._unsafeUnwrap();
+
+        expect(row).toMatchObject({ runId: "run-scoped", analysisId: "analysis-a" });
+    });
+});
