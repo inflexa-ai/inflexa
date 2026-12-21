@@ -1,1 +1,3 @@
 node_modules
+# The full record of each failed trial of a run, beside its report.
+*.failed.json

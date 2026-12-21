@@ -1,12 +1,23 @@
 import { describe, expect, test } from "bun:test";
 
-import { mkdtempSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { parseJsonAs } from "@inflexa-ai/harness/lib/parse-json.js";
 import type { EvalCase } from "../lib/case.js";
-import { buildReport, compareReports, partialReport, regressions, ReportSchema, type CaseReport, type Report, type ReportMeta } from "../lib/report.js";
+import {
+    buildReport,
+    compareReports,
+    failedTrialsPath,
+    partialReport,
+    regressions,
+    ReportSchema,
+    type CaseReport,
+    type Report,
+    type ReportMeta,
+} from "../lib/report.js";
 import type { TrialResult } from "../lib/run.js";
 import { wilson } from "../lib/stats.js";
 
@@ -116,14 +127,14 @@ describe("the cost of a comparison", () => {
 });
 
 describe("buildReport", () => {
-    test("keeps the calls and the text of a failed trial, and the call names and the failed calls of a passing trial", () => {
+    test("keeps the grade, the names of the calls, and the short error of each failed call, and no input, value, or text", () => {
         const trial = (pass: boolean): TrialResult => ({
             kind: "graded",
             pass,
             detail: pass ? "ok" : "no export",
             calls: [
-                { step: 1, tool: "read_file", input: { path: "a.txt" }, refused: false, ok: true },
-                { step: 2, tool: "grep", input: { pattern: "x" }, refused: false, ok: false, error: "no output: the input did not parse" },
+                { step: 1, tool: "read_table", input: { path: "a.csv" }, refused: false, ok: true, value: { rows: ["VALUE"] } },
+                { step: 2, tool: "grep", input: { pattern: "x" }, refused: false, ok: false, error: "e".repeat(5_000) },
                 { step: 3, tool: "skill_read", input: { skill: "enrichment", path: "SKILL.md" }, refused: false, ok: true },
             ],
             asks: [],
@@ -135,20 +146,19 @@ describe("buildReport", () => {
         const report = buildReport(
             { startedAt: "2026-10-29T00:00:00Z", promptDigest: "d", provider: { kind: "anthropic", model: "m" }, trialsPerCase: 2, k: 1 },
             [{ id: "c", set: "dev", source: "test", user: "hi", maxSteps: 1, grade: () => ({ pass: true, detail: "ok" }) }],
-            new Map([["c", [trial(true), trial(false)]]]),
+            new Map([["c", [trial(true), trial(false), { kind: "error", error: "stalled" }]]]),
         );
 
-        const [passed, failed] = report.cases[0]?.results ?? [];
-        expect(passed).toEqual({
+        const kept = (pass: boolean) => ({
             kind: "graded",
-            pass: true,
-            detail: "ok",
+            pass,
+            detail: pass ? "ok" : "no export",
             finishReason: "stop",
             capped: false,
-            tools: ["read_file", "grep!", "skill_read(enrichment/SKILL.md)"],
-            failedCalls: [{ tool: "grep", error: "no output: the input did not parse", input: '{"pattern":"x"}' }],
+            tools: ["read_table", "grep!", "skill_read(enrichment/SKILL.md)"],
+            failedCalls: [{ tool: "grep", error: "e".repeat(300) }],
         });
-        expect(JSON.stringify(failed)).toBe(JSON.stringify(trial(false)));
+        expect(report.cases[0]?.results).toEqual([kept(true), kept(false), { kind: "error", error: "stalled" }]);
     });
 });
 
@@ -173,5 +183,35 @@ describe("partialReport", () => {
         const written = parseJsonAs(readFileSync(out, "utf8"), ReportSchema);
         expect(written.complete).toBe(false);
         expect(written.cases[0]?.errors).toBe(2);
+    });
+
+    test("writes the full record of each failed trial to the local file beside the report, which git ignores", async () => {
+        const out = join(mkdtempSync(join(tmpdir(), "evals-failed-")), "report.json");
+        const evalCase: EvalCase = { id: "c", set: "dev", source: "test", user: "hi", maxSteps: 1, grade: () => ({ pass: true, detail: "ok" }) };
+        const trial = (pass: boolean): TrialResult => ({
+            kind: "graded",
+            pass,
+            detail: "d",
+            calls: [{ step: 1, tool: "read_table", input: { path: "a.csv" }, refused: false, ok: true, value: { rows: ["VALUE"] } }],
+            asks: [],
+            text: "the reply",
+            finishReason: "stop",
+            stepFinishes: ["stop"],
+            capped: false,
+        });
+        const meta: ReportMeta = { startedAt: "2026-12-22T00:00:00Z", promptDigest: "d", provider: { kind: "anthropic", model: "m" }, trialsPerCase: 2, k: 1 };
+        const partial = partialReport(out, (finished) => buildReport(meta, [evalCase], finished));
+
+        partial.add(evalCase, trial(true));
+        await partial.settled();
+        expect(existsSync(failedTrialsPath(out))).toBe(false);
+        partial.add(evalCase, trial(false));
+        await partial.settled();
+
+        expect(readFileSync(out, "utf8")).not.toContain("VALUE");
+        expect(JSON.parse(readFileSync(failedTrialsPath(out), "utf8"))).toEqual([{ id: "c", index: 1, trial: trial(false) }]);
+        const committed = join(import.meta.dir, "..", "results", "a.json");
+        expect(spawnSync("git", ["check-ignore", "-q", failedTrialsPath(committed)]).status).toBe(0);
+        expect(spawnSync("git", ["check-ignore", "-q", committed]).status).toBe(1);
     });
 });
