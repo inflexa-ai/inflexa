@@ -1,7 +1,6 @@
-import type { BigIntStats, Dirent } from "node:fs";
-import { readdir, stat } from "node:fs/promises";
+import type { BigIntStats } from "node:fs";
+import { lstat, opendir } from "node:fs/promises";
 import { join } from "node:path";
-import PQueue from "p-queue";
 import { errnoCode } from "../../lib/fs.ts";
 import { foldEntry } from "../../lib/source_entry.ts";
 
@@ -18,7 +17,7 @@ import { foldEntry } from "../../lib/source_entry.ts";
  * different questions — runtime tool noise vs. what counts as user data — and only
  * happen to overlap today.
  */
-export const IGNORED_WALK_DIRS: ReadonlySet<string> = new Set([
+const IGNORED_WALK_DIRS: ReadonlySet<string> = new Set([
     ".ruff_cache",
     "__pycache__",
     ".cache",
@@ -40,149 +39,152 @@ export function isIgnoredWalkDir(name: string, platform: NodeJS.Platform): boole
     return platform === "win32" ? IGNORED_WALK_DIRS_FOLDED.has(foldEntry(name)) : IGNORED_WALK_DIRS.has(name);
 }
 
-/** Which directories a walk does not descend into. */
-export type WalkFilter = {
-    /** Directory names the walk does not descend into. */
-    readonly ignoredDirs: ReadonlySet<string>;
+/**
+ * How many `lstat` calls one walk keeps in flight. A tree on a hung mount holds this many threads of the file pool of its
+ * process, for as long as the mount hangs. A detached server, and a foreground server outside Windows, request a pool of
+ * at least 64 threads, thus the other file calls of the server keep their threads. A pool size that the person sets, and
+ * a foreground server on Windows, keep their own pool.
+ */
+export const METADATA_WIDTH = 16;
+
+/** The entries that one walk visits at most. The listing goes into the context of a model, which reads far fewer rows. */
+export const MAX_WALK_ENTRIES = 10_000;
+
+/** What a walk reads the disk with, and its limit. */
+export type WalkOpts = {
+    /** The `lstat` of an entry, with exact `bigint` file ids. */
+    readonly lstat: (path: string) => Promise<BigIntStats>;
+    /** The entries that the walk visits at most: each file, folder, link, and entry that it cannot read. */
+    readonly maxEntries: number;
 };
 
-/** The filter of each walk over a folder of the person: the noise folders stay out. */
-export const STAGING_WALK_FILTER: WalkFilter = { ignoredDirs: IGNORED_WALK_DIRS };
+/** The disk of the process, and {@link MAX_WALK_ENTRIES}. */
+export const DEFAULT_WALK_OPTS: WalkOpts = { lstat: (path) => lstat(path, { bigint: true }), maxEntries: MAX_WALK_ENTRIES };
 
-/**
- * How many `readdir` and `stat` calls one walk keeps in flight. A tree on a hung mount holds this many threads of the
- * file pool of its process, for as long as the mount hangs. A detached server, and a foreground server outside
- * Windows, request a pool of at least 64 threads, thus the other file calls of the server keep their threads. A pool
- * size that the person sets, and a foreground server on Windows, keep their own pool.
- */
-const METADATA_WIDTH = 16;
+/** A regular file that a walk found: its path relative to the walked directory, and its size from the `lstat` of the walk. */
+export type WalkedFile = { readonly rel: string; readonly size: number };
 
 /** The files a walk found, and the entries it could not read. */
 export type WalkResult = {
-    /** Paths relative to the walked directory, in the depth-first `readdir` order. */
-    readonly files: string[];
+    /** The files of each folder in `readdir` order, then the files of each of its subfolders, depth first. */
+    readonly files: WalkedFile[];
     /** Paths relative to the walked directory that the walk could not read. `""` is the walked directory itself. */
     readonly skipped: string[];
+    /** True when the walk reached {@link WalkOpts.maxEntries}: the tree can hold more than `files` and `skipped`. */
+    readonly truncated: boolean;
 };
 
-/** One entry that a walk found, in the depth-first `readdir` order. */
-type WalkNode =
-    | { readonly kind: "file"; readonly rel: string }
-    | { readonly kind: "skipped"; readonly rel: string }
-    | { readonly kind: "dir"; readonly identity: string; readonly rank: readonly number[]; readonly children: readonly WalkNode[] };
-
 /**
- * The key of a folder in a walk. The `bigint` form keeps each bit of a 64-bit file id: an NTFS id exceeds 2^53, and a
- * Number of it can round onto the id of a different folder.
+ * The key of a file or a folder by its identity. The `bigint` form keeps each bit of a 64-bit file id: an NTFS id
+ * exceeds 2^53, and a Number of it can round onto the id of a different folder.
  */
-export function folderIdentityOf(stats: Pick<BigIntStats, "dev" | "ino">): string {
+export function fileIdentityOf(stats: Pick<BigIntStats, "dev" | "ino">): string {
     return `${stats.dev}:${stats.ino}`;
 }
 
-/** `-1`, `0`, or `1`: the order of two positions in a depth-first walk, each the `readdir` index at each level. */
-function compareRank(a: readonly number[], b: readonly number[]): number {
-    for (let i = 0; i < Math.min(a.length, b.length); i++) {
-        const delta = (a[i] ?? 0) - (b[i] ?? 0);
-        if (delta !== 0) return Math.sign(delta);
-    }
-    return Math.sign(a.length - b.length);
-}
+/** What the `lstat` of one entry of a folder showed. */
+type Entry =
+    | { readonly kind: "file"; readonly rel: string; readonly size: number }
+    | { readonly kind: "dir"; readonly name: string; readonly path: string; readonly rel: string; readonly facts: BigIntStats }
+    | { readonly kind: "skipped"; readonly rel: string }
+    | { readonly kind: "none" };
 
 /**
- * Recursively enumerate all files under `dir`, returning paths relative to `dir`.
- * Directories are traversed, not yielded; the `filter` leaves out ignored directories.
- * An entry that `readdir` does not report as a regular file — a symlink, a
- * directory, or a kind the file system does not report (`DT_UNKNOWN` on some NFS and
- * FUSE mounts) — is resolved with `stat`: a file is yielded, a directory is traversed,
- * and a dangling link is skipped — an unreadable target is a property of the user's
- * tree, not a failure of the walk.
+ * Enumerate the regular files under `dir`, with paths relative to `dir` and the size of each. The walk stays inside
+ * `dir`: `lstat` decides the kind of each entry, thus a symbolic link and a junction are left out and never followed,
+ * and only a regular file is yielded. The noise folders of {@link isIgnoredWalkDir} are not entered. A folder that the
+ * walk entered already, under a bind mount, is not entered again. An entry that cannot be read (`EACCES`, `EIO`, and
+ * others) is named in `skipped`; a path that vanished during the walk (`ENOENT`) is skipped silently.
  *
- * A directory gives its files under one path only, for each `(dev, ino)`: the path that comes first in a depth-first
- * walk of the `readdir` order. Thus a symlink that points back up the tree ends the descent, and two aliases of one
- * directory give the same paths, and the same file ids, on each run, whatever order the reads complete in. An entry
- * that cannot be read (`EACCES`, `EIO`, and others) is skipped and named in `skipped`; a path that vanished during
- * the walk (`ENOENT`) is skipped silently.
- *
- * The reads run off the event loop, with at most {@link METADATA_WIDTH} in flight. The paths come back in
- * the order a depth-first walk of the `readdir` order gives, whatever order the reads complete in.
+ * The walk reads one folder at a time, depth first, and stops at `opts.maxEntries` entries. The names of a folder go
+ * to at most {@link METADATA_WIDTH} `lstat` calls in flight, and the read of the next name waits for a free call, thus
+ * no call waits in a queue. The names that `opendir` holds are the residual: Bun 1.4.2 reads a whole folder at its
+ * first read.
  */
-export async function walkFiles(dir: string, filter: WalkFilter): Promise<WalkResult> {
-    const queue = new PQueue({ concurrency: METADATA_WIDTH });
-    // The position of the alias of each directory that comes first in the depth-first order, of the ones met so far.
-    // An alias that comes later stops at once; an alias that comes earlier takes the directory over, and the tree of
-    // the alias it replaced is dropped below. Thus the outcome does not depend on the order the reads complete in.
-    const winners = new Map<string, readonly number[]>();
-    function claim(identity: string, rank: readonly number[]): boolean {
-        const current = winners.get(identity);
-        if (current !== undefined && compareRank(current, rank) <= 0) return false;
-        winners.set(identity, rank);
-        return true;
+export async function walkFiles(dir: string, opts: WalkOpts = DEFAULT_WALK_OPTS): Promise<WalkResult> {
+    const files: WalkedFile[] = [];
+    const skipped: string[] = [];
+    const entered = new Set<string>();
+    let visited = 0;
+    let truncated = false;
+    function failed(rel: string, cause: unknown): Entry {
+        return errnoCode(cause) === "ENOENT" ? { kind: "none" } : { kind: "skipped", rel };
     }
-    function failed(rel: string, cause: unknown): Extract<WalkNode, { kind: "skipped" }>[] {
-        return errnoCode(cause) === "ENOENT" ? [] : [{ kind: "skipped", rel }];
+    function entryOf(path: string, rel: string, name: string, facts: BigIntStats): Entry {
+        if (facts.isFile()) return { kind: "file", rel, size: Number(facts.size) };
+        if (facts.isDirectory()) return { kind: "dir", name, path, rel, facts };
+        return { kind: "none" };
     }
-    // The priority is the depth, so deeper work runs first and the walk drains one subtree before it
-    // opens the next. The queue then holds about one listing for each level, as a recursive walk does,
-    // and not the whole frontier of the tree.
-    async function walk(path: string, rel: string, rank: readonly number[], self: BigIntStats): Promise<WalkNode> {
-        const identity = folderIdentityOf(self);
-        if (!claim(identity, rank)) return { kind: "dir", identity, rank, children: [] };
-        const depth = rank.length;
-        let entries: Dirent[];
-        try {
-            entries = await queue.add(() => readdir(path, { withFileTypes: true }), { priority: depth });
-        } catch (cause) {
-            return { kind: "dir", identity, rank, children: failed(rel, cause) };
+    async function walk(path: string, rel: string, self: BigIntStats): Promise<void> {
+        if (visited >= opts.maxEntries) {
+            truncated = true;
+            return;
         }
-        const children = await Promise.all(
-            entries.map(async (entry, index): Promise<WalkNode[]> => {
-                const full = join(path, entry.name);
-                const entryRel = join(rel, entry.name);
-                if (entry.isFile()) return [{ kind: "file", rel: entryRel }];
-                let target: BigIntStats;
-                try {
-                    target = await queue.add(() => stat(full, { bigint: true }), { priority: depth + 1 });
-                } catch (cause) {
-                    return failed(entryRel, cause);
+        const identity = fileIdentityOf(self);
+        if (entered.has(identity)) return;
+        entered.add(identity);
+        // One slot for each name, in `readdir` order, filled when its `lstat` ends.
+        const entries: Entry[] = [];
+        const inFlight = new Set<Promise<void>>();
+        try {
+            for await (const dirent of await opendir(path)) {
+                if (visited >= opts.maxEntries) {
+                    truncated = true;
+                    break;
                 }
-                if (target.isDirectory()) {
-                    if (filter.ignoredDirs.has(entry.name)) return [];
-                    return [await walk(full, entryRel, [...rank, index], target)];
+                visited += 1;
+                // A walk that reaches the limit cannot know whether the tree holds more.
+                if (visited === opts.maxEntries) truncated = true;
+                if (inFlight.size >= METADATA_WIDTH) await Promise.race(inFlight);
+                const index = entries.push({ kind: "none" }) - 1;
+                const full = join(path, dirent.name);
+                const entryRel = join(rel, dirent.name);
+                const call: Promise<void> = opts.lstat(full).then(
+                    (facts) => {
+                        entries[index] = entryOf(full, entryRel, dirent.name, facts);
+                    },
+                    (cause: unknown) => {
+                        entries[index] = failed(entryRel, cause);
+                    },
+                );
+                const tracked: Promise<void> = call.finally(() => inFlight.delete(tracked));
+                inFlight.add(tracked);
+            }
+        } catch (cause) {
+            const entry = failed(rel, cause);
+            if (entry.kind === "skipped") skipped.push(entry.rel);
+        }
+        await Promise.all(inFlight);
+        const subdirs: Extract<Entry, { kind: "dir" }>[] = [];
+        for (const entry of entries) {
+            switch (entry.kind) {
+                case "file":
+                    files.push({ rel: entry.rel, size: entry.size });
+                    break;
+                case "skipped":
+                    skipped.push(entry.rel);
+                    break;
+                case "dir":
+                    if (!isIgnoredWalkDir(entry.name, process.platform)) subdirs.push(entry);
+                    break;
+                case "none":
+                    break;
+                default: {
+                    const _exhaustive: never = entry;
+                    throw new Error(`unhandled walk entry: ${JSON.stringify(_exhaustive)}`);
                 }
-                return target.isFile() ? [{ kind: "file", rel: entryRel }] : [];
-            }),
-        );
-        return { kind: "dir", identity, rank, children: children.flat() };
+            }
+        }
+        for (const sub of subdirs) await walk(sub.path, sub.rel, sub.facts);
     }
     let root: BigIntStats;
     try {
-        root = await stat(dir, { bigint: true });
+        root = await opts.lstat(dir);
     } catch (cause) {
-        return { files: [], skipped: failed("", cause).map((node) => node.rel) };
+        const entry = failed("", cause);
+        return { files, skipped: entry.kind === "skipped" ? [""] : [], truncated };
     }
-    const tree = await walk(dir, "", [], root);
-    const files: string[] = [];
-    const skipped: string[] = [];
-    function collect(node: WalkNode): void {
-        switch (node.kind) {
-            case "file":
-                files.push(node.rel);
-                return;
-            case "skipped":
-                skipped.push(node.rel);
-                return;
-            case "dir": {
-                const winner = winners.get(node.identity);
-                if (winner === undefined || compareRank(winner, node.rank) !== 0) return;
-                for (const child of node.children) collect(child);
-                return;
-            }
-            default: {
-                const _exhaustive: never = node;
-                throw new Error(`unhandled walk node: ${JSON.stringify(_exhaustive)}`);
-            }
-        }
-    }
-    collect(tree);
-    return { files, skipped };
+    if (!root.isDirectory()) return { files, skipped: [""], truncated };
+    await walk(dir, "", root);
+    return { files, skipped, truncated };
 }

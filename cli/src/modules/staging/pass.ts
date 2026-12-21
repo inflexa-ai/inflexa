@@ -43,7 +43,7 @@ import { foldEntry } from "../../lib/source_entry.ts";
 import { ITEM_STATES, SOURCE_RULES, type SourceRule } from "../../types/source.ts";
 import { COPY_ON_LINK_ERRORS, copyFromDescriptor, DEFAULT_LINK, hashDescriptor, type LinkCall } from "./link.ts";
 import { breaksPathRule, checkSourcePath, readProtectedFolders, type ProtectedFolders } from "./rules.ts";
-import { isIgnoredWalkDir } from "./staging.ts";
+import { fileIdentityOf, isIgnoredWalkDir } from "./staging.ts";
 
 /** The records of the staged files of the sources in the Postgres of the server (contract H6 of the harness). */
 export type SourceRecords = {
@@ -193,7 +193,7 @@ function compareBytes(a: string, b: string): number {
 }
 
 function isProtected(facts: BigIntStats, folders: ProtectedFolders): boolean {
-    const identity = `${facts.dev}:${facts.ino}`;
+    const identity = fileIdentityOf(facts);
     return folders.homeAndAbove.has(identity) || folders.cliFoldersAndAbove.has(identity);
 }
 

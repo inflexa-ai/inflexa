@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 
 import { realTempDir } from "../../../test_support/temp_dir.ts";
 
-import { folderIdentityOf, isIgnoredWalkDir, STAGING_WALK_FILTER, walkFiles } from "../staging.ts";
+import { DEFAULT_WALK_OPTS, fileIdentityOf, isIgnoredWalkDir, METADATA_WIDTH, walkFiles, type WalkOpts } from "../staging.ts";
 
-// The walk of a folder of the person, which `list_launch_dir` reads: the files under a folder, relative to it, in the
-// depth-first `readdir` order, with the noise folders left out and each entry that cannot be read named.
+// The walk of a folder of the person, which `list_launch_dir` reads: the files under a folder, relative to it, with their
+// sizes, in the depth-first `readdir` order, with the noise folders and each link left out, and each entry that cannot be
+// read named.
 
 /** win32 keeps only the read-only attribute of a POSIX mode, thus `chmod 000` cannot make a folder that the owner cannot read. */
 const noPosixModes = process.platform === "win32";
@@ -22,25 +24,37 @@ afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
 });
 
+/** The relative paths of a walk. */
+function pathsOf(walked: { files: readonly { rel: string }[] }): string[] {
+    return walked.files.map((file) => file.rel);
+}
+
 describe("walkFiles", () => {
     test("gives each file of the subtree, relative to the folder", async () => {
         mkdirSync(join(dir, "sub"));
         writeFileSync(join(dir, "a.txt"), "a");
         writeFileSync(join(dir, "sub", "b.txt"), "b");
-        const walked = await walkFiles(dir, STAGING_WALK_FILTER);
-        expect([...walked.files].sort()).toEqual(["a.txt", join("sub", "b.txt")]);
+        writeFileSync(join(dir, "sub", "c.txt"), "ccc");
+        const walked = await walkFiles(dir);
+        expect([...walked.files].sort((x, y) => x.rel.localeCompare(y.rel))).toEqual([
+            { rel: "a.txt", size: 1 },
+            { rel: join("sub", "b.txt"), size: 1 },
+            { rel: join("sub", "c.txt"), size: 3 },
+        ]);
         expect(walked.skipped).toEqual([]);
+        expect(walked.truncated).toBe(false);
     });
 
-    test("gives the target of a file link, and enters a folder link", async () => {
+    test("follows no link: a link to a file or a folder outside the walked folder adds no file", async () => {
         const outside = realTempDir("walk-outside-");
         try {
             writeFileSync(join(dir, "real.txt"), "r");
-            symlinkSync(join(dir, "real.txt"), join(dir, "alias.txt"));
-            writeFileSync(join(outside, "inside.txt"), "i");
-            symlinkSync(outside, join(dir, "ext"));
-            const walked = await walkFiles(dir, STAGING_WALK_FILTER);
-            expect([...walked.files].sort()).toEqual(["alias.txt", join("ext", "inside.txt"), "real.txt"]);
+            writeFileSync(join(outside, "secret.txt"), "s");
+            symlinkSync(join(outside, "secret.txt"), join(dir, "alias.txt"));
+            symlinkSync(outside, join(dir, "ext"), process.platform === "win32" ? "junction" : "dir");
+            const walked = await walkFiles(dir);
+            expect(pathsOf(walked)).toEqual(["real.txt"]);
+            expect(walked.skipped).toEqual([]);
         } finally {
             rmSync(outside, { recursive: true, force: true });
         }
@@ -52,15 +66,15 @@ describe("walkFiles", () => {
         const names = Array.from({ length: 16 }, (_, index) => `d${String(index).padStart(2, "0")}`);
         for (const name of names) mkdirSync(join(dir, name));
         for (const name of names) writeFileSync(join(dir, name, "a.csv"), name);
-        const walked = await walkFiles(dir, STAGING_WALK_FILTER);
-        expect([...walked.files].sort()).toEqual(names.map((name) => join(name, "a.csv")));
+        const walked = await walkFiles(dir);
+        expect(pathsOf(walked).sort()).toEqual(names.map((name) => join(name, "a.csv")));
     });
 
     test("skips a dangling link without a failure", async () => {
         writeFileSync(join(dir, "kept.txt"), "k");
         symlinkSync(join(dir, "gone.txt"), join(dir, "broken.txt"));
-        const walked = await walkFiles(dir, STAGING_WALK_FILTER);
-        expect(walked.files).toEqual(["kept.txt"]);
+        const walked = await walkFiles(dir);
+        expect(pathsOf(walked)).toEqual(["kept.txt"]);
         expect(walked.skipped).toEqual([]);
     });
 
@@ -71,7 +85,14 @@ describe("walkFiles", () => {
         }
         mkdirSync(join(dir, "data"));
         writeFileSync(join(dir, "data", "counts.csv"), "c");
-        expect((await walkFiles(dir, STAGING_WALK_FILTER)).files).toEqual([join("data", "counts.csv")]);
+        expect(pathsOf(await walkFiles(dir))).toEqual([join("data", "counts.csv")]);
+    });
+
+    test.skipIf(process.platform !== "win32")("never enters a noise folder of another case on win32", async () => {
+        mkdirSync(join(dir, "Work"));
+        writeFileSync(join(dir, "Work", "x"), "x");
+        writeFileSync(join(dir, "counts.csv"), "c");
+        expect(pathsOf(await walkFiles(dir))).toEqual(["counts.csv"]);
     });
 
     test.skipIf(noPosixModes)("names a folder that it cannot read, and gives the rest", async () => {
@@ -80,8 +101,8 @@ describe("walkFiles", () => {
         writeFileSync(join(dir, "locked", "hidden.csv"), "h");
         chmodSync(join(dir, "locked"), 0o000);
         try {
-            const walked = await walkFiles(dir, STAGING_WALK_FILTER);
-            expect(walked.files).toEqual(["open.csv"]);
+            const walked = await walkFiles(dir);
+            expect(pathsOf(walked)).toEqual(["open.csv"]);
             expect(walked.skipped).toEqual(["locked"]);
         } finally {
             chmodSync(join(dir, "locked"), 0o755);
@@ -89,38 +110,111 @@ describe("walkFiles", () => {
     });
 
     test("an absent walked folder gives no file and names nothing", async () => {
-        expect(await walkFiles(join(dir, "absent"), STAGING_WALK_FILTER)).toEqual({ files: [], skipped: [] });
+        expect(await walkFiles(join(dir, "absent"))).toEqual({ files: [], skipped: [], truncated: false });
     });
 
     test.skipIf(noPosixModes)("names the walked folder itself as `` when it cannot be read", async () => {
         chmodSync(dir, 0o000);
         try {
-            expect((await walkFiles(dir, STAGING_WALK_FILTER)).skipped).toEqual([""]);
+            expect((await walkFiles(dir)).skipped).toEqual([""]);
         } finally {
             chmodSync(dir, 0o755);
         }
     });
 
-    test("ends at a folder link that points back up the tree", async () => {
-        mkdirSync(join(dir, "sub"));
-        writeFileSync(join(dir, "sub", "a.csv"), "a");
-        symlinkSync(dir, join(dir, "sub", "back"));
-        expect((await walkFiles(dir, STAGING_WALK_FILTER)).files).toEqual([join("sub", "a.csv")]);
+    test.skipIf(noPosixModes)("a walk at the entry limit reads no further folder", async () => {
+        mkdirSync(join(dir, "a"));
+        mkdirSync(join(dir, "b"));
+        writeFileSync(join(dir, "a", "f.csv"), "f");
+        // A folder that the walk cannot read: a read of it names it in `skipped`.
+        chmodSync(join(dir, "b"), 0o000);
+        try {
+            // The root gives the 2 entries of the limit, thus the walk reads neither folder.
+            const walked = await walkFiles(dir, { ...DEFAULT_WALK_OPTS, maxEntries: 2 });
+            expect(pathsOf(walked)).toEqual([]);
+            expect(walked.skipped).toEqual([]);
+            expect(walked.truncated).toBe(true);
+        } finally {
+            chmodSync(join(dir, "b"), 0o755);
+        }
     });
 
-    test("two aliases of one folder give its files under the alias that comes first in the depth-first readdir order, on each run", async () => {
-        const outside = realTempDir("walk-alias-");
-        try {
-            writeFileSync(join(outside, "f.csv"), "f");
-            mkdirSync(join(dir, "a", "deep"), { recursive: true });
-            symlinkSync(outside, join(dir, "a", "deep", "link"));
-            symlinkSync(outside, join(dir, "b"));
-            const order = readdirSync(dir);
-            const expected = order.indexOf("a") < order.indexOf("b") ? join("a", "deep", "link", "f.csv") : join("b", "f.csv");
-            for (let run = 0; run < 5; run++) expect((await walkFiles(dir, STAGING_WALK_FILTER)).files).toEqual([expected]);
-        } finally {
-            rmSync(outside, { recursive: true, force: true });
-        }
+    test("two folders whose file ids round to one Number give the files of each", async () => {
+        mkdirSync(join(dir, "x"));
+        mkdirSync(join(dir, "y"));
+        writeFileSync(join(dir, "x", "a.csv"), "a");
+        writeFileSync(join(dir, "y", "b.csv"), "b");
+        // Each folder gets an NTFS-sized file id. The ids of `x` and `y` differ only below the precision of a Number.
+        const ids = new Map([
+            [dir, 22236523161601596n],
+            [join(dir, "x"), 22236523161601599n],
+            [join(dir, "y"), 22236523161601600n],
+        ]);
+        const opts: WalkOpts = {
+            ...DEFAULT_WALK_OPTS,
+            lstat: async (path) => {
+                const facts = await lstat(path, { bigint: true });
+                const ino = ids.get(path);
+                return ino === undefined ? facts : Object.assign(facts, { ino });
+            },
+        };
+        expect(Number(ids.get(join(dir, "x")))).toBe(Number(ids.get(join(dir, "y"))));
+        expect(pathsOf(await walkFiles(dir, opts)).sort()).toEqual([join("x", "a.csv"), join("y", "b.csv")]);
+    });
+
+    test("a folder that the walk entered gives its files once, when a bind mount repeats it", async () => {
+        mkdirSync(join(dir, "a"));
+        mkdirSync(join(dir, "b"));
+        writeFileSync(join(dir, "a", "f.csv"), "f");
+        writeFileSync(join(dir, "b", "f.csv"), "f");
+        // `b` takes the identity of `a`, as a bind mount of `a` at `b` gives it.
+        const opts: WalkOpts = {
+            ...DEFAULT_WALK_OPTS,
+            lstat: async (path) => (path === join(dir, "b") ? lstat(join(dir, "a"), { bigint: true }) : lstat(path, { bigint: true })),
+        };
+        expect(pathsOf(await walkFiles(dir, opts))).toHaveLength(1);
+    });
+
+    test("a wide folder keeps exactly the width of lstat calls in flight", async () => {
+        for (let i = 0; i < 200; i++) writeFileSync(join(dir, `f${i}.csv`), "x");
+        let inFlight = 0;
+        let peak = 0;
+        const opts: WalkOpts = {
+            ...DEFAULT_WALK_OPTS,
+            lstat: async (path) => {
+                inFlight += 1;
+                peak = Math.max(peak, inFlight);
+                try {
+                    await Promise.sleep(1);
+                    return await lstat(path, { bigint: true });
+                } finally {
+                    inFlight -= 1;
+                }
+            },
+        };
+        expect((await walkFiles(dir, opts)).files).toHaveLength(200);
+        expect(peak).toBe(METADATA_WIDTH);
+    });
+
+    test("a walk stops at the entry limit, and says that it stopped", async () => {
+        for (let i = 0; i < 21; i++) writeFileSync(join(dir, `f${i}.csv`), "x");
+        let calls = 0;
+        const counted: WalkOpts["lstat"] = (path) => {
+            calls += 1;
+            return lstat(path, { bigint: true });
+        };
+        const past = await walkFiles(dir, { lstat: counted, maxEntries: 20 });
+        expect(past.files).toHaveLength(20);
+        expect(past.truncated).toBe(true);
+        // The root and the 20 entries: the walk read no entry past the limit.
+        expect(calls).toBe(21);
+        // A walk that reaches the limit exactly cannot know that the tree ends there.
+        const at = await walkFiles(dir, { ...DEFAULT_WALK_OPTS, maxEntries: 21 });
+        expect(at.files).toHaveLength(21);
+        expect(at.truncated).toBe(true);
+        const below = await walkFiles(dir, { ...DEFAULT_WALK_OPTS, maxEntries: 22 });
+        expect(below.files).toHaveLength(21);
+        expect(below.truncated).toBe(false);
     });
 });
 
@@ -131,12 +225,12 @@ describe("isIgnoredWalkDir", () => {
     });
 });
 
-describe("folderIdentityOf", () => {
+describe("fileIdentityOf", () => {
     test("two NTFS file ids that round to one Number give two keys", () => {
         // The ids of a folder and its child on the Windows runner of CI.
         const parent = { dev: 1888613853n, ino: 22236523161601599n };
         const child = { dev: 1888613853n, ino: 22236523161601600n };
         expect(Number(parent.ino)).toBe(Number(child.ino));
-        expect(folderIdentityOf(parent)).not.toBe(folderIdentityOf(child));
+        expect(fileIdentityOf(parent)).not.toBe(fileIdentityOf(child));
     });
 });

@@ -10,6 +10,7 @@ import { canonicalPath, isRootPath, pathFormOf, pathSeparator } from "../../lib/
 import { isRemovedCodePoint } from "../../lib/project_name.ts";
 import { foldEntry, RECORD_KEY_MAX_BYTES } from "../../lib/source_entry.ts";
 import type { ItemRef, SourceRule } from "../../types/source.ts";
+import { fileIdentityOf } from "./staging.ts";
 
 /** A path that the rules let in: its canonical real path, and whether it is a folder. */
 export type CheckedSource = { realPath: string; isFolder: boolean };
@@ -39,7 +40,7 @@ const DEFAULT_PROTECTED_PATHS = { home: homedir(), cli: [dataRoot.path, dataRoot
 
 async function identityOf(path: string): Promise<Identity | null> {
     return stat(path, { bigint: true }).then(
-        (facts) => `${facts.dev}:${facts.ino}`,
+        (facts) => fileIdentityOf(facts),
         () => null,
     );
 }
@@ -140,7 +141,7 @@ export async function checkSourcePath(request: SourceRequest, folders: Protected
     if (breaksHostPathRule(realPath)) return err("path_rule");
     const facts = await stat(realPath, { bigint: true }).catch(() => null);
     if (facts === null) return err("unresolved");
-    const own = `${facts.dev}:${facts.ino}`;
+    const own = fileIdentityOf(facts);
     if (folders.homeAndAbove.has(own)) return err("root_or_home");
     if (folders.cliFoldersAndAbove.has(own)) return err("protected_folder");
     const above = await identitiesOf(selfAndAbove(dirname(realPath)));

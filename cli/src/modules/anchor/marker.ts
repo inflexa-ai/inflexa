@@ -1,8 +1,9 @@
+import { open } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { errAsync, okAsync, ResultAsync } from "neverthrow";
 import { z } from "zod";
 import type { AnchorMarker, AnchorId } from "../../types/anchor.ts";
-import { mkdirResultAsync, pathExistsAsync, readFileResultAsync, renameResultAsync, writeFileDurableResultAsync, writeFileResultAsync } from "../../lib/fs.ts";
+import { mkdirResultAsync, pathExistsAsync, renameResultAsync, writeFileDurableResultAsync, writeFileResultAsync } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
 import { markerPath } from "../../lib/paths.ts";
 
@@ -22,6 +23,21 @@ const anchorMarkerSchema = z.object({
     anchorId: z.string(),
 }) satisfies z.ZodType<AnchorMarker>;
 
+/** The most bytes of a marker that a read takes. A marker is under 100 bytes, thus a larger file at its path is corrupt. */
+export const MARKER_MAX_BYTES = 4096;
+
+/** The text of the first `MARKER_MAX_BYTES` of `path`, or `null` when the file is longer: one read into a fixed buffer. */
+async function readMarkerText(path: string): Promise<string | null> {
+    const handle = await open(path, "r");
+    try {
+        const buffer = Buffer.alloc(MARKER_MAX_BYTES + 1);
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+        return bytesRead > MARKER_MAX_BYTES ? null : buffer.toString("utf8", 0, bytesRead);
+    } finally {
+        await handle.close();
+    }
+}
+
 /**
  * Reads & validates <dir>/.inflexa/id. Returns `ok(null)` when the file is absent (the normal
  * "not an anchor yet" case). Returns `err` on I/O failure or a marker that fails the schema:
@@ -38,13 +54,12 @@ export function readMarker(dir: string): ResultAsync<AnchorMarker | null, Marker
     // read is an error.
     return ResultAsync.fromSafePromise(pathExistsAsync(path)).andThen((exists) => {
         if (!exists) return okAsync(null);
-        return readFileResultAsync(path, "readMarker")
-            .mapErr((e): MarkerError => ({ type: "marker_read_failed", path, cause: e.cause }))
-            .andThen((raw) => {
-                const marker = JSON.parseWith(raw, anchorMarkerSchema);
-                if (!marker) return errAsync<AnchorMarker, MarkerError>({ type: "marker_corrupt", path, raw });
-                return okAsync<AnchorMarker, MarkerError>(marker);
-            });
+        return ResultAsync.fromPromise(readMarkerText(path), (cause): MarkerError => ({ type: "marker_read_failed", path, cause })).andThen((raw) => {
+            if (raw === null) return errAsync<AnchorMarker, MarkerError>({ type: "marker_corrupt", path, raw: `more than ${MARKER_MAX_BYTES} bytes` });
+            const marker = JSON.parseWith(raw, anchorMarkerSchema);
+            if (!marker) return errAsync<AnchorMarker, MarkerError>({ type: "marker_corrupt", path, raw });
+            return okAsync<AnchorMarker, MarkerError>(marker);
+        });
     });
 }
 
