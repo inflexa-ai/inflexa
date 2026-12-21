@@ -1,7 +1,6 @@
 import type { ResultAsync } from "neverthrow";
 
 import { tryMutation, tryQuery, type DbError, type TransactionQuerier } from "../lib/db-result.js";
-import { stripNulCharacters } from "../input-sanitization.js";
 import type { Querier } from "./db.js";
 import { ORPHANED_RUN_GRACE_MS } from "./runs.js";
 
@@ -22,7 +21,10 @@ export type RetryAttempt =
     | { type: "pending"; runId: string; planId: string }
     | { type: "reserved"; runId: string; planId: string };
 
-export type RetryAttemptReopening = { type: "reopened"; threadId: string | null } | { type: "busy" } | { type: "started" };
+export type RetryAttemptReopening =
+    | { type: "reopened"; threadId: string | null; replacedMandateId: string | null } // oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
+    | { type: "busy" }
+    | { type: "started" };
 
 type AttemptRow = {
     matches: boolean;
@@ -35,6 +37,7 @@ type AttemptRow = {
 type ReopeningRow = {
     outcome: "reopen" | "busy" | "started";
     thread_id: string | null;
+    replaced_mandate_id: string | null; // oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
 };
 
 /**
@@ -50,7 +53,7 @@ export function readRetryAttempt(q: Querier, request: RetryAttemptRequest, now: 
             `SELECT (a.org_id = $2 AND a.project_id = $3 AND a.requested_thread_id IS NOT DISTINCT FROM $4
                         AND r.user_id IS NOT DISTINCT FROM $5 AND r.analysis_id = $6 AND a.source_run_id = $7) AS matches,
                     a.run_id, r.plan_id,
-                    (a.started OR r.status NOT IN ('running', 'failed')
+                    (a.started OR r.status NOT IN ('running', 'failed') OR r.claimed_token IS NOT NULL
                         OR EXISTS (SELECT 1 FROM dbos.workflow_status ws WHERE ws.workflow_uuid = a.run_id)) AS started,
                     (r.status = 'running' AND r.started_at >= $8::text) AS live
              FROM cortex_retry_attempts a JOIN cortex_runs r ON r.run_id = a.run_id
@@ -74,23 +77,25 @@ export function readRetryAttempt(q: Querier, request: RetryAttemptRequest, now: 
     });
 }
 
-export function insertRetryAttempt(client: TransactionQuerier, request: RetryAttemptRequest, runId: string, dispatchToken: string): ResultAsync<void, DbError> {
+export function insertRetryAttempt(client: TransactionQuerier, request: RetryAttemptRequest, runId: string): ResultAsync<void, DbError> {
     return tryMutation("retryAttempts.insert", async () => {
         await client.query(
-            `INSERT INTO cortex_retry_attempts (attempt_id, run_id, source_run_id, dispatch_token, org_id, project_id, requested_thread_id)
-             VALUES ($1::uuid, $2, $3, $4::uuid, $5, $6, $7)`,
-            [request.attemptId, runId, request.sourceRunId, dispatchToken, request.orgId, request.projectId, request.requestedThreadId],
+            `INSERT INTO cortex_retry_attempts (attempt_id, run_id, source_run_id, org_id, project_id, requested_thread_id)
+             VALUES ($1::uuid, $2, $3, $4, $5, $6)`,
+            [request.attemptId, runId, request.sourceRunId, request.orgId, request.projectId, request.requestedThreadId],
         );
     });
 }
 
 /**
  * Reopen the run of a reserved attempt, under the lock of its plan. The run row stays locked until the commit.
- * A run with a workflow row, a set `started` flag, or a status past `running` and `failed` counts as started and
- * stays as it is. A `running` run whose `started_at` is inside {@link ORPHANED_RUN_GRACE_MS} has a live
- * dispatcher, thus it is busy. Any other run is `running` again, and it starts after the newest run of its plan.
- * A reopen writes `dispatchToken`, thus a dispatcher with an older token cannot fail the run
- * ({@link failRetryDispatch}). The saved thread of the run must be a thread of the same analysis and user. An
+ * A run with a claim, a workflow row, a set `started` flag, or a status past `running` and `failed` counts as started and
+ * stays as it is. The claim test runs under the row lock, thus a claim that commits while the reopen waits keeps its
+ * run. A `running` run whose `started_at` is inside {@link ORPHANED_RUN_GRACE_MS} has a live dispatcher, thus it is busy. Any other run is `running` again, and it starts after the newest run of its plan.
+ * A reopen invalidates the previous dispatcher's token while it holds the run lock. It gives the mandate of the previous
+ * dispatch as `replacedMandateId`, which the caller revokes. The row keeps it until the new dispatch writes its own, thus
+ * a later reopen gives it again if the caller stops before the revoke.
+ * The saved thread of the run must be a thread of the same analysis and user. An
  * archived thread passes. Otherwise the run loses its thread and its subscription to that thread, because the
  * subscription has no foreign key to the thread, and a recreated thread id would get the events of the run.
  * The active-plan index can refuse the update, and the refusal comes as a `constraint_violation`.
@@ -103,7 +108,8 @@ export function reopenRetryAttemptRun(
         const { rows } = await client.query<ReopeningRow>(
             `WITH target AS MATERIALIZED (
                  SELECT r.run_id, r.status, r.started_at, r.thread_id, r.analysis_id, r.user_id,
-                        (a.started OR EXISTS (SELECT 1 FROM dbos.workflow_status ws WHERE ws.workflow_uuid = r.run_id)) AS flagged
+                        r.mandate_id, -- oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
+                        (a.started OR r.claimed_token IS NOT NULL OR EXISTS (SELECT 1 FROM dbos.workflow_status ws WHERE ws.workflow_uuid = r.run_id)) AS flagged
                  FROM cortex_runs r JOIN cortex_retry_attempts a ON a.run_id = r.run_id
                  WHERE r.run_id = $1 AND r.analysis_id = $2 AND r.plan_id = $3
                  FOR NO KEY UPDATE OF r
@@ -113,7 +119,7 @@ export function reopenRetryAttemptRun(
                  WHERE th.analysis_id = t.analysis_id AND th.user_id = t.user_id
                  FOR SHARE OF th
              ), verdict AS (
-                 SELECT t.run_id, t.thread_id,
+                 SELECT t.run_id, t.thread_id, t.mandate_id, -- oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
                         CASE WHEN t.flagged OR t.status NOT IN ('running', 'failed') THEN 'started'
                              WHEN t.status = 'running' AND t.started_at >= $5::text THEN 'busy'
                              ELSE 'reopen' END AS outcome,
@@ -123,25 +129,22 @@ export function reopenRetryAttemptRun(
                  SELECT max(started_at)::timestamptz AS started_at FROM cortex_runs WHERE analysis_id = $2 AND plan_id = $3
              ), reopened AS (
                  UPDATE cortex_runs r
-                 SET status = 'running', error = NULL, completed_at = NULL,
+                 SET status = 'running', error = NULL, completed_at = NULL, dispatch_token = $6::uuid,
                      thread_id = CASE WHEN v.thread_ok THEN r.thread_id END,
                      started_at = CASE WHEN n.started_at IS NULL OR n.started_at + interval '1 millisecond' <= $4::text::timestamptz THEN $4::text
                                        ELSE to_char((n.started_at + interval '1 millisecond') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END
                  FROM verdict v, newest n
                  WHERE r.run_id = v.run_id AND v.outcome = 'reopen'
                  RETURNING r.run_id
-             ), rebound AS (
-                 UPDATE cortex_retry_attempts a SET dispatch_token = $6::uuid
-                 FROM verdict v
-                 WHERE a.run_id = v.run_id AND v.outcome = 'reopen'
-                 RETURNING a.run_id
              ), unsubscribed AS (
                  DELETE FROM cortex_run_subscriptions s
                  USING verdict v
                  WHERE s.run_id = v.run_id AND s.thread_id = v.thread_id AND v.outcome = 'reopen' AND NOT v.thread_ok
                  RETURNING s.run_id
              )
-             SELECT outcome, CASE WHEN thread_ok THEN thread_id END AS thread_id FROM verdict`,
+             SELECT outcome, CASE WHEN thread_ok THEN thread_id END AS thread_id,
+                    CASE WHEN outcome = 'reopen' THEN mandate_id END AS replaced_mandate_id -- oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
+             FROM verdict`,
             [
                 args.runId,
                 args.analysisId,
@@ -153,33 +156,8 @@ export function reopenRetryAttemptRun(
         );
         const row = rows[0];
         if (row === undefined) throw new Error("the run of a retry attempt is missing from its plan");
-        if (row.outcome === "reopen") return { type: "reopened", threadId: row.thread_id };
+        if (row.outcome === "reopen") return { type: "reopened", threadId: row.thread_id, replacedMandateId: row.replaced_mandate_id };
         return { type: row.outcome };
-    });
-}
-
-/**
- * Fail the run of a retry attempt for the dispatcher that holds `dispatchToken`. It gives true when it wrote the row.
- * A run that is not `running`, or an attempt with another token (a reopen made a newer dispatcher), writes nothing.
- * The statement locks the run and then the attempt, and a concurrent reopen takes the same locks in the same order. The
- * match is evaluated again on the locked rows, thus a dispatcher whose token a reopen replaced cannot fail the reopened run.
- */
-export function failRetryDispatch(q: Querier, args: { runId: string; dispatchToken: string; reason: string }): ResultAsync<boolean, DbError> {
-    const now = new Date().toISOString();
-    return tryMutation("retryAttempts.failDispatch", async () => {
-        const result = await q.query(
-            `WITH target AS MATERIALIZED (
-                 SELECT r.run_id
-                 FROM cortex_runs r JOIN cortex_retry_attempts a ON a.run_id = r.run_id
-                 WHERE r.run_id = $1 AND r.status = 'running' AND a.dispatch_token = $2::uuid
-                 FOR NO KEY UPDATE OF r, a
-             )
-             UPDATE cortex_runs r SET status = 'failed', completed_at = $3, error = $4
-             FROM target t
-             WHERE r.run_id = t.run_id AND r.status = 'running'`,
-            [args.runId, args.dispatchToken, now, stripNulCharacters(args.reason)],
-        );
-        return (result.rowCount ?? 0) > 0;
     });
 }
 

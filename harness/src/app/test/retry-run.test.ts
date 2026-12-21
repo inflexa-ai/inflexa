@@ -14,6 +14,7 @@ import {
     ORPHANED_RUN_GRACE_MS,
     queryRun,
     queryRunsByAnalysis,
+    setRunMandate,
     updateRunStatus,
     upsertAnalysis,
     upsertPlan,
@@ -82,14 +83,21 @@ afterEach(async () => {
     await rig.drop();
 });
 
-function doubles(over: { authorize?: RunAuthorizer["authorize"]; launchFails?: boolean } = {}) {
+/** `launchFails` rejects before DBOS writes the workflow. `launchCommitsThenFails` writes the workflow row, then rejects. */
+function doubles(over: { authorize?: RunAuthorizer["authorize"]; launchFails?: boolean; launchCommitsThenFails?: boolean } = {}) {
     const launches: Array<{ workflowId: string }> = [];
     const inputs: unknown[] = [];
     const authorizations: AuthorizeRunInput[] = [];
+    const revokedMandates: string[] = [];
     let revokes = 0;
     const runLauncher: RunLauncher = {
         launch: (_workflow, options, input) => {
             if (over.launchFails) return Promise.reject(new Error("launch boom"));
+            if (over.launchCommitsThenFails) {
+                return pool
+                    .query({ text: "INSERT INTO dbos.workflow_status (workflow_uuid, status) VALUES ($1, 'PENDING')", values: [options.workflowId] })
+                    .then(() => Promise.reject(new Error("launch boom after the commit")));
+            }
             launches.push({ workflowId: options.workflowId });
             inputs.push(input);
             return Promise.resolve();
@@ -112,11 +120,14 @@ function doubles(over: { authorize?: RunAuthorizer["authorize"]; launchFails?: b
             revokes += 1;
             return okAsync(undefined);
         },
-        revokeByMandateId: () => okAsync(undefined),
+        revokeByMandateId: ({ mandateId }) => {
+            revokedMandates.push(mandateId);
+            return okAsync(undefined);
+        },
         suspend: () => okAsync(undefined),
         renew: () => okAsync(undefined),
     };
-    return { launches, inputs, authorizations, runLauncher, runAuthorizer, revokes: () => revokes };
+    return { launches, inputs, authorizations, runLauncher, runAuthorizer, revokes: () => revokes, revokedMandates };
 }
 
 function depsOf(d: ReturnType<typeof doubles>, over: Partial<RetryRunDeps> = {}): RetryRunDeps {
@@ -235,6 +246,78 @@ describe("retryRun", () => {
         expect(d.launches).toEqual([{ workflowId: first.runId }]);
     });
 
+    it("keeps the mandate reference of a reopened run when a late dispatcher writes its stale token", async () => {
+        const entered = Promise.withResolvers<undefined>();
+        const gate = Promise.withResolvers<undefined>();
+        const accepting = doubles();
+        const writes: boolean[] = [];
+        let calls = 0;
+        // The host writes the reference of the mandate that it made under the token of the dispatch, and refuses when the
+        // write gives false.
+        const hostWrite = (input: AuthorizeRunInput, mandateId: string) =>
+            setRunMandate(pool, { runId: input.frame.runId, mandateId, dispatchToken: input.dispatchToken ?? "" })
+                .mapErr((error) => ({ reason: error.type, suspend: false }))
+                .andThen((written) => {
+                    writes.push(written);
+                    return written ? accepting.runAuthorizer.authorize(input) : errAsync({ reason: "a newer dispatch holds the run", suspend: false });
+                });
+        const d = doubles({
+            authorize: (input) => {
+                calls += 1;
+                if (calls > 1) return hostWrite(input, "mandate-new");
+                entered.resolve(undefined);
+                return ResultAsync.fromSafePromise(gate.promise).andThen(() => hostWrite(input, "mandate-late"));
+            },
+        });
+        const input = retryInput();
+        const first = retryRun(depsOf(d), input);
+        await entered.promise;
+        const runId = await retryRunOf();
+        await ageRun(runId);
+        expect((await retryRun(depsOf(d), input))._unsafeUnwrap().runId).toBe(runId);
+
+        gate.resolve(undefined);
+        expect((await first)._unsafeUnwrapErr()).toMatchObject({ type: "not_authorized", reason: "a newer dispatch holds the run" });
+        expect(writes).toEqual([true, false]);
+        expect((await queryRun(pool, runId))._unsafeUnwrap()).toMatchObject({ status: "running", mandateId: "mandate-new" });
+        expect(d.launches).toEqual([{ workflowId: runId }]);
+    });
+
+    it("revokes the mandate of a replaced dispatch with the credential of the dispatch that replaced it", async () => {
+        const entered = Promise.withResolvers<undefined>();
+        const gate = Promise.withResolvers<undefined>();
+        const accepting = doubles();
+        let calls = 0;
+        const hostWrite = (input: AuthorizeRunInput, mandateId: string) =>
+            setRunMandate(pool, { runId: input.frame.runId, mandateId, dispatchToken: input.dispatchToken ?? "" })
+                .mapErr((error) => ({ reason: error.type, suspend: false }))
+                .andThen(() => accepting.runAuthorizer.authorize(input));
+        const d = doubles({
+            authorize: (input) => {
+                calls += 1;
+                if (calls > 1) return hostWrite(input, "mandate-new");
+                // The first dispatch writes its mandate, then it stalls before its start.
+                return hostWrite(input, "mandate-first").andThen((session) => {
+                    entered.resolve(undefined);
+                    return ResultAsync.fromSafePromise(gate.promise).map(() => session);
+                });
+            },
+        });
+        const input = retryInput();
+        const first = retryRun(depsOf(d), input);
+        await entered.promise;
+        const runId = await retryRunOf();
+        await ageRun(runId);
+
+        expect((await retryRun(depsOf(d), input))._unsafeUnwrap().runId).toBe(runId);
+
+        expect(d.revokedMandates).toEqual(["mandate-first"]);
+        expect((await queryRun(pool, runId))._unsafeUnwrap()).toMatchObject({ status: "running", mandateId: "mandate-new" });
+        gate.resolve(undefined);
+        // The stalled dispatch starts the workflow under its stale token, and the claim of that workflow ends the run.
+        expect((await first)._unsafeUnwrap().runId).toBe(runId);
+    });
+
     it("returns the accepted run after the source run is deleted", async () => {
         const input = retryInput();
         const first = (await retryRun(depsOf(doubles()), input))._unsafeUnwrap();
@@ -299,20 +382,81 @@ describe("retryRun", () => {
         expect(d.launches).toEqual([{ workflowId: runId }]);
     });
 
-    it("keeps the run and its mandate when the start of a retry is ambiguous, and starts it on a replay after the grace", async () => {
+    it("keeps the reference of a replaced mandate until its revoke succeeds, and starts nothing before that", async () => {
+        const input = retryInput();
+        // The host writes its mandate, and the start fails before a workflow exists.
+        const first = doubles({ launchFails: true });
+        const authorizeAs = (d: ReturnType<typeof doubles>, mandateId: string): RunAuthorizer => ({
+            ...d.runAuthorizer,
+            authorize: (request) =>
+                setRunMandate(pool, { runId: request.frame.runId, mandateId, dispatchToken: request.dispatchToken ?? "" })
+                    .mapErr((error) => ({ reason: error.type, suspend: false }))
+                    .andThen(() => d.runAuthorizer.authorize(request)),
+        });
+        expect((await retryRun(depsOf(first, { runAuthorizer: authorizeAs(first, "mandate-first") }), input)).isErr()).toBe(true);
+        const runId = await retryRunOf();
+
+        const outage = doubles();
+        const refused = await retryRun(
+            depsOf(outage, {
+                runAuthorizer: { ...authorizeAs(outage, "mandate-second"), revokeByMandateId: () => errAsync({ reason: "the host is down" }) },
+            }),
+            input,
+        );
+
+        expect(refused._unsafeUnwrapErr()).toMatchObject({ type: "not_authorized", kind: "failed", transient: true });
+        expect(outage.authorizations).toEqual([]);
+        expect(outage.launches).toEqual([]);
+        // The plan slot is free, and the row still names the mandate that the host must stop.
+        expect((await queryRun(pool, runId))._unsafeUnwrap()).toMatchObject({ status: "failed", mandateId: "mandate-first" });
+
+        const repaired = doubles();
+        expect((await retryRun(depsOf(repaired, { runAuthorizer: authorizeAs(repaired, "mandate-third") }), input))._unsafeUnwrap().runId).toBe(runId);
+        expect(repaired.revokedMandates).toEqual(["mandate-first"]);
+        expect((await queryRun(pool, runId))._unsafeUnwrap()).toMatchObject({ status: "running", mandateId: "mandate-third" });
+    });
+
+    it("frees the plan slot when the start of a retry fails with no workflow, thus a new attempt gets a new run with no restart", async () => {
         const failing = doubles({ launchFails: true });
+
+        expect((await retryRun(depsOf(failing), retryInput()))._unsafeUnwrapErr()).toEqual({ type: "retry_attempt_pending" });
+        const failedStart = await retryRunOf();
+        expect((await queryRun(pool, failedStart))._unsafeUnwrap()).toMatchObject({ status: "failed", error: "workflow start failed" });
+        expect(failing.revokes()).toBe(1);
+
+        const d = doubles();
+        const next = (await retryRun(depsOf(d), retryInput()))._unsafeUnwrap();
+        expect(next.runId).not.toBe(failedStart);
+        expect(d.launches).toEqual([{ workflowId: next.runId }]);
+    });
+
+    it("keeps the run and its mandate when DBOS holds the workflow of a start that threw", async () => {
+        const failing = doubles({ launchCommitsThenFails: true });
         const input = retryInput();
 
         expect((await retryRun(depsOf(failing), input))._unsafeUnwrapErr()).toEqual({ type: "retry_attempt_pending" });
         const runId = await retryRunOf();
-        expect((await queryRun(pool, runId))._unsafeUnwrap()).toMatchObject({ status: "running" });
-        expect(failing.revokes()).toBe(0);
-        expect((await retryRun(depsOf(doubles()), input))._unsafeUnwrapErr()).toEqual({ type: "retry_attempt_pending" });
+        try {
+            expect((await queryRun(pool, runId))._unsafeUnwrap()).toMatchObject({ status: "running", error: null });
+            expect(failing.revokes()).toBe(0);
+            // The workflow row proves the start, thus a replay gives the run and launches nothing.
+            const d = doubles();
+            expect((await retryRun(depsOf(d), input))._unsafeUnwrap().runId).toBe(runId);
+            expect(d.launches).toEqual([]);
+        } finally {
+            await pool.query("DELETE FROM dbos.workflow_status WHERE workflow_uuid = $1", [runId]);
+        }
+    });
 
-        await ageRun(runId);
+    it("starts a failed start again on a replay of the same attempt", async () => {
+        const input = retryInput();
+        expect((await retryRun(depsOf(doubles({ launchFails: true })), input))._unsafeUnwrapErr()).toEqual({ type: "retry_attempt_pending" });
+        const runId = await retryRunOf();
+
         const d = doubles();
         expect((await retryRun(depsOf(d), input))._unsafeUnwrap().runId).toBe(runId);
         expect(d.launches).toEqual([{ workflowId: runId }]);
+        expect((await queryRun(pool, runId))._unsafeUnwrap()).toMatchObject({ status: "running", error: null });
     });
 
     it("starts a reopened run with no thread when its saved thread ID now names a thread of another user", async () => {

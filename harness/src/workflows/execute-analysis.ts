@@ -108,6 +108,8 @@ import {
     countArtifactsByRuns,
     insertStepExecution,
     queryActiveRun,
+    queryRun,
+    claimRun,
     queryStepArtifactPaths,
     queryStepsByRun,
     seedStepExecutions,
@@ -116,7 +118,7 @@ import {
     updateRunStatus,
     updateStepExecution,
 } from "../state/index.js";
-import type { SynthesisStatus, UpdateStepExecutionInput } from "../state/index.js";
+import type { RunClaim, SynthesisStatus, UpdateStepExecutionInput } from "../state/index.js";
 import { addChatUsage, hasReportedUsage, type AgentRunUsage } from "../loop/metrics.js";
 import type { PauseWaiter, RunCompletedPart } from "../contracts/chat-parts.js";
 import type { TokenUsageRollup } from "../contracts/usage.js";
@@ -222,6 +224,11 @@ export type ExecuteAnalysisInput = {
      * resume — no DB read, no in-process cache.
      */
     readonly runSession: RunSession;
+    /**
+     * The token of the dispatch that started the workflow. The first step of the body ends the run with no work when the
+     * run row holds a different token or is no longer `running`. Absent on a workflow that started before the field existed.
+     */
+    readonly dispatchToken?: string;
 };
 
 /**
@@ -442,6 +449,9 @@ const RUN_AGENT_PATCH = "run-agent";
 
 /** The patch of the watches of the steps: the end of a step puts an item into each thread that watches the step. */
 const STEP_WATCH_PATCH = "step-watch";
+
+/** The patch of the dispatch fence: the first step reads the run row and compares the dispatch token of the input. */
+const DISPATCH_FENCE_PATCH = "dispatch-fence";
 
 export type RunItemsDeps = { readonly kinds: KindRegistry; readonly wake: (threadId: string) => Promise<void> };
 
@@ -1156,6 +1166,32 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
             run: { session: input.runSession, authorizer: deps.runAuthorizer },
             logger,
         });
+    const fence = await claimDispatch(input, runId, deps, logger);
+    if (fence.kind === "ended") {
+        await DBOS.runStep(() => deliverNotice(logger, "RunAuthorizer.revoke", deps.runAuthorizer.revoke(input.runSession, "dispatch-ended")), {
+            name: "revoke-ended-dispatch",
+        });
+        return { runId, workflowId, status: fence.status, completedSteps: [], failedSteps: [], canceledSteps: [] };
+    }
+    if (fence.kind === "superseded" || fence.kind === "unclaimed") {
+        const ended = await collectAndComplete({
+            input,
+            runId,
+            workflowId,
+            startedAtMs: await DBOS.now(),
+            completed: new Set(),
+            failed: new Set(),
+            canceled: new Set(),
+            failureReason: fence.kind === "superseded" ? SUPERSEDED_DISPATCH_REASON : UNCLAIMED_DISPATCH_REASON,
+            forceFailed: true,
+            findings: [],
+            synthesisOutcome: null,
+            deps,
+            itemsOn,
+        });
+        await revokeRowMandate(input, runId, deps, logger);
+        return ended;
+    }
     const init = await validateAndInit(input, runId, deps, pauseAs({ kind: "run" }));
     if (init.kind === "joined-existing") {
         return {
@@ -1451,6 +1487,55 @@ type ValidateAndInitChargeRefused = {
 };
 
 type ValidateAndInitResult = ValidateAndInitFresh | ValidateAndInitJoinedExisting | ValidateAndInitChargeRefused;
+
+const SUPERSEDED_DISPATCH_REASON = "A newer start of the run replaced this start. Start the run again.";
+const UNCLAIMED_DISPATCH_REASON = "The run could not start, because its row did not answer. Start the run again.";
+
+type DispatchFence = RunClaim | { readonly kind: "unclaimed" };
+
+/**
+ * The workflow id is the run id, thus a dispatch that a newer dispatch replaced can still start the one workflow of the
+ * run. The first step claims the run row in one statement under the token of its dispatch. A dispatch write that is in
+ * flight holds the row lock, thus the claim waits for its commit and reads the token and the status that it wrote. After
+ * the claim, no dispatch write and no boot repair changes the run. A run that ended before the start (a failed start that
+ * DBOS committed late, a cancel) gets no work. A run of a newer dispatch gets no work either: the newer dispatch cannot
+ * start a second workflow under the same id, thus this workflow ends the run. A claim that fails each attempt also ends
+ * the run, because no other workflow can start it.
+ */
+async function claimDispatch(input: ExecuteAnalysisInput, runId: string, deps: ExecuteAnalysisDeps, logger: Logger): Promise<DispatchFence> {
+    const { dispatchToken } = input;
+    if (dispatchToken === undefined || (DBOS.isInWorkflow() && !(await DBOS.patch(DISPATCH_FENCE_PATCH)))) return { kind: "held" };
+    try {
+        return await DBOS.runStep(async () => unwrapOrThrow(await claimRun(deps.pool, { runId, dispatchToken })), {
+            name: "dispatch-fence",
+            ...FINAL_STATUS_WRITE_RETRY,
+        });
+    } catch (cause) {
+        if (isWorkflowCancellation(cause)) throw cause;
+        logger.error("the claim of the run failed", { runId, ...logger.errorFields(cause) });
+        return { kind: "unclaimed" };
+    }
+}
+
+/**
+ * A run that this workflow ended with no work can hold the mandate of a newer dispatch on its row. The read comes after
+ * the terminal write, because the host writes a mandate only on a `running` run: a later authorization of the newer
+ * dispatch fails, and its host revokes it.
+ */
+async function revokeRowMandate(input: ExecuteAnalysisInput, runId: string, deps: ExecuteAnalysisDeps, logger: Logger): Promise<void> {
+    await DBOS.runStep(
+        async () => {
+            const row = unwrapOrThrow(await queryRun(deps.pool, runId));
+            if (row?.mandateId == null) return;
+            await deliverNotice(
+                logger,
+                "RunAuthorizer.revokeByMandateId",
+                deps.runAuthorizer.revokeByMandateId({ mandateId: row.mandateId, auth: input.runSession.auth }, "dispatch-superseded"),
+            );
+        },
+        { name: "revoke-row-mandate" },
+    );
+}
 
 async function validateAndInit(input: ExecuteAnalysisInput, runId: string, deps: ExecuteAnalysisDeps, pause: WorkPause): Promise<ValidateAndInitResult> {
     // The cortex_runs row already exists (inserted by `executePlan`). Sanity-

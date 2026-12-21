@@ -44,6 +44,13 @@ export type AuthorizeRunInput = {
      * profile, gives none.
      */
     readonly pinnedVersionIds?: readonly string[];
+    /**
+     * The token of this dispatch of a plan run. Each reservation of the run writes a new one, thus a late dispatcher
+     * holds a stale token. A realization that records the mandate reference of the run writes it with `setRunMandate`
+     * and this token. When that write gives `false`, a newer dispatch holds the run: revoke the mandate and refuse.
+     * Work with no run row, for example a data profile, gives none.
+     */
+    readonly dispatchToken?: string;
 };
 
 /**
@@ -66,6 +73,16 @@ export type RunAuthorizer = {
      * credential; `revokeByMandateId` covers external cancellation, where only
      * the reference on `cortex_runs` survives. Local/OSS authorizers no-op —
      * they record no reference.
+     *
+     * The credential behind `ref.auth` can be revoked already: a run dispatch
+     * that a newer one replaced revokes the mandate on the run row with its own
+     * credential, and the newer dispatch can have revoked that one. A host must
+     * then stop the mandate under its own identity. Otherwise one unused
+     * mandate stays active; no second workflow starts under the run id.
+     *
+     * A mandate that is stopped already gives `ok`. A new dispatch of a run
+     * repeats the revoke of the mandate that it replaces, and it starts only
+     * after an `ok`.
      */
     revokeByMandateId(ref: RevokeByMandateRef, reason: string): ResultAsync<void, NoticeFailure>; // oss-core-managed-ok
     /**

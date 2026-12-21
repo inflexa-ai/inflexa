@@ -681,12 +681,14 @@ describe("direct retry dispatch", () => {
                 if (dispatch === "uninterrupted") expect(response._unsafeUnwrap()).toEqual(accepted);
                 else expect(response._unsafeUnwrapErr()).toEqual({ type: "retry_attempt_pending" });
             }
-            if (dispatch === "host stops before start" || dispatch === "start fails") {
+            if (dispatch === "host stops before start") {
                 expect((await retryRun(deps, input))._unsafeUnwrapErr()).toEqual({ type: "retry_attempt_pending" });
                 const stale = new Date(Date.now() - ORPHANED_RUN_GRACE_MS - 1_000).toISOString();
                 await rig.pool.query("UPDATE cortex_runs SET started_at = $2 WHERE run_id = $1", [runId, stale]);
-                if (dispatch === "host stops before start") expect((await reconcileOrphanedRuns(rig.pool))._unsafeUnwrap()).toContain(runId);
+                expect((await reconcileOrphanedRuns(rig.pool))._unsafeUnwrap()).toContain(runId);
             }
+            // A start that fails with no workflow fails its run at once, thus the next replay starts it with no repair.
+            if (dispatch === "start fails") expect((await queryRun(rig.pool, runId))._unsafeUnwrap()?.status).toBe("failed");
 
             expect((await retryRun(deps, input))._unsafeUnwrap()).toEqual(accepted);
             const outcome = await DBOS.retrieveWorkflow<ExecuteAnalysisResult>(runId).getResult();
