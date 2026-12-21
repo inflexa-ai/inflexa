@@ -63,8 +63,8 @@ jobs:
         run: bun test
 
   # The Local files of a project run on native Windows. The suites of the SQLite
-  # layer and of the path forms run there, and so do the tests of the facts of
-  # win32 (src/modules/staging/test/win32.test.ts).
+  # layer, of the path forms, and of the staging module run there, with the
+  # tests of the facts of win32 (src/modules/staging/test/win32.test.ts).
   cli-windows:
     name: test (cli, windows)
     runs-on: windows-latest
@@ -90,7 +90,7 @@ jobs:
           bun run harness:local
 
       - name: Run tests
-        run: bun test src/db src/lib/test/paths.test.ts src/lib/test/source_entry.test.ts src/modules/staging/test/win32.test.ts
+        run: bun test src/db src/lib/test/paths.test.ts src/lib/test/source_entry.test.ts src/modules/staging
 
   harness:
     name: test (harness)
