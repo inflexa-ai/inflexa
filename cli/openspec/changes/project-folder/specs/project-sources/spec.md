@@ -95,7 +95,7 @@ A project MUST have a download folder. With no setting, it MUST be `downloads` i
 
 ### Requirement: A completed download is a project file at once
 
-The server MUST stage each completed file of a download when the harness gives it, with no wait for a pass of the source. It MUST link the file as a pass does, MUST write its record with the hash that the harness gives, and MUST NOT read the bytes of the file. It MUST apply the rules of the walk to the path of the file, and MUST give the harness the reason of each file that they leave out. A pass that runs at the same time MUST NOT remove a file that arrived after the pass listed its folder. When a file needs a copy and the project has no consent to one, the server MUST stage nothing for it, and the reason MUST name the missing consent.
+The server MUST stage each completed file of a download when the harness gives it, with no wait for a pass of the source. It MUST link the file as a pass does, MUST write its record with the hash that the harness gives, and MUST NOT read the file to compute a hash. It MUST apply the rules of the walk to the path of the file, and MUST give the harness the reason of each file that they leave out. A pass that runs at the same time MUST NOT remove a file that arrived after the pass listed its folder. When a file needs a copy and the project has no consent to one, the server MUST stage nothing for it, and the reason MUST name the missing consent.
 
 #### Scenario: A download during a long pass
 

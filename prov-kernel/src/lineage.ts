@@ -215,7 +215,7 @@ function toEntityNode(record: ProvEntity): LineageNode {
     const producer = attrString(record, "producer");
     const source = attrString(record, "source");
     const fileId = attrString(record, "fileId");
-    const node: LineageFileNode = { kind, qn, label: path ?? localpart(qn) };
+    const node: LineageFileNode = { kind, qn, label: path ?? provLabel(record) ?? localpart(qn) };
     if (path !== undefined) node.path = path;
     if (hash !== undefined) node.hash = hash;
     if (size !== undefined) node.size = size;
@@ -447,14 +447,19 @@ export function deriveLineageModel(provJson: string): Result<LineageModel, ProvR
 /** The lineage walk's result: the reached sub-model plus the QNames the depth bound cut. */
 export type LineageWalk = LineageModel & { truncated: string[] };
 
-const LINEAGE_EDGE_KINDS: ReadonlySet<LineageEdgeKind> = new Set(["generated", "used"]);
+/** An edge of a file's lineage: its generation, a usage, or its derivation from the source of its download. */
+function isLineageEdge(edge: LineageEdge): boolean {
+    if (edge.kind === "generated" || edge.kind === "used") return true;
+    const target = localpart(edge.to);
+    return edge.kind === "derived" && (target.startsWith("source-") || target.startsWith("commit-"));
+}
 
 const ALL_EDGE_KINDS: readonly LineageEdgeKind[] = ["used", "generated", "informed", "derived", "attributed", "associated", "invalidated"];
 
 type Traversal = { best: Map<string, number>; reached: Map<string, LineageEdge>; truncated: string[] };
 
 /**
- * The shared walk core: breadth-first over the directed adjacency of the selected edge kinds, keyed
+ * The shared walk core: breadth-first over the directed adjacency of the selected edges, keyed
  * by the best remaining edge budget per node — a node reached again with a larger budget
  * re-expands, so the bound is the minimum distance over all roots.
  */
@@ -462,13 +467,13 @@ function traverse(
     model: LineageModel,
     roots: readonly string[],
     direction: "forward" | "backward",
-    kinds: ReadonlySet<LineageEdgeKind>,
+    traverses: (edge: LineageEdge) => boolean,
     budgetOf: (root: LineageNode) => number,
 ): Traversal {
     const nodeByQn = new Map(model.nodes.map((n) => [n.qn, n]));
     const adjacency = new Map<string, { edge: LineageEdge; to: string }[]>();
     for (const edge of model.edges) {
-        if (!kinds.has(edge.kind)) continue;
+        if (!traverses(edge)) continue;
         const [from, to] = direction === "backward" ? [edge.from, edge.to] : [edge.to, edge.from];
         const bucket = adjacency.get(from);
         if (bucket) bucket.push({ edge, to });
@@ -513,8 +518,8 @@ function traverse(
 
 /**
  * Walk the lineage of `roots` and return the reached sub-model. The walk traverses ONLY the
- * `generated` and `used` edges: the coarse `derived` edge to the analysis and the `informed` spine
- * would pollute a file's lineage, so they stay out. Backward follows the asserted edges (a file to
+ * `generated` and `used` edges, and the `derived` edge of a downloaded file to its source: the coarse
+ * `derived` edge to the analysis and the `informed` spine would pollute a file's lineage, so they stay out. Backward follows the asserted edges (a file to
  * its generator, an activity to what it read); forward reverses them (a file to its readers, an
  * activity to its outputs).
  *
@@ -527,7 +532,7 @@ function traverse(
  * edge the walk did not expand. A node at the bound with nothing beyond it is not truncated.
  */
 export function computeLineage(model: LineageModel, roots: readonly string[], opts: { direction: "forward" | "backward"; depth?: number }): LineageWalk {
-    const { best, reached, truncated } = traverse(model, roots, opts.direction, LINEAGE_EDGE_KINDS, (root) =>
+    const { best, reached, truncated } = traverse(model, roots, opts.direction, isLineageEdge, (root) =>
         opts.depth === undefined ? Number.POSITIVE_INFINITY : root.kind === "activity" ? 2 * opts.depth - 1 : 2 * opts.depth,
     );
     return { nodes: model.nodes.filter((n) => best.has(n.qn)), edges: model.edges.filter((e) => reached.has(e.id)), truncated };
@@ -551,7 +556,13 @@ export function computeReachable(
     const visited = new Set<string>();
     const reached = new Set<string>();
     for (const direction of directions) {
-        const walk = traverse(model, roots, direction, kinds, () => Number.POSITIVE_INFINITY);
+        const walk = traverse(
+            model,
+            roots,
+            direction,
+            (edge) => kinds.has(edge.kind),
+            () => Number.POSITIVE_INFINITY,
+        );
         for (const qn of walk.best.keys()) visited.add(qn);
         for (const id of walk.reached.keys()) reached.add(id);
     }

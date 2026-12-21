@@ -2,7 +2,7 @@
 
 ### Requirement: A download emits one event
 
-The harness MUST emit one `download` session event for each `download` call that completed a file. The event MUST carry the analysis id, the thread id when the scope holds one, the invocation id of the call, and the time of the download. It MUST carry each completed file that an agent can read, with its canonical `/project/...` path, its hash, its size, and its source: the URL, the accession and the URL, the repository with the commit and the path, or the name and the version of the curated dataset with the URL. A call that completes no file, and a call that only reuses files, MUST emit nothing.
+The harness MUST emit one `download` session event for each `download` call that completed a file. The event MUST carry the analysis id, the thread id when the scope holds one and the invocation id of the call. It MUST carry each completed file that an agent can read, with its canonical `/project/...` path, its hash, its size, and its source: the URL, the accession and the URL, the repository with the commit and the path, or the name and the version of the curated dataset with the URL. A call that completes no file, and a call that only reuses files, MUST emit nothing.
 
 #### Scenario: A copy of two files of a repository
 

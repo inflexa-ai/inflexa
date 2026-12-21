@@ -174,6 +174,8 @@ export type ProvUsedInputRef = {
     fileId?: string;
     /** The analysis that produced an artifact of another analysis. Absent for each read of the own analysis. */
     analysisId?: string;
+    /** The source of a downloaded file, when the host knows it. */
+    download?: ProvDownloadSource;
 };
 
 /**
@@ -309,25 +311,27 @@ export type ProvScriptRunRef = {
 };
 
 /**
- * One copy of a repository, or one directory of it, at one commit into the analysis tree. Recorded as a PROV
- * **activity** that uses the commit entity and generates each copied file. Each file keys into the shared
- * `(path, hash)` space, thus a later read of a copied file resolves to the entity that the copy generated.
+ * Where the bytes of a downloaded file came from. A repository maps to the commit entity, and each other source to a
+ * source entity.
  */
-export type ProvRepositoryCloneRef = {
-    /** The loop's tool-call id of the clone — replay-stable, unique within one agent loop only. */
+export type ProvDownloadSource =
+    | { kind: "url"; url: string }
+    /** `accession` is the record of the repository of data that publishes the URL, for example a GEO Series. */
+    | { kind: "geo"; accession: string; url: string }
+    /** `repository` is `<owner>/<repo>`, `commit` the full SHA, and `path` the path of the file in the repository. */
+    | { kind: "repository"; host: string; repository: string; commit: string; path: string }
+    | { kind: "dataset"; name: string; version: string; url: string };
+
+/**
+ * One download. Recorded as a PROV **activity** that generates each file, and each file derives from its source. A file
+ * keys into the shared `(path, hash)` space, thus a later read of it resolves to the entity that the download generated.
+ */
+export type ProvDownloadRef = {
+    /** The loop's tool-call id of the download — replay-stable, unique within one agent loop only. */
     invocationId: string;
-    /** The thread of the session that cloned. Absent when the host scoped no thread. */
+    /** The thread of the session that asked. Absent when the host scoped no thread. */
     threadId?: string;
-    /** The host of the repository, for example `github.com`. */
-    host: string;
-    /** The repository as `<owner>/<repo>`. */
-    repository: string;
-    /** The full commit SHA. */
-    commit: string;
-    /** The directory of the repository that the clone copied. Empty for the whole repository. */
-    directory: string;
-    /** Each copied file, analysis-relative. */
-    files: readonly { path: string; hash: string; size: number }[];
+    files: readonly { path: string; hash: string; size: number; source: ProvDownloadSource }[];
 };
 
 /**

@@ -22,5 +22,6 @@
 ## 5. Verify
 
 - [ ] 5.1 Run the typecheck, the lint, the docs generation, and the tests of the changed files.
-- [ ] 5.2 Measure the open of a project folder with 100,000 files.
-- [ ] 5.3 From an empty folder and over the real network, download a small GEO Series, a file, and a folder of a repository, and read each in a step.
+- [ ] 5.2 Test with fixtures that `.env` and `.inflexa` show in no tool and in no sandbox, and that a download is a project file.
+- [ ] 5.3 Measure the open of a project folder with 100,000 files.
+- [ ] 5.4 From an empty folder and over the real network, download a small GEO Series, a file, and a folder of a repository, and read each in a step.
