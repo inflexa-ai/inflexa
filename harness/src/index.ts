@@ -57,7 +57,6 @@ export type {
     ReportSessionSpawnDeps,
     ReportSessionPaging,
     SpawnRefusal,
-    ReportBrief,
     ReportSessionDelta,
     NewestReportChild,
 } from "./app/spawn-report-session.js";
@@ -709,6 +708,8 @@ export {
     ReportHostOriginSchema,
 } from "./contracts/report-selection.js";
 export type { ReportSelectionKind, ReportSelectionMessage, ReportHostOrigin } from "./contracts/report-selection.js";
+export { ReportBriefSchema, formatReportBriefSeed, parseReportBriefSeed } from "./contracts/report-brief.js";
+export type { ReportBrief } from "./contracts/report-brief.js";
 
 // Embedder runtime surface — what a same-process host needs to run durable
 // workflows itself: the DBOS lifecycle, per-workflow registration + triggers,

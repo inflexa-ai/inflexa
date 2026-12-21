@@ -41,7 +41,7 @@ carries, thus it stays in the table cell that holds it. The renderer writes the
 References appendix of the page, and a sentence never carries the raw token.
 
 The summary is the argument spine again, in short form.
-The angle of the brief decides the order of the findings, thus the finding that
+The findings of the brief give the order of the findings, thus the finding that
 the user asked about leads.
 
 ## Compose from Typed Blocks

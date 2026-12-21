@@ -27,7 +27,8 @@ import type { Querier } from "../state/db.js";
 import { z } from "zod";
 
 import type { EnsureSessionStateResult } from "../app/report-session-runtime.js";
-import { compositionHasEyes, createReportSessionSpawn, type ReportBrief, type ReportSessionSpawnDeps, type SpawnRefusal } from "../app/spawn-report-session.js";
+import { compositionHasEyes, createReportSessionSpawn, type ReportSessionSpawnDeps, type SpawnRefusal } from "../app/spawn-report-session.js";
+import { ReportBriefSchema } from "../contracts/report-brief.js";
 import type { ChromeConfig } from "../lib/chrome.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { describeDbError, type Connectable, type DbError } from "../lib/db-result.js";
@@ -41,44 +42,11 @@ import type { ProvenanceSeam } from "../provenance/seam.js";
 import { analysisScopeOf } from "../auth/types.js";
 
 /**
- * The character bound of each brief field. The whole brief lands in one durable
- * message row, thus the schema holds no unbounded string out of the store.
- *
- * The description caps the brief at approximately 2000 tokens, and a token is
- * about four characters. Thus the six bounds sum to 8320 characters, and the
- * widest brief that the schema admits still meets the cap that the agent reads.
- *
- * The share of each field follows its role. `title` names the report in a few
- * words. `audience` names one reader, thus a
- * phrase is enough. `objective` and `angle` carry a sentence or two. Each
- * optional field carries a list of items, thus it takes the largest share.
- *
- * The bound of `audience` holds 400 characters, not the 200 that the phrase
- * alone needs. A model counts tokens, not characters, thus a tight bound gives
- * a rejected call and a retry.
- */
-const BRIEF_MAX = {
-    title: 120,
-    objective: 1500,
-    audience: 400,
-    angle: 1500,
-    exclusions: 2400,
-    openQuestions: 2400,
-} as const;
-
-/**
  * The brief of the ask, plus the one override of the advice.
  *
- * Each brief field is short prose. No field names a path, a dataset, or a
- * format, because the report session reads those from the workspace itself.
+ * No item names a path, a dataset, or a format, because the report session reads those from the workspace itself.
  */
-const startReportSessionInput = z.object({
-    title: z.string().trim().min(1).max(BRIEF_MAX.title).describe("The title of the report: what it is about and for whom, in a few words."),
-    objective: z.string().min(1).max(BRIEF_MAX.objective).describe("The question that the report must answer."),
-    audience: z.string().min(1).max(BRIEF_MAX.audience).describe("The reader of the report."),
-    angle: z.string().min(1).max(BRIEF_MAX.angle).describe("The line that the report takes through the evidence."),
-    exclusions: z.string().max(BRIEF_MAX.exclusions).optional().describe("The material that the report must leave out."),
-    openQuestions: z.string().max(BRIEF_MAX.openQuestions).optional().describe("The points that the user did not decide yet."),
+const startReportSessionInput = ReportBriefSchema.extend({
     newSessionAnyway: z
         .boolean()
         .optional()
@@ -216,10 +184,10 @@ export function createStartReportSessionTool(deps: StartReportSessionToolDeps): 
         description:
             "Start an interactive report session as a child of this conversation. " +
             "The user composes the report in that chat, with the report agent. " +
-            "Give the intent brief: the title, the objective, the audience, and the angle of the report. " +
+            "Give the intent brief: the title, the objective, and each section as a list of one-line items. " +
+            "The findings are only the findings that the person asked for, in order of strength. When the person named none, leave them empty, and the session proposes an outline. " +
             "The brief carries intent only. Do not name a path, a dataset, or a format in it, " +
             "because the session reads those from the workspace. " +
-            "Keep the whole brief under approximately 2000 tokens. " +
             "When the conversation holds no user turn of new work after the last report session, the tool " +
             "starts nothing and it names that session. The ask that started that session is not new work. " +
             "Then tell the user to continue in that chat. " +
@@ -230,14 +198,7 @@ export function createStartReportSessionTool(deps: StartReportSessionToolDeps): 
         view: "none",
         describeCall: "none",
         execute: async (input, ctx): Promise<Result<StartReportSessionResult, ToolError>> => {
-            const brief: ReportBrief = {
-                title: input.title,
-                objective: input.objective,
-                audience: input.audience,
-                angle: input.angle,
-                exclusions: input.exclusions,
-                openQuestions: input.openQuestions,
-            };
+            const { newSessionAnyway: _override, ...brief } = input;
 
             const scope = analysisScopeOf(ctx.session.scope);
             if (scope.threadId === undefined || scope.threadId.length === 0) {

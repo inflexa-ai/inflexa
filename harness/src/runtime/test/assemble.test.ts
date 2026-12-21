@@ -368,11 +368,14 @@ const START_ANALYSIS_ID = "analysis-start";
 /** The endpoint of the seam of the start-tool case. The start tool opens no lease, thus nothing connects. */
 const START_ENDPOINT = "http://assemble-start.test:9222";
 
-/** The smallest brief that the tool accepts. The two optional fields add nothing to the eyes case. */
+/** The smallest brief that the tool accepts. The empty sections add nothing to the eyes case. */
 const START_BRIEF = {
+    title: "Sample quality",
     objective: "Explain the sample quality outcome",
-    audience: "The lab lead",
-    angle: "The samples that the study keeps",
+    audience: ["The lab lead"],
+    findings: [],
+    exclusions: [],
+    openQuestions: [],
 };
 
 /**
