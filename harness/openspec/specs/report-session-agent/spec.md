@@ -408,7 +408,7 @@ The prompt MUST name the listing tool as the orientation source for the pinned e
 
 The prompt MUST state that the literature references compose as citation blocks, against the citation ids of the pinned evidence. It MUST name the listing tool as the route to the pinned citation ids. It MUST state that a citation outside the pinned evidence does not resolve, and that the agent reports it instead of an inline workaround. The agent builds no References section: a citation block sits beside the content it supports, and the References appendix is the list.
 
-The prompt MUST carry the narrative spine. Before the first block, the agent composes the argument outline: the question, the approach, the findings in order of strength, the negative result in its honest place, the interpretation, and the limits. The flow of a paper, without the chapter names. No table and no chart appears before the sentence that tells the reader what to see in it. The summary mirrors the spine, and the angle of the brief decides the order. Each section opens with its topic sentence.
+The prompt MUST carry the narrative spine. Before the first block, the agent composes the argument outline: the question, the approach, the findings in order of strength, the negative result in its honest place, the interpretation, and the limits. The flow of a paper, without the chapter names. No table and no chart appears before the sentence that tells the reader what to see in it. The summary mirrors the spine, and the order of the findings of the brief decides the order. Each section opens with its topic sentence.
 
 The prompt MUST carry the chart-first rule: prefer a chart block when a table artifact holds the data, and reach for a figure image only when no table does.
 
@@ -539,3 +539,20 @@ After a version lands, the record removes the file of each derived table that no
 - **GIVEN** a session with the derived tables `by_group.csv` and `unused.csv`, each with a ledger row, and a report that binds only `by_group.csv`
 - **WHEN** the record lands
 - **THEN** the file and the ledger row of `unused.csv` are gone, and the file and the row of `by_group.csv` stay
+
+### Requirement: A thin brief gives an outline proposal before the report
+A brief with no findings is thin. On a thin brief, the prompt MUST tell the agent to propose an outline before the first block: up to 5 findings from the pinned evidence in order of strength (3 to 5 when the evidence holds them), the audience, and the length. The agent MUST then end its turn and add no block before the person answers. A reply that accepts or changes the outline starts the draft. A reply that asks a question gets an answer, and the outline stays open.
+
+#### Scenario: A thin brief gets an outline
+- **GIVEN** a report session whose brief names no findings
+- **WHEN** the person asks the agent to start
+- **THEN** the agent replies with an outline of 3 to 5 findings, the audience, and the length
+- **AND** no block lands in the draft in that turn
+
+### Requirement: A brief with findings starts the draft
+A brief that names its findings MUST NOT get an outline proposal: the agent composes the report from those findings, and it does not add findings that the brief does not name.
+
+#### Scenario: A brief with findings starts the draft
+- **GIVEN** a report session whose brief names its findings
+- **WHEN** the person asks the agent to start
+- **THEN** the agent adds blocks to the draft
