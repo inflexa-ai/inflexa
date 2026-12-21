@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { realTempDir } from "../../../test_support/temp_dir.ts";
 
-import { isIgnoredWalkDir, STAGING_WALK_FILTER, walkFiles } from "../staging.ts";
+import { folderIdentityOf, isIgnoredWalkDir, STAGING_WALK_FILTER, walkFiles } from "../staging.ts";
 
 // The walk of a folder of the person, which `list_launch_dir` reads: the files under a folder, relative to it, in the
 // depth-first `readdir` order, with the noise folders left out and each entry that cannot be read named.
@@ -44,6 +44,16 @@ describe("walkFiles", () => {
         } finally {
             rmSync(outside, { recursive: true, force: true });
         }
+    });
+
+    // NTFS file ids exceed 2^53, thus a Number id of a folder can round onto the id of the folder made before it. The
+    // folders come first, thus their file ids are adjacent.
+    test("gives the files of each of many sibling folders, whose file ids are adjacent", async () => {
+        const names = Array.from({ length: 16 }, (_, index) => `d${String(index).padStart(2, "0")}`);
+        for (const name of names) mkdirSync(join(dir, name));
+        for (const name of names) writeFileSync(join(dir, name, "a.csv"), name);
+        const walked = await walkFiles(dir, STAGING_WALK_FILTER);
+        expect([...walked.files].sort()).toEqual(names.map((name) => join(name, "a.csv")));
     });
 
     test("skips a dangling link without a failure", async () => {
@@ -118,5 +128,15 @@ describe("isIgnoredWalkDir", () => {
     test("a pass on win32 matches the noise folders with no regard to case, and on POSIX by the exact name", () => {
         expect(["Work", ".GIT", "__macosx", "work"].map((name) => isIgnoredWalkDir(name, "win32"))).toEqual([true, true, true, true]);
         expect(["Work", ".GIT", "work"].map((name) => isIgnoredWalkDir(name, "linux"))).toEqual([false, false, true]);
+    });
+});
+
+describe("folderIdentityOf", () => {
+    test("two NTFS file ids that round to one Number give two keys", () => {
+        // The ids of a folder and its child on the Windows runner of CI.
+        const parent = { dev: 1888613853n, ino: 22236523161601599n };
+        const child = { dev: 1888613853n, ino: 22236523161601600n };
+        expect(Number(parent.ino)).toBe(Number(child.ino));
+        expect(folderIdentityOf(parent)).not.toBe(folderIdentityOf(child));
     });
 });
