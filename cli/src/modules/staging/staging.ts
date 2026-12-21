@@ -1,4 +1,4 @@
-import type { Dirent, Stats } from "node:fs";
+import type { BigIntStats, Dirent } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import PQueue from "p-queue";
@@ -71,6 +71,14 @@ type WalkNode =
     | { readonly kind: "skipped"; readonly rel: string }
     | { readonly kind: "dir"; readonly identity: string; readonly rank: readonly number[]; readonly children: readonly WalkNode[] };
 
+/**
+ * The key of a folder in a walk. The `bigint` form keeps each bit of a 64-bit file id: an NTFS id exceeds 2^53, and a
+ * Number of it can round onto the id of a different folder.
+ */
+export function folderIdentityOf(stats: Pick<BigIntStats, "dev" | "ino">): string {
+    return `${stats.dev}:${stats.ino}`;
+}
+
 /** `-1`, `0`, or `1`: the order of two positions in a depth-first walk, each the `readdir` index at each level. */
 function compareRank(a: readonly number[], b: readonly number[]): number {
     for (let i = 0; i < Math.min(a.length, b.length); i++) {
@@ -116,8 +124,8 @@ export async function walkFiles(dir: string, filter: WalkFilter): Promise<WalkRe
     // The priority is the depth, so deeper work runs first and the walk drains one subtree before it
     // opens the next. The queue then holds about one listing for each level, as a recursive walk does,
     // and not the whole frontier of the tree.
-    async function walk(path: string, rel: string, rank: readonly number[], self: Stats): Promise<WalkNode> {
-        const identity = `${self.dev}:${self.ino}`;
+    async function walk(path: string, rel: string, rank: readonly number[], self: BigIntStats): Promise<WalkNode> {
+        const identity = folderIdentityOf(self);
         if (!claim(identity, rank)) return { kind: "dir", identity, rank, children: [] };
         const depth = rank.length;
         let entries: Dirent[];
@@ -131,9 +139,9 @@ export async function walkFiles(dir: string, filter: WalkFilter): Promise<WalkRe
                 const full = join(path, entry.name);
                 const entryRel = join(rel, entry.name);
                 if (entry.isFile()) return [{ kind: "file", rel: entryRel }];
-                let target: Stats;
+                let target: BigIntStats;
                 try {
-                    target = await queue.add(() => stat(full), { priority: depth + 1 });
+                    target = await queue.add(() => stat(full, { bigint: true }), { priority: depth + 1 });
                 } catch (cause) {
                     return failed(entryRel, cause);
                 }
@@ -146,9 +154,9 @@ export async function walkFiles(dir: string, filter: WalkFilter): Promise<WalkRe
         );
         return { kind: "dir", identity, rank, children: children.flat() };
     }
-    let root: Stats;
+    let root: BigIntStats;
     try {
-        root = await stat(dir);
+        root = await stat(dir, { bigint: true });
     } catch (cause) {
         return { files: [], skipped: failed("", cause).map((node) => node.rel) };
     }
