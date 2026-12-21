@@ -26,7 +26,7 @@ import { evalRun } from "./lib/runner.js";
 import { evalAgents, exposed, runnerAgent, TOOL_EXPOSURES, type StaticAgentKind, type ToolExposure } from "./lib/agent.js";
 import type { EvalCase } from "./lib/case.js";
 import { cliProvider, identityOf, providerOf, readProviderFile } from "./lib/provider.js";
-import { buildReport, compareReports, comparisonTable, regressions, reportTable, ReportSchema, partialReport, type Report, type ReportMeta } from "./lib/report.js";
+import { buildReport, compareReports, comparisonTable, regressions, reportTable, ReportSchema, failedTrialsPath, partialReport, type Report, type ReportMeta } from "./lib/report.js";
 import { promptDigest, runCases } from "./lib/run.js";
 import { openSandboxTrial } from "./lib/sandbox.js";
 import { overrideAgentIds, overrideSandboxAgent, type OverriddenCase } from "./lib/sandbox-agent.js";
@@ -166,7 +166,8 @@ async function run(args: readonly string[]): Promise<void> {
 
     const report = buildReport(meta, cases, results);
     await writeFile(out, `${JSON.stringify(report, null, 2)}\n`);
-    process.stdout.write(`${reportTable(report)}\n\nreport: ${out}\n`);
+    const failed = [...results.values()].flat().some((result) => result.kind === "graded" && !result.pass);
+    process.stdout.write(`${reportTable(report)}\n\nreport: ${out}\n${failed ? `failed trials (local, not for a commit): ${failedTrialsPath(out)}\n` : ""}`);
 }
 
 function reported(overridden: readonly OverriddenCase[], replacement: string): EvalCase[] {

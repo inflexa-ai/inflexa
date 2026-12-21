@@ -64,17 +64,24 @@ export type ReportMeta = {
     readonly complete?: boolean;
 };
 
+/** The longest text that a failed call keeps of its error. */
+const FAILED_CALL_CHARS = 300;
+
+type GradedTrial = Extract<TrialResult, { kind: "graded" }>;
+
 /**
- * A passing trial keeps its grade, its usage, and the names of its calls, which show the path that its cost paid for.
- * A name ends with `!` when its call gave an error result.
+ * A trial of a report keeps its grade with the reason, its usage, the names of its calls, and the error of each call that
+ * failed. A name ends with `!` when its call gave an error result. The full record of a failed trial goes to the local
+ * file of {@link failedTrialsPath}, because a report is committed.
  */
 function trialRecord(result: TrialResult):
-    | TrialResult
-    | (Pick<Extract<TrialResult, { kind: "graded" }>, "kind" | "pass" | "detail" | "finishReason" | "capped" | "usage"> & {
+    | Extract<TrialResult, { kind: "error" }>
+    | (Pick<GradedTrial, "kind" | "pass" | "detail" | "finishReason" | "capped" | "usage"> & {
           readonly tools: readonly string[];
-          readonly failedCalls?: readonly { readonly tool: string; readonly error: string; readonly input: string }[];
+          readonly failedCalls?: readonly { readonly tool: string; readonly error: string }[];
       }) {
-    if (result.kind === "error" || !result.pass) return result;
+    if (result.kind === "error") return result;
+    const failed = result.calls.filter((call) => call.ok === false).map((call) => ({ tool: call.tool, error: (call.error ?? "").slice(0, FAILED_CALL_CHARS) }));
     return {
         kind: result.kind,
         pass: result.pass,
@@ -83,27 +90,12 @@ function trialRecord(result: TrialResult):
         capped: result.capped,
         usage: result.usage,
         tools: result.calls.map((call) => `${nameOf(call)}${call.ok === false ? "!" : ""}`),
-        ...failedCallsOf(result.calls),
+        ...(failed.length === 0 ? {} : { failedCalls: failed }),
     };
 }
 
-/** The longest text that a failed call keeps of its error and of its input. */
-const FAILED_CALL_CHARS = 600;
-
-/** Each call of a passing trial that gave no ok result, with its reason and its input, which show what the agent got wrong. */
-function failedCallsOf(calls: Extract<TrialResult, { kind: "graded" }>["calls"]): { failedCalls?: { tool: string; error: string; input: string }[] } {
-    const failed = calls
-        .filter((call) => call.ok === false)
-        .map((call) => ({
-            tool: call.tool,
-            error: (call.error ?? "").slice(0, FAILED_CALL_CHARS),
-            input: (JSON.stringify(call.input) ?? "").slice(0, FAILED_CALL_CHARS),
-        }));
-    return failed.length === 0 ? {} : { failedCalls: failed };
-}
-
-/** The name of a call in a passing trial. A read of a skill keeps the file that it read, which shows the knowledge that the agent used. */
-function nameOf(call: Extract<TrialResult, { kind: "graded" }>["calls"][number]): string {
+/** The name of a call in a report. A read of a skill keeps the file that it read, which shows the knowledge that the agent used. */
+function nameOf(call: GradedTrial["calls"][number]): string {
     const input = call.input;
     if (call.tool !== "skill_read" || typeof input !== "object" || input === null || !("skill" in input) || !("path" in input)) return call.tool;
     return typeof input.skill === "string" && typeof input.path === "string" ? `skill_read(${input.skill}/${input.path})` : call.tool;
@@ -296,9 +288,15 @@ export function comparisonTable(comparison: Comparison, baseline: Report, candid
     return [head, table(["case", "set", "base", "cand", "diff", "95% CI", "errors", "tokens", ""], rows), ...sets, ...costs, ...unpaired].join("\n");
 }
 
+/** The local file beside a report with the full record of each failed trial. Git ignores it. */
+export function failedTrialsPath(out: string): string {
+    return `${out.replace(/\.json$/, "")}.failed.json`;
+}
+
 /**
- * The report of a run that has not ended, written again after each trial. A run that stops keeps the trials that
- * finished. A write that starts while one runs waits for it, and only the newest state is written.
+ * The report of a run that has not ended, written again after each trial, with the file of the failed trials. A run
+ * that stops keeps the trials that finished. A write that starts while one runs waits for it, and only the newest state
+ * is written.
  */
 export function partialReport(out: string, build: (finished: ReadonlyMap<string, readonly TrialResult[]>) => Report) {
     const finished = new Map<string, TrialResult[]>();
@@ -312,6 +310,10 @@ export function partialReport(out: string, build: (finished: ReadonlyMap<string,
             writing = writing.then(async () => {
                 queued = false;
                 await writeFile(out, `${JSON.stringify(build(finished), null, 2)}\n`);
+                const failed = [...finished].flatMap(([id, results]) =>
+                    results.flatMap((trial, index) => (trial.kind === "graded" && !trial.pass ? [{ id, index, trial }] : [])),
+                );
+                if (failed.length > 0) await writeFile(failedTrialsPath(out), `${JSON.stringify(failed, null, 2)}\n`);
             });
         },
         settled: (): Promise<void> => writing,

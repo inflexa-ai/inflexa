@@ -105,11 +105,16 @@ run that you stop, or a run that stops because the provider quota ends, keeps
 the trials that finished. The final write removes `complete`. `compare` names a
 partial report. A partial report is not a baseline.
 
-A report is a JSON file. It holds the grade and the token usage of each trial.
-Only a failed trial also keeps its calls and its text, because they explain the
-failure. A passing trial keeps the names of its calls in `tools`. A name ends
-with `!` when its call gave an error result. The prompt digest of a report
+A report is a JSON file, and it holds only what a reader of a commit needs. For
+each trial, it holds the grade with the reason of the grader, the token usage,
+and the names of the calls in `tools`. A name ends with `!` when its call gave an
+error result, and `failedCalls` gives the start of that error. A report holds no
+input, no return value, and no reply text. The prompt digest of a report
 identifies the prompt variant that ran.
+
+A run writes the full record of each failed trial to a local file beside its
+report, with the ending `.failed.json`. The record holds the calls with their
+inputs and values, and the text. Git ignores this file. Never commit it.
 
 A run writes its report to `results/`, under the commit that ran, the start time,
 the prompt digest, and a random id. The id keeps apart two runs that start at
@@ -134,8 +139,9 @@ Do these steps for each change of a prompt or of a tool description:
 3. Run the candidate with the same provider, exec mode, cases, and trial count.
 4. Run `compare` on the two reports. A regression of a case, a regression of a
    set, a case that only one report holds, or a trial error fails the gate.
-5. Read each failed trial before you change a prompt. Find the cause in its
-   detail, its calls, and its text.
+5. Read each failed trial before you change a prompt. The report gives its
+   detail. Find the cause in its calls and its text, in the `.failed.json` file
+   of the run on your machine.
 6. Compare the cost, not only the pass rate. `compare` gives the token volume
    of each case. A set whose cost rises fails the gate.
 
