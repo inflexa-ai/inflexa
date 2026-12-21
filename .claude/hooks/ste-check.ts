@@ -276,120 +276,415 @@ function checkText(where: string, traps: Trap[], maxWords: number, blocks: strin
   return findings;
 }
 
-/** Pulls the quoted value of a repeated flag out of a shell command. */
-function flagValues(command: string, flag: string): string[] {
-  const re = new RegExp(`${flag}\\s+(?:"((?:[^"\\\\]|\\\\.)*)"|'([^']*)')`, "g");
-  return [...command.matchAll(re)].map((m) => (m[1] ?? m[2] ?? "").replace(/\\"/g, '"'));
-}
-
-/**
- * Drops every quoted span, so a flag scan reads only real flags. Without this,
- * a message such as -m "use -s to sign off" would look like a signed commit.
- */
-function withoutQuotedText(command: string): string {
-  return command.replace(/"(?:[^"\\]|\\.)*"/g, " ").replace(/'[^']*'/g, " ");
-}
-
-/**
- * CLAUDE.md requires a sign-off on each commit. Three details decide the match:
- * `-s` bundles into a short-flag cluster such as `-sm`; git reads uppercase `-S` as
- * GPG signing, which is a different thing, so the scan is case-sensitive; and
- * `--no-signoff` cancels an earlier flag. `--amend` gets no exemption, because git
- * does not repeat an identical trailer, thus the flag there costs nothing and keeps
- * the sign-off through a rewrite.
- */
-function hasSignoff(command: string, message: string): boolean {
-  const flags = withoutQuotedText(command);
-  if (/(?:^|\s)--no-signoff(?=\s|$)/.test(flags)) return false;
-  if (/(?:^|\s)--signoff(?=\s|$)/.test(flags)) return true;
-  if (/(?:^|\s)-[a-zA-Z]*s[a-zA-Z]*(?=\s|$)/.test(flags)) return true;
-  return /^Signed-off-by:\s*\S+/m.test(message);
-}
-
 /**
  * A word of a shell command. `expands` marks a `$name`, a `$(…)`, or a backtick, which
  * only the shell resolves. The gate must report such a word as unreadable, never guess
- * at the text that it carries.
+ * at the text that it carries. An `operator` ends a command, and a `redirect` takes the
+ * next word as its target.
  */
-type Word = { text: string; expands: boolean };
+type Word = { text: string; expands: boolean; kind: "word" | "operator" | "redirect" };
+
+/**
+ * A shell command split into words. A heredoc holds data, not shell words, thus its body
+ * goes to `bodies`, in the order of the openers: a body that contains a line such as
+ * `-b something` must not read as a flag and its value. `scripts` holds the text of each
+ * command substitution, which the shell runs as a command of its own.
+ */
+type Shell = { words: Word[]; bodies: Word[]; scripts: string[] };
 
 /** The flags that carry prose directly, across `gh pr` and `gh issue`. */
 const TEXT_FLAGS = new Set(["--title", "-t", "--body", "-b"]);
 /** The flags that name a file, or `-` for standard input. */
 const FILE_FLAGS = new Set(["--body-file", "-F"]);
+/** The redirection operators of more than one character, other than a heredoc. */
+const REDIRECTIONS = ["<<<", "&>>", "&>", ">>", ">|", ">&", "<&", "<>"];
 
-/**
- * A heredoc holds data, not shell words, and it is the usual source of `--body-file -`.
- * It comes out before the tokenizer runs, because a body that contains a line such as
- * `-b something` would otherwise read as a flag and its value.
- */
-const HEREDOC = /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1\r?\n([\s\S]*?)\r?\n[ \t]*\2(?=\s|$)/g;
+/** The index of the `)` that closes the `(` at `open`, or the end of the text. */
+function closingParen(command: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < command.length; i += 1) {
+    const c = command[i];
+    if (c === "\\") i += 1;
+    else if (c === "'") {
+      const close = command.indexOf("'", i + 1);
+      i = close === -1 ? command.length : close;
+    } else if (c === '"') {
+      for (i += 1; i < command.length && command[i] !== '"'; i += 1) if (command[i] === "\\") i += 1;
+    } else if (c === "(") depth += 1;
+    else if (c === ")" && --depth === 0) return i;
+  }
+  return command.length;
+}
 
-function takeHeredocs(command: string): { rest: string; bodies: Word[] } {
-  const bodies: Word[] = [];
-  const rest = command.replace(HEREDOC, (_all, quote: string, _delimiter: string, body: string) => {
-    // An unquoted delimiter lets the shell expand the body, thus this text is not final.
-    bodies.push({ text: body, expands: quote === "" && /[$`]/.test(body) });
-    return " ";
-  });
-  return { rest, bodies };
+/** The index of the backtick that closes the one at `open`, or the end of the text. */
+function closingBacktick(command: string, open: number): number {
+  for (let i = open + 1; i < command.length; i += 1) {
+    if (command[i] === "\\") i += 1;
+    else if (command[i] === "`") return i;
+  }
+  return command.length;
 }
 
 /**
  * Splits a command into words under the quoting rules of the shell. A regex on the raw
- * text cannot do this: it misses an unquoted value, and it cannot tell `--body` from
- * `--body-file`, which is how a description reached a pull request unchecked.
+ * text cannot do this: it misses an unquoted value, it cannot tell `--body` from
+ * `--body-file`, which is how a description reached a pull request unchecked, and it
+ * cannot tell a heredoc opener from the same text in quotes.
  */
-function tokenize(command: string): Word[] {
+function tokenize(command: string): Shell {
   const words: Word[] = [];
+  const bodies: Word[] = [];
+  const scripts: string[] = [];
+  // The heredocs whose opener is on the current line. Their bodies start on the next line.
+  const pending: { delimiter: string; literal: boolean; tabs: boolean }[] = [];
+  let heredoc: { tabs: boolean } | undefined;
   let text = "";
   let expands = false;
+  let quoted = false;
   let open = false;
 
   const end = () => {
-    if (open) words.push({ text, expands });
+    if (open && heredoc) pending.push({ delimiter: text, literal: quoted, tabs: heredoc.tabs });
+    else if (open) words.push({ text, expands, kind: "word" });
+    if (open) heredoc = undefined;
     text = "";
     expands = false;
+    quoted = false;
     open = false;
+  };
+  const push = (op: string, kind: "operator" | "redirect") => {
+    end();
+    words.push({ text: op, expands: false, kind });
+  };
+  // Reads the pending bodies from `start`, the first character of a line. Gives the
+  // index of the newline that ends the last delimiter line.
+  const readBodies = (start: number): number => {
+    let i = start;
+    for (const { delimiter, literal, tabs } of pending) {
+      const lines: string[] = [];
+      while (i < command.length) {
+        const found = command.indexOf("\n", i);
+        const newline = found === -1 ? command.length : found;
+        const raw = command.slice(i, newline).replace(/\r$/, "");
+        const line = tabs ? raw.replace(/^\t+/, "") : raw;
+        i = newline + 1;
+        if (line === delimiter) break;
+        lines.push(line);
+      }
+      const body = lines.join("\n");
+      // An unquoted delimiter lets the shell expand the body, thus this text is not final.
+      bodies.push({ text: body, expands: !literal && /[$`]/.test(body), kind: "word" });
+    }
+    pending.length = 0;
+    return i - 1;
+  };
+  const substitution = (at: number): number => {
+    const backtick = command[at] === "`";
+    const close = backtick ? closingBacktick(command, at) : closingParen(command, at + 1);
+    scripts.push(command.slice(backtick ? at + 1 : at + 2, close));
+    text += command.slice(at, close + 1);
+    expands = true;
+    return close;
   };
 
   for (let i = 0; i < command.length; i += 1) {
-    const c = command[i];
-    if (c === " " || c === "\t" || c === "\n" || c === "\r") {
+    const c = command[i] ?? "";
+    const next = command[i + 1] ?? "";
+    if (c === "\\" && next === "\n") {
+      i += 1;
+      continue;
+    }
+    if (c === " " || c === "\t" || c === "\r") {
       end();
+      continue;
+    }
+    if (c === "\n") {
+      push("\n", "operator");
+      if (pending.length > 0) i = readBodies(i + 1);
+      continue;
+    }
+    if (c === "#" && !open) {
+      const newline = command.indexOf("\n", i);
+      i = (newline === -1 ? command.length : newline) - 1;
+      continue;
+    }
+    if (c === ";" || c === "(" || c === ")") {
+      push(c, "operator");
+      continue;
+    }
+    if (c === "|" || c === "&") {
+      const op = [`${c}${c}`, ...REDIRECTIONS].find((r) => command.startsWith(r, i)) ?? c;
+      push(op, op.includes(">") ? "redirect" : "operator");
+      i += op.length - 1;
+      continue;
+    }
+    if (c === "<" || c === ">") {
+      // A file descriptor number before the operator belongs to it, as in `2>`.
+      if (!quoted && /^\d+$/.test(text)) open = false;
+      if (command.startsWith("<<", i) && !command.startsWith("<<<", i)) {
+        end();
+        heredoc = { tabs: command[i + 2] === "-" };
+        i += heredoc.tabs ? 2 : 1;
+        continue;
+      }
+      const op = REDIRECTIONS.find((r) => command.startsWith(r, i)) ?? c;
+      push(op, "redirect");
+      i += op.length - 1;
       continue;
     }
     open = true;
     if (c === "'") {
+      quoted = true;
       const close = command.indexOf("'", i + 1);
       text += command.slice(i + 1, close === -1 ? undefined : close);
       i = close === -1 ? command.length : close;
       continue;
     }
     if (c === '"') {
+      quoted = true;
       let j = i + 1;
       for (; j < command.length && command[j] !== '"'; j += 1) {
-        if (command[j] === "\\" && j + 1 < command.length) {
-          j += 1;
-          text += command[j];
-          continue;
+        const d = command[j] ?? "";
+        const e = command[j + 1] ?? "";
+        if (d === "\\" && e === "\n") j += 1;
+        else if (d === "\\" && e !== "" && '$`"\\'.includes(e)) text += command[++j];
+        else if ((d === "$" && e === "(") || d === "`") j = substitution(j);
+        else {
+          if (d === "$") expands = true;
+          text += d;
         }
-        if (command[j] === "$" || command[j] === "`") expands = true;
-        text += command[j];
       }
       i = j;
       continue;
     }
-    if (c === "\\" && i + 1 < command.length) {
+    if (c === "\\" && next !== "") {
+      quoted = true;
       i += 1;
-      text += command[i];
+      text += next;
       continue;
     }
-    if (c === "$" || c === "`") expands = true;
+    if ((c === "$" && next === "(") || c === "`") {
+      i = substitution(i);
+      continue;
+    }
+    if (c === "$") expands = true;
     text += c;
   }
   end();
-  return words;
+  return { words, bodies, scripts };
+}
+
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
+/** The depth of command substitutions and shell wrappers that the gate reads. */
+const MAX_NESTING = 16;
+/** The options of a shell that take the next word as their value. */
+const SHELL_VALUE_OPTIONS = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
+/** The reserved words of the shell after which a command starts. */
+const RESERVED = new Set(["!", "{", "if", "then", "else", "elif", "do", "while", "until"]);
+/** The commands that run their operands as a command, with their options that take a value. */
+const LOOKUP_PREFIX = new Set<string>();
+const PREFIXES = new Map<string, Set<string>>([
+  ["command", LOOKUP_PREFIX],
+  ["env", new Set(["-u", "-C", "--unset", "--chdir"])],
+  ["exec", new Set(["-a"])],
+  ["nice", new Set(["-n", "--adjustment"])],
+  ["nohup", new Set()],
+  [
+    "sudo",
+    new Set([
+      "-u",
+      "-g",
+      "-C",
+      "-D",
+      "-p",
+      "-R",
+      "-r",
+      "-t",
+      "-U",
+      "-T",
+      "--user",
+      "--group",
+      "--close-from",
+      "--chdir",
+      "--host",
+      "--prompt",
+      "--chroot",
+      "--role",
+      "--type",
+      "--other-user",
+      "--command-timeout",
+    ]),
+  ],
+  ["time", new Set()],
+]);
+/** The global options of git that take the next word as their value. */
+const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]);
+/** The short options of `git commit` that take a value: the rest of the cluster, or the next word. */
+const COMMIT_VALUE_OPTIONS = new Set(["m", "F", "C", "c", "t"]);
+/** The long options of `git commit` that take the next word as their value. */
+const COMMIT_LONG_VALUE_OPTIONS = new Set([
+  "--author",
+  "--cleanup",
+  "--date",
+  "--file",
+  "--fixup",
+  "--pathspec-from-file",
+  "--reedit-message",
+  "--reuse-message",
+  "--squash",
+  "--template",
+  "--trailer",
+]);
+
+type Commit = { message: string; signoff: boolean };
+
+/**
+ * Each `git commit` in a shell command. Only the first word of a command counts, after
+ * assignments, reserved words, and the prefix commands above, thus a quoted span, a
+ * heredoc, or an operand that mentions a commit is not one. A command substitution and
+ * the script of `bash -lc '…'` are commands of their own, and go through the same scan.
+ */
+function commits(command: string, depth = 0): Commit[] {
+  // Each level reads a shorter text, but a deep nesting can still exhaust the stack, and
+  // the catch of `main` lets the command run. Past the limit the gate cannot read the
+  // command, thus it counts as a commit without a sign-off.
+  if (depth > MAX_NESTING) return [{ message: "", signoff: false }];
+  const { words, scripts } = tokenize(command);
+  const found = scripts.flatMap((script) => commits(script, depth + 1));
+  let start = true;
+  let prefix: Set<string> | undefined;
+  // The next word is the operand of a prefix option. A redirection can come between.
+  let operand = false;
+  for (let i = 0; i < words.length; i += 1) {
+    const word = words[i];
+    if (!word) continue;
+    if (word.kind === "operator") {
+      start = true;
+      prefix = undefined;
+      operand = false;
+      continue;
+    }
+    if (word.kind === "redirect") {
+      i += 1;
+      continue;
+    }
+    if (!start) continue;
+    if (operand) {
+      operand = false;
+      continue;
+    }
+    if (prefix && word.text.startsWith("-")) {
+      operand = prefix.has(word.text);
+      // `command -v` and `command -V` only look the name up.
+      if (prefix === LOOKUP_PREFIX && (word.text === "-v" || word.text === "-V")) start = false;
+      continue;
+    }
+    if (RESERVED.has(word.text) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(word.text)) continue;
+    const name = word.text.slice(word.text.lastIndexOf("/") + 1);
+    prefix = PREFIXES.get(name);
+    if (prefix) continue;
+    start = false;
+    if (name === "git") {
+      const commit = commitOptions(commandArgs(words, i + 1));
+      if (commit) found.push(commit);
+    } else if (SHELLS.has(name)) {
+      const script = shellScript(commandArgs(words, i + 1));
+      // A spread of a long list exceeds the argument limit of the runtime.
+      if (script !== undefined) for (const commit of commits(script, depth + 1)) found.push(commit);
+    }
+  }
+  return found;
+}
+
+/** The arguments of the command that starts at `start`, without its redirections and their targets. */
+function commandArgs(words: Word[], start: number): string[] {
+  const args: string[] = [];
+  for (let i = start; i < words.length; i += 1) {
+    const word = words[i];
+    if (!word || word.kind === "operator") break;
+    if (word.kind === "redirect") i += 1;
+    else args.push(word.text);
+  }
+  return args;
+}
+
+/** The script of a shell that runs with `-c`, which is its first operand. */
+function shellScript(args: string[]): string | undefined {
+  let c = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    if (SHELL_VALUE_OPTIONS.has(arg)) {
+      i += 1;
+      continue;
+    }
+    if (/^[-+]/.test(arg)) {
+      if (/^-[A-Za-z]*c[A-Za-z]*$/.test(arg)) c = true;
+      continue;
+    }
+    return c ? arg : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * The message and the sign-off of one `git commit`, from the arguments of `git`.
+ * CLAUDE.md requires a sign-off on each commit. Git keeps the last of `--signoff` and
+ * `--no-signoff`. `-s` bundles into a short-option cluster such as `-sm`, but uppercase
+ * `-S` is GPG signing and takes the rest of its cluster as a key id. `--amend` gets no
+ * exemption, because git does not repeat an identical trailer, thus the flag there costs
+ * nothing and keeps the sign-off through a rewrite.
+ */
+function commitOptions(args: string[]): Commit | undefined {
+  let i = 0;
+  for (; (args[i] ?? "").startsWith("-"); i += 1) {
+    if (GIT_VALUE_OPTIONS.has(args[i] ?? "")) i += 1;
+  }
+  if (args[i] !== "commit") return undefined;
+
+  const messages: string[] = [];
+  let signoff = false;
+  for (i += 1; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    if (arg === "--") break;
+    if (COMMIT_LONG_VALUE_OPTIONS.has(arg)) i += 1;
+    else if (arg === "--signoff") signoff = true;
+    else if (arg === "--no-signoff") signoff = false;
+    else if (arg === "--message") {
+      i += 1;
+      messages.push(args[i] ?? "");
+    } else if (arg.startsWith("--message=")) messages.push(arg.slice("--message=".length));
+    else if (/^-[^-]/.test(arg)) {
+      for (let j = 1; j < arg.length; j += 1) {
+        const option = arg[j] ?? "";
+        if (option === "s") signoff = true;
+        if (option === "S" || option === "u") break;
+        if (!COMMIT_VALUE_OPTIONS.has(option)) continue;
+        let value = arg.slice(j + 1);
+        if (!value) {
+          i += 1;
+          value = args[i] ?? "";
+        }
+        if (option === "m") messages.push(value);
+        break;
+      }
+    }
+  }
+  const message = messages.join("\n\n");
+  return { message, signoff: signoff || signedOffTrailer(message) };
+}
+
+/**
+ * Git reads trailers only from the last paragraph of a message, and only when that
+ * paragraph is not the whole message. With a `Signed-off-by` line in it, git takes the
+ * paragraph as trailers when at least a quarter of its lines are trailers. A line that
+ * starts with a space continues the trailer above it.
+ */
+function signedOffTrailer(message: string): boolean {
+  const paragraphs = message.trim().split(/\n[ \t]*\n/);
+  if (paragraphs.length < 2) return false;
+  const lines = (paragraphs.at(-1) ?? "").split("\n").filter((line) => !/^\s/.test(line));
+  const trailers = lines.filter((line) => /^[A-Za-z0-9-]+:\s*\S/.test(line)).length;
+  return lines.some((line) => /^Signed-off-by:\s*\S/.test(line)) && trailers * 4 >= lines.length;
 }
 
 /**
@@ -398,8 +693,7 @@ function tokenize(command: string): Word[] {
  * a hard finding. A silent skip of an unknown source is a gate in name only.
  */
 async function ghPayload(command: string): Promise<{ texts: string[]; unreadable: string[] }> {
-  const { rest, bodies } = takeHeredocs(command);
-  const words = tokenize(rest);
+  const { words, bodies } = tokenize(command);
   const texts: string[] = [];
   const unreadable: string[] = [];
   let nextHeredoc = 0;
@@ -416,7 +710,7 @@ async function ghPayload(command: string): Promise<{ texts: string[]; unreadable
     // An inline value inherits the mark of its word, because half of a word that the
     // shell expands cannot be separated from the other half.
     const value: Word | undefined =
-      split > 0 ? { text: word.text.slice(split + 1), expands: word.expands } : words[i + 1];
+      split > 0 ? { text: word.text.slice(split + 1), expands: word.expands, kind: "word" } : words[i + 1];
 
     if (!value) {
       unreadable.push(`${name} has no value`);
@@ -518,14 +812,17 @@ async function main() {
   if (tool === "Bash") {
     const command: string = input.tool_input?.command ?? "";
 
-    if (/\bgit\s+commit\b/.test(command)) {
-      const message = flagValues(command, "-m").join("\n\n");
+    const found = commits(command);
+    if (found.length > 0) {
       subject = "the commit";
       blocking = true;
       // No -m means an editor or a file supplies the message; there is nothing to read.
       // The sign-off is still visible in the command, so that check runs either way.
-      if (message) {
-        findings = checkText(subject, traps, MAX_WORDS_PROCEDURAL, markdownProse(message));
+      for (const { message } of found) {
+        if (!message) continue;
+        for (const finding of checkText(subject, traps, MAX_WORDS_PROCEDURAL, markdownProse(message))) {
+          findings.push(finding);
+        }
         // The subject line carries the Conventional Commits form, thus only the
         // body takes the budget.
         const body = budgetFinding(
@@ -536,7 +833,7 @@ async function main() {
         );
         if (body) findings.push(body);
       }
-      if (!hasSignoff(command, message)) {
+      if (found.some((commit) => !commit.signoff)) {
         findings.push({
           rule: "sign-off",
           severity: "hard",
