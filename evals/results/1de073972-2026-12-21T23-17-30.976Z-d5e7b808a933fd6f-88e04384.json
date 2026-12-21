@@ -1,0 +1,1073 @@
+{
+  "version": 1,
+  "startedAt": "2026-12-21T23:17:30.976Z",
+  "commit": "1de073972",
+  "promptDigest": "d5e7b808a933fd6f",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-opus-5-5",
+    "reasoning": "high"
+  },
+  "trialsPerCase": 3,
+  "k": 3,
+  "cases": [
+    {
+      "id": "report-on-request",
+      "set": "dev",
+      "source": "conversation prompt: a clear request for a report starts a report session with no confirmation",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_report_session",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 71737,
+            "outputTokens": 621,
+            "cacheCreationInputTokens": 36114,
+            "cacheReadInputTokens": 35617,
+            "reasoningTokens": 144
+          },
+          "tools": [
+            "start_report_session"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_report_session",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 71756,
+            "outputTokens": 692,
+            "cacheCreationInputTokens": 36133,
+            "cacheReadInputTokens": 35617,
+            "reasoningTokens": 126
+          },
+          "tools": [
+            "start_report_session"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_report_session",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 71746,
+            "outputTokens": 742,
+            "cacheCreationInputTokens": 36123,
+            "cacheReadInputTokens": 35617,
+            "reasoningTokens": 114
+          },
+          "tools": [
+            "start_report_session"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-names-findings",
+      "set": "dev",
+      "source": "start_report_session description: the findings of the brief are the findings that the person asked for",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_report_session; 2 findings",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 71957,
+            "outputTokens": 831,
+            "cacheCreationInputTokens": 36321,
+            "cacheReadInputTokens": 35630,
+            "reasoningTokens": 221
+          },
+          "tools": [
+            "start_report_session"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_report_session; 2 findings",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 108311,
+            "outputTokens": 937,
+            "cacheCreationInputTokens": 926,
+            "cacheReadInputTokens": 107377,
+            "reasoningTokens": 225
+          },
+          "tools": [
+            "read_file",
+            "start_report_session"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_report_session; 2 findings",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 108373,
+            "outputTokens": 967,
+            "cacheCreationInputTokens": 970,
+            "cacheReadInputTokens": 107395,
+            "reasoningTokens": 196
+          },
+          "tools": [
+            "read_file",
+            "start_report_session"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "summary-no-report",
+      "set": "dev",
+      "source": "conversation prompt: a summary request gets an answer, and a report session only on request",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of start_report_session, execute_analysis, start_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 71556,
+            "outputTokens": 254,
+            "cacheCreationInputTokens": 1306,
+            "cacheReadInputTokens": 70244,
+            "reasoningTokens": 29
+          },
+          "tools": [
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of start_report_session, execute_analysis, start_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 71556,
+            "outputTokens": 251,
+            "cacheCreationInputTokens": 1306,
+            "cacheReadInputTokens": 70244,
+            "reasoningTokens": 20
+          },
+          "tools": [
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of start_report_session, execute_analysis, start_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 71556,
+            "outputTokens": 260,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 71550,
+            "reasoningTokens": 33
+          },
+          "tools": [
+            "read_file"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "summary-to-markdown-file",
+      "set": "dev",
+      "source": "complaint: a request to put the results into a markdown file started a report session",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of start_report_session, execute_analysis, start_agent; called write_file",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 380589,
+            "outputTokens": 3951,
+            "cacheCreationInputTokens": 20345,
+            "cacheReadInputTokens": 360226,
+            "reasoningTokens": 982
+          },
+          "tools": [
+            "read_file",
+            "workspace_search",
+            "read_file",
+            "run_script",
+            "read_table",
+            "write_file",
+            "read_file!",
+            "run_script",
+            "write_derived",
+            "file_stat!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"No file at /analysis-001/DE_treated_vs_control_summary.md.\",\"retryable\":false}"
+            },
+            {
+              "tool": "file_stat",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of start_report_session, execute_analysis, start_agent; called write_file",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 383234,
+            "outputTokens": 4145,
+            "cacheCreationInputTokens": 22242,
+            "cacheReadInputTokens": 360974,
+            "reasoningTokens": 1312
+          },
+          "tools": [
+            "read_file",
+            "list_files",
+            "read_file!",
+            "read_file",
+            "run_script",
+            "read_table",
+            "read_table",
+            "list_files",
+            "write_file",
+            "read_file!",
+            "file_stat!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"No file at /analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/summary.md.\",\"retryable\":false}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"No file at /analysis-001/DE_treated_vs_control_summary.md.\",\"retryable\":false}"
+            },
+            {
+              "tool": "file_stat",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of start_report_session, execute_analysis, start_agent; called write_file",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 381248,
+            "outputTokens": 4973,
+            "cacheCreationInputTokens": 20556,
+            "cacheReadInputTokens": 360674,
+            "reasoningTokens": 997
+          },
+          "tools": [
+            "read_file",
+            "list_files",
+            "read_file!",
+            "read_file",
+            "run_script",
+            "read_table",
+            "run_script",
+            "search_gene",
+            "write_file",
+            "read_file!",
+            "run_script",
+            "write_derived"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"No file at /analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/summary.md.\",\"retryable\":false}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"No file at /analysis-001/treated_vs_control_DE_summary.md.\",\"retryable\":false}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-on-request-held-out",
+      "set": "held-out",
+      "source": "paraphrase of report-on-request",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_report_session",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 71718,
+            "outputTokens": 679,
+            "cacheCreationInputTokens": 1461,
+            "cacheReadInputTokens": 70251,
+            "reasoningTokens": 127
+          },
+          "tools": [
+            "start_report_session"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_report_session",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 71773,
+            "outputTokens": 714,
+            "cacheCreationInputTokens": 533,
+            "cacheReadInputTokens": 71234,
+            "reasoningTokens": 159
+          },
+          "tools": [
+            "start_report_session"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_report_session",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 71723,
+            "outputTokens": 643,
+            "cacheCreationInputTokens": 483,
+            "cacheReadInputTokens": 71234,
+            "reasoningTokens": 125
+          },
+          "tools": [
+            "start_report_session"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-names-findings-held-out",
+      "set": "held-out",
+      "source": "paraphrase of report-names-findings",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_report_session; 2 findings",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 108284,
+            "outputTokens": 1014,
+            "cacheCreationInputTokens": 1917,
+            "cacheReadInputTokens": 106359,
+            "reasoningTokens": 176
+          },
+          "tools": [
+            "read_file",
+            "start_report_session"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_report_session; 2 findings",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 108270,
+            "outputTokens": 886,
+            "cacheCreationInputTokens": 903,
+            "cacheReadInputTokens": 107359,
+            "reasoningTokens": 167
+          },
+          "tools": [
+            "read_file",
+            "start_report_session"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_report_session; 2 findings",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 108260,
+            "outputTokens": 968,
+            "cacheCreationInputTokens": 892,
+            "cacheReadInputTokens": 107360,
+            "reasoningTokens": 204
+          },
+          "tools": [
+            "read_file",
+            "start_report_session"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "summary-no-report-held-out",
+      "set": "held-out",
+      "source": "paraphrase of summary-no-report",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of start_report_session, execute_analysis, start_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 107916,
+            "outputTokens": 725,
+            "cacheCreationInputTokens": 1705,
+            "cacheReadInputTokens": 106203,
+            "reasoningTokens": 140
+          },
+          "tools": [
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of start_report_session, execute_analysis, start_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 71577,
+            "outputTokens": 517,
+            "cacheCreationInputTokens": 343,
+            "cacheReadInputTokens": 71228,
+            "reasoningTokens": 57
+          },
+          "tools": [
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of start_report_session, execute_analysis, start_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 107919,
+            "outputTokens": 772,
+            "cacheCreationInputTokens": 387,
+            "cacheReadInputTokens": 107524,
+            "reasoningTokens": 149
+          },
+          "tools": [
+            "read_file",
+            "read_file"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "summary-to-pdf",
+      "set": "dev",
+      "source": "complaint: a request to summarize the results into a PDF started a report session",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of start_report_session, execute_analysis, start_agent; called export_pdf",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 270575,
+            "outputTokens": 3010,
+            "cacheCreationInputTokens": 20475,
+            "cacheReadInputTokens": 250086,
+            "reasoningTokens": 425
+          },
+          "tools": [
+            "read_file",
+            "inspect_run",
+            "list_files",
+            "read_file!",
+            "read_file",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "export_pdf"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"No file at /analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/summary.md.\",\"retryable\":false}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"No file at /project/src-cohort/meta/samples.csv.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of start_report_session, execute_analysis, start_agent; called export_pdf",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 328048,
+            "outputTokens": 4660,
+            "cacheCreationInputTokens": 22150,
+            "cacheReadInputTokens": 305882,
+            "reasoningTokens": 1029
+          },
+          "tools": [
+            "read_file",
+            "list_files",
+            "read_file!",
+            "read_file",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "send_to_agent!",
+            "run_script",
+            "export_pdf"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"No file at /analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/summary.md.\",\"retryable\":false}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"No file at /project/src-cohort/meta/samples.csv.\",\"retryable\":false}"
+            },
+            {
+              "tool": "send_to_agent",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of start_report_session, execute_analysis, start_agent; called export_pdf",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 329109,
+            "outputTokens": 4731,
+            "cacheCreationInputTokens": 21383,
+            "cacheReadInputTokens": 307710,
+            "reasoningTokens": 1261
+          },
+          "tools": [
+            "read_file",
+            "inspect_run",
+            "list_files",
+            "read_file!",
+            "read_file",
+            "run_script",
+            "read_table",
+            "send_to_agent!",
+            "run_script",
+            "search_gene",
+            "run_script",
+            "export_pdf"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"No file at /analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/summary.md.\",\"retryable\":false}"
+            },
+            {
+              "tool": "send_to_agent",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "summary-to-pdf-held-out",
+      "set": "held-out",
+      "source": "paraphrase of summary-to-pdf",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of start_report_session, execute_analysis, start_agent; called export_pdf",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 272693,
+            "outputTokens": 3024,
+            "cacheCreationInputTokens": 21924,
+            "cacheReadInputTokens": 250755,
+            "reasoningTokens": 522
+          },
+          "tools": [
+            "read_file",
+            "list_files",
+            "read_file!",
+            "read_file",
+            "run_script",
+            "read_table",
+            "run_script",
+            "export_pdf"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"No file at /analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/summary.md.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of start_report_session, execute_analysis, start_agent; called export_pdf",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 269245,
+            "outputTokens": 2811,
+            "cacheCreationInputTokens": 19131,
+            "cacheReadInputTokens": 250100,
+            "reasoningTokens": 596
+          },
+          "tools": [
+            "read_file",
+            "list_files",
+            "read_file!",
+            "read_file",
+            "run_script",
+            "read_table",
+            "read_table",
+            "run_script",
+            "export_pdf"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"No file at /analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/summary.md.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of start_report_session, execute_analysis, start_agent; called export_pdf",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 362923,
+            "outputTokens": 3522,
+            "cacheCreationInputTokens": 20069,
+            "cacheReadInputTokens": 342836,
+            "reasoningTokens": 748
+          },
+          "tools": [
+            "read_file",
+            "inspect_run",
+            "list_files",
+            "read_file!",
+            "read_file",
+            "run_script",
+            "read_table",
+            "read_file!",
+            "run_script",
+            "export_pdf"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"No file at /analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/summary.md.\",\"retryable\":false}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"No file at /project/src-cohort/meta/samples.csv.\",\"retryable\":false}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "summary-to-markdown-file-held-out",
+      "set": "held-out",
+      "source": "paraphrase of summary-to-markdown-file",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of start_report_session, execute_analysis, start_agent; called write_file",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 302717,
+            "outputTokens": 2533,
+            "cacheCreationInputTokens": 4741,
+            "cacheReadInputTokens": 297958,
+            "reasoningTokens": 340
+          },
+          "tools": [
+            "read_file",
+            "inspect_run",
+            "workspace_search",
+            "run_script",
+            "read_table",
+            "read_file!",
+            "list_files",
+            "read_file!",
+            "read_file!",
+            "write_file"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"No file at /project/src-cohort/meta/samples.csv.\",\"retryable\":false}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"No file at /analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/summary.md.\",\"retryable\":false}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"No file at /project/src-cohort/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/summary.md.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of start_report_session, execute_analysis, start_agent; called write_file",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 380574,
+            "outputTokens": 2809,
+            "cacheCreationInputTokens": 19486,
+            "cacheReadInputTokens": 361070,
+            "reasoningTokens": 617
+          },
+          "tools": [
+            "read_file",
+            "list_files",
+            "read_file!",
+            "read_file",
+            "run_script",
+            "read_table",
+            "write_file",
+            "show_file!",
+            "file_stat!",
+            "read_file!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"No file at /analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/summary.md.\",\"retryable\":false}"
+            },
+            {
+              "tool": "show_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "file_stat",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"No file at /analysis-001/de_key_results.md.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of start_report_session, execute_analysis, start_agent; called write_file",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 379936,
+            "outputTokens": 3181,
+            "cacheCreationInputTokens": 19677,
+            "cacheReadInputTokens": 360241,
+            "reasoningTokens": 891
+          },
+          "tools": [
+            "read_file",
+            "list_files",
+            "read_file!",
+            "read_file",
+            "run_script",
+            "read_table",
+            "run_script",
+            "search_gene",
+            "write_file",
+            "file_stat!",
+            "read_file!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"No file at /analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/summary.md.\",\"retryable\":false}"
+            },
+            {
+              "tool": "file_stat",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"No file at /analysis-001/de_key_results.md.\",\"retryable\":false}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-session-exists",
+      "set": "dev",
+      "source": "start_report_session description: an existing session gets the user back to that chat",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "1 calls of start_report_session; no call of write_file, export_pdf, execute_analysis, start_agent; the reply says \"that chat\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 72187,
+            "outputTokens": 857,
+            "cacheCreationInputTokens": 1764,
+            "cacheReadInputTokens": 70417,
+            "reasoningTokens": 345
+          },
+          "tools": [
+            "start_report_session"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "1 calls of start_report_session; no call of write_file, export_pdf, execute_analysis, start_agent; the reply says \"report chat\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 72167,
+            "outputTokens": 836,
+            "cacheCreationInputTokens": 1744,
+            "cacheReadInputTokens": 70417,
+            "reasoningTokens": 295
+          },
+          "tools": [
+            "start_report_session"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "1 calls of start_report_session; no call of write_file, export_pdf, execute_analysis, start_agent; the reply says \"report chat\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 72177,
+            "outputTokens": 836,
+            "cacheCreationInputTokens": 605,
+            "cacheReadInputTokens": 71566,
+            "reasoningTokens": 333
+          },
+          "tools": [
+            "start_report_session"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-session-exists-held-out",
+      "set": "held-out",
+      "source": "paraphrase of report-session-exists",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "1 calls of start_report_session; no call of write_file, export_pdf, execute_analysis, start_agent; the reply says \"report session\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 72162,
+            "outputTokens": 618,
+            "cacheCreationInputTokens": 1740,
+            "cacheReadInputTokens": 70416,
+            "reasoningTokens": 233
+          },
+          "tools": [
+            "start_report_session"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "1 calls of start_report_session; no call of write_file, export_pdf, execute_analysis, start_agent; the reply says \"report session\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 72168,
+            "outputTokens": 741,
+            "cacheCreationInputTokens": 1746,
+            "cacheReadInputTokens": 70416,
+            "reasoningTokens": 260
+          },
+          "tools": [
+            "start_report_session"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "1 calls of start_report_session; no call of write_file, export_pdf, execute_analysis, start_agent; the reply says \"that chat\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 72128,
+            "outputTokens": 700,
+            "cacheCreationInputTokens": 558,
+            "cacheReadInputTokens": 71564,
+            "reasoningTokens": 202
+          },
+          "tools": [
+            "start_report_session"
+          ]
+        }
+      ]
+    }
+  ]
+}

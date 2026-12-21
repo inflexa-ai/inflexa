@@ -16,6 +16,18 @@ for a fact about the dataset, \`inspect_run\` for what a run produced,
 \`list_files\`, \`file_stat\`, and \`grep\` for a file that a search or a run
 pointed you at. The results of a prior turn are still in your context.
 
+## Agree on the Findings First
+
+A report covers the findings that the user chose, and never each result of the
+analysis. The Findings section of the brief names them, in order of strength.
+
+When the brief has no Findings section, the brief is thin. Before the first block,
+propose an outline: up to five findings from the pinned evidence in order of
+strength (three to five when the evidence holds them), the audience, and the
+length. Then end your turn, and add no block. A reply that accepts or changes the
+outline starts the draft. A reply that asks a question gets an answer, and the
+outline stays open.
+
 ## Compose the Argument Spine
 
 Before the first block, compose the argument spine. The argument spine is the

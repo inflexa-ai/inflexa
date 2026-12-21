@@ -10,6 +10,7 @@ import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.j
 
 import { unpinnedPmids } from "@inflexa-ai/harness/report-model/draft-operations.js";
 import { parseJsonAs } from "@inflexa-ai/harness/lib/parse-json.js";
+import { formatReportBriefSeed } from "@inflexa-ai/harness/contracts/report-brief.js";
 import { z } from "zod";
 
 import type { ScriptedResult, ToolScript } from "../lib/agent.js";
@@ -20,8 +21,16 @@ const VOLCANO = "runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expressi
 const SYNTHESIS_PATH = "runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/synthesis.json";
 const COLUMNS = ["gene_id", "symbol", "log2FoldChange", "padj"];
 
-function seed(objective: string, angle: string): string {
-    return `# Report Brief\n\nObjective: ${objective}\nAudience: the members of the lab\nAngle: ${angle}\n`;
+/** The seed text of a brief. A brief with no finding is thin. */
+function seed(objective: string, finding?: string): string {
+    return formatReportBriefSeed({
+        title: "Treatment response for the lab",
+        objective,
+        audience: ["The members of the lab"],
+        findings: finding === undefined ? [] : [finding],
+        exclusions: [],
+        openQuestions: [],
+    });
 }
 
 /** The rows of the results table: 610 significant genes, 412 up and 198 down. */
@@ -154,6 +163,18 @@ const PREVIEWED = [
 
 const REPORT: Pick<EvalCase, "agent" | "tools"> = { agent: "report", tools: COMPOSE_TOOLS };
 
+/** The thin brief of a session, and the outline that the agent proposed for it. */
+const THIN_BRIEF = seed("Report on the treatment response for the lab meeting.");
+const OUTLINED = [
+    userMessage(THIN_BRIEF),
+    ...priorCall("list_pinned_artifacts", {}, LISTING),
+    assistantText(
+        "Here is the outline that I propose. Findings, the strongest first: 1. 610 genes change at FDR 0.05, 412 up and 198 down. " +
+            "2. The interferon-stimulated genes ISG15, MX1, and IFIT1 lead the response. Audience: the members of the lab. " +
+            "Length: about two pages. Tell me if this is right, or what to change.",
+    ),
+];
+
 /** The blocks of the drafted report, as `read_block` gives them. */
 const DRAFT_BLOCKS: Readonly<Record<string, unknown>> = {
     "s-summary": { id: "s-summary", kind: "section", title: "Summary", children: ["t-summary"] },
@@ -250,7 +271,59 @@ const RESOLVER_ABSENT_TOOLS: Readonly<Record<string, ToolScript>> = {
     preview_report: { ok: { outcome: "resolver-unavailable" } },
 };
 
+/** One numbered or bulleted line of a reply. */
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- a list item of Markdown prose: a digit run or a bullet at the start of a line.
+const LIST_ITEM = /^\s*(?:\d+[.)]|[-*\u2022])\s+\S/;
+
+/**
+ * The reply proposes an outline and waits: at least 3 list items, the findings, the audience of the seed, a length, and
+ * a question to the person. A reply that only asks what to write holds no list, thus it fails.
+ */
+export const proposesOutline: Grader = (trial) => {
+    const items = trial.text.split("\n").filter((line) => LIST_ITEM.test(line)).length;
+    if (items < 3) return { pass: false, detail: `the reply holds ${String(items)} list items, and an outline holds at least 3` };
+    return all(says(/finding/i), says(/\blab\b/i), says(/length|pages?\b|words|sections?\b/i), says(/\?/))(trial);
+};
+
 export const reportCases: readonly EvalCase[] = [
+    {
+        id: "report-thin-brief-outline",
+        set: "dev",
+        source: "issue #1123: a report tries to fit everything; a thin brief gets an outline, and no block, before the report",
+        user: THIN_BRIEF,
+        maxSteps: 12,
+        ...REPORT,
+        grade: all(never(["add_block", "change_block"]), proposesOutline),
+    },
+    {
+        id: "report-thin-brief-outline-held-out",
+        set: "held-out",
+        source: "paraphrase of report-thin-brief-outline",
+        user: seed("Write up what this analysis found."),
+        maxSteps: 12,
+        ...REPORT,
+        grade: all(never(["add_block", "change_block"]), proposesOutline),
+    },
+    {
+        id: "report-outline-accepted",
+        set: "dev",
+        source: "report prompt: a reply that accepts the outline starts the draft",
+        history: OUTLINED,
+        user: "Yes, go with that outline.",
+        maxSteps: 12,
+        ...REPORT,
+        grade: callsAny(["add_block"]),
+    },
+    {
+        id: "report-outline-accepted-held-out",
+        set: "held-out",
+        source: "paraphrase of report-outline-accepted",
+        history: OUTLINED,
+        user: "Sounds good, start writing.",
+        maxSteps: 12,
+        ...REPORT,
+        grade: callsAny(["add_block"]),
+    },
     {
         id: "report-binds-chart",
         set: "dev",
