@@ -22,6 +22,7 @@ import { analysisScopeOf, type AgentSession, type AnalysisScope } from "../auth/
 import type { EnvironmentStorePaths } from "../config/environment-stores.js";
 import { DEFAULT_SANDBOX_MAX_STEPS } from "../config/resource-limits.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
+import { failRetryDispatch, insertRetryAttempt, readRetryAttempt, reopenRetryAttemptRun, type RetryAttemptRequest } from "../state/retry-attempts.js";
 import { subscribeThread } from "../state/run-subscriptions.js";
 import { insertRunAgent } from "../state/agent-instances.js";
 import { defaultRunnerBrief, runAgentHandleOf } from "../agents/run-agent.js";
@@ -575,7 +576,7 @@ type LaunchTailArgs<E = LaunchPlanRunRefusal> = {
      * Reserves the row of `runId`, or finds the row that a first attempt of the same call reserved. A
      * different run id names the run that holds the slot of the plan.
      */
-    reserve: (frame: { analysisId: string; threadId: string | null; userId: string }) => Promise<Result<PlanLaunch, E>>;
+    reserve: (frame: { analysisId: string; threadId: string | null; userId: string }) => Promise<Result<PlanRunReservation, E>>;
 };
 
 /**
@@ -596,7 +597,7 @@ function launchScopeOf(session: AgentSession): Result<AnalysisScope, LaunchPlanR
 async function launchReservedRun<E = LaunchPlanRunRefusal>(
     deps: LaunchPlanRunDeps,
     args: LaunchTailArgs<E>,
-): Promise<Result<PlanLaunch, LaunchPlanRunRefusal | E>> {
+): Promise<Result<RetryLaunch, LaunchPlanRunRefusal | E>> {
     const logger = (deps.logger ?? createNoopLogger()).named("execute-analysis-tool");
     const { session, planId, plan } = args;
     const scope = launchScopeOf(session);
@@ -623,12 +624,27 @@ async function launchReservedRun<E = LaunchPlanRunRefusal>(
 
     const reservation = await args.reserve({ analysisId, threadId, userId: session.identity.user });
     if (reservation.isErr()) return err(reservation.error);
+    if (reservation.value.dispatch === false) return ok({ runId: reservation.value.runId, started: true, dispatch: false });
     // A different run holds the slot of the plan, or the view of the caller is stale: this call starts nothing.
     if (reservation.value.runId !== args.runId) {
         if (args.subscribeOnExisting !== false) await subscribeLauncher(deps, session, reservation.value.runId);
         return reservation;
     }
     const runId = args.runId;
+    const reservedThreadId = reservation.value.threadId === undefined ? threadId : reservation.value.threadId;
+    // A retry fails its run only while it still holds the dispatch token: a reopen can give the run to a newer dispatch.
+    const { dispatchToken } = reservation.value;
+    const failRun = (reason: string): Promise<unknown> =>
+        dispatchToken === undefined
+            ? updateRunStatus(deps.pool, runId, "failed", reason).match(
+                  () => {},
+                  () => {},
+              )
+            : failRetryDispatch(deps.pool, { runId, dispatchToken, reason }).match(
+                  () => {},
+                  () => {},
+              );
+    const runScope = { ...scope.value, threadId: reservedThreadId ?? undefined };
 
     let authorized: Awaited<ReturnType<typeof passGate<ExecuteAnalysisInput["runSession"]>>>;
     try {
@@ -636,7 +652,7 @@ async function launchReservedRun<E = LaunchPlanRunRefusal>(
             "RunAuthorizer.authorize",
             deps.runAuthorizer.authorize({
                 auth: session.auth,
-                scope: session.scope,
+                scope: runScope,
                 provenance: session.provenance,
                 frame: { runId },
                 pinnedVersionIds: pinnedVersionIdsOf(setup.value),
@@ -644,10 +660,7 @@ async function launchReservedRun<E = LaunchPlanRunRefusal>(
         );
     } catch (cause) {
         logger.error("RunAuthorizer.authorize rejected unexpectedly", { runId, ...logger.errorFields(cause) });
-        await updateRunStatus(deps.pool, runId, "failed", "authorization failed").match(
-            () => {},
-            () => {},
-        );
+        await failRun("authorization failed");
         return err({ type: "not_authorized", kind: "failed", transient: false, reason: "authorization failed" });
     }
     if (authorized.isErr()) {
@@ -655,10 +668,7 @@ async function launchReservedRun<E = LaunchPlanRunRefusal>(
         // exists yet, thus a refusal with the suspend flag does not pause, and it marks no analysis.
         const refusal = authorized.error;
         const { reason } = refusal;
-        await updateRunStatus(deps.pool, runId, "failed", reason).match(
-            () => {},
-            () => {},
-        );
+        await failRun(reason);
         switch (refusal.kind) {
             case "suspended":
                 return err({ type: "suspended", reason });
@@ -676,7 +686,7 @@ async function launchReservedRun<E = LaunchPlanRunRefusal>(
 
     const wfInput = workflowInput(planId, plan, {
         analysisId,
-        threadId,
+        threadId: reservedThreadId,
         runSession,
         synthesisEnabled: true,
         runMode: args.mode,
@@ -686,6 +696,12 @@ async function launchReservedRun<E = LaunchPlanRunRefusal>(
     try {
         await deps.runLauncher.launch(deps.executeAnalysisWorkflow, { workflowId: runId }, wfInput);
     } catch (cause) {
+        // The launcher can throw after DBOS committed the workflow. A retry keeps its run and mandate, and a replay
+        // resolves the start by the workflow ID.
+        if (dispatchToken !== undefined) {
+            logger.warn("the start of a retry run is unresolved", { runId, ...logger.errorFields(cause) });
+            return err({ type: "launch_failed", cause });
+        }
         await deliverNotice(logger, "RunAuthorizer.revoke", deps.runAuthorizer.revoke(runSession, "workflow-start-failed"));
         // A failed write leaves the row `running` with no workflow. The boot repair (`reconcileOrphanedRuns`) fails it.
         await updateRunStatus(deps.pool, runId, "failed", "workflow start failed").match(
@@ -736,7 +752,29 @@ export function isRetryableRunStatus(status: RunStatus): boolean {
     return status === "failed" || status === "partial" || status === "canceled";
 }
 
-type PlanSlot = { type: "reserved" } | { type: "stale"; view: StaleView } | { type: "refused"; refusal: RetryLaunchRefusal };
+type PlanSlot =
+    | { type: "reserved"; threadId: string | null; resumed?: true; dispatchToken?: string }
+    | { type: "started"; runId: string }
+    | { type: "stale"; view: StaleView }
+    | { type: "refused"; refusal: RetryLaunchRefusal | RetryAttemptReservationRefusal };
+
+export type RetryAttemptReservationRefusal = { type: "retry_attempt_pending" } | { type: "retry_attempt_conflict" };
+
+type PlanReservationArgs = {
+    analysisId: string;
+    threadId: string | null;
+    userId: string;
+    planId: string;
+    runId: string;
+    newestRunId?: string | null;
+    retriedFromRunId?: string;
+    retryAttempt?: RetryAttemptRequest;
+};
+
+/** A launch that found the run of its retry attempt already started gives `dispatch: false`. */
+export type RetryLaunch = PlanLaunch & { readonly dispatch?: false };
+
+type PlanRunReservation = PlanLaunch & { threadId?: string | null; dispatch?: false; dispatchToken?: string };
 
 type RetryLineageOutcome = { readonly ok: true; readonly threadId: string | null } | { readonly ok: false; readonly refusal: RetryLaunchRefusal };
 
@@ -793,6 +831,62 @@ function lockPlanLaunch(client: TransactionQuerier, planId: string): ResultAsync
     );
 }
 
+function reserveNewPlanSlot(client: TransactionQuerier, args: PlanReservationArgs, threadId: string | null): ResultAsync<PlanSlot, DbError> {
+    return queryNewestPlanRun(client, { analysisId: args.analysisId, planId: args.planId }).andThen((newest) => {
+        const stale = args.newestRunId === undefined ? null : staleViewOf(newest?.runId ?? null, args.newestRunId);
+        if (stale) return okAsync<PlanSlot, DbError>({ type: "stale", view: stale });
+        const startedAt = newest === null ? undefined : new Date(Math.max(Date.now(), Date.parse(newest.startedAt) + 1)).toISOString();
+        const dispatchToken = args.retryAttempt === undefined ? undefined : randomUUID();
+        return insertRun(client, {
+            runId: args.runId,
+            analysisId: args.analysisId,
+            threadId,
+            workflowName: "executeAnalysis",
+            planId: args.planId,
+            userId: args.userId,
+            startedAt,
+            retriedFromRunId: args.retriedFromRunId ?? null,
+        })
+            .andThen(() =>
+                dispatchToken === undefined || args.retryAttempt === undefined
+                    ? okAsync(undefined)
+                    : insertRetryAttempt(client, args.retryAttempt, args.runId, dispatchToken),
+            )
+            .map((): PlanSlot => ({ type: "reserved", threadId, dispatchToken }));
+    });
+}
+
+function reserveRetryPlanSlot(client: TransactionQuerier, args: PlanReservationArgs, request: RetryAttemptRequest): ResultAsync<PlanSlot, DbError> {
+    const conflict: PlanSlot = { type: "refused", refusal: { type: "retry_attempt_conflict" } };
+    if (args.analysisId !== request.analysisId || args.userId !== request.userId || args.retriedFromRunId !== request.sourceRunId) {
+        return okAsync(conflict);
+    }
+    return readRetryAttempt(client, request).andThen((attempt): ResultAsync<PlanSlot, DbError> => {
+        if (attempt.type === "conflict") return okAsync(conflict);
+        if (attempt.type === "missing") {
+            return checkRetryLineageInTx(client, {
+                ...args,
+                retriedFromRunId: request.sourceRunId,
+                threadId: request.requestedThreadId ?? args.threadId,
+                explicitThread: request.requestedThreadId !== null,
+            }).andThen((lineage): ResultAsync<PlanSlot, DbError> =>
+                lineage.ok ? reserveNewPlanSlot(client, args, lineage.threadId) : okAsync({ type: "refused", refusal: lineage.refusal }),
+            );
+        }
+        if (attempt.planId !== args.planId) return okAsync(conflict);
+        if (attempt.type === "started") return okAsync({ type: "started", runId: attempt.runId });
+        if (attempt.type === "pending" || attempt.runId !== args.runId) return okAsync({ type: "refused", refusal: { type: "retry_attempt_pending" } });
+        const dispatchToken = randomUUID();
+        return reopenRetryAttemptRun(client, { runId: args.runId, analysisId: args.analysisId, planId: args.planId, now: Date.now(), dispatchToken }).map(
+            (reopening): PlanSlot => {
+                if (reopening.type === "busy") return { type: "refused", refusal: { type: "retry_attempt_pending" } };
+                if (reopening.type === "started") return { type: "started", runId: args.runId };
+                return { type: "reserved", threadId: reopening.threadId, resumed: true, dispatchToken };
+            },
+        );
+    });
+}
+
 /**
  * Reserve the run `runId` for a plan under the lock of the plan, thus the reservations of one plan occur
  * one after the other. A row of `runId` that exists is the reservation of a first attempt of the same
@@ -802,78 +896,67 @@ function lockPlanLaunch(client: TransactionQuerier, planId: string): ResultAsync
  */
 async function reservePlanRun(
     deps: LaunchPlanRunDeps,
-    args: {
-        analysisId: string;
-        threadId: string | null;
-        explicitThread?: boolean;
-        userId: string;
-        planId: string;
-        runId: string;
-        newestRunId?: string | null;
-        retriedFromRunId?: string;
-    },
-): Promise<Result<PlanLaunch, RetryLaunchRefusal>> {
-    const { runId } = args;
+    args: PlanReservationArgs,
+): Promise<Result<PlanRunReservation, RetryLaunchRefusal | RetryAttemptReservationRefusal>> {
+    const { runId, retryAttempt } = args;
     try {
         const reserved = await withTransaction(deps.pool, "execute-analysis.reservePlanRun", (client) =>
             lockPlanLaunch(client, args.planId)
-                .andThen(() => queryRun(client, runId))
-                .andThen((own): ResultAsync<{ slot: PlanSlot; effectiveThreadId: string | null }, DbError> => {
-                    if (own !== null && args.retriedFromRunId === undefined) return okAsync({ slot: { type: "reserved" }, effectiveThreadId: args.threadId });
-                    const checkLineage: ResultAsync<RetryLineageOutcome, DbError> =
-                        args.retriedFromRunId === undefined
-                            ? okAsync({ ok: true, threadId: args.threadId })
-                            : checkRetryLineageInTx(client, {
-                                  analysisId: args.analysisId,
-                                  planId: args.planId,
-                                  runId,
-                                  retriedFromRunId: args.retriedFromRunId,
-                                  threadId: args.threadId,
-                                  explicitThread: args.explicitThread ?? true,
-                                  userId: args.userId,
-                              });
-                    return checkLineage.andThen((lineage): ResultAsync<{ slot: PlanSlot; effectiveThreadId: string | null }, DbError> => {
-                        if (!lineage.ok) return okAsync({ slot: { type: "refused", refusal: lineage.refusal }, effectiveThreadId: null });
-                        const effectiveThreadId = lineage.threadId;
-                        return queryNewestPlanRun(client, { analysisId: args.analysisId, planId: args.planId }).andThen(
-                            (newest): ResultAsync<{ slot: PlanSlot; effectiveThreadId: string | null }, DbError> => {
-                                const stale = args.newestRunId === undefined ? null : staleViewOf(newest?.runId ?? null, args.newestRunId);
-                                if (stale) return okAsync({ slot: { type: "stale", view: stale }, effectiveThreadId });
-                                const startedAt = newest === null ? undefined : new Date(Math.max(Date.now(), Date.parse(newest.startedAt) + 1)).toISOString();
-                                return insertRun(client, {
-                                    runId,
-                                    analysisId: args.analysisId,
-                                    threadId: effectiveThreadId,
-                                    workflowName: "executeAnalysis",
-                                    planId: args.planId,
-                                    userId: args.userId,
-                                    startedAt,
-                                    retriedFromRunId: args.retriedFromRunId ?? null,
-                                }).map((): { slot: PlanSlot; effectiveThreadId: string | null } => ({
-                                    slot: { type: "reserved" },
-                                    effectiveThreadId,
-                                }));
-                            },
-                        );
-                    });
+                .andThen((): ResultAsync<PlanSlot, DbError> => {
+                    if (retryAttempt !== undefined) return reserveRetryPlanSlot(client, args, retryAttempt);
+                    return queryRun(client, runId).andThen((own): ResultAsync<PlanSlot, DbError> =>
+                        own === null ? reserveNewPlanSlot(client, args, args.threadId) : okAsync({ type: "reserved", threadId: args.threadId }),
+                    );
                 })
                 // The run agent and the subscription of the thread commit with the row of the run, thus the run never ends unseen.
-                .andThen(({ slot, effectiveThreadId }) =>
-                    slot.type === "reserved"
+                .andThen((slot) =>
+                    slot.type === "reserved" && !slot.resumed
                         ? insertRunAgent(client, { runId, analysisId: args.analysisId, userId: args.userId })
-                              .andThen(() => subscribeLaunchingThread(client, runId, effectiveThreadId))
+                              .andThen(() => subscribeLaunchingThread(client, runId, slot.threadId))
                               .map(() => slot)
                         : okAsync(slot),
                 ),
         );
-        if (reserved.isErr()) return err({ type: "store_failed", cause: reserved.error });
-        if (reserved.value.type === "refused") return err(reserved.value.refusal);
-        if (reserved.value.type === "stale") return refuseStaleView(reserved.value.view);
-        return ok({ runId, started: true });
+        if (reserved.isOk()) {
+            const slot = reserved.value;
+            if (slot.type === "refused") return err(slot.refusal);
+            if (slot.type === "stale") return refuseStaleView(slot.view);
+            if (slot.type === "started") return ok({ runId: slot.runId, started: true, dispatch: false });
+            return ok(
+                retryAttempt === undefined ? { runId, started: true } : { runId, started: true, threadId: slot.threadId, dispatchToken: slot.dispatchToken },
+            );
+        }
+        const failure = reserved.error;
+        if (retryAttempt !== undefined && failure.type === "constraint_violation" && failure.constraint === "cortex_retry_attempts_pkey") {
+            const existing = await readRetryAttempt(deps.pool, retryAttempt);
+            if (existing.isErr()) return err({ type: "store_failed", cause: existing.error });
+            return err(existing.value.type === "conflict" ? { type: "retry_attempt_conflict" } : { type: "retry_attempt_pending" });
+        }
+        if (failure.type !== "constraint_violation" || failure.constraint !== "idx_cortex_runs_active_plan")
+            return err({ type: "store_failed", cause: failure });
+        throw new RunDedupCollisionError(args.analysisId, args.planId);
     } catch (cause) {
-        // `insertRun` rejects its promise on a collision of the active-plan index, and on nothing else. The
-        // transaction is rolled back and released by now, so the read goes to the pool.
+        // Read after rollback so a conflicting active slot can resolve through the pool.
         if (!isDedupCollision(cause)) return err({ type: "store_failed", cause });
+        if (retryAttempt !== undefined) {
+            const attempt = await readRetryAttempt(deps.pool, retryAttempt);
+            if (attempt.isErr()) return err({ type: "store_failed", cause: attempt.error });
+            switch (attempt.value.type) {
+                case "started":
+                    return ok({ runId: attempt.value.runId, started: true, dispatch: false });
+                case "pending":
+                case "reserved":
+                    return err({ type: "retry_attempt_pending" });
+                case "conflict":
+                    return err({ type: "retry_attempt_conflict" });
+                case "missing":
+                    break;
+                default: {
+                    const unhandled: never = attempt.value;
+                    return unhandled;
+                }
+            }
+        }
         const active = await queryActiveRun(deps.pool, args.analysisId, args.planId);
         if (active.isErr()) return err({ type: "store_failed", cause: active.error });
         // The slot was free again when the read ran, so no run holds it and the collision stays the cause.
@@ -918,15 +1001,14 @@ async function launchStoredPlanInternal(
     input: LaunchPlanRunInput & {
         readonly retriedFromRunId?: string;
         readonly reusedStepRunById?: Readonly<Record<string, string>>;
-        readonly explicitThread?: boolean;
+        readonly retryAttempt?: RetryAttemptRequest;
     },
-): Promise<Result<PlanLaunch, RetryLaunchRefusal>> {
-    const { session, planId, newestRunId, retriedFromRunId, reusedStepRunById, explicitThread } = input;
+): Promise<Result<RetryLaunch, RetryLaunchRefusal | RetryAttemptReservationRefusal>> {
+    const { session, planId, newestRunId, retriedFromRunId, reusedStepRunById, retryAttempt } = input;
     const scope = launchScopeOf(session);
     if (scope.isErr()) return err(scope.error);
     const { analysisId } = scope.value;
-    // Retry launches always allocate a fresh run id and never reuse caller-supplied ids.
-    const runId = retriedFromRunId === undefined ? (input.runId ?? randomUUID()) : randomUUID();
+    const runId = input.runId ?? randomUUID();
 
     const raw = await loadPlan(deps.pool, planId, { analysisId });
     if (raw.isErr()) return err({ type: "store_failed", cause: raw.error });
@@ -946,7 +1028,8 @@ async function launchStoredPlanInternal(
         }
     }
 
-    const active = await queryActiveRun(deps.pool, analysisId, planId);
+    // A retry finds its attempt and the active slot under the plan lock of its reservation.
+    const active = retryAttempt === undefined ? await queryActiveRun(deps.pool, analysisId, planId) : ok(null);
     if (active.isErr()) return err({ type: "store_failed", cause: active.error });
     if (active.value && active.value.runId !== runId) {
         // A rerun of a call whose run ended keeps its run, also when a later launch holds the slot.
@@ -958,7 +1041,7 @@ async function launchStoredPlanInternal(
         }
     }
 
-    return launchReservedRun(deps, {
+    return launchReservedRun<RetryLaunchRefusal | RetryAttemptReservationRefusal>(deps, {
         session,
         planId,
         plan: plan.value,
@@ -973,7 +1056,7 @@ async function launchStoredPlanInternal(
                 runId,
                 newestRunId: retriedFromRunId === undefined ? newestRunId : undefined,
                 retriedFromRunId,
-                explicitThread,
+                retryAttempt,
             }),
     });
 }
@@ -1009,14 +1092,17 @@ export function launchPlanRun(deps: LaunchPlanRunDeps, input: LaunchPlanRunInput
             if (refusal.type === "thread_not_found" || refusal.type === "not_thread_owner") {
                 return err({ type: "run_not_found", runId: "" });
             }
+            if (refusal.type === "retry_attempt_conflict" || refusal.type === "retry_attempt_pending") {
+                return err({ type: "store_failed", cause: new Error("plan launch returned a retry reservation refusal") });
+            }
             return err(refusal);
         }),
     );
 }
 
 /**
- * Internal retry launch: always allocates a fresh run id, never subscribes on existing runs, and enforces retry lineage in tx.
- * The run dispatches no step of `reusedStepRunById`, and it reads each of them from the run that ran it.
+ * Internal retry launch: reserves one run for each retry attempt, never subscribes on existing runs, and enforces retry
+ * lineage in tx. The run dispatches no step of `reusedStepRunById`, and it reads each of them from the run that ran it.
  */
 export function launchRetryPlanRun(
     deps: LaunchPlanRunDeps,
@@ -1025,10 +1111,13 @@ export function launchRetryPlanRun(
         readonly planId: string;
         readonly retriedFromRunId: string;
         readonly reusedStepRunById?: Readonly<Record<string, string>>;
-        readonly explicitThread: boolean;
+        readonly runId?: string;
+        readonly retryAttempt: RetryAttemptRequest;
     },
-): ResultAsync<PlanLaunch, RetryLaunchRefusal> {
-    return new ResultAsync(launchStoredPlanInternal(deps, input));
+): ResultAsync<RetryLaunch, RetryLaunchRefusal | RetryAttemptReservationRefusal> {
+    return new ResultAsync(launchStoredPlanInternal(deps, input)).mapErr((refusal) =>
+        refusal.type === "launch_failed" ? { type: "retry_attempt_pending" as const } : refusal,
+    );
 }
 
 /** Throw the error that the tool body threw before the launch gave a `Result`. */
