@@ -1187,6 +1187,36 @@ describe("GET {A}/run/:runId/synthesis", () => {
         expect(await jsonBody(response)).toEqual({ status: "produced", reason: null, synthesis: null });
     });
 
+    test("a retry joins the read in flight, and a request after its end reads again", async () => {
+        const analysisId = seedAnalysis();
+        let reads = 0;
+        let release: (value: typeof part) => void = () => undefined;
+        const app = appWith({
+            getRun: () => okAsync(runRow({ runId: "r1", analysisId, synthesisStatus: "produced" })),
+            readSynthesis: () => {
+                reads += 1;
+                return new Promise((resolve) => {
+                    release = resolve;
+                });
+            },
+        });
+        const url = `/api/v1/analyses/${analysisId}/run/r1/synthesis`;
+        const first = app.request(url);
+        await Promise.sleep(10);
+        const retries = [app.request(url), app.request(url)];
+        await Promise.sleep(10);
+        expect(reads).toBe(1);
+        release(part);
+        for (const response of await Promise.all([first, ...retries])) {
+            expect(await jsonBody(response)).toEqual({ status: "produced", reason: null, synthesis: part });
+        }
+        const later = app.request(url);
+        await Promise.sleep(10);
+        expect(reads).toBe(2);
+        release(part);
+        expect((await later).status).toBe(200);
+    });
+
     test("404 `not_found` for a run of a different analysis, and for an unknown run", async () => {
         const foreign = appWith({ getRun: () => okAsync(runRow({ runId: "r1", analysisId: "a2" })) });
         const response = await foreign.request("/api/v1/analyses/a1/run/r1/synthesis");

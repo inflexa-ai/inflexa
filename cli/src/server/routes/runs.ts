@@ -261,6 +261,17 @@ const answerRunAskBody: z.ZodType<AnswerRunAskBody> = z.discriminatedUnion("kind
  */
 export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunRoutesOpts<R>): Hono<ServerEnv<R>> {
     const routes = new Hono<ServerEnv<R>>();
+    // The synthesis read of each run that is in flight. A read that a hung mount holds keeps its pool thread whatever
+    // the request does, thus a client that tries again after its deadline joins this read and adds none.
+    const synthesisReads = new Map<string, Promise<RunSynthesisPart | null>>();
+    function readSynthesisOnce(analysisId: string, runId: string): Promise<RunSynthesisPart | null> {
+        const key = `${analysisId}\0${runId}`;
+        const pending = synthesisReads.get(key);
+        if (pending !== undefined) return pending;
+        const read = opts.readSynthesis(analysisId, runId).finally(() => synthesisReads.delete(key));
+        synthesisReads.set(key, read);
+        return read;
+    }
     const runtimeGate = requireRuntime(boot);
 
     routes.get("/runs", runtimeGate, async (c) => {
@@ -400,7 +411,7 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         // The run row is the authority on whether a synthesis exists. A record on disk from a synthesis that
         // later failed, or from a run with no recorded outcome, must not show as one.
         const { synthesisStatus: status, synthesisReason: reason } = row.value;
-        const synthesis = status === "produced" ? await opts.readSynthesis(analysisId, runId) : null;
+        const synthesis = status === "produced" ? await readSynthesisOnce(analysisId, runId) : null;
         if (status === "produced" && synthesis === null) {
             getLogger("server").warn({ analysisId, runId }, "the run recorded a produced synthesis, but its record could not be read");
         }
