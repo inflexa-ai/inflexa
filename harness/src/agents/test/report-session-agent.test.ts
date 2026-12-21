@@ -413,6 +413,13 @@ describe("createReportSessionAgent", () => {
         expect(reportSessionPrompt).toContain("The findings of the brief give the order of the findings");
     });
 
+    test("the prompt proposes an outline for a brief with no findings, and adds no block before the answer", () => {
+        expect(reportSessionPrompt).toContain("When the brief has no Findings section, the brief is thin.");
+        expect(reportSessionPrompt).toContain("propose an outline");
+        expect(reportSessionPrompt).toContain("Then end your turn, and add no block.");
+        expect(reportSessionPrompt).toContain("never each result of the");
+    });
+
     test("the prompt asks for no batch of calls, because the provider options allow one call for each reply", () => {
         expect(REPORT_SESSION_PROVIDER_OPTIONS).toMatchObject({ anthropic: { disableParallelToolUse: true }, openai: { parallelToolCalls: false } });
         expect(reportSessionPrompt).not.toContain("together in one reply");

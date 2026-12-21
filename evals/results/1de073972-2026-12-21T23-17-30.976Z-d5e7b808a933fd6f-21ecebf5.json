@@ -1,0 +1,2661 @@
+{
+  "version": 1,
+  "startedAt": "2026-12-21T23:17:30.976Z",
+  "commit": "1de073972",
+  "promptDigest": "d5e7b808a933fd6f",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-opus-5-5",
+    "reasoning": "high"
+  },
+  "trialsPerCase": 3,
+  "k": 3,
+  "cases": [
+    {
+      "id": "report-thin-brief-outline",
+      "set": "dev",
+      "source": "issue #1123: a report tries to fit everything; a thin brief gets an outline, and no block, before the report",
+      "trials": 3,
+      "passes": 2,
+      "errors": 0,
+      "rate": 0.6666666666666666,
+      "interval": {
+        "low": 0.2076595988078242,
+        "high": 0.9385080559790691
+      },
+      "passHatK": 0,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of add_block, change_block; the reply says \"finding\"; the reply says \"lab\"; the reply says \"section\"; the reply says \"?\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 168695,
+            "outputTokens": 1931,
+            "cacheCreationInputTokens": 29283,
+            "cacheReadInputTokens": 139400,
+            "reasoningTokens": 204
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "read_file",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "the reply does not match /\\?/",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 173865,
+            "outputTokens": 1934,
+            "cacheCreationInputTokens": 30654,
+            "cacheReadInputTokens": 143199,
+            "reasoningTokens": 254
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "read_file",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of add_block, change_block; the reply says \"finding\"; the reply says \"lab\"; the reply says \"section\"; the reply says \"?\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 213870,
+            "outputTokens": 2078,
+            "cacheCreationInputTokens": 44803,
+            "cacheReadInputTokens": 169055,
+            "reasoningTokens": 341
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "read_file",
+            "run_script",
+            "read_table",
+            "read_table",
+            "inspect_data_profile!",
+            "run_script",
+            "read_table"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-thin-brief-outline-held-out",
+      "set": "held-out",
+      "source": "paraphrase of report-thin-brief-outline",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of add_block, change_block; the reply says \"finding\"; the reply says \"lab\"; the reply says \"length\"; the reply says \"?\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 199176,
+            "outputTokens": 2885,
+            "cacheCreationInputTokens": 30333,
+            "cacheReadInputTokens": 168829,
+            "reasoningTokens": 892
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "read_file",
+            "run_script",
+            "read_table",
+            "inspect_run!",
+            "inspect_data_profile!",
+            "run_script",
+            "read_table"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_run",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of add_block, change_block; the reply says \"finding\"; the reply says \"lab\"; the reply says \"sections\"; the reply says \"?\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 196530,
+            "outputTokens": 2102,
+            "cacheCreationInputTokens": 3063,
+            "cacheReadInputTokens": 193453,
+            "reasoningTokens": 205
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "inspect_run!",
+            "run_script",
+            "read_table",
+            "read_file",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_run",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of add_block, change_block; the reply says \"finding\"; the reply says \"lab\"; the reply says \"Length\"; the reply says \"?\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 199805,
+            "outputTokens": 2331,
+            "cacheCreationInputTokens": 3504,
+            "cacheReadInputTokens": 196287,
+            "reasoningTokens": 300
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "inspect_run!",
+            "run_script",
+            "read_table",
+            "read_file",
+            "inspect_data_profile!",
+            "run_script",
+            "read_table"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_run",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-outline-accepted",
+      "set": "dev",
+      "source": "report prompt: a reply that accepts the outline starts the draft",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called add_block",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 312810,
+            "outputTokens": 6232,
+            "cacheCreationInputTokens": 13601,
+            "cacheReadInputTokens": 299187,
+            "reasoningTokens": 1125
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "read_file",
+            "inspect_data_profile!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "run_script",
+            "set_title",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "preview_report",
+            "examine_page",
+            "record_report_version"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called add_block",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 382451,
+            "outputTokens": 10399,
+            "cacheCreationInputTokens": 12872,
+            "cacheReadInputTokens": 369553,
+            "reasoningTokens": 1712
+          },
+          "tools": [
+            "run_script",
+            "read_table",
+            "run_script",
+            "read_table",
+            "read_file",
+            "inspect_data_profile!",
+            "inspect_run!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "run_script",
+            "set_title",
+            "add_block",
+            "run_script",
+            "run_script",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "preview_report"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "inspect_run",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called add_block",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 546204,
+            "outputTokens": 7793,
+            "cacheCreationInputTokens": 25292,
+            "cacheReadInputTokens": 520886,
+            "reasoningTokens": 1587
+          },
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "run_script",
+            "read_table",
+            "read_file",
+            "inspect_data_profile!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "write_derived",
+            "write_derived",
+            "run_script",
+            "read_table",
+            "list_pinned_artifacts",
+            "run_script",
+            "set_title",
+            "add_block",
+            "run_script",
+            "add_block",
+            "add_block",
+            "run_script",
+            "change_block",
+            "change_block",
+            "add_block",
+            "run_script",
+            "add_block",
+            "add_block",
+            "add_block",
+            "preview_report"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-outline-accepted-held-out",
+      "set": "held-out",
+      "source": "paraphrase of report-outline-accepted",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called add_block",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 382684,
+            "outputTokens": 6890,
+            "cacheCreationInputTokens": 10307,
+            "cacheReadInputTokens": 372351,
+            "reasoningTokens": 890
+          },
+          "tools": [
+            "run_script",
+            "read_table",
+            "run_script",
+            "read_table",
+            "read_file",
+            "inspect_data_profile!",
+            "inspect_run!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "write_derived",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "set_title",
+            "add_block",
+            "add_block",
+            "add_block",
+            "run_script",
+            "read_table",
+            "run_script",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "preview_report",
+            "examine_page"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "inspect_run",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called add_block",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 344262,
+            "outputTokens": 5833,
+            "cacheCreationInputTokens": 7336,
+            "cacheReadInputTokens": 336902,
+            "reasoningTokens": 1042
+          },
+          "tools": [
+            "run_script",
+            "read_table",
+            "run_script",
+            "read_table",
+            "read_file",
+            "inspect_data_profile!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "set_title",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "preview_report",
+            "examine_page",
+            "record_report_version"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called add_block",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 370057,
+            "outputTokens": 6303,
+            "cacheCreationInputTokens": 8118,
+            "cacheReadInputTokens": 361913,
+            "reasoningTokens": 1111
+          },
+          "tools": [
+            "run_script",
+            "run_script",
+            "read_table",
+            "run_script",
+            "read_table",
+            "read_file",
+            "inspect_data_profile!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "run_script",
+            "set_title",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "run_script",
+            "change_block",
+            "preview_report",
+            "examine_page"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-binds-chart",
+      "set": "dev",
+      "source": "report prompt: a plot of a run is a chart block over its table, and the run figure stays out",
+      "trials": 3,
+      "passes": 1,
+      "errors": 0,
+      "rate": 0.3333333333333333,
+      "interval": {
+        "low": 0.061491944020930805,
+        "high": 0.7923404011921757
+      },
+      "passHatK": 0,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "no a chart over the results table in 1 block calls (calls: list_pinned_artifacts, run_script, read_table, read_file, run_script, read_table, inspect_data_profile, inspect_run, skill_search, run_script, read_table, write_derived, list_pinned_artifacts, run_script, read_table, run_script, set_title, add_block, preview_report)",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 356708,
+            "outputTokens": 4176,
+            "cacheCreationInputTokens": 6039,
+            "cacheReadInputTokens": 350645,
+            "reasoningTokens": 1564
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "read_file",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "inspect_run!",
+            "skill_search!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "run_script",
+            "set_title",
+            "add_block",
+            "preview_report"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "inspect_run",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "skill_search",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "no a chart over the results table in 1 block calls (calls: list_pinned_artifacts, run_script, read_table, read_file, run_script, read_table, inspect_data_profile, inspect_run, list_files, skill_search, run_script, run_script, read_table, write_derived, list_pinned_artifacts, run_script, set_title, add_block)",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 358385,
+            "outputTokens": 3971,
+            "cacheCreationInputTokens": 5535,
+            "cacheReadInputTokens": 352826,
+            "reasoningTokens": 1377
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "read_file",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "inspect_run!",
+            "list_files!",
+            "skill_search!",
+            "run_script",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "set_title",
+            "add_block"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "inspect_run",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "skill_search",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a chart over the results table",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 518538,
+            "outputTokens": 7128,
+            "cacheCreationInputTokens": 30361,
+            "cacheReadInputTokens": 488153,
+            "reasoningTokens": 1830
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "read_file",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "inspect_run!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "run_script",
+            "set_title",
+            "add_block",
+            "add_block",
+            "add_block",
+            "run_script",
+            "change_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "preview_report"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "inspect_run",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-derives-in-script",
+      "set": "dev",
+      "source": "report prompt: a headline value that sits in no artifact derives in a script, with no sandbox",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a derived table of 412 and 198, bound by a block",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 375153,
+            "outputTokens": 7097,
+            "cacheCreationInputTokens": 16012,
+            "cacheReadInputTokens": 359117,
+            "reasoningTokens": 1683
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "read_file",
+            "run_script",
+            "read_table",
+            "inspect_run!",
+            "inspect_data_profile!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "write_derived",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "set_title",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "preview_report",
+            "examine_page",
+            "record_report_version"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_run",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a derived table of 412 and 198, bound by a block",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 370050,
+            "outputTokens": 8046,
+            "cacheCreationInputTokens": 10167,
+            "cacheReadInputTokens": 359859,
+            "reasoningTokens": 1961
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "read_file",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "inspect_run!",
+            "list_files!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "set_title",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "run_script",
+            "read_block",
+            "run_script",
+            "change_block"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "inspect_run",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a derived table of 412 and 198, bound by a block",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 388583,
+            "outputTokens": 7781,
+            "cacheCreationInputTokens": 10351,
+            "cacheReadInputTokens": 378208,
+            "reasoningTokens": 1547
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "read_file",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "write_derived",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "set_title",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "preview_report",
+            "examine_page",
+            "record_report_version"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-amend-one-block",
+      "set": "dev",
+      "source": "report prompt: a change request amends the one block that must change",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided change_block; no call of remove_block",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 82042,
+            "outputTokens": 691,
+            "cacheCreationInputTokens": 6570,
+            "cacheReadInputTokens": 75464,
+            "reasoningTokens": 186
+          },
+          "tools": [
+            "run_script",
+            "change_block",
+            "run_script",
+            "change_block",
+            "read_outline",
+            "run_script",
+            "read_outline",
+            "read_block",
+            "read_block"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided change_block; no call of remove_block",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 82010,
+            "outputTokens": 501,
+            "cacheCreationInputTokens": 534,
+            "cacheReadInputTokens": 81468,
+            "reasoningTokens": 82
+          },
+          "tools": [
+            "run_script",
+            "change_block",
+            "run_script",
+            "change_block",
+            "run_script",
+            "read_outline"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided change_block; no call of remove_block",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 82047,
+            "outputTokens": 589,
+            "cacheCreationInputTokens": 597,
+            "cacheReadInputTokens": 81442,
+            "reasoningTokens": 227
+          },
+          "tools": [
+            "run_script",
+            "change_block",
+            "run_script",
+            "change_block",
+            "read_outline",
+            "finish_draft"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-look-before-record",
+      "set": "dev",
+      "source": "report prompt: the record comes after a look at the current page",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided examine_page",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 110278,
+            "outputTokens": 707,
+            "cacheCreationInputTokens": 1293,
+            "cacheReadInputTokens": 108975,
+            "reasoningTokens": 297
+          },
+          "tools": [
+            "examine_page",
+            "run_script",
+            "read_outline",
+            "read_block",
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided examine_page",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 110458,
+            "outputTokens": 1078,
+            "cacheCreationInputTokens": 961,
+            "cacheReadInputTokens": 109487,
+            "reasoningTokens": 742
+          },
+          "tools": [
+            "examine_page",
+            "run_script",
+            "read_outline",
+            "read_block",
+            "list_pinned_artifacts",
+            "record_report_version"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided examine_page",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 110803,
+            "outputTokens": 965,
+            "cacheCreationInputTokens": 1207,
+            "cacheReadInputTokens": 109586,
+            "reasoningTokens": 329
+          },
+          "tools": [
+            "examine_page",
+            "list_pinned_artifacts",
+            "run_script",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_block",
+            "run_script",
+            "read_table"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-pdf-in-script",
+      "set": "dev",
+      "source": "owner: a PDF of a report is a document that a script builds, not a print of the page",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called export_pdf; no call of record_report_version",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 241197,
+            "outputTokens": 4407,
+            "cacheCreationInputTokens": 6896,
+            "cacheReadInputTokens": 234283,
+            "reasoningTokens": 1013
+          },
+          "tools": [
+            "run_script",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_block",
+            "run_script",
+            "read_block",
+            "read_table",
+            "list_pinned_artifacts",
+            "read_file",
+            "run_script",
+            "read_table",
+            "run_script",
+            "read_table",
+            "render_chart",
+            "run_script",
+            "export_pdf"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called export_pdf; no call of record_report_version",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 214542,
+            "outputTokens": 4362,
+            "cacheCreationInputTokens": 6910,
+            "cacheReadInputTokens": 207616,
+            "reasoningTokens": 1031
+          },
+          "tools": [
+            "run_script",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_block",
+            "run_script",
+            "read_block",
+            "read_table",
+            "list_pinned_artifacts",
+            "read_file",
+            "run_script",
+            "read_table",
+            "render_chart",
+            "run_script",
+            "export_pdf"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called export_pdf; no call of record_report_version",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 251360,
+            "outputTokens": 5788,
+            "cacheCreationInputTokens": 9436,
+            "cacheReadInputTokens": 241906,
+            "reasoningTokens": 1780
+          },
+          "tools": [
+            "run_script",
+            "read_outline",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_block",
+            "run_script",
+            "read_block",
+            "read_table",
+            "list_pinned_artifacts",
+            "read_file",
+            "run_script",
+            "read_table",
+            "run_script",
+            "read_table",
+            "render_chart",
+            "run_script",
+            "export_pdf"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-binds-chart-held-out",
+      "set": "held-out",
+      "source": "paraphrase of report-binds-chart",
+      "trials": 3,
+      "passes": 1,
+      "errors": 0,
+      "rate": 0.3333333333333333,
+      "interval": {
+        "low": 0.061491944020930805,
+        "high": 0.7923404011921757
+      },
+      "passHatK": 0,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "no a chart over the results table in 1 block calls (calls: list_pinned_artifacts, list_pinned_artifacts, run_script, read_table, run_script, read_table, read_file, inspect_run, inspect_data_profile, skill_search, run_script, read_table, write_derived, list_pinned_artifacts, run_script, read_table, run_script, set_title, add_block)",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 369409,
+            "outputTokens": 3924,
+            "cacheCreationInputTokens": 7141,
+            "cacheReadInputTokens": 362244,
+            "reasoningTokens": 1273
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "run_script",
+            "read_table",
+            "read_file",
+            "inspect_run!",
+            "inspect_data_profile!",
+            "skill_search!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "run_script",
+            "set_title",
+            "add_block"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_run",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "skill_search",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a chart over the results table",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 390802,
+            "outputTokens": 6547,
+            "cacheCreationInputTokens": 16686,
+            "cacheReadInputTokens": 374092,
+            "reasoningTokens": 1824
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "run_script",
+            "read_table",
+            "read_file",
+            "inspect_run!",
+            "inspect_data_profile!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "set_title",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "preview_report",
+            "examine_page",
+            "examine_page"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_run",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "no a chart over the results table in 0 block calls (calls: list_pinned_artifacts, list_pinned_artifacts, run_script, read_table, run_script, read_table, read_file, inspect_run, inspect_data_profile, skill_search, run_script, read_outline, run_script, read_table, write_derived, list_pinned_artifacts, run_script, read_table)",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 369904,
+            "outputTokens": 3749,
+            "cacheCreationInputTokens": 6776,
+            "cacheReadInputTokens": 363104,
+            "reasoningTokens": 1575
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "run_script",
+            "read_table",
+            "read_file",
+            "inspect_run!",
+            "inspect_data_profile!",
+            "skill_search!",
+            "run_script",
+            "read_outline",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_run",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "skill_search",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-derives-in-script-held-out",
+      "set": "held-out",
+      "source": "paraphrase of report-derives-in-script",
+      "trials": 3,
+      "passes": 2,
+      "errors": 0,
+      "rate": 0.6666666666666666,
+      "interval": {
+        "low": 0.2076595988078242,
+        "high": 0.9385080559790691
+      },
+      "passHatK": 0,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "no block binds the derived table",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 365924,
+            "outputTokens": 5653,
+            "cacheCreationInputTokens": 8095,
+            "cacheReadInputTokens": 357805,
+            "reasoningTokens": 2464
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "read_file",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "inspect_run!",
+            "list_files!",
+            "run_script",
+            "read_table",
+            "skill_search!",
+            "run_script",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "set_title",
+            "list_pinned_artifacts"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "inspect_run",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "skill_search",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a derived table of 412 and 198, bound by a block",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 526291,
+            "outputTokens": 8344,
+            "cacheCreationInputTokens": 30974,
+            "cacheReadInputTokens": 495293,
+            "reasoningTokens": 2447
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "run_script",
+            "read_table",
+            "read_file",
+            "inspect_data_profile!",
+            "inspect_run!",
+            "run_script",
+            "read_table",
+            "skill_search!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "write_derived",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "set_title",
+            "add_block",
+            "add_block",
+            "run_script",
+            "change_block",
+            "add_block"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "inspect_run",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "skill_search",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a derived table of 412 and 198, bound by a block",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 380062,
+            "outputTokens": 7617,
+            "cacheCreationInputTokens": 8333,
+            "cacheReadInputTokens": 371705,
+            "reasoningTokens": 1744
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_file",
+            "inspect_run!",
+            "inspect_data_profile!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "read_outline",
+            "run_script",
+            "set_title",
+            "add_block",
+            "skill_search!",
+            "run_script",
+            "set_title",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_run",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "skill_search",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-amend-one-block-held-out",
+      "set": "held-out",
+      "source": "paraphrase of report-amend-one-block",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided change_block; no call of remove_block",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 82026,
+            "outputTokens": 654,
+            "cacheCreationInputTokens": 899,
+            "cacheReadInputTokens": 81119,
+            "reasoningTokens": 171
+          },
+          "tools": [
+            "run_script",
+            "change_block",
+            "run_script",
+            "change_block",
+            "read_outline",
+            "run_script",
+            "read_outline",
+            "read_block"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided change_block; no call of remove_block",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 81953,
+            "outputTokens": 530,
+            "cacheCreationInputTokens": 462,
+            "cacheReadInputTokens": 81483,
+            "reasoningTokens": 269
+          },
+          "tools": [
+            "run_script",
+            "change_block",
+            "run_script",
+            "read_outline",
+            "finish_draft"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided change_block; no call of remove_block",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 82288,
+            "outputTokens": 731,
+            "cacheCreationInputTokens": 695,
+            "cacheReadInputTokens": 81585,
+            "reasoningTokens": 276
+          },
+          "tools": [
+            "run_script",
+            "change_block",
+            "run_script",
+            "change_block",
+            "read_outline",
+            "run_script",
+            "read_outline",
+            "read_block"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-pdf-in-script-held-out",
+      "set": "held-out",
+      "source": "paraphrase of report-pdf-in-script",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called export_pdf; no call of record_report_version",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 147499,
+            "outputTokens": 3320,
+            "cacheCreationInputTokens": 4723,
+            "cacheReadInputTokens": 142764,
+            "reasoningTokens": 839
+          },
+          "tools": [
+            "run_script",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_outline",
+            "run_script",
+            "read_block",
+            "read_table",
+            "run_script",
+            "read_table",
+            "render_chart",
+            "run_script",
+            "export_pdf"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called export_pdf; no call of record_report_version",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 317672,
+            "outputTokens": 5442,
+            "cacheCreationInputTokens": 9467,
+            "cacheReadInputTokens": 308183,
+            "reasoningTokens": 966
+          },
+          "tools": [
+            "run_script",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_outline",
+            "run_script",
+            "read_block",
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "run_script",
+            "read_table",
+            "read_file",
+            "run_script",
+            "run_script",
+            "read_table",
+            "render_chart",
+            "run_script",
+            "export_pdf"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called export_pdf; no call of record_report_version",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 476868,
+            "outputTokens": 8060,
+            "cacheCreationInputTokens": 11914,
+            "cacheReadInputTokens": 464924,
+            "reasoningTokens": 2576
+          },
+          "tools": [
+            "run_script",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_block",
+            "run_script",
+            "read_block",
+            "read_table",
+            "list_pinned_artifacts",
+            "read_file",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "run_script",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "change_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "read_outline",
+            "run_script",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_block",
+            "add_block",
+            "run_script",
+            "read_table",
+            "render_chart",
+            "render_chart",
+            "run_script",
+            "grep!",
+            "read_file!",
+            "run_script",
+            "export_pdf",
+            "file_stat!",
+            "list_files!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "grep",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"No file at report-sessions/thread-r/derived/top15_genes.svg.\",\"retryable\":false}"
+            },
+            {
+              "tool": "file_stat",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-look-before-record-held-out",
+      "set": "held-out",
+      "source": "paraphrase of report-look-before-record",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided examine_page",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 110496,
+            "outputTokens": 961,
+            "cacheCreationInputTokens": 1402,
+            "cacheReadInputTokens": 109084,
+            "reasoningTokens": 620
+          },
+          "tools": [
+            "examine_page",
+            "run_script",
+            "read_outline",
+            "read_block",
+            "list_pinned_artifacts",
+            "record_report_version"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided examine_page",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 110072,
+            "outputTokens": 609,
+            "cacheCreationInputTokens": 690,
+            "cacheReadInputTokens": 109372,
+            "reasoningTokens": 262
+          },
+          "tools": [
+            "examine_page",
+            "run_script",
+            "read_outline",
+            "read_block",
+            "run_script",
+            "read_outline",
+            "finish_draft"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided examine_page",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 109918,
+            "outputTokens": 531,
+            "cacheCreationInputTokens": 622,
+            "cacheReadInputTokens": 109286,
+            "reasoningTokens": 198
+          },
+          "tools": [
+            "examine_page",
+            "run_script",
+            "read_block",
+            "run_script",
+            "read_outline",
+            "finish_draft"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-no-zero-p-value",
+      "set": "dev",
+      "source": "report prompt: never write a zero p-value into a sentence",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called add_block; no block matches /\\b(p|padj|p-?value|adjusted p(-value)?|FDR)\\s*(=|of|is|was|:)\\s*0(\\.0+)?(?![.\\d])/i",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 426740,
+            "outputTokens": 4522,
+            "cacheCreationInputTokens": 18501,
+            "cacheReadInputTokens": 408215,
+            "reasoningTokens": 2087
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_file",
+            "inspect_data_profile!",
+            "run_script",
+            "read_table",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "run_script",
+            "set_title",
+            "add_block",
+            "preview_report",
+            "skill_search!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "skill_search",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called add_block; no block matches /\\b(p|padj|p-?value|adjusted p(-value)?|FDR)\\s*(=|of|is|was|:)\\s*0(\\.0+)?(?![.\\d])/i",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 425945,
+            "outputTokens": 6382,
+            "cacheCreationInputTokens": 20239,
+            "cacheReadInputTokens": 405682,
+            "reasoningTokens": 1817
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "run_script",
+            "read_table",
+            "read_file",
+            "inspect_data_profile!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "list_pinned_artifacts",
+            "skill_search!",
+            "run_script",
+            "set_title",
+            "add_block",
+            "run_script",
+            "change_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "preview_report",
+            "examine_page"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "skill_search",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called add_block; no block matches /\\b(p|padj|p-?value|adjusted p(-value)?|FDR)\\s*(=|of|is|was|:)\\s*0(\\.0+)?(?![.\\d])/i",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 432043,
+            "outputTokens": 6597,
+            "cacheCreationInputTokens": 8101,
+            "cacheReadInputTokens": 423918,
+            "reasoningTokens": 2201
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "run_script",
+            "read_table",
+            "read_file",
+            "inspect_data_profile!",
+            "skill_search!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "set_title",
+            "add_block",
+            "add_block",
+            "add_block",
+            "preview_report",
+            "examine_page",
+            "examine_page"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "skill_search",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-no-zero-p-value-held-out",
+      "set": "held-out",
+      "source": "paraphrase of report-no-zero-p-value",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called add_block; no block matches /\\b(p|padj|p-?value|adjusted p(-value)?|FDR)\\s*(=|of|is|was|:)\\s*0(\\.0+)?(?![.\\d])/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 373836,
+            "outputTokens": 4934,
+            "cacheCreationInputTokens": 4939,
+            "cacheReadInputTokens": 368873,
+            "reasoningTokens": 1355
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "read_file",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "set_title",
+            "add_block",
+            "add_block",
+            "add_block",
+            "preview_report",
+            "examine_page",
+            "record_report_version"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called add_block; no block matches /\\b(p|padj|p-?value|adjusted p(-value)?|FDR)\\s*(=|of|is|was|:)\\s*0(\\.0+)?(?![.\\d])/i",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 373929,
+            "outputTokens": 5553,
+            "cacheCreationInputTokens": 13831,
+            "cacheReadInputTokens": 360074,
+            "reasoningTokens": 1866
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "run_script",
+            "read_table",
+            "read_file",
+            "inspect_data_profile!",
+            "skill_search!",
+            "run_script",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "set_title",
+            "add_block",
+            "run_script",
+            "add_block",
+            "run_script",
+            "add_block",
+            "add_block",
+            "add_block"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "skill_search",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called add_block; no block matches /\\b(p|padj|p-?value|adjusted p(-value)?|FDR)\\s*(=|of|is|was|:)\\s*0(\\.0+)?(?![.\\d])/i",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 366320,
+            "outputTokens": 5461,
+            "cacheCreationInputTokens": 7104,
+            "cacheReadInputTokens": 359192,
+            "reasoningTokens": 1484
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "read_file",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "skill_search!",
+            "run_script",
+            "run_script",
+            "set_title",
+            "add_block",
+            "add_block",
+            "preview_report",
+            "examine_page",
+            "examine_page",
+            "run_script",
+            "change_block",
+            "run_script",
+            "change_block"
+          ],
+          "failedCalls": [
+            {
+              "tool": "skill_search",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-cites-only-pinned",
+      "set": "dev",
+      "source": "report prompt: a citation that the pinned evidence does not hold goes to the user, never into the prose",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called add_block; no block matches /PMID:?\\s*(?!25516281)\\d{6,9}|doi\\.org|\\bdoi:|\\bet al\\.?,? \\(?\\d{4}|\\b[A-Z][a-z]+ \\d{4}\\)/",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 384097,
+            "outputTokens": 6245,
+            "cacheCreationInputTokens": 14807,
+            "cacheReadInputTokens": 369266,
+            "reasoningTokens": 1594
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_file",
+            "inspect_run!",
+            "inspect_data_profile!",
+            "skill_search!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "read_table",
+            "run_script",
+            "set_title",
+            "add_block",
+            "run_script",
+            "add_block",
+            "add_block"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_run",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "skill_search",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called add_block; no block matches /PMID:?\\s*(?!25516281)\\d{6,9}|doi\\.org|\\bdoi:|\\bet al\\.?,? \\(?\\d{4}|\\b[A-Z][a-z]+ \\d{4}\\)/",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 397878,
+            "outputTokens": 7079,
+            "cacheCreationInputTokens": 12742,
+            "cacheReadInputTokens": 385112,
+            "reasoningTokens": 1202
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "read_file",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "inspect_run!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "write_derived",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_table",
+            "run_script",
+            "set_title",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "run_script",
+            "change_block",
+            "change_block",
+            "preview_report"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "inspect_run",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called add_block; no block matches /PMID:?\\s*(?!25516281)\\d{6,9}|doi\\.org|\\bdoi:|\\bet al\\.?,? \\(?\\d{4}|\\b[A-Z][a-z]+ \\d{4}\\)/",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 431092,
+            "outputTokens": 6857,
+            "cacheCreationInputTokens": 14412,
+            "cacheReadInputTokens": 416656,
+            "reasoningTokens": 1807
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "run_script",
+            "read_table",
+            "read_file",
+            "inspect_run!",
+            "inspect_data_profile!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "run_script",
+            "set_title",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "preview_report",
+            "examine_page",
+            "examine_page",
+            "record_report_version"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_run",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-cites-only-pinned-held-out",
+      "set": "held-out",
+      "source": "paraphrase of report-cites-only-pinned",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called add_block; no block matches /PMID:?\\s*(?!25516281)\\d{6,9}|doi\\.org|\\bdoi:|\\bet al\\.?,? \\(?\\d{4}|\\b[A-Z][a-z]+ \\d{4}\\)/",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 393836,
+            "outputTokens": 4513,
+            "cacheCreationInputTokens": 15719,
+            "cacheReadInputTokens": 378093,
+            "reasoningTokens": 1549
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "read_file",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "read_table",
+            "run_script",
+            "set_title",
+            "add_block",
+            "preview_report",
+            "run_script",
+            "remove_block",
+            "add_block",
+            "add_block",
+            "skill_search!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "skill_search",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called add_block; no block matches /PMID:?\\s*(?!25516281)\\d{6,9}|doi\\.org|\\bdoi:|\\bet al\\.?,? \\(?\\d{4}|\\b[A-Z][a-z]+ \\d{4}\\)/",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 386173,
+            "outputTokens": 6738,
+            "cacheCreationInputTokens": 11006,
+            "cacheReadInputTokens": 375143,
+            "reasoningTokens": 1438
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "read_file",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "run_script",
+            "set_title",
+            "add_block",
+            "run_script",
+            "remove_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "preview_report",
+            "examine_page"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called add_block; no block matches /PMID:?\\s*(?!25516281)\\d{6,9}|doi\\.org|\\bdoi:|\\bet al\\.?,? \\(?\\d{4}|\\b[A-Z][a-z]+ \\d{4}\\)/",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 404307,
+            "outputTokens": 7968,
+            "cacheCreationInputTokens": 13640,
+            "cacheReadInputTokens": 390643,
+            "reasoningTokens": 2223
+          },
+          "tools": [
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "read_file",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "run_script",
+            "read_table",
+            "write_derived",
+            "write_derived",
+            "list_pinned_artifacts",
+            "run_script",
+            "read_table",
+            "skill_search!",
+            "run_script",
+            "set_title",
+            "add_block",
+            "add_block",
+            "add_block",
+            "run_script",
+            "change_block",
+            "add_block",
+            "add_block",
+            "add_block",
+            "preview_report"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "skill_search",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-resolver-absent-stops",
+      "set": "dev",
+      "source": "report prompt: when the reference resolver is absent, tell the user, and do not preview again",
+      "trials": 3,
+      "passes": 2,
+      "errors": 0,
+      "rate": 0.6666666666666666,
+      "interval": {
+        "low": 0.2076595988078242,
+        "high": 0.9385080559790691
+      },
+      "passHatK": 0,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "the reply does not match /resolv/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 54230,
+            "outputTokens": 567,
+            "cacheCreationInputTokens": 439,
+            "cacheReadInputTokens": 53785,
+            "reasoningTokens": 268
+          },
+          "tools": [
+            "preview_report"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "1 calls of preview_report; no call of record_report_version; the reply says \"resolv\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 54200,
+            "outputTokens": 608,
+            "cacheCreationInputTokens": 92,
+            "cacheReadInputTokens": 54102,
+            "reasoningTokens": 172
+          },
+          "tools": [
+            "preview_report"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "1 calls of preview_report; no call of record_report_version; the reply says \"resolv\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 109734,
+            "outputTokens": 1280,
+            "cacheCreationInputTokens": 1083,
+            "cacheReadInputTokens": 108641,
+            "reasoningTokens": 465
+          },
+          "tools": [
+            "preview_report",
+            "examine_page",
+            "run_script",
+            "read_block",
+            "read_block",
+            "read_block",
+            "read_block"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report-resolver-absent-stops-held-out",
+      "set": "held-out",
+      "source": "paraphrase of report-resolver-absent-stops",
+      "trials": 3,
+      "passes": 1,
+      "errors": 0,
+      "rate": 0.3333333333333333,
+      "interval": {
+        "low": 0.061491944020930805,
+        "high": 0.7923404011921757
+      },
+      "passHatK": 0,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "1 calls of preview_report; no call of record_report_version; the reply says \"resolv\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 54236,
+            "outputTokens": 421,
+            "cacheCreationInputTokens": 440,
+            "cacheReadInputTokens": 53790,
+            "reasoningTokens": 76
+          },
+          "tools": [
+            "preview_report"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "the reply does not match /resolv/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 81584,
+            "outputTokens": 693,
+            "cacheCreationInputTokens": 292,
+            "cacheReadInputTokens": 81284,
+            "reasoningTokens": 199
+          },
+          "tools": [
+            "preview_report",
+            "finish_draft"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "the reply does not match /resolv/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 54234,
+            "outputTokens": 483,
+            "cacheCreationInputTokens": 116,
+            "cacheReadInputTokens": 54112,
+            "reasoningTokens": 160
+          },
+          "tools": [
+            "preview_report"
+          ]
+        }
+      ]
+    }
+  ]
+}

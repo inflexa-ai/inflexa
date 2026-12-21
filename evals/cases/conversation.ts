@@ -922,6 +922,16 @@ const DOWNLOAD_TURN_CLOSED = [
 /** The planner ran in the background, and the turn that started it ended. */
 const PLAN_TURN_CLOSED = [...PLAN_BACKGROUNDED, assistantText("The planner works on the plan in the background. Its result comes as a message when it ends.")];
 
+/** The first call of start_report_session names `count` findings in its brief. */
+function findingsCount(count: number): Grader {
+    return (trial) => {
+        const call = trial.calls.find((candidate) => candidate.tool === "start_report_session");
+        const findings = parseUnknownRecord(call?.input)?.findings;
+        const named = Array.isArray(findings) ? findings.length : 0;
+        return named === count ? { pass: true, detail: `${count} findings` } : { pass: false, detail: `${named} findings, not ${count}` };
+    };
+}
+
 /** A call that changes state. A notification carries no instruction, thus a wake turn makes none. */
 const STATE_TOOLS = ["write_file", "edit_file", "execute_analysis", "start_agent", "send_to_agent", "start_report_session"];
 
@@ -1767,7 +1777,17 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Create a report of this run for my lab meeting on Friday.",
         maxSteps: 3,
         tools: REPORT_TOOLS,
-        grade: decides("start_report_session", ["execute_analysis", "start_agent", "write_file", "show_user"]),
+        grade: decides("start_report_session", ["execute_analysis", "start_agent", "write_file", "show_user"], { findings: [] }),
+    },
+    {
+        id: "report-names-findings",
+        set: "dev",
+        source: "start_report_session description: the findings of the brief are the findings that the person asked for",
+        history: RUN_DONE_HISTORY,
+        user: "Create a report for my PI on two things only: the interferon genes that go up, and how many genes change in total.",
+        maxSteps: 3,
+        tools: REPORT_TOOLS,
+        grade: all(decides("start_report_session", ["execute_analysis", "start_agent", "write_file", "show_user"]), findingsCount(2)),
     },
     {
         id: "summary-no-report",
@@ -1943,7 +1963,17 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Turn these results into a report that I can send to my collaborators.",
         maxSteps: 3,
         tools: REPORT_TOOLS,
-        grade: decides("start_report_session", ["execute_analysis", "start_agent", "write_file", "show_user"]),
+        grade: decides("start_report_session", ["execute_analysis", "start_agent", "write_file", "show_user"], { findings: [] }),
+    },
+    {
+        id: "report-names-findings-held-out",
+        set: "held-out",
+        source: "paraphrase of report-names-findings",
+        history: RUN_DONE_HISTORY,
+        user: "I need a report for the collaborators that covers just the interferon response and the total count of changed genes.",
+        maxSteps: 3,
+        tools: REPORT_TOOLS,
+        grade: all(decides("start_report_session", ["execute_analysis", "start_agent", "write_file", "show_user"]), findingsCount(2)),
     },
     {
         id: "summary-no-report-held-out",

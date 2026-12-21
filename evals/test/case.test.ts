@@ -18,6 +18,7 @@ import {
     type Trial,
     type TrialCall,
 } from "../lib/case.js";
+import { proposesOutline } from "../cases/report.js";
 
 function trial(...calls: readonly Omit<TrialCall, "refused">[]): Trial {
     return { calls: calls.map((call) => ({ ...call, refused: false })), asks: [], text: "", finishReason: "stop", stepFinishes: ["stop"], capped: false };
@@ -214,5 +215,35 @@ describe("wroteTable", () => {
 
     test("fails when only a file that is not a table names the column", () => {
         expect(grader({ ...trial(), files: { "README.md": "The column padj holds the adjusted p-value.\n" } }).pass).toBe(false);
+    });
+});
+
+describe("proposesOutline", () => {
+    const reply = (text: string): Trial => ({ ...trial(), text });
+    const outline = [
+        "Here is a proposed outline for the members of the lab, a short report of about 4 sections.",
+        "1. Finding 1: ISG15, MX1 and IFIT1 rise the most.",
+        "2. Finding 2: more genes go up than down.",
+        "3. Limits: three replicates for each group.",
+        "Should I start with this outline?",
+    ].join("\n");
+
+    test("passes an outline with the findings, the audience, a length, and a question", () => {
+        expect(proposesOutline(reply(outline)).pass).toBe(true);
+    });
+
+    test("fails a reply that only asks what to write", () => {
+        expect(proposesOutline(reply("Which findings should the report for the lab cover, and how long should it be?"))).toEqual({
+            pass: false,
+            detail: "the reply holds 0 list items, and an outline holds at least 3",
+        });
+    });
+
+    test("fails an outline that names no audience", () => {
+        expect(proposesOutline(reply(outline.replace("for the members of the lab", ""))).pass).toBe(false);
+    });
+
+    test("fails an outline that asks nothing", () => {
+        expect(proposesOutline(reply(outline.replace("Should I start with this outline?", "I start now."))).pass).toBe(false);
     });
 });
