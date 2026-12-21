@@ -685,6 +685,7 @@ export {
     RunTurnReferenceSchema,
     StepTurnReferenceSchema,
     FindingTurnReferenceSchema,
+    QuoteTurnReferenceSchema,
     TurnReferenceSchema,
     TurnReferencesSchema,
 } from "./contracts/turn-references.js";
@@ -695,6 +696,7 @@ export type {
     RunTurnReference,
     StepTurnReference,
     FindingTurnReference,
+    QuoteTurnReference,
     TurnReference,
 } from "./contracts/turn-references.js";
 export {
