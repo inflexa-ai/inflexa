@@ -24,6 +24,7 @@ const EYES_SEAM: AcquireEyes = () => Promise.resolve({ browserUrl: WITH_BROWSER.
 
 /** The brief of one call. Each field is present, thus the seed of the child shows each label. */
 const INPUT: StartReportSessionInput = {
+    title: "Sample quality for the lab lead",
     objective: "Explain the sample quality outcome",
     audience: "The lab lead",
     angle: "The samples that the study keeps",
@@ -113,7 +114,7 @@ describe("the started arm", () => {
 
         expect(result.outcome).toBe("started");
         if (result.outcome !== "started") return;
-        expect(result.title).toBe("RNA-seq QC — Report 1");
+        expect(result.title).toBe(INPUT.title);
         // The row is on disk, not only in the returned value.
         const child = (await store.getThread(result.threadId))._unsafeUnwrap();
         expect(child?.threadType).toBe("report");
@@ -135,7 +136,7 @@ describe("the started arm", () => {
         await seedConversation("p1", "Parent");
         // The brief carries the two optional fields as absent, thus the input with
         // three fields alone also starts a session.
-        const brief: StartReportSessionInput = { objective: INPUT.objective, audience: INPUT.audience, angle: INPUT.angle };
+        const brief: StartReportSessionInput = { title: INPUT.title, objective: INPUT.objective, audience: INPUT.audience, angle: INPUT.angle };
 
         const result = await run(brief, ctxForThread("p1"));
 
@@ -378,7 +379,7 @@ describe("the override", () => {
 
         expect(result.outcome).toBe("started");
         if (result.outcome !== "started") return;
-        expect(result.title).toBe("Parent — Report 2");
+        expect(result.title).toBe(INPUT.title);
         expect(await reportThreadCount()).toBe(2);
     });
 

@@ -45,10 +45,11 @@ import { analysisScopeOf } from "../auth/types.js";
  * message row, thus the schema holds no unbounded string out of the store.
  *
  * The description caps the brief at approximately 2000 tokens, and a token is
- * about four characters. Thus the five bounds sum to 8200 characters, and the
+ * about four characters. Thus the six bounds sum to 8320 characters, and the
  * widest brief that the schema admits still meets the cap that the agent reads.
  *
- * The share of each field follows its role. `audience` names one reader, thus a
+ * The share of each field follows its role. `title` names the report in a few
+ * words. `audience` names one reader, thus a
  * phrase is enough. `objective` and `angle` carry a sentence or two. Each
  * optional field carries a list of items, thus it takes the largest share.
  *
@@ -57,6 +58,7 @@ import { analysisScopeOf } from "../auth/types.js";
  * a rejected call and a retry.
  */
 const BRIEF_MAX = {
+    title: 120,
     objective: 1500,
     audience: 400,
     angle: 1500,
@@ -71,6 +73,7 @@ const BRIEF_MAX = {
  * format, because the report session reads those from the workspace itself.
  */
 const startReportSessionInput = z.object({
+    title: z.string().trim().min(1).max(BRIEF_MAX.title).describe("The title of the report: what it is about and for whom, in a few words."),
     objective: z.string().min(1).max(BRIEF_MAX.objective).describe("The question that the report must answer."),
     audience: z.string().min(1).max(BRIEF_MAX.audience).describe("The reader of the report."),
     angle: z.string().min(1).max(BRIEF_MAX.angle).describe("The line that the report takes through the evidence."),
@@ -213,7 +216,7 @@ export function createStartReportSessionTool(deps: StartReportSessionToolDeps): 
         description:
             "Start an interactive report session as a child of this conversation. " +
             "The user composes the report in that chat, with the report agent. " +
-            "Give the intent brief: the objective, the audience, and the angle of the report. " +
+            "Give the intent brief: the title, the objective, the audience, and the angle of the report. " +
             "The brief carries intent only. Do not name a path, a dataset, or a format in it, " +
             "because the session reads those from the workspace. " +
             "Keep the whole brief under approximately 2000 tokens. " +
@@ -228,6 +231,7 @@ export function createStartReportSessionTool(deps: StartReportSessionToolDeps): 
         describeCall: "none",
         execute: async (input, ctx): Promise<Result<StartReportSessionResult, ToolError>> => {
             const brief: ReportBrief = {
+                title: input.title,
                 objective: input.objective,
                 audience: input.audience,
                 angle: input.angle,
