@@ -1,13 +1,15 @@
 import { randomUUIDv7 } from "bun";
 import { describe, expect, test } from "bun:test";
 import {
+    chmodSync,
     linkSync,
     lstatSync,
     mkdirSync,
-    mkdtempSync,
     openSync,
     closeSync,
+    existsSync,
     readdirSync,
+    readFileSync,
     realpathSync,
     renameSync,
     rmSync,
@@ -15,7 +17,6 @@ import {
     symlinkSync,
     writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { addItems, createProject } from "../../../db/primary_mutation.ts";
@@ -23,6 +24,7 @@ import { errnoCode } from "../../../lib/fs.ts";
 import { canonicalPath, pathFormOf } from "../../../lib/paths.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { freshDb } from "../../../test_support/db.ts";
+import { realTempDir } from "../../../test_support/temp_dir.ts";
 import { memorySourceStore } from "../../../test_support/source_store.ts";
 import { DEFAULT_LINK } from "../link.ts";
 import { runPass } from "../pass.ts";
@@ -33,7 +35,7 @@ import { readProtectedFolders } from "../rules.ts";
 
 describe.skipIf(process.platform !== "win32")("the facts of win32", () => {
     function scratch(): string {
-        return realpathSync.native(mkdtempSync(join(tmpdir(), "inflexa-win32-")));
+        return realTempDir("inflexa-win32-");
     }
 
     test("realpath gives the canonical win32 form, the case of the disk, and resolves a junction", () => {
@@ -129,6 +131,43 @@ describe.skipIf(process.platform !== "win32")("the facts of win32", () => {
             const filesDir = join(sourcesDir, sourceId, "files", "trial");
             expect(readdirSync(filesDir)).toEqual(["counts.csv"]);
         } finally {
+            rmSync(top, { recursive: true, force: true });
+        }
+    });
+
+    test("scenario: A read-only file is copied, and the attribute of the file of the person is unchanged", async () => {
+        freshDb();
+        const top = scratch();
+        const file = join(top, "trial", "counts.csv");
+        try {
+            mkdirSync(join(top, "trial"));
+            writeFileSync(file, "a,b\n1,2\n");
+            chmodSync(file, 0o444);
+            const sourcesDir = join(top, "sources");
+            const projectId = createProject({ name: asStr256(`win-${randomUUIDv7()}`), description: null, tags: [] })._unsafeUnwrap().id;
+            const added = addItems(projectId, [{ id: randomUUIDv7(), path: join(top, "trial"), isDir: true }], randomUUIDv7())._unsafeUnwrap();
+            if (added.sourceId === null) throw new Error("expected sourceId");
+            const outcome = (
+                await runPass(added.sourceId, "add", {
+                    sourcesDir,
+                    records: memorySourceStore(),
+                    link: DEFAULT_LINK,
+                    protectedFolders: () => readProtectedFolders(),
+                    publish: (_id, fn) => fn(),
+                })
+            )._unsafeUnwrap();
+
+            expect(outcome.kind).toBe("passed");
+            if (outcome.kind !== "passed") return;
+            expect(outcome.report.counts).toMatchObject({ staged: 1, copied: 1 });
+            const staged = lstatSync(join(sourcesDir, added.sourceId, "files", "trial", "counts.csv"), { bigint: true });
+            expect(staged.isFile()).toBe(true);
+            const own = statSync(file, { bigint: true });
+            expect([staged.dev, staged.ino]).not.toEqual([own.dev, own.ino]);
+            expect(readFileSync(join(sourcesDir, added.sourceId, "files", "trial", "counts.csv"), "utf8")).toBe("a,b\n1,2\n");
+            expect(statSync(file).mode & 0o200).toBe(0);
+        } finally {
+            if (existsSync(file)) chmodSync(file, 0o666);
             rmSync(top, { recursive: true, force: true });
         }
     });

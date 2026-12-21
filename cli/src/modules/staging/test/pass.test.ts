@@ -7,11 +7,10 @@ import {
     chmodSync,
     existsSync,
     linkSync,
+    lstatSync,
     mkdirSync,
-    mkdtempSync,
     readdirSync,
     readFileSync,
-    realpathSync,
     renameSync,
     rmSync,
     statSync,
@@ -19,8 +18,8 @@ import {
     writeFileSync,
 } from "node:fs";
 import { link } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { join, sep } from "node:path";
 import type { IndexRootFileRecord } from "@inflexa-ai/harness/state/index-root-files.js";
 import { errAsync } from "neverthrow";
 
@@ -29,6 +28,7 @@ import { getSourceState, listItems, listTombstones, listViewSources, TOMBSTONES_
 import { asStr256 } from "../../../lib/types.ts";
 import { db } from "../../../db/primary.ts";
 import { freshDb } from "../../../test_support/db.ts";
+import { realTempDir } from "../../../test_support/temp_dir.ts";
 import { memorySourceStore, type MemorySourceStore } from "../../../test_support/source_store.ts";
 import type { ProjectId } from "../../../types/project.ts";
 import { DEFAULT_LINK, type LinkCall } from "../link.ts";
@@ -38,10 +38,16 @@ import { readProtectedFolders, type ProtectedFolders } from "../rules.ts";
 // A pass over real folders and a real SQLite. The records of Postgres are a store in memory with the order of
 // `COLLATE "C"`, which counts its page reads and its writes.
 
+/** win32 keeps only the read-only attribute of a POSIX mode, thus it has no private folder and no `chmod 000`. */
+const noPosixModes = process.platform === "win32";
+
+/** win32 has no named pipe in the file system (`mkfifo`). */
+const noNamedPipes = process.platform === "win32";
+
 const created: string[] = [];
 
 function tmp(prefix: string): string {
-    const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+    const dir = realTempDir(prefix);
     created.push(dir);
     return dir;
 }
@@ -58,7 +64,7 @@ beforeEach(() => {
 afterEach(() => {
     for (const dir of created.splice(0)) {
         // A test sets the mode 000 on an entry; the cleanup needs to read it again.
-        if (existsSync(dir)) execFileSync("chmod", ["-R", "u+rwx", dir]);
+        if (!noPosixModes && existsSync(dir)) execFileSync("chmod", ["-R", "u+rwx", dir]);
         rmSync(dir, { recursive: true, force: true });
     }
 });
@@ -100,6 +106,7 @@ function staged(sourceId: string): string[] {
     if (!existsSync(files)) return [];
     return readdirSync(files, { recursive: true, encoding: "utf8" })
         .filter((path) => statSync(join(files, path)).isFile())
+        .map((path) => path.split(sep).join("/"))
         .sort();
 }
 
@@ -109,6 +116,12 @@ function stagedPath(sourceId: string, rel: string): string {
 
 function recordOf(sourceId: string, path: string): IndexRootFileRecord | undefined {
     return records.rows.get(`${sourceId}\0${path}`);
+}
+
+/** The exact file id of `path` itself, not of a link target: a hard link shares it, and a symbolic link does not. */
+function fileIdOf(path: string): string {
+    const facts = lstatSync(path, { bigint: true });
+    return `${facts.dev}:${facts.ino}`;
 }
 
 function sha256(bytes: string): string {
@@ -198,7 +211,7 @@ describe("the walk of a folder item", () => {
         expect(outcome.report.paths.noise).toEqual(["trial/__MACOSX", "trial/work"]);
     });
 
-    test.skipIf(process.platform === "win32")("a named pipe does not block a pass, and the report counts it", async () => {
+    test.skipIf(noNamedPipes)("a named pipe does not block a pass, and the report counts it", async () => {
         const dir = folderWith({ "counts.csv": "a" });
         execFileSync("mkfifo", [join(dir, "pipe")]);
         const { sourceId } = add(dir);
@@ -209,7 +222,7 @@ describe("the walk of a folder item", () => {
         expect(outcome.report.paths.special).toEqual(["trial/pipe"]);
     });
 
-    test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("an unreadable file keeps its staged file and its record", async () => {
+    test.skipIf(noPosixModes || process.getuid?.() === 0)("an unreadable file keeps its staged file and its record", async () => {
         const dir = folderWith({ "a.csv": "first", "b.csv": "b" });
         const { sourceId } = add(dir);
         await pass(sourceId);
@@ -224,7 +237,7 @@ describe("the walk of a folder item", () => {
         expect(outcome.report.counts.kept).toBe(1);
     });
 
-    test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("an unreadable folder keeps the staged files and the records under it", async () => {
+    test.skipIf(noPosixModes || process.getuid?.() === 0)("an unreadable folder keeps the staged files and the records under it", async () => {
         const dir = folderWith({ "raw/a.csv": "a", "raw/b.csv": "b", "raw.csv": "r", "z.csv": "z" });
         const { sourceId } = add(dir);
         await pass(sourceId);
@@ -288,7 +301,7 @@ describe("the walk of a folder item", () => {
 
 /** True when the temporary folder keeps two names that differ only in case: a case-sensitive file system. */
 const caseSensitive = ((): boolean => {
-    const dir = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-case-")));
+    const dir = realTempDir("inflexa-case-");
     try {
         writeFileSync(join(dir, "a"), "1");
         writeFileSync(join(dir, "A"), "2");
@@ -322,7 +335,7 @@ describe("two names of one fold in a folder", () => {
 });
 
 describe("the root of a source", () => {
-    test.skipIf(process.platform === "win32")("the sources dir and the root are private, and the folders under files/ are 0755", async () => {
+    test.skipIf(noPosixModes)("the sources dir and the root are private, and the folders under files/ are 0755", async () => {
         const { sourceId } = add(folderWith({ "raw/counts.csv": "a" }));
 
         await pass(sourceId);
@@ -334,7 +347,7 @@ describe("the root of a source", () => {
         expect(statSync(join(root, "files", "trial", "raw")).mode & 0o777).toBe(0o755);
     });
 
-    test.skipIf(process.platform === "win32")("a sources dir and a root that exist with a wider mode are private again after a pass", async () => {
+    test.skipIf(noPosixModes)("a sources dir and a root that exist with a wider mode are private again after a pass", async () => {
         const { sourceId } = add(folderWith({ "counts.csv": "a" }));
         mkdirSync(join(sourcesDir, sourceId), { recursive: true });
         chmodSync(sourcesDir, 0o755);
@@ -358,15 +371,15 @@ describe("the root of a source", () => {
 });
 
 describe("staging links each file, and copies only a file that cannot be linked", () => {
-    test.skipIf(process.platform === "win32")("scenario: A linked file is the file of the person, and its mode is unchanged", async () => {
+    test("scenario: A linked file is the file of the person, and its mode is unchanged", async () => {
         const dir = folderWith({ "counts.csv": "gene,count\n" });
-        chmodSync(join(dir, "counts.csv"), 0o640);
+        if (!noPosixModes) chmodSync(join(dir, "counts.csv"), 0o640);
         const { sourceId } = add(dir);
 
         const outcome = passed(await pass(sourceId));
 
-        expect(statSync(stagedPath(sourceId, "trial/counts.csv")).ino).toBe(statSync(join(dir, "counts.csv")).ino);
-        expect(statSync(join(dir, "counts.csv")).mode & 0o777).toBe(0o640);
+        expect(fileIdOf(stagedPath(sourceId, "trial/counts.csv"))).toBe(fileIdOf(join(dir, "counts.csv")));
+        if (!noPosixModes) expect(statSync(join(dir, "counts.csv")).mode & 0o777).toBe(0o640);
         expect(outcome.report.counts.copied).toBe(0);
     });
 
@@ -434,7 +447,7 @@ describe("staging links each file, and copies only a file that cannot be linked"
         await pass(sourceId, optsWith(), "refresh");
 
         expect(readFileSync(stagedPath(sourceId, "trial/counts.csv"), "utf8")).toBe("second");
-        expect(statSync(stagedPath(sourceId, "trial/counts.csv")).ino).toBe(statSync(join(dir, "counts.csv")).ino);
+        expect(fileIdOf(stagedPath(sourceId, "trial/counts.csv"))).toBe(fileIdOf(join(dir, "counts.csv")));
         expect(recordOf(sourceId, "trial/counts.csv")?.sha256).toBe(sha256("second"));
     });
 
@@ -461,8 +474,9 @@ describe("staging links each file, and copies only a file that cannot be linked"
             const first = passed(await pass(sourceId, optsWith({ link: failingLink(code) })));
             const second = passed(await pass(sourceId, optsWith({ link: failingLink(code) }), "chat_open"));
 
-            expect(statSync(stagedPath(sourceId, "trial/counts.csv")).ino).not.toBe(statSync(join(dir, "counts.csv")).ino);
-            if (process.platform !== "win32") expect(statSync(stagedPath(sourceId, "trial/counts.csv")).mode & 0o777).toBe(0o444);
+            expect(lstatSync(stagedPath(sourceId, "trial/counts.csv")).isFile()).toBe(true);
+            expect(fileIdOf(stagedPath(sourceId, "trial/counts.csv"))).not.toBe(fileIdOf(join(dir, "counts.csv")));
+            if (!noPosixModes) expect(statSync(stagedPath(sourceId, "trial/counts.csv")).mode & 0o777).toBe(0o444);
             expect(recordOf(sourceId, "trial/counts.csv")?.sha256).toBe(sha256("abc"));
             expect(first.report.counts).toMatchObject({ copied: 1, copiedBytes: 3 });
             expect(second.report.counts).toMatchObject({ unchanged: 1, copied: 1, copiedBytes: 3 });
@@ -1029,7 +1043,8 @@ describe("review regressions", () => {
         expect(staged(sourceId)).toEqual([]);
         // Under C40 the empty mount directory is removed when its last file item leaves.
         expect(readdirSync(join(sourcesDir, sourceId, "files"))).toEqual([]);
-    });
+        // The test stages and removes 1050 files: about 2.5 s on macOS, and 4.7 s to 5.3 s on the Windows runner.
+    }, 30_000);
 
     test("DB6: consecutive refused items batch into one clearHashes and one remove call", async () => {
         const dir = folderWith(Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`r${String(i).padStart(2, "0")}.csv`, `v${i}`])), "refuse-batch");
@@ -1073,7 +1088,7 @@ describe("review regressions", () => {
         expect(staged(sourceId)).toEqual([]);
     });
 
-    test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    test.skipIf(noPosixModes || process.getuid?.() === 0)(
         "DB4/S4: kept records under an early item pin its outcome across eviction at PASS_PAGE_SIZE",
         async () => {
             const top = tmp("inflexa-pass-keep-pin-");

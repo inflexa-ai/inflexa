@@ -41,7 +41,7 @@ describe("copyFromDescriptor", () => {
 
         expect(copied).toEqual({ size: 18, sha256: sha256("gene,count\nTP53,4\n") });
         expect(readFileSync(target, "utf8")).toBe("gene,count\nTP53,4\n");
-        expect(statSync(target).ino).not.toBe(statSync(source).ino);
+        expect(statSync(target, { bigint: true }).ino).not.toBe(statSync(source, { bigint: true }).ino);
     });
 
     test("stops at the size of the fstat, thus bytes that a writer appends after it stay out", async () => {
@@ -100,7 +100,8 @@ describe("probedLink", () => {
         expect([await probed.links(), await probed.links()]).toEqual([true, true]);
         expect(call.calls()).toBe(1);
         expect(readdirSync(sources)).toEqual([]);
-        expect(statSync(sources).mode & 0o777).toBe(0o700);
+        // win32 keeps no POSIX mode, and the CLI sets none there.
+        if (process.platform !== "win32") expect(statSync(sources).mode & 0o777).toBe(0o700);
     });
 
     test("a sources dir that cannot link answers false after one failed probe link", async () => {
