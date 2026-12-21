@@ -30,5 +30,6 @@ The preview tool renders a report page once, and it stages the page as static HT
 - [A long `id` of a block] → The render leaves a block with an id above the bound out of the map, thus that block sends no message and the schema bound holds.
 - [The HTML parser normalizes a CR and a NUL in an attribute, and the UTF-8 write replaces a lone surrogate] → The relay names only a block whose id is printable ASCII (U+0020 to U+007E). Such an id reads back unchanged, and an id with any other character reads back with a character outside that range. Thus the lookup is a plain map, and a block with a different id sends nothing.
 - [A selection of more than one range] → It has one quote and many blocks, thus the page sends nothing.
+- [One content origin serves each report session, and the frame of a host can navigate to a different session] → Each message carries `reportId`, the report session of the page. The host accepts a message only for the session that it opened.
 - [An unchecked origin from a JavaScript caller or a cast] → The relay checks the origin with the schema again, and it throws for a value that fails.
 - [A host keeps a popup after the person clears the selection in the frame] → The host closes the popup on its own controls. A clear message is a later change if a host needs it.
