@@ -39,6 +39,7 @@ import { parsedJson } from "../../../test_support/json.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 import { errorOf } from "../../../lib/cause.ts";
 import { captureConsole } from "../../../test_support/console_capture.ts";
+import { replaceProperty } from "../../../test_support/replace_property.ts";
 
 // Loose objects keep each key that the schema does not name, so `not.toHaveProperty` still sees an absent key as absent.
 const listedDatasetSchema = z.looseObject({
@@ -733,6 +734,9 @@ describe("progress readout teardown", () => {
             },
         };
 
+        // On a terminal the bar writes its closing line to the stream, not through console. A stdout
+        // that is not a terminal selects the plain painter, so the capture sees the line in every runner.
+        replaceProperty(process.stdout, "isTTY", false);
         let thrown: unknown;
         const { stdout } = await captureConsole(async () => {
             try {
