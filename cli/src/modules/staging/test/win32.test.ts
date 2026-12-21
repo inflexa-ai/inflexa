@@ -1,4 +1,5 @@
 import { randomUUIDv7 } from "bun";
+import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import {
     chmodSync,
@@ -26,12 +27,17 @@ import { asStr256 } from "../../../lib/types.ts";
 import { freshDb } from "../../../test_support/db.ts";
 import { realTempDir } from "../../../test_support/temp_dir.ts";
 import { memorySourceStore } from "../../../test_support/source_store.ts";
+import type { PassReport } from "../../../api/sources.ts";
 import { DEFAULT_LINK } from "../link.ts";
-import { runPass } from "../pass.ts";
+import { runPass, type PassOpts } from "../pass.ts";
 import { readProtectedFolders } from "../rules.ts";
 
 // The facts of win32 that the design of the Local files reads (decision 10). They hold only on Windows, thus the
 // file runs in the windows job of CI and skips on each other platform.
+
+function sha256(text: string): string {
+    return createHash("sha256").update(text).digest("hex");
+}
 
 describe.skipIf(process.platform !== "win32")("the facts of win32", () => {
     function scratch(): string {
@@ -168,6 +174,54 @@ describe.skipIf(process.platform !== "win32")("the facts of win32", () => {
             expect(statSync(file).mode & 0o200).toBe(0);
         } finally {
             if (existsSync(file)) chmodSync(file, 0o666);
+            rmSync(top, { recursive: true, force: true });
+        }
+    });
+
+    test("scenario: A staged file in use is tried again", async () => {
+        freshDb();
+        const top = scratch();
+        const file = join(top, "trial", "counts.csv");
+        const sourcesDir = join(top, "sources");
+        const records = memorySourceStore();
+        let held: number | null = null;
+        try {
+            mkdirSync(join(top, "trial"));
+            writeFileSync(file, "first");
+            const projectId = createProject({ name: asStr256(`win-${randomUUIDv7()}`), description: null, tags: [] })._unsafeUnwrap().id;
+            const added = addItems(projectId, [{ id: randomUUIDv7(), path: join(top, "trial"), isDir: true }], randomUUIDv7())._unsafeUnwrap();
+            if (added.sourceId === null) throw new Error("expected sourceId");
+            const sourceId = added.sourceId;
+            const opts: PassOpts = { sourcesDir, records, link: DEFAULT_LINK, protectedFolders: () => readProtectedFolders(), publish: (_id, fn) => fn() };
+            const passOnce = async (): Promise<PassReport> => {
+                const outcome = (await runPass(sourceId, "refresh", opts))._unsafeUnwrap();
+                if (outcome.kind !== "passed") throw new Error(`the pass gave ${outcome.kind}`);
+                return outcome.report;
+            };
+            await passOnce();
+            const staged = join(sourcesDir, sourceId, "files", "trial", "counts.csv");
+            const record = (): string | null | undefined => records.rows.get(`${sourceId}\0trial/counts.csv`)?.sha256;
+            expect(record()).toBe(sha256("first"));
+
+            // A replace by a rename gives the file of the person a new file id, thus the pass renames a new link onto the staged name.
+            writeFileSync(join(top, "trial", "next.tmp"), "second");
+            renameSync(join(top, "trial", "next.tmp"), file);
+            held = openSync(staged, "r");
+            const blocked = await passOnce();
+
+            expect(blocked.counts.copy_failed).toBe(1);
+            expect(blocked.paths.copy_failed).toEqual(["trial/counts.csv"]);
+            expect(record()).toBeNull();
+            expect(readFileSync(staged, "utf8")).toBe("first");
+
+            closeSync(held);
+            held = null;
+            await passOnce();
+
+            expect(readFileSync(staged, "utf8")).toBe("second");
+            expect(record()).toBe(sha256("second"));
+        } finally {
+            if (held !== null) closeSync(held);
             rmSync(top, { recursive: true, force: true });
         }
     });
