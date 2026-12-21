@@ -1,19 +1,21 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, setSystemTime, test } from "bun:test";
 import { parseColor } from "@opentui/core";
 import { testRender } from "@opentui/solid";
-import { errAsync, ok, okAsync, ResultAsync } from "neverthrow";
+import { err, errAsync, ok, okAsync, ResultAsync } from "neverthrow";
+import { createSignal } from "solid-js";
 
 import type { PausedWork } from "../../../api/paused_work.ts";
-import type { RunDetail } from "../../../api/runs.ts";
+import type { RunDetail, RunSynthesisView } from "../../../api/runs.ts";
 import type { ClientError } from "../../../client/api.ts";
 import { DEFAULT_THEME_ID, GLYPHS, themes } from "../../../lib/design_system.ts";
+import { present } from "../../../lib/present.ts";
 import { streamOf } from "../../../test_support/stream.ts";
-import { spanFg } from "../../../test_support/tui.ts";
+import { frameWhenPainted, makeSettle, spanFg } from "../../../test_support/tui.ts";
 import { setTheme } from "../../theme.ts";
 import { useKeymapRoot } from "../../keymap.ts";
 import { groupRunSteps, joinRunSteps, runDecisionLines, RunDetailPane, RunsListPane, type RunDetailOpts } from "../run_detail_pane.tsx";
 import { __setPollTicksForTest } from "../../hooks/sidebar_live.ts";
-import { mockRunDecisions } from "../design_gallery_fixtures.ts";
+import { mockRunDecisions, mockRunSynthesis } from "../design_gallery_fixtures.ts";
 
 const LIGHT = "github-light";
 
@@ -83,6 +85,7 @@ function makeOpts(over: Partial<RunDetailOpts> = {}): RunDetailOpts {
     return {
         loadRuns: () => okAsync({ runs: [], total: 0, page: 0, perPage: 20, hasMore: false }),
         loadRun: () => okAsync(sampleRunDetail()),
+        loadSynthesis: () => okAsync({ status: "skipped_no_summaries", reason: null, synthesis: null }),
         loadMethods: () =>
             okAsync({
                 steps: [
@@ -178,7 +181,7 @@ describe("RunDetailPane", () => {
                     opts={makeOpts()}
                 />
             ),
-            { width: 95, height: 32 },
+            { width: 95, height: 36 },
         );
         try {
             await Promise.sleep(20);
@@ -444,7 +447,7 @@ describe("RunDetailPane", () => {
                     })}
                 />
             ),
-            { width: 95, height: 34 },
+            { width: 95, height: 39 },
         );
         try {
             __setPollTicksForTest(0);
@@ -748,6 +751,418 @@ describe("RunDetailPane", () => {
             expect(frame.split("Ran FastQC once").length - 1).toBe(1);
         } finally {
             setupLogs.renderer.destroy();
+        }
+    });
+});
+
+describe("Run detail findings", () => {
+    const finishedRun = sampleRunDetail({ status: "completed", completedAt: "2026-12-17T10:05:00Z" });
+    const produced: RunSynthesisView = { status: "produced", reason: null, synthesis: { ...mockRunSynthesis, runId: finishedRun.runId } };
+    const noOutcome: RunSynthesisView = { status: null, reason: null, synthesis: null };
+    const firstFinding = present(mockRunSynthesis.findings[0]);
+
+    test.each([
+        { view: noOutcome, message: "No findings for this run." },
+        {
+            view: {
+                status: "produced",
+                reason: null,
+                synthesis: { ...mockRunSynthesis, runId: finishedRun.runId, findings: [{ ...firstFinding, confidence: "low" }] },
+            } satisfies RunSynthesisView,
+            message: "No high-confidence findings for this run.",
+        },
+        {
+            view: { status: "skipped_no_summaries", reason: null, synthesis: null } satisfies RunSynthesisView,
+            message: "Synthesis skipped: no step summaries.",
+        },
+        {
+            view: { status: "skipped_blocker", reason: "The comparison group was absent.", synthesis: null } satisfies RunSynthesisView,
+            message: "Synthesis skipped: The comparison group was absent.",
+        },
+        {
+            view: { status: "failed", reason: "The synthesis did not complete.", synthesis: null } satisfies RunSynthesisView,
+            message: "Synthesis failed: The synthesis did not complete.",
+        },
+    ])("shows $message", async ({ view, message }) => {
+        const frame = await frameWhenPainted(
+            () => (
+                <RunDetailPane
+                    analysisId="a1"
+                    runId={finishedRun.runId}
+                    onConfirmCancel={() => undefined}
+                    onDiagnoseInChat={() => undefined}
+                    onReference={() => undefined}
+                    opts={makeOpts({ loadRun: () => okAsync(finishedRun), loadSynthesis: () => okAsync(view) })}
+                />
+            ),
+            { width: 90, height: 24 },
+            message,
+            2_500,
+        );
+        expect(frame).toContain(message);
+        expect(frame).not.toContain(firstFinding.title);
+    });
+
+    test("rechecks a just-finished run when its synthesis outcome arrives after the run status", async () => {
+        const terminal = Promise.withResolvers<RunSynthesisView>();
+        const rechecked = Promise.withResolvers<undefined>();
+        let run = sampleRunDetail();
+        let read = false;
+        const setup = await testRender(
+            () => (
+                <RunDetailPane
+                    analysisId="a1"
+                    runId={run.runId}
+                    onConfirmCancel={() => undefined}
+                    onDiagnoseInChat={() => undefined}
+                    onReference={() => undefined}
+                    opts={makeOpts({
+                        loadRun: () => okAsync(run),
+                        loadSynthesis: () => {
+                            if (!read) {
+                                read = true;
+                                return ResultAsync.fromSafePromise(terminal.promise);
+                            }
+                            rechecked.resolve(undefined);
+                            return okAsync(produced);
+                        },
+                    })}
+                />
+            ),
+            { width: 90, height: 29 },
+        );
+        try {
+            const settle = makeSettle(setup, 0);
+            await settle();
+            expect(setup.captureCharFrame()).toContain("Findings pending.");
+            run = finishedRun;
+            __setPollTicksForTest(1);
+            await settle();
+            expect(setup.captureCharFrame()).toContain("Loading findings");
+            terminal.resolve(noOutcome);
+            await settle();
+            expect(setup.captureCharFrame()).toContain("Loading findings");
+            await rechecked.promise;
+            await settle();
+            const frame = setup.captureCharFrame();
+            expect(frame).toContain(firstFinding.title);
+            expect(frame).toContain("Source: fit-de-model");
+            expect(frame).not.toContain("[s] Source:");
+        } finally {
+            __setPollTicksForTest(0);
+            setup.renderer.destroy();
+        }
+    });
+
+    test("keeps reading a missing outcome until the late synthesis arrives", async () => {
+        let reads = 0;
+        const frame = await frameWhenPainted(
+            () => (
+                <RunDetailPane
+                    analysisId="a1"
+                    runId={finishedRun.runId}
+                    onConfirmCancel={() => undefined}
+                    onDiagnoseInChat={() => undefined}
+                    onReference={() => undefined}
+                    opts={makeOpts({
+                        loadRun: () => okAsync(finishedRun),
+                        loadSynthesis: () => {
+                            reads += 1;
+                            return okAsync(reads < 3 ? noOutcome : produced);
+                        },
+                    })}
+                />
+            ),
+            { width: 90, height: 29 },
+            firstFinding.title,
+            6_000,
+        );
+        expect(frame).toContain(firstFinding.title);
+        expect(reads).toBe(3);
+    }, 10_000);
+
+    test("lists a bounded number of limitations on one line each", async () => {
+        const limitations = ["The cohort\nhad\tno replication.", ...Array.from({ length: 54 }, (_, index) => `Limitation ${index + 2}.`)];
+        const setup = await testRender(
+            () => {
+                useKeymapRoot();
+                return (
+                    <RunDetailPane
+                        analysisId="a1"
+                        runId={finishedRun.runId}
+                        onConfirmCancel={() => undefined}
+                        onDiagnoseInChat={() => undefined}
+                        onReference={() => undefined}
+                        opts={makeOpts({
+                            loadRun: () => okAsync(finishedRun),
+                            loadSynthesis: () => okAsync({ ...produced, synthesis: { ...mockRunSynthesis, runId: finishedRun.runId, limitations } }),
+                        })}
+                    />
+                );
+            },
+            { width: 90, height: 110 },
+        );
+        try {
+            const settle = makeSettle(setup, 0);
+            await settle();
+            setup.mockInput.pressKey("v");
+            await settle();
+            const frame = setup.captureCharFrame();
+            expect(frame).toContain("The cohort had no replication.");
+            expect(frame).toContain("Limitation 50.");
+            expect(frame).not.toContain("Limitation 51.");
+            expect(frame).toContain("5 more");
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test("stops reading a missing outcome after its recheck window and offers a retry", async () => {
+        let reads = 0;
+        const setup = await testRender(
+            () => {
+                useKeymapRoot();
+                return (
+                    <RunDetailPane
+                        analysisId="a1"
+                        runId={finishedRun.runId}
+                        onConfirmCancel={() => undefined}
+                        onDiagnoseInChat={() => undefined}
+                        onReference={() => undefined}
+                        opts={makeOpts({
+                            loadRun: () => okAsync(finishedRun),
+                            loadSynthesis: () => {
+                                reads += 1;
+                                return reads === 3
+                                    ? errAsync({ type: "http", status: 503, body: { error: "unavailable", message: "Server offline." } })
+                                    : okAsync(noOutcome);
+                            },
+                        })}
+                    />
+                );
+            },
+            { width: 90, height: 29 },
+        );
+        try {
+            const settle = makeSettle(setup, 0);
+            const recheck = makeSettle(setup, 1_100);
+            await settle();
+            await recheck();
+            expect(setup.captureCharFrame()).toContain("No findings for this run.");
+            await recheck();
+            expect(reads).toBe(3);
+            expect(setup.captureCharFrame()).toContain("No findings for this run.");
+            setSystemTime(new Date(Date.now() + 31_000));
+            await recheck();
+            const stopped = reads;
+            await recheck();
+            expect(reads).toBe(stopped);
+            expect(setup.captureCharFrame()).toContain("[t] Retry findings");
+            setup.mockInput.pressKey("t");
+            await settle();
+            expect(reads).toBe(stopped + 1);
+        } finally {
+            setSystemTime();
+            setup.renderer.destroy();
+        }
+    }, 10_000);
+
+    test("stops reading a missing outcome when the pane closes", async () => {
+        let reads = 0;
+        const setup = await testRender(
+            () => (
+                <RunDetailPane
+                    analysisId="a1"
+                    runId={finishedRun.runId}
+                    onConfirmCancel={() => undefined}
+                    onDiagnoseInChat={() => undefined}
+                    onReference={() => undefined}
+                    opts={makeOpts({
+                        loadRun: () => okAsync(finishedRun),
+                        loadSynthesis: () => {
+                            reads += 1;
+                            return okAsync(noOutcome);
+                        },
+                    })}
+                />
+            ),
+            { width: 90, height: 29 },
+        );
+        await makeSettle(setup, 0)();
+        setup.renderer.destroy();
+        const closedAt = reads;
+        expect(closedAt).toBeGreaterThan(0);
+        await Promise.sleep(1_500);
+        expect(reads).toBe(closedAt);
+    });
+
+    test("a read without an answer before the deadline offers a retry", async () => {
+        const started = Promise.withResolvers<undefined>();
+        const setup = await testRender(
+            () => (
+                <RunDetailPane
+                    analysisId="a1"
+                    runId={finishedRun.runId}
+                    onConfirmCancel={() => undefined}
+                    onDiagnoseInChat={() => undefined}
+                    onReference={() => undefined}
+                    opts={makeOpts({
+                        loadRun: () => okAsync(finishedRun),
+                        loadSynthesis: (_analysisId, _runId, signal) => {
+                            // The deadline timer starts with the read, so the fake clock must be on before it.
+                            jest.useFakeTimers();
+                            started.resolve(undefined);
+                            return new ResultAsync<RunSynthesisView, ClientError>(
+                                new Promise((resolve) => signal.addEventListener("abort", () => resolve(err({ type: "aborted" })), { once: true })),
+                            );
+                        },
+                    })}
+                />
+            ),
+            { width: 90, height: 29 },
+        );
+        try {
+            await started.promise;
+            jest.advanceTimersByTime(10_000);
+            jest.useRealTimers();
+            await makeSettle(setup, 0)();
+            const frame = setup.captureCharFrame();
+            expect(frame).toContain("Could not read findings: The Inflexa server did not answer in time.");
+            expect(frame).toContain("[t] Retry findings");
+        } finally {
+            jest.useRealTimers();
+            setup.renderer.destroy();
+        }
+    });
+
+    test("lists citations up to the producer cap and counts the rest", async () => {
+        const reference = present(firstFinding.references[0]);
+        const citations = (count: number): RunSynthesisView => ({
+            ...produced,
+            synthesis: {
+                ...mockRunSynthesis,
+                runId: finishedRun.runId,
+                findings: [{ ...firstFinding, references: Array.from({ length: count }, (_, index) => ({ ...reference, citation: `Author ${index + 1}` })) }],
+            },
+        });
+        for (const [count, more] of [
+            [50, false],
+            [51, true],
+        ] as const) {
+            const frame = await frameWhenPainted(
+                () => (
+                    <RunDetailPane
+                        analysisId="a1"
+                        runId={finishedRun.runId}
+                        onConfirmCancel={() => undefined}
+                        onDiagnoseInChat={() => undefined}
+                        onReference={() => undefined}
+                        opts={makeOpts({ loadRun: () => okAsync(finishedRun), loadSynthesis: () => okAsync(citations(count)) })}
+                    />
+                ),
+                { width: 90, height: 90 },
+                "Author 50 ",
+                2_500,
+            );
+            expect(frame).not.toContain("Author 51 ");
+            expect(frame.includes("1 more")).toBe(more);
+        }
+    });
+
+    test("retries a transport failure and an unreadable record in the selected run", async () => {
+        let state: "offline" | "unreadable" | "produced" = "offline";
+        const setup = await testRender(
+            () => {
+                useKeymapRoot();
+                return (
+                    <RunDetailPane
+                        analysisId="a1"
+                        runId={finishedRun.runId}
+                        onConfirmCancel={() => undefined}
+                        onDiagnoseInChat={() => undefined}
+                        onReference={() => undefined}
+                        opts={makeOpts({
+                            loadRun: () => okAsync(finishedRun),
+                            loadSynthesis: (analysisId, runId) => {
+                                if (analysisId !== "a1" || runId !== finishedRun.runId) return okAsync(noOutcome);
+                                if (state === "offline") {
+                                    return errAsync({ type: "http", status: 503, body: { error: "unavailable", message: "Server offline." } });
+                                }
+                                return okAsync(state === "unreadable" ? { status: "produced", reason: null, synthesis: null } : produced);
+                            },
+                        })}
+                    />
+                );
+            },
+            { width: 90, height: 29 },
+        );
+        try {
+            const settle = makeSettle(setup, 0);
+            await settle();
+            const focused = setup.renderer.currentFocusedRenderable;
+            expect(focused).not.toBeNull();
+            expect(setup.captureCharFrame()).toContain("Could not read findings: Server offline. (HTTP 503 unavailable)");
+            state = "unreadable";
+            setup.mockInput.pressKey("t");
+            await settle();
+            expect(setup.captureCharFrame()).toContain("The synthesis record for this run could not be read.");
+            state = "produced";
+            setup.mockInput.pressKey("t");
+            await settle();
+            expect(setup.captureCharFrame()).toContain(firstFinding.title);
+            expect(setup.renderer.currentFocusedRenderable).toBe(focused);
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test("reads the new selected run while the previous synthesis read is still pending", async () => {
+        const firstRead = Promise.withResolvers<RunSynthesisView>();
+        const setup = await testRender(
+            () => {
+                const [runId, setRunId] = createSignal(finishedRun.runId);
+                useKeymapRoot();
+                return (
+                    <box>
+                        <text onMouseDown={() => setRunId("run-new")}>Switch run</text>
+                        <RunDetailPane
+                            analysisId="a1"
+                            runId={runId()}
+                            onConfirmCancel={() => undefined}
+                            onDiagnoseInChat={() => undefined}
+                            onReference={() => undefined}
+                            opts={makeOpts({
+                                loadRun: (_analysisId, id) => okAsync({ ...finishedRun, runId: id }),
+                                loadSynthesis: (analysisId, id) => {
+                                    if (analysisId !== "a1") return okAsync(noOutcome);
+                                    if (id === finishedRun.runId) return ResultAsync.fromSafePromise(firstRead.promise);
+                                    if (id !== "run-new") return okAsync(noOutcome);
+                                    return okAsync({
+                                        status: "produced",
+                                        reason: null,
+                                        synthesis: { ...mockRunSynthesis, runId: id, findings: [{ ...firstFinding, title: "Finding of the new run" }] },
+                                    });
+                                },
+                            })}
+                        />
+                    </box>
+                );
+            },
+            { width: 90, height: 30 },
+        );
+        try {
+            const settle = makeSettle(setup, 0);
+            await settle();
+            expect(setup.captureCharFrame()).toContain("Loading findings");
+            await setup.mockMouse.click(2, 0);
+            await settle();
+            expect(setup.captureCharFrame()).toContain("Finding of the new run");
+            firstRead.resolve(produced);
+            await settle();
+            expect(setup.captureCharFrame()).toContain("Finding of the new run");
+            expect(setup.captureCharFrame()).not.toContain(firstFinding.title);
+        } finally {
+            setup.renderer.destroy();
         }
     });
 });

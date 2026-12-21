@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import type { Accessor, JSX } from "solid-js";
-import type { ScrollBoxRenderable } from "@opentui/core";
+import { LayoutEvents, type ScrollBoxRenderable } from "@opentui/core";
+import { useRenderer } from "@opentui/solid";
 import type { Result, ResultAsync } from "neverthrow";
 import type { ChatPart } from "@inflexa-ai/harness/contracts/index.js";
 
@@ -10,7 +11,7 @@ import type { CancelRunResult, RunAskView, RunDecisionList, RunDetail, RunList, 
 import { describeClientError, type ClientError } from "../../client/api.ts";
 import { fetchArtifacts, type ArtifactListQuery } from "../../client/artifacts.ts";
 import { holdPausedWork, resumePausedWork } from "../../client/paused_work.ts";
-import { cancelRun, fetchRun, fetchRunDecisions, fetchRunMethods, fetchRuns, streamRun } from "../../client/runs.ts";
+import { cancelRun, fetchRun, fetchRunDecisions, fetchRunMethods, fetchRunSynthesis, fetchRuns, streamRun } from "../../client/runs.ts";
 import { GLYPHS, space } from "../../lib/design_system.ts";
 import type { ThemeColors } from "../../lib/design_system.ts";
 import { isKnownPart } from "../../modules/harness/chat_printer.ts";
@@ -26,6 +27,7 @@ import { pausedRunOf, pauseWordOf, refreshPausedWork } from "../hooks/pauses.ts"
 import { absTimeShort, idTail, pollTicks, relAge, runLabelOf, runMark, runsSnapshot, RUN_STATUS_TERMINAL, shortRunName } from "../hooks/sidebar_live.ts";
 import { KEYS, MODE_BASE, useBindings } from "../keymap.ts";
 import { theme, type Notice } from "../theme.ts";
+import { RunFindings } from "./run_findings.tsx";
 
 type StepMethods = RunMethodsView["steps"][number]["methods"];
 type RunDecision = RunDecisionList["decisions"][number];
@@ -61,6 +63,7 @@ export function runDecisionLines(decisions: readonly RunDecision[]): string[] {
 export type RunDetailOpts = {
     readonly loadRuns: (analysisId: string) => ResultAsync<RunList, ClientError>;
     readonly loadRun: (analysisId: string, runId: string) => ResultAsync<RunDetail, ClientError>;
+    readonly loadSynthesis: typeof fetchRunSynthesis;
     readonly loadMethods: (analysisId: string, runId: string, stepIds?: readonly string[]) => ResultAsync<RunMethodsView, ClientError>;
     readonly loadDecisions: (analysisId: string, runId: string) => ResultAsync<RunDecisionList, ClientError>;
     readonly loadArtifacts: (analysisId: string, query: ArtifactListQuery) => ResultAsync<ArtifactList, ClientError>;
@@ -79,6 +82,7 @@ export type RunDetailOpts = {
 export const DEFAULT_RUN_DETAIL_OPTS: RunDetailOpts = {
     loadRuns: (analysisId) => fetchRuns(analysisId, { perPage: 100 }),
     loadRun: (analysisId, runId) => fetchRun(analysisId, runId),
+    loadSynthesis: fetchRunSynthesis,
     loadMethods: (analysisId, runId, stepIds) => fetchRunMethods(analysisId, runId, stepIds),
     loadDecisions: (analysisId, runId) => fetchRunDecisions(analysisId, runId),
     loadArtifacts: (analysisId, query) => fetchArtifacts(analysisId, query),
@@ -552,6 +556,7 @@ type RunLoadState =
  *   and Diagnose / Retry in chat for failed/partial/blocked runs.
  */
 export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
+    const renderer = useRenderer();
     const resolvedOpts = (): RunDetailOpts => (props.opts ? { ...DEFAULT_RUN_DETAIL_OPTS, ...props.opts } : DEFAULT_RUN_DETAIL_OPTS);
     const [loadState, setLoadState] = createSignal<RunLoadState>({ kind: "loading" });
     const [selectedStepId, setSelectedStepId] = createSignal<string | null>(props.initialStepId ?? null);
@@ -567,10 +572,17 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
     const [actionError, setActionError] = createSignal<string | null>(null);
 
     let scrollRef: ScrollBoxRenderable | null = null;
+    // The top of the inspector goes to the top of the view. `scrollChildIntoView` does not move a tall inspector
+    // that covers the view, and it aligns a short one to the last row, which the scrollbox overlap hides.
+    const scrollToSource = (): void => {
+        const inspector = scrollRef?.content.findDescendantById("run-selected-step");
+        if (scrollRef !== null && inspector !== undefined) scrollRef.scrollBy(inspector.y - scrollRef.viewport.y);
+    };
     const lifecycleGuard = { mounted: true };
     const isMounted = (): boolean => lifecycleGuard.mounted;
     onCleanup(() => {
         lifecycleGuard.mounted = false;
+        renderer.root.off(LayoutEvents.LAYOUT_CHANGED, scrollToSource);
     });
     let activeScopeKey: string | null = null;
     let scopeGeneration = 0;
@@ -625,6 +637,7 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
         const analysisId = props.analysisId;
         const runId = props.runId;
         const scopeKey = `${analysisId}:${runId}`;
+        renderer.root.off(LayoutEvents.LAYOUT_CHANGED, scrollToSource);
         activeScopeKey = scopeKey;
         scopeGeneration += 1;
         snapshotRequestSeq += 1;
@@ -828,6 +841,21 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
             setSelectedStepId(next.stepId);
             scrollRef?.scrollChildIntoView(`run-step-${next.stepId}`);
         }
+    }
+
+    function openSourceStep(stepId: string): void {
+        const step = joinedSteps().find((row) => row.stepId === stepId);
+        if (step === undefined) return;
+        const opensGroup = (step.status === "completed" || step.status === "skipped") && !completedOpen();
+        const changesLayout = opensGroup || selectedStep()?.stepId !== stepId;
+        if (opensGroup) setCompletedOpen(true);
+        setSelectedStepId(stepId);
+        renderer.root.off(LayoutEvents.LAYOUT_CHANGED, scrollToSource);
+        scrollToSource();
+        // A source that is already in the inspector changes no layout, and a listener for the next layout
+        // would scroll on an unrelated later change. Only a change of the layout scrolls again at its new coordinates.
+        if (changesLayout) renderer.root.once(LayoutEvents.LAYOUT_CHANGED, scrollToSource);
+        renderer.requestRender();
     }
 
     async function handleResume(): Promise<void> {
@@ -1051,6 +1079,16 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
                                 <PrimaryAction role="fgMuted" label="[@] Reference" onActivate={handleReference} />
                             </box>
 
+                            <RunFindings
+                                analysisId={props.analysisId}
+                                runId={props.runId}
+                                runStatus={d().status}
+                                steps={joinedSteps()}
+                                loadSynthesis={resolvedOpts().loadSynthesis}
+                                scrollTarget={() => scrollRef}
+                                onSource={openSourceStep}
+                            />
+
                             {/* Step groups */}
                             <box flexDirection="column" paddingBottom={space.sm}>
                                 <For each={groups()}>
@@ -1107,7 +1145,7 @@ export function RunDetailPane(props: RunDetailPaneProps): JSX.Element {
                                     const methods = (): StepMethods | undefined => methodsByStep().get(step().stepId);
                                     const logs = (): readonly StepLogEntry[] => stepLogs().get(step().stepId) ?? [];
                                     return (
-                                        <box flexDirection="column" border={["top"]} borderColor={theme().border} paddingTop={space.sm}>
+                                        <box id="run-selected-step" flexDirection="column" border={["top"]} borderColor={theme().border} paddingTop={space.sm}>
                                             <text>
                                                 <Fg role="fg">
                                                     <Bold>{step().name}</Bold>

@@ -3,7 +3,7 @@ import { ok } from "neverthrow";
 
 import type { ClientOpts } from "../api.ts";
 import { fetchArtifacts } from "../artifacts.ts";
-import { approvePlan, fetchPlan, fetchRunMethods } from "../runs.ts";
+import { approvePlan, fetchPlan, fetchRunMethods, fetchRunSynthesis } from "../runs.ts";
 
 const BASE = "http://127.0.0.1:8436";
 
@@ -61,6 +61,24 @@ describe("plan and run-method client routes", () => {
         const response = (await fetchRunMethods("a1", "r-1", ["s-1", "s-2"], opts))._unsafeUnwrap();
         expect(response).toEqual({ steps: [] });
         expect(sent).toEqual([{ method: "GET", url: `${BASE}/api/v1/analyses/a1/run/r-1/methods?stepId=s-1&stepId=s-2`, body: null }]);
+    });
+
+    test("fetchRunSynthesis reads GET {A}/run/:runId/synthesis with the signal of the caller", async () => {
+        const signals: (AbortSignal | null | undefined)[] = [];
+        const { opts, sent } = recording(() => Response.json({ status: null, reason: null, synthesis: null }));
+        const recordSignal: ClientOpts = {
+            ...opts,
+            fetch: (url, init) => {
+                signals.push(init.signal);
+                return opts.fetch(url, init);
+            },
+        };
+        const controller = new AbortController();
+        const view = (await fetchRunSynthesis("a1", "r 1", controller.signal, recordSignal))._unsafeUnwrap();
+        expect(view).toEqual({ status: null, reason: null, synthesis: null });
+        expect(sent).toEqual([{ method: "GET", url: `${BASE}/api/v1/analyses/a1/run/r%201/synthesis`, body: null }]);
+        expect(signals).toHaveLength(1);
+        expect(signals[0]).toBe(controller.signal);
     });
 });
 
