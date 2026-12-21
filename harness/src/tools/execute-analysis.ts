@@ -22,7 +22,7 @@ import { analysisScopeOf, type AgentSession, type AnalysisScope } from "../auth/
 import type { EnvironmentStorePaths } from "../config/environment-stores.js";
 import { DEFAULT_SANDBOX_MAX_STEPS } from "../config/resource-limits.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
-import { failRetryDispatch, insertRetryAttempt, readRetryAttempt, reopenRetryAttemptRun, type RetryAttemptRequest } from "../state/retry-attempts.js";
+import { insertRetryAttempt, readRetryAttempt, reopenRetryAttemptRun, type RetryAttemptRequest } from "../state/retry-attempts.js";
 import { subscribeThread } from "../state/run-subscriptions.js";
 import { insertRunAgent } from "../state/agent-instances.js";
 import { defaultRunnerBrief, runAgentHandleOf } from "../agents/run-agent.js";
@@ -38,14 +38,16 @@ import { AnalysisPlanSchema, type AnalysisPlan } from "../schemas/workflow-state
 import { validatePlan } from "../schemas/validate-plan.js";
 import {
     RunDedupCollisionError,
+    failRunDispatch,
     insertRun,
     loadPlan,
     queryActiveRun,
     queryNewestPlanRun,
     queryRun,
+    renewDispatchToken,
     reserveRunById,
-    updateRunStatus,
     upsertPlan,
+    type DispatchRenewal,
     type RunStatus,
 } from "../state/index.js";
 import type { ExecuteAnalysisInput, ExecuteAnalysisResult } from "../workflows/execute-analysis.js";
@@ -388,6 +390,7 @@ function workflowInput(
         runMode: "plan" | "adhoc";
         setup: RunSetupSnapshot;
         reusedStepRunById?: Readonly<Record<string, string>>;
+        dispatchToken: string;
     },
 ): ExecuteAnalysisInput {
     return {
@@ -409,6 +412,7 @@ function workflowInput(
             plan.runner_brief ??
             defaultRunnerBrief(plan.request ?? (args.runMode === "plan" ? plan.analytical_narrative : (plan.steps[0]?.question ?? plan.analytical_narrative))),
         reusedStepRunById: args.reusedStepRunById === undefined ? undefined : reusedStepsOfPlan(plan, args.reusedStepRunById),
+        dispatchToken: args.dispatchToken,
     };
 }
 
@@ -632,18 +636,35 @@ async function launchReservedRun<E = LaunchPlanRunRefusal>(
     }
     const runId = args.runId;
     const reservedThreadId = reservation.value.threadId === undefined ? threadId : reservation.value.threadId;
-    // A retry fails its run only while it still holds the dispatch token: a reopen can give the run to a newer dispatch.
-    const { dispatchToken } = reservation.value;
-    const failRun = (reason: string): Promise<unknown> =>
-        dispatchToken === undefined
-            ? updateRunStatus(deps.pool, runId, "failed", reason).match(
-                  () => {},
-                  () => {},
-              )
-            : failRetryDispatch(deps.pool, { runId, dispatchToken, reason }).match(
-                  () => {},
-                  () => {},
-              );
+    const { dispatchToken, replacedMandateId } = reservation.value;
+    // Each reservation of the run of this call writes a token, thus a missing token is a fault of the reserve function.
+    if (dispatchToken === undefined) throw new Error(`the reservation of run ${runId} carries no dispatch token`);
+    // The reservation replaced an earlier dispatch of the run, and the row still names the mandate of that dispatch until
+    // this dispatch writes its own. This dispatch holds a live credential, thus it revokes that mandate. A rerun after a
+    // stop between the commit and the revoke reads the same reference and revokes it again.
+    const revoked =
+        replacedMandateId == null ||
+        (await deliverNotice(
+            logger,
+            "RunAuthorizer.revokeByMandateId",
+            deps.runAuthorizer.revokeByMandateId({ mandateId: replacedMandateId, auth: session.auth }, "dispatch-replaced"),
+        ));
+    // A dispatch fails its run only while it holds the token and no workflow exists: a reopen or a rerun can give the run
+    // to a newer dispatch, and a workflow that DBOS holds is a start.
+    const failRun = (reason: string): Promise<boolean> =>
+        failRunDispatch(deps.pool, { runId, dispatchToken, reason }).match(
+            (failed) => failed,
+            (error) => {
+                logger.warn("the failed status of a run was not written", { runId, ...logger.errorFields(error) });
+                return false;
+            },
+        );
+    // The mandate of this dispatch writes over the one reference of the replaced mandate, thus it waits for the revoke.
+    if (!revoked) {
+        const reason = "the authorization of an earlier start of the run did not stop";
+        await failRun(reason);
+        return err({ type: "not_authorized", kind: "failed", transient: true, reason });
+    }
     const runScope = { ...scope.value, threadId: reservedThreadId ?? undefined };
 
     let authorized: Awaited<ReturnType<typeof passGate<ExecuteAnalysisInput["runSession"]>>>;
@@ -655,6 +676,7 @@ async function launchReservedRun<E = LaunchPlanRunRefusal>(
                 scope: runScope,
                 provenance: session.provenance,
                 frame: { runId },
+                dispatchToken,
                 pinnedVersionIds: pinnedVersionIdsOf(setup.value),
             }),
         );
@@ -692,22 +714,19 @@ async function launchReservedRun<E = LaunchPlanRunRefusal>(
         runMode: args.mode,
         setup: setup.value,
         reusedStepRunById: args.reusedStepRunById,
+        dispatchToken,
     });
     try {
         await deps.runLauncher.launch(deps.executeAnalysisWorkflow, { workflowId: runId }, wfInput);
     } catch (cause) {
-        // The launcher can throw after DBOS committed the workflow. A retry keeps its run and mandate, and a replay
-        // resolves the start by the workflow ID.
-        if (dispatchToken !== undefined) {
-            logger.warn("the start of a retry run is unresolved", { runId, ...logger.errorFields(cause) });
+        // The launcher can throw after DBOS committed the workflow. Then the run started, and it keeps its mandate; a
+        // retry replay resolves the start by the workflow ID. With no workflow, the run fails here, and its plan slot is
+        // free with no restart of the host. A write that fails leaves the run to the boot repair (`reconcileOrphanedRuns`).
+        if (!(await failRun("workflow start failed"))) {
+            logger.warn("the start of a run is unresolved", { runId, ...logger.errorFields(cause) });
             return err({ type: "launch_failed", cause });
         }
         await deliverNotice(logger, "RunAuthorizer.revoke", deps.runAuthorizer.revoke(runSession, "workflow-start-failed"));
-        // A failed write leaves the row `running` with no workflow. The boot repair (`reconcileOrphanedRuns`) fails it.
-        await updateRunStatus(deps.pool, runId, "failed", "workflow start failed").match(
-            () => {},
-            (error) => logger.warn("the failed status of a run whose start failed was not written", { runId, ...logger.errorFields(error) }),
-        );
         return err({ type: "launch_failed", cause });
     }
 
@@ -753,7 +772,7 @@ export function isRetryableRunStatus(status: RunStatus): boolean {
 }
 
 type PlanSlot =
-    | { type: "reserved"; threadId: string | null; resumed?: true; dispatchToken?: string }
+    | { type: "reserved"; threadId: string | null; resumed?: true; dispatchToken: string; replacedMandateId?: string | null }
     | { type: "started"; runId: string }
     | { type: "stale"; view: StaleView }
     | { type: "refused"; refusal: RetryLaunchRefusal | RetryAttemptReservationRefusal };
@@ -774,7 +793,7 @@ type PlanReservationArgs = {
 /** A launch that found the run of its retry attempt already started gives `dispatch: false`. */
 export type RetryLaunch = PlanLaunch & { readonly dispatch?: false };
 
-type PlanRunReservation = PlanLaunch & { threadId?: string | null; dispatch?: false; dispatchToken?: string };
+type PlanRunReservation = PlanLaunch & { threadId?: string | null; dispatch?: false; dispatchToken?: string; replacedMandateId?: string | null };
 
 type RetryLineageOutcome = { readonly ok: true; readonly threadId: string | null } | { readonly ok: false; readonly refusal: RetryLaunchRefusal };
 
@@ -836,7 +855,7 @@ function reserveNewPlanSlot(client: TransactionQuerier, args: PlanReservationArg
         const stale = args.newestRunId === undefined ? null : staleViewOf(newest?.runId ?? null, args.newestRunId);
         if (stale) return okAsync<PlanSlot, DbError>({ type: "stale", view: stale });
         const startedAt = newest === null ? undefined : new Date(Math.max(Date.now(), Date.parse(newest.startedAt) + 1)).toISOString();
-        const dispatchToken = args.retryAttempt === undefined ? undefined : randomUUID();
+        const dispatchToken = randomUUID();
         return insertRun(client, {
             runId: args.runId,
             analysisId: args.analysisId,
@@ -846,12 +865,9 @@ function reserveNewPlanSlot(client: TransactionQuerier, args: PlanReservationArg
             userId: args.userId,
             startedAt,
             retriedFromRunId: args.retriedFromRunId ?? null,
+            dispatchToken,
         })
-            .andThen(() =>
-                dispatchToken === undefined || args.retryAttempt === undefined
-                    ? okAsync(undefined)
-                    : insertRetryAttempt(client, args.retryAttempt, args.runId, dispatchToken),
-            )
+            .andThen(() => (args.retryAttempt === undefined ? okAsync(undefined) : insertRetryAttempt(client, args.retryAttempt, args.runId)))
             .map((): PlanSlot => ({ type: "reserved", threadId, dispatchToken }));
     });
 }
@@ -881,7 +897,7 @@ function reserveRetryPlanSlot(client: TransactionQuerier, args: PlanReservationA
             (reopening): PlanSlot => {
                 if (reopening.type === "busy") return { type: "refused", refusal: { type: "retry_attempt_pending" } };
                 if (reopening.type === "started") return { type: "started", runId: args.runId };
-                return { type: "reserved", threadId: reopening.threadId, resumed: true, dispatchToken };
+                return { type: "reserved", threadId: reopening.threadId, resumed: true, dispatchToken, replacedMandateId: reopening.replacedMandateId };
             },
         );
     });
@@ -904,9 +920,19 @@ async function reservePlanRun(
             lockPlanLaunch(client, args.planId)
                 .andThen((): ResultAsync<PlanSlot, DbError> => {
                     if (retryAttempt !== undefined) return reserveRetryPlanSlot(client, args, retryAttempt);
-                    return queryRun(client, runId).andThen((own): ResultAsync<PlanSlot, DbError> =>
-                        own === null ? reserveNewPlanSlot(client, args, args.threadId) : okAsync({ type: "reserved", threadId: args.threadId }),
-                    );
+                    return queryRun(client, runId).andThen((own): ResultAsync<PlanSlot, DbError> => {
+                        if (own === null) return reserveNewPlanSlot(client, args, args.threadId);
+                        // A rerun of the same call is a new dispatch of the run, thus a dispatch of the first call cannot fail it.
+                        // A run that ended, or whose workflow DBOS holds, takes no new token: the rerun gives the run and
+                        // authorizes nothing, thus the mandate of a live workflow stays.
+                        const dispatchToken = randomUUID();
+                        return renewDispatchToken(client, { runId, analysisId: args.analysisId, planId: args.planId, userId: args.userId, dispatchToken }).map(
+                            (renewal): PlanSlot =>
+                                renewal.renewed
+                                    ? { type: "reserved", threadId: args.threadId, dispatchToken, replacedMandateId: renewal.replacedMandateId }
+                                    : { type: "started", runId },
+                        );
+                    });
                 })
                 // The run agent and the subscription of the thread commit with the row of the run, thus the run never ends unseen.
                 .andThen((slot) =>
@@ -922,9 +948,8 @@ async function reservePlanRun(
             if (slot.type === "refused") return err(slot.refusal);
             if (slot.type === "stale") return refuseStaleView(slot.view);
             if (slot.type === "started") return ok({ runId: slot.runId, started: true, dispatch: false });
-            return ok(
-                retryAttempt === undefined ? { runId, started: true } : { runId, started: true, threadId: slot.threadId, dispatchToken: slot.dispatchToken },
-            );
+            const replaced = { dispatchToken: slot.dispatchToken, replacedMandateId: slot.replacedMandateId };
+            return ok(retryAttempt === undefined ? { runId, started: true, ...replaced } : { runId, started: true, threadId: slot.threadId, ...replaced });
         }
         const failure = reserved.error;
         if (retryAttempt !== undefined && failure.type === "constraint_violation" && failure.constraint === "cortex_retry_attempts_pkey") {
@@ -972,7 +997,8 @@ async function reservePlanRun(
 async function reserveAdHocRun(
     deps: LaunchPlanRunDeps,
     args: { analysisId: string; threadId: string | null; userId: string; planId: string; runId: string },
-): Promise<Result<PlanLaunch, LaunchPlanRunRefusal>> {
+): Promise<Result<PlanRunReservation, LaunchPlanRunRefusal>> {
+    const dispatchToken = randomUUID();
     try {
         const reservation = await withTransaction(deps.pool, "execute-analysis.reserveAdHocRun", (client) =>
             reserveRunById(client, {
@@ -982,14 +1008,24 @@ async function reserveAdHocRun(
                 workflowName: "executeAnalysis",
                 planId: args.planId,
                 userId: args.userId,
+                dispatchToken,
             }).andThen((reserved) =>
-                insertRunAgent(client, { runId: reserved.row.runId, analysisId: args.analysisId, userId: args.userId })
-                    .andThen(() => subscribeLaunchingThread(client, reserved.row.runId, args.threadId))
-                    .map(() => reserved),
+                // A redelivery of the same call is a new dispatch of the run, thus it takes the token of this dispatch. A run
+                // that ended, or whose workflow DBOS holds, takes none, and the redelivery authorizes nothing.
+                (reserved.inserted
+                    ? okAsync<DispatchRenewal, DbError>({ renewed: true, replacedMandateId: null })
+                    : renewDispatchToken(client, { runId: args.runId, analysisId: args.analysisId, planId: args.planId, userId: args.userId, dispatchToken })
+                ).andThen((renewal) =>
+                    insertRunAgent(client, { runId: reserved.row.runId, analysisId: args.analysisId, userId: args.userId })
+                        .andThen(() => subscribeLaunchingThread(client, reserved.row.runId, args.threadId))
+                        .map(() => ({ reserved, renewal })),
+                ),
             ),
         );
         if (reservation.isErr()) return err({ type: "store_failed", cause: reservation.error });
-        return ok({ runId: reservation.value.row.runId, started: reservation.value.inserted });
+        const { reserved, renewal } = reservation.value;
+        if (!renewal.renewed) return ok({ runId: reserved.row.runId, started: true, dispatch: false });
+        return ok({ runId: reserved.row.runId, started: reserved.inserted, dispatchToken, replacedMandateId: renewal.replacedMandateId });
     } catch (cause) {
         // `reserveRunById` rejects its promise when the run id belongs to another analysis.
         return err({ type: "store_failed", cause });

@@ -57,7 +57,7 @@ import type { RunLauncher } from "../../execution/run-launcher.js";
 import type { ExtendAnalysisFarm } from "../../sandbox/types.js";
 import type { ToolContext } from "../define-tool.js";
 import { awaitOk } from "../../lib/test/result-assert.js";
-import { withSchema } from "../../__tests__/setup/postgres.js";
+import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
 import { runAgentHandleOf } from "../../agents/run-agent.js";
 import { runAgentOfRun, runAgentThreadIdOf } from "../../state/agent-instances.js";
 import { RunDedupCollisionError, insertRun, queryNewestPlanRun, updateRunStatus, upsertAnalysis, upsertPlan } from "../../state/index.js";
@@ -220,7 +220,8 @@ function fakePool(rowsByPrefix: Record<string, Row[]>): {
         queries.push({ text, values: typeof q === "string" ? (params ?? []) : (q.values ?? []) });
         for (const prefix of Object.keys(rowsByPrefix)) {
             if (text.includes(prefix)) {
-                return Promise.resolve({ rows: presentGet(rowsByPrefix, prefix) });
+                const rows = presentGet(rowsByPrefix, prefix);
+                return Promise.resolve({ rows, rowCount: rows.length });
             }
         }
         return Promise.resolve({ rows: [] });
@@ -304,6 +305,12 @@ function statefulAdHocPool(): { pool: Pool; plans: Map<string, unknown>; runs: M
         if (q.text.includes("FROM cortex_runs") && q.text.includes("WHERE run_id = $1")) {
             const row = runs.get(textOf(values[0]));
             return Promise.resolve({ rows: row ? [row] : [], rowCount: row ? 1 : 0 });
+        }
+        // A renewal of the token writes only a running run, and it gives the mandate that it replaced.
+        if (q.text.includes("SET dispatch_token")) {
+            const row = runs.get(textOf(values[0]));
+            const renewed = row?.status === "running";
+            return Promise.resolve({ rows: renewed ? [{ mandate_id: row.mandate_id }] : [], rowCount: renewed ? 1 : 0 });
         }
         if (q.text.includes("UPDATE cortex_runs")) return Promise.resolve({ rows: [], rowCount: 1 });
         // No persisted data profile.
@@ -495,7 +502,7 @@ describe("createExecuteAnalysisTool plan mode", () => {
         expect(refusal.error).toContain("mint refused");
         // The reserved row is released — marked failed with the reason — so the
         // partial-unique slot frees up and a retry can re-run.
-        expect(queries.some((q) => q.text.includes("SET status") && q.values.includes("failed") && q.values.includes("mint refused"))).toBe(true);
+        expect(queries.some((q) => q.text.includes("SET status = 'failed'") && q.values.includes("mint refused"))).toBe(true);
     });
 
     it("marks the reserved run failed with the reason of the host, and marks no analysis, when the gate refuses with the suspend flag", async () => {
@@ -522,7 +529,7 @@ describe("createExecuteAnalysisTool plan mode", () => {
         const result = await tool.execute({ mode: "plan", planId: PLAN_ID }, fakeContext());
 
         expect(result._unsafeUnwrapErr()).toEqual({ error: "The host refused the run: no_funds", retryable: false });
-        expect(queries.some((q) => q.text.includes("SET status") && q.values.includes("failed") && q.values.includes("no_funds"))).toBe(true);
+        expect(queries.some((q) => q.text.includes("SET status = 'failed'") && q.values.includes("no_funds"))).toBe(true);
         expect(queries.some((q) => q.text.includes("cortex_analysis_state") && q.text.includes("UPDATE"))).toBe(false);
     });
 
@@ -580,6 +587,8 @@ describe("createExecuteAnalysisTool plan mode", () => {
         setEnv();
         const { pool, queries } = fakePool({
             "SELECT plan FROM cortex_plans": [{ plan: validPlan }],
+            // The fail of the dispatch finds no workflow, thus it writes the row.
+            "SET status = 'failed'": [{}],
         });
         const { authorizer, revokes } = recordingAuthorizer();
         const { launcher } = fakeLauncher({ failLaunch: true });
@@ -595,12 +604,12 @@ describe("createExecuteAnalysisTool plan mode", () => {
         await expect(tool.execute({ mode: "plan", planId: PLAN_ID }, fakeContext())).rejects.toThrow("launch boom");
 
         expect(revokes).toContain("workflow-start-failed");
-        expect(queries.some((q) => q.text.includes("SET status") && q.values.includes("failed"))).toBe(true);
+        expect(queries.some((q) => q.text.includes("SET status = 'failed'") && q.text.includes("dbos.workflow_status"))).toBe(true);
     });
 });
 
 describe("createExecuteAnalysisTool ad hoc mode", () => {
-    it("persists one step on the analyst, disables synthesis, and launches the same reservation again on redelivery", async () => {
+    it("persists one step on the analyst, disables synthesis, and a redelivery after the end of the run gives the run and launches nothing", async () => {
         const { pool, plans, runs } = statefulAdHocPool();
         const { authorizer } = recordingAuthorizer();
         const { launcher, launches, inputs } = fakeLauncher();
@@ -620,9 +629,8 @@ describe("createExecuteAnalysisTool ad hoc mode", () => {
                 fakeContext("call-adhoc-1", emitted),
             )
         )._unsafeUnwrap();
-        // Simulate a terminal DBOS outcome. A duplicate tool delivery must still
-        // return this exact run. Its launch names the same run id, and the
-        // launcher starts one workflow for one run id.
+        // Simulate a terminal DBOS outcome. A duplicate tool delivery must still return this exact run, and a run that
+        // ended takes no new dispatch.
         presentGet(runs, first.runId, "the launched run").status = "completed";
         const replay = (
             await tool.execute(
@@ -632,7 +640,7 @@ describe("createExecuteAnalysisTool ad hoc mode", () => {
         )._unsafeUnwrap();
 
         expect(replay.runId).toBe(first.runId);
-        expect(launches).toEqual([{ workflowId: first.runId }, { workflowId: first.runId }]);
+        expect(launches).toEqual([{ workflowId: first.runId }]);
         expect(launchedInput(inputs[0]).steps).toEqual([{ id: "T1S1", depends_on: [] }]);
         expect(launchedInput(inputs[0]).agentByStepId).toEqual({ T1S1: "analyst" });
         expect(launchedInput(inputs[0]).synthesisEnabled).toBe(true);
@@ -1283,7 +1291,10 @@ describe("the launch of a stored plan, over a real database", () => {
     let drop: () => Promise<void>;
 
     beforeEach(async () => {
-        ({ pool, drop } = await withSchema("launch_stored_plan"));
+        // The fail of a dispatch reads `dbos.workflow_status`, thus the cases run against a launched engine.
+        const rig = await setupDbosForTests("launch_stored_plan");
+        pool = rig.pool;
+        drop = () => rig.drop();
         (await upsertAnalysis(pool, ANALYSIS_ID, null))._unsafeUnwrap();
         (await upsertAnalysis(pool, "analysis-other", null))._unsafeUnwrap();
     });
@@ -1396,8 +1407,9 @@ describe("the launch of a stored plan, over a real database", () => {
 
             const launch = (await launchPlanRun(deps({ runLauncher: launcher }), { session: session(), planId: PLAN_ID, runId: "r-call" }))._unsafeUnwrap();
 
-            expect(launch).toEqual({ runId: "r-call", started: true });
-            expect(launches).toEqual([{ workflowId: "r-call" }]);
+            // A rerun of the call gives the run that ended, and it authorizes and launches nothing.
+            expect(launch).toMatchObject({ runId: "r-call", started: true });
+            expect(launches).toEqual([]);
             expect((await runRows()).map((row) => row.run_id).sort()).toEqual(["r-call", "r-later"]);
         });
 

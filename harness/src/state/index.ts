@@ -43,6 +43,9 @@ export { readThreadMandate, setThreadMandate, type ThreadMandate } from "./threa
 export {
     insertRun,
     reserveRunById,
+    renewDispatchToken,
+    failRunDispatch,
+    claimRun,
     RunDedupCollisionError,
     RunIdentityCollisionError,
     updateRunStatus,
@@ -62,7 +65,7 @@ export {
     queryRunIdsByPlan,
     queryNewestPlanRun,
 } from "./runs.js";
-export type { InsertRunInput, RunPage, RunReservation } from "./runs.js";
+export type { DispatchRenewal, InsertRunInput, RunClaim, RunPage, RunReservation } from "./runs.js";
 
 export {
     insertStepExecution,

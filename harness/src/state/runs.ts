@@ -14,13 +14,13 @@ import type { ResultAsync } from "neverthrow";
 import type { QueryConfig } from "pg";
 
 import { stripNulCharacters } from "../input-sanitization.js";
-import type { DbError } from "../lib/db-result.js";
-import { tryMutation, tryQuery } from "../lib/db-result.js";
+import type { Connectable, DbError } from "../lib/db-result.js";
+import { tryMutation, tryQuery, withTransaction } from "../lib/db-result.js";
 import { parseJsonAs } from "../lib/parse-json.js";
 import { UnknownArraySchema } from "../lib/unknown-containers.js";
 import { z } from "zod";
 import type { Querier } from "./db.js";
-import { CortexRunRowSchema, type CortexRunRow, type SynthesisStatus } from "./schema.js";
+import { CortexRunRowSchema, RunStatus, type CortexRunRow, type SynthesisStatus, type TerminalRunStatus } from "./schema.js";
 
 /**
  * The row-reading surface of this module: one query over the text or config form, whose rows the mapRunRow
@@ -38,6 +38,7 @@ export type InsertRunInput = {
     workflowName: string;
     planId?: string | null;
     retriedFromRunId?: string | null;
+    dispatchToken?: string | null;
     mandateId?: string | null; // oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
     /** The user id of the person who starts the run. Absent gives a null `user_id`. */
     userId?: string | null;
@@ -94,8 +95,8 @@ export function insertRun(pool: Querier, input: InsertRunInput): ResultAsync<voi
         await pool.query({
             text: `INSERT INTO cortex_runs
             (run_id, analysis_id, thread_id, workflow_name,
-             status, started_at, plan_id, mandate_id, user_id, retried_from_run_id) -- oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
-            VALUES ($1, $2, $3, $4, 'running', $5, $6, $7, $8, $9)`,
+             status, started_at, plan_id, mandate_id, user_id, retried_from_run_id, dispatch_token) -- oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
+            VALUES ($1, $2, $3, $4, 'running', $5, $6, $7, $8, $9, $10::uuid)`,
             values: [
                 input.runId,
                 input.analysisId,
@@ -106,6 +107,7 @@ export function insertRun(pool: Querier, input: InsertRunInput): ResultAsync<voi
                 input.mandateId ?? null, // oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
                 input.userId ?? null,
                 input.retriedFromRunId ?? null,
+                input.dispatchToken ?? null,
             ],
         });
     }).mapErr((e) => {
@@ -127,8 +129,8 @@ export function reserveRunById(pool: Querier, input: InsertRunInput): ResultAsyn
         const result = await pool.query({
             text: `INSERT INTO cortex_runs
             (run_id, analysis_id, thread_id, workflow_name,
-             status, started_at, plan_id, mandate_id, user_id, retried_from_run_id)
-            VALUES ($1, $2, $3, $4, 'running', $5, $6, $7, $8, $9)
+             status, started_at, plan_id, mandate_id, user_id, retried_from_run_id, dispatch_token)
+            VALUES ($1, $2, $3, $4, 'running', $5, $6, $7, $8, $9, $10::uuid)
             ON CONFLICT (run_id) DO NOTHING
             RETURNING run_id`,
             values: [
@@ -141,6 +143,7 @@ export function reserveRunById(pool: Querier, input: InsertRunInput): ResultAsyn
                 input.mandateId ?? null,
                 input.userId ?? null,
                 input.retriedFromRunId ?? null,
+                input.dispatchToken ?? null,
             ],
         });
         return (result.rowCount ?? 0) > 0;
@@ -259,35 +262,147 @@ export function queryActiveRunsByAnalysis(pool: Querier, analysisId: string | un
 export const ORPHANED_RUN_GRACE_MS = 5 * 60 * 1000;
 
 /**
- * Fail each `running` run that started before the grace and that has no DBOS workflow row, and give the ids of
- * the runs that it failed.
+ * Fail each `running` run that no workflow can settle, and give the ids of the runs that it failed. Such a run has no
+ * claim, and either it has no DBOS workflow row and its `started_at` is older than the grace, or it holds a dispatch
+ * token and its workflow is in a terminal status.
  *
  * A launch reserves the run row, then starts the workflow. A host that dies between the two, or a start that throws
  * while the following status write also fails, leaves a `running` row that no workflow will ever settle. That row
  * holds the active-plan slot, thus each later launch of the plan answers `started: false` for a run that never
  * started. Recovery cannot help, because no workflow row exists to recover.
  *
- * Only a run with no workflow row at all is failed. A run whose workflow exists, also a terminal one, is the
- * workflow's to settle: a failed mark could misname a run that completed. Call it after `DBOS.launch()`, thus a
- * recovered workflow is visible to the predicate.
+ * A workflow that ended with no claim did no work, and no other workflow can start under its id, thus that case has no
+ * grace. A claimed run stays, also with a terminal workflow: the run canceler has its recorded end. A run with no token
+ * is from an older release, which claims nothing, thus a workflow row of any status keeps it.
+ *
+ * The claim test and the `started_at` test run under the row lock, thus a claim or a renewal that commits while this
+ * statement waits keeps its run. Call it after `DBOS.launch()`, thus a recovered workflow is visible to the predicate.
  */
 export function reconcileOrphanedRuns(pool: Querier, opts: { now?: number; graceMs?: number } = {}): ResultAsync<string[], DbError> {
     const now = opts.now ?? Date.now();
     const before = new Date(now - (opts.graceMs ?? ORPHANED_RUN_GRACE_MS)).toISOString();
     return tryMutation("runs.reconcileOrphanedRuns", async () => {
         const result = await pool.query<{ run_id: string }>({
-            text: `UPDATE cortex_runs r
+            text: `WITH target AS MATERIALIZED (
+                SELECT r.run_id, ws.workflow_uuid IS NOT NULL AS ended
+                FROM cortex_runs r
+                LEFT JOIN dbos.workflow_status ws ON ws.workflow_uuid = r.run_id
+                WHERE r.status = 'running' AND r.claimed_token IS NULL
+                  AND (ws.workflow_uuid IS NULL
+                       OR (r.dispatch_token IS NOT NULL
+                           AND ws.status IN ('SUCCESS', 'ERROR', 'CANCELLED', 'MAX_RECOVERY_ATTEMPTS_EXCEEDED')))
+            )
+            UPDATE cortex_runs r
             SET status = 'failed',
-                error = 'The workflow of the run never started.',
+                error = CASE WHEN t.ended THEN 'The workflow of the run ended before it claimed the run.'
+                             ELSE 'The workflow of the run never started.' END,
                 completed_at = $1
-            WHERE r.status = 'running'
-              AND r.started_at < $2
-              AND NOT EXISTS (SELECT 1 FROM dbos.workflow_status ws WHERE ws.workflow_uuid = r.run_id)
+            FROM target t
+            WHERE r.run_id = t.run_id
+              AND r.status = 'running'
+              AND r.claimed_token IS NULL
+              AND (t.ended OR r.started_at < $2)
             RETURNING r.run_id`,
             values: [new Date(now).toISOString(), before],
         });
         return result.rows.map((row) => row.run_id);
     });
+}
+
+/**
+ * The outcome of {@link renewDispatchToken}. `replacedMandateId` is the mandate that the new dispatch must revoke. The row
+ * keeps it until {@link setRunMandate} of the new dispatch, thus a rerun of a dispatch that stopped gives it again.
+ */
+export type DispatchRenewal = { renewed: false } | { renewed: true; replacedMandateId: string | null }; // oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
+
+/**
+ * Give a `running` run a new dispatch token, and report whether it did. The run must belong to the given analysis,
+ * plan, and user, it must have no claim, and it must have no DBOS workflow row: a run that its workflow claimed, or
+ * whose workflow exists, is the workflow's, and a replay of its dispatch must not authorize it again. The renewal
+ * moves `started_at` to its own time, and never backward, thus the grace of the boot repair starts again. The claim
+ * test runs under the row lock, thus a claim that commits while this statement waits refuses the renewal.
+ */
+export function renewDispatchToken(
+    q: Querier,
+    args: { runId: string; analysisId: string; planId: string | null; userId: string | null; dispatchToken: string },
+): ResultAsync<DispatchRenewal, DbError> {
+    const now = new Date().toISOString();
+    return tryMutation("runs.renewDispatchToken", async (): Promise<DispatchRenewal> => {
+        const result = await q.query<{ mandate_id: string | null }>(
+            `WITH target AS MATERIALIZED (
+                 SELECT r.run_id
+                 FROM cortex_runs r
+                 WHERE r.run_id = $1 AND r.status = 'running' AND r.analysis_id = $2
+                   AND r.plan_id IS NOT DISTINCT FROM $3 AND r.user_id IS NOT DISTINCT FROM $4
+                   AND r.claimed_token IS NULL
+                 FOR NO KEY UPDATE OF r
+             )
+             UPDATE cortex_runs r SET dispatch_token = $5::uuid, started_at = GREATEST(r.started_at, $6::text)
+             FROM target t
+             WHERE r.run_id = t.run_id
+               AND NOT EXISTS (SELECT 1 FROM dbos.workflow_status ws WHERE ws.workflow_uuid = t.run_id)
+             RETURNING r.mandate_id -- oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)`,
+            [args.runId, args.analysisId, args.planId, args.userId, args.dispatchToken, now],
+        );
+        const row = result.rows[0];
+        return row === undefined ? { renewed: false } : { renewed: true, replacedMandateId: row.mandate_id };
+    });
+}
+
+/**
+ * Fail a `running` run that the dispatch token still names, with no claim and no DBOS workflow row. The token and the
+ * claim test run when the run lock is granted, because a concurrent renewal, reopen, or claim can change the row while
+ * this statement waits.
+ */
+export function failRunDispatch(q: Querier, args: { runId: string; dispatchToken: string; reason: string }): ResultAsync<boolean, DbError> {
+    const now = new Date().toISOString();
+    return tryMutation("runs.failDispatch", async () => {
+        const result = await q.query(
+            `WITH target AS MATERIALIZED (
+                 SELECT r.run_id
+                 FROM cortex_runs r
+                 WHERE r.run_id = $1 AND r.status = 'running' AND r.dispatch_token = $2::uuid AND r.claimed_token IS NULL
+                 FOR NO KEY UPDATE OF r
+             )
+             UPDATE cortex_runs r SET status = 'failed', completed_at = $3, error = $4
+             FROM target t
+             WHERE r.run_id = t.run_id
+               AND NOT EXISTS (SELECT 1 FROM dbos.workflow_status ws WHERE ws.workflow_uuid = t.run_id)`,
+            [args.runId, args.dispatchToken, now, stripNulCharacters(args.reason)],
+        );
+        return (result.rowCount ?? 0) > 0;
+    });
+}
+
+/** What the workflow of a run finds when it claims the run. */
+export type RunClaim = { kind: "held" } | { kind: "superseded" } | { kind: "ended"; status: TerminalRunStatus };
+
+/**
+ * Claim a run for the workflow that carries `dispatchToken`, in one transaction. The claim locks the run row by its id,
+ * then it reads the locked row. A condition in the locking statement would skip, with no wait, a row that its snapshot
+ * reads as `failed` while a reopen makes the row `running` again. `held` needs a `running` run whose dispatch token is
+ * the given one. A second call with the same token holds again, thus a DBOS retry of the claiming step is safe. After
+ * the claim, {@link renewDispatchToken}, {@link failRunDispatch}, the reopen of a retry attempt, and
+ * {@link reconcileOrphanedRuns} refuse the run. A run that is no longer `running` gives `ended`, and a newer token gives
+ * `superseded`. The workflow of a run always has its row, thus an absent run is an error.
+ */
+export function claimRun(pool: Connectable, args: { runId: string; dispatchToken: string }): ResultAsync<RunClaim, DbError> {
+    return withTransaction(pool, "runs.claimRun", (client) =>
+        tryMutation("runs.claimRun", async (): Promise<RunClaim> => {
+            const { rows } = await client.query<{ status: string; current: boolean | null }>(
+                "SELECT status, dispatch_token = $2::uuid AS current FROM cortex_runs WHERE run_id = $1 FOR NO KEY UPDATE",
+                [args.runId, args.dispatchToken],
+            );
+            const row = rows[0];
+            if (row === undefined) throw new Error("the workflow of a run claims a run with no row");
+            const status = RunStatus.parse(row.status);
+            if (status !== "running") return { kind: "ended", status };
+            if (row.current !== true) return { kind: "superseded" };
+            // The check constraint of `claimed_token` holds it NULL or equal to the dispatch token, thus no other claim is here.
+            await client.query("UPDATE cortex_runs SET claimed_token = $2::uuid WHERE run_id = $1", [args.runId, args.dispatchToken]);
+            return { kind: "held" };
+        }),
+    );
 }
 
 /**
@@ -543,18 +658,20 @@ export function queryRunsByThread(
  * Persist the run mandate reference for a run. oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
  * Called by the host authorizer after it authorizes the run, so the cancel
  * handler can revoke the mandate by `runId → mandate id` lookup. oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
- * The reference has no expiry here: the run does not depend on a clock.
+ * A false result means this dispatch no longer holds the run, or the run is no longer `running`. The host must revoke
+ * the mandate it made and refuse the authorization.
  */
-export function setRunMandate(pool: Querier, runId: string, mandateId: string): ResultAsync<void, DbError> {
+export function setRunMandate(q: Querier, args: { runId: string; mandateId: string; dispatchToken: string }): ResultAsync<boolean, DbError> {
     // oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
     return tryMutation("runs.setRunMandate", async () => {
         // oss-core-managed-ok: run-mandate ledger op label
-        await pool.query({
+        const result = await q.query({
             text: `UPDATE cortex_runs
-            SET mandate_id = $1 -- oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
-            WHERE run_id = $2`,
-            values: [mandateId, runId],
+            SET mandate_id = $2 -- oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
+            WHERE run_id = $1 AND status = 'running' AND dispatch_token = $3::uuid`,
+            values: [args.runId, args.mandateId, args.dispatchToken],
         });
+        return (result.rowCount ?? 0) > 0;
     });
 }
 

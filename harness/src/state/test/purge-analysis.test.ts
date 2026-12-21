@@ -398,8 +398,8 @@ describe("createAnalysisPurge", () => {
         });
         // The attempt of a retry run has no analysis id: the foreign key of its run removes it.
         await rig.pool.query({
-            text: `INSERT INTO cortex_retry_attempts (attempt_id, run_id, source_run_id, org_id, project_id, dispatch_token)
-                   VALUES (gen_random_uuid(), $1, $2, 'org-1', 'p-1', gen_random_uuid())`,
+            text: `INSERT INTO cortex_retry_attempts (attempt_id, run_id, source_run_id, org_id, project_id)
+                   VALUES (gen_random_uuid(), $1, $2, 'org-1', 'p-1')`,
             values: [doomed.runIds[1], doomed.runIds[0]],
         });
         const countAttempts = async (): Promise<number> =>
