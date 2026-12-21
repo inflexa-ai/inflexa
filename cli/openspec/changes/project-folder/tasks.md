@@ -1,0 +1,26 @@
+## 1. The store
+
+- [ ] 1.1 Add the migration, the write that makes sure of the standing item, and the reads and writes of the download folder and of the copy answer.
+
+## 2. The project folder
+
+- [ ] 2.1 Make sure of the standing item at the open of a chat, and refuse its remove.
+- [ ] 2.2 Add the routes and the dialog of the copy question.
+- [ ] 2.3 Start the profile after a message, and refresh the facts after a pass.
+
+## 3. The downloads
+
+- [ ] 3.1 Add the setting of the download folder: the routes and the commands.
+- [ ] 3.2 Stage the arrived files, and keep them over a pass that runs.
+- [ ] 3.3 Bind the port `projectDownloads` and the known hosts.
+- [ ] 3.4 Map the download event and the source of an input onto the kernel.
+
+## 4. The removal
+
+- [ ] 4.1 Remove the modules, the commands, the config keys, and the setup option of the reference store and of the GEO download, and the target `reference_store`.
+
+## 5. Verify
+
+- [ ] 5.1 Run the typecheck, the lint, the docs generation, and the tests of the changed files.
+- [ ] 5.2 Measure the open of a project folder with 100,000 files.
+- [ ] 5.3 From an empty folder and over the real network, download a small GEO Series, a file, and a folder of a repository, and read each in a step.

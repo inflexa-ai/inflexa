@@ -24,7 +24,7 @@ The harness SHALL give `refreshIndexRootFacts` for an index root. It SHALL scan 
 
 ### Requirement: The embedder triggers the profile after a message of a person
 
-The embedder SHALL call `refreshIndexRootFacts` after each stage that changed the files of an index root. It SHALL trigger the profile of the index root only after a person sent a message in the project, and only when files changed after the last profile. The trigger SHALL NOT hold the reply to the message. A stage with no message after it SHALL trigger nothing, and its change SHALL wait for the next message, also over a stop of the embedder.
+The embedder SHALL call `refreshIndexRootFacts` after each stage that changed the files of an index root. It SHALL trigger the profile of the index root only after a person sent a message in the project or asked for a refresh of the index root, and only when files changed after the last profile or the last profile failed. The trigger SHALL NOT hold the reply to the message. A stage with no message after it SHALL trigger nothing, and its change SHALL wait for the next message, also over a stop of the embedder.
 
 #### Scenario: An upload with no message starts no model
 
