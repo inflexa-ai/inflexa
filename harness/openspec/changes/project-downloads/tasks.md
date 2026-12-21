@@ -1,13 +1,13 @@
 ## 1. The ledger
 
-- [ ] 1.1 Add the table `cortex_downloads` and its accessors: write the rows of a call, find a complete request in a set of index roots, and read the sources of a set of files by path and hash.
+- [x] 1.1 Add the table `cortex_downloads` and its accessors: write the rows of a call, find a complete request in a set of index roots, and read the sources of a set of files by path and hash.
 
 ## 2. The tool
 
-- [ ] 2.1 Move the guarded request into its own module, with the retry, the resume, the byte limits, and the hash of the transfer.
-- [ ] 2.2 Resolve the four sources: URLs, a GEO Series, a repository, and a curated dataset. Move the curated list from the CLI.
-- [ ] 2.3 Hash, limit, and filter the entries of an extraction.
-- [ ] 2.4 Add the port `projectDownloads` and the tool `download`: the plan, the ask, the placement, the notice to the host, the ledger, the reuse, the progress, and the event.
+- [x] 2.1 Move the guarded request into its own module, with the retry, the resume, the byte limits, and the hash of the transfer.
+- [x] 2.2 Resolve the four sources: URLs, a GEO Series, a repository, and a curated dataset. Move the curated list from the CLI.
+- [x] 2.3 Hash, limit, and filter the entries of an extraction.
+- [x] 2.4 Add the port `projectDownloads` and the tool `download`: the plan, the ask, the placement, the notice to the host, the ledger, the reuse, the progress, and the event.
 - [ ] 2.5 Bind the tool for the conversation agent and the executors.
 
 ## 3. The removal

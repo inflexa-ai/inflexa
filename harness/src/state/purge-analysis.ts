@@ -31,8 +31,9 @@
  * independently of any purge), the shared regulatory corpus, `messages` rows whose
  * thread row is already gone (nothing attributes them to an analysis), the sandbox
  * machines (the purge cancels their lease workflows, and the sandbox reconciler then
- * removes each machine whose lease workflow ended), and workspace files on disk (the
- * embedder owns their disposal).
+ * removes each machine whose lease workflow ended), the download ledger
+ * (`cortex_downloads`: a row belongs to its staged file, and it names the analysis
+ * that made it), and workspace files on disk (the embedder owns their disposal).
  */
 
 import { ResultAsync, errAsync, okAsync } from "neverthrow";

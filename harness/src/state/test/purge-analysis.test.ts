@@ -79,6 +79,9 @@ const ANALYSIS_KEYED_TABLES = [
     "cortex_file_index_projects",
 ] as const;
 
+/** Tables whose `analysis_id` names the maker of a row that something else owns. The purge keeps their rows. */
+const KEPT_TABLES = ["cortex_downloads"] as const;
+
 const NOTHING_LEFT: Record<string, number> = {
     cortex_analysis_state: 0,
     cortex_artifacts: 0,
@@ -446,7 +449,7 @@ describe("createAnalysisPurge", () => {
              WHERE column_name = 'analysis_id' AND table_schema = current_schema()
              ORDER BY table_name`,
         );
-        expect(rows.map((row) => row.table_name)).toEqual([...ANALYSIS_KEYED_TABLES].sort());
+        expect(rows.map((row) => row.table_name)).toEqual([...ANALYSIS_KEYED_TABLES, ...KEPT_TABLES].sort());
 
         // Each covered table is actually seeded, so the all-zero assertion the full
         // purge makes for it is a reclamation rather than an empty table.

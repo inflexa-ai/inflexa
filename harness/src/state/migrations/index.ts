@@ -66,6 +66,7 @@ import { recordReusedStepRuns } from "./20261217150000_record_reused_step_runs.j
 import { reserveRetryAttempts } from "./20261220120000_reserve_retry_attempts.js";
 import { runDispatchToken } from "./20261221120000_run_dispatch_token.js";
 import { reportView } from "./20261222120000_report_view.js";
+import { recordTheDownloads } from "./20261222130000_record_the_downloads.js";
 
 /** What a host gives the migrations of the state tables. */
 export type CortexStateOpts = {
@@ -138,5 +139,6 @@ export function cortexMigrations(logger: Logger, opts: CortexStateOpts = {}): Re
         "20261220120000_reserve_retry_attempts": reserveRetryAttempts,
         "20261221120000_run_dispatch_token": runDispatchToken,
         "20261222120000_report_view": reportView,
+        "20261222130000_record_the_downloads": recordTheDownloads,
     };
 }
