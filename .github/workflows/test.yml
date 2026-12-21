@@ -90,7 +90,7 @@ jobs:
           bun run harness:local
 
       - name: Run tests
-        run: bun test src/db src/lib/test/paths.test.ts src/lib/test/source_entry.test.ts src/modules/staging
+        run: bun test src/db src/lib/test/paths.test.ts src/lib/test/source_entry.test.ts src/modules/staging src/server/routes/test/sources_win32.test.ts
 
   harness:
     name: test (harness)
