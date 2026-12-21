@@ -63,6 +63,7 @@
 import { randomUUID } from "node:crypto";
 
 import { ResultAsync, errAsync, okAsync } from "neverthrow";
+import { formatReportBriefSeed, type ReportBrief } from "../contracts/report-brief.js";
 import type { Querier } from "../state/db.js";
 import { type Connectable, type DbError } from "../lib/db-result.js";
 import { hasBrowserUrl, type ChromeConfig } from "../lib/chrome.js";
@@ -121,31 +122,6 @@ const _assertDomainError: _AssertDomainError = true;
 export type ReportSessionPaging = {
     readonly page?: number;
     readonly perPage?: number;
-};
-
-/**
- * The intent brief of one report session. The caller writes it at the moment of
- * the ask, and each field is short prose.
- *
- * The brief carries intent alone. No field names a path, a dataset, or a format,
- * because the report session reads those from the workspace itself.
- */
-export type ReportBrief = {
-    /**
-     * The title of the report. The child thread takes it, because the title of the parent conversation is private to
-     * its owner and a report is shared with each member of the project.
-     */
-    readonly title: string;
-    /** The question that the report must answer. */
-    readonly objective: string;
-    /** The reader of the report. */
-    readonly audience: string;
-    /** The line that the report takes through the evidence. */
-    readonly angle: string;
-    /** The material that the report must leave out. */
-    readonly exclusions?: string;
-    /** The points that the user did not decide yet. */
-    readonly openQuestions?: string;
 };
 
 /**
@@ -322,21 +298,12 @@ const NO_BROWSER_DETAIL = "the composition gives no browser, thus a report sessi
  */
 export const REPORT_CHILD_PAGE_SIZE = 100;
 
-/** Whether the caller gave text for an optional field of the brief. */
-function hasText(field: string | undefined): field is string {
-    return field !== undefined && field.trim().length > 0;
-}
-
 /**
- * Compose the seed message: the brief as short labeled prose, then the copy of
- * the working-memory render. An empty render adds nothing, because
- * `renderWorkingMemory` gives the empty string for a memory with no entry.
+ * Compose the seed message: the seed text of the brief, then the copy of the working-memory render. An empty render
+ * adds nothing, because `renderWorkingMemory` gives the empty string for a memory with no entry.
  */
 function composeSeed(brief: ReportBrief, workingMemoryRender: string): string {
-    const lines = [`Objective: ${brief.objective}`, `Audience: ${brief.audience}`, `Angle: ${brief.angle}`];
-    if (hasText(brief.exclusions)) lines.push(`Exclusions: ${brief.exclusions}`);
-    if (hasText(brief.openQuestions)) lines.push(`Open questions: ${brief.openQuestions}`);
-    const briefBlock = `# Report Brief\n\n${lines.join("\n")}\n`;
+    const briefBlock = formatReportBriefSeed(brief);
     const memory = workingMemoryRender.trim();
     return memory.length === 0 ? briefBlock : `${briefBlock}\n${memory}\n`;
 }

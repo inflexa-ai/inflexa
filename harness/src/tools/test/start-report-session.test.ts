@@ -1,3 +1,4 @@
+import { MAX_BRIEF_ITEM_CHARS } from "../../contracts/report-brief.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
@@ -26,10 +27,10 @@ const EYES_SEAM: AcquireEyes = () => Promise.resolve({ browserUrl: WITH_BROWSER.
 const INPUT: StartReportSessionInput = {
     title: "Sample quality for the lab lead",
     objective: "Explain the sample quality outcome",
-    audience: "The lab lead",
-    angle: "The samples that the study keeps",
-    exclusions: "The raw alignment logs",
-    openQuestions: "The threshold of the batch correction",
+    audience: ["The lab lead"],
+    findings: ["The samples that the study keeps"],
+    exclusions: ["The raw alignment logs"],
+    openQuestions: ["The threshold of the batch correction"],
 };
 
 let pool: Pool;
@@ -134,9 +135,15 @@ describe("the started arm", () => {
 
     it("starts a session for a parent that holds no report child", async () => {
         await seedConversation("p1", "Parent");
-        // The brief carries the two optional fields as absent, thus the input with
-        // three fields alone also starts a session.
-        const brief: StartReportSessionInput = { title: INPUT.title, objective: INPUT.objective, audience: INPUT.audience, angle: INPUT.angle };
+        // A brief with empty sections, and no findings, also starts a session.
+        const brief: StartReportSessionInput = {
+            title: INPUT.title,
+            objective: INPUT.objective,
+            audience: INPUT.audience,
+            findings: [],
+            exclusions: [],
+            openQuestions: [],
+        };
 
         const result = await run(brief, ctxForThread("p1"));
 
@@ -426,10 +433,8 @@ describe("the refusals of the spawn", () => {
 
 describe("the bounds of the brief", () => {
     it("refuses a field past its bound, and accepts the same field at the bound", async () => {
-        // The bound of `audience` is the smallest of the five, thus one long value
-        // shows the rule with no dependence on the number itself.
-        const atBound = { ...INPUT, audience: "x".repeat(400) };
-        const pastBound = { ...INPUT, audience: "x".repeat(401) };
+        const atBound = { ...INPUT, audience: ["x".repeat(MAX_BRIEF_ITEM_CHARS)] };
+        const pastBound = { ...INPUT, audience: ["x".repeat(MAX_BRIEF_ITEM_CHARS + 1)] };
 
         expect(tool.inputSchema.safeParse(atBound).success).toBe(true);
         expect(tool.inputSchema.safeParse(pastBound).success).toBe(false);

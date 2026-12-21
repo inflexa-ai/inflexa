@@ -12,7 +12,8 @@ import { upsertArtifacts, type RegisterArtifactInput } from "../../state/artifac
 import type { SessionProvenanceEvent } from "../../provenance/seam.js";
 import { reportSessionSeeds } from "../__fixtures__/report-session-seeds.js";
 import { createReportSessionRuntime } from "../report-session-runtime.js";
-import { compositionHasEyes, createReportSessionSpawn, REPORT_CHILD_PAGE_SIZE, type ReportBrief, type ReportSessionSpawn } from "../spawn-report-session.js";
+import { parseReportBriefSeed, type ReportBrief } from "../../contracts/report-brief.js";
+import { compositionHasEyes, createReportSessionSpawn, REPORT_CHILD_PAGE_SIZE, type ReportSessionSpawn } from "../spawn-report-session.js";
 
 const ANALYSIS_A = "analysis-a";
 const ANALYSIS_B = "analysis-b";
@@ -33,10 +34,10 @@ const WITH_BROWSER = { browserUrl: "http://localhost:9222" };
 const BRIEF: ReportBrief = {
     title: "Sample quality for the lab lead",
     objective: "Explain the sample quality outcome",
-    audience: "The lab lead",
-    angle: "The samples that the study keeps",
-    exclusions: "The raw alignment logs",
-    openQuestions: "The threshold of the batch correction",
+    audience: ["The lab lead"],
+    findings: ["The samples that the study keeps"],
+    exclusions: ["The raw alignment logs"],
+    openQuestions: ["The threshold of the batch correction"],
 };
 
 beforeEach(async () => {
@@ -393,11 +394,7 @@ describe("spawnReportSession seed", () => {
 
         const transcript = await transcriptOf(child.threadId);
         expect(transcript).toHaveLength(1);
-        expect(transcript[0]).toContain(`Objective: ${BRIEF.objective}`);
-        expect(transcript[0]).toContain(`Audience: ${BRIEF.audience}`);
-        expect(transcript[0]).toContain(`Angle: ${BRIEF.angle}`);
-        expect(transcript[0]).toContain(`Exclusions: ${String(BRIEF.exclusions)}`);
-        expect(transcript[0]).toContain(`Open questions: ${String(BRIEF.openQuestions)}`);
+        expect(parseReportBriefSeed(transcript[0] ?? "")).toEqual(BRIEF);
         expect(transcript[0]).toContain("# Analysis Memory");
         expect(transcript[0]).toContain("Find the batch effect");
     });

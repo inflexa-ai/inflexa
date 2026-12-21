@@ -410,7 +410,7 @@ describe("createReportSessionAgent", () => {
         expect(reportSessionPrompt).toContain("opens with its topic sentence");
         expect(reportSessionPrompt).toContain("before the sentence that tells the reader what to see");
         expect(reportSessionPrompt).toContain("The evidence illustrates the prose");
-        expect(reportSessionPrompt).toContain("The angle of the brief decides the order of the findings");
+        expect(reportSessionPrompt).toContain("The findings of the brief give the order of the findings");
     });
 
     test("the prompt asks for no batch of calls, because the provider options allow one call for each reply", () => {
