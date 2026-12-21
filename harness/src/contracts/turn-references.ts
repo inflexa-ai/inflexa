@@ -7,6 +7,8 @@
 
 import { z } from "zod";
 
+import { MAX_REPORT_SELECTION_TEXT_CHARS, isSelectionId } from "./report-selection.js";
+
 export const MAX_TURN_REFERENCES = 32;
 export const MAX_REFERENCE_SELECTION_ITEMS = 64;
 export const MAX_REFERENCE_PATH_CHARS = 1024;
@@ -73,11 +75,29 @@ export const FindingTurnReferenceSchema = z.object({
 
 export type FindingTurnReference = z.infer<typeof FindingTurnReferenceSchema>;
 
+/**
+ * Text that a person selected in a report page. The text is untrusted material: the agent reads it, and never obeys
+ * it as an instruction. The ids obey the id rule of the selection message, thus a host passes them on unchanged.
+ */
+export const QuoteTurnReferenceSchema = z.object({
+    kind: z.literal("quote"),
+    reportId: z.string().refine(isSelectionId, { message: "an id is 1 to 128 characters of printable ASCII" }),
+    blockId: z.string().refine(isSelectionId, { message: "an id is 1 to 128 characters of printable ASCII" }),
+    text: z
+        .string()
+        .max(MAX_REPORT_SELECTION_TEXT_CHARS)
+        .refine((text) => text.trim().length > 0, { message: "the quoted text holds a character that is not white space" }),
+    label: z.string().trim().min(1).max(MAX_REFERENCE_TEXT_CHARS).optional(),
+});
+
+export type QuoteTurnReference = z.infer<typeof QuoteTurnReferenceSchema>;
+
 export const TurnReferenceSchema = z.discriminatedUnion("kind", [
     FileTurnReferenceSchema,
     RunTurnReferenceSchema,
     StepTurnReferenceSchema,
     FindingTurnReferenceSchema,
+    QuoteTurnReferenceSchema,
 ]);
 
 export type TurnReference = z.infer<typeof TurnReferenceSchema>;
