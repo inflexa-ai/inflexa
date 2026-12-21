@@ -103,7 +103,7 @@ export function renderReferenceSection(ledger: ReferenceLedger, index: number, r
 }
 
 /**
- * What one page loads: the table payloads, the grid condition, and the provenance assets.
+ * What one page loads: the table payloads, the grid condition, the provenance assets, and the selection relay.
  *
  * The two asset groups carry one type, and they land in different places of the skeleton. A positional pair
  * of one type takes no fault at the build when a caller swaps the two. Thus the group rides one bag, and
@@ -113,6 +113,8 @@ export type PageAssets = {
     readonly dataAssets: readonly DataAsset[];
     readonly grids: boolean;
     readonly provenanceAssets: readonly DataAsset[];
+    /** The script of the selection relay. Absent when the render has no host origin. */
+    readonly selectionRelay?: string;
 };
 
 /**
@@ -136,7 +138,13 @@ export type PageAssets = {
  * `grids` states that the content holds a grid mount. The grid runtime weighs about two megabytes, thus a
  * page whose only payload feeds a chart references neither the runtime nor the grid boot.
  */
-export function assemblePage(title: string, nav: string, content: string, references: string, { dataAssets, grids, provenanceAssets }: PageAssets): string {
+export function assemblePage(
+    title: string,
+    nav: string,
+    content: string,
+    references: string,
+    { dataAssets, grids, provenanceAssets, selectionRelay }: PageAssets,
+): string {
     return (
         "<!doctype html>" +
         String(
@@ -186,6 +194,7 @@ export function assemblePage(title: string, nav: string, content: string, refere
                     <script>{raw(CHART_BOOTSTRAP)}</script>
                     <script>{raw(SECTION_SPY)}</script>
                     {provenanceAssets.length > 0 ? <script>{raw(LINEAGE_POPOVER)}</script> : null}
+                    {selectionRelay === undefined ? null : <script>{raw(selectionRelay)}</script>}
                 </body>
             </html>,
         )

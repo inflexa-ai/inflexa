@@ -80,6 +80,7 @@ import type { ProvenanceSeam } from "../provenance/seam.js";
 import { withSessionLedger, type SyncSessionFile } from "../workspace/session-files.js";
 import { createAskGateway, type AskGateway } from "../tools/approval/gateway.js";
 import type { MakeSessionPagePublisher, ResolvePageAsset, ResolvePageUrl } from "../tools/report-session/index.js";
+import type { ReportHostOrigin } from "../contracts/report-selection.js";
 import type { CatalogServices, McpServerFailure } from "../catalog/equip.js";
 import type { GithubCloneLimits } from "../tools/research/clone-github-repo.js";
 import type { RunModels } from "../catalog/snapshot.js";
@@ -268,6 +269,11 @@ export type CoreRuntimeDeps = {
      * nothing and the page path stays the whole result, which is the whole local path.
      */
     readonly makeSessionPagePublisher?: MakeSessionPagePublisher;
+    /**
+     * The origin of the host app that frames a report-session page. The page posts each text selection to
+     * this origin alone (`contracts/report-selection.ts`). Absent, the page holds no selection script.
+     */
+    readonly reportHostOrigin?: ReportHostOrigin;
     /**
      * The page-URL formation of the report-session eyes. A managed host whose browser cannot
      * reach the workspace tree binds a resolver that names a served URL for the look, and the
@@ -791,6 +797,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         eyes,
         resolvePageAsset: deps.resolveReportPageAsset,
         makeSessionPages: deps.makeSessionPagePublisher,
+        hostOrigin: deps.reportHostOrigin,
         resolvePageUrl: deps.resolveReportPageUrl,
         provenance: deps.provenance,
         syncSessionFile,

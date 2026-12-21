@@ -19,10 +19,12 @@ import { err, ok, type Result } from "neverthrow";
 
 import type { Block, ReportDocument } from "../contracts/report-blocks.js";
 import { serializeReference, type ArtifactTableReference } from "../contracts/report-reference.js";
+import type { ReportSelectionKind } from "../contracts/report-selection.js";
 import { citationRecordOf, type CitationRecords } from "../report-model/reference-resolver.js";
 import { renderChart } from "./views/chart-view.js";
 import { DEFAULT_CHART_OPTS, deriveChartRender, type ChartOpts } from "./chart.js";
 import { chartSvgAssets, loadChartRuntime, type ChartRuntime } from "./chart-export.js";
+import { selectionRelay, type SelectionRelay } from "./page.js";
 import { assemblePage, renderBand, renderReferenceSection } from "./views/page-view.js";
 import type { ViewOptions } from "./views/lineage.js";
 import { renderClaim, renderNav, renderSection, renderText } from "./views/prose.js";
@@ -39,9 +41,13 @@ import { renderCitation, renderFigure, renderMetric, renderMetricGrid, renderTab
  * Each member is absent on its own, and a caller gives the members that it holds. A positional tail of
  * three optional inputs made a caller of the last one pad the two before it, thus the inputs ride one bag.
  * An absent `chart` member derives each chart with the registered figure modules.
+ *
+ * `selection` names the host that frames the page and the report session that the page renders. With it, the
+ * page posts each text selection to that origin alone. Without it, the page holds no selection script.
  */
 export type RenderOptions = {
     readonly records?: CitationRecords;
+    readonly selection?: SelectionRelay;
     readonly derivations?: readonly DerivationChain[];
     readonly provenance?: ProvenanceExport;
     readonly chart?: ChartOpts;
@@ -83,13 +89,14 @@ export type RenderOptions = {
 export async function renderReportPage(
     document: ReportDocument,
     values: RenderValues,
-    { records, derivations, provenance, chart = DEFAULT_CHART_OPTS }: RenderOptions = {},
+    { records, selection, derivations, provenance, chart = DEFAULT_CHART_OPTS }: RenderOptions = {},
 ): Promise<Result<RenderedPage, RenderProblem[]>> {
     const problems: RenderProblem[] = [];
     const ledger = new ReferenceLedger();
     const data: PageData = {
         payloads: new Map(),
         mounts: 0,
+        blocks: [],
         svgs: [],
         view: { lineage: provenance !== undefined },
         chart,
@@ -110,8 +117,14 @@ export async function renderReportPage(
     const provenanceAssets = provenance === undefined ? [] : provenanceDataAssets(provenance);
     const nav = renderNav(document.sections);
     const references = renderReferenceSection(ledger, document.sections.length, records, derivationChains(derivations));
+    const relay = selection === undefined ? undefined : selectionRelay(selection, data.blocks);
     return ok({
-        html: assemblePage(document.title, nav, content.join(""), references, { dataAssets: tableAssets, grids: data.mounts > 0, provenanceAssets }),
+        html: assemblePage(document.title, nav, content.join(""), references, {
+            dataAssets: tableAssets,
+            grids: data.mounts > 0,
+            provenanceAssets,
+            selectionRelay: relay,
+        }),
         dataAssets: [...provenanceAssets, ...tableAssets, ...data.svgs],
     });
 }
@@ -137,6 +150,8 @@ type PayloadRegistration = {
  * `mounts` counts the table cards. The grid runtime weighs about two megabytes, thus a page that builds no
  * grid references neither the runtime nor its boot.
  *
+ * `blocks` holds the id and the kind of each block that the walk visits, for the selection relay.
+ *
  * `svgs` holds the SVG files of each chart, in document order.
  *
  * `view` holds the page-wide truths that each view reads. The bag is constant across the whole walk, thus
@@ -146,6 +161,7 @@ type PayloadRegistration = {
 type PageData = {
     readonly payloads: Map<string, PayloadRegistration>;
     mounts: number;
+    readonly blocks: Array<[string, ReportSelectionKind]>;
     readonly svgs: DataAsset[];
     readonly view: ViewOptions;
     readonly chart: ChartOpts;
@@ -182,6 +198,7 @@ function renderBlock(
     depth: number,
     problems: RenderProblem[],
 ): string {
+    data.blocks.push([block.id, block.kind]);
     switch (block.kind) {
         case "text":
             return renderText(block);

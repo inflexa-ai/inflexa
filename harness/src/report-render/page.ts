@@ -6,6 +6,15 @@
  * parameters live in `design.ts`.
  */
 
+import {
+    isSelectionId,
+    MAX_REPORT_SELECTION_TEXT_CHARS,
+    REPORT_SELECTION_MESSAGE_TYPE,
+    REPORT_SELECTION_MESSAGE_VERSION,
+    ReportHostOriginSchema,
+    type ReportHostOrigin,
+    type ReportSelectionKind,
+} from "../contracts/report-selection.js";
 import { AG_GRID_ASSET, assetSource, ECHARTS_ASSET, TSPROV_ASSET } from "./assets.js";
 import { CHART_SOURCE_MEMBER, POINT_LABEL } from "./chart.js";
 import { CHART_RENDERERS_SOURCE } from "./chart-renderers.js";
@@ -27,6 +36,7 @@ import { REPORT_PROVENANCE_GLOBAL } from "./provenance-data.js";
 import { scriptJson } from "./script-json.js";
 import { TABLE_DATA_GLOBAL } from "./table-data.js";
 import { LINEAGE_BLOCK_ATTRIBUTE, LINEAGE_CONTROL_CLASS, LINEAGE_KEY_ATTRIBUTE, LINEAGE_KEYS_ATTRIBUTE } from "./views/lineage.js";
+import { BLOCK_ID_ATTRIBUTE } from "./views/block-mark.js";
 import { CHAIN_HASH_CHARS } from "./views/references-view.js";
 import { GRID_COUNT_CLASS, GRID_MOUNT_ATTRIBUTE, GRID_NOTE_CLASS, GRID_ROWS_WORD } from "./views/values.js";
 
@@ -1959,3 +1969,95 @@ export const LINEAGE_POPOVER = `(function () {
     }
   });
 })();`;
+
+/** The host that frames a report page, and the report session that the page renders. */
+export type SelectionRelay = {
+    readonly hostOrigin: ReportHostOrigin;
+    readonly reportId: string;
+};
+
+/**
+ * The selection relay of a framed page, as browser source text with its four arguments.
+ *
+ * At the end of a mouse or a keyboard selection, the script posts the selection to the parent window, with
+ * the host origin as the target origin. The browser drops the message when the parent has a different
+ * origin, thus no other frame ancestor reads the text. The arguments go through `scriptJson`, because a
+ * block id is free text of the author.
+ *
+ * The kinds ride as pairs into a `Map`, not as an object literal: a literal key `__proto__` sets the
+ * prototype instead of a member.
+ *
+ * Two paragraphs of one text block share an id and no marked container, thus the two ends of the range
+ * name the block first, and the common ancestor answers only when the ends differ. A selection of more than
+ * one range has one quote and many blocks, thus it sends nothing.
+ *
+ * The page names a block only by an id that {@link isSelectionId} admits, and only when one block holds that
+ * id. A block with a different id, or with an id that a second block shares, sends nothing.
+ *
+ * The brand of the origin exists at build time alone. A JavaScript caller, or a cast, can reach here with any
+ * string, and the target `*` gives the text to each origin. Thus the origin passes the schema again here,
+ * at the one place that it becomes a target.
+ */
+export function selectionRelay({ hostOrigin, reportId }: SelectionRelay, kinds: ReadonlyArray<readonly [string, ReportSelectionKind]>): string {
+    if (!ReportHostOriginSchema.safeParse(hostOrigin).success) {
+        throw new Error("the report host origin must be one http or https origin");
+    }
+    if (!isSelectionId(reportId)) {
+        throw new Error("the report id must be 1 to 128 characters of printable ASCII");
+    }
+    const owners = new Map<string, number>();
+    for (const [id] of kinds) {
+        owners.set(id, (owners.get(id) ?? 0) + 1);
+    }
+    const named = kinds.filter(([id]) => isSelectionId(id) && owners.get(id) === 1);
+    return `(function (origin, reportId, kinds, limit) {
+  if (window.parent === window) {
+    return;
+  }
+  function markOf(node) {
+    var element = node !== null && node.nodeType === 1 ? node : node === null ? null : node.parentElement;
+    return element === null ? null : element.closest("[${BLOCK_ID_ATTRIBUTE}]");
+  }
+  function originOf(range) {
+    var start = markOf(range.startContainer);
+    var end = markOf(range.endContainer);
+    if (start !== null && end !== null && start.getAttribute("${BLOCK_ID_ATTRIBUTE}") === end.getAttribute("${BLOCK_ID_ATTRIBUTE}")) {
+      return start;
+    }
+    return markOf(range.commonAncestorContainer);
+  }
+  function relay() {
+    var selection = window.getSelection();
+    if (selection === null || selection.rangeCount !== 1) {
+      return;
+    }
+    var text = selection.toString().trim();
+    if (text.length === 0) {
+      return;
+    }
+    var mark = originOf(selection.getRangeAt(0));
+    if (mark === null) {
+      return;
+    }
+    var blockId = mark.getAttribute("${BLOCK_ID_ATTRIBUTE}");
+    var kind = kinds.get(blockId);
+    if (kind === undefined) {
+      return;
+    }
+    var truncated = text.length > limit;
+    if (truncated) {
+      text = text.slice(0, limit);
+      var last = text.charCodeAt(text.length - 1);
+      if (last >= 0xd800 && last <= 0xdbff) {
+        text = text.slice(0, -1);
+      }
+    }
+    window.parent.postMessage(
+      { type: ${JSON.stringify(REPORT_SELECTION_MESSAGE_TYPE)}, version: ${REPORT_SELECTION_MESSAGE_VERSION}, reportId: reportId, kind: kind, blockId: blockId, text: text, truncated: truncated },
+      origin
+    );
+  }
+  document.addEventListener("pointerup", relay);
+  document.addEventListener("keyup", relay);
+})(${scriptJson(hostOrigin)}, ${scriptJson(reportId)}, new Map(${scriptJson(named)}), ${MAX_REPORT_SELECTION_TEXT_CHARS});`;
+}
