@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { findMarkerUpwards, readMarker, writeMarker } from "../marker.ts";
+import { findMarkerUpwards, MARKER_MAX_BYTES, readMarker, writeMarker } from "../marker.ts";
 import { markerPath } from "../../../lib/paths.ts";
 
 const created: string[] = [];
@@ -62,6 +62,24 @@ describe("readMarker", () => {
                 expect(e.type).toBe("marker_corrupt");
             },
         );
+    });
+});
+
+describe("readMarker reads a bounded marker", () => {
+    test("a valid marker longer than the limit is corrupt, and the read takes no more than the limit", async () => {
+        const dir = tmp();
+        const marker = JSON.stringify({ schemaVersion: 1, anchorId: "anchor-1" });
+        writeRawMarker(dir, marker + " ".repeat(MARKER_MAX_BYTES));
+
+        expect((await readMarker(dir))._unsafeUnwrapErr()).toMatchObject({ type: "marker_corrupt", raw: `more than ${MARKER_MAX_BYTES} bytes` });
+    });
+
+    test("a marker at the limit reads", async () => {
+        const dir = tmp();
+        const marker = JSON.stringify({ schemaVersion: 1, anchorId: "anchor-1" });
+        writeRawMarker(dir, marker + " ".repeat(MARKER_MAX_BYTES - marker.length));
+
+        expect((await readMarker(dir))._unsafeUnwrap()).toEqual({ schemaVersion: 1, anchorId: "anchor-1" });
     });
 });
 

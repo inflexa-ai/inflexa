@@ -8,27 +8,25 @@
  * (`{anchor}/.inflexa/analyses/<slug>/`); the launch folder is its parent and
  * resolves out of scope there. Listing it is a host concept — the harness has no
  * notion of a launch directory — so the CLI injects this tool through the
- * `hostTools` seam. It reuses the walk filter
- * ({@link STAGING_WALK_FILTER}) so `.git`/`.inflexa`/tooling noise and quarantined
- * junk are never enumerated, and it writes nothing.
+ * `hostTools` seam. The walk ({@link walkFiles}) leaves out `.git`/`.inflexa`/tooling
+ * noise and follows no link, the quarantined junk is filtered here, and it writes nothing.
  */
 
+import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 
 import { defineTool, scopeResource, type Tool, type ToolError } from "@inflexa-ai/harness";
 import { ok, type Result } from "neverthrow";
-import PQueue from "p-queue";
 import { z } from "zod";
 
 import { itemMarksOf } from "../project/project.ts";
-import { resolveAnchor, resolvedPathOrCached } from "../anchor/anchor.ts";
+import { MARKER_READ_LIMIT_MS, probeMarker } from "../anchor/anchor.ts";
+import { withinDeadline } from "../../lib/timer.ts";
+import { getAnchor } from "../../db/primary_query.ts";
 import { findAnalysis } from "../analysis/analysis.ts";
 import { quarantineReason } from "@inflexa-ai/harness/input-scan/quarantine.js";
-import { STAGING_WALK_FILTER, walkFiles } from "../staging/staging.ts";
-import { statResultAsync } from "../../lib/fs.ts";
-
-/** How many `stat` calls the listing keeps in flight for the sizes. A large launch folder must not fill the thread pool of the server. */
-const SIZE_STAT_WIDTH = 16;
+import { DEFAULT_WALK_OPTS, walkFiles, type WalkOpts } from "../staging/staging.ts";
+import { markerPath } from "../../lib/paths.ts";
 
 /** One candidate file under the launch folder: its anchor-relative path, size, and whether it is already a source of the project, or inside one. */
 type LaunchDirEntry = { readonly path: string; readonly size: number; readonly source: boolean };
@@ -37,18 +35,40 @@ type LaunchDirEntry = { readonly path: string; readonly size: number; readonly s
  * The tool outcome as data on the ok channel. `no_analysis` means there is no analysis
  * to act on — reached outside an analysis scope, or the scoped analysis row is gone;
  * `no_anchor` means the analysis exists but its home folder could not be located on disk
- * (a moved/deleted anchor — a routine desync, not a fault); `error` is a genuine fault
- * (a DB failure, or an unreadable launch folder); `listed` carries the candidates, sorted
- * by path.
+ * (a moved/deleted anchor, or a marker that a link gives — a routine desync, not a fault);
+ * `error` is a genuine fault (a DB failure, or an unreadable launch folder); `listed` carries
+ * the candidates, sorted by path, and `truncated` when the walk stopped at its limit.
  */
 type LaunchDirResult =
     | { readonly status: "no_analysis" }
     | { readonly status: "no_anchor" }
     | { readonly status: "error"; readonly message: string }
-    | { readonly status: "listed"; readonly folder: string; readonly entries: readonly LaunchDirEntry[] };
+    | { readonly status: "listed"; readonly folder: string; readonly entries: readonly LaunchDirEntry[]; readonly truncated: boolean };
+
+/** The real path of `path`, when its `.inflexa` is a plain folder and its marker a plain file, else `null`. */
+async function linkFreeRoot(path: string, lstatOf: WalkOpts["lstat"]): Promise<string | null> {
+    const real = await realpath(path).catch(() => null);
+    if (real === null) return null;
+    const [dot, id] = await Promise.all([lstatOf(join(real, ".inflexa")), lstatOf(markerPath(real))].map((facts) => facts.catch(() => null)));
+    return dot?.isDirectory() === true && id?.isFile() === true ? real : null;
+}
+
+/**
+ * The real path of the folder of the anchor, when its cached path holds the marker of the anchor, else `null`. It
+ * writes no anchor row: a listing is no sighting of the person, and the resolve of a moved folder belongs to an act of
+ * the person. A link at `.inflexa` or at its `id` gives the folder the marker of another folder, thus such a marker
+ * proves nothing. Each disk read has the deadline of a marker read of a resolve, thus a hung mount stops no request.
+ */
+async function verifiedFolderOf(anchorId: string, lstatOf: WalkOpts["lstat"]): Promise<string | null> {
+    const anchor = getAnchor(anchorId).unwrapOr(null);
+    if (anchor === null) return null;
+    const root = await withinDeadline(linkFreeRoot(anchor.cachedPath, lstatOf), MARKER_READ_LIMIT_MS, { unref: true });
+    if (root.kind === "timeout" || root.value === null) return null;
+    return (await probeMarker(root.value, anchorId)) === "match" ? root.value : null;
+}
 
 /** Build the `list_launch_dir` conversation tool. Read-only; needs no host deps. */
-export function createLaunchDirTool(): Tool<Record<string, never>, LaunchDirResult> {
+export function createLaunchDirTool(walk: WalkOpts = DEFAULT_WALK_OPTS): Tool<Record<string, never>, LaunchDirResult> {
     return defineTool({
         id: "list_launch_dir",
         description:
@@ -78,33 +98,22 @@ export function createLaunchDirTool(): Tool<Record<string, never>, LaunchDirResu
             if (found.isErr()) return ok({ status: "error" as const, message: `could not load the analysis: ${found.error.type}` });
             if (!found.value) return ok({ status: "no_analysis" as const });
 
-            const folder = await resolveAnchor(found.value.anchorId).map(resolvedPathOrCached).unwrapOr(null);
+            const folder = await verifiedFolderOf(found.value.anchorId, walk.lstat);
             if (folder === null) return ok({ status: "no_anchor" as const });
 
-            const walked = await walkFiles(folder, STAGING_WALK_FILTER);
+            const walked = await walkFiles(folder, walk);
             if (walked.skipped.includes("")) return ok({ status: "error" as const, message: "could not read the launch folder" });
 
-            const listed = walked.files.filter((rel) => quarantineReason(rel) === undefined);
+            const listed = walked.files.filter((file) => quarantineReason(file.rel) === undefined);
             const marked = itemMarksOf(
                 found.value.projectId,
-                listed.map((rel) => join(folder, rel)),
+                listed.map((file) => join(folder, file.rel)),
                 // A read failure only costs the item marks, never the listing.
             ).unwrapOr(new Set<string>());
-            const queue = new PQueue({ concurrency: SIZE_STAT_WIDTH });
-            const entries: LaunchDirEntry[] = await Promise.all(
-                listed.map((rel) =>
-                    queue.add(async (): Promise<LaunchDirEntry> => {
-                        const abs = join(folder, rel);
-                        const size = await statResultAsync(abs, "list_launch_dir:size")
-                            .map((s) => s.size)
-                            .unwrapOr(0);
-                        return { path: rel, size, source: marked.has(abs) };
-                    }),
-                ),
-            );
+            const entries: LaunchDirEntry[] = listed.map((file) => ({ path: file.rel, size: file.size, source: marked.has(join(folder, file.rel)) }));
             entries.sort((a, b) => a.path.localeCompare(b.path));
 
-            return ok({ status: "listed" as const, folder, entries });
+            return ok({ status: "listed" as const, folder, entries, truncated: walked.truncated });
         },
     });
 }

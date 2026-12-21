@@ -119,7 +119,7 @@ async function mintAnchor(abs: string, write: (anchorId: string) => ResultAsync<
  * How long one marker read of a resolve can take before its answer is unknown. A folder on a hung network share
  * never answers, and a resolve that waits for it stops the request of a client.
  */
-const MARKER_READ_LIMIT_MS = 2_000;
+export const MARKER_READ_LIMIT_MS = 2_000;
 
 /**
  * The marker reads that have not settled, by folder. The read itself cannot be canceled, thus it keeps its thread
@@ -133,13 +133,13 @@ const pendingReads = new Map<string, Promise<AnchorMarker | null>>();
  * {@link MARKER_READ_LIMIT_MS}. The folder can hold the marker, thus no heal, no copy decision, and no count of
  * unique hits may act on it.
  */
-type MarkerProbe = "match" | "no_match" | "unknown";
+export type MarkerProbe = "match" | "no_match" | "unknown";
 
 /**
  * Probe `dir` for a valid marker with the UUID `anchorId`. Corrupt or absent markers are
  * treated as non-matching here: resolution must not abort on an unrelated corrupt marker.
  */
-async function probeMarker(dir: string, anchorId: string): Promise<MarkerProbe> {
+export async function probeMarker(dir: string, anchorId: string): Promise<MarkerProbe> {
     let read = pendingReads.get(dir);
     if (read === undefined) {
         const started = readMarker(dir).unwrapOr(null);
