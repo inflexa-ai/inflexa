@@ -31,7 +31,7 @@
  * `scripts/end-the-workflows-of-the-release.sql` ends the work of this release for a rollback by hand.
  */
 
-import { sql } from "kysely";
+import { sql, type RawBuilder } from "kysely";
 import type { Migration } from "kysely/migration";
 
 /** The name of each workflow that `assembleCoreRuntime` registers. */
@@ -85,6 +85,38 @@ const PROFILE_STOPPED = "Data profiling was stopped";
 /** The time text of the rows of this table family: the ISO shape of `Date.toISOString()`, from the database clock. */
 const NOW_ISO = sql.raw(`to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`);
 
+/**
+ * Set to `CANCELLED` each `PENDING`, `ENQUEUED`, or `DELAYED` workflow whose name is in `names`, and whose chain, the
+ * workflow or an ancestor, holds an id that a `cortex_*` row of the state schema of the migration names, or a link that
+ * `alsoOwned` selects. `alsoOwned` is a condition on one link of the chain (`chain.ancestor_id`, `chain.ancestor_name`).
+ */
+export async function cancelWorkflowsOfThisSchema(db: Parameters<Migration["up"]>[0], names: readonly string[], alsoOwned: RawBuilder<unknown>): Promise<void> {
+    // Each status is its own equality, thus the scan reads the partial indexes of DBOS on the statuses that
+    // still run, and not the whole history of the workflows. The chain walks from each such workflow up its
+    // parents by key.
+    await sql`WITH RECURSIVE running AS (
+                  SELECT workflow_uuid, parent_workflow_id, name FROM dbos.workflow_status
+                  WHERE (status = 'PENDING' OR status = 'ENQUEUED' OR status = 'DELAYED') AND name = ANY(${names}::text[])
+              ), chain AS (
+                  SELECT workflow_uuid AS running_id, workflow_uuid AS ancestor_id, parent_workflow_id, name AS ancestor_name FROM running
+                  UNION ALL
+                  SELECT chain.running_id, parent.workflow_uuid, parent.parent_workflow_id, parent.name
+                  FROM chain JOIN dbos.workflow_status parent ON parent.workflow_uuid = chain.parent_workflow_id
+              )
+              UPDATE dbos.workflow_status
+              SET status = 'CANCELLED', updated_at = (extract(epoch FROM clock_timestamp()) * 1000)::bigint
+              WHERE workflow_uuid IN (
+                  SELECT running_id FROM chain
+                  WHERE ${alsoOwned}
+                     OR EXISTS (SELECT FROM cortex_runs r WHERE r.run_id = chain.ancestor_id)
+                     OR EXISTS (SELECT FROM cortex_step_executions s WHERE s.child_workflow_id = chain.ancestor_id)
+                     OR EXISTS (SELECT FROM cortex_sandbox_leases l WHERE l.lease_workflow_id = chain.ancestor_id OR l.owner_workflow_id = chain.ancestor_id)
+                     OR EXISTS (SELECT FROM cortex_paused_work p WHERE p.workflow_id = chain.ancestor_id)
+                     OR chain.ancestor_id IN (SELECT data_profile_workflow_id FROM cortex_analysis_state WHERE data_profile_workflow_id IS NOT NULL)
+                     OR chain.ancestor_id IN (SELECT active_turn_id FROM cortex_analysis_threads WHERE active_turn_id IS NOT NULL)
+                     OR chain.ancestor_id IN (SELECT turn_id FROM cortex_thread_turns WHERE status = 'open' AND turn_id IS NOT NULL))`.execute(db);
+}
+
 export const endTheWorkflowsOfTheEarlierRelease: Migration = {
     async up(db) {
         const { rows } = await sql<{ workflows: string | null; work: boolean }>`
@@ -96,31 +128,7 @@ export const endTheWorkflowsOfTheEarlierRelease: Migration = {
 
         if (found.workflows !== null) {
             const names = [...HARNESS_WORKFLOW_NAMES, ...RETIRED_HARNESS_WORKFLOW_NAMES];
-            // Each status is its own equality, thus the scan reads the partial indexes of DBOS on the statuses that
-            // still run, and not the whole history of the workflows. The chain walks from each such workflow up its
-            // parents by key. A workflow ends when one id of its chain is named by a table of this schema, or one name of
-            // its chain is a scheduled name.
-            await sql`WITH RECURSIVE running AS (
-                          SELECT workflow_uuid, parent_workflow_id, name FROM dbos.workflow_status
-                          WHERE (status = 'PENDING' OR status = 'ENQUEUED' OR status = 'DELAYED') AND name = ANY(${names}::text[])
-                      ), chain AS (
-                          SELECT workflow_uuid AS running_id, workflow_uuid AS ancestor_id, parent_workflow_id, name AS ancestor_name FROM running
-                          UNION ALL
-                          SELECT chain.running_id, parent.workflow_uuid, parent.parent_workflow_id, parent.name
-                          FROM chain JOIN dbos.workflow_status parent ON parent.workflow_uuid = chain.parent_workflow_id
-                      )
-                      UPDATE dbos.workflow_status
-                      SET status = 'CANCELLED', updated_at = (extract(epoch FROM clock_timestamp()) * 1000)::bigint
-                      WHERE workflow_uuid IN (
-                          SELECT running_id FROM chain
-                          WHERE chain.ancestor_name = ANY(${SCHEDULED_WORKFLOW_NAMES}::text[])
-                             OR EXISTS (SELECT FROM cortex_runs r WHERE r.run_id = chain.ancestor_id)
-                             OR EXISTS (SELECT FROM cortex_step_executions s WHERE s.child_workflow_id = chain.ancestor_id)
-                             OR EXISTS (SELECT FROM cortex_sandbox_leases l WHERE l.lease_workflow_id = chain.ancestor_id OR l.owner_workflow_id = chain.ancestor_id)
-                             OR EXISTS (SELECT FROM cortex_paused_work p WHERE p.workflow_id = chain.ancestor_id)
-                             OR chain.ancestor_id IN (SELECT data_profile_workflow_id FROM cortex_analysis_state WHERE data_profile_workflow_id IS NOT NULL)
-                             OR chain.ancestor_id IN (SELECT active_turn_id FROM cortex_analysis_threads WHERE active_turn_id IS NOT NULL)
-                             OR chain.ancestor_id IN (SELECT turn_id FROM cortex_thread_turns WHERE status = 'open' AND turn_id IS NOT NULL))`.execute(db);
+            await cancelWorkflowsOfThisSchema(db, names, sql`chain.ancestor_name = ANY(${SCHEDULED_WORKFLOW_NAMES}::text[])`);
         }
         await sql`WITH failed AS (
                       UPDATE cortex_runs SET status = 'failed', error = ${RELEASE_END_REASON}, completed_at = ${NOW_ISO}

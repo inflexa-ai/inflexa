@@ -1101,6 +1101,123 @@ describe("the search over the reach of a view", () => {
         expect(searched.ranked).toBe(4);
         expect(empty).toEqual({ hits: [], ranked: 0 });
     });
+
+    describe("the rows that share a group", () => {
+        const GROUP = "runs/r1/de/group/plots";
+        const member = (index: number): string => `runs/r1/de/output/plot_${String(index).padStart(2, "0")}.csv`;
+        const UNRELATED = "runs/r1/de/output/de.csv";
+        /** The member that is the nearest to the query vector, then member 24, then member 22. */
+        const NEAREST = 23;
+        // Each member is nearer to the query vector than the group row, thus only the rule makes the group row the hit.
+        const members = Array.from({ length: 40 }, (_, index) =>
+            output(member(index), [1, 0.01 + Math.abs(index - NEAREST) / 100 + (index < NEAREST ? 0.001 : 0), 0], {
+                details: { memberOf: GROUP },
+                columns: index < 3 ? ["gene", "padj"] : ["gene"],
+            }),
+        );
+        const groupRow: FileIndexRow = { type: "output-group", entry: GROUP, details: { count: 40 }, embedding: [1, 1, 0] };
+
+        beforeEach(async () => {
+            await write(D, members);
+        });
+
+        async function search(more: Partial<FileIndexQuery> = {}): Promise<{ hits: [string, string][]; ranked: number }> {
+            const found = (await searchFileIndex(pool, query(OF_D, more)))._unsafeUnwrap();
+            return { hits: found.hits.map((hit): [string, string] => [hit.entry, hit.match]), ranked: found.ranked };
+        }
+
+        const semantic = (...entries: string[]): [string, string][] => entries.map((entry) => [entry, "semantic"]);
+
+        it("gives the row of the group as their one semantic hit, and counts each row that it ranks", async () => {
+            await write(D, [groupRow]);
+            const expected = { hits: semantic(UNRELATED, GROUP), ranked: 42 };
+
+            expect(await search()).toEqual(expected);
+            expect(await search({ text: "differential expression" })).toEqual(expected);
+        });
+
+        it("gives the nearest file of the group when the row of the group was not written", async () => {
+            expect(await search()).toEqual({ hits: semantic(UNRELATED, member(NEAREST)), ranked: 41 });
+        });
+
+        it("gives the nearest file of the group when the row of the group has another embedding width", async () => {
+            await write(D, [{ ...groupRow, embedding: [1, 1, 0, 0] }]);
+
+            expect(await search()).toEqual({ hits: semantic(UNRELATED, member(NEAREST)), ranked: 41 });
+        });
+
+        it("gives the nearest file of the group when the types leave out the group of outputs", async () => {
+            await write(D, [groupRow]);
+
+            expect(await search({ types: ["output"] })).toEqual({ hits: semantic(UNRELATED, member(NEAREST)), ranked: 41 });
+        });
+
+        it("gives the row of the group when the types hold the group of outputs", async () => {
+            await write(D, [groupRow]);
+
+            expect(await search({ types: ["output", "output-group"] })).toEqual({ hits: semantic(UNRELATED, GROUP), ranked: 42 });
+        });
+
+        it("gives the member that the query names, and the row of the group beside it", async () => {
+            await write(D, [groupRow]);
+
+            expect(await search({ text: "PLOT_07.csv" })).toEqual({
+                hits: [[member(7), "path"], ...semantic(UNRELATED, GROUP)],
+                ranked: 42,
+            });
+        });
+
+        it("gives the member that the query names, and the nearest other file when the group has no row", async () => {
+            expect(await search({ text: "plot_23.csv" })).toEqual({
+                hits: [[member(NEAREST), "path"], ...semantic(UNRELATED, member(24))],
+                ranked: 41,
+            });
+        });
+
+        it("gives each member that holds the column name of the query, and the one semantic hit of the group", async () => {
+            const columnHits: [string, string][] = [0, 1, 2].map((index) => [member(index), "column"]);
+
+            const withoutRow = await search({ text: "padj" });
+            expect(withoutRow.hits.slice(0, 3).sort()).toEqual(columnHits);
+            expect(withoutRow.hits.slice(3)).toEqual(semantic(UNRELATED, member(NEAREST)));
+
+            await write(D, [groupRow]);
+            const withRow = await search({ text: "padj" });
+            expect(withRow.hits.slice(0, 3).sort()).toEqual(columnHits);
+            expect(withRow.hits.slice(3)).toEqual(semantic(UNRELATED, GROUP));
+        });
+
+        it("gives no semantic hit of a member when the row of the group is an exact match", async () => {
+            await write(D, [groupRow]);
+
+            expect(await search({ text: "group/plots" })).toEqual({
+                hits: [[GROUP, "path"], ...semantic(UNRELATED)],
+                ranked: 42,
+            });
+        });
+
+        it("fills the limit with other rows, because a group takes one place", async () => {
+            await write(D, [output("runs/r1/de/output/far.csv", [0, 0, 1])]);
+
+            expect((await search({ limit: 3 })).hits).toEqual(semantic(UNRELATED, member(NEAREST), "runs/r1/de/output/far.csv"));
+        });
+
+        it("gives one hit for each analysis that has a group of the same entry", async () => {
+            await write(B, [...members, groupRow]);
+            await write(C, members);
+
+            const found = (await searchFileIndex(pool, query(reachOf("a", "p"))))._unsafeUnwrap().hits;
+
+            expect(
+                found
+                    .filter((hit) => hit.entry !== UNRELATED)
+                    .map((hit) => [hit.owner.kind === "analysis" ? hit.owner.analysisId : hit.owner.indexRootId, hit.entry]),
+            ).toEqual([
+                ["c", member(NEAREST)],
+                ["b", GROUP],
+            ]);
+        });
+    });
 });
 
 describe("the old per-analysis tables", () => {

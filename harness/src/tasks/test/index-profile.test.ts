@@ -14,8 +14,8 @@ import { withSchema } from "../../__tests__/setup/postgres.js";
 import { silentLogger } from "../../__tests__/setup/logger.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import type { RunSession } from "../../auth/types.js";
-import type { DataProfileGroup, DataProfileResult } from "../../contracts/data-profile.js";
-import { buildManifest } from "../../input-scan/scan.js";
+import { fileItem, profileResult } from "../../contracts/__fixtures__/data-profile.js";
+import type { DataProfileResult } from "../../contracts/data-profile.js";
 import { claimIndexRootProfile } from "../../state/index-root-profiles.js";
 import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
@@ -31,32 +31,15 @@ const session: RunSession = {
     auth: makeLocalAuth(),
 };
 
-function group(id: string, format: string, members: readonly { path: string; note: string }[]): DataProfileGroup {
-    return {
-        id,
-        name: id,
-        memberRepresents: `one ${id}`,
-        description: `The ${id}.`,
-        role: "data",
-        category: "other",
-        count: members.length,
-        fileCount: members.length,
-        totalBytes: 100,
-        displayPattern: `data/inputs/${id}/<name>.${format}`,
-        formats: [{ format, count: members.length }],
-        memberAnnotations: [...members],
-    };
-}
+const PROFILE = profileResult([
+    fileItem("data/inputs/cells/x.h5ad", { description: "The only matrix with raw counts.", kind: "single-cell" }),
+    fileItem("data/inputs/sheets/s1.csv", { description: "Maps each cell to its donor.", kind: "sample-sheet" }),
+]);
 
-const PROFILE: DataProfileResult = {
-    summary: "Cells and their annotation tables.",
-    profiledAt: "2026-12-16T00:00:00.000Z",
-    groups: [
-        group("cells", "h5ad", [{ path: "data/inputs/cells/x.h5ad", note: "The only matrix with raw counts." }]),
-        group("sheets", "csv", [{ path: "data/inputs/sheets/s1.csv", note: "Maps each cell to its donor." }]),
-    ],
-    dimensions: [],
-};
+/** A profile with a note on each table. */
+function tablesProfile(paths: readonly string[]): DataProfileResult {
+    return profileResult(paths.map((path) => fileItem(path, { description: `The table ${path}.`, kind: "measurements" })));
+}
 
 type FileRow = { entry: string; tier: string | null; columns: string[] | null };
 
@@ -80,7 +63,7 @@ describe("the index of a profile", () => {
         await rm(root, { recursive: true, force: true });
     });
 
-    it("gives an annotated raw file the raw tier, and an annotated table its column names", async () => {
+    it("gives a described object no raw tier, and a described table its column names", async () => {
         const resolveWorkspaceRoot = (id: string) => Promise.resolve(join(root, id));
         const workspaceFs = createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot });
 
@@ -89,7 +72,7 @@ describe("the index of a profile", () => {
             owner: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1" },
             root: "",
             session,
-            profile: { record: PROFILE, scan: buildManifest("data/inputs", [], false) },
+            profile: PROFILE,
             logger: silentLogger,
         });
 
@@ -98,16 +81,16 @@ describe("the index of a profile", () => {
             [ANALYSIS_ID],
         );
         expect(rows).toEqual([
-            { entry: "data/inputs/cells/x.h5ad", tier: "raw", columns: null },
+            { entry: "data/inputs/cells/x.h5ad", tier: null, columns: null },
             { entry: "data/inputs/sheets/s1.csv", tier: null, columns: ["cell_id", "donor", "batch"] },
         ]);
     });
 
-    it("gives each annotated table its column names, past any count of tables", async () => {
+    it("gives each described table its column names, past any count of tables", async () => {
         const analysisId = "an-many-tables";
-        const members = Array.from({ length: 300 }, (_, i) => ({ path: `data/inputs/t/t${i}.csv`, note: `Table ${i}.` }));
+        const members = Array.from({ length: 300 }, (_, i) => `data/inputs/t/t${i}.csv`);
         await mkdir(join(root, analysisId, "data", "inputs", "t"), { recursive: true });
-        for (const member of members) await writeFile(join(root, analysisId, member.path), "gene,count\nTP53,1\n");
+        for (const member of members) await writeFile(join(root, analysisId, member), "gene,count\nTP53,1\n");
         const resolveWorkspaceRoot = (id: string) => Promise.resolve(join(root, id));
         const workspaceFs = createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot });
 
@@ -116,7 +99,7 @@ describe("the index of a profile", () => {
             owner: { kind: "analysis", analysisId, projectId: "p1" },
             root: "",
             session: { ...session, scope: { kind: "analysis", analysisId, projectId: "p1" } },
-            profile: { record: { ...PROFILE, groups: [group("tables", "csv", members)] }, scan: buildManifest("data/inputs", [], false) },
+            profile: tablesProfile(members),
             logger: silentLogger,
         });
 
@@ -130,7 +113,7 @@ describe("the index of a profile", () => {
     it("reads the headers of the tables of a source with one view", async () => {
         const indexRootId = "src-tables";
         const hostPath = join(root, "sources", indexRootId);
-        const members = ["a", "b", "c"].map((name) => ({ path: `/project/${indexRootId}/t/${name}.csv`, note: `Table ${name}.` }));
+        const members = ["a", "b", "c"].map((name) => `/project/${indexRootId}/t/${name}.csv`);
         await mkdir(join(hostPath, "files", "t"), { recursive: true });
         for (const name of ["a", "b", "c"]) await writeFile(join(hostPath, "files", "t", `${name}.csv`), "gene,count\nTP53,1\n");
         (await claimIndexRootProfile(pool, indexRootId, "wf-src-tables"))._unsafeUnwrap();
@@ -151,7 +134,7 @@ describe("the index of a profile", () => {
             owner: { kind: "index_root", indexRootId },
             root: `/project/${indexRootId}`,
             session: { ...session, scope: { kind: "index_root", indexRootId } },
-            profile: { record: { ...PROFILE, groups: [group("tables", "csv", members)] }, scan: buildManifest(`/project/${indexRootId}`, [], false) },
+            profile: tablesProfile(members),
             logger: silentLogger,
         });
 

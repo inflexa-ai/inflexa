@@ -22,6 +22,7 @@ import type { Querier } from "../../state/db.js";
 import {
     FILE_INDEX_SEARCH_BOUND,
     FILE_INDEX_TYPES,
+    isPatternType,
     searchFileIndex,
     type FileIndexHit,
     type FileIndexMatch,
@@ -32,9 +33,6 @@ import type { ProjectViewFailure } from "../../workspace/project-view.js";
 import { PROJECT_ROOT, type FromAnalysis, type ReadAccess, type ReadTarget } from "../../workspace/read-access.js";
 import { defineTool, type Tool } from "../define-tool.js";
 import { downloadSourcesOf, projectFileOf } from "./download-sources.js";
-
-/** The types whose rows describe a pattern over many files, never one file. */
-const PATTERN_TYPES: ReadonlySet<FileIndexType> = new Set(["input-group", "input-dimension", "input-kind"]);
 
 /** One hit as the agent reads it: the facts of a row, never its embedded text. */
 export type WorkspaceSearchHit = {
@@ -74,9 +72,9 @@ const WorkspaceSearchInputSchema = z.object({
         .enum(FILE_INDEX_TYPES)
         .optional()
         .describe(
-            'Restrict results to one entry type: "input-group" (a group of input files that the profiler declared, with its count, display pattern, and slots), ' +
-                '"input-dimension" (something that varies across the dataset, with its observations), "input" (one input file that the profiler annotated), ' +
-                '"output" (a file that a step produced), "summary" (the summary of a step), "synthesis" (the synthesis of a run), and "input-kind" (a repeating set, on an older profile).',
+            'Restrict results to one entry type: "input-group" (a group of input files, with its count, its path pattern, and what varies in the names), ' +
+                '"input-dimension" (something that varies across the data, with each column or file name that shows it), "input" (one input file with a note), ' +
+                '"output" (a file that a step produced), "output-group" (equal files that a step produced), "summary" (the summary of a step), and "synthesis" (the synthesis of a run).',
         ),
     includeRaw: z
         .boolean()
@@ -105,11 +103,11 @@ function reachFields(reach: FileIndexReach): LogFields {
 /** The path that decides a hit: the file of a row, or the root of the owner of a pattern. */
 function decidedPathOf(hit: FileIndexHit): string {
     const root = hit.owner.kind === "analysis" ? `/${hit.owner.analysisId}` : `${PROJECT_ROOT}/${hit.owner.indexRootId}`;
-    return PATTERN_TYPES.has(hit.type) ? root : `${root}/${hit.entry}`;
+    return isPatternType(hit.type) ? root : `${root}/${hit.entry}`;
 }
 
 function hitView({ hit, decided }: DecidedHit, source: string | undefined): WorkspaceSearchHit {
-    const pattern = PATTERN_TYPES.has(hit.type);
+    const pattern = isPatternType(hit.type);
     const place: Pick<WorkspaceSearchHit, "path" | "pattern" | "analysisId" | "indexRootId"> = !pattern
         ? { path: decided.canonical }
         : hit.owner.kind === "analysis"
@@ -154,7 +152,7 @@ export function createWorkspaceSearchTool(
     const viewsOf = async (hits: readonly DecidedHit[]): Promise<WorkspaceSearchHit[]> => {
         const sources = await downloadSourcesOf(
             pool,
-            hits.map(({ hit, decided }) => (PATTERN_TYPES.has(hit.type) ? undefined : projectFileOf(decided))),
+            hits.map(({ hit, decided }) => (isPatternType(hit.type) ? undefined : projectFileOf(decided))),
         );
         return hits.map((decidedHit, index) => hitView(decidedHit, sources[index]));
     };

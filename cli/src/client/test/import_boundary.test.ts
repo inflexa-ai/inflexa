@@ -21,7 +21,6 @@ const CLIENT_SAFE = [
     "../client/api.ts",
     "../lib/env.ts",
     "@inflexa-ai/harness/contracts/index.js",
-    "@inflexa-ai/harness/app/data-profile-view",
     "../modules/harness/plan_dag.ts",
     "../../modules/harness/chat_printer.ts",
     "../../modules/prov/verify_file.ts",

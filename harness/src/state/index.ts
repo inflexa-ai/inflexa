@@ -96,28 +96,7 @@ export {
     recordDataProfileUser,
     recordDataProfileWorkflowId,
 } from "./data-profile.js";
-export type {
-    DataProfileStatus,
-    DataProfileTerminalWrite,
-    DataProfileResult,
-    DataProfileChecked,
-    DataProfileCompanionCompleteness,
-    DataProfileDimension,
-    DataProfileGroup,
-    DataProfileGroupSlot,
-    DataProfileFile,
-    DataProfileMemberAnnotation,
-    DataProfileObservation,
-    DataProfilePartition,
-    DataProfileProbeReport,
-    DataProfileQualityAssessment,
-    DataProfileQuarantine,
-    DataProfileRecipeStep,
-    DataProfileKind,
-    DataProfileAxis,
-    DataProfileInputSignature,
-    DataProfileCoverage,
-} from "./data-profile.js";
+export type { DataProfileStatus, DataProfileTerminalWrite, DataProfileResult, DataProfileInputSignature } from "./data-profile.js";
 
 export {
     claimIndexRootProfile,

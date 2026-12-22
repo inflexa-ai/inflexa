@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { fileItem, overview, profileResult } from "../../contracts/__fixtures__/data-profile.js";
 import {
     clearDataProfile,
     completeDataProfile,
@@ -16,7 +17,6 @@ import {
     tryStartDataProfile,
     expireStaleDataProfile,
     loadSeedInputCount,
-    type DataProfileResult,
 } from "../data-profile.js";
 import { upsertAnalysis } from "../analyses.js";
 
@@ -62,14 +62,10 @@ async function setSeed(pool: Pool, analysisId: string, seed: string[] | null): P
     });
 }
 
-const SAMPLE_RESULT = {
-    summary: "3 RNA-seq count matrices",
-    files: [
-        { path: "data/inputs/f1/counts.csv", description: "Raw count matrix" },
-        { path: "data/inputs/f2/metadata.csv", description: "Sample metadata" },
-    ],
-    profiledAt: "2026-06-09T10:00:00.000Z",
-};
+const SAMPLE_RESULT = profileResult([
+    fileItem("data/inputs/f1/counts.csv", { description: "Raw count matrix", kind: "count-matrix" }),
+    fileItem("data/inputs/f2/metadata.csv", { description: "Sample metadata", kind: "sample-sheet", watchOut: "Two samples share a name." }),
+]);
 
 /** The slug of a claim name: each non-word run folds to one hyphen, as the key builder spells it. */
 function slugOf(name: string): string {
@@ -531,13 +527,7 @@ describe("terminal writes CAS on running — a cleared row is never resurrected"
     });
 });
 
-/**
- * The persisted profile is the ONLY durable copy — the profiler's scratch tree is deleted
- * on completion — so the row carries the profiler's whole finding, and a row written before
- * it was widened must still read. Both directions are asserted on real DB state: a legacy
- * snapshot written straight into the jsonb column, and a rich one written through
- * `completeDataProfile`.
- */
+/** The row is the only durable copy of a profile, because the scratch tree of the profiler goes at its end. */
 describe("the persisted profile record", () => {
     let pool: Pool;
     let drop: () => Promise<void>;
@@ -552,132 +542,39 @@ describe("the persisted profile record", () => {
         await drop();
     });
 
-    /** Write a snapshot straight into the column, bypassing the writer — the only way to forge a legacy row. */
-    async function writeRawResult(analysisId: string, raw: unknown): Promise<void> {
-        await seedAnalysis(pool, analysisId, "completed");
-        await pool.query({
-            text: `UPDATE cortex_analysis_state SET data_profile_result = $1::jsonb WHERE analysis_id = $2`,
-            values: [JSON.stringify(raw), analysisId],
-        });
-    }
-
-    const RICH_RESULT: DataProfileResult = {
-        summary: "Bulk RNA-seq of rectal mucosal biopsies, 24 samples, UC vs healthy controls.",
-        files: [
-            {
-                path: "data/inputs/f1/counts.csv",
-                description: "Raw gene-level count matrix",
-                dataType: "count-matrix",
-                format: "CSV",
-                rows: 20531,
-                cols: 24,
-                tags: ["counts", "gene-level"],
-                warnings: ["3 samples below 5M reads"],
-                metrics: { sparsity: 0.41, medianLibrarySize: 18_400_000, hasEnsemblIds: true, quantifier: "salmon" },
-            },
-            {
-                path: "data/inputs/f2/metadata.csv",
-                description: "Sample metadata: group, sex, age, batch",
-                dataType: "clinical-metadata",
-                format: "CSV",
-                rows: 24,
-                cols: 6,
-                tags: ["metadata"],
-                warnings: [],
-                metrics: { missingRate: 0 },
-            },
-        ],
-        profiledAt: "2026-06-09T10:00:00.000Z",
-        domain: "transcriptomics",
-        subtype: "bulk-rna-seq",
-        organism: {
-            scientificName: "Homo sapiens",
-            taxonId: "9606",
-            source: "metadata",
-            confidence: "high",
-            notes: "organism column in the sample sheet",
-        },
-        tissue: "rectal mucosal biopsy",
-        cellType: "bulk tissue",
-        condition: "Ulcerative Colitis vs healthy controls",
-        accessions: ["GSE123456", "PRJNA987654"],
-        experimentalDesign: "Two groups (12 UC, 12 control), paired by sequencing batch, no technical replicates.",
-        qualityAssessment: {
-            concerns: ["batch confounded with group in batch 2", "3 low-depth samples"],
-        },
-    };
-
     it("a rich profile round-trips every field through the jsonb column", async () => {
         await seedAnalysis(pool, "a-rich", "pending");
         (await tryStartDataProfile(pool, "a-rich"))._unsafeUnwrap();
-        expect((await completeDataProfile(pool, "a-rich", RICH_RESULT))._unsafeUnwrap().stamped).toBe(true);
+        expect((await completeDataProfile(pool, "a-rich", SAMPLE_RESULT))._unsafeUnwrap().stamped).toBe(true);
 
         const status = (await loadDataProfileStatus(pool, "a-rich"))._unsafeUnwrap();
         expect(status?.status).toBe("completed");
         // Nothing is dropped on the way in or out: the whole record, verbatim.
-        expect(status?.result).toEqual(RICH_RESULT);
+        expect(status?.result).toEqual(SAMPLE_RESULT);
     });
 
-    it("a legacy collapsed row still reads — the widened fields simply come back undefined", async () => {
-        // The exact shape written before the record was widened: three fields, and per-file
-        // entries with nothing but a path and a description.
-        await writeRawResult("a-legacy", {
-            summary: "3 RNA-seq count matrices",
-            files: [
-                { path: "data/inputs/f1/counts.csv", description: "Raw count matrix" },
-                { path: "data/inputs/f2/metadata.csv", description: "Sample metadata" },
-            ],
-            profiledAt: "2026-01-02T03:04:05.000Z",
-        });
+    it("stores a profile whose texts hold a cut surrogate pair and a NUL", async () => {
+        await seedAnalysis(pool, "a-odd-text", "pending");
+        (await tryStartDataProfile(pool, "a-odd-text"))._unsafeUnwrap();
+        const odd = profileResult([], { overview: overview({ summary: `${"a".repeat(3)}\u{1F600}`.slice(0, 4) + "\u0000 end" }) });
 
-        const status = (await loadDataProfileStatus(pool, "a-legacy"))._unsafeUnwrap();
-        const result = status?.result;
+        expect((await completeDataProfile(pool, "a-odd-text", odd))._unsafeUnwrap().stamped).toBe(true);
 
-        // It parses — no throw, no null. The original four fields are intact.
-        expect(status?.status).toBe("completed");
-        expect(result?.summary).toBe("3 RNA-seq count matrices");
-        expect(result?.profiledAt).toBe("2026-01-02T03:04:05.000Z");
-        expect(result?.files).toHaveLength(2);
-        expect(result?.files?.[0]?.path).toBe("data/inputs/f1/counts.csv");
-        expect(result?.files?.[0]?.description).toBe("Raw count matrix");
-
-        // And every field added by the widening is absent, not a lie.
-        expect(result?.domain).toBeUndefined();
-        expect(result?.subtype).toBeUndefined();
-        expect(result?.organism).toBeUndefined();
-        expect(result?.tissue).toBeUndefined();
-        expect(result?.cellType).toBeUndefined();
-        expect(result?.condition).toBeUndefined();
-        expect(result?.accessions).toBeUndefined();
-        expect(result?.experimentalDesign).toBeUndefined();
-        expect(result?.qualityAssessment).toBeUndefined();
-        expect(result?.files?.[0]?.dataType).toBeUndefined();
-        expect(result?.files?.[0]?.rows).toBeUndefined();
-        expect(result?.files?.[0]?.metrics).toBeUndefined();
+        expect((await loadDataProfileStatus(pool, "a-odd-text"))._unsafeUnwrap()?.result?.overview?.summary).toBe("aaa end");
     });
 
-    it("an explicit null organism survives as null — distinct from a legacy row's absent one", async () => {
-        // The profiler looked and no input identified an organism. That is a finding, and it
-        // must not read back the same as "this snapshot predates the field".
-        const noOrganism: DataProfileResult = {
-            summary: "Unlabelled count matrix.",
-            files: [{ path: "data/inputs/f1/counts.csv", description: "Counts", dataType: "count-matrix", format: "CSV", rows: 100, cols: 4 }],
-            profiledAt: "2026-06-09T10:00:00.000Z",
-            domain: "transcriptomics",
-            organism: null,
-            tissue: null,
-        };
-
-        await seedAnalysis(pool, "a-null-organism", "pending");
-        (await tryStartDataProfile(pool, "a-null-organism"))._unsafeUnwrap();
-        (await completeDataProfile(pool, "a-null-organism", noOrganism))._unsafeUnwrap();
-
-        const result = (await loadDataProfileStatus(pool, "a-null-organism"))._unsafeUnwrap()?.result;
-        expect(result?.organism).toBeNull();
-        expect(result?.tissue).toBeNull();
-        // An unset optional is dropped by JSON.stringify rather than stored as null.
-        expect(result?.subtype).toBeUndefined();
-        expect(result).toEqual(noOrganism);
+    it("keeps an organism that nothing in the data names apart from a profile with no overview", async () => {
+        const unnamed = profileResult([], { overview: overview({ organism: null }) });
+        const factsOnly = profileResult([], { overview: null });
+        for (const [analysisId, result] of [
+            ["a-null-organism", unnamed],
+            ["a-facts-only", factsOnly],
+        ] as const) {
+            await seedAnalysis(pool, analysisId, "pending");
+            (await tryStartDataProfile(pool, analysisId))._unsafeUnwrap();
+            (await completeDataProfile(pool, analysisId, result))._unsafeUnwrap();
+            expect((await loadDataProfileStatus(pool, analysisId))._unsafeUnwrap()?.result).toEqual(result);
+        }
     });
 });
 

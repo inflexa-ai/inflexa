@@ -419,8 +419,8 @@ After the sandbox-agent loop of a step returns, the child workflow body
 (`sandbox-step.ts`) runs a **typed post-step pipeline**. It walks the writable
 artifact tree of the step **one time** into a hashed manifest. Then it threads
 that manifest, and the typed output of each stage, explicitly through the body:
-`manifest → file-metadata entries / step summary / reconciled manifest → vector
-index + step-detail emit`.
+`manifest → notes / step summary / reconciled manifest → vector index +
+step-detail emit`.
 
 A stage output is a value that the body holds and passes downstream
 (`PostStepArtifacts`), not shared mutable state. Thus there is no module-global
@@ -454,15 +454,18 @@ file-metadata continuation lets `submit_file_metadata`, `read_file`, and `grep`
 run. The summary continuation follows the file-metadata exchange, and it lets
 `read_file` and `grep` run.
 
-**File metadata is lossless.** The model calls `submit_file_metadata` keyed **by
-path**, and the tool validates each path against the known artifact set. A path
-that the model invented is rejected with feedback, and a file with no coverage is
-reported as `remaining`. A description matches a file by path, never by array
-position, thus a dropped or reordered entry cannot land on the wrong file. Each
-input artifact gives exactly one result entry. A file that the model never
-describes gets a **deterministic description with no LLM**: the path, the
-inferred type, and the size. That fallback is logged, and a file is never
-dropped in silence and never chunked out of the index.
+**A note is what an agent says about files**
+([file-notes](openspec/specs/file-notes/spec.md)). A note has a target, a
+description, a kind from one closed list (`contracts/file-notes.ts`), and a
+warning only when a reader needs one. The target is a file, a dataset, or a
+group. The profiler and a step agent submit the same note. The harness computes
+each fact (the members, the counts, the formats, the columns, the values of a
+column), and a note holds none of them.
+
+The request of a step lists the output files by their names, with equal files on
+one line. The agent describes what a later step or a person will open. A file
+with no note keeps its facts and its own row in the file index. A note on a group
+is one row, thus 40 equal plots give one hit.
 
 ### Workflow recovery
 

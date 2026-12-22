@@ -39,8 +39,9 @@ export type ActivityWrite = (part: unknown) => Promise<void>;
  * Every method resolves even when the underlying write fails — see
  * {@link createProfileActivityEmitter}.
  *
- * Five of the contract's phases have no method here, and their absence is a
- * decision rather than an oversight: `generating-metadata` and
+ * Some of the contract's phases have no method here, and their absence is a
+ * decision rather than an oversight: `sandbox-init`, because only the agent acquires
+ * a sandbox, and its `acquire_sandbox` call shows it; `generating-metadata` and
  * `generating-summary` describe the sandbox-step's post-agent pipeline, which a
  * profile does not run (its agent delivers everything through `submit_profile`);
  * `persisting` is defined as step bytes uploading to an artifact store, and a
@@ -52,17 +53,13 @@ export type ActivityWrite = (part: unknown) => Promise<void>;
  * interrupting the activity line.
  */
 export type ProfileActivityEmitter = {
-    /** Reported before the sandbox is created — the longest wait in a profile, and the one that precedes the agent entirely. */
-    sandboxInit(): Promise<void>;
     /**
-     * Reported before the deterministic input scan, which runs between a ready sandbox
-     * and the agent's first turn. On a large tree it is the second-longest operation in
-     * a profile, and left unreported it would read as `Running data-profiler` for
-     * minutes before the agent had begun — the misreport `sandbox-init` exists to
-     * prevent.
+     * Reported before the deterministic input scan, which runs before the agent's first turn.
+     * On a large tree it takes long, and left unreported it would read as
+     * `Running data-profiler` for minutes before the agent had begun.
      */
     scanning(): Promise<void>;
-    /** Reported once the sandbox is ready, covering the gap before the agent's first tool call. */
+    /** Reported before the agent loop, covering the gap before the agent's first tool call. */
     agentStarting(): Promise<void>;
     /**
      * Reported per tool call the profiler agent makes, phrased by the shared
@@ -138,7 +135,6 @@ export function createProfileActivityEmitter(
     };
 
     return {
-        sandboxInit: () => emit("sandbox-init", "Starting sandbox"),
         scanning: () => emit("executing", "Scanning input files"),
         agentStarting: () => emit("executing", "Running data-profiler"),
         forTool: (toolUseId, name, detail) => emit("executing", activityForTool(name, detail), toolUseId),

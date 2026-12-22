@@ -9,6 +9,7 @@ import { okAsync, type ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
+import { storedJson } from "../lib/stored-json.js";
 import type { Querier } from "../state/db.js";
 import { lockThreadEvents, NEXT_EVENT_SEQ, signalThreads } from "./thread-events.js";
 
@@ -101,7 +102,7 @@ function insertItem(client: TransactionQuerier, item: InboxItemInput): ResultAsy
             item.wake,
             item.priority,
             item.coalesceKey ?? null,
-            JSON.stringify(item.payload),
+            storedJson(item.payload),
             item.payloadRef ?? null,
         ];
         if (item.coalesceKey === undefined) {

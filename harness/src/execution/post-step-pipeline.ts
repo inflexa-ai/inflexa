@@ -31,12 +31,13 @@ import { writeFileWithinRoot } from "../lib/fs-helpers.js";
 import type { ArtifactRegistry } from "./artifact-registry.js";
 import { registerStepArtifacts, type ArtifactRegistrationFailure } from "./artifact-registration.js";
 import { reconcileManifestWithDisk } from "./reconcile-manifest.js";
-import { generateFileMetadata as coreGenerateFileMetadata, type ArtifactForMetadata, type FileMetadataEntry } from "./artifact-metadata.js";
+import { generateFileMetadata as coreGenerateFileMetadata, type FileMetadataResult, type OutputNote } from "./artifact-metadata.js";
 import { generateStepSummary as coreGenerateStepSummary } from "./step-summary.js";
 import {
     analysisIndexOwner,
     fileFormatOf,
     fileIndexTier,
+    noteText,
     readTableColumns,
     writeFileIndexRows,
     FILE_INDEX_WRITE_BATCH,
@@ -71,36 +72,17 @@ function workingPath(stepPath: string): string {
     return stepPath.startsWith(prefix) ? stepPath.slice(prefix.length) : stepPath;
 }
 
-/** The product of the file-metadata stage, as its `DBOS.runStep` checkpoints it. */
-export type StepFileMetadata = {
-    /** One entry per manifest file, described or fallback. */
-    readonly entries: readonly FileMetadataEntry[];
-    /**
-     * The file-metadata exchange's messages, empty if none ran. Checkpointed by
-     * `DBOS.runStep`, so a replay must give the summary the same prefix.
-     */
-    readonly messages: readonly LoopMessage[];
-};
+/** The product of the file-metadata stage, as its `DBOS.runStep` checkpoints it. The messages let a replay give the summary the same prefix. */
+export type StepFileMetadata = FileMetadataResult;
 
-/**
- * Describes each manifest file that is not raw; a file the model cannot describe gets a deterministic fallback, never a
- * dropped entry. A raw file gets no request: the file index holds its deterministic facts only.
- */
+/** Asks the step agent for its notes on the output files. The paths of a note are relative to the working directory of the agent. */
 export async function generateStepFileMetadata(
     deps: PostStepPipelineDeps,
     postCtx: PostStepContext,
     manifest: readonly ArtifactManifestEntry[],
 ): Promise<StepFileMetadata> {
     const { input, session, transcript, agent, fileMetadata } = postCtx;
-    const described = manifest.filter((a) => fileIndexTier(a.path) !== "raw");
-    if (described.length === 0) return { entries: [], messages: [] };
-
-    const dbPathPrefix = `runs/${input.runId}/${input.stepId}/`;
-    const artifactsForMeta: ArtifactForMetadata[] = described.map((a) => ({
-        dbPath: `${dbPathPrefix}${a.path}`,
-        displayPath: workingPath(a.path),
-    }));
-    const result = await coreGenerateFileMetadata({
+    return coreGenerateFileMetadata({
         logger: deps.logger,
         provider: deps.provider,
         usageRecorder: deps.usageRecorder,
@@ -109,16 +91,9 @@ export async function generateStepFileMetadata(
         agent,
         cell: fileMetadata,
         transcript,
-        artifacts: artifactsForMeta,
+        files: manifest.map((file) => ({ path: workingPath(file.path), size: file.size })),
         resourceId: input.analysisId,
-        extraMetadata: {
-            role: "step_output",
-            producerStep: input.stepId,
-            producerRun: input.runId,
-            producerAgent: input.agentId,
-        },
     });
-    return { entries: result.entries, messages: result.messages };
 }
 
 /**
@@ -259,20 +234,31 @@ export async function reconcileAndRegisterStepArtifacts(
     return ok(reconciled.manifest);
 }
 
-function metadataText(metadata: Readonly<Record<string, unknown>> | undefined, key: string): string | undefined {
-    const value = metadata?.[key];
-    return typeof value === "string" && value.trim() !== "" ? value : undefined;
+/** The note of each file by its working path: its own note first, then the note of its dataset or its group. */
+function notesByPath(notes: readonly OutputNote[]): Map<string, OutputNote> {
+    const byPath = new Map<string, OutputNote>();
+    for (const own of [false, true]) {
+        for (const entry of notes) {
+            if ((entry.target.kind === "file") !== own) continue;
+            for (const path of entry.paths) byPath.set(path, entry);
+        }
+    }
+    return byPath;
 }
 
 /**
- * The rows of the files of a step and of its summary. The facts of a file come from its metadata entry when the step
- * agent described it, and from its name otherwise. The column names of a table come from a bounded read of its header.
+ * The rows of the files of a step and of its summary. Each file has a row with its facts, and the words of its own note.
+ * A group of files has one row with the note of the group, and the row of each file names it, thus equal files give one
+ * semantic hit. The column names of a table come from a bounded read of its header.
  */
 async function stepFileRows(postCtx: PostStepContext, artifacts: PostStepArtifacts, logger: Logger): Promise<FileIndexFacts[]> {
     const { input, stepDir } = postCtx;
-    const { metadataEntries, summary, reconciledManifest } = artifacts;
+    const { notes, summary, reconciledManifest } = artifacts;
     const dbPathPrefix = `runs/${input.runId}/${input.stepId}/`;
-    const entryByPath = new Map(metadataEntries.map((entry) => [entry.dbPath, entry]));
+    const byPath = notesByPath(notes);
+    // The summary of the host rides as its own row, thus the file rows hold the files of the agent.
+    const files = reconciledManifest.filter((file) => file.path !== STEP_SUMMARY_FILE);
+    const written = new Set(files.map((file) => workingPath(file.path)));
     const step: Pick<FileIndexFacts, "ownerKind" | "runId" | "stepId" | "stepTitle"> = {
         ownerKind: "run",
         runId: input.runId,
@@ -281,8 +267,8 @@ async function stepFileRows(postCtx: PostStepContext, artifacts: PostStepArtifac
     };
 
     const fileRow = async (file: ArtifactManifestEntry): Promise<FileIndexFacts> => {
-        const entry = `${dbPathPrefix}${file.path}`;
-        const described = entryByPath.get(entry);
+        const found = byPath.get(workingPath(file.path));
+        const note = found?.target.kind === "file" ? found.note : undefined;
         const columns = await readTableColumns(stepDir, file.path).match(
             (names) => names,
             (error) => {
@@ -292,20 +278,39 @@ async function stepFileRows(postCtx: PostStepContext, artifacts: PostStepArtifac
         );
         return {
             type: "output",
-            entry,
+            entry: `${dbPathPrefix}${file.path}`,
             ...step,
-            tier: fileIndexTier(file.path),
-            description: described?.description,
-            dataType: metadataText(described?.metadata, "dataType") ?? file.type,
-            format: metadataText(described?.metadata, "format") ?? fileFormatOf(file.path),
+            tier: fileIndexTier(file.path, found !== undefined),
+            description: note === undefined ? undefined : noteText(note),
+            dataType: found?.note.kind ?? file.type,
+            format: fileFormatOf(file.path),
             sizeBytes: file.size,
             columns,
+            details: found === undefined || found.target.kind === "file" ? undefined : { memberOf: `${dbPathPrefix}${found.target.id}` },
         };
     };
 
-    // The summary of the host rides as its own row, thus the file rows hold the files of the agent.
-    const files = reconciledManifest.filter((file) => file.path !== STEP_SUMMARY_FILE);
-    const rows: FileIndexFacts[] = [];
+    /** A dataset is one thing, thus its row has the shape of the row of a group. */
+    const groupRow = ({ target, paths, note }: OutputNote): FileIndexFacts[] => {
+        if (target.kind === "file") return [];
+        // The note comes before the reconcile, which drops a file that is gone from the disk.
+        const count = paths.filter((path) => written.has(path)).length;
+        if (count === 0) return [];
+        const [name, pattern] = target.kind === "group" ? [target.name, target.pattern] : [target.path, `${target.path}/`];
+        const pathPattern = `${dbPathPrefix}${STEP_WORK_DIR}/${pattern}`;
+        return [
+            {
+                type: "output-group",
+                entry: `${dbPathPrefix}${target.id}`,
+                ...step,
+                description: `${name}: ${noteText(note)} (${count} files, ${pathPattern})`,
+                dataType: note.kind,
+                details: { name, pathPattern, count },
+            },
+        ];
+    };
+
+    const rows: FileIndexFacts[] = notes.flatMap(groupRow);
     for (let start = 0; start < files.length; start += FILE_INDEX_WRITE_BATCH) {
         rows.push(...(await Promise.all(files.slice(start, start + FILE_INDEX_WRITE_BATCH).map(fileRow))));
     }
@@ -340,16 +345,10 @@ export async function vectorIndexStepOutputs(deps: PostStepPipelineDeps, postCtx
  * descriptions) from the threaded post-step products. Pure — returns
  * `undefined` when nothing was produced.
  */
-export function collectStepOutputs(postCtx: PostStepContext, artifacts: PostStepArtifacts): StepOutputs | undefined {
-    const { input } = postCtx;
-    const { metadataEntries, summary, reconciledManifest } = artifacts;
+export function collectStepOutputs(artifacts: PostStepArtifacts): StepOutputs | undefined {
+    const { notes, summary, reconciledManifest } = artifacts;
 
-    const dbPathPrefix = `runs/${input.runId}/${input.stepId}/`;
-    const descByPath = new Map<string, string>();
-    for (const e of metadataEntries) {
-        const rel = e.dbPath.startsWith(dbPathPrefix) ? e.dbPath.slice(dbPathPrefix.length) : e.dbPath;
-        descByPath.set(rel, e.description);
-    }
+    const byPath = notesByPath(notes);
 
     // The summary rides beside the files as its own part, thus the file list holds the files of the agent.
     const files: StepFileEntry[] = reconciledManifest
@@ -358,7 +357,7 @@ export function collectStepOutputs(postCtx: PostStepContext, artifacts: PostStep
             path: a.path,
             size: a.size,
             fileType: a.type,
-            description: descByPath.get(a.path) ?? "",
+            description: byPath.get(workingPath(a.path))?.note.description ?? "",
         }));
 
     const summaryMarkdown = summary?.markdown ?? "";

@@ -18,9 +18,9 @@
 
 import { okAsync, type ResultAsync } from "neverthrow";
 
-import { profileDatasetFileCount } from "../app/data-profile-view.js";
 import type { DataProfileResult } from "../contracts/data-profile.js";
 import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError } from "../lib/db-result.js";
+import { storedJson } from "../lib/stored-json.js";
 import type { Querier } from "./db.js";
 
 export type IndexRootProfileLifecycleStatus = "pending" | "running" | "completed" | "failed";
@@ -176,7 +176,7 @@ export function completeIndexRootProfile(
     result: DataProfileResult | null,
 ): ResultAsync<IndexRootProfileTerminalWrite, DbError> {
     return settle(pool, "indexRootProfiles.complete", indexRootId, workflowId, "completed", "status = 'completed', error = NULL, result = $3::jsonb", [
-        result === null ? null : JSON.stringify(result),
+        result === null ? null : storedJson(result),
     ]);
 }
 
@@ -251,48 +251,48 @@ export function completeEmptyIndexRootProfile(pool: Querier & Connectable, index
 }
 
 /**
- * Write the facts of an index root as the result of its profile, in one transaction on the locked row. `factsOf` gets
- * the result of that row, thus no other writer of the row comes between the read and the write. `factsOf` runs under
- * the lock: it is pure, synchronous, and short. Its throw rolls the transaction back and rejects the call.
+ * Write the facts of an index root as the result of its profile, in one statement, only when the row is still the one
+ * that the caller saw. The caller reads the row, then reads the files for a long time with no lock, and `seen` is that
+ * read, or `undefined` for no row. `completed_at` is the revision of the row: each terminal write and each write of
+ * facts sets it. `ok(false)`: the statement wrote nothing, because the row is `running`, or a later write set another
+ * revision, or a removal deleted the row. For `seen` `undefined`, the statement inserts the row, and it writes over a
+ * row that appeared only when that row has no revision.
  *
- * A `running` row stays as it is, and `factsOf` does not run: `ok(false)`. A `failed` row keeps its status and its
- * error, because the next profile starts from that status. Each other row, also a new one, becomes `completed`. The
- * write keeps the record of the attempt that ended the row, thus the replay of its terminal write still gives the same
- * flag and the same start. That replay gives the completion time of this write.
+ * A `failed` row keeps its status and its error, because the next profile starts from that status. Each other row
+ * becomes `completed`. The write keeps the record of the attempt that ended the row, thus the replay of its terminal
+ * write still gives the same flag and the same start. That replay gives the completion time of this write.
  */
 export function updateIndexRootFacts(
-    pool: Querier & Connectable,
+    pool: Querier,
     indexRootId: string,
-    factsOf: (prior: DataProfileResult | null) => DataProfileResult,
+    seen: IndexRootProfile | undefined,
+    result: DataProfileResult,
 ): ResultAsync<boolean, DbError> {
-    return withTransaction(pool, "indexRootProfiles.updateFacts", (client) =>
-        tryMutation("indexRootProfiles.updateFacts.lock", async () => {
-            // The conflict update changes no value. It locks and reads the row in the statement that makes sure of the
-            // row, thus no delete comes between. A `running` row does not pass the WHERE, and the statement gives no row.
-            const { rows } = await client.query<Pick<ProfileRow, "status" | "result">>({
-                text: `INSERT INTO cortex_index_root_profiles AS p (index_root_id, status)
-                       VALUES ($1, 'pending')
-                       ON CONFLICT (index_root_id) DO UPDATE SET status = p.status
-                       WHERE p.status <> 'running'
-                       RETURNING p.status, p.result`,
-                values: [indexRootId],
-            });
-            return rows[0];
-        }).andThen((row) => {
-            if (row === undefined) return okAsync(false);
-            // Outside `tryMutation`: a throw of `factsOf` is not a failure of the store.
-            const result = JSON.stringify(factsOf(row.result));
-            const set =
-                row.status === "failed"
-                    ? "result = $2::jsonb"
-                    : `result = $2::jsonb, status = 'completed', error = NULL,
-                       started_at = COALESCE(started_at, clock_timestamp()), completed_at = clock_timestamp()`;
-            return tryMutation("indexRootProfiles.updateFacts.write", async () => {
-                await client.query({ text: `UPDATE cortex_index_root_profiles SET ${set} WHERE index_root_id = $1`, values: [indexRootId, result] });
-                return true;
-            });
-        }),
-    );
+    const set = `result = $2::jsonb,
+                 status = CASE WHEN p.status = 'failed' THEN p.status ELSE 'completed' END,
+                 error = CASE WHEN p.status = 'failed' THEN p.error END,
+                 started_at = COALESCE(p.started_at, clock_timestamp()),
+                 completed_at = clock_timestamp()`;
+    // `seen` holds its revision with milliseconds, and the column holds microseconds.
+    const statement =
+        seen === undefined
+            ? {
+                  text: `INSERT INTO cortex_index_root_profiles AS p (index_root_id, status, started_at, completed_at, result)
+                         VALUES ($1, 'completed', clock_timestamp(), clock_timestamp(), $2::jsonb)
+                         ON CONFLICT (index_root_id) DO UPDATE SET ${set}
+                         WHERE p.status <> 'running' AND p.completed_at IS NULL`,
+                  values: [indexRootId, storedJson(result)],
+              }
+            : {
+                  text: `UPDATE cortex_index_root_profiles AS p SET ${set}
+                         WHERE p.index_root_id = $1 AND p.status <> 'running'
+                           AND date_trunc('milliseconds', p.completed_at) IS NOT DISTINCT FROM $3::timestamptz`,
+                  values: [indexRootId, storedJson(result), seen.completedAt],
+              };
+    return tryMutation("indexRootProfiles.updateFacts", async () => {
+        const { rowCount } = await pool.query(statement);
+        return (rowCount ?? 0) > 0;
+    });
 }
 
 /** The rows of the given index roots, in one statement, in the order of the index root id. A index root with no row is absent. */
@@ -320,15 +320,13 @@ export type BoundedIndexRootProfile = {
     readonly hasResult: boolean;
     /** The result of a row within the bound of the read, else `null`. */
     readonly result: DataProfileResult | null;
-    /** The count of the files of the result, or `null` when the row holds no result or the result does not state it. */
+    /** The count of the files of the result, or `null` when the row holds no result. */
     readonly fileCount: number | null;
 };
 
 type BoundedRow = Omit<ProfileRow, "workflow_id" | "requested"> & {
     has_result: boolean;
     kept_files: number | null;
-    coverage_total: number | null;
-    kind_counts: number[] | null;
 };
 
 /**
@@ -347,9 +345,7 @@ export function readBoundedIndexRootProfiles(
             text: `SELECT p.index_root_id, p.status, p.error, p.started_at, p.completed_at,
                           p.result IS NOT NULL AS has_result,
                           CASE WHEN count(*) FILTER (WHERE p.result IS NOT NULL) OVER (ORDER BY asked.ord) <= $2 THEN p.result END AS result,
-                          p.result -> 'partition' -> 'keptFiles' AS kept_files,
-                          p.result -> 'coverage' -> 'total' AS coverage_total,
-                          jsonb_path_query_array(p.result, '$.kinds[*].count') AS kind_counts
+                          p.result -> 'partition' -> 'keptFiles' AS kept_files
                    FROM (
                        SELECT index_root_id, min(ord) AS ord
                        FROM unnest($1::text[]) WITH ORDINALITY AS u(index_root_id, ord)
@@ -367,13 +363,7 @@ export function readBoundedIndexRootProfiles(
             completedAt: row.completed_at?.toISOString() ?? null,
             hasResult: row.has_result,
             result: row.result,
-            fileCount: row.has_result
-                ? profileDatasetFileCount({
-                      partition: row.kept_files === null ? undefined : { keptFiles: row.kept_files },
-                      coverage: row.coverage_total === null ? undefined : { total: row.coverage_total },
-                      kinds: row.kind_counts?.map((count) => ({ count })),
-                  })
-                : null,
+            fileCount: row.kept_files,
         }));
     });
 }

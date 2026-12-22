@@ -44,6 +44,7 @@ afterEach(async () => {
     await drop();
 });
 
+/** Run this migration alone. A later migration clears the profiles, thus a test of the kept rows does not run it. */
 async function runUp(): Promise<void> {
     const db = new Kysely<unknown>({
         dialect: new PostgresDialect({ pool: { connect: () => pool.connect(), end: () => Promise.resolve(), options: pool.options } }),
@@ -168,7 +169,7 @@ describe("the rename of the sources to index roots", () => {
     it("keeps each row of the earlier release, and the accessors of the index roots read it", async () => {
         await writeRowsOfTheSources();
 
-        await migrate();
+        await runUp();
 
         await expectTheRowsOfTheIndexRoots();
     });
@@ -190,7 +191,7 @@ describe("the rename of the sources to index roots", () => {
 
     it("keeps each check, key, and index of the renamed tables", async () => {
         await writeRowsOfTheSources();
-        await migrate();
+        await runUp();
 
         const written = await writeIndexRootFiles(pool, "project", [{ path: "a.csv", versionTag: "v1", sizeBytes: 1, sha256: HASH }]);
         expect(written._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", constraint: "cortex_index_root_files_index_root_id_check" });
@@ -237,7 +238,7 @@ describe("the rename of the sources to index roots", () => {
 
     it("keeps each row through its down and a second up", async () => {
         await writeRowsOfTheSources();
-        await migrate();
+        await runUp();
 
         await renameIndexRootsBack(pool);
         expect((await pool.query("SELECT source_id FROM cortex_source_files")).rows).toEqual([{ source_id: "s1" }]);

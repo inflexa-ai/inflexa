@@ -10,7 +10,7 @@ import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import type { Scope } from "../../auth/types.js";
-import type { DataProfileResult } from "../../contracts/data-profile.js";
+import { overview, profileResult } from "../../contracts/__fixtures__/data-profile.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import { EMPTY_PROJECT_VIEW, resolveProjectViewOf, type ProjectView } from "../../workspace/project-view.js";
@@ -27,7 +27,7 @@ import { readSessionProfiles, type SessionProfiles, type SessionProfilesDeps } f
 const ANALYSIS_A: Scope = { kind: "analysis", analysisId: "A", projectId: "P" };
 const ANALYSIS_B: Scope = { kind: "analysis", analysisId: "B", projectId: "Q" };
 
-const ANALYSIS_RESULT: DataProfileResult = { summary: "The inputs of the analysis.", profiledAt: "2026-12-16T09:00:00.000Z", groups: [] };
+const ANALYSIS_RESULT = profileResult([], { overview: overview({ summary: "The inputs of the analysis." }) });
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -75,7 +75,7 @@ describe("the profiles of the sources of the view", () => {
             ["src2", "Second source", 5],
             ["src1", "First", 3],
         ]);
-        expect(profiles.indexRoots.map((source) => source.result?.summary)).toEqual(["The reads of src2.", "The reads of src1."]);
+        expect(profiles.indexRoots.map((source) => source.result?.overview?.summary)).toEqual(["The study of src2.", "The study of src1."]);
     });
 
     it("gives two analyses of two projects whose views hold one source the one profile of that source", async () => {
@@ -86,7 +86,7 @@ describe("the profiles of the sources of the view", () => {
         const ofB = sourcesOf(await read(view, ANALYSIS_B));
 
         expect(ofA.indexRoots).toEqual(ofB.indexRoots);
-        expect(ofA.indexRoots.map((source) => source.result?.summary)).toEqual(["The reads of src1."]);
+        expect(ofA.indexRoots.map((source) => source.result?.overview?.summary)).toEqual(["The study of src1."]);
     });
 
     it("gives the source rows and not the analysis row when a source of the view holds a result", async () => {
@@ -101,13 +101,7 @@ describe("the profiles of the sources of the view", () => {
     it("gives only the first sources that hold a result their result, and each other source its file count", async () => {
         await startSourceProfile(pool, "s0");
         for (const [index, id] of ["s1", "s2", "s3", "s4"].entries()) await completeProfileOfSource(pool, id, sourceProfileResult(id, 10 + index));
-        await completeProfileOfSource(pool, "s5", { summary: "A legacy profile.", profiledAt: "2026-01-01T00:00:00.000Z", kinds: [kind(3), kind(4)] });
-        await completeProfileOfSource(pool, "s6", {
-            summary: "A coverage profile.",
-            profiledAt: "2026-01-01T00:00:00.000Z",
-            coverage: { matched: 8, unmatched: 1, total: 9 },
-        });
-        const view = viewOfSources(["s0", "s1", "s2", "s3", "s4", "s5", "s6"].map((indexRootId) => ({ indexRootId, name: indexRootId })));
+        const view = viewOfSources(["s0", "s1", "s2", "s3", "s4"].map((indexRootId) => ({ indexRootId, name: indexRootId })));
 
         const profiles = sourcesOf(await read(view, ANALYSIS_A, { fullResults: 2 }));
 
@@ -117,8 +111,6 @@ describe("the profiles of the sources of the view", () => {
             ["s2", true, true, 11],
             ["s3", true, false, 12],
             ["s4", true, false, 13],
-            ["s5", true, false, 7],
-            ["s6", true, false, 9],
         ]);
     });
 });
@@ -133,7 +125,7 @@ describe("the fallback to the analysis profile", () => {
         expect(profiles).toMatchObject({
             kind: "analysis",
             analysisId: "A",
-            status: { status: "completed", result: { summary: "The inputs of the analysis." } },
+            status: { status: "completed", result: { overview: { summary: "The inputs of the analysis." } } },
         });
     });
 
@@ -152,7 +144,7 @@ describe("the fallback to the analysis profile", () => {
 
         const profiles = await read(viewOfSources([{ indexRootId: "src1", name: "One" }]));
 
-        expect(profiles).toMatchObject({ kind: "analysis", status: { status: "completed", result: { summary: "The inputs of the analysis." } } });
+        expect(profiles).toMatchObject({ kind: "analysis", status: { status: "completed", result: { overview: { summary: "The inputs of the analysis." } } } });
     });
 
     it("gives no analysis profile for an analysis with none", async () => {
@@ -188,7 +180,7 @@ describe("a source that the session names", () => {
             ),
         );
 
-        expect(profiles.indexRoots.map((source) => [source.indexRootId, source.result?.summary])).toEqual([["src2", "The reads of src2."]]);
+        expect(profiles.indexRoots.map((source) => [source.indexRootId, source.result?.overview?.summary])).toEqual([["src2", "The study of src2."]]);
     });
 });
 
@@ -232,7 +224,3 @@ describe("a failure", () => {
         expect(profiles).toEqual({ kind: "index_roots", indexRoots: [] });
     });
 });
-
-function kind(count: number): NonNullable<DataProfileResult["kinds"]>[number] {
-    return { name: `kind of ${count}`, memberRepresents: "one file", description: "A kind.", count, pathPattern: "data/<id>.csv" };
-}

@@ -234,14 +234,14 @@ describe("describeCall — conversation roster", () => {
         );
     });
 
-    it("inspect_data_profile names the scope, and the page of the file records", () => {
+    it("inspect_data_profile names the scope, and the page of the items", () => {
         const tool = createInspectDataProfileTool(notDrivenQuerier, refusingReadAccess);
 
         // Both fields are defaulted inside `execute`, so the call that names none
         // is the common one. A hook without the defaults describes it as nothing.
         expect(describeCall(tool, {})).toBe("overview");
-        expect(describeCall(tool, { scope: "files" })).toBe("files (page 1)");
-        expect(describeCall(tool, { scope: "files", page: 3 })).toBe("files (page 3)");
+        expect(describeCall(tool, { scope: "items" })).toBe("items (page 1)");
+        expect(describeCall(tool, { scope: "items", page: 3 })).toBe("items (page 3)");
         // `page` acts on the file records only, the same as in `execute`.
         expect(describeCall(tool, { page: 3 })).toBe("overview");
     });

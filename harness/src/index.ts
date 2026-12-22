@@ -776,27 +776,24 @@ export { clearDataProfile, loadDataProfileStatus, tryRetryDataProfile, reconcile
 // surface with it. Re-exported here so a consumer already importing from the root need
 // not know which half of the package declares what.
 export type {
-    DataProfileAxis,
-    DataProfileChecked,
-    DataProfileCompanionCompleteness,
-    DataProfileCoverage,
-    DataProfileDimension,
-    DataProfileFile,
-    DataProfileGroup,
-    DataProfileGroupSlot,
+    DataProfileCompanions,
+    DataProfileFacts,
+    DataProfileHeader,
     DataProfileInputSignature,
-    DataProfileKind,
+    DataProfileItem,
     DataProfileLifecycleStatus,
-    DataProfileMemberAnnotation,
-    DataProfileObservation,
+    DataProfileMembers,
     DataProfileOrganism,
+    DataProfileOverview,
     DataProfilePartition,
-    DataProfileProbeReport,
-    DataProfileQualityAssessment,
     DataProfileQuarantine,
-    DataProfileRecipeStep,
     DataProfileResult,
+    DataProfileSlot,
     DataProfileSubjectSource,
+    DataProfileTarget,
+    DataProfileValues,
+    DataProfileVariation,
+    DataProfileVariationPlace,
 } from "./contracts/data-profile.js";
 export type { DataProfileStatus } from "./state/data-profile.js";
 // The grouped reads that summarize a page of analyses: one statement for the whole list.
@@ -827,48 +824,10 @@ export type {
 export { readRunSynthesis } from "./execution/run-synthesis.js";
 export type { ReadSynthesisInput } from "./execution/run-synthesis.js";
 
-// The controlled vocabulary the profiler draws from, as data. A consumer rendering a
-// stored group needs the category's meaning, and the package owns the catalogue — a host
-// does not extend it.
-export {
-    DIMENSION_CATEGORIES,
-    DIMENSION_CATEGORY_IDS,
-    DIMENSION_PROBES,
-    DIMENSION_PROBE_IDS,
-    GROUP_CATEGORIES,
-    GROUP_CATEGORY_IDS,
-    GROUP_ROLES,
-    GROUP_ROLE_IDS,
-    PROBE_OUTCOME_IDS,
-    dimensionCategoryEntry,
-    dimensionScope,
-    groupCategoryEntry,
-} from "./contracts/profile-vocabulary.js";
-export type {
-    DimensionCategory,
-    DimensionCategoryEntry,
-    DimensionProbe,
-    DimensionProbeEntry,
-    DimensionScope,
-    DimensionTreatment,
-    GroupCategory,
-    GroupCategoryEntry,
-    GroupRole,
-    GroupRoleEntry,
-    ProbeOutcome,
-} from "./contracts/profile-vocabulary.js";
-
-// Reading a persisted profile of either era through one shape — the projection every
-// consumer uses so that a row written before groups existed still renders.
-export {
-    dimensionCardinalities,
-    profileCaveats,
-    profileDatasetFileCount,
-    profileDimensions,
-    profileFileRecords,
-    profileGroups,
-} from "./app/data-profile-view.js";
-export type { ProfileDimensionView, ProfileGroupView } from "./app/data-profile-view.js";
+// What an agent says about files, and the closed list of its kinds with their meaning. The
+// package owns the list, and a host does not extend it.
+export { FILE_KINDS, FILE_KIND_IDS } from "./contracts/file-notes.js";
+export type { FileKind, FileNote, GroupMembers, NoteTarget } from "./contracts/file-notes.js";
 
 // Analysis reclamation — `purgeAnalysis` reclaims an analysis's whole Postgres
 // footprint from its id alone; workspace files stay the embedder's to dispose of.

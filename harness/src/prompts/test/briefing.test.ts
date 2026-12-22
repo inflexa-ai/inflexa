@@ -6,6 +6,7 @@ import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 
 import { DATA_PROFILE_ORIENTATION_MAX_CHARS } from "../../app/data-profile-orientation.js";
 import type { SessionProfiles } from "../../app/session-profiles.js";
+import { fileItem, overview, profileResult } from "../../contracts/__fixtures__/data-profile.js";
 import type { DataProfileResult } from "../../state/data-profile.js";
 import { AnalysisStepSchema } from "../../schemas/workflow-state.js";
 import type { AnalysisStep, ClaimView } from "../../schemas/workflow-state.js";
@@ -329,18 +330,12 @@ function analysisProfiles(result: DataProfileResult): SessionProfiles {
 }
 
 describe("renderOrientation", () => {
-    const profile: DataProfileResult = {
-        summary: "bulk RNA-seq of tumour vs normal",
-        files: [{ path: "data/inputs/counts.csv", description: "raw counts", format: "CSV", rows: 20000, cols: 24 }],
-        profiledAt: "2026-01-01T00:00:00.000Z",
-        domain: "transcriptomics",
-        subtype: "bulk-rna-seq",
-        organism: { scientificName: "Homo sapiens", taxonId: "9606", source: "inferred", confidence: "high" },
-    };
+    const counts = fileItem("data/inputs/counts.csv", { description: "raw counts", kind: "count-matrix" });
+    const profile = profileResult([counts], { overview: overview({ summary: "bulk RNA-seq of tumour vs normal" }) });
 
     it("carries the dataset identity when a profile exists", () => {
         const rendered = renderOrientation(analysisProfiles(profile));
-        expect(rendered).toContain("transcriptomics");
+        expect(rendered).toContain("bulk RNA-seq of tumour vs normal");
         expect(rendered).toContain("Homo sapiens");
         expect(rendered).toContain("/an-1/data/inputs/counts.csv");
     });
@@ -351,15 +346,12 @@ describe("renderOrientation", () => {
     });
 
     it("bounds a pathological profile to the orientation budget", () => {
-        const huge: DataProfileResult = {
-            ...profile,
-            experimentalDesign: "x".repeat(10_000),
-            qualityAssessment: { concerns: Array.from({ length: 40 }, (_, i) => `concern ${i} ${"y".repeat(500)}`) },
-            files: Array.from({ length: 200 }, (_, i) => ({
-                path: `data/inputs/f${i}.csv`,
-                description: "z".repeat(1_000),
-            })),
-        };
+        const huge = profileResult(
+            Array.from({ length: 200 }, (_, i) =>
+                fileItem(`data/inputs/f${i}.csv`, { description: "z".repeat(1_000), kind: "measurements", watchOut: "y".repeat(500) }),
+            ),
+            { overview: overview({ summary: "x".repeat(10_000) }) },
+        );
         // The projection is hard-clamped; the section adds only its heading and
         // the fixed pointer at the pull-the-full-profile tool.
         expect(renderOrientation(analysisProfiles(huge)).length).toBeLessThanOrEqual(DATA_PROFILE_ORIENTATION_MAX_CHARS + 200);
@@ -493,12 +485,7 @@ describe("renderMemory", () => {
 // ── composeStepBriefing ──────────────────────────────────────────────
 
 describe("composeStepBriefing", () => {
-    const profile: DataProfileResult = {
-        summary: "bulk RNA-seq",
-        files: [],
-        profiledAt: "2026-01-01T00:00:00.000Z",
-        domain: "transcriptomics",
-    };
+    const profile = profileResult([], { overview: overview({ summary: "bulk RNA-seq" }) });
 
     it("carries the completed dependency's id, summary excerpt, and output dir into a downstream step's seed", () => {
         const seed = composeStepBriefing({
@@ -536,7 +523,7 @@ describe("composeStepBriefing", () => {
             memory: emptyStepMemory(),
         });
         const without = composeStepBriefing({ step: fullyPopulatedStep(), workspace: WORKSPACE, profiles: null, upstream: [], memory: emptyStepMemory() });
-        expect(withProfile).toContain("transcriptomics");
+        expect(withProfile).toContain("Summary: bulk RNA-seq");
         expect(without).not.toContain("Data orientation");
         expect(without).not.toContain("\n\n\n");
     });

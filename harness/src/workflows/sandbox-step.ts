@@ -71,7 +71,7 @@ import { modelFailureClass } from "../providers/errors.js";
 import { providerOfModel, type ChatProvider, type EmbeddingProvider } from "../providers/types.js";
 import { forSubAgent, type RunSession, type SpawnSession } from "../auth/types.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
-import type { FileMetadataEntry } from "../execution/artifact-metadata.js";
+import type { OutputNote } from "../execution/artifact-metadata.js";
 import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 import type { StepSummary } from "../schemas/step-summary.js";
 import type { SandboxLeases } from "../sandbox/leases.js";
@@ -242,7 +242,7 @@ export type StepOutputs = {
  * than an implicit contract over shared mutable state.
  */
 export type PostStepArtifacts = {
-    readonly metadataEntries: readonly FileMetadataEntry[];
+    readonly notes: readonly OutputNote[];
     readonly summary: StepSummary | undefined;
     readonly reconciledManifest: readonly ArtifactManifestEntry[];
 };
@@ -344,16 +344,11 @@ export type PostStepContext = {
 
 // ── Helpers ───────────────────────────────────────────────────────────
 
-const NO_STEP_FILE_METADATA: StepFileMetadata = { entries: [], messages: [] };
+const NO_STEP_FILE_METADATA: StepFileMetadata = { notes: [], messages: [] };
 
-/** Normalizes a pre-`messages` checkpoint (a bare entries array) for replay. */
-export function readStepFileMetadata(checkpoint: StepFileMetadata | readonly FileMetadataEntry[]): StepFileMetadata {
-    return isBareEntries(checkpoint) ? { entries: checkpoint, messages: [] } : checkpoint;
-}
-
-/** `Array.isArray` as a guard that also narrows a readonly array. */
-function isBareEntries(checkpoint: StepFileMetadata | readonly FileMetadataEntry[]): checkpoint is readonly FileMetadataEntry[] {
-    return Array.isArray(checkpoint);
+/** The checkpoint of the metadata step. One that an earlier release recorded holds no notes, and its step still completes. */
+function readStepFileMetadata(checkpoint: Partial<StepFileMetadata>): StepFileMetadata {
+    return { notes: checkpoint.notes ?? [], messages: checkpoint.messages ?? [] };
 }
 
 /**
@@ -888,7 +883,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
     // LLM calls are not re-issued on recovery. The remaining stages (walk /
     // reconcile / sync / index) stay inline — a separate follow-up. The
     // checkpoint keeps the exchange's messages so a replay's prefix matches.
-    const { entries: metadataEntries, messages: metadataMessages } = readStepFileMetadata(
+    const { notes, messages: metadataMessages } = readStepFileMetadata(
         await safeRunValue(
             logger,
             () =>
@@ -971,12 +966,12 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
     const reconciledManifest = registered.value;
 
     const postArtifacts: PostStepArtifacts = {
-        metadataEntries,
+        notes,
         summary,
         reconciledManifest,
     };
 
-    const stepOutputs = collectStepOutputs(postCtx, postArtifacts);
+    const stepOutputs = collectStepOutputs(postArtifacts);
 
     await emitActivity("indexing", "Indexing outputs for search");
     await safeRun(logger, () => vectorIndexStepOutputs(deps, postCtx, postArtifacts), "post-step.vector-index");

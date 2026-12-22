@@ -13,6 +13,8 @@ import type { Pool } from "pg";
 import { forgetMigrations } from "../../__tests__/setup/postgres.js";
 import { renameSourcesToIndexRoots } from "../migrations/20261217130000_rename_sources_to_index_roots.js";
 
+const RENAME_MIGRATION = "20261217130000_rename_sources_to_index_roots";
+
 export async function renameIndexRootsBack(pool: Pool): Promise<void> {
     if (renameSourcesToIndexRoots.down === undefined) throw new Error("the rename of the sources to index roots has no down");
     const db = new Kysely<unknown>({
@@ -32,7 +34,8 @@ export async function forgetMigrationsForReplay(pool: Pool): Promise<void> {
 
 /** Forget the record of the migration `name` and of each later one, thus the next `initCortexState` runs them again. */
 export async function forgetMigrationsFrom(pool: Pool, name: string): Promise<void> {
-    await renameIndexRootsBack(pool);
+    // A replay from a later migration does not run the rename again, thus its tables keep the names of the index roots.
+    if (name <= RENAME_MIGRATION) await renameIndexRootsBack(pool);
     // The migrator refuses a history in which a recorded migration sorts after an unrecorded one, thus each later record goes too.
     await pool.query("DELETE FROM cortex_migration WHERE name >= $1", [name]);
 }

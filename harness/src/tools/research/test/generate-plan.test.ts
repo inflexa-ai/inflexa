@@ -33,6 +33,7 @@ import {
     type GroundingSetting,
 } from "../../../schemas/workflow-state.js";
 import { planPartOf } from "../../../memory/card-builders.js";
+import { fileItem, overview, profileResult } from "../../../contracts/__fixtures__/data-profile.js";
 import { loadPlan, loadPlanRecord, type DataProfileResult } from "../../../state/index.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptedModel, type ScriptStep } from "../../../testing.js";
 import type { Tool, ToolContext } from "../../define-tool.js";
@@ -248,30 +249,17 @@ const submitPlan = (id: string, plan: unknown) => toolCall(id, "submit", { plan,
 // ── Profile fixtures ─────────────────────────────────────────────────
 
 /** A profile carrying every fact a caller used to have to re-type by hand. */
-const RICH_PROFILE: DataProfileResult = {
-    summary: "Bulk RNA-seq count matrix with sample metadata.",
-    files: [
-        {
-            path: "data/inputs/f1/counts.csv",
-            description: "Raw gene-level count matrix",
-            dataType: "count-matrix",
-            format: "CSV",
-            rows: 20000,
-            cols: 12,
-        },
-        { path: "data/inputs/f2/metadata.csv", description: "Sample metadata", dataType: "clinical-metadata", format: "CSV", rows: 12, cols: 4 },
+const RICH_PROFILE = profileResult(
+    [
+        fileItem("data/inputs/f1/counts.csv", { description: "Raw gene-level count matrix", kind: "count-matrix" }),
+        fileItem("data/inputs/f2/metadata.csv", {
+            description: "Sample metadata",
+            kind: "sample-sheet",
+            watchOut: "Sample S7 has a library size 4x below the median",
+        }),
     ],
-    profiledAt: "2026-06-09T10:00:00.000Z",
-    domain: "transcriptomics",
-    subtype: "bulk-rna-seq",
-    organism: { scientificName: "Homo sapiens", taxonId: "9606", source: "metadata", confidence: "high" },
-    tissue: "skin",
-    condition: "atopic dermatitis",
-    experimentalDesign: "6 AD_lesional vs 6 Control, unpaired, single batch",
-    qualityAssessment: {
-        concerns: ["Sample S7 has a library size 4x below the median"],
-    },
-};
+    { overview: overview({ summary: "Bulk RNA-seq of skin: 6 AD_lesional vs 6 Control, unpaired, single batch." }) },
+);
 
 const SEED_FILE_IDS = ["file-aaa", "file-bbb"];
 
@@ -615,12 +603,11 @@ describe("generatePlan loop-driving tool", () => {
             // The caller passed a research question and nothing else — every dataset
             // fact below reached the planner from the ledger.
             expect(seed).toContain("## Data Context");
-            expect(context).toContain("transcriptomics / bulk-rna-seq");
             expect(context).toContain("Homo sapiens (taxon 9606)");
             expect(context).toContain("6 AD_lesional vs 6 Control, unpaired, single batch");
             expect(context).toContain("Sample S7 has a library size 4x below the median");
             expect(context).toContain("data/inputs/f1/counts.csv");
-            expect(context).toContain("20000 x 12");
+            expect(context).toContain("Raw gene-level count matrix");
             expect(context).not.toContain("PROVISIONAL");
             expect(seed).toContain("## Research Question");
         });
@@ -1207,8 +1194,8 @@ describe("generatePlan loop-driving tool", () => {
 
             const context = dataContextBlock(plannerSeed(model));
             expect(context).toContain('Index root /project/plan-src1 "Reads"');
-            expect(context).toContain("subtype-of-plan-src1");
-            expect(context).toContain("Census: 12 files in 1 groups");
+            expect(context).toContain("The study of plan-src1.");
+            expect(context).toContain("Files: 12 · 0 unclassified");
             expect(context).toContain("/project/plan-src1/raw/s1.fastq");
         });
 

@@ -31,7 +31,8 @@ export {
     type ReadHeadersArgs,
     type ReadoutTargetSpec,
 } from "./enrich.js";
-export { READOUT_PREFIX_BYTES, READOUT_TEXT_BYTES, readPrefix, type PrefixReadout, type ReadoutFields } from "./readout.js";
+export { READOUT_TEXT_BYTES } from "./delimited-table.js";
+export { READOUT_PREFIX_BYTES, readPrefix, type PrefixReadout, type ReadoutFields } from "./readout.js";
 export type {
     FileShape,
     FormatCount,

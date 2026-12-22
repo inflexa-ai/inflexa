@@ -36,3 +36,11 @@ export function slugify(value: string, opts: SlugifyOpts = {}): string {
     if (out === "" && fallback !== undefined) return fallback;
     return out;
 }
+
+/** The first of `base`, `base-2`, `base-3`, and so on that `used` does not hold. The call adds it to `used`. */
+export function freeKey(base: string, used: Set<string>): string {
+    let key = base;
+    for (let n = 2; used.has(key); n++) key = `${base}-${n}`;
+    used.add(key);
+    return key;
+}

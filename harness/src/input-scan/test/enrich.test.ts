@@ -12,7 +12,7 @@ import { zipSync } from "fflate";
 import { hostWorkerSlotsForTest } from "../../lib/host-workers.js";
 
 import { DOCUMENT_READOUT_BYTES } from "../container-readout.js";
-import { decodedInSandboxFirst, enrichShapes, readHeaders, type EnrichShapesArgs } from "../enrich.js";
+import { enrichShapes, readHeaders, type EnrichShapesArgs } from "../enrich.js";
 import { leaseOverClient } from "../../sandbox/__fixtures__/leases.js";
 import { observeShapes } from "../shapes.js";
 import type { ScannedFile } from "../types.js";
@@ -237,23 +237,16 @@ describe("enrichShapes", () => {
         expect(readouts.get("data/cells.h5ad.gz")?.unavailable).toBe("prefix unreadable (not_found)");
     });
 
-    it("routes as the first run did for the replay of a profile that started before the host read containers", async () => {
-        const { client, submitted } = recordingSandbox();
-        await readHeaders({
-            ...enrichArgs({
-                shapes: [],
-                fs: readSeam({}).fs,
-                lease: leaseOverClient(client, { sandboxId: "s1", host: "127.0.0.1", port: 8080, backend: "docker" }),
-            }),
+    it("says that a sandbox can read a container that the host cannot, when no lease is given", async () => {
+        const readouts = await readHeaders({
+            ...enrichArgs({ shapes: [], fs: readSeam({}).fs }),
             targets: [
-                { path: "data/a.parquet", format: "parquet" },
-                { path: "data/b.docx", format: "docx" },
-                { path: "data/c.xlsx", format: "excel" },
+                { path: "data/cells.h5ad", format: "h5ad" },
+                { path: "data/paper.pdf", format: "pdf" },
             ],
-            inSandbox: decodedInSandboxFirst,
         });
 
-        expect(submitted.map((body) => body.command.slice(3))).toEqual([["/a1/data/a.parquet", "/a1/data/b.docx"]]);
+        for (const path of ["data/cells.h5ad", "data/paper.pdf"]) expect(readouts.get(path)?.unavailable).toContain("acquire a sandbox to read this file");
     });
 
     it("holds at most one decode slot for the container readouts of one call", async () => {
@@ -324,14 +317,14 @@ describe("enrichShapes", () => {
         expect(submitted).toEqual([]);
     });
 
-    it("skips the container readout when no sandbox is wired, keeping the shape", async () => {
+    it("says why it read no container when no sandbox is wired, keeping the shape", async () => {
         const observed = observeShapes([file("data/inputs/tables/counts_1.h5ad", "h5ad"), file("data/inputs/tables/counts_2.h5ad", "h5ad")]);
         const { fs } = readSeam({});
 
         const shapes = await enrichShapes(enrichArgs({ shapes: observed.shapes, fs }));
 
         expect(shapes).toHaveLength(1);
-        expect(presentAt(shapes, 0).header).toBeUndefined();
+        expect(presentAt(shapes, 0).header?.unavailable).toContain("acquire a sandbox");
     });
 
     it("names the exec's own failure when the decoder produced no line for a container", async () => {

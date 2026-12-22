@@ -263,7 +263,7 @@ export function createSandboxAgent(deps: SandboxAgentDeps, spec: SandboxAgentSpe
         // Always-on: the data profile is the only
         // record of what the analysis's input dataset IS, and no file carries it (the
         // profiler's scratch tree is deleted on completion). An agent that cannot pull
-        // it has no fallback but to re-derive organism, dimensions, and format from the
+        // it has no fallback but to re-derive the organism, the design, and the format from the
         // raw bytes — so every sandbox agent gets it.
         createInspectDataProfileTool(deps.pool, deps.workspaceFs.readAccess),
         // Always-on when the seam is bound — an attachment would break an embedder

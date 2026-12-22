@@ -5,7 +5,6 @@
  * the profile records.
  */
 
-import { textOf } from "../../lib/unknown-text.js";
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -36,6 +35,8 @@ import { presentAt } from "../../lib/present.js";
 
 const ANALYSIS_ID = "an-profile";
 const OTHER_ANALYSIS_ID = "an-profile-other";
+
+const INPUT_PATH = "data/inputs/f1/counts.csv";
 
 const inputSummary = { count: 1, totalBytes: 30, signature: { count: 1, digest: "d1" } };
 
@@ -105,35 +106,27 @@ function writesAnalysisStatus(text: string): boolean {
 }
 
 describe("the data profile — a refused lease", () => {
-    // Only an HDF5-family readout makes the body acquire, thus each profile of this block holds one.
-    beforeEach(async () => {
-        const inputDir = join(root, ANALYSIS_ID, "data", "inputs", "f2");
-        await mkdir(inputDir, { recursive: true });
-        await writeFile(join(inputDir, "cells.h5ad"), Buffer.from([0x89, 0x48, 0x44, 0x46, 0x0d, 0x0a, 0x1a, 0x0a]));
-    });
+    const acquire = callTools(toolCall("a1", "acquire_sandbox", { cpu: 2, memoryGb: 4 }));
 
-    it("fails the row with the reason of the host, revokes, starts no pause, and does not mark the analysis", async () => {
+    it("gives the agent the reason of the host, and the profile completes from what the host read", async () => {
         const { pool, statements } = statementPool();
         const revoked: string[] = [];
         const refusing = leaseOverClient(makeFakeSandboxClient(), MACHINE, { grant: () => ({ kind: "refused", reason: "account_frozen" }) });
+        const submission = {
+            notes: [{ target: { kind: "file", path: INPUT_PATH }, description: "The count table.", kind: "count-matrix" }],
+            summary: "Counts of two genes.",
+            organism: null,
+            varies: [],
+        };
+        const { provider, calls } = scriptedModel([acquire, callTools(toolCall("s1", "submit_profile", submission)), reply([text("done")])]);
 
-        await runDataProfileBody({ analysisId: ANALYSIS_ID, runSession: runSession(), inputSummary }, deps(pool, refusing, revoked));
+        await runDataProfileBody({ analysisId: ANALYSIS_ID, runSession: runSession(), inputSummary }, { ...deps(pool, refusing, revoked), provider });
 
-        const failed = statements.filter((q) => q.text.includes("data_profile_status = 'failed'"));
-        expect(failed).toHaveLength(1);
-        expect(textOf(presentAt(failed, 0).values.find((v) => typeof v === "string" && v.includes("account_frozen")))).toContain("account_frozen");
-        expect(revoked).toEqual(["data-profile-failed"]);
-        expect(statements.some((q) => q.text.includes("cortex_paused_work"))).toBe(false);
+        expect(JSON.stringify(calls[1]?.prompt)).toContain("The host refused the sandbox: account_frozen.");
+        expect(statements.filter((q) => q.text.includes("data_profile_status = 'completed'"))).toHaveLength(1);
+        expect(revoked).toEqual(["data-profile-completed"]);
+        expect(statements.some((q) => q.text.includes("INSERT INTO cortex_paused_work"))).toBe(false);
         expect(statements.some((q) => writesAnalysisStatus(q.text))).toBe(false);
-    });
-
-    it("writes no row for each input file: the profile reads the tree, and the summary carries the count", async () => {
-        const { pool, statements } = statementPool();
-        const refusing = leaseOverClient(makeFakeSandboxClient(), MACHINE, { grant: () => ({ kind: "refused", reason: "account_frozen" }) });
-
-        await runDataProfileBody({ analysisId: ANALYSIS_ID, runSession: runSession(), inputSummary }, deps(pool, refusing, []));
-
-        expect(statements.some((q) => q.text.includes("INSERT INTO cortex_artifacts"))).toBe(false);
     });
 
     it("passes a cancel from DBOS through with no change, revokes the mandate, and runs no failure path", async () => {
@@ -146,7 +139,8 @@ describe("the data profile — a refused lease", () => {
             },
         });
 
-        const outcome = await runDataProfileBody({ analysisId: ANALYSIS_ID, runSession: runSession(), inputSummary }, deps(pool, cancelled, revoked)).then(
+        const profileDeps = { ...deps(pool, cancelled, revoked), provider: scriptedModel([acquire]).provider };
+        const outcome = await runDataProfileBody({ analysisId: ANALYSIS_ID, runSession: runSession(), inputSummary }, profileDeps).then(
             () => "completed",
             (thrown: unknown) => thrown,
         );
@@ -190,37 +184,24 @@ describe("the data profile — the keys of its usage records", () => {
 });
 
 describe("the data profile — the submission that it records", () => {
-    const INPUT_PATH = "data/inputs/f1/counts.csv";
-
-    function submission(summary: string, paths: readonly string[]): Record<string, unknown> {
-        return {
-            operations: [
-                {
-                    op: "group",
-                    paths,
-                    group: {
-                        name: "counts",
-                        memberRepresents: "one count table",
-                        description: "The count table.",
-                        role: "data",
-                        category: "expression-matrix",
-                    },
-                },
-            ],
-            analysisSummary: summary,
-            domain: "transcriptomics",
-            organism: null,
-        };
+    function submission(summary: string, path: string): Record<string, unknown> {
+        const notes = [
+            { target: { kind: "group", name: "counts", members: [{ kind: "paths", paths: [path] }] }, description: "The count table.", kind: "count-matrix" },
+        ];
+        return { notes, summary, organism: null, varies: [] };
     }
 
     /** Claims the one kept file, thus the submit accepts it. */
-    const claimsTheFile = (summary: string): Record<string, unknown> => submission(summary, [INPUT_PATH]);
+    const claimsTheFile = (summary: string): Record<string, unknown> => submission(summary, INPUT_PATH);
     /** Names a path that no file has, thus the submit asks for a repair, and the kept file stays unclaimed. */
-    const claimsNothing = (summary: string): Record<string, unknown> => submission(summary, ["data/inputs/f1/missing.csv"]);
+    const claimsNothing = (summary: string): Record<string, unknown> => submission(summary, "data/inputs/f1/missing.csv");
 
     const submit = (id: string, input: Record<string, unknown>): ScriptStep => callTools(toolCall(id, "submit_profile", input));
 
-    const CompletedProfileSchema = z.object({ summary: z.string(), groups: z.array(z.object({ id: z.string(), count: z.number() })) });
+    const CompletedProfileSchema = z.object({
+        overview: z.object({ summary: z.string() }),
+        items: z.array(z.object({ id: z.string(), facts: z.object({ members: z.number() }) })),
+    });
 
     /** The profile that the completed row holds. */
     function completedProfile(statements: ReadonlyArray<{ text: string; values: readonly unknown[] }>): z.infer<typeof CompletedProfileSchema> {
@@ -267,7 +248,7 @@ describe("the data profile — the submission that it records", () => {
             embed: () => errAsync(refused),
         });
 
-        expect(completedProfile(run.statements)).toMatchObject({ summary: "the accepted profile" });
+        expect(completedProfile(run.statements)).toMatchObject({ overview: { summary: "the accepted profile" } });
         expect(run.revoked).toEqual(["data-profile-completed"]);
         expect(run.statements.some((q) => q.text.includes("INSERT INTO cortex_file_index ("))).toBe(false);
         expect(run.statements.some((q) => q.text.includes("DELETE FROM cortex_file_index"))).toBe(false);
@@ -276,7 +257,10 @@ describe("the data profile — the submission that it records", () => {
     it("records the last accepted submission, not a later one that asks for a repair", async () => {
         const run = await profile([submit("s1", claimsTheFile("the accepted profile")), submit("s2", claimsNothing("a later draft")), reply([text("done")])]);
 
-        expect(completedProfile(run.statements)).toMatchObject({ summary: "the accepted profile", groups: [{ id: "counts", count: 1 }] });
+        expect(completedProfile(run.statements)).toMatchObject({
+            overview: { summary: "the accepted profile" },
+            items: [{ id: "group/counts", facts: { members: 1 } }],
+        });
         expect(run.revoked).toEqual(["data-profile-completed"]);
     });
 
@@ -290,7 +274,10 @@ describe("the data profile — the submission that it records", () => {
         ]);
 
         expect(run.calls).toBe(4);
-        expect(completedProfile(run.statements)).toMatchObject({ summary: "the last draft", groups: [{ id: "unclassified", count: 1 }] });
+        expect(completedProfile(run.statements)).toMatchObject({
+            overview: { summary: "the last draft" },
+            items: [{ id: "unclassified", facts: { members: 1 } }],
+        });
     });
 
     it("fails the profile when the run and its salvage make no submission", async () => {
@@ -397,7 +384,10 @@ describe("the data profile — the submission that it records", () => {
 
             expect(recovered.calls).toBe(1);
             expect(completedProfile(recovered.statements)).toEqual(completedProfile(first.statements));
-            expect(completedProfile(recovered.statements)).toMatchObject({ summary: "the accepted profile", groups: [{ id: "counts", count: 1 }] });
+            expect(completedProfile(recovered.statements)).toMatchObject({
+                overview: { summary: "the accepted profile" },
+                items: [{ id: "group/counts", facts: { members: 1 } }],
+            });
         });
     });
 });

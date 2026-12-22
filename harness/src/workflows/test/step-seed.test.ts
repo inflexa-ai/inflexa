@@ -21,7 +21,8 @@ import type { MemoryEntryWithState, MemoryPort } from "../../memory/port.js";
 import { createPostgresMemory } from "../../memory/postgres-memory.js";
 import { unusedChatProvider } from "../../providers/__fixtures__/chat-provider.js";
 import { ANALYSIS_MEMORY_HEADING } from "../../prompts/briefing.js";
-import type { DataProfileResult } from "../../state/data-profile.js";
+import { fileItem, overview, profileResult } from "../../contracts/__fixtures__/data-profile.js";
+import type { DataProfileResult } from "../../contracts/data-profile.js";
 import type { AnalysisStep } from "../../schemas/workflow-state.js";
 import type { KnowledgeClient } from "../../tools/knowledge/client.js";
 import { contractAnswer, fakeKnowledgeClient } from "../../tools/knowledge/__fixtures__/fake-client.js";
@@ -281,14 +282,9 @@ function input(steps: readonly AnalysisStep[]): ExecuteAnalysisInput {
     };
 }
 
-const PROFILE: DataProfileResult = {
-    summary: "bulk RNA-seq of tumour vs normal",
-    files: [{ path: "data/inputs/counts.csv", description: "raw counts", format: "CSV", rows: 20000, cols: 24 }],
-    profiledAt: "2026-01-01T00:00:00.000Z",
-    domain: "transcriptomics",
-    subtype: "bulk-rna-seq",
-    organism: { scientificName: "Homo sapiens", taxonId: "9606", source: "inferred", confidence: "high" },
-};
+const PROFILE = profileResult([fileItem("data/inputs/counts.csv", { description: "raw counts", kind: "count-matrix" })], {
+    overview: overview({ summary: "bulk RNA-seq of tumour vs normal, transcriptomics" }),
+});
 
 describe("composeStepSeed", () => {
     it("carries a completed dependency's step id, summary excerpt, work dir, and artifacts into the downstream seed", async () => {

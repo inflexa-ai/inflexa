@@ -7,6 +7,7 @@
 import type { ResultAsync } from "neverthrow";
 
 import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
+import { storedJson } from "../lib/stored-json.js";
 import type { DataProfileLifecycleStatus, DataProfileResult } from "../contracts/data-profile.js";
 import type { Querier } from "./db.js";
 
@@ -16,29 +17,7 @@ import type { Querier } from "./db.js";
  * `pg` and the whole ledger query surface, to obtain a type. Re-exported here so ledger
  * call sites keep one import.
  */
-export type {
-    DataProfileAxis,
-    DataProfileChecked,
-    DataProfileCompanionCompleteness,
-    DataProfileCoverage,
-    DataProfileDimension,
-    DataProfileFile,
-    DataProfileGroup,
-    DataProfileGroupSlot,
-    DataProfileInputSignature,
-    DataProfileKind,
-    DataProfileMemberAnnotation,
-    DataProfileObservation,
-    DataProfileOrganism,
-    DataProfilePartition,
-    DataProfileProbeReport,
-    DataProfileQualityAssessment,
-    DataProfileQuarantine,
-    DataProfileRecipeStep,
-    DataProfileLifecycleStatus,
-    DataProfileResult,
-    DataProfileSubjectSource,
-} from "../contracts/data-profile.js";
+export type { DataProfileInputSignature, DataProfileLifecycleStatus, DataProfileResult } from "../contracts/data-profile.js";
 
 export type DataProfileStatus = {
     status: DataProfileLifecycleStatus;
@@ -271,7 +250,7 @@ export function completeDataProfile(pool: Querier, analysisId: string, result?: 
                 data_profile_result = $2::jsonb
             WHERE analysis_id = $3 AND data_profile_status = 'running'
             RETURNING data_profile_started_at, data_profile_completed_at`,
-            values: [now, result ? JSON.stringify(result) : null, analysisId],
+            values: [now, result ? storedJson(result) : null, analysisId],
         });
         return terminalWriteOf(res.rows);
     });

@@ -10,7 +10,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { DBOS } from "@dbos-inc/dbos-sdk";
-import { zipSync } from "fflate";
 import { okAsync } from "neverthrow";
 
 import { makeFakeSandboxClient } from "../../agents/sandbox/__fixtures__/deps.js";
@@ -31,7 +30,6 @@ import { runAuthorizerOf, workspaceOf } from "./__fixtures__/profile-deps.js";
 const ANALYSIS_ID = "an-lease";
 const MACHINE: SandboxRef = { sandboxId: "sb-test", host: "127.0.0.1", port: 8765, backend: "docker" };
 const PARQUET = await readFile(new URL("../../report-model/__fixtures__/sample.parquet", import.meta.url));
-const DOCX = Buffer.from(zipSync({ "docProps/app.xml": new TextEncoder().encode("<Properties><Pages>3</Pages></Properties>") }));
 
 /** A BAM: a gzip stream that opens with the magic, the length of the header text, and a SAM header. */
 function bam(): Buffer {
@@ -123,8 +121,6 @@ function recordActivity(): string[] {
     return parts;
 }
 
-const startsSandbox = (parts: readonly string[]): boolean => parts.some((part) => part.includes("Starting sandbox"));
-
 async function profile(
     files: Record<string, Buffer>,
     lease: FakeLease,
@@ -169,21 +165,18 @@ describe("the lease of the data profile", () => {
         const scanning = run.activity.findIndex((part) => part.includes("Scanning input files"));
         expect(scanning).toBeGreaterThanOrEqual(0);
         expect(run.activity.findIndex((part) => part.includes("Running data-profiler"))).toBeGreaterThan(scanning);
-        expect(startsSandbox(run.activity)).toBe(false);
     });
 
-    it("a profile with an HDF5 input leases one sandbox of the fixed size, and sends the HDF5 file to the sandbox decoder", async () => {
+    it("a profile with an HDF5 input and a PDF leases no sandbox by itself, and tells the agent that a sandbox can read them", async () => {
         const { client, commands } = recordingClient();
         const lease = leaseOverClient(client, MACHINE, { held: false });
 
-        const run = await profile({ "cells.h5ad": MALFORMED_H5AD, "counts.csv": HOST_READABLE["counts.csv"] ?? Buffer.alloc(0) }, lease, stop);
+        const run = await profile({ "cells.h5ad": MALFORMED_H5AD, "paper.pdf": Buffer.from("%PDF-1.7\n%%EOF\n") }, lease, stop);
 
-        expect(lease.acquired).toEqual([DATA_PROFILE_RESOURCES]);
-        expect(commands.map((command) => command.command.slice(3))).toEqual([[`/${ANALYSIS_ID}/data/inputs/f1/cells.h5ad`]]);
-        expect(run.firstMessage).toContain("hdf5 read failed: truncated superblock");
-        expect(run.firstMessage).toContain("Resources (hard limits)");
-        expect(run.firstMessage).toContain(`Memory: ${String(DATA_PROFILE_RESOURCES.memoryGb)} GB`);
-        expect(startsSandbox(run.activity)).toBe(true);
+        expect(lease.acquired).toEqual([]);
+        expect(commands).toEqual([]);
+        expect(run.firstMessage.split("acquire a sandbox to read this file")).toHaveLength(3);
+        expect(run.firstMessage).toContain("No sandbox is held");
     });
 
     it("the agent of a profile with no lease acquires a sandbox for a command, and the body releases it when the profile fails", async () => {
@@ -193,7 +186,7 @@ describe("the lease of the data profile", () => {
 
         const run = await profile({ "counts.csv": HOST_READABLE["counts.csv"] ?? Buffer.alloc(0) }, lease, [
             callTools(toolCall("c1", "execute_command", command)),
-            callTools(toolCall("a1", "acquire_sandbox", { cpu: 2, memoryGb: 4 })),
+            callTools(toolCall("a1", "acquire_sandbox", { cpu: 32, memoryGb: 256, gpuCount: 1 })),
             callTools(toolCall("c2", "execute_command", command)),
             callTools(toolCall("r1", "report", { reason: "The count table has no sample columns." })),
         ]);
@@ -203,67 +196,6 @@ describe("the lease of the data profile", () => {
         expect(presentAt(run.requests, 1)).toContain("No sandbox is held. Call acquire_sandbox");
         expect(lease.released.count).toBeGreaterThan(0);
         expect(run.revoked).toEqual(["data-profile-failed"]);
-    });
-});
-
-describe("the lease of the body", () => {
-    it("the profiler agent uses the lease of the body, and does not call acquire_sandbox", async () => {
-        const { client, commands } = recordingClient();
-        const lease = leaseOverClient(client, MACHINE, { held: false });
-
-        await profile({ "cells.h5ad": MALFORMED_H5AD }, lease, [
-            callTools(toolCall("c1", "execute_command", { command: "h5ls /an-lease/data/inputs/f1/cells.h5ad" })),
-            ...stop,
-        ]);
-
-        expect(lease.acquired).toEqual([DATA_PROFILE_RESOURCES]);
-        expect(commands.map((request) => request.command)).toContainEqual(["h5ls /an-lease/data/inputs/f1/cells.h5ad"]);
-    });
-
-    it("a profile with a PDF input leases one sandbox, and sends the PDF to the sandbox decoder", async () => {
-        const { client, commands } = recordingClient();
-        const lease = leaseOverClient(client, MACHINE, { held: false });
-
-        await profile({ "paper.pdf": Buffer.from("%PDF-1.7\n%%EOF\n") }, lease, stop);
-
-        expect(lease.acquired).toEqual([DATA_PROFILE_RESOURCES]);
-        expect(commands.map((command) => command.command.slice(3))).toEqual([[`/${ANALYSIS_ID}/data/inputs/f1/paper.pdf`]]);
-    });
-});
-
-describe("the replay of a profile that started before the patch", () => {
-    const original = { isInWorkflow: DBOS.isInWorkflow.bind(DBOS), runStep: DBOS.runStep.bind(DBOS), patch: DBOS.patch.bind(DBOS) };
-
-    afterEach(() => {
-        Reflect.set(DBOS, "isInWorkflow", original.isInWorkflow);
-        Reflect.set(DBOS, "runStep", original.runStep);
-        Reflect.set(DBOS, "patch", original.patch);
-    });
-
-    it("acquires before its readouts and decodes the DOCX file in the sandbox, as its first run did", async () => {
-        // Inside a workflow, each step runs inline here. The patch is absent from the record of the first run.
-        Reflect.set(
-            DBOS,
-            "isInWorkflow",
-            mock(() => true),
-        );
-        Reflect.set(
-            DBOS,
-            "patch",
-            mock((name: string) => Promise.resolve(name !== "profile-lease-on-demand")),
-        );
-        Reflect.set(
-            DBOS,
-            "runStep",
-            mock((fn: () => Promise<unknown>) => fn()),
-        );
-        const { client, commands } = recordingClient();
-        const lease = leaseOverClient(client, MACHINE, { held: false });
-
-        await profile({ "methods.docx": DOCX, "counts.csv": HOST_READABLE["counts.csv"] ?? Buffer.alloc(0) }, lease, stop);
-
-        expect(lease.acquired).toEqual([DATA_PROFILE_RESOURCES]);
-        expect(commands.map((command) => command.command.slice(3))).toEqual([[`/${ANALYSIS_ID}/data/inputs/f1/methods.docx`]]);
     });
 });
 

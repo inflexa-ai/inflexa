@@ -59,14 +59,14 @@ describe("the scan speaks its own vocabulary only", () => {
         expect(ProfileSubmissionSchema.safeParse(menu).success).toBe(false);
 
         // Nor does any single field of it satisfy the authoring contract: a set carries
-        // no statement of what one member represents, because the scan cannot make one.
-        expect(ProfileSubmissionSchema.shape.operations.safeParse(menu.sets).success).toBe(false);
+        // no description, because the scan cannot make one.
+        expect(ProfileSubmissionSchema.shape.notes.safeParse(menu.sets).success).toBe(false);
     });
 
     it("presents sets as observations of path structure", () => {
         const set = presentAt(menu.sets, 0);
         expect(set.pathTemplate).toContain("<");
         expect(presentAt(set.slots, 0).sampleValues.length).toBeGreaterThan(0);
-        expect(Object.keys(set)).not.toContain("memberRepresents");
+        expect(Object.keys(set)).not.toContain("description");
     });
 });

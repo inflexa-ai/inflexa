@@ -861,6 +861,17 @@ describe("the pending profile of a source", () => {
         expect(passed(await pass(sourceId, optsWith(), "refresh")).pending).toBe(true);
     });
 
+    test("a chat open asks for a new profile when an upgrade of the harness cleared the earlier one, and no file changed", async () => {
+        const { sourceId } = add(folderWith({ "counts.csv": "a" }));
+        await pass(sourceId);
+        profiled(sourceId);
+        expect(passed(await pass(sourceId, optsWith(), "chat_open")).pending).toBe(false);
+
+        records.profiles.set(sourceId, "pending");
+
+        expect(passed(await pass(sourceId, optsWith(), "chat_open")).pending).toBe(true);
+    });
+
     test("a pass of a source whose row is gone writes nothing", async () => {
         const id = randomUUIDv7();
 

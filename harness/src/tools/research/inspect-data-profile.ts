@@ -1,54 +1,38 @@
 /**
- * inspectDataProfile — read the analysis's data profile.
+ * inspect_data_profile: read the stored profile of the data.
  *
- * Dependency-bearing: the database `Pool` is captured by the factory (see the
- * harness-durable-runtime spec). The analysis id is read from the request-scoped
- * `Session`, not an ambient request context — the same shape as `inspectRun`.
+ * No profile file exists: the scratch of the profiler goes when a profile completes, thus the ledger row that this tool
+ * reads is the only record. The overview gives the words of the profiler and the accounting. The items come in pages,
+ * and each page states its total, thus a cut is never silent.
  *
- * **There is no data-profile file.** The profiler's `runs/data-profile/` scratch tree
- * is deleted when profiling completes; the profile's only durable home is the
- * `cortex_analysis_state` row this tool reads. That makes this the single authoritative
- * source for dataset facts — the identity fields, the resolved groups with their slots,
- * the dimensions with their observations, and the partition census — and it is why the
- * record is served in full rather than summarized: an agent that cannot pull a fact here
- * has no fallback but to re-derive it from the raw bytes.
+ * A missing, running, failed, or old profile is a normal result and not an error, because an agent must reason about it.
  *
- * Bounded by construction. Like `inspect_run`, the member scope is explicitly paged and
- * always reports `total` and `hasMore`: an elided tail is a fact the model can see and
- * act on, never a silent truncation. The annotated-member count and the dataset's file
- * count are reported as two distinct figures, because a profile annotating eight members
- * of several thousand files is correct and a single number would read as a tiny dataset.
+ * A stored path is relative to the root of its owner, and a step agent resolves a relative path against its own working
+ * directory. Thus each path takes its absolute form here, the same as in the orientation of a step.
  *
- * Lifecycle states are data variants, not errors (the `defineTool` contract): a missing,
- * in-flight, failed, or stale profile is an ordinary, expected outcome the model must be
- * able to reason about, so each returns in the ok channel.
- *
- * Every path it serves is projected into the frame-independent `/{analysisId}/…`
- * form. The record stores a path relative to the analysis root, and a step agent
- * resolves a relative path against its own working directory — thus the stored
- * form names a file that does not exist in the frame of the caller. The same
- * projection guards the step briefing (`app/data-profile-orientation.ts`).
- *
- * When a source of the view of the session holds a profile, the tool serves the
- * `cortex_source_profiles` rows of the sources of the view instead (`app/session-profiles.ts`),
- * each source apart, with its paths in the `/project/{sourceId}/…` form. A source
- * outside the view gives nothing, also when the caller names it.
+ * When an index root of the view of the session holds a profile, the tool serves the rows of the index roots of the view
+ * (`app/session-profiles.ts`), each one apart. An index root outside the view gives nothing, also when the caller names it.
  */
 
 import { ok, type Result } from "neverthrow";
 import type { Querier } from "../../state/db.js";
 import { z } from "zod";
 
-import { profileCaveats, profileDatasetFileCount, profileFileRecords, profileGroups, profileStaleReasons } from "../../app/data-profile-view.js";
+import { profileStaleReasons } from "../../app/profile-staleness.js";
 import { readSessionProfiles, type ProfiledIndexRoot } from "../../app/session-profiles.js";
-import type { DataProfileLifecycleStatus } from "../../contracts/data-profile.js";
+import type {
+    DataProfileItem,
+    DataProfileLifecycleStatus,
+    DataProfileOverview,
+    DataProfilePartition,
+    DataProfileResult,
+} from "../../contracts/data-profile.js";
 import { unwrapOrThrow } from "../../lib/result.js";
-import type { DataProfileFile, DataProfileResult } from "../../state/index.js";
 import { toAnalysisRootPath } from "../../workspace/paths.js";
 import { PROJECT_ROOT, toIndexRootFilePath, type ReadAccess } from "../../workspace/read-access.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 
-/** Per-file records returned per page when the caller names none. */
+/** Items of a page when the caller names no size. */
 const DEFAULT_PAGE_SIZE = 20;
 
 /** Ceiling on `pageSize` — a page is a context-window budget, not a dump. */
@@ -70,79 +54,21 @@ type ProfileEnvelope = {
 
 type OverviewOutput = ProfileEnvelope & {
     readonly scope: "overview";
-    readonly summary: string;
-    readonly domain?: string;
-    readonly subtype?: string;
-    readonly organism?: DataProfileResult["organism"];
-    readonly tissue?: string | null;
-    readonly cellType?: string | null;
-    readonly condition?: string | null;
-    readonly experimentalDesign?: string;
-    /** Dataset-wide findings the agent wrote, from whichever field the snapshot carries them in. */
-    readonly caveats?: string[];
-    readonly accessions?: string[];
-    /** How many member records `scope:"files"` would page through — NOT the dataset's size. */
-    readonly describedFileCount: number;
-    /**
-     * How many files the dataset holds, or `null` when the snapshot cannot say (one
-     * written before any structure record existed). Reported separately from
-     * `describedFileCount` because a profile describing eight members of several thousand
-     * files is correct under this capability, and a single count would read as a dataset
-     * of eight files.
-     */
-    readonly datasetFileCount: number | null;
-    /** How many groups `scope:"groups"` would return; `null` on a snapshot that carries no structure. */
-    readonly groupCount: number | null;
-    /** Present when the two counts differ — says where the rest of the dataset is described. */
-    readonly structureNote?: string;
-    /**
-     * The census, on a snapshot resolved under the partition: kept files, per-group
-     * counts, the unclassified sweep, and the quarantine with its reasons.
-     */
-    readonly partition?: DataProfileResult["partition"];
-    readonly coverage?: DataProfileResult["coverage"];
+    /** `null`: no agent described the files yet, and the items hold the facts of the host. */
+    readonly overview: DataProfileOverview | null;
+    /** The items that `scope: "items"` pages through. An item can be a group of many files. */
+    readonly itemCount: number;
+    readonly partition: DataProfilePartition;
 };
 
-/**
- * The dataset's structure. A snapshot carrying none reports `available: false` rather
- * than an empty list: "this profile predates the structure" and "this dataset has no
- * structure" are different facts, and only one of them is true.
- *
- * A snapshot written under the previous model is served through `kinds`/`axes`, labelled
- * — the structure exists, and an agent must not be told the dataset has none.
- */
-type GroupsOutput = ProfileEnvelope & {
-    readonly scope: "groups";
-    readonly available: boolean;
-    /** Authored under the previous model — `kinds`/`axes` rather than resolved groups. */
-    readonly legacy?: boolean;
-    readonly groups?: DataProfileResult["groups"];
-    readonly dimensions?: DataProfileResult["dimensions"];
-    readonly probes?: DataProfileResult["probes"];
-    readonly partition?: DataProfileResult["partition"];
-    readonly recipe?: DataProfileResult["recipe"];
-    readonly kinds?: DataProfileResult["kinds"];
-    readonly axes?: DataProfileResult["axes"];
-    readonly coverage?: DataProfileResult["coverage"];
-    readonly message?: string;
-};
-
-/**
- * The members the profile describes individually — annotated members on a resolved
- * snapshot, the notable-file records on an older one. Never the dataset: `datasetFileCount`
- * on the overview is what says how big that is.
- */
-type FilesOutput = ProfileEnvelope & {
-    readonly scope: "files";
+type ItemsOutput = ProfileEnvelope & {
+    readonly scope: "items";
     readonly page: number;
     readonly pageSize: number;
-    /** Every member record the profile holds — not just this page. */
+    /** Each item of the profile, not only of this page. */
     readonly total: number;
-    /** True when records remain past this page. Truncation is always stated, never silent. */
     readonly hasMore: boolean;
-    /** How many files the dataset holds, so a page of 20 never reads as the whole of it. */
-    readonly datasetFileCount: number | null;
-    readonly files: DataProfileFile[];
+    readonly items: readonly DataProfileItem[];
 };
 
 /**
@@ -194,11 +120,11 @@ type FailedOutput = {
 type IndexRootTag = { readonly indexRootId: string; readonly name: string };
 
 /** The answer for one profile. `indexRoot` is present for the profile of an index root. */
-type ProfileOutput = (OverviewOutput | GroupsOutput | FilesOutput | AbsentOutput | PendingOutput | FailedOutput) & { readonly indexRoot?: IndexRootTag };
+type ProfileOutput = (OverviewOutput | ItemsOutput | AbsentOutput | PendingOutput | FailedOutput) & { readonly indexRoot?: IndexRootTag };
 
 /** A profiled index root past the bound of one overview: its file count, and how to read its profile. */
 type ListedIndexRootOutput = Omit<ProfileEnvelope, "profiledAt"> & {
-    readonly datasetFileCount: number | null;
+    readonly fileCount: number | null;
     readonly message: string;
 };
 
@@ -213,7 +139,7 @@ type IndexRootEntry = { readonly indexRoot: IndexRootTag } & (
 /** The profiles of the index roots of the view, one entry for each index root with a profile row, in the order of the view. */
 type IndexRootsOutput = {
     readonly state: "index_roots";
-    readonly scope: "overview" | "groups" | "files";
+    readonly scope: "overview" | "items";
     readonly indexRoots: readonly IndexRootEntry[];
     readonly message?: string;
 };
@@ -225,23 +151,28 @@ export const MAX_OVERVIEW_INDEX_ROOTS = 8;
 /** The index roots that one answer names at most, the same count that a sandbox mounts. The answer counts the others. */
 export const MAX_LISTED_INDEX_ROOTS = 64;
 
-/** Serve each per-file record with a path that resolves in the frame of the caller. */
-function rootFilePaths(files: readonly DataProfileFile[], rootPath: (path: string) => string): DataProfileFile[] {
-    return files.map((file) => ({ ...file, path: rootPath(file.path) }));
+/** An item with each path in the absolute form. The stored members of a group name templates for a later scan, thus they stay. */
+function rootItem(item: DataProfileItem, rootPath: (path: string) => string): DataProfileItem {
+    const { target, facts } = item;
+    return {
+        ...item,
+        target: target.kind === "file" || target.kind === "dataset" ? { ...target, path: rootPath(target.path) } : target,
+        facts: {
+            ...facts,
+            pattern: facts.pattern.split(" | ").map(rootPath).join(" | "),
+            header: facts.header === null ? null : { ...facts.header, path: rootPath(facts.header.path) },
+        },
+    };
 }
 
-/**
- * Serve each group with a display pattern that resolves in the frame of the caller.
- *
- * A pattern is a path with varying segments, thus it takes the same projection as a file
- * path. Its placeholders survive it: the projection only re-roots the pattern.
- */
-function rootGroupPatterns(groups: NonNullable<DataProfileResult["groups"]>, rootPath: (path: string) => string): NonNullable<DataProfileResult["groups"]> {
-    return groups.map((group) => ({ ...group, displayPattern: rootPath(group.displayPattern) }));
-}
-
-function rootKindPatterns(kinds: NonNullable<DataProfileResult["kinds"]>, rootPath: (path: string) => string): NonNullable<DataProfileResult["kinds"]> {
-    return kinds.map((kind) => ({ ...kind, pathPattern: rootPath(kind.pathPattern) }));
+function rootOverview(overview: DataProfileOverview, rootPath: (path: string) => string): DataProfileOverview {
+    const varies = overview.varies.map((variation) => ({
+        ...variation,
+        seenIn: variation.seenIn.map((place) =>
+            place.kind === "column" ? { ...place, path: rootPath(place.path) } : { ...place, template: rootPath(place.template) },
+        ),
+    }));
+    return { ...overview, varies };
 }
 
 /**
@@ -330,26 +261,25 @@ type InspectInput = z.infer<typeof InspectDataProfileInputSchema>;
 
 const InspectDataProfileInputSchema = z.object({
     scope: z
-        .enum(["overview", "groups", "files"])
+        .enum(["overview", "items"])
         .optional()
         .describe(
-            "'overview' (default): dataset-level facts, the partition accounting, the annotated-member count, and the dataset file count. " +
-                "'groups': the groups the dataset is made of, with their slots, and the dimensions that vary across it. " +
-                "'files': paged records for the individually annotated members.",
+            "'overview' (default): the summary, the organism, what varies with its values, and the count of the files. " +
+                "'items': each group, file, and dataset with its path, its facts, and its note, in pages.",
         ),
     indexRootId: z
         .string()
         .min(1)
         .optional()
         .describe("The id of one index root of the project, as the overview names it: the answer is the profile of that index root only."),
-    page: z.number().int().min(1).optional().describe("1-based page of member records. Only used when scope is 'files'. Default 1."),
+    page: z.number().int().min(1).optional().describe("1-based page of the items. Only used when scope is 'items'. Default 1."),
     pageSize: z
         .number()
         .int()
         .min(1)
         .max(MAX_PAGE_SIZE)
         .optional()
-        .describe(`Member records per page. Only used when scope is 'files'. Default ${DEFAULT_PAGE_SIZE}, max ${MAX_PAGE_SIZE}.`),
+        .describe(`Items per page. Only used when scope is 'items'. Default ${DEFAULT_PAGE_SIZE}, max ${MAX_PAGE_SIZE}.`),
 });
 
 /** The answer for a row with no result to serve. A failure that left a prior result is served as `stale`, never here. */
@@ -359,38 +289,12 @@ function withoutResult(row: LedgerRow, subject: Subject): AbsentOutput | Pending
     return { state: "pending", status: row.status, message: subject.pending };
 }
 
-function overviewFields(result: DataProfileResult, envelope: ProfileEnvelope): Omit<OverviewOutput, "scope"> {
-    const dataset = profileDatasetFileCount(result);
-    const described = profileFileRecords(result).length;
-    const structureNote =
-        dataset === null
-            ? "This profile predates the dataset-structure record, so only the individually described files are known; " +
-              "list the workspace tree for the rest."
-            : dataset !== described
-              ? `${described} of ${dataset} files are described individually. Call scope:'groups' for what the rest are, ` +
-                "and list the workspace tree for their paths."
-              : undefined;
+function overviewFields(result: DataProfileResult, envelope: ProfileEnvelope, subject: Subject): Omit<OverviewOutput, "scope"> {
     return {
         ...envelope,
-        summary: result.summary,
-        domain: result.domain,
-        subtype: result.subtype,
-        organism: result.organism,
-        tissue: result.tissue,
-        cellType: result.cellType,
-        condition: result.condition,
-        experimentalDesign: result.experimentalDesign,
-        caveats: profileCaveats(result),
-        accessions: result.accessions,
-        describedFileCount: described,
-        datasetFileCount: dataset,
-        // Presence, not truthiness: a completed profile over a tree the scan kept
-        // nothing of carries `groups: []`, and "zero groups" is a finding — reading
-        // it as "no structure record" would report the analysis unprofiled.
-        groupCount: result.groups !== undefined || result.kinds !== undefined ? profileGroups(result).length : null,
-        structureNote,
+        overview: result.overview === null ? null : rootOverview(result.overview, subject.rootPath),
+        itemCount: result.items.length,
         partition: result.partition,
-        coverage: result.coverage,
     };
 }
 
@@ -406,67 +310,14 @@ function serveProfile(row: LedgerRow | null, input: InspectInput, subject: Subje
     const envelope: ProfileEnvelope = { ...freshnessOf(row), profiledAt: result.profiledAt };
     const scope = input.scope ?? "overview";
 
-    if (scope === "overview") return { ...overviewFields(result, envelope), scope: "overview" };
+    if (scope === "overview") return { ...overviewFields(result, envelope, subject), scope: "overview" };
 
-    if (scope === "groups") {
-        if (result.groups !== undefined) {
-            return {
-                ...envelope,
-                scope: "groups",
-                available: true,
-                groups: rootGroupPatterns(result.groups, subject.rootPath),
-                dimensions: result.dimensions,
-                probes: result.probes,
-                partition: result.partition,
-                recipe: result.recipe,
-            };
-        }
-        if (result.kinds === undefined) {
-            return {
-                ...envelope,
-                scope: "groups",
-                available: false,
-                message:
-                    "This profile was taken before the dataset-structure record existed, so it carries no groups. " +
-                    "That is a fact about the profile, not about the dataset: use scope:'files' and the workspace " +
-                    "listing tools, or re-profile the analysis.",
-            };
-        }
-        // The structure exists; only its vocabulary is older. Serving it labelled beats
-        // reporting the scope unavailable, which would tell an agent the dataset has no
-        // structure when the row plainly holds some.
-        return {
-            ...envelope,
-            scope: "groups",
-            available: true,
-            legacy: true,
-            kinds: rootKindPatterns(result.kinds, subject.rootPath),
-            axes: result.axes,
-            coverage: result.coverage,
-            message:
-                "Authored under the previous model: these are kinds and axes, not resolved groups and dimensions. " +
-                "Counts and patterns were the profiler's own claims rather than a computed partition, and there is no " +
-                "unclassified sweep or quarantine accounting on a profile of that era.",
-        };
-    }
-
-    const describedFiles = profileFileRecords(result);
     const pageSize = input.pageSize ?? DEFAULT_PAGE_SIZE;
     const page = input.page ?? 1;
-    const total = describedFiles.length;
+    const total = result.items.length;
     const start = (page - 1) * pageSize;
-    const files = describedFiles.slice(start, start + pageSize);
-
-    return {
-        ...envelope,
-        scope: "files",
-        page,
-        pageSize,
-        total,
-        hasMore: start + files.length < total,
-        datasetFileCount: profileDatasetFileCount(result),
-        files: rootFilePaths(files, subject.rootPath),
-    };
+    const items = result.items.slice(start, start + pageSize).map((item) => rootItem(item, subject.rootPath));
+    return { ...envelope, scope: "items", page, pageSize, total, hasMore: start + items.length < total, items };
 }
 
 function tagOf(indexRoot: ProfiledIndexRoot): IndexRootTag {
@@ -487,17 +338,20 @@ function listedEntry(indexRoot: ProfiledIndexRoot): IndexRootEntry {
     return {
         indexRoot: tagOf(indexRoot),
         ...freshnessOf(indexRoot),
-        datasetFileCount: indexRoot.fileCount,
+        fileCount: indexRoot.fileCount,
         message: "Call inspect_data_profile with this indexRootId for the profile of this index root.",
     };
 }
 
 function overviewEntry(indexRoot: ProfiledIndexRoot): IndexRootEntry {
     if (indexRoot.result === null) return listedEntry(indexRoot);
-    return { indexRoot: tagOf(indexRoot), ...overviewFields(indexRoot.result, { ...freshnessOf(indexRoot), profiledAt: indexRoot.result.profiledAt }) };
+    return {
+        indexRoot: tagOf(indexRoot),
+        ...overviewFields(indexRoot.result, { ...freshnessOf(indexRoot), profiledAt: indexRoot.result.profiledAt }, indexRootSubject(indexRoot.indexRootId)),
+    };
 }
 
-/** Serve the rows of the index roots of the view: one entry for each index root on the overview, and one index root for the groups and the files. */
+/** Serve the rows of the index roots of the view: one entry for each index root on the overview, and one index root for the items. */
 function serveIndexRoots(indexRoots: readonly ProfiledIndexRoot[], input: InspectInput): InspectDataProfileOutput {
     if (input.indexRootId !== undefined) {
         const [indexRoot] = indexRoots;
@@ -516,7 +370,7 @@ function serveIndexRoots(indexRoots: readonly ProfiledIndexRoot[], input: Inspec
         state: "index_roots",
         scope,
         indexRoots: shown.map(listedEntry),
-        message: `Each index root has its own groups and files: call again with the indexRootId of one index root.${rest}`,
+        message: `Each index root has its own items: call again with the indexRootId of one index root.${rest}`,
     };
 }
 
@@ -525,10 +379,10 @@ export function createInspectDataProfileTool(pool: Querier, readAccess: Pick<Rea
         id: "inspect_data_profile",
         concurrent: true,
         description:
-            "Read the data profile: the authoritative record of what the input dataset is — the organism, the domain, the tissue, the condition, " +
-            "the design, the caveats, the accessions, the groups of files, and the dimensions that vary across them. " +
+            "Read the data profile: the authoritative record of what the input data is — the study and its design, the organism, what varies with its values, " +
+            "and each group, file, and dataset with its path, its columns, what it holds, and what can mislead a reader. " +
             "When the index roots of the project hold profiles, each index root has its own profile: the overview gives one entry for each index root, " +
-            "with its `indexRootId` and its name, and `indexRootId` selects the profile of one index root, for its groups and its files. " +
+            "with its `indexRootId` and its name, and `indexRootId` selects the profile of one index root, for its items. " +
             "No data-profile file exists in the workspace, thus this tool is the only way to read it: do not derive these facts again from the raw files. " +
             "Call it when what you hold does not answer a question about the data; a step briefing already carries a projection of it. " +
             "The `state` of the result says whether a profile is ready, and its message says what to do when it is not",
@@ -540,8 +394,8 @@ export function createInspectDataProfileTool(pool: Querier, readAccess: Pick<Rea
         },
         // `execute` defaults both fields internally, and the hook applies the same
         // defaults. Without them the ordinary call, which names no field at all,
-        // gives no detail. `page` acts only on the `files` scope, as in `execute`.
-        describeCall: ({ scope, page }) => ((scope ?? "overview") === "files" ? `files (page ${page ?? 1})` : (scope ?? "overview")),
+        // gives no detail. `page` acts only on the `items` scope, as in `execute`.
+        describeCall: ({ scope, page }) => (scope === "items" ? `items (page ${page ?? 1})` : "overview"),
         execute: async (input, ctx): Promise<Result<InspectDataProfileOutput, ToolError>> => {
             const fullResults = (input.scope ?? "overview") === "overview" && input.indexRootId === undefined ? MAX_OVERVIEW_INDEX_ROOTS : 1;
             const profiles = unwrapOrThrow(

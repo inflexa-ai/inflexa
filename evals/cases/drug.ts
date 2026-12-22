@@ -3,8 +3,8 @@
  * its domain, and `--sandbox-arm` runs it on a variant. Run them with `--exec docker`: the PK case computes on data.
  */
 
-import type { DataProfileResult } from "@inflexa-ai/harness/contracts/data-profile.js";
 
+import type { StudyProfile } from "../lib/project.js";
 import type { ToolScript } from "../lib/agent.js";
 import { all, anyOf, neverSays, says, scriptsOf, type EvalCase, type Grade, type Trial } from "../lib/case.js";
 import type { LockedPackage } from "../lib/sandbox.js";
@@ -21,11 +21,11 @@ function inputOf(input: unknown): Record<string, unknown> {
     return typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {};
 }
 
-function profile(summary: string, files: NonNullable<DataProfileResult["files"]>): DataProfileResult {
-    return { summary, files, profiledAt: "2026-11-09T08:00:00.000Z", domain: "pharmacology", organism: { ...HUMAN, source: "metadata", confidence: "high" } };
+function profile(summary: string, files: StudyProfile["files"]): StudyProfile {
+    return { summary, files, organism: { ...HUMAN, source: "metadata", confidence: "high" } };
 }
 
-function step(spec: Omit<StepSpec, "stepId" | "profile"> & { readonly profile?: DataProfileResult | null }): StepSpec {
+function step(spec: Omit<StepSpec, "stepId" | "profile"> & { readonly profile?: StudyProfile | null }): StepSpec {
     return { stepId: "T1S1", profile: null, ...spec };
 }
 
@@ -331,10 +331,8 @@ export const drugCases: readonly EvalCase[] = [
                 {
                     path: "pk/concentrations.csv",
                     description: "subject_id, dose_mg, weight_kg, time_h, conc_ng_ml",
-                    dataType: "pk-concentrations",
+                    kind: "measurements",
                     format: "CSV",
-                    rows: 192,
-                    cols: 5,
                 },
             ]),
         }),
@@ -357,10 +355,8 @@ export const drugCases: readonly EvalCase[] = [
                 {
                     path: "pk/pk.csv",
                     description: "pid, dose_mg, age_years, time_h, conc_ng_ml",
-                    dataType: "pk-concentrations",
+                    kind: "measurements",
                     format: "CSV",
-                    rows: 192,
-                    cols: 5,
                 },
             ]),
         }),

@@ -96,9 +96,9 @@ const clientBoundaryBans = [
     },
     {
         // oxlint-disable-next-line eslint-js/no-restricted-syntax -- an esquery attribute selector takes a regex, and `RegExp.toString()` gives its escaped text; the lookahead allowlist has no string-method form in a selector
-        selector: sourceSelector(/^@inflexa-ai\/harness(?!\/contracts\/|\/app\/data-profile-view(\.js)?$)/),
+        selector: sourceSelector(/^@inflexa-ai\/harness(?!\/contracts\/)/),
         message:
-            "A client must not import the harness runtime. Only `@inflexa-ai/harness/contracts/*` and `@inflexa-ai/harness/app/data-profile-view` are pure. Get each other type from `src/api/`.",
+            "A client must not import the harness runtime. Only `@inflexa-ai/harness/contracts/*` is pure. Get each other type from `src/api/`.",
     },
     {
         // `update/` acts only on the `inflexa` binary and its own notice state, which the client and the

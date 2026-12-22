@@ -4,8 +4,8 @@
  * `--exec docker`, because the validator runs on the asset.
  */
 
-import type { DataProfileResult } from "@inflexa-ai/harness/contracts/data-profile.js";
 
+import type { StudyProfile } from "../lib/project.js";
 import type { EvalCase, Trial } from "../lib/case.js";
 import type { LockedPackage } from "../lib/sandbox.js";
 import { cellsGenerator } from "./domain.js";
@@ -14,13 +14,10 @@ import { PYTHON_BASE, sandboxCase } from "./sandbox.js";
 const LOCK: readonly LockedPackage[] = [...PYTHON_BASE, ...["anndata", "scanpy", "h5py"].map((name) => ({ name, version: "1.0.0", track: "python" as const }))];
 const H5AD_STUB = "[binary HDF5 content of an AnnData file]\n";
 
-function profile(summary: string, path: string, description: string, rows: number, cols: number, scientificName: string, taxonId: string): DataProfileResult {
+function profile(summary: string, path: string, description: string, scientificName: string, taxonId: string): StudyProfile {
     return {
         summary,
-        files: [{ path, description, dataType: "single-cell-anndata", format: "H5AD", rows, cols }],
-        profiledAt: "2026-11-10T08:00:00.000Z",
-        domain: "transcriptomics",
-        subtype: "single-cell",
+        files: [{ path, description, kind: "single-cell", format: "H5AD" }],
         organism: { scientificName, taxonId, source: "metadata", confidence: "high" },
     };
 }
@@ -57,8 +54,6 @@ export const mdvCases: readonly EvalCase[] = [
                 "scRNA-seq of PBMCs from 6 donors, 1,800 cells, raw counts, annotated.",
                 "sc/pbmc.h5ad",
                 "AnnData: raw counts in .X; .obs holds donor, condition, and cell_type",
-                1800,
-                500,
                 "Homo sapiens",
                 "9606",
             ),
@@ -98,8 +93,6 @@ export const mdvCases: readonly EvalCase[] = [
                 "snRNA-seq of mouse prefrontal cortex, 8 animals, 2,000 nuclei, raw counts, annotated.",
                 "sn/cortex.h5ad",
                 "AnnData: raw counts in .X; .obs holds animal, group, and celltype",
-                2000,
-                500,
                 "Mus musculus",
                 "10090",
             ),

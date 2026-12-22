@@ -28,11 +28,12 @@ import { callTools, reply, scriptedModel, text, toolCall } from "../../testing.j
 import { createFileMetadataCell, createSubmitFileMetadataTool } from "../../tools/sandbox/submit-file-metadata.js";
 import type { ArtifactRegistry } from "../artifact-registry.js";
 import { unusedChatProvider } from "../../providers/__fixtures__/chat-provider.js";
-import type { FileMetadataEntry } from "../artifact-metadata.js";
-import { generateStepFileMetadata, vectorIndexStepOutputs, type PostStepPipelineDeps } from "../post-step-pipeline.js";
+import type { OutputNote } from "../artifact-metadata.js";
+import { collectStepOutputs, generateStepFileMetadata, vectorIndexStepOutputs, type PostStepPipelineDeps } from "../post-step-pipeline.js";
 import type { PostStepArtifacts, PostStepContext, SandboxStepInput } from "../../workflows/sandbox-step.js";
 import { presentAt } from "../../lib/present.js";
 import { testStepSetup } from "../../catalog/memory.js";
+import { searchFileIndex } from "../../state/file-index.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 
 const RUN_ID = "run-vec";
@@ -131,12 +132,9 @@ function recordingEmbedding(poison: (text: string) => boolean = () => false): Em
     };
 }
 
-function fileEntry(rel: string, description: string, metadata: Record<string, unknown> = {}): FileMetadataEntry {
-    return {
-        dbPath: `runs/${RUN_ID}/${STEP_ID}/${rel}`,
-        description,
-        metadata: { role: "step_output", ...metadata },
-    };
+/** A note on one file, by its path in the working directory of the agent. */
+function fileNote(path: string, description: string): OutputNote {
+    return { target: { kind: "file" }, paths: [path], note: { description, kind: "result-table" } };
 }
 
 function manifestEntry(rel: string, type: ArtifactManifestEntry["type"] = "output"): ArtifactManifestEntry {
@@ -206,12 +204,7 @@ describe("vectorIndexStepOutputs — the rows of a step", () => {
         const stepDir = await stepDirWith({ "work/output/de.csv": "gene,log2FoldChange,padj\nTP53,2.1,0.001\n" });
         const embedding = recordingEmbedding();
         const artifacts: PostStepArtifacts = {
-            metadataEntries: [
-                fileEntry("work/output/de.csv", "Differential expression of treated against control", {
-                    dataType: "differential expression table",
-                    format: "csv",
-                }),
-            ],
+            notes: [fileNote("output/de.csv", "Differential expression of treated against control")],
             reconciledManifest: [manifestEntry("work/output/de.csv")],
             summary: undefined,
         };
@@ -223,7 +216,7 @@ describe("vectorIndexStepOutputs — the rows of a step", () => {
         );
 
         expect(embedding.texts).toEqual([
-            `${entryOf("work/output/de.csv")} | differential expression table | csv | Differential expression | Differential expression of treated against control | gene, log2FoldChange, padj`,
+            `${entryOf("work/output/de.csv")} | result-table | csv | Differential expression | Differential expression of treated against control | gene, log2FoldChange, padj`,
         ]);
         expect(await readIndex(pool, analysisId)).toEqual([
             {
@@ -236,7 +229,7 @@ describe("vectorIndexStepOutputs — the rows of a step", () => {
                 step_title: "Differential expression",
                 tier: null,
                 description: "Differential expression of treated against control",
-                data_type: "differential expression table",
+                data_type: "result-table",
                 format: "csv",
                 columns: ["gene", "log2FoldChange", "padj"],
             },
@@ -248,7 +241,7 @@ describe("vectorIndexStepOutputs — the rows of a step", () => {
         const pool = await schema("vec-undescribed");
         const embedding = recordingEmbedding();
         const artifacts: PostStepArtifacts = {
-            metadataEntries: [fileEntry("work/figures/volcano.png", "", { dataType: "figure", format: "png" })],
+            notes: [],
             reconciledManifest: [manifestEntry("work/figures/volcano.png", "figure")],
             summary: undefined,
         };
@@ -263,12 +256,12 @@ describe("vectorIndexStepOutputs — the rows of a step", () => {
         expect(await readIndex(pool, analysisId)).toMatchObject([{ description: "", data_type: "figure", format: "png", tier: null }]);
     });
 
-    it("indexes a raw file with a deterministic text and the tier raw", async () => {
+    it("indexes a raw file with no note with a deterministic text and the tier raw", async () => {
         const analysisId = uniqueAnalysisId();
         const pool = await schema("vec-raw");
         const embedding = recordingEmbedding();
         const artifacts: PostStepArtifacts = {
-            metadataEntries: [],
+            notes: [],
             reconciledManifest: [manifestEntry("work/logs/run.log", "log"), manifestEntry("work/output/adata.h5ad")],
             summary: undefined,
         };
@@ -282,12 +275,77 @@ describe("vectorIndexStepOutputs — the rows of a step", () => {
         ]);
     });
 
+    it("an object with a note is in the default search, and equal outputs give one hit", async () => {
+        const analysisId = uniqueAnalysisId();
+        const pool = await schema("vec-notes");
+        const plots = Array.from({ length: 40 }, (_, i) => `figures/umap_${i}.png`);
+        const artifacts: PostStepArtifacts = {
+            notes: [
+                {
+                    target: { kind: "group", id: "group/umap-of-a-gene", name: "UMAP of a gene", pattern: "figures/umap_<digits>.png" },
+                    paths: plots,
+                    note: { description: "The UMAP colored by one gene.", kind: "figure" },
+                },
+                {
+                    target: { kind: "file" },
+                    paths: ["output/clustered.h5ad"],
+                    note: { description: "The clustered cells.", kind: "single-cell", watchOut: "X is log-normalized." },
+                },
+            ],
+            reconciledManifest: [...plots, "output/clustered.h5ad", "output/tmp.rds"].map((path) => manifestEntry(`work/${path}`)),
+            summary: undefined,
+        };
+
+        await vectorIndexStepOutputs(makeDeps(pool, recordingEmbedding(), createCapturingLogger()), makePostCtx(analysisId), artifacts);
+
+        const { hits } = (
+            await searchFileIndex(pool, {
+                reach: { kind: "analysis", projectId: PROJECT_ID, analysisId, indexRootIds: [] },
+                vector: [0.1, 0.2, 0.3],
+                text: "",
+                limit: 50,
+            })
+        )._unsafeUnwrap();
+        expect(hits.map((hit) => [hit.type, hit.entry]).sort()).toEqual([
+            ["output", entryOf("work/output/clustered.h5ad")],
+            ["output-group", entryOf("group/umap-of-a-gene")],
+        ]);
+        expect(hits.find((hit) => hit.type === "output")?.description).toBe("The clustered cells. Watch out: X is log-normalized.");
+        expect(hits.find((hit) => hit.type === "output-group")?.details).toEqual({
+            name: "UMAP of a gene",
+            count: 40,
+            pathPattern: entryOf("work/figures/umap_<digits>.png"),
+        });
+        expect(hits.some((hit) => hit.entry.endsWith("tmp.rds"))).toBe(false);
+    });
+
+    it("a group and a dataset of one name have a row each, and a row counts only the files that are on the disk", async () => {
+        const analysisId = uniqueAnalysisId();
+        const pool = await schema("vec-group-keys");
+        const note = { description: "A part of the result.", kind: "other" as const };
+        const artifacts: PostStepArtifacts = {
+            notes: [
+                { target: { kind: "group", id: "group/parts", name: "Parts", pattern: "a/…" }, paths: ["a/part_1.csv", "a/x.csv"], note },
+                { target: { kind: "dataset", id: "dataset/parts", path: "parts" }, paths: ["parts/x.bin"], note },
+                { target: { kind: "group", id: "group/gone", name: "Gone", pattern: "tmp/<digits>.csv" }, paths: ["tmp/1.csv"], note },
+            ],
+            reconciledManifest: ["a/part_1.csv", "parts/x.bin"].map((path) => manifestEntry(`work/${path}`)),
+            summary: undefined,
+        };
+
+        await vectorIndexStepOutputs(makeDeps(pool, recordingEmbedding(), createCapturingLogger()), makePostCtx(analysisId), artifacts);
+
+        const groups = (await readIndex(pool, analysisId)).filter((row) => row.type === "output-group");
+        expect(groups.map((row) => row.entry).sort()).toEqual([entryOf("dataset/parts"), entryOf("group/parts")]);
+        expect(groups.every((row) => row.description.includes("(1 files, "))).toBe(true);
+    });
+
     it("indexes the summary of the step as its own row, and the summary file of the manifest as no output", async () => {
         const analysisId = uniqueAnalysisId();
         const pool = await schema("vec-summary");
         const embedding = recordingEmbedding();
         const artifacts: PostStepArtifacts = {
-            metadataEntries: [],
+            notes: [],
             reconciledManifest: [manifestEntry("summary.md")],
             summary: summaryOf("## step summary"),
         };
@@ -306,10 +364,10 @@ describe("vectorIndexStepOutputs — per-row isolation", () => {
         const analysisId = uniqueAnalysisId();
         const pool = await schema("vec-poisoned-file");
         const artifacts: PostStepArtifacts = {
-            metadataEntries: [
-                fileEntry("output/a.csv", "alpha description"),
-                fileEntry("output/poison.csv", "poison description"),
-                fileEntry("output/c.csv", "gamma description"),
+            notes: [
+                fileNote("output/a.csv", "alpha description"),
+                fileNote("output/poison.csv", "poison description"),
+                fileNote("output/c.csv", "gamma description"),
             ],
             reconciledManifest: [manifestEntry("output/a.csv"), manifestEntry("output/poison.csv"), manifestEntry("output/c.csv")],
             summary: summaryOf("## step summary"),
@@ -330,7 +388,7 @@ describe("vectorIndexStepOutputs — per-row isolation", () => {
         const analysisId = uniqueAnalysisId();
         const pool = await schema("vec-poisoned-summary");
         const artifacts: PostStepArtifacts = {
-            metadataEntries: [fileEntry("output/a.csv", "alpha description"), fileEntry("output/b.csv", "beta description")],
+            notes: [fileNote("output/a.csv", "alpha description"), fileNote("output/b.csv", "beta description")],
             reconciledManifest: [manifestEntry("output/a.csv"), manifestEntry("output/b.csv")],
             summary: summaryOf("## poisoned summary"),
         };
@@ -352,7 +410,7 @@ describe("vectorIndexStepOutputs — per-row isolation", () => {
         const brokenPool = Object.assign(new Pool(), { query: () => Promise.reject(new Error("the store is down")) });
         const logger = createCapturingLogger();
         const artifacts: PostStepArtifacts = {
-            metadataEntries: [fileEntry("output/a.csv", "alpha description")],
+            notes: [fileNote("output/a.csv", "alpha description")],
             reconciledManifest: [manifestEntry("output/a.csv")],
             summary: summaryOf("## step summary"),
         };
@@ -370,7 +428,7 @@ describe("vectorIndexStepOutputs — per-row isolation", () => {
         const poisonDesc = "poison description body";
         const logger = createCapturingLogger();
         const artifacts: PostStepArtifacts = {
-            metadataEntries: [fileEntry("output/ok.csv", "fine description"), fileEntry("output/bad.csv", poisonDesc)],
+            notes: [fileNote("output/ok.csv", "fine description"), fileNote("output/bad.csv", poisonDesc)],
             reconciledManifest: [manifestEntry("output/ok.csv"), manifestEntry("output/bad.csv")],
             summary: summaryOf("## good summary"),
         };
@@ -388,7 +446,7 @@ describe("vectorIndexStepOutputs — per-row isolation", () => {
         const warns = logger.records.filter((r) => r.level === "warn");
         const itemWarn = warns.find((r) => r.msg === "[post-step.vector-index] indexing failed");
         expect(itemWarn?.fields.entry).toBe(entryOf("output/bad.csv"));
-        expect(itemWarn?.fields.textLength).toBe(`${entryOf("output/bad.csv")} | output | csv | ${poisonDesc}`.length);
+        expect(itemWarn?.fields.textLength).toBe(`${entryOf("output/bad.csv")} | result-table | csv | ${poisonDesc}`.length);
         // ok.csv + summary.md landed; bad.csv did not.
         const summaryWarn = warns.find((r) => r.msg === "[post-step.vector-index] indexed with failures");
         expect(summaryWarn?.fields).toMatchObject({ indexed: 2, failed: 1 });
@@ -399,7 +457,7 @@ describe("vectorIndexStepOutputs — per-row isolation", () => {
         const pool = await schema("vec-batches");
         const rels = Array.from({ length: 40 }, (_, i) => `output/f${String(i).padStart(2, "0")}.csv`);
         const artifacts: PostStepArtifacts = {
-            metadataEntries: rels.map((rel) => fileEntry(rel, `description of ${rel}`)),
+            notes: rels.map((rel) => fileNote(rel, `description of ${rel}`)),
             reconciledManifest: rels.map((rel) => manifestEntry(rel)),
             summary: summaryOf("## step summary"),
         };
@@ -413,45 +471,37 @@ describe("vectorIndexStepOutputs — per-row isolation", () => {
 });
 
 describe("generateStepFileMetadata", () => {
-    it("names each file by its path in the working directory of the agent, and keys it by its path in the workspace", async () => {
-        const analysisId = uniqueAnalysisId();
-        const deps = makeDeps(new Pool(), recordingEmbedding(), createCapturingLogger());
-
-        const { entries } = await generateStepFileMetadata(deps, makePostCtx(analysisId), [manifestEntry("work/de/table.csv")]);
-
-        expect(entries).toMatchObject([{ dbPath: `runs/${RUN_ID}/${STEP_ID}/work/de/table.csv`, description: "", metadata: { format: "csv" } }]);
-        expect(entries).toHaveLength(1);
-    });
-
-    it("names no raw file in the request of the step agent, and gives a raw file no entry", async () => {
-        const analysisId = uniqueAnalysisId();
-        const { provider, calls } = scriptedModel([
-            callTools(
-                toolCall("t1", "submit_file_metadata", { files: [{ path: "output/de.csv", description: "The table.", dataType: "table", format: "csv" }] }),
-            ),
-            reply([text("done")]),
-        ]);
+    it("lists each output by its path in the working directory of the agent, a log and an object too", async () => {
+        const note = { target: { kind: "file", path: "output/cells.h5ad" }, description: "The cells.", kind: "single-cell" };
+        const { provider, calls } = scriptedModel([callTools(toolCall("t1", "submit_file_metadata", { notes: [note] })), reply([text("done")])]);
         const deps = makeDeps(new Pool(), recordingEmbedding(), createCapturingLogger(), provider);
 
-        const { entries } = await generateStepFileMetadata(deps, makePostCtx(analysisId, { withMetadataTool: true }), [
-            manifestEntry("work/output/de.csv"),
+        const { notes } = await generateStepFileMetadata(deps, makePostCtx(uniqueAnalysisId(), { withMetadataTool: true }), [
+            manifestEntry("work/output/cells.h5ad"),
             manifestEntry("work/logs/run.log", "log"),
         ]);
 
         const request = JSON.stringify(presentAt(calls, 0).prompt);
-        expect(request).toContain("output/de.csv");
-        expect(request).not.toContain("run.log");
-        expect(entries.map((entry) => [entry.dbPath, entry.description])).toEqual([[`runs/${RUN_ID}/${STEP_ID}/work/output/de.csv`, "The table."]]);
+        expect(request).toContain("`output/cells.h5ad`");
+        expect(request).toContain("`logs/run.log`");
+        expect(notes.map((entry) => [entry.paths, entry.note.description])).toEqual([[["output/cells.h5ad"], "The cells."]]);
     });
+});
 
-    it("sends no request when each file of the step is raw", async () => {
-        const analysisId = uniqueAnalysisId();
-        const { provider, calls } = scriptedModel([]);
-        const deps = makeDeps(new Pool(), recordingEmbedding(), createCapturingLogger(), provider);
-
-        const result = await generateStepFileMetadata(deps, makePostCtx(analysisId, { withMetadataTool: true }), [manifestEntry("work/logs/run.log", "log")]);
-
-        expect(result).toEqual({ entries: [], messages: [] });
-        expect(calls).toHaveLength(0);
+describe("collectStepOutputs", () => {
+    it("gives each file its own description, else the description of its group", () => {
+        const outputs = collectStepOutputs({
+            notes: [
+                {
+                    target: { kind: "group", id: "g", name: "plots", pattern: "p_<n>.png" },
+                    paths: ["p_1.png", "p_2.png"],
+                    note: { description: "One gene.", kind: "figure" },
+                },
+                fileNote("p_2.png", "The gene of interest."),
+            ],
+            reconciledManifest: ["p_1.png", "p_2.png", "x.log"].map((path) => manifestEntry(`work/${path}`)),
+            summary: undefined,
+        });
+        expect(outputs?.files.map((file) => file.description)).toEqual(["One gene.", "The gene of interest.", ""]);
     });
 });

@@ -28,11 +28,30 @@ import { searchIndexName } from "../workspace/search-config.js";
 import type { Querier } from "./db.js";
 import { isSqlIdentifier } from "./vector-store.js";
 
-export const FILE_INDEX_TYPES = ["output", "summary", "synthesis", "input", "input-group", "input-dimension", "input-kind"] as const;
+export const FILE_INDEX_TYPES = ["output", "output-group", "summary", "synthesis", "input", "input-group", "input-dimension"] as const;
 export type FileIndexType = (typeof FILE_INDEX_TYPES)[number];
 
+/** Whether the entry of a row of this type is the key of a pattern over many files, and not the path of a file. */
+export function isPatternType(type: FileIndexType): boolean {
+    switch (type) {
+        case "output-group":
+        case "input-group":
+        case "input-dimension":
+            return true;
+        case "output":
+        case "summary":
+        case "synthesis":
+        case "input":
+            return false;
+        default: {
+            const unhandled: never = type;
+            throw new Error(`unhandled type of a row: ${JSON.stringify(unhandled)}`);
+        }
+    }
+}
+
 /** The types that a profile writes. A replace of the profile of an owner deletes exactly these types of that owner. */
-export const FILE_INDEX_PROFILE_TYPES = ["input-group", "input-dimension", "input", "input-kind"] as const satisfies readonly FileIndexType[];
+export const FILE_INDEX_PROFILE_TYPES = ["input-group", "input-dimension", "input"] as const satisfies readonly FileIndexType[];
 export type FileIndexProfileType = (typeof FILE_INDEX_PROFILE_TYPES)[number];
 
 export const FILE_INDEX_TIERS = ["headline", "supporting", "raw"] as const;
@@ -79,7 +98,11 @@ export type FileIndexRow = {
     readonly sizeBytes?: number;
     /** The column names of a table, from its header. */
     readonly columns?: readonly string[];
-    /** The facts of a pattern row: the count, the display pattern, the slots. */
+    /**
+     * The facts of a pattern row: the count, the display pattern, the slots. Or `memberOf` on an `output` row that only
+     * the note of its group covers: the entry of the `output-group` row of the same owner. The rows that share a group
+     * give one semantic hit (see {@link searchFileIndex}).
+     */
     readonly details?: Readonly<Record<string, unknown>>;
     readonly embedding: readonly number[];
 };
@@ -654,36 +677,55 @@ export function fileIndexSearchStatement(query: FileIndexQuery): { readonly text
     let matchRank = "2";
     if (query.text.length > 0) {
         const text = param(query.text);
-        matchRank = `CASE WHEN EXISTS (SELECT FROM unnest(f.columns) AS c(name) WHERE lower(c.name) = lower(${text})) THEN 0
-                          WHEN strpos(lower(f.entry COLLATE "default"), lower(${text})) > 0 THEN 1
+        const onColumn = `EXISTS (SELECT FROM unnest(f.columns) AS c(name) WHERE lower(c.name) = lower(${text}))`;
+        const onPath = `strpos(lower(f.entry COLLATE "default"), lower(${text})) > 0`;
+        matchRank = `CASE WHEN ${onColumn} THEN 0
+                          WHEN ${onPath} THEN 1
                           ELSE 2 END`;
     }
 
-    // The rank reads only the columns of the match and the embedding of each row of the reach. The facts of a hit,
-    // the description first, are read only for the rows within the limit. The materialized set holds the id, the rank,
-    // and the distance of each row, and the count reads it: a window count over the scan holds the embedding of each
-    // row instead, because the planner computes the distance above a window (304 MB on disk for 50,000 rows of 1536
-    // dimensions).
+    // The rank reads only the filter, match, and group columns and the embedding of each row of the reach. The facts of
+    // a hit, the description first, are read only for the rows within the limit. The materialized set holds no
+    // embedding, and the count reads it: a window count over the scan holds the embedding of each row instead, because
+    // the planner computes the distance above a window (304 MB on disk for 50,000 rows of 1536 dimensions).
+    //
+    // `places` orders the rows of one group: its own row, then the files with no exact match, nearest first. Only the
+    // first one can be the semantic hit of the group. An exact match is a hit at each place. The window reads the rows
+    // of the groups only, thus a search of files with no group sorts nothing for it.
     const text = `WITH ranked AS MATERIALIZED (
-                      SELECT f.id, ${matchRank} AS match_rank, f.embedding <=> ${vector}::vector AS distance
+                      SELECT f.id, ${matchRank} AS match_rank, f.embedding <=> ${vector}::vector AS distance,
+                             f.analysis_id, f.index_root_id, f.type = 'output-group' AS is_group_row,
+                             CASE WHEN f.type = 'output-group' THEN f.entry ELSE f.details ->> 'memberOf' END AS group_entry
                       FROM cortex_file_index f
-                      WHERE ${filters.join("\n                        AND ")})
+                      WHERE ${filters.join("\n                        AND ")}),
+                  places AS (
+                      SELECT id, match_rank, distance,
+                             row_number() OVER (PARTITION BY analysis_id, index_root_id, group_entry
+                                                ORDER BY is_group_row DESC, match_rank < 2, distance, id) AS place
+                      FROM ranked
+                      WHERE group_entry IS NOT NULL),
+                  hits AS (
+                      SELECT id, match_rank, distance FROM ranked WHERE group_entry IS NULL OR match_rank < 2
+                      UNION ALL
+                      SELECT id, match_rank, distance FROM places WHERE place = 1 AND match_rank = 2)
                   SELECT f.analysis_id, f.index_root_id, f.type, f.entry, f.owner_kind, f.run_id, f.step_id, f.step_title, f.bundle,
                          f.bundle_title, f.tier, left(f.description, ${FILE_INDEX_HIT_DESCRIPTION_CHARS}) AS description,
-                         f.data_type, f.format, f.size_bytes::text AS size_bytes, f.details, r.match_rank, 1 - r.distance AS score,
+                         f.data_type, f.format, f.size_bytes::text AS size_bytes, f.details, h.match_rank, 1 - h.distance AS score,
                          (SELECT count(*)::int FROM ranked) AS ranked_rows
-                  FROM (SELECT id, match_rank, distance FROM ranked ORDER BY match_rank, distance LIMIT ${limit}) AS r
-                  JOIN cortex_file_index f ON f.id = r.id
-                  ORDER BY r.match_rank, r.distance`;
+                  FROM (SELECT id, match_rank, distance FROM hits ORDER BY match_rank, distance LIMIT ${limit}) AS h
+                  JOIN cortex_file_index f ON f.id = h.id
+                  ORDER BY h.match_rank, h.distance`;
     return { text, values };
 }
 
 /**
  * The rows that the reach of a view holds, in one statement: first each exact match (a column name equal to the text,
  * then the text as a part of the entry, with no regard to case), then the cosine rank, up to the limit and with no row
- * twice. Each part obeys the same filter: the width of the query vector, the tier, and the types. The rows of the own
- * analysis come with no regard to its project, and the rows of another analysis only when its record names the project
- * of the reach.
+ * twice. Each part obeys the same filter: the width of the query vector, the tier, and the types. The rows of one owner
+ * that share a group (the `output-group` row, and each row whose `details.memberOf` is its entry) give one semantic hit:
+ * the row of the group when the filter takes it, else the nearest of the files with no exact match. Each exact match is
+ * a hit of its own. The rows of the own analysis come with no regard to its project, and the rows of another analysis
+ * only when its record names the project of the reach.
  * Gives the count of the rows that the statement ranked, thus a caller sees a reach past {@link FILE_INDEX_SEARCH_BOUND}.
  */
 export function searchFileIndex(querier: Querier, query: FileIndexQuery): ResultAsync<FileIndexSearch, DbError> {

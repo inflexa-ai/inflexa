@@ -20,12 +20,10 @@ import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { collapseWhitespace, splitLines } from "../lib/text.js";
 import { presentAt, presentFirst } from "../lib/present.js";
+import { delimitedTable, READOUT_TEXT_BYTES, textPrefix, type TextPrefix } from "./delimited-table.js";
 
 /** Bytes read from each file. The readout's whole per-file I/O budget. */
 export const READOUT_PREFIX_BYTES = 262_144;
-
-/** Cap on the text window a readout inspects, whether decompressed or raw. */
-export const READOUT_TEXT_BYTES = 262_144;
 
 /** Header lines scanned for a format's declared metadata. */
 const MAX_META_LINES = 200;
@@ -34,8 +32,6 @@ const MAX_COLUMN_NAME_CHARS = 24;
 const MAX_FIELD_CHARS = 200;
 const MAX_LINE_CHARS = 120;
 const MAX_RECORD_CHARS = 80;
-/** Window scanned for a NUL byte before the prefix is called binary. */
-const BINARY_SNIFF_BYTES = 4096;
 
 export type ReadoutFields = Record<string, string | number | boolean>;
 
@@ -50,17 +46,22 @@ export type PrefixReadout = {
  *
  * `wrapper` is the compression the scan already identified from these same bytes
  * (see `formats.ts`); it is reported alongside the inner readout, never in place
- * of it.
+ * of it. `more` says that the file has bytes after `prefix`.
  */
-export async function readPrefix(args: { readonly prefix: Buffer; readonly format: string; readonly wrapper?: string }): Promise<PrefixReadout> {
-    const { prefix, format, wrapper } = args;
+export async function readPrefix(args: {
+    readonly prefix: Buffer;
+    readonly format: string;
+    readonly wrapper?: string;
+    readonly more: boolean;
+}): Promise<PrefixReadout> {
+    const { prefix, format, wrapper, more } = args;
     if (prefix.length === 0) return { fields: {}, unavailable: "file is empty" };
-    if (wrapper === undefined) return decodeText(prefix, format);
+    if (wrapper === undefined) return decodeText(prefix, more, format);
 
     const inner = await decompressBounded(prefix, wrapper);
     if (inner === undefined) return { fields: { wrapper }, unavailable: `${wrapper} has no in-process prefix decoder` };
-    if (inner.length === 0) return { fields: { wrapper }, unavailable: `${wrapper} prefix did not decompress` };
-    return withWrapper(containerFields(inner) ?? decodeText(inner, format), wrapper);
+    if (inner.bytes.length === 0) return { fields: { wrapper }, unavailable: `${wrapper} prefix did not decompress` };
+    return withWrapper(containerFields(inner.bytes) ?? decodeText(inner.bytes, more || inner.cut, format), wrapper);
 }
 
 function withWrapper(readout: PrefixReadout, wrapper: string): PrefixReadout {
@@ -72,30 +73,31 @@ function withWrapper(readout: PrefixReadout, wrapper: string): PrefixReadout {
  *
  * `Z_SYNC_FLUSH` as the finish flush is what makes the cut-off member yield its
  * decoded bytes instead of an error, and the output cap is what keeps a highly
- * compressible prefix from expanding without bound.
+ * compressible prefix from expanding without bound. `cut` says that the output has more bytes than the cap, or that
+ * the stream broke.
  */
-async function decompressBounded(raw: Buffer, wrapper: string): Promise<Buffer | undefined> {
+async function decompressBounded(raw: Buffer, wrapper: string): Promise<{ readonly bytes: Buffer; readonly cut: boolean } | undefined> {
     const stream = decompressorFor(wrapper);
     if (stream === undefined) return undefined;
-    return await new Promise<Buffer>((resolve) => {
+    return await new Promise((resolve) => {
         const chunks: Buffer[] = [];
         let total = 0;
         let settled = false;
-        const finish = (): void => {
+        const finish = (whole: boolean): void => {
             if (settled) return;
             settled = true;
             stream.removeAllListeners();
             stream.destroy();
-            resolve(Buffer.concat(chunks).subarray(0, READOUT_TEXT_BYTES));
+            resolve({ bytes: Buffer.concat(chunks).subarray(0, READOUT_TEXT_BYTES), cut: !whole });
         };
         stream.on("data", (chunk: Buffer) => {
             chunks.push(chunk);
             total += chunk.length;
-            if (total >= READOUT_TEXT_BYTES) finish();
+            if (total > READOUT_TEXT_BYTES) finish(false);
         });
-        stream.on("end", finish);
-        stream.on("close", finish);
-        stream.on("error", finish);
+        stream.on("end", () => finish(true));
+        stream.on("close", () => finish(false));
+        stream.on("error", () => finish(false));
         stream.end(raw);
     });
 }
@@ -114,20 +116,24 @@ function decompressorFor(wrapper: string): Transform | undefined {
 function containerFields(inner: Buffer): PrefixReadout | undefined {
     if (inner.length >= 8 && inner.subarray(0, 4).toString("latin1") === "BAM\u0001") {
         const textLength = inner.readInt32LE(4);
-        const header = inner.subarray(8, 8 + Math.min(Math.max(textLength, 0), READOUT_TEXT_BYTES)).toString("utf8");
-        const readout = textFields(header, "sam");
+        const block = inner.subarray(8, 8 + Math.min(Math.max(textLength, 0), READOUT_TEXT_BYTES));
+        const padding = block.indexOf(0);
+        const header = block.subarray(0, padding < 0 ? block.length : padding).toString("utf8");
+        const readout = textFields({ text: header, cut: block.length < textLength }, "sam");
         return { ...readout, fields: { ...readout.fields, container: "bam" } };
     }
     if (inner.subarray(0, 3).toString("latin1") === "BCF") return { fields: { container: "bcf" } };
     return undefined;
 }
 
-function decodeText(buf: Buffer, format: string): PrefixReadout {
-    if (buf.subarray(0, BINARY_SNIFF_BYTES).includes(0)) return { fields: {}, unavailable: "binary content with no prefix-readable header" };
-    return textFields(buf.subarray(0, READOUT_TEXT_BYTES).toString("utf8"), format);
+function decodeText(bytes: Buffer, more: boolean, format: string): PrefixReadout {
+    const prefix = textPrefix(bytes, more);
+    if (prefix === undefined) return { fields: {}, unavailable: "binary content with no prefix-readable header" };
+    return textFields(prefix, format);
 }
 
-function textFields(text: string, format: string): PrefixReadout {
+function textFields(prefix: TextPrefix, format: string): PrefixReadout {
+    const { text } = prefix;
     const lines = splitLines(text).filter((line) => line.trim() !== "");
     const head = lines[0];
     if (head === undefined) return { fields: {}, unavailable: "no text in the prefix" };
@@ -135,12 +141,12 @@ function textFields(text: string, format: string): PrefixReadout {
     if (format === "markdown") return markdownFields(lines);
     if (format === "json" || head.startsWith("{") || head.startsWith("[")) return jsonFields(text, lines);
     if (format === "yaml" || head.trim() === "---") return yamlFields(lines);
-    if (head.startsWith("##")) return metaHeaderFields(lines);
+    if (head.startsWith("##")) return metaHeaderFields(prefix, format, lines);
     if (head.startsWith(">")) return { fields: { firstRecord: clip(head.slice(1), MAX_RECORD_CHARS), recordsInPrefix: countPrefixed(lines, ">") } };
     if (head.startsWith("@HD") || head.startsWith("@SQ")) return samFields(lines);
     if (head.startsWith("@") && lines.length > 1)
         return { fields: { firstRecord: clip(head.slice(1), MAX_RECORD_CHARS), readLength: presentAt(lines, 1, "prefix lines").length } };
-    return delimitedFields(lines) ?? { fields: { firstLine: clip(head, MAX_LINE_CHARS), linesInPrefix: lines.length } };
+    return delimitedFields(prefix, format, lines.length) ?? { fields: { firstLine: clip(head, MAX_LINE_CHARS), linesInPrefix: lines.length } };
 }
 
 /**
@@ -150,7 +156,7 @@ function textFields(text: string, format: string): PrefixReadout {
  * sniffed as a delimited row: a GFF's nine columns are a fact about the file that
  * a meta-line count alone does not carry.
  */
-function metaHeaderFields(lines: readonly string[]): PrefixReadout {
+function metaHeaderFields(prefix: TextPrefix, format: string, lines: readonly string[]): PrefixReadout {
     const fields: ReadoutFields = {};
     let sawColumns = false;
     for (const line of lines.slice(0, MAX_META_LINES)) {
@@ -167,7 +173,7 @@ function metaHeaderFields(lines: readonly string[]): PrefixReadout {
     }
     fields.metaLines = countPrefixed(lines, "##");
     if (!sawColumns) {
-        const delimited = delimitedFields(lines);
+        const delimited = delimitedFields(prefix, format, lines.length);
         if (delimited) return { fields: { ...fields, ...delimited.fields } };
     }
     return { fields };
@@ -186,54 +192,53 @@ function samFields(lines: readonly string[]): PrefixReadout {
     return { fields };
 }
 
-const DELIMITERS: readonly { readonly char: string; readonly name: string }[] = [
-    { char: ",", name: "comma" },
-    { char: "\t", name: "tab" },
-    { char: ";", name: "semicolon" },
-    { char: "|", name: "pipe" },
-];
-
-function sniffDelimiter(line: string): { readonly char: string; readonly name: string } | undefined {
-    let best: { readonly char: string; readonly name: string } | undefined;
-    let bestCount = 0;
-    for (const candidate of DELIMITERS) {
-        const count = line.split(candidate.char).length - 1;
-        if (count > bestCount) {
-            best = candidate;
-            bestCount = count;
-        }
-    }
-    return best;
-}
-
-/**
- * The delimited-text readout: which separator, which row carries the column names,
- * and what those names are. The header row is found past any comment preamble, so a
- * `#`-commented TSV reports its columns rather than its first comment line.
- */
-function delimitedFields(lines: readonly string[]): PrefixReadout | undefined {
-    const headerIndex = lines.findIndex((line) => !line.startsWith("#"));
-    if (headerIndex < 0) return undefined;
-    const header = presentAt(lines, headerIndex, "the header line");
-    const delimiter = sniffDelimiter(header);
-    if (delimiter === undefined) return undefined;
-
-    const columns = splitDelimited(header, delimiter.char).map((cell) => cell.trim());
+/** The delimited-text readout: which separator, which row carries the column names, and what those names are. */
+function delimitedFields(prefix: TextPrefix, format: string, linesInPrefix: number): PrefixReadout | undefined {
+    const table = delimitedTable(prefix, format);
+    if (table === undefined) return undefined;
+    const { delimiter, header, commentLines } = table;
+    // One name is a table of one column only when the format says so, and then the first line shows more than the name.
+    if (header.length < 2) return undefined;
     const fields: ReadoutFields = {
         delimiter: delimiter.name,
-        columnCount: columns.length,
+        columnCount: header.length,
         columns: clip(
-            columns
+            header
                 .slice(0, MAX_COLUMNS_REPORTED)
-                .map((cell) => cell.slice(0, MAX_COLUMN_NAME_CHARS))
+                .map((name) => name.slice(0, MAX_COLUMN_NAME_CHARS))
                 .join(", "),
             MAX_FIELD_CHARS,
         ),
-        headerRow: looksLikeHeader(columns),
-        linesInPrefix: lines.length,
+        headerRow: looksLikeHeader(header),
+        linesInPrefix,
     };
-    if (headerIndex > 0) fields.commentLines = headerIndex;
+    if (commentLines > 0) fields.commentLines = commentLines;
     return { fields };
+}
+
+/** The header and the cells of one column of a delimited text, or the header alone when no column has the name. */
+export type ColumnCells = { readonly columns: readonly string[]; readonly cells: readonly string[] | undefined; readonly wholeFile: boolean };
+
+/**
+ * The cells of a column in the start of a delimited text file, with no empty cell, or `undefined` for bytes that give no
+ * whole record of a table. `more` says that the file has bytes after `prefix`.
+ */
+export async function readColumn(args: {
+    readonly prefix: Buffer;
+    readonly wrapper?: string;
+    readonly format: string;
+    readonly more: boolean;
+    readonly column: string;
+}): Promise<ColumnCells | undefined> {
+    const { prefix, wrapper, format, more, column } = args;
+    const inner = wrapper === undefined ? { bytes: prefix, cut: false } : await decompressBounded(prefix, wrapper);
+    const text = inner === undefined ? undefined : textPrefix(inner.bytes, more || inner.cut);
+    if (text === undefined) return undefined;
+    const table = delimitedTable(text, format);
+    if (table?.records === undefined || (text.cut && table.records.length === 0)) return undefined;
+    const { header, records } = table;
+    const at = header.indexOf(column);
+    return { columns: header, cells: at < 0 ? undefined : records.flatMap((record) => record[at] || []), wholeFile: !text.cut };
 }
 
 /** Distinct, mostly non-numeric cells name columns; a row of numbers is data. */
@@ -241,47 +246,6 @@ function looksLikeHeader(columns: readonly string[]): boolean {
     if (columns.length === 0) return false;
     const numeric = columns.filter((cell) => cell !== "" && Number.isFinite(Number(cell))).length;
     return new Set(columns).size === columns.length && numeric * 2 < columns.length;
-}
-
-function splitDelimited(line: string, delimiter: string): string[] {
-    const cells: string[] = [];
-    const chars = line.split("");
-    let current = "";
-    let quoted = false;
-    for (let index = 0; index < line.length; index++) {
-        const char = presentAt(chars, index, "line characters");
-        if (quoted) {
-            if (char !== '"') current += char;
-            else if (line[index + 1] === '"') {
-                current += '"';
-                index++;
-            } else quoted = false;
-            continue;
-        }
-        if (char === '"') quoted = true;
-        else if (char === delimiter) {
-            cells.push(current);
-            current = "";
-        } else current += char;
-    }
-    cells.push(current);
-    return cells;
-}
-
-/**
- * The cells of the first line of a delimited text file, trimmed, with no empty cell, from at most
- * {@link READOUT_PREFIX_BYTES} of its first bytes. `more` says that the file has bytes after `bytes`. A first line that
- * the read cuts loses its last cell, because that cell can be a part of a name. A binary file gives no cell.
- */
-export function firstLineCells(bytes: Uint8Array, delimiter: string, more: boolean): string[] {
-    const prefix = bytes.subarray(0, READOUT_PREFIX_BYTES);
-    if (prefix.subarray(0, BINARY_SNIFF_BYTES).includes(0)) return [];
-    const text = new TextDecoder().decode(prefix);
-    const end = text.indexOf("\n");
-    const line = end < 0 ? text : text.slice(0, end);
-    const cells = splitDelimited(line.endsWith("\r") ? line.slice(0, -1) : line, delimiter);
-    if (end < 0 && (more || bytes.length > prefix.length)) cells.pop();
-    return cells.map((cell) => cell.trim()).filter((cell) => cell !== "");
 }
 
 function jsonFields(text: string, lines: readonly string[]): PrefixReadout {
