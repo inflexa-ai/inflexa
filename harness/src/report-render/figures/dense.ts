@@ -2,9 +2,8 @@
  * The shared parts of the dense scatter figures: the volcano, the MA plot, the Manhattan plot, and the QQ plot.
  *
  * Each of these figures draws one point for each row of a table of many thousand rows. Thus each one builds
- * its points through the composition machinery of the context, and the points read the shared payload past
- * the inline bound. The figure then styles the series of the composition output and sets its axes. It never
- * puts a series before that output, because the page fills the leading series from their descriptors.
+ * its points through the composition machinery of the context. The figure then styles the series
+ * of the composition output and sets its axes.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -86,8 +85,7 @@ const LEADER_LINE_WIDTH_PX = 0.5;
  * name as its label, and a leader line from each named point to its anchor. A name with no place draws nothing.
  *
  * The derivation places each name, because the chart runtime moves no label that sits on its point. The series
- * follows the points in the series list and keeps its rows inline, thus the points still read the shared
- * payload, and the names draw over them.
+ * follows the points in the series list, thus the names draw over them.
  *
  * The page frame reads a window 1280 pixels wide. On a narrower window the plot is smaller than its frame and the
  * text keeps its size, thus the runtime also hides a name that overlaps another.

@@ -23,13 +23,12 @@ const PAINT_ORDER_LABEL = /<text[^>]*?y="(-?[\d.]+)"[^>]*transform="translate\((
 
 import { textOf } from "../../lib/unknown-text.js";
 import { describe, expect, it } from "bun:test";
-import { isLowerHexOfLength } from "../../lib/test/text-shapes.js";
 import * as echarts from "echarts";
 
 import type { ChartBlock } from "../../contracts/report-blocks.js";
-import { deriveChartRender, type ChartRow, type EchartOption } from "../chart.js";
-import { chartSvgAssets, renderChartSvg } from "../chart-export.js";
-import { CHART_RENDERERS_SOURCE, exportOption, SIZED_SERIES_MEMBER } from "../chart-renderers.js";
+import { deriveChart, type ChartRow, type EchartOption } from "../chart.js";
+import { plottedPoints, renderChartSvg } from "../chart-export.js";
+import { exportOption, SIZED_SERIES_MEMBER } from "../chart-renderers.js";
 import {
     CHART_EXPORT_SIZES,
     CHART_INK,
@@ -41,7 +40,7 @@ import {
     exportSizeFor,
     SCATTER_CROWD_ROWS,
 } from "../design.js";
-import { optionArray, optionAt, optionEntry, optionNumber, optionOf, optionsOf, pageCall } from "./options.js";
+import { optionArray, optionAt, optionEntry, optionNumber, optionOf, optionsOf } from "./options.js";
 
 /** The eight cell types of the Kang composition, one bar series each. */
 const KANG_TYPES = ["B cells", "CD14+ Monocytes", "CD4 T cells", "CD8 T cells", "Dendritic cells", "FCGR3A+ Monocytes", "Megakaryocytes", "NK cells"];
@@ -192,7 +191,7 @@ describe("the SVG export", () => {
             chartType: "violin",
             encoding: { x: "k", y: "v" },
         };
-        const inline = deriveChartRender(block, rows, undefined, { key: "v1", columns: [] })._unsafeUnwrap().inline;
+        const inline = deriveChart(block, rows, undefined)._unsafeUnwrap().option;
         const svg = svgOf(inline);
         expect(svg.split("<polygon ").length - 1).toBe(2);
         expect(svg).toContain("<circle");
@@ -215,23 +214,7 @@ describe("the seeded sequence of one export", () => {
     });
 });
 
-describe("the SVG assets of one chart", () => {
-    it("gives two content-addressed names, one for each column size, and the same names over two renders", () => {
-        const first = chartSvgAssets(echarts, "c1", GRADIENT_OPTION)._unsafeUnwrap();
-        const second = chartSvgAssets(echarts, "c1", GRADIENT_OPTION)._unsafeUnwrap();
-        expect(first).toBeDefined();
-        expect(chartAssetNameIs(first?.single.name, "-89mm.svg")).toBe(true);
-        expect(chartAssetNameIs(first?.double.name, "-183mm.svg")).toBe(true);
-        expect(second).toEqual(first);
-    });
-
-    it("gives no asset for a chart past the crowd row count", () => {
-        const data: number[][] = [];
-        for (let index = 0; index <= SCATTER_CROWD_ROWS; index += 1) data.push([index, index % 13]);
-        const crowded = { xAxis: { type: "value" }, yAxis: { type: "value" }, series: [{ type: "scatter", data }] };
-        expect(chartSvgAssets(echarts, "c1", crowded)._unsafeUnwrap()).toBeUndefined();
-    });
-
+describe("the count of plotted points", () => {
     it("counts the drawn coordinates for the bound, and never an empty slot", () => {
         const slots: (number | null)[] = [];
         for (let index = 0; index <= SCATTER_CROWD_ROWS; index += 1) slots.push(index % 1000 === 0 ? 1 : null);
@@ -240,7 +223,7 @@ describe("the SVG assets of one chart", () => {
             yAxis: { type: "value" },
             series: [{ type: "bar", stack: "total", data: slots }],
         };
-        expect(chartSvgAssets(echarts, "c1", sparse)._unsafeUnwrap()).toBeDefined();
+        expect(plottedPoints(sparse)).toBe(11);
     });
 
     it("counts each coordinate of a radar polygon for the bound", () => {
@@ -250,23 +233,17 @@ describe("the SVG assets of one chart", () => {
             radar: { indicator: value.map((_cell, index) => ({ name: `i${index}`, max: 7 })) },
             series: [{ type: "radar", data: [{ name: "one", value }] }],
         };
-        expect(chartSvgAssets(echarts, "c1", radar)._unsafeUnwrap()).toBeUndefined();
+        expect(plottedPoints(radar)).toBe(SCATTER_CROWD_ROWS + 1);
     });
 
-    it("refuses an option that the chart runtime cannot draw, and names the block", () => {
+    it("refuses an option that the chart runtime cannot draw", () => {
         // The registry holds no renderer under this name, thus the chart runtime calls the string as a function.
         const broken = { xAxis: { type: "value" }, yAxis: { type: "value" }, series: [{ type: "custom", renderItem: "no-such-renderer", data: [[1, 2]] }] };
-        const problem = chartSvgAssets(echarts, "c9", broken)._unsafeUnwrapErr();
-        expect(problem.blockId).toBe("c9");
-        expect(problem.kind).toBe("invalid-chart-input");
+        expect(renderChartSvg(echarts, broken, CHART_EXPORT_SIZES.single)._unsafeUnwrapErr()).toContain("no-such-renderer");
     });
 });
 
 describe("the export option", () => {
-    /** The page twin of the export option. */
-    const exportOnThePage = (option: EchartOption, textPx: number, widthPx: number, heightPx: number): EchartOption =>
-        optionOf(pageCall(CHART_RENDERERS_SOURCE, "reportExportOption")(option, textPx, widthPx, heightPx));
-
     const VECTOR: readonly EchartOption[] = [
         GRADIENT_OPTION,
         { ...GRADIENT_OPTION, tooltip: { trigger: "item" }, toolbox: { right: 0 } },
@@ -442,25 +419,12 @@ describe("the export option", () => {
         expect(exportOption(vectorAt(3), CHART_PRINT_TEXT_PX, 336, 253).grid).toEqual({ top: "8%" });
         expect(Array.isArray(exportOption(vectorAt(5), CHART_PRINT_TEXT_PX, 336, 253).grid)).toBe(true);
     });
-
-    it("gives the same export option on the page as on the server, for each text size", () => {
-        const sizes: Array<[number, number, number]> = [
-            [CHART_PRINT_TEXT_PX, 336, 253],
-            [CHART_PRINT_TEXT_PX, 692, 348],
-            [CHART_SLIDE_TEXT_PX, 1920, 1080],
-        ];
-        for (const option of VECTOR) {
-            for (const [size, width, height] of sizes) {
-                expect(JSON.stringify(exportOnThePage(option, size, width, height))).toBe(JSON.stringify(exportOption(option, size, width, height)));
-            }
-        }
-    });
 });
 
 /** The inline option of one quick-path bar block over some rows. */
 function barOption(encoding: NonNullable<ChartBlock["encoding"]>, rows: ChartRow[]): EchartOption {
     const block: ChartBlock = { kind: "chart", id: "b1", binding: { kind: "artifact-table", path: "t.csv", hash: "sha256:00" }, chartType: "bar", encoding };
-    return deriveChartRender(block, rows, undefined, { key: "b1", columns: [] })._unsafeUnwrap().inline;
+    return deriveChart(block, rows, undefined)._unsafeUnwrap().option;
 }
 
 /**
@@ -489,16 +453,11 @@ function boxesOf(svg: string, fill: string): Array<[number, number, number, numb
     return boxes;
 }
 
-/** The vertical segments in the ink of the chart that a series draws, as `[x, top, bottom]`. The axis lines draw none. */
 function isDigitChar(char: string): boolean {
     return char >= "0" && char <= "9";
 }
 
-/** Whether one name is the `c-<12 hex>` form of a chart asset with the given size suffix. */
-function chartAssetNameIs(name: string | undefined, suffix: string): boolean {
-    return name !== undefined && name.startsWith("c-") && name.endsWith(suffix) && isLowerHexOfLength(name.slice(2, name.length - suffix.length), 12);
-}
-
+/** The vertical segments in the ink of the chart that a series draws, as `[x, top, bottom]`. The axis lines draw none. */
 function verticalInk(svg: string): Array<[number, number, number]> {
     const segments: Array<[number, number, number]> = [];
     for (const match of svg.matchAll(LINE_PATH)) {
@@ -576,7 +535,7 @@ describe("the title of a category axis in an export", () => {
             orientation: "horizontal",
             encoding: { x: "term", y: "nes" },
         };
-        const svg = svgOf(deriveChartRender(block, rows, undefined, { key: "nes", columns: [] })._unsafeUnwrap().inline, "double");
+        const svg = svgOf(deriveChart(block, rows, undefined)._unsafeUnwrap().option, "double");
         // The title turns 90 degrees, thus its transform names its x as the fifth member of the matrix.
         const title = TITLE_MATRIX.exec(svg);
         // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the end-anchored label line of one legend term
@@ -742,7 +701,7 @@ describe("the title of a color scale in the column export", () => {
             chartType: "scatter",
             encoding: { x: "depth_m", y: "genes_k", color: "mito_pct", facet: "batch" },
         };
-        const inline = deriveChartRender(block, rows, undefined, { key: block.id, columns: [] })._unsafeUnwrap().inline;
+        const inline = deriveChart(block, rows, undefined)._unsafeUnwrap().option;
         expectClear(svgOf(inline));
     });
 });
@@ -760,7 +719,7 @@ describe("the export of a faceted chart", () => {
             chartType: "bar",
             encoding: { x: "k", y: "v", facet: "panel" },
         };
-        return deriveChartRender(block, rows, undefined, { key: "f1", columns: [] })._unsafeUnwrap().inline;
+        return deriveChart(block, rows, undefined)._unsafeUnwrap().option;
     }
 
     it("turns the category labels of each panel against the width of its own grid", () => {
@@ -782,9 +741,9 @@ describe("the export of a faceted chart", () => {
             chartType: "stacked-bar",
             encoding: { x: "k", y: "v", group: "g", facet: "panel" },
         };
-        const derived = deriveChartRender(block, rows, undefined, { key: "f3", columns: [] })._unsafeUnwrap();
+        const derived = deriveChart(block, rows, undefined)._unsafeUnwrap();
         const size = exportSizeFor(CHART_EXPORT_SIZES.single, derived.bodyPx);
-        const page = derived.inline;
+        const page = derived.option;
         const exported = exportOption(page, CHART_PRINT_TEXT_PX, size.widthPx, size.heightPx);
         const percentOf = (value: unknown): number => Number.parseFloat(textOf(value));
         const heights = optionArray(exported, "grid").map((grid) => percentOf(grid.height));
@@ -795,12 +754,6 @@ describe("the export of a faceted chart", () => {
         const gap = (option: EchartOption, place: number): number =>
             percentOf(optionArray(option, "grid")[place]?.top) - percentOf(optionArray(option, "graphic")[place]?.top);
         for (let place = 0; place < 12; place += 1) expect(gap(exported, place)).toBeCloseTo(gap(page, place), 4);
-        // The page builds the same export option.
-        /** The page twin of the export option. */
-        const onThePage = (option: EchartOption, textPx: number, widthPx: number, heightPx: number): EchartOption =>
-            optionOf(pageCall(CHART_RENDERERS_SOURCE, "reportExportOption")(option, textPx, widthPx, heightPx));
-        // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the round trip of a value in hand simulates the storage write and read; a schema proves nothing there.
-        expect(onThePage(optionOf(JSON.parse(JSON.stringify(page))), CHART_PRINT_TEXT_PX, size.widthPx, size.heightPx)).toEqual(exported);
     });
 
     it("keeps the value label of the tallest faceted bar inside its panel", () => {
@@ -813,7 +766,7 @@ describe("the export of a faceted chart", () => {
             chartType: "bar",
             encoding: { x: "k", y: "v", facet: "panel" },
         };
-        const svg = svgOf(deriveChartRender(block, rows, undefined, { key: "f2", columns: [] })._unsafeUnwrap().inline, "double");
+        const svg = svgOf(deriveChart(block, rows, undefined)._unsafeUnwrap().option, "double");
         // The top of each panel is the upper end of its y axis line.
         const tops = [...svg.matchAll(AXIS_PATH)].filter((match) => match[1] === match[3]).map((match) => Math.min(Number(match[2]), Number(match[4])));
         const labels = [...svg.matchAll(PAINT_ORDER_LABEL)].map((match) => Number(match[3]) + Number(match[1]));
@@ -837,18 +790,12 @@ describe("the export bound of a violin", () => {
             chartType: "violin",
             encoding: { x: "k", y: "v" },
         };
-        return deriveChartRender(block, rows, undefined, { key: "v1", columns: [] })._unsafeUnwrap().inline;
+        return deriveChart(block, rows, undefined)._unsafeUnwrap().option;
     }
 
-    it("counts each vertex of an outline, thus 100 violins pass the point bound and give no SVG", () => {
-        // Each outline draws 128 vertices, thus 100 outlines draw 12800, past the crowd count of 10000. The 100
-        // slots stay far under the slot bound, thus the derivation keeps the chart.
-        expect(chartSvgAssets(echarts, "v1", violins(100))._unsafeUnwrap()).toBeUndefined();
-    });
-
-    it("keeps both SVG files of a violin chart under the point bound", () => {
-        const assets = chartSvgAssets(echarts, "v1", violins(10))._unsafeUnwrap();
-        expect(assets?.single.name.endsWith("-89mm.svg")).toBe(true);
-        expect(assets?.double.name.endsWith("-183mm.svg")).toBe(true);
+    it("counts each vertex of an outline, thus 100 violins pass the crowd count", () => {
+        // Each outline draws 128 vertices. The 100 slots stay far under the slot bound, thus the derivation keeps the chart.
+        expect(plottedPoints(violins(100))).toBeGreaterThan(SCATTER_CROWD_ROWS);
+        expect(plottedPoints(violins(10))).toBeLessThan(SCATTER_CROWD_ROWS);
     });
 });

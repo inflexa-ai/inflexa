@@ -4,14 +4,12 @@
 
 import { textOf } from "../../../lib/unknown-text.js";
 import { describe, expect, it } from "bun:test";
-import * as echarts from "echarts";
 
 import type { ChartBlock } from "../../../contracts/report-blocks.js";
-import { chartSvgAssets } from "../../chart-export.js";
-import { deriveChartOption, deriveChartRender, type Cell, type ChartInputs, type ChartRow, type EchartOption } from "../../chart.js";
+import { deriveChartOption, deriveChart, type Cell, type ChartInputs, type ChartRow, type EchartOption } from "../../chart.js";
 import { CHART_BODY_MAX_PX, CHART_BODY_PX, CHART_INK, CHART_PALETTE, DIVERGING_RAMP, MUTED_CHART_COLOR, SEQUENTIAL_RAMP } from "../../design.js";
 import { HEATMAP_CELL_GAP_PX, HEATMAP_LABEL_LIMIT, HEATMAP_ROW_PX, TRACK_BAND_GAP_PX, TRACK_LEGEND_LINE_PX } from "../heatmap.js";
-import { gridAt, optionArray, optionList, optionNumber, optionNumberRows, optionOf, seriesOf } from "../../test/options.js";
+import { columnSvgs, gridAt, optionArray, optionList, optionNumber, optionNumberRows, optionOf, seriesOf } from "../../test/options.js";
 
 type Encoding = NonNullable<ChartBlock["encoding"]>;
 
@@ -231,7 +229,7 @@ describe("the height of a heatmap of many rows", () => {
 
     /** The height of one matrix row on the page, in pixels. */
     function rowPx(rows: ChartRow[], genes: number): number {
-        const render = deriveChartRender(block(TRACKED), rows, undefined, { key: "h1", columns: [] })._unsafeUnwrap();
+        const render = deriveChart(block(TRACKED), rows, undefined)._unsafeUnwrap();
         const grid = optionArray(render.option, "grid")[0];
         if (grid === undefined) throw new Error("the render holds no matrix grid");
         const bottom = (Number.parseFloat(textOf(grid.bottom)) * render.bodyPx) / 100;
@@ -240,16 +238,16 @@ describe("the height of a heatmap of many rows", () => {
 
     it("states a body tall enough that each row takes one line of text, thus each row name prints", () => {
         const rows = genesRows(40);
-        const render = deriveChartRender(block(TRACKED), rows, undefined, { key: "h1", columns: [] })._unsafeUnwrap();
+        const render = deriveChart(block(TRACKED), rows, undefined)._unsafeUnwrap();
         expect(render.bodyPx).toBeGreaterThan(CHART_BODY_PX);
         expect(rowPx(rows, 40)).toBeGreaterThanOrEqual(HEATMAP_ROW_PX);
         // The same rows give the same body.
-        expect(deriveChartRender(block(TRACKED), rows, undefined, { key: "h1", columns: [] })._unsafeUnwrap().bodyPx).toBe(render.bodyPx);
+        expect(deriveChart(block(TRACKED), rows, undefined)._unsafeUnwrap().bodyPx).toBe(render.bodyPx);
     });
 
     it("keeps the default body for a matrix that fits it, and stops the body at the largest body", () => {
-        expect(deriveChartRender(block(TRACKED), TOP_GENES, undefined, { key: "h1", columns: [] })._unsafeUnwrap().bodyPx).toBe(CHART_BODY_PX);
-        expect(deriveChartRender(block(TRACKED), genesRows(200), undefined, { key: "h1", columns: [] })._unsafeUnwrap().bodyPx).toBe(CHART_BODY_MAX_PX);
+        expect(deriveChart(block(TRACKED), TOP_GENES, undefined)._unsafeUnwrap().bodyPx).toBe(CHART_BODY_PX);
+        expect(deriveChart(block(TRACKED), genesRows(200), undefined)._unsafeUnwrap().bodyPx).toBe(CHART_BODY_MAX_PX);
     });
 });
 
@@ -434,15 +432,9 @@ describe("the dendrograms of the heatmap", () => {
     });
 
     it("exports each tree as vector lines at the single and the double column width", () => {
-        const render = deriveChartRender(
-            treed({ x: treeOf("sample_tree.csv"), y: treeOf("gene_tree.csv") }),
-            TOP_GENES,
-            undefined,
-            { key: "h1", columns: [] },
-            BOTH,
-        )._unsafeUnwrap();
-        const svgs = chartSvgAssets(echarts, "h1", render.inline, render.bodyPx)._unsafeUnwrap();
-        for (const svg of [svgs?.single.bytes ?? "", svgs?.double.bytes ?? ""]) {
+        const render = deriveChart(treed({ x: treeOf("sample_tree.csv"), y: treeOf("gene_tree.csv") }), TOP_GENES, undefined, BOTH)._unsafeUnwrap();
+        const svgs = columnSvgs(render.option, render.bodyPx);
+        for (const svg of [svgs.single, svgs.double]) {
             expect(svg.split("<polyline ").length - 1).toBe(SAMPLE_TREE.length + GENE_TREE.length);
         }
     });
@@ -458,7 +450,7 @@ describe("the dendrograms of the heatmap", () => {
                 edges.push([`n${gene}`, `G${gene}`, genes - gene], [`n${gene}`, gene < genes - 2 ? `n${gene + 1}` : `G${gene + 1}`, genes - gene]);
         }
         const tall = treed({ y: treeOf("gene_tree.csv") });
-        const render = deriveChartRender(tall, rows, undefined, { key: "h1", columns: [] }, { trees: { y: { rows: edgeRows(edges) } } })._unsafeUnwrap();
+        const render = deriveChart(tall, rows, undefined, { trees: { y: { rows: edgeRows(edges) } } })._unsafeUnwrap();
         expect(render.bodyPx).toBeGreaterThan(CHART_BODY_PX);
         const [yTall] = treeSeries(render.option);
         const matrixGrid = optionArray(render.option, "grid")[0];

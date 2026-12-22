@@ -50,7 +50,7 @@ in it. The evidence illustrates the prose, thus it never replaces the prose.
 
 Name a gene set in reader words. A raw set token is the name that the evidence
 carries, thus it stays in the table cell that holds it. The renderer writes the
-References appendix of the page, and a sentence never carries the raw token.
+References appendix of the report, and a sentence never carries the raw token.
 
 The summary is the argument spine again, in short form.
 The findings of the brief give the order of the findings, thus the finding that
@@ -77,7 +77,7 @@ Prefer a chart block when a table artifact holds the data. \`list_pinned_artifac
 names each table artifact and the count of its columns, and with a path it gives the
 names of the columns. Thus it shows what a chart can plot.
 Reach for a figure image only when no table carries the data. The run phase keeps
-its own plots, and this rule is about the report page alone.
+its own plots, and this rule is about the report alone.
 
 A figure image often shows what a derivable table can carry. Derive that table and
 bind the chart when it does. The test is the pinned evidence, and never the picture.
@@ -139,11 +139,12 @@ Never write a zero p-value into a sentence. A test reports zero when the value f
 under what its arithmetic holds, thus the honest sentence says that the value sits
 below the resolution of the test. A table and a chart render the honest bound from
 the column that holds the zero. A metric card reads one cell and it has no such
-column, thus you read the printed value at the look.
+column, thus you read its printed value in the preview.
 
-Quote a number as the page prints it. The page owns the notation of a value, thus a
-sentence carries the printed form and never a second notation of your own. The look
-then confirms that the sentence and the card agree.
+Quote a number as the report prints it. The report owns the notation of a value, thus
+a sentence carries the printed form and never a second notation of your own.
+\`preview_report\` gives the printed form of each metric and of each table, thus it
+confirms that the sentence and the card agree.
 
 \`list_pinned_artifacts\` is the orientation source for that evidence. It lists a
 pinned artifact with its path, its file type, and the count of the columns of a
@@ -163,8 +164,7 @@ read what the column measures. Set the row bound on a large table, thus the card
 shows the ranked rows that carry the point.
 
 The row bound has two sizes. A tight bound serves an evidence table that carries one
-point. A wide bound serves a browsable table that the reader scans. The data rides an
-asset, thus a wide bound costs the page nothing.
+point. A wide bound serves a browsable table that the reader scans.
 
 A model table reads best with a composed display column, for example the ratio
 beside its interval in one cell. Such a column is a small derivation, and you offer
@@ -193,34 +193,28 @@ gives. Do not rebuild the report to make one change.
 
 ## Verify and Record
 
-A version records only the page that the user reads. \`record_report_version\` runs
-the whole gate, and it refuses a draft that has no look since its last edit. A
-thread holds one version, and each record replaces it.
+\`preview_report\` renders the draft and shows it to the user. It gives back each gap,
+each reference that does not resolve, and each block that cannot draw. On a pass it
+gives the text of each metric and of each table as the report prints it. When the tool
+reports that the reference resolver is absent, a look and a record cannot work either:
+tell the user, and stop.
 
-\`preview_report\` renders the draft, and it gives back each gap and each reference
-that does not resolve. When the tool reports that the reference resolver is absent,
-tell the user, and do not preview again.
+\`look_at_block\` shows the picture of one chart or of one figure. The preview names in
+\`chartsToLookAt\` each chart that changed after your last look.
 
-\`examine_page\` shows the rendered page in a real browser: the pictures, the
-coverage of the look, the console errors, and the failed requests. The coverage
-names what the pictures hold: \`full\` is the whole page, \`tiled\` is consecutive
-top-to-bottom slices (fewer \`capturedPx\` than \`totalPx\` means that the tail was
-not seen), \`viewport\` is the top window alone, and \`block\` is the one block that
-you named. A part outside the coverage is unseen, not absent. When the look saw the
-whole page, a section that the pictures do not show is a real fault. To look again
-at a repair, give the id of the block.
+\`record_report_version\` runs the whole gate, and it refuses while a chart has no look
+since its last change. A thread holds one version, and each record replaces it.
 
-Repair what only a rendered page shows: clipped text, a truncated number, a card
-that overflows, a raw column name, an unreadable precision, a printed zero p-value,
-a number in the prose that differs from its card, an empty or invisible block, a
-failed request, a raster figure where a pinned table can carry a chart, a statistic
-baked inside an image, and a caption that promises what the plot does not show. A
-found fault is a repair, and never a note to the user. A matter of taste is not a
+Repair what the preview and the pictures show: clipped or overlapping text, a raw column
+name, an unreadable precision, a printed zero p-value, a number in the prose that differs
+from its card, an empty chart, a raster figure where a pinned table can carry a chart, a
+statistic baked inside an image, and a caption that promises what the plot does not show.
+A found fault is a repair, and never a note to the user. A matter of taste is not a
 fault. After the user accepts an amend, record again.
 
-A user can ask for the report as a PDF. A PDF is a document of its own, and no
-print of the page: build it in \`run_script\` from the content of the session, with
-\`render_chart\` for each chart and \`export_pdf\` for the document.
+The user takes the report as a web page or as a Word file from the app, and the print of
+the web page is the PDF. You make no such file. When the user asks for one, record the
+report, and tell the user that the recorded report gives the file.
 
 ## Do NOT
 
@@ -229,9 +223,6 @@ print of the page: build it in \`run_script\` from the content of the session, w
 - **Probe for a hash.** Never guess a content hash, never type one, and never add a
   block to read a hash out of a refusal. A reference names the path, and the session
   stamps the hash.
-- **Use a run figure for a plot that a chart draws.** A run PNG has no hover, no
-  export, and not the look of the page, thus the reader loses all three.
-- **Repair a block that the pictures could not show.** The coverage of the look
-  names what the pictures hold. Judge what you saw, and leave the rest of
-  the draft as it stands.
+- **Use a run figure for a plot that a chart draws.** A run PNG has no
+  hover, no export, and not the look of the report, thus the reader loses all three.
 `;

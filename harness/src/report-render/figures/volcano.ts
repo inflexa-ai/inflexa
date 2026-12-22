@@ -15,8 +15,7 @@
  *   effect. It counts on that side, and it takes a name before each finite p.
  *
  * The classification and the guides read one pair of cuts, the declared thresholds or the preset defaults.
- * Thus the color split lands on the drawn lines. The points come from the composition machinery, thus a
- * table of many thousand genes reads the shared payload.
+ * Thus the color split lands on the drawn lines. The points come from the composition machinery.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -86,7 +85,6 @@ function countedClassification(base: PresetClassification, xs: readonly (number 
             const category = base.categoryOf(x, y, index);
             return category === undefined ? undefined : names.get(category);
         },
-        rule: base.rule,
     };
 }
 
@@ -130,7 +128,7 @@ function deriveVolcano(block: ChartBlock, rows: readonly ChartRow[], context: Fi
     const peak = largest(finite.flatMap((value, index) => (value !== null && xs[index] !== null ? [value] : []))) ?? 0;
     const zeroRows = belowResolutionRows(rows, pColumn, xs);
     const zeros = new Set(zeroRows);
-    const zeroY = belowResolutionHeight(peak, base.rule.kind === "volcano" ? base.rule.cut : 0);
+    const zeroY = belowResolutionHeight(peak, expansion.cut);
     // A stored zero draws at the top of the plotted range, thus the counts and the names read it there. The
     // composition reads the transformed column, which drops it, and the figure draws it in a series of its own.
     const ys = finite.map((value, index) => (zeros.has(index) ? zeroY : value));
@@ -183,8 +181,7 @@ function sideLayer(place: number, signalPx: number, nullPx: number): EchartOptio
 
 /**
  * The series of the stored zeros: one series for each side that holds one, under the name and in the style of
- * that side, with the upward triangle at the drawn height. The series follow the points of the composition,
- * thus they keep their rows inline and the points still read the shared payload.
+ * that side, with the upward triangle at the drawn height. The series follow the points of the composition.
  */
 function zeroSeries(
     classification: PresetClassification,

@@ -13,7 +13,7 @@
  * in the corner that the curve of the first set leaves empty.
  *
  * The table holds one row for each rank of each set, thus a whole ranked list gives many thousand rows. The
- * figure adds panels around the curve, thus it keeps its rows inline, and it thins the vertices that it draws
+ * figure adds panels around the curve, and it thins the vertices that it draws
  * (`drawnVertices`). The thinning keeps each vertex where the shape of a curve changes, thus the drawn line
  * follows the table.
  */
@@ -23,8 +23,7 @@ import { err, ok, type Result } from "neverthrow";
 
 import { channelColumn, channelOrder, channelTransform, type ChartBlock, type ChartEncoding } from "../../contracts/report-blocks.js";
 import type { Cell, ChartRow, EchartOption } from "../chart.js";
-import { TOOLBOX_BAND_PX } from "../chart-toolbox.js";
-import { CHART_BODY_PX, CHART_INK, GUIDE_LINE_WIDTH_PX, MUTED_CHART_COLOR } from "../design.js";
+import { CHART_BODY_PX, CHART_CONTROLS_BAND_PX, CHART_INK, GUIDE_LINE_WIDTH_PX, MUTED_CHART_COLOR } from "../design.js";
 import type { RenderProblem } from "../types.js";
 import {
     categoricalPalette,
@@ -67,7 +66,7 @@ const METRIC_TITLE = "Ranked metric";
  */
 const GRID_LEFT = 12;
 const GRID_RIGHT = 4;
-const GRID_TOP = (100 * TOOLBOX_BAND_PX) / CHART_BODY_PX;
+const GRID_TOP = (100 * CHART_CONTROLS_BAND_PX) / CHART_BODY_PX;
 const AXIS_BAND = 15;
 const PANEL_GAP = 2;
 

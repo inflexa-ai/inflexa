@@ -102,6 +102,5 @@ export function conversationDeps(): ConversationAssemblyDeps {
         resolveWorkspaceRoot: (id: string) => Promise.resolve(join("/sessions", id)),
         runAuthorizer: createLocalRunAuthorizer(),
         runLauncher: refuseRunLauncher(),
-        chrome: {},
     };
 }

@@ -1,12 +1,6 @@
 /**
  * The value bridge: a resolved value maps onto a render value, keyed by block id.
  *
- * The resolver gives one `ResolvedValue` for each reference. The renderer takes a `RenderValues` map. The
- * two models agree on a scalar, a table, and a citation, but they part on a figure. A `ResolvedValue`
- * file echo carries a path and a hash, and a page needs a source string. Thus the bridge takes a
- * caller-supplied policy that turns a file echo into a `src` string. The preview tool gives the concrete
- * policy, because the page directory and its asset access are a session concern.
- *
  * The bridge is pure. It reads no file, it resolves no reference, and it imports nothing from the state
  * layer or the tool layer. A block kind that carries no render value maps to no entry. A block kind whose
  * resolved value has the wrong type becomes one typed mismatch. The bridge collects every mismatch, thus
@@ -16,6 +10,7 @@
 import { err, ok, type Result } from "neverthrow";
 
 import type { Block } from "../contracts/report-blocks.js";
+import { nullProtoRecord } from "../lib/null-proto.js";
 import { statisticSlot, treeSlot, type ChartSlot } from "../report-model/block-walk.js";
 import type { ResolvedValue } from "../report-model/reference-resolver.js";
 import type { RenderStatistic, RenderTrack, RenderTrees, RenderValue, RenderValues } from "./types.js";
@@ -34,12 +29,6 @@ type AssertNever<T extends never> = T;
  * `Block` and it breaks this alias, thus the bridge cannot drop a new kind in silence.
  */
 type _AllKindsCovered = AssertNever<Exclude<Block["kind"], NoValueKind | ValueBearingKind>>;
-
-/** The file echo that a figure binding resolves to: a whole-file pin of a path and a hash. */
-export type ResolvedFile = Extract<ResolvedValue, { type: "file" }>;
-
-/** The policy that turns a resolved file echo into a figure `src` string. The caller owns the policy. */
-export type FigureSourcePolicy = (file: ResolvedFile) => string;
 
 /** One resolved statistic of a chart: the label of the block, and the resolved value of its cell. */
 export type StatisticResolution = {
@@ -88,8 +77,8 @@ export type BridgeMismatch = {
  * mismatch. A run with a mismatch returns the mismatch list and no map. A run with no mismatch returns the
  * complete map.
  */
-export function bridgeValues(resolutions: readonly BlockResolution[], figureSrc: FigureSourcePolicy): Result<RenderValues, BridgeMismatch[]> {
-    const values: RenderValues = {};
+export function bridgeValues(resolutions: readonly BlockResolution[]): Result<RenderValues, BridgeMismatch[]> {
+    const values: RenderValues = nullProtoRecord<RenderValue>();
     const mismatches: BridgeMismatch[] = [];
 
     for (const resolution of resolutions) {
@@ -132,7 +121,7 @@ export function bridgeValues(resolutions: readonly BlockResolution[], figureSrc:
                     mismatches.push(mismatch(resolution.blockId, "figure", "file", value.type));
                     break;
                 }
-                values[resolution.blockId] = { type: "figure", src: figureSrc(value) };
+                values[resolution.blockId] = { type: "file", path: value.path };
                 break;
             }
         }

@@ -16,6 +16,9 @@ import { upsertArtifacts, upsertSessionArtifact } from "../../state/artifacts.js
 import { createReportSessionStateStore } from "../../state/report-session-state.js";
 import { createReportVersionStore } from "../../state/report-versions.js";
 import { citedSnapshot, validDocument, validDraftDocument } from "../../state/test/__fixtures__/report-docs.js";
+import type { ReportView } from "../../contracts/report-view.js";
+
+const emptyView: ReportView = { version: 1, document: validDocument, values: {}, citations: {}, sources: [], markers: {} };
 
 const ANALYSIS_A = "analysis-a";
 const ANALYSIS_B = "analysis-b";
@@ -1373,7 +1376,11 @@ describe("listThreads gives the page state of each report", () => {
         (await sessions().writeSnapshot({ threadId: "r-rendered", analysisId: ANALYSIS_A, snapshot: citedSnapshot }))._unsafeUnwrap();
         expect((await sessions().persistDocument({ threadId: "r-rendered", document: validDraftDocument, expected: null }))._unsafeUnwrap()).toBe("persisted");
         // The gateway is the one that `preview_report` stamps through.
-        expect(await createReportSessionRuntime({ pool }).gateway.stampRendered("r-rendered", "sha256:rendered")).toEqual({ outcome: "stamped" });
+        expect(
+            await createReportSessionRuntime({ pool }).gateway.saveRenderedView("r-rendered", { hash: "sha256:rendered", view: emptyView }, validDraftDocument),
+        ).toEqual({
+            outcome: "stamped",
+        });
         (await sessions().writeSnapshot({ threadId: "r-pinned", analysisId: ANALYSIS_A, snapshot: citedSnapshot }))._unsafeUnwrap();
         (await sessions().writeSnapshot({ threadId: "r-recorded", analysisId: ANALYSIS_A, snapshot: citedSnapshot }))._unsafeUnwrap();
         expect((await sessions().persistDocument({ threadId: "r-recorded", document: validDraftDocument, expected: null }))._unsafeUnwrap()).toBe("persisted");
@@ -1381,6 +1388,7 @@ describe("listThreads gives the page state of each report", () => {
             await reports().record({
                 document: validDocument,
                 snapshot: citedSnapshot,
+                view: emptyView,
                 analysisId: ANALYSIS_A,
                 threadId: "r-recorded",
                 parentThreadId: null,
@@ -1410,7 +1418,9 @@ describe("listThreads gives the page state of each report", () => {
         await seedReport("r-changed");
         (await sessions().writeSnapshot({ threadId: "r-changed", analysisId: ANALYSIS_A, snapshot: citedSnapshot }))._unsafeUnwrap();
         expect((await sessions().persistDocument({ threadId: "r-changed", document: validDraftDocument, expected: null }))._unsafeUnwrap()).toBe("persisted");
-        expect((await sessions().stampRendered("r-changed", "sha256:rendered"))._unsafeUnwrap()).toBe("stamped");
+        expect((await sessions().saveRenderedView("r-changed", { hash: "sha256:rendered", view: emptyView }, validDraftDocument))._unsafeUnwrap()).toBe(
+            "stamped",
+        );
         const changed = { ...validDraftDocument, title: "A changed title" };
         expect((await sessions().persistDocument({ threadId: "r-changed", document: changed, expected: validDraftDocument }))._unsafeUnwrap()).toBe(
             "persisted",
@@ -1427,6 +1437,7 @@ describe("listThreads gives the page state of each report", () => {
             await reports().record({
                 document: validDocument,
                 snapshot: citedSnapshot,
+                view: emptyView,
                 analysisId: ANALYSIS_A,
                 threadId: "r-amended",
                 parentThreadId: null,
@@ -1443,6 +1454,7 @@ describe("listThreads gives the page state of each report", () => {
             await reports().record({
                 document: validDocument,
                 snapshot: citedSnapshot,
+                view: emptyView,
                 analysisId: ANALYSIS_A,
                 threadId: "r-amended",
                 parentThreadId: null,
@@ -1462,6 +1474,7 @@ describe("listThreads gives the page state of each report", () => {
             await reports().record({
                 document: validDocument,
                 snapshot: citedSnapshot,
+                view: emptyView,
                 analysisId: ANALYSIS_A,
                 threadId: "r-old",
                 parentThreadId: null,
@@ -1485,6 +1498,7 @@ describe("listThreads gives the page state of each report", () => {
             await reports().record({
                 document: validDocument,
                 snapshot: citedSnapshot,
+                view: emptyView,
                 analysisId: ANALYSIS_A,
                 threadId: "r-2",
                 parentThreadId: null,

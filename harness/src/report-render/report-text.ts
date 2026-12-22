@@ -1,0 +1,99 @@
+/** The text that the HTML file and the Word file of a report print alike. */
+
+import type { Block, SectionBlock, TableBlock } from "../contracts/report-blocks.js";
+import { declaredForColumn, type ArtifactTableReference, type ArtifactValueReference, type Reference } from "../contracts/report-reference.js";
+import type { ReportView, ReportViewColumn, ReportViewTable } from "../contracts/report-view.js";
+import { splitLines } from "../lib/text.js";
+import { citationRecordOf } from "../report-model/reference-resolver.js";
+import { formatTableCell } from "./number-format.js";
+import { citationKeyOf } from "./references.js";
+
+/** The rows of one table that a file prints. A file lays out each row at once, and a table of more rows takes hundreds of pages. */
+export const FILE_TABLE_ROW_LIMIT = 1000;
+
+/** The paragraphs of a prose, split on a blank line. An empty part drops out. */
+export function splitParagraphs(prose: string): string[] {
+    const paragraphs: string[][] = [[]];
+    for (const line of splitLines(prose)) {
+        if (line.trim() === "") paragraphs.push([]);
+        else paragraphs.at(-1)?.push(line);
+    }
+    return paragraphs.filter((lines) => lines.length > 0).map((lines) => lines.join("\n").trim());
+}
+
+/** The children of a section, with each run of metric siblings as one group. */
+export function groupedBlocks(blocks: SectionBlock["blocks"]): Block[][] {
+    const groups: Block[][] = [];
+    for (const block of blocks) {
+        const last = groups.at(-1);
+        if (block.kind === "metric" && last?.[0]?.kind === "metric") last.push(block);
+        else groups.push([block]);
+    }
+    return groups;
+}
+
+/** The declared label of a column, or its name with each underscore as a space. */
+export function columnLabel(binding: ArtifactTableReference, name: string): string {
+    return declaredForColumn(binding.columnLabels, name) ?? name.replaceAll("_", " ");
+}
+
+/** The count of the rows that a file shows against the rows of the artifact, and the rule of the binding that kept them. */
+export function tableStatus(block: TableBlock, table: ReportViewTable): string {
+    const shown = Math.min(table.rows.length, FILE_TABLE_ROW_LIMIT);
+    const total = `${formatTableCell(table.total, "compact-scientific")} rows`;
+    const count = shown === table.total ? total : `${formatTableCell(shown, "compact-scientific")} of ${total}`;
+    const bound = block.binding.rowBound;
+    if (bound === undefined) return count;
+    const end = bound.order === "asc" ? "lowest" : "top";
+    return `${count} · ${end} ${formatTableCell(bound.count, "compact-scientific")} by ${columnLabel(block.binding, bound.column)}`;
+}
+
+export function cellText(cell: string | number | null | undefined, column: ReportViewColumn): string {
+    return cell === null || cell === undefined ? "" : formatTableCell(cell, column.kind, column.bound);
+}
+
+/** The cell that a value reference reads, for a person. */
+export function describeLocator(locator: ArtifactValueReference["locator"]): string {
+    if (locator.row !== undefined) return `column ${locator.column}, row ${locator.row}`;
+    const filter = locator.rowFilter;
+    if (filter !== undefined) return `column ${locator.column}, row where ${filter.column} ${filter.op} ${String(filter.value)}`;
+    return `column ${locator.column}`;
+}
+
+/** The parts of one entry of the reference list: its kind, the paths with what each one reads, and the paper of a citation. */
+export type ReferenceText = {
+    readonly kind: string;
+    readonly paths: ReadonlyArray<{ readonly path: string; readonly detail?: string }>;
+    readonly paper?: { readonly key: string; readonly citation?: string; readonly description?: string };
+};
+
+export function referenceText(reference: Reference, citations: ReportView["citations"]): ReferenceText {
+    switch (reference.kind) {
+        case "artifact-value":
+            return { kind: "Artifact value", paths: [{ path: reference.path, detail: describeLocator(reference.locator) }] };
+        case "artifact-table":
+            return { kind: "Artifact table", paths: [{ path: reference.path }] };
+        case "artifact-file":
+            return { kind: "Artifact file", paths: [{ path: reference.path }] };
+        case "derivation":
+            return {
+                kind: `Derivation (${reference.op})`,
+                paths: reference.inputs.map((input) => ({ path: input.path, detail: describeLocator(input.locator) })),
+            };
+        case "citation": {
+            const key = citationKeyOf(reference);
+            return { kind: "Citation", paths: [], paper: { key, ...citationRecordOf(citations, key) } };
+        }
+    }
+}
+
+/** The head of a content hash, long enough to compare two files by sight. */
+export function hashHead(hash: string): string {
+    return hash.slice(hash.lastIndexOf(":") + 1).slice(0, 12);
+}
+
+/** The first `max` pixels of a PNG or of the box that a picture draws in. A wider box shrinks, and it keeps its ratio. */
+export function fittedBox(widthPx: number, heightPx: number, maxWidthPx: number): { readonly widthPx: number; readonly heightPx: number } {
+    const scale = Math.min(1, maxWidthPx / widthPx);
+    return { widthPx: widthPx * scale, heightPx: heightPx * scale };
+}

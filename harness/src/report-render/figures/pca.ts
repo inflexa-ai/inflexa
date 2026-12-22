@@ -12,8 +12,6 @@
  * its shape. The legend names each group with a circle, and each shape with its symbol in the ink color, thus
  * the two keys read apart. A symbol is redundant coding beside the color, thus the figure survives a print in
  * gray.
- *
- * The draw keeps its rows inline. A shape reads for a small table, and a page-side build draws no symbol.
  */
 
 import { err, ok, type Result } from "neverthrow";

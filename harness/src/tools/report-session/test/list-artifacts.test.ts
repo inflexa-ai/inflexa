@@ -76,15 +76,23 @@ function makeFakeGateway(): FakeGateway {
                 return Promise.resolve({ outcome: "absent" });
             }
             const state = structuredClone(row.state);
-            return Promise.resolve({ outcome: "found", state, analysisId: row.analysisId, token: state.document, seenDocumentHash: null, derivations: [] });
+            return Promise.resolve({
+                outcome: "found",
+                state,
+                analysisId: row.analysisId,
+                token: state.document,
+                seenCharts: {},
+                renderedHash: null,
+                derivations: [],
+            });
         },
         persist(): Promise<SessionStatePersist> {
             return Promise.resolve({ outcome: "persisted" });
         },
-        stampRendered(): Promise<StampResult> {
+        saveRenderedView(): Promise<StampResult> {
             return Promise.resolve({ outcome: "stamped" });
         },
-        stampSeen(): Promise<StampResult> {
+        stampSeenChart(): Promise<StampResult> {
             return Promise.resolve({ outcome: "stamped" });
         },
     };

@@ -12,14 +12,12 @@ const BOX_PATH_WIDTH = /^M0 [-\d.]+l([\d.]+) 0/;
 
 import { textOf } from "../../../lib/unknown-text.js";
 import { describe, expect, it } from "bun:test";
-import * as echarts from "echarts";
 
 import type { ChartBlock } from "../../../contracts/report-blocks.js";
-import { chartSvgAssets } from "../../chart-export.js";
 import { deriveChartOption, type ChartRow, type EchartOption } from "../../chart.js";
 import { CHART_EXPORT_SIZES, CHART_PALETTE, CHART_PAGE_TEXT_PX, CHART_WIDE_PALETTE, MUTED_CHART_COLOR } from "../../design.js";
 import { SANKEY_LINK_OPACITY, sankeyStages } from "../sankey.js";
-import { optionArray, optionAt, optionList, optionNumber, optionOf, seriesOf } from "../../test/options.js";
+import { columnSvgs, optionArray, optionAt, optionList, optionNumber, optionOf, seriesOf } from "../../test/options.js";
 
 type Encoding = NonNullable<ChartBlock["encoding"]>;
 
@@ -164,10 +162,9 @@ describe("the sankey labels over the flows", () => {
         const label = optionAt(sankeySeries(option), "label");
         expect(label.formatter).toBe("{box|{b}}");
         expect(label.rich).toEqual({ box: { backgroundColor: "#ffffff", padding: [0, 2] } });
-        const svgs = chartSvgAssets(echarts, "flows", option)._unsafeUnwrap();
-        if (svgs === undefined) throw new Error("the render staged no chart SVGs");
+        const svgs = columnSvgs(option);
         for (const svg of [svgs.single, svgs.double]) {
-            const elements = [...svg.bytes.matchAll(SVG_ELEMENT)].map((match) => ({
+            const elements = [...svg.matchAll(SVG_ELEMENT)].map((match) => ({
                 tag: match[1] ?? "",
                 attributes: match[2] ?? "",
                 text: match[3] ?? "",

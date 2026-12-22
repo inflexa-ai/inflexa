@@ -238,8 +238,7 @@ Examples are:
 
 - the issue of a durable run
 - the record of an artifact
-- the resolution of the call attribution
-- the publication of a report-session page.
+- the resolution of the call attribution.
 
 The OSS build wires a trivial **local realization** for each of them. The harness
 never branches on which realization is bound, and a unit test passes a fake.

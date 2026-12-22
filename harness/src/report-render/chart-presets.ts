@@ -57,25 +57,6 @@ export type PresetCategory = {
 };
 
 /**
- * The classification rule as plain data: the kind of the split, and the two cuts that it reads.
- *
- * `categoryOf` is a function, thus it reaches no page. A chart that reads the shared payload builds its
- * series in the browser, and this shape is what such a build takes. The two forms answer alike, and the
- * shared test vector holds them together.
- *
- * The volcano rule reads the plotted pair. `cut` sits on the plotted y value, which is the transformed
- * p-value, and `effect` sits on the plotted x value. It gives the place of the category in `categories`: 0
- * for the down side, 1 for the up side, and 2 for the null category.
- *
- * The MA rule reads a third column, the p-value `column`, against `cut` on its untransformed scale. It gives
- * 0 for a row under the cut and 1 for every other row, a row with no p included. The x axis of an MA is
- * logarithmic, thus a row whose x is not positive belongs to no category.
- */
-export type PresetRule =
-    | { readonly kind: "volcano"; readonly cut: number; readonly effect: number }
-    | { readonly kind: "ma"; readonly column: string; readonly cut: number };
-
-/**
  * The per-row classification of one preset.
  *
  * `categoryOf` reads the plotted pair of one row, and the row index where the rule reads a third column of
@@ -86,13 +67,16 @@ export type PresetRule =
 export type PresetClassification = {
     readonly categories: readonly PresetCategory[];
     readonly categoryOf: (x: number | null, y: number | null, index: number) => string | undefined;
-    readonly rule: PresetRule;
 };
 
-/** The expansion of the volcano: the composition of its points and its guides, and its classification. */
+/**
+ * The expansion of the volcano: the composition of its points and its guides, its classification, and the height
+ * of its significance line on the transformed scale.
+ */
 export type PresetExpansion = {
     readonly composition: ChartComposition;
     readonly classification: PresetClassification;
+    readonly cut: number;
 };
 
 /**
@@ -142,6 +126,7 @@ export function expandVolcano(x: ChartChannel, y: ChartChannel, encoding: ChartE
             ],
         },
         classification: volcanoClassification(significance, effect),
+        cut: -Math.log10(significance),
     };
 }
 
@@ -154,9 +139,6 @@ export function expandVolcano(x: ChartChannel, y: ChartChannel, encoding: ChartE
  *
  * The down category emits first. The palette of the theme opens with the down color and the up color of the
  * design tokens, thus each side takes its conventional color from the palette order alone.
- *
- * The rule states the same two cuts as plain data. A chart that ships no row builds its series in the
- * browser from the rule, thus the two splits read one pair of numbers.
  */
 function volcanoClassification(significance: number, effect: number): PresetClassification {
     const cut = -Math.log10(significance);
@@ -166,7 +148,6 @@ function volcanoClassification(significance: number, effect: number): PresetClas
             { name: VOLCANO_UP, muted: false },
             { name: VOLCANO_NULL, muted: true },
         ],
-        rule: { kind: "volcano", cut, effect },
         categoryOf: (plottedX, plottedY) => {
             if (plottedX === null || plottedY === null) return undefined;
             if (plottedY <= cut) return VOLCANO_NULL;

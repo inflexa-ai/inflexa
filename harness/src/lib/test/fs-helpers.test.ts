@@ -55,6 +55,29 @@ describe("writeFileWithinRoot", () => {
         await expect(readFile(join(evilDir, "summary.md"), "utf8")).rejects.toThrow();
     });
 
+    it.skipIf(process.platform === "win32")("never overwrites a file outside the tree while another process swaps the folder for a link", async () => {
+        const victim = join(outside, "report.html");
+        await writeFile(victim, "original");
+        const folder = join(root, "session");
+        const parked = join(root, "parked");
+        await mkdir(folder);
+        // A process of its own swaps, thus a swap can land between any two calls of the write.
+        const swap = `const fs=require("fs");const [f,p,o]=process.argv.slice(1);for(;;){try{fs.rmSync(p,{recursive:true,force:true});fs.renameSync(f,p);fs.symlinkSync(o,f);fs.unlinkSync(f);fs.renameSync(p,f);}catch{}}`;
+        const swapper = Bun.spawn([process.execPath, "-e", swap, folder, parked, outside], { stdout: "ignore", stderr: "ignore" });
+        try {
+            // A refused write shows that the other process swapped. The time limit of the test bounds the wait for the first one.
+            let refused = 0;
+            for (let i = 0; i < 3_000 || refused === 0; i++) {
+                await writeFileWithinRoot(root, join(folder, "report.html"), "replaced").catch(() => (refused += 1));
+                if ((await readFile(victim, "utf8")) !== "original") break;
+            }
+        } finally {
+            swapper.kill();
+            await swapper.exited;
+        }
+        expect(await readFile(victim, "utf8")).toBe("original");
+    });
+
     it("overwrites an existing real file", async () => {
         const target = join(root, "runs", "r1", "s1", "output", "summary.md");
         await writeFileWithinRoot(root, target, "first");

@@ -23,9 +23,9 @@
  *   chromosome names hide.
  *
  * The `group` channel names the chromosome, and the figure needs it. The points come from the composition
- * machinery, thus a table of many thousand variants reads the shared payload. The lines ride the point series
- * as mark members, and the chromosome names and the lead names ride one series each after them. Thus the page
- * draws each of them over the payload points.
+ * machinery. The lines ride the point series
+ * as mark members, and the chromosome names and the lead names ride one series each after them. Thus each
+ * of them draws over the points.
  */
 
 import { textOf } from "../../lib/unknown-text.js";
@@ -33,7 +33,7 @@ import { err, ok, type Result } from "neverthrow";
 
 import { channelColumn, type ChartBlock, type ChartComposition } from "../../contracts/report-blocks.js";
 import { MANHATTAN_P_THRESHOLD } from "../chart-presets.js";
-import { GENOME_MEMBER, GENOME_POSITION_FUNCTION, type GenomeAxis } from "../chart-toolbox.js";
+import { GENOME_MEMBER, GENOME_POSITION_FORMATTER, type GenomeAxis } from "../chart-draw.js";
 import { isUnknownArray } from "../../lib/unknown-array.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import type { Cell, ChartRow, EchartOption } from "../chart.js";
@@ -162,7 +162,6 @@ function printedNames(found: readonly Chromosome[], x: { readonly min: number; r
  *
  * The gap rule decides which names print in each render, thus two names never print on top of each other. The
  * runtime also measures the labels and hides a name that overlaps another, for a page narrower than its frame.
- * The series follows the points in the series list, thus the points still read the shared payload.
  */
 function chromosomeNames(found: readonly Chromosome[]): EchartOption {
     return {
@@ -373,7 +372,7 @@ function deriveManhattan(block: ChartBlock, rows: readonly ChartRow[], context: 
             ...axisOf(option, "xAxis"),
             min: low,
             max: high,
-            axisLabel: { show: false, formatter: GENOME_POSITION_FUNCTION },
+            axisLabel: { show: false, formatter: GENOME_POSITION_FORMATTER },
             axisTick: { show: false },
             [GENOME_MEMBER]: genomeAxis(found),
         },

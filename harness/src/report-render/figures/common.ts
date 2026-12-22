@@ -15,7 +15,7 @@
  * - Eight categories or fewer take the Okabe-Ito palette, and more take the wide palette.
  * - A legend icon matches the form of its series.
  *
- * Each helper gives plain data, because the option rides to the page as inline JSON.
+ * Each helper gives plain data, because the report view carries the option as JSON.
  */
 
 import { textOf } from "../../lib/unknown-text.js";
@@ -280,10 +280,6 @@ export function demandedColumn(figure: string, encoding: ChartEncoding, channel:
 
 /**
  * The transformed value of one column, one entry for each row. A row with no usable cell gives `null`.
- *
- * The page-side series build holds the twin of this function, because a chart that reads the payload
- * transforms its columns in the browser. A shared test vector runs the two over one set of cells, thus the
- * two cannot give different numbers in silence.
  */
 export function transformColumn(rows: readonly ChartRow[], column: string, transform: ChartTransform): (number | null)[] {
     if (transform === "rank") {

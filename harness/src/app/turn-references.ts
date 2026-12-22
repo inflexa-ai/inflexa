@@ -12,6 +12,7 @@
 import { err, ok, type Result } from "neverthrow";
 
 import {
+    MAX_QUOTE_TEXT_CHARS,
     MAX_REFERENCE_SELECTION_ITEMS,
     MAX_REFERENCE_TEXT_CHARS,
     MAX_TURN_REFERENCES,
@@ -20,7 +21,6 @@ import {
     type FileSelection,
     type TurnReference,
 } from "../contracts/turn-references.js";
-import { MAX_REPORT_SELECTION_TEXT_CHARS } from "../contracts/report-selection.js";
 import { normalizeUnicode, redactSecrets } from "../input-sanitization.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 
@@ -50,8 +50,7 @@ function sanitizeQuoteText(quoted: string, index: number): Result<string, string
     if (hasQuoteControlChar(value)) return err(`reference [${index}].text must not contain control characters other than line breaks and tabs`);
     const text = redactSecrets(value.normalize("NFC"));
     if (text.trim().length === 0) return err(`reference [${index}].text is empty after sanitization`);
-    if (text.length > MAX_REPORT_SELECTION_TEXT_CHARS)
-        return err(`reference [${index}].text exceeds ${MAX_REPORT_SELECTION_TEXT_CHARS} characters after sanitization`);
+    if (text.length > MAX_QUOTE_TEXT_CHARS) return err(`reference [${index}].text exceeds ${MAX_QUOTE_TEXT_CHARS} characters after sanitization`);
     return ok(text);
 }
 
@@ -114,7 +113,7 @@ function validateIdentityField(value: string, fieldName: string): Result<string,
     return refuseCredential(normalized, fieldName);
 }
 
-/** The schema of a quote holds the id rule of a selection (`isSelectionId`), thus an id of a quote needs only this test. */
+/** The schema of a quote admits printable ASCII ids only, thus an id of a quote needs only this test. */
 function refuseCredential(value: string, fieldName: string): Result<string, string> {
     return redactSecrets(value) === value ? ok(value) : err(`reference ${fieldName} must not contain credentials or secret tokens`);
 }

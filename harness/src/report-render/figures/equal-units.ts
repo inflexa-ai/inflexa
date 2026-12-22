@@ -23,8 +23,7 @@
  */
 
 import type { EchartOption } from "../chart.js";
-import { TOOLBOX_BAND_PX } from "../chart-toolbox.js";
-import { CHART_PAGE_TEXT_PX, FACET_COLUMNS } from "../design.js";
+import { CHART_CONTROLS_BAND_PX, CHART_PAGE_TEXT_PX, FACET_COLUMNS } from "../design.js";
 import { EXPORT_SIZES, legendLineCount, legendLinePx } from "./common.js";
 
 /** The margins around the squares, in pixels at the page text size. */
@@ -121,8 +120,8 @@ type Placement = {
  * its box, thus the runtime never shrinks a square to fit a label.
  */
 export function squareLayout(fields: SquareLayoutFields): SquareLayout {
-    const placements = SQUARE_SIDES.map((side) => placement(side, fields, marginScale(side), TOOLBOX_BAND_PX));
-    const smallest = placements[0] ?? placement(SQUARE_MIN_PX, fields, marginScale(SQUARE_MIN_PX), TOOLBOX_BAND_PX);
+    const placements = SQUARE_SIDES.map((side) => placement(side, fields, marginScale(side), CHART_CONTROLS_BAND_PX));
+    const smallest = placements[0] ?? placement(SQUARE_MIN_PX, fields, marginScale(SQUARE_MIN_PX), CHART_CONTROLS_BAND_PX);
     const media: EchartOption[] = placements.map((entry, index) => ({
         // The first rule matches every container, thus a container that shrinks past a rule falls back to it.
         query: index === 0 ? { minWidth: 0 } : { minWidth: entry.minWidth, minHeight: entry.minHeight },

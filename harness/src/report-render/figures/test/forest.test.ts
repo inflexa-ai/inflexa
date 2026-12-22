@@ -16,8 +16,7 @@ import * as echarts from "echarts";
 import type { ChartBlock } from "../../../contracts/report-blocks.js";
 import { deriveChartOption, type ChartRow, type EchartOption } from "../../chart.js";
 import { renderChartSvg } from "../../chart-export.js";
-import { TOOLBOX_BAND_PX } from "../../chart-toolbox.js";
-import { CHART_EXPORT_SIZES, CHART_INK, GUIDE_LINE_COLOR } from "../../design.js";
+import { CHART_EXPORT_SIZES, CHART_INK, GUIDE_LINE_COLOR, CHART_CONTROLS_BAND_PX } from "../../design.js";
 import { FOREST_FIGURE, termLines } from "../forest.js";
 import { FIGURE_MODULES } from "../index.js";
 import { optionArray, optionAt, optionMaybe, optionNumber, optionNumberRows, optionOf, seriesOf } from "../../test/options.js";
@@ -249,7 +248,7 @@ describe("the forest figure", () => {
         const svg = renderChartSvg(echarts, derive(forestBlock()), CHART_EXPORT_SIZES.single)._unsafeUnwrap();
         const title = EXPORT_TITLE_LINE.exec(svg);
         expect(title).not.toBeNull();
-        expect(Number(title?.[1])).toBeLessThan(TOOLBOX_BAND_PX);
+        expect(Number(title?.[1])).toBeLessThan(CHART_CONTROLS_BAND_PX);
     });
 });
 

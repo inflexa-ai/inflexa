@@ -36,10 +36,10 @@ const refuseGateway: ReportSessionStateGateway = {
     persist() {
         throw new Error("not used at composition time");
     },
-    stampRendered() {
+    saveRenderedView() {
         throw new Error("not used at composition time");
     },
-    stampSeen() {
+    stampSeenChart() {
         throw new Error("not used at composition time");
     },
 };
@@ -51,6 +51,9 @@ const refuseStore: ReportVersionStore = {
         throw new Error("not used at composition time");
     },
     getThreadVersion() {
+        throw new Error("not used at composition time");
+    },
+    getThreadView() {
         throw new Error("not used at composition time");
     },
 };
@@ -78,7 +81,6 @@ function buildAgent(toolOutputStore?: ToolOutputStore, catalog: AgentCatalog = c
         resolveWorkspaceRoot: (id: string) => Promise.resolve(join("/sessions", id)),
         store: refuseStore,
         threads: refuseThreads,
-        chrome: {},
         derivations: refuseDerivations,
         toolOutputStore,
         services: testCatalogServices(catalog),
@@ -89,9 +91,9 @@ function buildAgent(toolOutputStore?: ToolOutputStore, catalog: AgentCatalog = c
 const READ_SURFACE = ["read_file", "list_files", "file_stat", "grep", "workspace_search", "inspect_run", "inspect_data_profile"] as const;
 
 // The composition surface: the draft gate, the pinned-artifact listing tool, the
-// render-and-preview tool, the eyes tool, and the record tool. These ids are what
+// preview tool, the look tool, and the record tool. These ids are what
 // makes the report path a report path.
-const COMPOSITION_SURFACE = ["finish_draft", "list_pinned_artifacts", "preview_report", "examine_page", "record_report_version"] as const;
+const COMPOSITION_SURFACE = ["finish_draft", "list_pinned_artifacts", "preview_report", "look_at_block", "record_report_version"] as const;
 
 // The edits of the draft run in a script, thus a script builds a section in one call.
 const DRAFT_EDITS = ["add_block", "change_block", "remove_block", "move_block", "set_title", "read_outline", "read_block"] as const;
@@ -177,10 +179,10 @@ describe("createReportSessionAgent", () => {
         expect(attached.systemPrompt).toContain("- `report-style`: The house style of a report.");
     });
 
-    test("a script derives a small table from the pinned evidence, and builds a chart file and a PDF", async () => {
+    test("a script derives a small table from the pinned evidence, and builds a chart file", async () => {
         const agent = await buildAgent();
 
-        expect(agent.scriptTools?.map((tool) => tool.id)).toEqual([...DRAFT_EDITS, "read_table", "write_derived", "read_pdf", "render_chart", "export_pdf"]);
+        expect(agent.scriptTools?.map((tool) => tool.id)).toEqual([...DRAFT_EDITS, "read_table", "write_derived", "read_pdf", "render_chart"]);
         expect(agent.scriptScratch).toBeDefined();
     });
 
@@ -234,7 +236,7 @@ describe("createReportSessionAgent", () => {
         expect(reportSessionPrompt).toContain("A table and a chart render the honest bound");
         expect(reportSessionPrompt).toContain("A metric card reads one cell");
         // The prose reads the printed form, and the look settles the agreement.
-        expect(reportSessionPrompt).toContain("Quote a number as the page prints it");
+        expect(reportSessionPrompt).toContain("Quote a number as the report prints it");
         expect(reportSessionPrompt).toContain("the sentence and the card agree");
     });
 
@@ -308,7 +310,6 @@ describe("createReportSessionAgent", () => {
         expect(reportSessionPrompt).toContain("The row bound has two sizes");
         expect(reportSessionPrompt).toContain("A tight bound serves an evidence table");
         expect(reportSessionPrompt).toContain("A wide bound serves a browsable table");
-        expect(reportSessionPrompt).toContain("a wide bound costs the page nothing");
         // The composed display column is an offer, thus the agent proposes it.
         expect(reportSessionPrompt).toContain("composed display column");
     });
@@ -322,10 +323,10 @@ describe("createReportSessionAgent", () => {
     test("the prompt states the outcome of the verification and the gate of the record", () => {
         // The two verification tools and the gate are stable substrings, thus the
         // assertion does not couple to the full prose.
-        expect(reportSessionPrompt).toContain("examine_page");
+        expect(reportSessionPrompt).toContain("look_at_block");
         expect(reportSessionPrompt).toContain("record_report_version");
-        // The record refuses a draft that no look saw since its last edit.
-        expect(reportSessionPrompt).toContain("refuses a draft that has no look since its last edit");
+        // The record refuses a chart that no look saw since its last change.
+        expect(reportSessionPrompt).toContain("refuses while a chart has no look");
         // The stored version never trails the page.
         expect(reportSessionPrompt).toContain("each record replaces it");
         expect(reportSessionPrompt).toContain("After the user accepts an amend, record again");
@@ -336,26 +337,24 @@ describe("createReportSessionAgent", () => {
         expect(reportSessionPrompt).not.toContain("A thread holds one version.");
     });
 
-    test("the look names the faults that only a rendered page shows", () => {
+    test("the look names the faults that the preview and the pictures show", () => {
         // Each fault is a stable substring, thus a look that judges by taste alone
         // cannot pass as guidance.
-        expect(reportSessionPrompt).toContain("clipped text");
-        expect(reportSessionPrompt).toContain("a truncated number");
-        expect(reportSessionPrompt).toContain("a card\nthat overflows");
-        expect(reportSessionPrompt).toContain("a raw column name");
+        expect(reportSessionPrompt).toContain("clipped or overlapping text");
+        expect(reportSessionPrompt).toContain("a raw column\nname");
         expect(reportSessionPrompt).toContain("an unreadable precision");
         // A metric card carries no column to bound a zero, thus the look is where a
         // printed zero p-value gets caught.
         expect(reportSessionPrompt).toContain("a printed zero p-value");
-        expect(reportSessionPrompt).toContain("a number in the prose that differs from its card");
-        expect(reportSessionPrompt).toContain("an empty or invisible block");
+        expect(reportSessionPrompt).toContain("a number in the prose that differs\nfrom its card");
+        expect(reportSessionPrompt).toContain("an empty chart");
         // A picture that carries the evidence of a table is the fault that the
         // chart-first rule exists to end, and a caption states what the plot shows.
         expect(reportSessionPrompt).toContain("a raster figure where a pinned table can carry a chart");
-        expect(reportSessionPrompt).toContain("a statistic\nbaked inside an image");
+        expect(reportSessionPrompt).toContain("a\nstatistic baked inside an image");
         expect(reportSessionPrompt).toContain("a caption that promises what the plot does not show");
         // A found fault ends in a repair, thus the agent never reports one instead.
-        expect(reportSessionPrompt).toContain("A\nfound fault is a repair, and never a note");
+        expect(reportSessionPrompt).toContain("A found fault is a repair, and never a note");
     });
 
     test("the prompt names the listing tool as the orientation source and bans the hash probe", () => {
@@ -446,7 +445,7 @@ describe("createReportSessionAgent", () => {
         // substrings, thus the assertion does not couple to the full prose.
         expect(reportSessionPrompt).toContain("Prefer a chart block when a table artifact holds the data");
         expect(reportSessionPrompt).toContain("a figure image only when no table carries the data");
-        expect(reportSessionPrompt).toContain("this rule is about the report page alone");
+        expect(reportSessionPrompt).toContain("this rule is about the report alone");
     });
 
     test("the prompt carries the headline obligations", () => {

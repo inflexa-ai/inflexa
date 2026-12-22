@@ -49,14 +49,13 @@ import { declaredForColumn } from "../contracts/report-reference.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { normalizeEchartSpec } from "../tools/display/normalize-echart-spec.js";
-import { type PresetAxisTitles, type PresetClassification, type PresetRule } from "./chart-presets.js";
+import { type PresetAxisTitles, type PresetClassification } from "./chart-presets.js";
 import { categoryInterval, INTERVAL_RENDERER, LABEL_LINE_SHARE, OUTLINE_RENDERER, VIOLIN_GRID_POINTS } from "./chart-renderers.js";
 import {
     BAR_VALUE_LABEL_LIMIT,
     CHART_BODY_PX,
     CHART_FONT_STACK,
     CHART_INK,
-    CHART_INLINE_OPTION_BOUND,
     CHART_PAGE_TEXT_PX,
     CHART_PAGE_WIDTH_PX,
     CHART_SLOT_LIMIT,
@@ -277,7 +276,7 @@ export function deriveChartOption(
     inputs: ChartInputs = {},
     opts: ChartOpts = DEFAULT_CHART_OPTS,
 ): Result<EchartOption, RenderProblem> {
-    return deriveRaw(block, rows, columns, undefined, inputs, opts).map((option) => reportLayout(option, block.title));
+    return deriveChart(block, rows, columns, inputs, opts).map((derived) => derived.option);
 }
 
 /**
@@ -353,163 +352,27 @@ function blockWidthOf(option: EchartOption, bodyPx: number): number | undefined 
     return width;
 }
 
-/**
- * Derive the option of one chart, and read the shared payload of its artifact where the inline form grows
- * too large.
- *
- * A chart under the bound keeps its inline data, byte for byte as `deriveChartOption` gives it. Past the
- * bound the series carry no row, and the option states how the page builds each series from the columnar
- * payload of the artifact. Thus one dense chart costs the page one option and no second copy of the rows.
- *
- * A quick path of a type that draws one point for one row takes a second pass past the bound. The base rule
- * of such a type builds a bare pair and it collects no descriptor, and the one-series composition plots the
- * same points with the build beside them. The second pass runs past the bound alone, thus a chart under the
- * bound keeps its bytes.
- *
- * A chart whose series holds a value that no cell gives stays inline whatever its size. A binned count, a
- * five-number summary, an addressed pair, and the upper half of a band are each such a value, thus no
- * descriptor can state one.
- */
-export function deriveChartRender(
-    block: ChartBlock,
-    rows: readonly ChartRow[],
-    columns: readonly string[] | undefined,
-    target: ChartPayloadTarget,
-    inputs: ChartInputs = {},
-    opts: ChartOpts = DEFAULT_CHART_OPTS,
-): Result<ChartRender, RenderProblem> {
-    const first = renderPass(block, target, (collector) => deriveRaw(block, rows, columns, collector, inputs, opts));
-    if (first.isErr()) {
-        return err(first.error);
-    }
-    const quick = perRowQuickPath(block, opts);
-    if (first.value.readsPayload || !first.value.overBound || quick === undefined) {
-        return ok(chartRender(first.value));
-    }
-    const second = renderPass(block, target, (collector) =>
-        deriveAsComposition(block.id, quick.chartType, quick.encoding, rows, columns, block.binding.columnLabels, block.orientation, {
-            collector,
-            focus: block.focus,
-            meanings: block.binding.columnMeanings,
-        }),
-    );
-    if (second.isErr() || !second.value.readsPayload) {
-        // The composition refused, or it described no build. The first option is a whole chart, thus the
-        // page keeps it and the render reports no problem that the base rule did not raise.
-        return ok(chartRender(first.value));
-    }
-    return ok(chartRender(second.value));
-}
-
-/** The render of one pass: the page option, the payload flag, the full-row option, and the body box. */
-function chartRender(pass: ChartPass): ChartRender {
-    const widthPx = blockWidthOf(pass.inline, pass.bodyPx);
-    return {
-        option: pass.option,
-        readsPayload: pass.readsPayload,
-        inline: pass.inline,
-        bodyPx: pass.bodyPx,
-        widthPx,
-    };
-}
-
-/**
- * One derivation pass: the option, the same option with its rows inline, whether it reads the payload,
- * whether the inline form passed the bound, and the height of the page chart body.
- */
-type ChartPass = {
+/** One derived chart: the option of the chart runtime, and the box of its body. */
+export type DerivedChart = {
     readonly option: EchartOption;
-    readonly inline: EchartOption;
-    readonly readsPayload: boolean;
-    readonly overBound: boolean;
     readonly bodyPx: number;
+    /** The width of a figure that draws a block of a fixed size, for example the square of a PCA. A chart with none fills its body. */
+    readonly widthPx?: number;
 };
 
-/**
- * Run one derivation, normalize it, and route it onto the payload where the inline form passes the bound.
- *
- * The collector belongs to the pass, thus two passes over one block never mix their descriptors. A pass
- * whose descriptor count differs from its series count describes the option only in part, thus it keeps the
- * inline data.
- */
-function renderPass(
+/** Derive one chart block over its resolved rows. */
+export function deriveChart(
     block: ChartBlock,
-    target: ChartPayloadTarget,
-    derive: (collector: SourceCollector) => Result<EchartOption, RenderProblem>,
-): Result<ChartPass, RenderProblem> {
-    const collector: SourceCollector = { columns: target.columns, series: [], failed: false };
-    return derive(collector).map((raw): ChartPass => {
+    rows: readonly ChartRow[],
+    columns?: readonly string[],
+    inputs: ChartInputs = {},
+    opts: ChartOpts = DEFAULT_CHART_OPTS,
+): Result<DerivedChart, RenderProblem> {
+    return deriveRaw(block, rows, columns, inputs, opts).map((raw) => {
         const option = reportLayout(raw, block.title);
         const bodyPx = bodyPxOf(raw, option);
-        const series = option.series;
-        if (!Array.isArray(series) || JSON.stringify(option).length <= CHART_INLINE_OPTION_BOUND) {
-            return { option, inline: option, readsPayload: false, overBound: false, bodyPx };
-        }
-        if (collector.failed || collector.series.length === 0 || !describesLead(series, collector)) {
-            return { option, inline: option, readsPayload: false, overBound: true, bodyPx };
-        }
-        return { option: sourcedOption(option, series, collector, target.key), inline: option, readsPayload: true, overBound: true, bodyPx };
+        return { option, bodyPx, widthPx: blockWidthOf(option, bodyPx) };
     });
-}
-
-/**
- * True when the descriptors of a pass describe the leading series of the option.
- *
- * A descriptor for each series describes the whole option. A figure can add series after the output of its
- * composition, for example the band of a QQ plot. Such a series holds a value that no cell gives, thus it keeps
- * its inline data, and the descriptors then describe the composition output alone. The names of the leading
- * series must match that output, thus a figure that puts a series before it keeps the whole chart inline.
- */
-function describesLead(series: readonly unknown[], collector: SourceCollector): boolean {
-    const described = collector.series.length;
-    if (described === series.length) return true;
-    const composed = collector.composed;
-    return (
-        composed !== undefined &&
-        composed.length === described &&
-        described < series.length &&
-        composed.every((name, index) => parseUnknownRecord(series[index])?.name === name)
-    );
-}
-
-/**
- * The quick path of one block that draws one point for one row, or `undefined` for every other block.
- *
- * A composition, a preset, and a quick path that names a point or a wide channel each derive through the
- * composition already, thus each one states its own build on the first pass. A histogram, a box, a heatmap,
- * a pie, a violin, the stacked forms, and a radar each hold a value that no cell of the table gives, thus
- * none of them takes a second pass.
- */
-function perRowQuickPath(block: ChartBlock, opts: ChartOpts): { chartType: BaseChartType; encoding: ChartEncoding } | undefined {
-    const chartType = block.chartType;
-    const encoding = block.encoding;
-    if (block.composition !== undefined || chartType === undefined || encoding === undefined || routesThroughComposition(encoding)) {
-        return undefined;
-    }
-    if (opts.figures[chartType] !== undefined || isModuleOnlyType(chartType) || LABELED_FORMS[chartType] === undefined || encoding.shape !== undefined) {
-        return undefined;
-    }
-    return { chartType, encoding };
-}
-
-/**
- * The option of a chart that reads the payload: the derived option with no row, and the data source.
- *
- * Each described series keeps every field that the derivation gave it, and it loses its data alone. Thus
- * the axes, the names, the colors, and the symbol ladder of a dense chart read as they read inline, and the
- * page fills one member of each series. A series past the descriptors keeps its inline data.
- */
-function sourcedOption(option: EchartOption, series: readonly unknown[], collector: SourceCollector, key: string): EchartOption {
-    const source: ChartDataSource = {
-        payload: key,
-        rule: collector.rule,
-        series: collector.series,
-    };
-    return {
-        ...option,
-        series: series.map((entry, index) => (index < collector.series.length ? { ...parseUnknownRecord(entry), data: [] } : entry)),
-        [CHART_SOURCE_MEMBER]: source,
-    };
 }
 
 /**
@@ -520,15 +383,11 @@ function sourcedOption(option: EchartOption, series: readonly unknown[], collect
  * routes through a one-series
  * composition, because a base rule builds a bare pair and only a composition item carries a name, a color, a
  * size, an interval, or a panel. Every other quick path reaches the fixed rule of its base type.
- *
- * The collector rides the composition path and the composition of a figure alone. A base rule collects
- * nothing, thus its chart keeps its inline data whatever its size.
  */
 function deriveRaw(
     block: ChartBlock,
     rows: readonly ChartRow[],
     columns: readonly string[] | undefined,
-    collector: SourceCollector | undefined,
     inputs: ChartInputs,
     opts: ChartOpts,
 ): Result<EchartOption, RenderProblem> {
@@ -552,7 +411,7 @@ function deriveRaw(
             // draws no second table.
             return err(problem(block.id, `A composition reads no ${unread}. ${readersSentence(unread)}`));
         }
-        return deriveComposition(block.id, block.composition, rows, columns, labels, { collector, focus: block.focus, meanings });
+        return deriveComposition(block.id, block.composition, rows, columns, labels, { focus: block.focus, meanings });
     }
     const chartType = block.chartType;
     const encoding = block.encoding;
@@ -573,7 +432,7 @@ function deriveRaw(
     // A scatter with a shape draws through the shape draw of the PCA, because no base rule draws a symbol.
     const figure = opts.figures[chartType] ?? (chartType === "scatter" && encoding.shape !== undefined ? SHAPED_SCATTER_FIGURE : undefined);
     if (figure !== undefined) {
-        return deriveFigure(block, chartType, figure, rows, columns, collector, inputs);
+        return deriveFigure(block, chartType, figure, rows, columns, inputs);
     }
     if (isModuleOnlyType(chartType)) {
         return err(problem(block.id, `The ${chartType} figure is not available yet. Draw the table with a base chart type or a composition.`));
@@ -589,7 +448,7 @@ function deriveRaw(
     // A stacked form draws its own panels, because a composition series stacks no parts.
     const stackedFacet = STACKED_FORMS.has(chartType) ? encoding.facet : undefined;
     if (routesThroughComposition(stackedFacet === undefined ? encoding : { ...encoding, facet: undefined })) {
-        return deriveAsComposition(block.id, chartType, encoding, rows, columns, labels, orientation, { collector, focus: block.focus, meanings });
+        return deriveAsComposition(block.id, chartType, encoding, rows, columns, labels, orientation, { focus: block.focus, meanings });
     }
     if (stackedFacet !== undefined && channelTransform(stackedFacet) !== undefined) {
         return err(problem(block.id, FACET_TRANSFORM));
@@ -718,8 +577,7 @@ function memberFault(chartType: ChartType, member: FigureMember): string {
  * Derive a chart type through its figure module.
  *
  * The dispatch refuses each member that the module does not read, and it resolves the statistics and the
- * track that the module reads. The module then gets the block, the rows, and the context. Its composition
- * reads the collector of the pass, thus a dense figure reads the shared payload as a composition does.
+ * track that the module reads. The module then gets the block, the rows, and the context.
  */
 function deriveFigure(
     block: ChartBlock,
@@ -727,7 +585,6 @@ function deriveFigure(
     figure: FigureModule,
     rows: readonly ChartRow[],
     columns: readonly string[] | undefined,
-    collector: SourceCollector | undefined,
     inputs: ChartInputs,
 ): Result<EchartOption, RenderProblem> {
     for (const member of declaredMembers(block)) {
@@ -752,17 +609,7 @@ function deriveFigure(
         track: track.value,
         trees: trees.value,
         textPx: CHART_PAGE_TEXT_PX,
-        compose: (composition, { keepsRowsInline, ...extras } = {}) => {
-            // A composition with no collector describes no page build, thus the chart keeps its rows inline.
-            const described = keepsRowsInline === true ? undefined : collector;
-            const option = deriveComposition(block.id, composition, rows, columns, labels, { ...extras, collector: described, focus: block.focus, meanings });
-            if (described !== undefined && option.isOk()) {
-                // The names of the composition output let the pass tell it apart from a series that the
-                // figure adds after it.
-                described.composed = Array.isArray(option.value.series) ? option.value.series.map((entry) => textOf(parseUnknownRecord(entry)?.name)) : [];
-            }
-            return option;
-        },
+        compose: (composition, extras) => deriveComposition(block.id, composition, rows, columns, labels, { ...extras, focus: block.focus, meanings }),
     };
     return figure.derive(block, rows, context);
 }
@@ -2077,103 +1924,6 @@ type SeriesSplit = {
 };
 
 /**
- * One column that a page-side series build reads: the place of the column in the payload, the per-row
- * transform of the channel, and whether the page reads each cell as its number.
- */
-export type ChartColumnSource = {
-    readonly column: number;
-    readonly transform?: ChartTransform;
-    readonly numeric?: true;
-};
-
-/**
- * One runtime series, as the page builds it from the columnar payload.
- *
- * `value` is the group value of a split by a group channel, and `category` is the place of a preset
- * category. A series takes one of the two, or neither when it holds every row.
- *
- * `label` names the column that names each point, and `flags` names the rows that carry a point label. The
- * flags are row places of the payload, thus a split carries the flags of its own rows alone.
- *
- * `sort` states that the form draws along the x axis, and `swap` states that the pair leads with the value
- * of a horizontal bar. `rise` states that the points draw in the ascending order of their color, thus the high
- * values draw on top.
- *
- * `color` and `size` name the columns of a continuous color and of a symbol size. Each one adds one member
- * to the item after the pair, in that order, and a row whose cell is not numeric draws no point.
- */
-export type ChartSeriesSource = {
-    readonly x: ChartColumnSource;
-    readonly y: ChartColumnSource;
-    readonly color?: ChartColumnSource;
-    readonly size?: ChartColumnSource;
-    readonly group?: ChartColumnSource;
-    readonly value?: Cell;
-    readonly category?: number;
-    readonly label?: number;
-    readonly flags?: readonly number[];
-    readonly sort?: boolean;
-    readonly rise?: boolean;
-    readonly swap?: boolean;
-};
-
-/**
- * The data source of one chart: the payload that it reads, the classification rule where a preset splits
- * the rows, and one descriptor for each runtime series in series order.
- */
-export type ChartDataSource = {
-    readonly payload: string;
-    readonly rule?: PresetRule;
-    readonly series: readonly ChartSeriesSource[];
-};
-
-/**
- * The member of the option that carries the data source.
- *
- * The chart runtime reads no member of this name, and the page bootstrap removes it before it sets the
- * option. The name leads with two underscores, thus no reader mistakes it for a field of the runtime.
- */
-export const CHART_SOURCE_MEMBER = "__reportData";
-
-/**
- * The collector of the page-side descriptors of one derivation.
- *
- * The derivation builds the option and the descriptors in one pass. `failed` states that one series
- * describes no page-side build, for example a band that draws two series from one row set. A collector
- * whose entries do not match the series of the option describes nothing, thus the chart stays inline.
- */
-type SourceCollector = {
-    readonly columns: readonly string[];
-    readonly series: ChartSeriesSource[];
-    rule?: PresetRule;
-    failed: boolean;
-    composed?: readonly string[];
-};
-
-/** The payload that a dense chart reads: the key of the registry, and the columns of the payload. */
-export type ChartPayloadTarget = {
-    readonly key: string;
-    readonly columns: readonly string[];
-};
-
-/**
- * The option of one chart, whether it reads the registered payload of its artifact, the same chart with
- * every row inline, and the box of its page chart body.
- *
- * A dense page option holds no row, thus the export renders the inline option. `bodyPx` is the height of the
- * chart body: a facet grows it one row of height for each row of panels, and a figure of many rows states its
- * own. `widthPx` is the width of a figure that draws a block of a fixed size, for example the square of a PCA.
- * The card narrows the body to that width and centers it, and a chart with no such width fills the card.
- */
-export type ChartRender = {
-    readonly option: EchartOption;
-    readonly readsPayload: boolean;
-    readonly inline: EchartOption;
-    readonly bodyPx: number;
-    readonly widthPx?: number;
-};
-
-/**
  * One plotted point. `index` names the row that it came from, thus a rank rule can find it again. The
  * members of the wide channels are numbers, because a row whose cell is not numeric draws no point.
  */
@@ -2221,14 +1971,10 @@ type EmittedSeries = {
  * `preset` is present when a figure composes the points of a preset, and it carries the semantic axis titles.
  * `classification` is present when that figure splits the rows itself. A series that names a group channel
  * keeps the channel, because the author asked for that split.
- *
- * `collector` is present when the caller can send the rows to the page as a payload. Each series then
- * states its own page-side build beside its option.
  */
 type CompositionExtras = {
     readonly preset?: PresetAxisTitles;
     readonly classification?: PresetClassification;
-    readonly collector?: SourceCollector;
     readonly focus?: readonly string[];
     readonly meanings?: ColumnMeanings;
     readonly colorOnTop?: boolean;
@@ -2236,7 +1982,7 @@ type CompositionExtras = {
 
 /**
  * What each series of one composition reads beside its own channels: the rows, the declarations of the
- * bound table, the preset parts, the collector, the checked focus, the rows that carry a point label, the
+ * bound table, the preset parts, the checked focus, the rows that carry a point label, the
  * density tier, the annotations, and whether the shared x axis sorts its categories.
  */
 type CompositionContext = {
@@ -2246,7 +1992,6 @@ type CompositionContext = {
     readonly meanings: ColumnMeanings;
     readonly preset?: PresetAxisTitles;
     readonly classification?: PresetClassification;
-    readonly collector?: SourceCollector;
     readonly focus?: ReadonlySet<string>;
     readonly labeled: ReadonlySet<number>;
     readonly density: ScatterDensity;
@@ -2269,7 +2014,7 @@ function deriveComposition(
     labels: ColumnLabels,
     extras: CompositionExtras = {},
 ): Result<EchartOption, RenderProblem> {
-    const { preset, classification, collector } = extras;
+    const { preset, classification } = extras;
     if (composition.series.length > 1 && composition.series.some(isHorizontalBar)) {
         // A horizontal bar reads its categories up the y axis, and every other form reads a value there.
         // The two share no honest axis pair on one grid, thus the mix refuses instead of plotting a lie.
@@ -2300,14 +2045,6 @@ function deriveComposition(
     const focused = focusSet(blockId, extras.focus, rows.length, compositionCategories(resolved));
     if (focused.isErr()) return err(focused.error);
 
-    if (collector !== undefined && classification !== undefined) {
-        // The page splits the rows against the same cuts, thus the rule rides beside the descriptors. A rule
-        // that reads a column of its own needs that column in the payload.
-        collector.rule = classification.rule;
-        if (classification.rule.kind === "ma" && !collector.columns.includes(classification.rule.column)) {
-            collector.failed = true;
-        }
-    }
     // A figure titles the transform that it applies itself with its semantic title, thus only an authored
     // transform takes the label of its column inside the transform.
     const channels = resolved.flatMap((entry) =>
@@ -2320,7 +2057,6 @@ function deriveComposition(
         meanings: extras.meanings,
         preset,
         classification,
-        collector,
         focus: focused.value,
         labeled: labeled.value,
         density: scatterDensity(rows.length),
@@ -2698,8 +2434,6 @@ const INTERVAL_Z = 3;
  *
  * Each panel holds one grid, one axis pair, and its own runtime series. The panels share one axis range on
  * each axis, computed from every row, thus the panels compare. `facetLayout` places the panels.
- *
- * The facet keeps its rows inline: a page-side build reads no panel, thus the collector fails.
  */
 function deriveFacets(
     context: CompositionContext,
@@ -2710,9 +2444,6 @@ function deriveFacets(
 ): Result<EchartOption, RenderProblem> {
     const channel = resolveChannel(context.blockId, facet, context.rows, columns);
     if (channel.isErr()) return err(channel.error);
-    if (context.collector !== undefined) {
-        context.collector.failed = true;
-    }
     const first = resolved[0];
     if (first === undefined) {
         return err(problem(context.blockId, "The composition carries no series."));
@@ -3232,7 +2963,6 @@ function buildSeries(
     offset: number,
 ): Result<EmittedSeries[], RenderProblem> {
     const form = entry.declared.form;
-    const collector = context.collector;
     const points = collectPoints(entry, split.indices);
     // A line runs along its x axis. An ordered category axis sets that order, and every other axis reads the cells.
     const places = context.orderedX ? categoryPlaces(axes.xAxis) : undefined;
@@ -3245,11 +2975,6 @@ function buildSeries(
     const name = seriesName(entry, split.name, context.labels, context.preset?.y);
 
     if (entry.y0 !== undefined) {
-        if (collector !== undefined) {
-            // A band draws two stacked series over one row set, and the upper one holds a difference that no
-            // cell of the table gives. Thus no descriptor states it, and the chart keeps its inline data.
-            collector.failed = true;
-        }
         const band = bandSeries(context.blockId, entry, name, points, stack);
         if (band.isErr()) return err(band.error);
         return ok([
@@ -3266,85 +2991,13 @@ function buildSeries(
     // A color or a size reads one member of each item, and the large path of the runtime draws one fill.
     const perPoint = itemObjects || entry.color !== undefined || entry.size !== undefined;
     const option = { type: runtimeType(form), name, ...seriesItemStyle(color, form, context.density), ...formOptions(form, context.density, perPoint), data };
-    if (collector !== undefined) {
-        collectSource(collector, entry, split, context.labeled, form, rises);
-        if (itemFocus !== undefined || (places !== undefined && SORTED_FORMS.has(form))) {
-            // A page-side build writes no per-item color, and it sorts a line by the cells and never by an axis
-            // order. Thus such a series keeps its rows inline.
-            collector.failed = true;
-        }
-    }
     const drawn: EmittedSeries = { option, carriesMarks: true, muted: color === MUTED_CHART_COLOR, empty: data.length === 0, auxiliary: false, entry };
     if (entry.low === undefined || entry.high === undefined) {
         return ok([drawn]);
     }
-    if (collector !== undefined) {
-        // A page-side build draws no interval, thus a chart with one keeps its inline data.
-        collector.failed = true;
-    }
     const interval = intervalSeries(context.blockId, entry, name, points, axes, offset);
     if (interval.isErr()) return err(interval.error);
     return ok([drawn, { option: interval.value, carriesMarks: false, muted: false, empty: points.length === 0, auxiliary: true }]);
-}
-
-/**
- * Collect the page-side build of one runtime series.
- *
- * The descriptor names each column by its place in the payload. A column that the payload does not hold
- * describes nothing, thus such a series marks the whole collection as failed and the chart stays inline.
- *
- * The flags name the rows of this split alone. Thus a page-side build tests one small list for each series,
- * and a split by a group channel or by a classification carries the labels of the rows that it holds.
- */
-function collectSource(
-    collector: SourceCollector,
-    entry: ResolvedSeries,
-    split: SeriesSplit,
-    labeled: ReadonlySet<number>,
-    form: ChartSeries["form"],
-    rises: boolean,
-): void {
-    const x = columnSource(collector, entry.x);
-    const y = columnSource(collector, entry.y);
-    const group = entry.group === undefined ? undefined : columnSource(collector, entry.group);
-    const labelColumn = entry.declared.encoding.label;
-    const label = labelColumn === undefined ? undefined : collector.columns.indexOf(labelColumn);
-    if (x === undefined || y === undefined || (entry.group !== undefined && group === undefined) || label === -1) {
-        collector.failed = true;
-        return;
-    }
-    const color = entry.color === undefined ? undefined : columnSource(collector, entry.color);
-    const size = entry.size === undefined ? undefined : columnSource(collector, entry.size);
-    if ((entry.color !== undefined && color === undefined) || (entry.size !== undefined && size === undefined)) {
-        collector.failed = true;
-        return;
-    }
-    const flags = split.indices.filter((index) => labeled.has(index));
-    const described: { -readonly [K in keyof ChartSeriesSource]: ChartSeriesSource[K] } = { x, y };
-    if (color !== undefined) described.color = color;
-    if (size !== undefined) described.size = size;
-    if (group !== undefined) described.group = group;
-    if (split.category === undefined && split.name !== undefined) described.value = split.name;
-    if (split.category !== undefined) described.category = split.category;
-    if (label !== undefined) described.label = label;
-    if (flags.length > 0) described.flags = flags;
-    if (SORTED_FORMS.has(form)) described.sort = true;
-    if (rises) described.rise = true;
-    if (isHorizontalBar(entry.declared)) described.swap = true;
-    collector.series.push(described);
-}
-
-/**
- * The payload column of one resolved channel, or `undefined` when the payload holds no such column or when the
- * page cannot build the cells of the channel from it.
- */
-function columnSource(collector: SourceCollector, channel: ResolvedChannel): ChartColumnSource | undefined {
-    const column = collector.columns.indexOf(channel.column);
-    if (column < 0 || channel.retyped === true) {
-        return undefined;
-    }
-    if (channel.transform !== undefined) return { column, transform: channel.transform };
-    return channel.numeric === true ? { column, numeric: true } : { column };
 }
 
 /**

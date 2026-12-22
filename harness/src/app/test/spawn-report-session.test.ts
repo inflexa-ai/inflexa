@@ -13,7 +13,7 @@ import type { SessionProvenanceEvent } from "../../provenance/seam.js";
 import { reportSessionSeeds } from "../__fixtures__/report-session-seeds.js";
 import { createReportSessionRuntime } from "../report-session-runtime.js";
 import { parseReportBriefSeed, type ReportBrief } from "../../contracts/report-brief.js";
-import { compositionHasEyes, createReportSessionSpawn, REPORT_CHILD_PAGE_SIZE, type ReportSessionSpawn } from "../spawn-report-session.js";
+import { createReportSessionSpawn, REPORT_CHILD_PAGE_SIZE, type ReportSessionSpawn } from "../spawn-report-session.js";
 
 const ANALYSIS_A = "analysis-a";
 const ANALYSIS_B = "analysis-b";
@@ -26,9 +26,6 @@ let spawn: ReportSessionSpawn;
 let appendTurn: ReturnType<typeof reportSessionSeeds>["appendTurn"];
 let appendRecord: ReturnType<typeof reportSessionSeeds>["appendRecord"];
 let seedConversation: ReturnType<typeof reportSessionSeeds>["seedConversation"];
-
-/** A chrome config that names a browser, thus the eyes gate passes and the spawn reaches its own rules. */
-const WITH_BROWSER = { browserUrl: "http://localhost:9222" };
 
 /** The intent brief that each spawn carries. Every field is present, thus the seed shows each label. */
 const BRIEF: ReportBrief = {
@@ -44,7 +41,7 @@ beforeEach(async () => {
     ({ pool, drop } = await withSchema("spawn-report-session"));
     store = createThreadStore(pool);
     memory = createPostgresMemory({ pool });
-    spawn = createReportSessionSpawn({ pool, chrome: WITH_BROWSER, memory });
+    spawn = createReportSessionSpawn({ pool, memory });
     ({ appendTurn, appendRecord, seedConversation } = reportSessionSeeds(pool, store));
 });
 
@@ -188,71 +185,7 @@ describe("spawnReportSession anchor", () => {
     });
 });
 
-describe("the eyes rule", () => {
-    it("is true for each of the three routes to a look", () => {
-        // A bound eyes seam gives a browser for one look.
-        expect(compositionHasEyes({ chrome: {}, eyes: () => Promise.resolve({ browserUrl: WITH_BROWSER.browserUrl, release: () => Promise.resolve() }) })).toBe(
-            true,
-        );
-        // A capture seam replaces the transport of the look.
-        expect(
-            compositionHasEyes({
-                chrome: {},
-                capture: () => Promise.resolve({ screenshots: [], coverage: { kind: "full" as const }, consoleErrors: [], failedRequests: [] }),
-            }),
-        ).toBe(true);
-        // A config that names a browser is the route of a standing sidecar.
-        expect(compositionHasEyes({ chrome: WITH_BROWSER })).toBe(true);
-    });
-
-    it("is false for a composition with no route", () => {
-        expect(compositionHasEyes({ chrome: {} })).toBe(false);
-    });
-});
-
 describe("spawnReportSession refusals", () => {
-    it("refuses with no_browser when the composition gives no eyes seam, no capture seam, and no browser, and writes no row", async () => {
-        await seedConversation("p1", ANALYSIS_A, "Parent");
-        // The parent is legal in every other way, thus only the absent routes to a look refuse.
-        const blind = createReportSessionSpawn({ pool, chrome: {} });
-
-        const failed = (await blind.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrapErr();
-
-        expect(failed.type).toBe("no_browser");
-        expect(await reportThreadCount()).toBe(0);
-    });
-
-    it("spawns when the composition injects a capture seam and names no browser", async () => {
-        await seedConversation("p1", ANALYSIS_A, "Parent");
-        // An injected seam is a route to a look, thus the gate passes with no browser endpoint.
-        const seamed = createReportSessionSpawn({
-            pool,
-            chrome: {},
-            capture: () => Promise.resolve({ screenshots: [], coverage: { kind: "full" as const }, consoleErrors: [], failedRequests: [] }),
-        });
-
-        const child = (await seamed.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
-
-        expect(child.threadType).toBe("report");
-        expect(await reportThreadCount()).toBe(1);
-    });
-
-    it("spawns when the composition binds an eyes seam and names no browser", async () => {
-        await seedConversation("p1", ANALYSIS_A, "Parent");
-        // A bound seam gives a browser for one look, thus the gate passes with no browser endpoint and
-        // no capture seam. The spawn reads the presence of the seam, thus this lease never opens.
-        const seeing = createReportSessionSpawn({
-            pool,
-            chrome: {},
-            eyes: () => Promise.resolve({ browserUrl: WITH_BROWSER.browserUrl, release: () => Promise.resolve() }),
-        });
-
-        const child = (await seeing.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
-
-        expect(child.threadType).toBe("report");
-        expect(await reportThreadCount()).toBe(1);
-    });
-
     it("refuses an unknown parent with parent_not_found and writes no row", async () => {
         const failed = (await spawn.spawnReportSession("ghost", BRIEF, undefined, "u-1"))._unsafeUnwrapErr();
 
@@ -317,7 +250,7 @@ describe("spawnReportSession observation", () => {
     it("gives the bound seam one create-session event with the child, the kind, and the parent", async () => {
         await seedConversation("p1", ANALYSIS_A, "Parent");
         const events: SessionProvenanceEvent[] = [];
-        const observed = createReportSessionSpawn({ pool, chrome: WITH_BROWSER, provenance: { emitSessionEvent: (event) => events.push(event) } });
+        const observed = createReportSessionSpawn({ pool, provenance: { emitSessionEvent: (event) => events.push(event) } });
 
         const child = (await observed.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
@@ -336,7 +269,7 @@ describe("spawnReportSession observation", () => {
     it("emits nothing when the spawn refuses", async () => {
         await seedConversation("p1", ANALYSIS_A, "Parent");
         const events: SessionProvenanceEvent[] = [];
-        const observed = createReportSessionSpawn({ pool, chrome: WITH_BROWSER, provenance: { emitSessionEvent: (event) => events.push(event) } });
+        const observed = createReportSessionSpawn({ pool, provenance: { emitSessionEvent: (event) => events.push(event) } });
 
         // An unknown parent refuses before the insert, thus no session exists to report.
         (await observed.spawnReportSession("ghost", BRIEF, undefined, "u-1"))._unsafeUnwrapErr();
@@ -468,7 +401,7 @@ describe("spawnReportSession pin", () => {
     /** A spawn whose anchor operation is the real session runtime over the same pool. */
     function pinningSpawn(): ReportSessionSpawn {
         const runtime = createReportSessionRuntime({ pool });
-        return createReportSessionSpawn({ pool, chrome: WITH_BROWSER, anchorSession: runtime.ensureSessionState.bind(runtime) });
+        return createReportSessionSpawn({ pool, anchorSession: runtime.ensureSessionState.bind(runtime) });
     }
 
     it("pins the snapshot of the child before any turn of the child runs", async () => {
@@ -508,7 +441,7 @@ describe("spawnReportSession pin", () => {
         // The anchor operation fails the same way a transient store fault fails it.
         const failing = createReportSessionSpawn({
             pool,
-            chrome: WITH_BROWSER,
+
             anchorSession: () => Promise.resolve({ outcome: "failed" as const, kind: "unavailable" as const, detail: "the artifact ledger read failed" }),
         });
 

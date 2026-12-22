@@ -8,7 +8,7 @@ import { describe, expect, it } from "bun:test";
 import { isHexColor } from "../../../lib/test/text-shapes.js";
 
 import type { ChartBlock } from "../../../contracts/report-blocks.js";
-import { deriveChartOption, deriveChartRender, type ChartRow, type EchartOption } from "../../chart.js";
+import { deriveChartOption, deriveChart, type ChartRow, type EchartOption } from "../../chart.js";
 import { CHART_BODY_PX, CHART_SLOT_LIMIT } from "../../design.js";
 import { CELL_GLYPH_RENDERER } from "../../chart-renderers.js";
 import { ALTERATION_CLASS_COLORS, CELL_GROUND_COLOR, ONCOPRINT_ROW_PX } from "../oncoprint.js";
@@ -262,7 +262,7 @@ describe("the height of an oncoprint of many genes", () => {
 
     /** The height of one gene row on the page, in pixels. */
     function rowPx(encoding: Encoding, rows: ChartRow[]): number {
-        const render = deriveChartRender(oncoprint(encoding), rows, undefined, { key: "onco", columns: [] })._unsafeUnwrap();
+        const render = deriveChart(oncoprint(encoding), rows, undefined)._unsafeUnwrap();
         const matrix = optionArray(render.option, "grid")[0];
         if (matrix === undefined) throw new Error("the oncoprint holds no grid");
         const share = 100 - Number.parseFloat(textOf(matrix.top)) - Number.parseFloat(textOf(matrix.bottom));
@@ -275,6 +275,6 @@ describe("the height of an oncoprint of many genes", () => {
     });
 
     it("keeps the default body for a few genes", () => {
-        expect(deriveChartRender(oncoprint(RANKED), ROWS, undefined, { key: "onco", columns: [] })._unsafeUnwrap().bodyPx).toBe(CHART_BODY_PX);
+        expect(deriveChart(oncoprint(RANKED), ROWS, undefined)._unsafeUnwrap().bodyPx).toBe(CHART_BODY_PX);
     });
 });

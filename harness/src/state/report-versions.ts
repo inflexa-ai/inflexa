@@ -1,22 +1,24 @@
 /**
  * The report version store -- the one recorded version of each report thread.
  *
- * A version is one row. It holds the block document, the pinned snapshot, and the
- * anchor. The store records a version and reads a version. A record on a thread
- * that holds a version replaces the document, the snapshot, and the anchor of that
- * row, whole. The version id stays, thus a consumer that names the version keeps
- * its name.
+ * A version is one row. It holds the block document, the pinned snapshot, the
+ * report view, and the anchor. The store records a version and reads a version. A
+ * record on a thread that holds a version replaces the document, the snapshot, the
+ * view, and the anchor of that row, whole. The version id stays, thus a consumer
+ * that names the version keeps its name.
  *
  * A thread holds at most one version, and a named unique constraint on the thread
  * id enforces it. The record reads nothing before the write, and the constraint
  * routes it: a fresh thread takes the insert arm, and a thread that holds a version
- * takes the replace arm. The store writes the full triple each time, thus a partial
- * update is not representable.
+ * takes the replace arm. The store writes each of those parts each time, thus a
+ * partial update is not representable.
  *
  * The store keeps the snapshot and the anchor as given, and it never pins a
  * snapshot. A read parses the stored document and the stored snapshot with the
  * current schemas. A row that fails a parse reads as a typed error, and it does
  * not crash. An absent row reads as a normal absence.
+ *
+ * A view can be 32 MiB, thus only `getThreadView` selects it.
  *
  * A version outlives its thread. The anchor columns sit on the row, thus a
  * deleted thread leaves a recorded version in place. Only a purge of the analysis
@@ -29,6 +31,7 @@ import { type Result, type ResultAsync, err, errAsync, ok } from "neverthrow";
 import type { Pool } from "pg";
 
 import { ReportDocumentSchema, type ReportDocument } from "../contracts/report-blocks.js";
+import { ReportViewSchema, type ReportView } from "../contracts/report-view.js";
 import { type DbError, tryMutation, tryQuery } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import type { DomainError } from "../lib/result.js";
@@ -49,6 +52,8 @@ export type RecordVersionInput = {
     readonly document: unknown;
     /** The pinned snapshot, stored as given. */
     readonly snapshot: ReportSnapshot;
+    /** The view of the document, stored as given. */
+    readonly view: ReportView;
     readonly analysisId: string;
     readonly threadId: string;
     /** The parent conversation thread of the anchor, or `null` when a root has none. */
@@ -118,7 +123,7 @@ export type VersionReadError = {
     readonly type: "corrupt_version";
     readonly op: string;
     readonly versionId: string;
-    readonly part: "document" | "snapshot";
+    readonly part: "document" | "snapshot" | "view";
     readonly issues: readonly SchemaIssue[];
 };
 
@@ -148,15 +153,36 @@ export type ReportVersionStore = {
      * Record a version. The record parses the document, refuses a malformed value
      * as data with no row, and refuses a parent from a different analysis. It reads
      * nothing before the write. A record on a thread that holds a version replaces
-     * that row whole, under the same version id. The snapshot and the anchor store
-     * as given, and the reference names a creation or a replacement.
+     * that row whole, under the same version id. The snapshot, the view, and the
+     * anchor store as given, and the reference names a creation or a replacement.
      */
     record(input: RecordVersionInput): ResultAsync<RecordedVersionRef, RecordVersionError>;
     /** One version by its id, or `null` when no row holds it. */
     getVersion(versionId: string): ResultAsync<RecordedVersion | null, DbError | VersionReadError>;
     /** The one version of a thread, or `null` for a thread with no version. */
     getThreadVersion(threadId: string): ResultAsync<RecordedVersion | null, DbError | VersionReadError>;
+    /**
+     * The version and view of a live thread in the analysis, or `null` when no version matches a live thread.
+     * `view` is `null` when the record saved no view.
+     */
+    getThreadView(threadId: string, analysisId: string): ResultAsync<ThreadView | null, DbError | VersionReadError>;
 };
+
+export type ThreadView = {
+    readonly version: RecordedVersion;
+    readonly view: ReportView | null;
+};
+
+/** The text of a view column. A cell can hold `\u0000`, thus the column is `json` and never `jsonb`. */
+export function serializeReportView(view: ReportView): string {
+    return JSON.stringify(view);
+}
+
+/** Parse the stored value of a view column. */
+export function parseReportView(stored: unknown): Result<ReportView, SchemaIssue[]> {
+    const parsed = ReportViewSchema.safeParse(stored);
+    return parsed.success ? ok(parsed.data) : err(reduceIssues(parsed.error));
+}
 
 export type ReportVersionStoreDeps = {
     readonly pool: Pool;
@@ -201,8 +227,8 @@ type VersionRow = {
  */
 const RECORD_SQL = `INSERT INTO cortex_report_versions
     (version_id, analysis_id, thread_id, parent_thread_id, parent_seq,
-     parent_version_id, document, snapshot, recorded_at)
-  VALUES ($1, $2, $3, $4, $5::bigint, $6, $7::jsonb, $8::jsonb, now())
+     parent_version_id, document, snapshot, view, recorded_at)
+  VALUES ($1, $2, $3, $4, $5::bigint, $6, $7::jsonb, $8::jsonb, $9::json, now())
   ON CONFLICT ON CONSTRAINT ${THREAD_UNIQUE_CONSTRAINT} DO UPDATE SET
     analysis_id = EXCLUDED.analysis_id,
     parent_thread_id = EXCLUDED.parent_thread_id,
@@ -210,6 +236,7 @@ const RECORD_SQL = `INSERT INTO cortex_report_versions
     parent_version_id = EXCLUDED.parent_version_id,
     document = EXCLUDED.document,
     snapshot = EXCLUDED.snapshot,
+    view = EXCLUDED.view,
     recorded_at = EXCLUDED.recorded_at
   RETURNING version_id`;
 
@@ -282,6 +309,7 @@ export function createReportVersionStore({ pool }: ReportVersionStoreDeps): Repo
                         input.parentVersionId ?? null,
                         JSON.stringify(document),
                         JSON.stringify(input.snapshot),
+                        serializeReportView(input.view),
                     ],
                 });
                 // Each arm of the write returns its row. The replace arm keeps the
@@ -337,5 +365,31 @@ export function createReportVersionStore({ pool }: ReportVersionStoreDeps): Repo
         });
     }
 
-    return { record, getVersion, getThreadVersion };
+    function getThreadView(threadId: string, analysisId: string): ResultAsync<ThreadView | null, DbError | VersionReadError> {
+        return tryQuery("report-versions.getThreadView", () =>
+            pool.query<VersionRow & { readonly view: unknown }>({
+                text: `SELECT ${VERSION_COLUMNS}, view
+                         FROM cortex_report_versions
+                        WHERE thread_id = $1 AND analysis_id = $2
+                          AND EXISTS (
+                              SELECT 1
+                                FROM cortex_analysis_threads
+                               WHERE thread_id = $1 AND analysis_id = $2
+                                 AND thread_type = 'report' AND deleted_at IS NULL
+                          )`,
+                values: [threadId, analysisId],
+            }),
+        ).andThen(({ rows }): Result<ThreadView | null, VersionReadError> => {
+            const row = rows[0];
+            if (!row) return ok(null);
+            return rowToVersion(row).andThen((version): Result<ThreadView, VersionReadError> => {
+                if (row.view === null) return ok({ version, view: null });
+                return parseReportView(row.view)
+                    .map((view) => ({ version, view }))
+                    .mapErr((issues) => ({ type: "corrupt_version", op: "report-versions.getThreadView", versionId: row.version_id, part: "view", issues }));
+            });
+        });
+    }
+
+    return { record, getVersion, getThreadVersion, getThreadView };
 }

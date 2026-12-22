@@ -52,7 +52,7 @@ import { finishDraft, type FinishGap } from "../../report-model/draft-finish.js"
 import { AuthoringBlockSchema } from "../../report-model/authoring-grammar.js";
 import type { DraftBlock, DraftDocument } from "../../report-model/draft.js";
 import type { ReportSnapshot } from "../../report-model/reference-resolver.js";
-import type { DerivationRecord } from "../../state/report-session-state.js";
+import type { DerivationRecord, RenderedView } from "../../state/report-session-state.js";
 import { defineTool, type Tool, type ToolContext, type ToolError } from "../define-tool.js";
 import { durableStepKey } from "../workspace/edit-file.js";
 
@@ -285,13 +285,11 @@ export type SessionStateToken = DraftDocument | null;
 
 /**
  * The outcome of a gateway load. `found` carries the state, the analysis that owns the thread, the
- * concurrency token, the seen-document hash of the look-before-record rule, and the derivations of the
- * session. `absent` and `wrong-type` are permanent conditions, and `failed` is a transient fault that names
+ * concurrency token, the charts that the looks showed, and the derivations of the session. `absent` and `wrong-type` are permanent conditions, and `failed` is a transient fault that names
  * its cause.
  *
- * `seenDocumentHash` is the hash that the last eyes capture saw, or `null` before the first look. The record
- * tool compares it against the hash of the current draft, thus a never-seen page and a stale look each
- * refuse.
+ * `seenCharts` holds the hash of the chart that the last look at each block showed. The record compares it with the
+ * charts of the current draft.
  *
  * `derivations` is the ledger of the session, in the order that the records landed. The snapshot already
  * carries each derived path as a member, thus a tool that binds reads the snapshot. The records themselves
@@ -303,7 +301,8 @@ export type SessionStateLoad =
           state: ReportSessionState;
           analysisId: string;
           token: SessionStateToken;
-          seenDocumentHash: string | null;
+          seenCharts: Readonly<Record<string, string>>;
+          renderedHash: string | null;
           derivations: readonly DerivationRecord[];
           /** The stored result of the call that the load names, when an earlier run of that call landed. */
           landed?: unknown;
@@ -339,14 +338,6 @@ export type LandingCall = {
 export type StampResult = { outcome: "stamped" } | { outcome: "absent" } | { outcome: "failed"; detail: string };
 
 /**
- * The outcome of the seen stamp through the gateway. `stamped` copied a rendered hash onto the seen hash.
- * `no-rendered` means that the row holds no rendered hash to copy, thus no preview stamped one. `absent`
- * means that no row holds the thread. `failed` is a transient store fault that names its cause. Each arm is
- * plain data, thus a stamp never throws for one of them.
- */
-export type SeenStampResult = { outcome: "stamped" } | { outcome: "no-rendered" } | { outcome: "absent" } | { outcome: "failed"; detail: string };
-
-/**
  * The session-state gateway that the tools read and write.
  *
  * The tool layer is the one consumer, thus the interface lives here. The interface speaks a plain
@@ -359,30 +350,25 @@ export type ReportSessionStateGateway = {
     load(threadId: string, callKey?: string): Promise<SessionStateLoad>;
     /** A persist with a `call` stores the result of the call in the transaction of the document. */
     persist(threadId: string, document: DraftDocument, expected: SessionStateToken, call?: LandingCall): Promise<SessionStatePersist>;
-    /**
-     * Stamp the hash of the rendered draft on the session state. The preview calls it when the page lands,
-     * thus the runtime knows which draft the page shows.
-     */
-    stampRendered(threadId: string, hash: string): Promise<StampResult>;
-    /**
-     * Copy the rendered hash onto the seen hash. The eyes call it after a capture, thus the seen hash holds
-     * the hash of the draft that the picture shows, and never the current one. The outcome names whether a
-     * rendered hash existed to copy, thus the eyes tell a real stamp from a missed one.
-     */
-    stampSeen(threadId: string): Promise<SeenStampResult>;
+    /** Save the view of a finished draft with the hash of that draft. A draft that changed after `expected` gives `conflict`. */
+    saveRenderedView(threadId: string, rendered: RenderedView, expected: SessionStateToken): Promise<StampResult | { outcome: "conflict" }>;
+    /** Stamp the hash of the chart that a look showed, for one block. */
+    stampSeenChart(threadId: string, blockId: string, hash: string): Promise<StampResult>;
 };
 
 /**
  * The thread of a call, its analysis, the loaded state, the concurrency token that the persist compares
- * against, the seen-document hash of the look-before-record rule, and the derivations of the session.
+ * against, the charts that the looks showed, and the derivations of the session.
  */
 export type OpenedThread = {
     readonly threadId: string;
     readonly analysisId: string;
     readonly state: ReportSessionState;
     readonly token: SessionStateToken;
-    /** The hash that the last eyes capture saw, or `null` before the first look. */
-    readonly seenDocumentHash: string | null;
+    /** The hash of the chart that the last look at each block showed, keyed by the block id. */
+    readonly seenCharts: Readonly<Record<string, string>>;
+    /** The hash of the draft whose view a person reads, or `null` before the first preview. */
+    readonly renderedHash: string | null;
     /** The derivations of the session, in the order that the records landed. */
     readonly derivations: readonly DerivationRecord[];
     /** The stored result of an earlier run of the call that the open names. */
@@ -430,7 +416,8 @@ export async function openReportThread(gateway: ReportSessionStateGateway, scope
         analysisId,
         state: loaded.state,
         token: loaded.token,
-        seenDocumentHash: loaded.seenDocumentHash,
+        seenCharts: loaded.seenCharts,
+        renderedHash: loaded.renderedHash,
         derivations: loaded.derivations,
         landed: loaded.landed,
     });

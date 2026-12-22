@@ -1,0 +1,120 @@
+/** The tests of the look tool, over a session in memory and the picture library of the installation. */
+
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type { ChartBlock } from "../../../contracts/report-blocks.js";
+import { computeSha256 } from "../../../lib/fs-helpers.js";
+import type { DraftBlock, DraftDocument } from "../../../report-model/draft.js";
+import { createFixtureResolver } from "../../../report-model/fixture-resolver.js";
+import type { ReportSnapshot } from "../../../report-model/reference-resolver.js";
+import { imageBox } from "../../../report-render/figure-image.js";
+import { readAccessOver } from "../../../workspace/__fixtures__/read-access.js";
+import { readToolResultImages } from "../../define-tool.js";
+import { memorySession, sessionContext, type MemorySession } from "../__fixtures__/session.js";
+import { createLookAtBlockTool, type LookAtBlockResult } from "../look-at-block.js";
+import { createPreviewReportTool } from "../preview-report.js";
+
+const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100"><rect width="300" height="100" fill="red"/></svg>';
+const FIGURES = {
+    "figures/scheme.svg": Buffer.from(SVG),
+    "figures/blot.webp": Buffer.from("WEBP"),
+    "figures/scan.png": Buffer.alloc(4_000_000),
+};
+const hashOf = (path: keyof typeof FIGURES): string => computeSha256(FIGURES[path]);
+const snapshot: ReportSnapshot = {
+    artifacts: {
+        "data/x.csv": {
+            hash: "sha256:aa",
+            rows: [
+                { gene: "TP53", lfc: 2 },
+                { gene: "MYC", lfc: -1 },
+            ],
+        },
+        "figures/scheme.svg": { hash: hashOf("figures/scheme.svg") },
+        "figures/blot.webp": { hash: hashOf("figures/blot.webp") },
+        "figures/scan.png": { hash: hashOf("figures/scan.png") },
+    },
+};
+const chart: ChartBlock = {
+    kind: "chart",
+    id: "c",
+    chartType: "bar",
+    encoding: { x: "gene", y: "lfc" },
+    binding: { kind: "artifact-table", path: "data/x.csv", hash: "sha256:aa" },
+};
+const figure = (id: string, path: keyof typeof FIGURES): DraftBlock => ({ kind: "figure", id, binding: { kind: "artifact-file", path, hash: hashOf(path) } });
+
+function draft(...blocks: DraftBlock[]): DraftDocument {
+    return { title: "Report", sections: [{ kind: "section", id: "s1", title: "Intro", blocks }] };
+}
+
+const DRAFT = draft(chart, figure("svg", "figures/scheme.svg"), figure("webp", "figures/blot.webp"), figure("scan", "figures/scan.png"), {
+    kind: "text",
+    id: "prose",
+    content: { prose: "It rises." },
+});
+
+let root: string;
+
+beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), "look-at-block-"));
+    for (const [path, bytes] of Object.entries(FIGURES)) await Bun.write(join(root, path), bytes);
+});
+
+afterAll(() => rm(root, { recursive: true, force: true }));
+
+const over = ({ gateway }: MemorySession) => ({ gateway, makeResolver: () => Promise.resolve(createFixtureResolver()), readAccess: readAccessOver(root) });
+
+async function look(session: MemorySession, blockId: string): Promise<LookAtBlockResult> {
+    return (await createLookAtBlockTool(over(session)).execute({ blockId }, sessionContext("t1").ctx))._unsafeUnwrap();
+}
+
+async function chartsToLookAt(session: MemorySession): Promise<string[]> {
+    const result = (await createPreviewReportTool(over(session)).execute({}, sessionContext("t1").ctx))._unsafeUnwrap();
+    if (result.outcome !== "rendered") throw new Error(result.outcome);
+    return result.chartsToLookAt;
+}
+
+describe("the look at a block", () => {
+    it("gives the picture of a chart at the width of the report, and the chart then needs no look until it changes", async () => {
+        const session = memorySession("t1", DRAFT, snapshot);
+        expect(await chartsToLookAt(session)).toEqual(["c"]);
+
+        const result = await look(session, "c");
+        expect(result).toMatchObject({ outcome: "looked", blockId: "c" });
+        const [image, ...rest] = readToolResultImages(result);
+        expect([image?.mediaType, rest.length]).toEqual(["image/png", 0]);
+        expect(imageBox({ mediaType: "image/png", bytes: Buffer.from(image?.base64 ?? "", "base64") })?.widthPx).toBe(900);
+        expect(await chartsToLookAt(session)).toEqual([]);
+
+        session.amend(draft(chart, { kind: "text", id: "prose", content: { prose: "It falls." } }));
+        expect(await chartsToLookAt(session)).toEqual([]);
+        session.amend(draft({ ...chart, orientation: "horizontal" }));
+        expect(await chartsToLookAt(session)).toEqual(["c"]);
+    });
+
+    it("draws an SVG figure to a PNG, and gives a raster figure as it is", async () => {
+        const session = memorySession("t1", DRAFT, snapshot);
+        const [svg] = readToolResultImages(await look(session, "svg"));
+        expect(imageBox({ mediaType: "image/png", bytes: Buffer.from(svg?.base64 ?? "", "base64") })).toEqual({ widthPx: 900, heightPx: 300 });
+        expect(readToolResultImages(await look(session, "webp"))).toEqual([{ mediaType: "image/webp", base64: Buffer.from("WEBP").toString("base64") }]);
+    });
+
+    it("gives the reason for a block with no picture, and for an image that a model does not take", async () => {
+        const session = memorySession("t1", DRAFT, snapshot);
+        expect(await look(session, "prose")).toEqual({ outcome: "no-picture", detail: "no chart block and no figure block of the draft has the id prose" });
+        const scan = await look(session, "scan");
+        expect(scan.outcome === "no-picture" ? scan.detail : scan.outcome).toContain("4000000 bytes");
+    });
+
+    it("gives no picture when the look does not save, thus no look counts in silence", async () => {
+        const session = memorySession("t1", DRAFT, snapshot);
+        session.failWrites();
+        const result = await look(session, "c");
+        expect(result).toEqual({ outcome: "no-picture", detail: "the look did not save: the store is down" });
+        expect(readToolResultImages(result)).toEqual([]);
+    });
+});

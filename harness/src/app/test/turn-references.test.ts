@@ -1,7 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { MAX_REPORT_SELECTION_TEXT_CHARS } from "../../contracts/report-selection.js";
-import { MAX_REFERENCE_TEXT_CHARS, MAX_TURN_REFERENCES, type TurnReference } from "../../contracts/turn-references.js";
+import { MAX_QUOTE_TEXT_CHARS, MAX_REFERENCE_TEXT_CHARS, MAX_TURN_REFERENCES, type TurnReference } from "../../contracts/turn-references.js";
 import { canonicalTurnReferences, formatTurnReferences, sanitizeTurnReferences, TURN_REFERENCES_HEADER } from "../turn-references.js";
 
 describe("sanitizeTurnReferences", () => {
@@ -142,9 +141,9 @@ describe("the quote reference", () => {
         expect(sanitized).toEqual({ ...quote, text: "Caf\u00e9 with [REDACTED: Anthropic API Key]" });
     });
 
-    it("bounds the text at the bound of a selection, and one past it", () => {
-        expect(sanitizeTurnReferences([{ ...quote, text: "a".repeat(MAX_REPORT_SELECTION_TEXT_CHARS) }]).isOk()).toBe(true);
-        expect(sanitizeTurnReferences([{ ...quote, text: "a".repeat(MAX_REPORT_SELECTION_TEXT_CHARS + 1) }])._unsafeUnwrapErr()).toContain("text");
+    it("bounds the text at its bound, and one past it", () => {
+        expect(sanitizeTurnReferences([{ ...quote, text: "a".repeat(MAX_QUOTE_TEXT_CHARS) }]).isOk()).toBe(true);
+        expect(sanitizeTurnReferences([{ ...quote, text: "a".repeat(MAX_QUOTE_TEXT_CHARS + 1) }])._unsafeUnwrapErr()).toContain("text");
     });
 
     it("refuses a text of white space, a control character, and an id outside printable ASCII", () => {

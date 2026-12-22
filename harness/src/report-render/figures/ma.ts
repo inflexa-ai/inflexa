@@ -9,9 +9,7 @@
  *   palette, which is the default of DESeq2, and the gray points draw under them.
  * - A line sits at zero, and the y axis is symmetric around zero.
  *
- * The points come from the composition machinery, thus a table of many thousand genes reads the shared
- * payload. The rule of the split rides the payload as plain data, thus the page splits the rows as the server
- * does.
+ * The points come from the composition machinery.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -63,7 +61,6 @@ function maClassification(rows: readonly ChartRow[], pColumn: string, pTitle: st
             { name: significant, muted: false },
             { name: MA_NULL, muted: true },
         ],
-        rule: { kind: "ma", column: pColumn, cut },
         categoryOf: (x, y, index) => {
             if (x === null || y === null || x <= 0) return undefined;
             const p = toNumber(rows[index]?.[pColumn]);

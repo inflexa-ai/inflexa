@@ -645,7 +645,7 @@ bind mount decouples the two.
 |       +-- logs/                # Execution logs
 |       +-- notebooks/           # Generated notebooks
 +-- reports/{reportId}/          # Report output
-+-- report-sessions/{threadId}/  # The page of a report session
++-- report-sessions/{threadId}/  # The derived files of a report session
 +-- conversation-sessions/{threadId}/  # The scripts of a conversation, and their derived files
 +-- imports/github/<owner>/<repo>@<sha>/  # The copies of a clone (only the clone writes here)
 +-- .sandbox/decision-records/   # The host copy of each decision record, at the path of its copy in a step (no agent writes it)

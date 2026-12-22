@@ -1,12 +1,47 @@
 import { describe, expect, it } from "bun:test";
 
-import type { Block, ChartComposition, ReportDocument } from "../../contracts/report-blocks.js";
+import { ReportDocumentSchema, type Block, type ChartComposition, type ReportDocument } from "../../contracts/report-blocks.js";
 import { parseReference, serializeReference, type DerivationInputReference, type Reference } from "../../contracts/report-reference.js";
 import { valuesMatch } from "../assert-rules.js";
 import { createFixtureResolver } from "../fixture-resolver.js";
 import type { ReferenceResolver, ReportSnapshot } from "../reference-resolver.js";
-import { resolveDocumentReferences, validateReport, type ReportValidation } from "../validate.js";
+import { walkBlocks, type ReportWarning } from "../block-walk.js";
+import { resolveDocumentReferences, type ResolutionFailure } from "../validate.js";
 import { snapshotRows } from "../reference-resolver.js";
+
+type ReportValidation =
+    | { valid: true; warnings: ReportWarning[] }
+    | {
+          valid: false;
+          schemaIssues?: { path: string; message: string }[];
+          duplicateIds?: string[];
+          resolutionFailures?: ResolutionFailure[];
+          warnings: ReportWarning[];
+      };
+
+/** The schema, the walk, and the resolution in one call, thus a test gives a document and reads each refusal of it. */
+async function validateReport(document: unknown, snapshot: ReportSnapshot, resolver: ReferenceResolver): Promise<ReportValidation> {
+    const parsed = ReportDocumentSchema.safeParse(document);
+    if (!parsed.success) {
+        const schemaIssues: { path: string; message: string }[] = parsed.error.issues.map((issue) => ({
+            path: issue.path.map((segment) => String(segment)).join("."),
+            message: issue.message,
+        }));
+        return { valid: false, schemaIssues, warnings: [] };
+    }
+
+    const { repeatedIds, warnings } = walkBlocks(parsed.data.sections);
+    const resolution = await resolveDocumentReferences(parsed.data.sections, snapshot, resolver);
+    const resolutionFailures = resolution.failures;
+
+    if (repeatedIds.length > 0 || resolutionFailures.length > 0) {
+        const failure: ReportValidation = { valid: false, warnings };
+        if (repeatedIds.length > 0) failure.duplicateIds = repeatedIds;
+        if (resolutionFailures.length > 0) failure.resolutionFailures = resolutionFailures;
+        return failure;
+    }
+    return { valid: true, warnings };
+}
 
 /** The one-cell metric document of the grammar rejections, with the extra field that the grammar refuses. */
 function metricDocumentWith(extra: Record<string, unknown>) {

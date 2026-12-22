@@ -5,9 +5,8 @@
 import { describe, expect, it } from "bun:test";
 
 import type { ChartBlock } from "../../../contracts/report-blocks.js";
-import { deriveChartOption, deriveChartRender, type ChartRow, type EchartOption } from "../../chart.js";
-import { TOOLBOX_BAND_PX } from "../../chart-toolbox.js";
-import { CHART_BODY_PX, CHART_EXPORT_SIZES, CHART_INK, CHART_PAGE_TEXT_PX, CHART_PALETTE } from "../../design.js";
+import { deriveChartOption, deriveChart, type ChartRow, type EchartOption } from "../../chart.js";
+import { CHART_BODY_PX, CHART_EXPORT_SIZES, CHART_INK, CHART_PAGE_TEXT_PX, CHART_PALETTE, CHART_CONTROLS_BAND_PX } from "../../design.js";
 import { equalRanges, squareLayout } from "../equal-units.js";
 import { PCA_LABEL_ROWS, SHAPE_SYMBOLS } from "../pca.js";
 import { gridAt, optionArray, optionAt, optionList, optionMaybe, optionNumber, optionOf, seriesOf } from "../../test/options.js";
@@ -183,20 +182,16 @@ describe("the shape on a plain scatter", () => {
         ).toBe('A scatter with a "shape" channel draws x, y, group, and label alone, thus it takes no focus beside the shape.');
     });
 
-    it("keeps a dense scatter with a shape inline, because a page-side build draws no symbol", () => {
+    it("draws one symbol for each shape of a dense scatter", () => {
         const rows: ChartRow[] = Array.from({ length: 6000 }, (_row, index) => ({ PC1: index / 7, PC2: (index % 97) / 3, type: index % 2 === 0 ? "a" : "b" }));
-        const render = deriveChartRender(block("scatter", { x: "PC1", y: "PC2", shape: "type" }), rows, ["PC1", "PC2", "type"], {
-            key: "p1",
-            columns: ["PC1", "PC2", "type"],
-        })._unsafeUnwrap();
-        expect(render.readsPayload).toBe(false);
+        const render = deriveChart(block("scatter", { x: "PC1", y: "PC2", shape: "type" }), rows, ["PC1", "PC2", "type"])._unsafeUnwrap();
         expect(seriesOf(render.option).map((entry) => entry.symbol)).toEqual([SHAPE_SYMBOLS[0], SHAPE_SYMBOLS[1]]);
     });
 });
 
 describe("the layout of one unit", () => {
     it("states the width of the square block at the page body, thus the card centers the block", () => {
-        const render = deriveChartRender(block("pca", PCA_ENCODING), PASILLA, undefined, { key: "p1", columns: [] })._unsafeUnwrap();
+        const render = deriveChart(block("pca", PCA_ENCODING), PASILLA, undefined)._unsafeUnwrap();
         const rules = optionArray(render.option, "media").filter((rule) => asObj(rule.query).maxWidth === undefined);
         const fitting = rules.filter((rule) => {
             const minHeight = asObj(rule.query).minHeight;
@@ -222,12 +217,12 @@ describe("the layout of one unit", () => {
         const grids = layout.grid;
         // The top margin of a page square is the band of the toolbox at least.
         expect(grids.map((grid) => [grid.left, grid.top])).toEqual([
-            [10, TOOLBOX_BAND_PX],
-            [146, TOOLBOX_BAND_PX],
-            [282, TOOLBOX_BAND_PX],
-            [10, TOOLBOX_BAND_PX + 136],
+            [10, CHART_CONTROLS_BAND_PX],
+            [146, CHART_CONTROLS_BAND_PX],
+            [282, CHART_CONTROLS_BAND_PX],
+            [10, CHART_CONTROLS_BAND_PX + 136],
         ]);
-        expect(layout.legend).toEqual({ left: 418, top: TOOLBOX_BAND_PX });
+        expect(layout.legend).toEqual({ left: 418, top: CHART_CONTROLS_BAND_PX });
     });
 
     it("places a bottom legend band under the squares, and the band takes its lines from the entry widths", () => {
@@ -241,7 +236,7 @@ describe("the layout of one unit", () => {
         });
         const grid = layout.grid[0];
         if (grid === undefined) throw new Error("the one-panel layout holds no grid");
-        expect(layout.legend).toEqual({ left: 50, top: TOOLBOX_BAND_PX + optionNumber(grid.height) + 40, width: grid.width, orient: "horizontal" });
+        expect(layout.legend).toEqual({ left: 50, top: CHART_CONTROLS_BAND_PX + optionNumber(grid.height) + 40, width: grid.width, orient: "horizontal" });
         // The smallest square is 120 pixels, and the two entries take one line each at that width.
         const media = layout.media[0];
         const rule = media === undefined ? undefined : optionMaybe(media, "option");

@@ -7,12 +7,11 @@ import { textOf } from "../../lib/unknown-text.js";
 import { describe, expect, it } from "bun:test";
 
 import type { ChartBlock, ChartComposition } from "../../contracts/report-blocks.js";
-import { deriveChartOption, deriveChartRender, type ChartRow, type EchartOption } from "../chart.js";
+import { deriveChartOption, deriveChart, type ChartRow, type EchartOption } from "../chart.js";
 import { INTERVAL_RENDERER, OUTLINE_RENDERER, VIOLIN_GRID_POINTS } from "../chart-renderers.js";
-import { CHART_BODY_PX, CHART_INLINE_OPTION_BOUND, DIVERGING_RAMP, FACET_ROW_PX, FOCUS_CHART_COLOR, MUTED_CHART_COLOR, SEQUENTIAL_RAMP } from "../design.js";
-import { CHART_SERIES_BUILDER } from "../page.js";
+import { CHART_BODY_PX, DIVERGING_RAMP, FACET_ROW_PX, FOCUS_CHART_COLOR, MUTED_CHART_COLOR, SEQUENTIAL_RAMP } from "../design.js";
 import type { RenderProblem } from "../types.js";
-import { chartSourceOf, optionList, optionNumbers, optionOf, pageCall } from "./options.js";
+import { optionList, optionNumbers, optionOf } from "./options.js";
 
 type Encoding = NonNullable<ChartBlock["encoding"]>;
 type ChartType = NonNullable<ChartBlock["chartType"]>;
@@ -201,46 +200,6 @@ describe("the continuous color and the size", () => {
     });
 });
 
-describe("the payload of a dense colored scatter", () => {
-    const COLUMNS = ["cell", "umap1", "umap2", "expr", "lfc", "depth"];
-    const target = { key: "c1", columns: COLUMNS };
-
-    /** The page twin of the series build. */
-    const seriesDataOnThePage = pageCall(CHART_SERIES_BUILDER, "reportSeriesData");
-
-    it("names the color and the size columns in the descriptor, and the page builds the four-member items", () => {
-        const rows = embedding(9000);
-        const block = quick("scatter", { x: "umap1", y: "umap2", color: "expr", size: "depth" });
-        const render = deriveChartRender(block, rows, COLUMNS, target)._unsafeUnwrap();
-
-        expect(JSON.stringify(derive(block, rows, COLUMNS)).length).toBeGreaterThan(CHART_INLINE_OPTION_BOUND);
-        expect(render.readsPayload).toBe(true);
-        const source = chartSourceOf(render.option);
-        const firstSource = source.series[0];
-        if (firstSource === undefined) throw new Error("the render named no series source");
-        expect(firstSource.color).toEqual({ column: 3 });
-        expect(firstSource.size).toEqual({ column: 5 });
-
-        // The page reads the decoded rows, and it builds the same items as the inline derivation.
-        const page = optionList(seriesDataOnThePage({ columns: COLUMNS, rows }, firstSource, undefined));
-        const inline = asArr(firstSeries(derive(block, rows, COLUMNS)).data);
-        expect(page.length).toBe(9000);
-        expect(page[1]).toEqual([0.1, 0.1, 0.5, 11]);
-        expect(JSON.stringify(page)).toBe(JSON.stringify(inline));
-    });
-
-    it("drops a row whose color cell is not numeric on the page too", () => {
-        const rows = embedding(9000).map((row, index) => (index === 1 ? { ...row, expr: "NA" } : row));
-        const block = quick("scatter", { x: "umap1", y: "umap2", color: "expr" });
-        const source = chartSourceOf(deriveChartRender(block, rows, COLUMNS, target)._unsafeUnwrap().option);
-        const firstSource = source.series[0];
-        if (firstSource === undefined) throw new Error("the render named no series source");
-        const page = optionList(seriesDataOnThePage({ columns: COLUMNS, rows }, firstSource, undefined));
-        expect(JSON.stringify(page)).toBe(JSON.stringify(asArr(firstSeries(derive(block, rows, COLUMNS)).data)));
-        expect(page.length).toBe(8999);
-    });
-});
-
 describe("the interval", () => {
     const forest: ChartRow[] = [
         { study: "A", hr: 0.8, lo: 0.6, hi: 1.1 },
@@ -329,20 +288,6 @@ describe("the interval", () => {
 
     it("refuses an interval on a line", () => {
         expect(refusal(quick("line", { x: "t", y: "v", low: "lo", high: "hi" }), [{ t: 1, v: 2, lo: 1, hi: 3 }]).detail).toContain("line");
-    });
-
-    it("keeps a dense interval scatter inline, and each interval draws", () => {
-        const rows: ChartRow[] = [];
-        for (let index = 0; index < 5000; index += 1) {
-            rows.push({ x: index, y: index % 50, lo: (index % 50) - 1, hi: (index % 50) + 1 });
-        }
-        const block = quick("scatter", { x: "x", y: "y", low: "lo", high: "hi" });
-        const render = deriveChartRender(block, rows, ["x", "y", "lo", "hi"], { key: "c1", columns: ["x", "y", "lo", "hi"] })._unsafeUnwrap();
-        expect(JSON.stringify(render.option).length).toBeGreaterThan(CHART_INLINE_OPTION_BOUND);
-        expect(render.readsPayload).toBe(false);
-        expect(asArr(firstInterval(render.option).data).length).toBe(5000);
-        // One drawn series, thus the legend shows nothing, and the interval shows no orphan entry.
-        expect(render.option.legend).toEqual({ show: false });
     });
 });
 
@@ -703,23 +648,8 @@ describe("the facet", () => {
         expect(refusal(quick("pie", { group: "sample", value: "y", facet: "sample" }), facetRows(2)).detail).toContain("pie");
     });
 
-    it("keeps its rows inline past the bound", () => {
-        const rows: ChartRow[] = [];
-        for (let index = 0; index < 8000; index += 1) rows.push({ x: index, y: index % 97, sample: index % 2 === 0 ? "a" : "b" });
-        const render = deriveChartRender(quick("scatter", { x: "x", y: "y", facet: "sample" }), rows, ["x", "y", "sample"], {
-            key: "c1",
-            columns: ["x", "y", "sample"],
-        })._unsafeUnwrap();
-        expect(render.readsPayload).toBe(false);
-        expect(render.bodyPx).toBe(CHART_BODY_PX);
-        expect(asArr(firstSeries(render.option).data).length).toBe(4000);
-    });
-
     it("grows the chart body one row of height for each further row of facet panels", () => {
-        const render = deriveChartRender(quick("scatter", { x: "x", y: "y", facet: "sample" }), facetRows(7), undefined, {
-            key: "c1",
-            columns: [],
-        })._unsafeUnwrap();
+        const render = deriveChart(quick("scatter", { x: "x", y: "y", facet: "sample" }), facetRows(7), undefined)._unsafeUnwrap();
         expect(render.bodyPx).toBe(CHART_BODY_PX + 2 * FACET_ROW_PX);
     });
 });
@@ -758,9 +688,9 @@ describe("the report chart carries no toolbox", () => {
             ],
         });
         expect(asObj(asObj(option.xAxis).axisLabel).interval).toBe(0);
-        const render = deriveChartRender(quick("bar", { x: "k", y: "v", group: "g" }), rows, undefined, { key: "c1", columns: [] })._unsafeUnwrap();
+        const render = deriveChart(quick("bar", { x: "k", y: "v", group: "g" }), rows, undefined)._unsafeUnwrap();
         expect(render.option.toolbox).toBeUndefined();
-        expect(render.inline.toolbox).toBeUndefined();
+        expect(render.option.toolbox).toBeUndefined();
     });
 });
 
@@ -876,22 +806,11 @@ describe("the number-like categories", () => {
         expect(barPairs(plain).map((pair) => asArr(pair)[1])).toEqual(["0", "6", "24"]);
     });
 
-    it("gives the text of a category that the table types as a number, and keeps such a dense bar inline", () => {
+    it("gives the text of a category that the table types as a number", () => {
         const typed: ChartRow[] = clusters.map((row) => ({ ...row, cluster: Number(row.cluster) }));
         const option = derive(quick("bar", { x: "cluster", y: "n", label: "cluster" }), typed);
         expect(barPairs(option).map((pair) => asArr(pair)[0])).toEqual(["0", "6", "24"]);
         expect(barPairs(derive(quick("bar", { x: "cluster", y: "n" }), typed)).map((pair) => asArr(pair)[0])).toEqual(["0", "6", "24"]);
-
-        const block = composed({ series: [{ form: "bar", encoding: { x: "k", y: "v" } }] });
-        const columns = ["k", "v"];
-        const dense: ChartRow[] = [];
-        for (let index = 0; index < 6000; index += 1) dense.push({ k: String(index), v: index + 0.123456 });
-        // The page reads the payload cell as it is. A text cell reads as its text there too, and a number cell does not.
-        expect(deriveChartRender(block, dense, columns, { key: "c1", columns })._unsafeUnwrap().readsPayload).toBe(true);
-        const numbers = dense.map((row) => ({ ...row, k: Number(row.k) }));
-        const render = deriveChartRender(block, numbers, columns, { key: "c1", columns })._unsafeUnwrap();
-        expect(JSON.stringify(render.option).length).toBeGreaterThan(CHART_INLINE_OPTION_BOUND);
-        expect(render.readsPayload).toBe(false);
     });
 
     it("draws a column that declares the category meaning on a category axis, and sorts it by an order", () => {
@@ -1186,15 +1105,5 @@ describe("a line over the ordered axis of an earlier series", () => {
         const option = derive(block, rows);
         expect(asObj(option.xAxis).data).toEqual(["B", "C", "A"]);
         expect(xCells(secondSeries(option))).toEqual(["B", "C", "A"]);
-    });
-
-    it("keeps its rows inline past the bound, because the page build sorts a line by its cells", () => {
-        const rows: ChartRow[] = [];
-        for (let index = 0; index < 6000; index += 1) rows.push({ k: `c${index}`, v: index + 0.123456, w: index + 0.654321, rank: 6000 - index });
-        const columns = ["k", "v", "w", "rank"];
-        const render = deriveChartRender(block, rows, columns, { key: "c1", columns })._unsafeUnwrap();
-        expect(JSON.stringify(render.option).length).toBeGreaterThan(CHART_INLINE_OPTION_BOUND);
-        expect(render.readsPayload).toBe(false);
-        expect(xCells(secondSeries(render.option)).slice(0, 3)).toEqual(["c5999", "c5998", "c5997"]);
     });
 });

@@ -12,8 +12,8 @@
  * a continuous scale: a zero draws in a light gray ground, the scale clips at the 99th percentile, and the high
  * values draw on top. A `facet` splits the cells into panels of one shared range.
  *
- * The points build through the composition machinery, thus a dense table reads the shared payload of its
- * artifact. The names of the categories draw as a small series after the points, and it keeps its rows inline.
+ * The points build through the composition machinery. The names of the categories draw as a small
+ * series after the points.
  */
 
 import { err, ok, type Result } from "neverthrow";

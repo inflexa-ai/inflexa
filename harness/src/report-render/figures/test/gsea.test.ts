@@ -6,16 +6,14 @@
 
 import { textOf } from "../../../lib/unknown-text.js";
 import { describe, expect, it } from "bun:test";
-import * as echarts from "echarts";
 
 import type { ChartBlock } from "../../../contracts/report-blocks.js";
 import { deriveChartOption, type ChartInputs, type ChartOpts, type ChartRow, type EchartOption } from "../../chart.js";
-import { chartSvgAssets } from "../../chart-export.js";
 import { CHART_PALETTE, GUIDE_LINE_COLOR, MUTED_CHART_COLOR, SCATTER_CROWD_ROWS } from "../../design.js";
 import { statisticText } from "../common.js";
 import { GSEA_FIGURE, GSEA_STRIDE_TARGET } from "../gsea.js";
 import { FIGURE_MODULES } from "../index.js";
-import { optionArray, optionAt, optionList, optionNumber, optionNumbers, optionOf, optionsOf } from "../../test/options.js";
+import { columnSvgs, optionArray, optionAt, optionList, optionNumber, optionNumbers, optionOf, optionsOf } from "../../test/options.js";
 
 type Encoding = NonNullable<ChartBlock["encoding"]>;
 
@@ -326,9 +324,9 @@ describe("the gsea figure", () => {
         const option = derive(rows);
         const coordinates = list(option, "series").reduce((sum, series) => sum + drawn(series).length, 0);
         expect(coordinates).toBeLessThan(SCATTER_CROWD_ROWS);
-        const svgs = chartSvgAssets(echarts, "g1", option)._unsafeUnwrap();
+        const svgs = columnSvgs(option);
         expect(svgs).toBeDefined();
-        expect(svgs?.single.bytes).toContain("Rank in ordered dataset");
+        expect(svgs.single).toContain("Rank in ordered dataset");
     });
 
     it("derives the same option for the same rows", () => {

@@ -1,6 +1,6 @@
 /**
- * The confinement of a host read below a root: one rule for an open and a listing, selected by the platform at the
- * start of the process.
+ * The confinement of a host read and of a host write below a root: one rule for an open and a listing, selected by the
+ * platform at the start of the process.
  *
  * Node gives no `openat2` and no path of a descriptor. Thus each rule checks the open descriptor itself, not a path
  * before the open, and a script that swaps a directory for a symlink between a check and an open cannot move a byte
@@ -20,13 +20,16 @@
  *   check before the open, and its read access logs a warning at its start.
  * - Another platform keeps the check of the real path before the open.
  *
+ * A write opens by the same rule. The open makes an absent file, and it truncates nothing: the bytes of a file change only
+ * after the proof. Thus a swap can leave an empty file in the other directory, and it changes no file there.
+ *
  * Each open is non-blocking, thus a named pipe does not block it, and `fstat` gives `not_found` unless the descriptor
  * has the type that the caller asks for.
  */
 
 import { constants as fsConstants, type Dirent, type Stats } from "node:fs";
 import { lstat, open, readdir, readlink, realpath, type FileHandle } from "node:fs/promises";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { win32 as winPath } from "node:path";
 
 import { err, ok, ResultAsync, type Result } from "neverthrow";
@@ -92,16 +95,24 @@ function typeFits(stats: Stats, kind: ConfinedKind): boolean {
  * No `O_DIRECTORY`: Linux gives `ENOTDIR` for it on a symlink, which would read as an absent path, and `fstat` checks
  * the type after the open on each rule.
  */
-function openFlags(rule: ConfinementRule): number {
-    const base = fsConstants.O_RDONLY | fsConstants.O_NONBLOCK;
+function openFlags(rule: ConfinementRule, access: Access): number {
+    const base = fsConstants.O_NONBLOCK | (access === "read" ? fsConstants.O_RDONLY : fsConstants.O_WRONLY | fsConstants.O_CREAT);
     if (rule === "darwin") return base | O_NOFOLLOW_ANY;
     return rule === "win32" ? base : base | fsConstants.O_NOFOLLOW;
 }
 
+type Access = "read" | "write";
+
 type Opened = { readonly kind: "ok"; readonly handle: FileHandle; readonly realPath: string } | typeof OUT_OF_SCOPE | typeof NOT_FOUND;
 
 /** Open `relative` below `root` by the rule, and prove that the descriptor is inside the real root. */
-async function openConfined(root: string, relative: string, rule: ConfinementRule, descriptorPath: DescriptorPath): Promise<Result<Opened, FsError>> {
+async function openConfined(
+    root: string,
+    relative: string,
+    rule: ConfinementRule,
+    descriptorPath: DescriptorPath,
+    access: Access = "read",
+): Promise<Result<Opened, FsError>> {
     if (!isBelow(relative)) return ok(OUT_OF_SCOPE);
     let realRoot: string;
     try {
@@ -110,16 +121,17 @@ async function openConfined(root: string, relative: string, rule: ConfinementRul
         return isAbsent(cause) ? ok(NOT_FOUND) : err(readFailed("confined.realRoot", root, cause));
     }
     const target = relative === "" ? realRoot : join(realRoot, relative);
-    if (rule === "realpath" || rule === "win32") {
+    // Linux proves a descriptor after the open, and the open of a write can make the file. Thus a write checks the path too.
+    if (rule === "realpath" || rule === "win32" || (rule === "linux" && access === "write")) {
         try {
-            if (!within(realRoot, await realpath(target))) return ok(OUT_OF_SCOPE);
+            if (!within(realRoot, await realPathOf(target, access))) return ok(OUT_OF_SCOPE);
         } catch (cause) {
             return isAbsent(cause) ? ok(NOT_FOUND) : err(readFailed("confined.realPath", target, cause));
         }
     }
     let handle: FileHandle;
     try {
-        handle = await open(target, openFlags(rule));
+        handle = await open(target, openFlags(rule, access), 0o644);
     } catch (cause) {
         if (errnoOf(cause) === "ELOOP") return ok(OUT_OF_SCOPE);
         if (isAbsent(cause)) return ok(NOT_FOUND);
@@ -178,6 +190,44 @@ export function openBelow<T>(
                 return ok({ kind: "ok", value: await use({ handle, realPath, stats }) });
             } catch (cause) {
                 return err(readFailed("confined.use", realPath, cause));
+            } finally {
+                await handle.close();
+            }
+        })(),
+    );
+}
+
+/** The real path of a target. A write can make its file, thus an absent file reads as its directory. */
+async function realPathOf(target: string, access: Access): Promise<string> {
+    try {
+        return await realpath(target);
+    } catch (cause) {
+        if (access === "read" || !isAbsent(cause)) throw cause;
+        return realpath(dirname(target));
+    }
+}
+
+/** Write `data` as the whole content of the file `relative` below `root` by the confinement rule. Its directory must exist. */
+export function writeBelow(
+    root: string,
+    relative: string,
+    data: string | Uint8Array,
+    rule: ConfinementRule = CONFINEMENT_RULE,
+    descriptorPath: DescriptorPath = win32DescriptorPath,
+): ResultAsync<ConfinedOutcome<void>, FsError> {
+    return new ResultAsync(
+        (async (): Promise<Result<ConfinedOutcome<void>, FsError>> => {
+            const opened = await openConfined(root, relative, rule, descriptorPath, "write");
+            if (opened.isErr()) return err(opened.error);
+            if (opened.value.kind !== "ok") return ok(opened.value);
+            const { handle, realPath } = opened.value;
+            try {
+                if (!(await handle.stat()).isFile()) return ok(NOT_FOUND);
+                await handle.truncate(0);
+                await handle.writeFile(data);
+                return ok({ kind: "ok", value: undefined });
+            } catch (cause) {
+                return err({ type: "write_failed", op: "confined.write", path: realPath, cause });
             } finally {
                 await handle.close();
             }

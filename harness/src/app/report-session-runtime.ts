@@ -33,6 +33,7 @@
  * recomputable from the row.
  */
 
+import type { Result } from "neverthrow";
 import type { Pool } from "pg";
 
 import { createNoopLogger } from "../lib/console-logger.js";
@@ -52,12 +53,10 @@ import {
 } from "../state/report-session-state.js";
 import type {
     ReportSessionStateGateway,
-    SeenStampResult,
     LandingCall,
     SessionStateLoad,
     SessionStatePersist,
     SessionStateToken,
-    StampResult,
 } from "../tools/report-authoring/authoring-tools.js";
 import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
 
@@ -109,6 +108,8 @@ export type ReportSessionRuntime = {
      * derivation, and the gateway load serves each record as a member of the snapshot.
      */
     readonly derivations: Pick<ReportSessionStateStore, "appendDerivation">;
+    /** The stored state for the reads of a host. */
+    readonly state: Pick<ReportSessionStateStore, "readDraft" | "readState">;
     ensureSessionState(threadId: string): Promise<EnsureSessionStateResult>;
 };
 
@@ -127,7 +128,7 @@ export type ReportSessionRuntime = {
  * such record exists: the derivation tool refuses an output name that the served membership already holds,
  * and the output path of a derivation sits under the session directory, which the pin never reaches.
  */
-function serveMembership(snapshot: ReportSnapshot, derivations: readonly DerivationRecord[]): ReportSnapshot {
+export function serveMembership(snapshot: ReportSnapshot, derivations: readonly DerivationRecord[]): ReportSnapshot {
     if (derivations.length === 0) {
         return snapshot;
     }
@@ -242,9 +243,16 @@ export function createReportSessionRuntime(deps: ReportSessionRuntimeDeps): Repo
             state: { document: state.document ?? EMPTY_DRAFT, snapshot: serveMembership(state.snapshot, state.derivations) },
             analysisId: state.analysisId,
             token: state.document,
-            seenDocumentHash: state.seenDocumentHash,
+            seenCharts: state.seenCharts,
+            renderedHash: state.renderedDocumentHash,
             derivations: state.derivations,
         };
+    }
+
+    function stampOf<T extends string>(threadId: string, message: string, result: Result<T, DbError>): { outcome: T } | { outcome: "failed"; detail: string } {
+        if (result.isOk()) return { outcome: result.value };
+        log.error(message, { threadId, ...log.errorFields(result.error.cause) });
+        return { outcome: "failed", detail: describeDbError(result.error) };
     }
 
     const gateway: ReportSessionStateGateway = {
@@ -294,38 +302,11 @@ export function createReportSessionRuntime(deps: ReportSessionRuntimeDeps): Repo
                     return { outcome: "failed", detail: "no report session state row exists to persist the document" };
             }
         },
-        async stampRendered(threadId: string, hash: string): Promise<StampResult> {
-            const result = await store.stampRendered(threadId, hash);
-            return result.match(
-                (outcome): StampResult => (outcome === "stamped" ? { outcome: "stamped" } : { outcome: "absent" }),
-                (error): StampResult => {
-                    log.error("the rendered-hash stamp failed", { threadId, ...log.errorFields(error.cause) });
-                    return { outcome: "failed", detail: describeDbError(error) };
-                },
-            );
-        },
-        async stampSeen(threadId: string): Promise<SeenStampResult> {
-            const result = await store.stampSeen(threadId);
-            return result.match(
-                (outcome): SeenStampResult => {
-                    switch (outcome) {
-                        case "stamped":
-                            return { outcome: "stamped" };
-                        case "no-rendered":
-                            // The row holds no rendered hash, thus no preview stamped one and the copy found
-                            // none. The eyes direct a new preview from this arm.
-                            return { outcome: "no-rendered" };
-                        case "absent":
-                            return { outcome: "absent" };
-                    }
-                },
-                (error): SeenStampResult => {
-                    log.error("the seen-hash stamp failed", { threadId, ...log.errorFields(error.cause) });
-                    return { outcome: "failed", detail: describeDbError(error) };
-                },
-            );
-        },
+        saveRenderedView: async (threadId, rendered, expected) =>
+            stampOf(threadId, "the save of the rendered view failed", await store.saveRenderedView(threadId, rendered, expected)),
+        stampSeenChart: async (threadId, blockId, hash) =>
+            stampOf(threadId, "the stamp of a seen chart failed", await store.stampSeenChart(threadId, blockId, hash)),
     };
 
-    return { gateway, derivations: store, ensureSessionState };
+    return { gateway, derivations: store, state: store, ensureSessionState };
 }

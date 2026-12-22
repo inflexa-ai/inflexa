@@ -1,8 +1,8 @@
 /**
- * The SVG export of one chart: the server-side render of the chart runtime at a journal column width.
+ * The still SVG of one chart: the server-side render of the chart runtime at one export size.
  *
- * The export renders the option of the page with every row inline, in the print theme, through the same
- * named renderers as the page. Thus the chart that a reader sees is the chart that the paper gets.
+ * The render draws the option of the report view in the theme of the size, through the same named renderers
+ * as each client. Thus the chart that a reader sees is the chart that a file gets.
  *
  * The bytes are a pure function of the option. The chart runtime numbers its instances and its style
  * classes with counters of the whole process, thus two renders of one option differ in those tokens alone.
@@ -11,28 +11,17 @@
 
 import { errorMessageOf } from "../lib/thrown.js";
 import { textOf } from "../lib/unknown-text.js";
-import { createHash } from "node:crypto";
 
 import type * as Echarts from "echarts";
 import { err, ok, type Result } from "neverthrow";
+import { z } from "zod";
 
 import type { EchartOption } from "./chart.js";
-import { exportOption, OUTLINE_RENDERER, registerChartRenderers, type RenderApi } from "./chart-renderers.js";
+import { drawableOption, registerChartParts } from "./chart-draw.js";
+import { exportOption, OUTLINE_RENDERER } from "./chart-renderers.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
-import {
-    CHART_BODY_PX,
-    CHART_EXPORT_SIZES,
-    CHART_PRINT_THEME_NAME,
-    CHART_PRINT_TEXT_PX,
-    chartTheme,
-    exportSizeFor,
-    SCATTER_CROWD_ROWS,
-    type ChartExportSize,
-} from "./design.js";
-import { millimeterRoot } from "./hybrid-svg.js";
-import type { DataAsset } from "./table-data.js";
-import type { RenderProblem } from "./types.js";
+import type { ChartExportSize } from "./design.js";
 
 /** One instance token of the chart runtime: a class, a clip path, or a gradient, for example `zr1-cls-2`. */
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the chart-runtime token grammar (zr<digits>-<family>-<n>); the renumbering rewrites exactly these tokens and nothing else.
@@ -45,9 +34,6 @@ const INSTANCE_TOKEN = /zr\d+-[a-z]+-?\d+/g;
  */
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the three attribute and reference places carry the tokens; the alternation bounds the rewrite to them.
 const TOKEN_PLACES = /\s(?:id|class)="[^"]*"|url\(#[^)]*\)|<style[^>]*>[\s\S]*?<\/style>/g;
-
-/** The count of hash characters in an asset name. It matches the name of a table asset. */
-const HASH_CHARS = 12;
 
 /** The module of the chart runtime. The SVG export draws with it on the server. */
 export type ChartRuntime = typeof Echarts;
@@ -63,47 +49,13 @@ export function loadChartRuntime(): Promise<ChartRuntime> {
     return import("echarts");
 }
 
-/** The two SVG files of one chart: the single journal column and the double journal column. */
-export type ChartSvgs = {
-    readonly single: DataAsset;
-    readonly double: DataAsset;
-};
-
-/** One pair of pixel numbers, as the renderer API reads it from the coordinate of the chart runtime. */
-function pixelPair(values: readonly number[] | number): [number, number] {
-    if (typeof values === "number") return [values, values];
-    return [values[0] ?? Number.NaN, values[1] ?? Number.NaN];
-}
-
 /**
- * The part of the chart runtime API that a renderer reads, taken from the API of the runtime.
+ * Render one option to SVG text at one export size.
  *
- * The runtime types each item dimension as its parsed value, and the derivation writes numbers alone,
- * thus the number and text conversions read the same values that the raw API gives.
- */
-export function rendererApi(api: Echarts.CustomSeriesRenderItemAPI): RenderApi {
-    return {
-        value: (dimension) => Number(api.value(dimension)),
-        coord: (point) => pixelPair(api.coord(point)),
-        size: (delta) => pixelPair(api.size?.(delta) ?? []),
-        visual: (name) => textOf(api.visual(name)),
-    };
-}
-
-/**
- * Render one option to SVG text at one column size.
- *
- * The export registers the print theme and each named renderer before it draws, and each registration of
- * one name gives the same theme or the same function. The chart runtime is code outside the harness, thus its
- * throw becomes the message of an `err`. The instance is disposed in every case, thus no render leaves a timer
- * behind.
+ * The chart runtime is code outside the harness, thus its throw becomes the message of an `err`. The instance is
+ * disposed in every case, thus no render leaves a timer behind.
  */
 export function renderChartSvg(echarts: ChartRuntime, option: EchartOption, size: ChartExportSize): Result<string, string> {
-    echarts.registerTheme(CHART_PRINT_THEME_NAME, chartTheme(CHART_PRINT_TEXT_PX));
-    registerChartRenderers({
-        registerCustomSeries: (name, render) =>
-            echarts.registerCustomSeries(name, (params, api) => render({ itemPayload: params.itemPayload }, rendererApi(api))),
-    });
     let chart: Echarts.ECharts | undefined;
     // The axis jitter of the chart runtime places a point that finds no free place with `Math.random`. The
     // render below runs to its end in one synchronous call, thus the seeded sequence serves this render alone,
@@ -111,8 +63,7 @@ export function renderChartSvg(echarts: ChartRuntime, option: EchartOption, size
     const random = Math.random;
     Math.random = seededRandom(EXPORT_RANDOM_SEED);
     try {
-        chart = echarts.init(null, CHART_PRINT_THEME_NAME, { renderer: "svg", ssr: true, width: size.widthPx, height: size.heightPx });
-        chart.setOption(exportOption(option, CHART_PRINT_TEXT_PX, size.widthPx, size.heightPx));
+        chart = drawnChart(echarts, exportOption(option, size.textPx, size.widthPx, size.heightPx), size);
         return ok(finishedSvg(chart.renderToSVGString(), size));
     } catch (cause) {
         return err(errorMessageOf(cause) ?? textOf(cause));
@@ -120,6 +71,120 @@ export function renderChartSvg(echarts: ChartRuntime, option: EchartOption, size
         Math.random = random;
         chart?.dispose();
     }
+}
+
+/** One laid-out instance of the chart runtime with no document, in the theme of the size. The caller disposes it. */
+function drawnChart(echarts: ChartRuntime, option: EchartOption, size: ChartExportSize): Echarts.ECharts {
+    registerChartParts(echarts);
+    const chart = echarts.init(null, size.theme, { renderer: "svg", ssr: true, width: size.widthPx, height: size.heightPx });
+    try {
+        chart.setOption(drawableOption(option));
+        return chart;
+    } catch (cause) {
+        chart.dispose();
+        throw cause;
+    }
+}
+
+/**
+ * The option with each point layer cut to one point for each pixel of the export box.
+ *
+ * A dense scatter draws in the large mode of the runtime: one path of all its points, filled one time, thus a pixel
+ * that many points cover reads the same as a pixel that one point covers. The cut keeps the first point of each
+ * pixel, and the points at the extremes of each axis, thus the axes keep their range. A point that the runtime
+ * places at no pixel stays. The cut reads the layout of the runtime, thus it is a pure function of the option and
+ * the size.
+ */
+export function thinPointLayers(echarts: ChartRuntime, option: EchartOption, size: ChartExportSize): Result<EchartOption, string> {
+    const series = option.series;
+    if (!Array.isArray(series)) return ok(option);
+    let chart: Echarts.ECharts | undefined;
+    try {
+        const exported = exportOption(option, size.textPx, size.widthPx, size.heightPx);
+        const layout = drawnChart(echarts, exported, size);
+        chart = layout;
+        // The export keeps each series object that it does not replace, thus the index of an entry in the export is its layout index.
+        const laidOut = isUnknownArray(exported.series) ? exported.series : [];
+        const thinned = series.map((entry: unknown) => {
+            const seriesIndex = laidOut.indexOf(entry);
+            if (seriesIndex < 0 || !isPointLayer(entry)) return entry;
+            return thinnedSeries(entry, (value) => layout.convertToPixel({ seriesIndex }, value));
+        });
+        return ok({ ...option, series: thinned });
+    } catch (cause) {
+        return err(errorMessageOf(cause) ?? textOf(cause));
+    } finally {
+        chart?.dispose();
+    }
+}
+
+/**
+ * True when one series draws a point for each row: a `scatter` whose symbol draws and which shows no series
+ * label. A scatter of size zero, or one with a shown label, carries names, and each name stays.
+ */
+function isPointLayer(series: unknown): boolean {
+    const fields = parseUnknownRecord(series);
+    if (fields === undefined) return false;
+    if (fields.type !== "scatter" || fields.symbolSize === 0 || fields.symbol === "none") return false;
+    return parseUnknownRecord(fields.label)?.show !== true;
+}
+
+/** One series of a point layer with the first point of each pixel and the points at the extremes of each axis. */
+function thinnedSeries(entry: unknown, pixelOf: (value: Coordinate[]) => number | number[]): unknown {
+    const fields = parseUnknownRecord(entry);
+    if (fields === undefined || !isUnknownArray(fields.data)) return entry;
+    const values = fields.data.map(pointValue);
+    const kept = extremeIndexes(values);
+    const pixels = new Set<string>();
+    for (const [index, value] of values.entries()) {
+        const pixel = value === undefined ? undefined : pointPixel(pixelOf(value));
+        if (pixel === undefined) {
+            kept.add(index);
+        } else if (!pixels.has(pixel)) {
+            pixels.add(pixel);
+            kept.add(index);
+        }
+    }
+    return { ...fields, data: fields.data.filter((_item, index) => kept.has(index)) };
+}
+
+/** One coordinate of a scatter item: a finite number on a value axis, or the name of a category. */
+const CoordinateSchema = z.union([z.string(), z.number()]);
+type Coordinate = z.infer<typeof CoordinateSchema>;
+const PointSchema = z.tuple([CoordinateSchema, CoordinateSchema]);
+
+/** The leading coordinate pair of one scatter item, or `undefined` for an item that holds no such pair. A member after the pair stays out of the layout. */
+function pointValue(item: unknown): Coordinate[] | undefined {
+    const value = parseUnknownRecord(item)?.value ?? item;
+    if (!isUnknownArray(value)) return undefined;
+    const parsed = PointSchema.safeParse(value.slice(0, 2));
+    return parsed.success ? parsed.data : undefined;
+}
+
+/** The key of the pixel of one laid-out point, or `undefined` when the runtime placed it at no pixel. */
+function pointPixel(pixel: number | number[]): string | undefined {
+    if (!Array.isArray(pixel)) return undefined;
+    const [x, y] = pixel;
+    if (x === undefined || y === undefined || !Number.isFinite(x) || !Number.isFinite(y)) return undefined;
+    return `${String(Math.floor(x))}:${String(Math.floor(y))}`;
+}
+
+/** The index of the least and the greatest point on each value axis. A category axis keeps each name in its own pixel. */
+function extremeIndexes(values: readonly (Coordinate[] | undefined)[]): Set<number> {
+    const extremes = new Set<number>();
+    for (const axis of [0, 1]) {
+        let least: { index: number; value: number } | undefined;
+        let greatest: { index: number; value: number } | undefined;
+        for (const [index, value] of values.entries()) {
+            const coordinate = value?.[axis];
+            if (typeof coordinate !== "number") continue;
+            if (least === undefined || coordinate < least.value) least = { index, value: coordinate };
+            if (greatest === undefined || coordinate > greatest.value) greatest = { index, value: coordinate };
+        }
+        if (least !== undefined) extremes.add(least.index);
+        if (greatest !== undefined) extremes.add(greatest.index);
+    }
+    return extremes;
 }
 
 /** The seed of the sequence that stands for `Math.random` during one export. Any fixed value serves. */
@@ -138,6 +203,15 @@ function seededRandom(seed: number): () => number {
         t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
         return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
+}
+
+/**
+ * The SVG text with its root at the millimeter size. The view box keeps the pixel space, thus a vector editor
+ * opens the file at the column width. A size with no millimeter box leaves the root as it is.
+ */
+function millimeterRoot(svg: string, size: ChartExportSize): string {
+    if (size.widthMm === undefined || size.heightMm === undefined) return svg;
+    return svg.replace(`<svg width="${size.widthPx}" height="${size.heightPx}"`, `<svg width="${size.widthMm}mm" height="${size.heightMm}mm"`);
 }
 
 /**
@@ -170,8 +244,8 @@ function finishedSvg(svg: string, size: ChartExportSize): string {
 /**
  * The count of coordinates that one option draws, summed over its series.
  *
- * The count bounds the export. A cloud of many thousands of points gives an SVG of many megabytes, two times,
- * thus the page builds the SVG of such a chart on a click, with the points as one raster layer. An empty slot draws nothing, thus it counts nothing. A radar
+ * The count bounds a view and a file: a cloud of many thousands of points gives an option and an SVG of many
+ * megabytes. An empty slot draws nothing, thus it counts nothing. A radar
  * polygon draws one coordinate for each indicator, and a violin outline draws two vertices for each grid
  * point, thus each counts every coordinate that it draws.
  */
@@ -215,44 +289,4 @@ const OUTLINE_LEAD_MEMBERS = 4;
 function polygonCoordinates(item: unknown): number {
     const value = parseUnknownRecord(item)?.value;
     return Array.isArray(value) ? value.filter((member) => member !== null && member !== undefined).length : 0;
-}
-
-/** One SVG asset: the content-addressed name, with the column in millimeters, and the text. */
-function svgAsset(bytes: string, size: ChartExportSize): DataAsset {
-    const hash = createHash("sha256").update(bytes).digest("hex").slice(0, HASH_CHARS);
-    return { name: `c-${hash}-${String(size.widthMm)}mm.svg`, bytes };
-}
-
-/**
- * The two SVG files of one chart, or `undefined` for a chart past the export bound.
- *
- * The option is the chart with every row inline. A chart whose plotted point count passes the crowd row
- * count gets no staged SVG. The page builds the hybrid SVG of such a chart, or the menu states that the PNG
- * serves a chart that holds no point layer. An option that the chart runtime cannot
- * draw refuses, and the refusal names the block.
- *
- * `bodyPx` is the height of the page chart body. A taller body draws each column at a taller height, thus a
- * row of the figure keeps its share of the height.
- */
-export function chartSvgAssets(
-    echarts: ChartRuntime,
-    blockId: string,
-    option: EchartOption,
-    bodyPx: number = CHART_BODY_PX,
-): Result<ChartSvgs | undefined, RenderProblem> {
-    if (plottedPoints(option) > SCATTER_CROWD_ROWS) {
-        return ok(undefined);
-    }
-    const singleSize = exportSizeFor(CHART_EXPORT_SIZES.single, bodyPx);
-    const doubleSize = exportSizeFor(CHART_EXPORT_SIZES.double, bodyPx);
-    const single = renderChartSvg(echarts, option, singleSize);
-    if (single.isErr()) return err(exportProblem(blockId, single.error));
-    const double = renderChartSvg(echarts, option, doubleSize);
-    if (double.isErr()) return err(exportProblem(blockId, double.error));
-    return ok({ single: svgAsset(single.value, singleSize), double: svgAsset(double.value, doubleSize) });
-}
-
-/** The refusal of an option that the chart runtime refused to draw. */
-function exportProblem(blockId: string, cause: string): RenderProblem {
-    return { blockId, kind: "invalid-chart-input", detail: `The chart runtime refused to draw the SVG export of the chart: ${cause}` };
 }

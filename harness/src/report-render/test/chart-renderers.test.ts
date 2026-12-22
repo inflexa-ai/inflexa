@@ -7,25 +7,20 @@ import { describe, expect, it } from "bun:test";
 import * as echarts from "echarts";
 
 import { optionList, optionNumber, optionOf, optionPair } from "./options.js";
-import { pageExports } from "./page-function.js";
-import { rendererApi } from "../chart-export.js";
+import { registerChartParts } from "../chart-draw.js";
 import { CHART_INK, GUIDE_LINE_COLOR } from "../design.js";
 
 import {
     CELL_GAP_PX,
     CELL_GLYPH_SHARE,
     cellGlyphRenderer,
-    CHART_RENDERERS,
-    CHART_RENDERERS_SOURCE,
     INTERVAL_ARROW_PX,
     INTERVAL_CAP_PX,
     intervalRenderer,
     outlineRenderer,
     STEM_HEAD_RADIUS_PX,
     stemRenderer,
-    registerChartRenderers,
     VIOLIN_GRID_POINTS,
-    type ChartRenderer,
     type RenderApi,
     type RenderedElement,
 } from "../chart-renderers.js";
@@ -68,36 +63,8 @@ function outlineItem(category: number, offset: number): number[] {
     return item;
 }
 
-/** The shared item vector of the two renderers. */
-const INTERVAL_ITEMS: readonly number[][] = [
-    // An error bar along y over a vertical bar, with no group offset.
-    [2, 5, 4, 7, 1, 0, 0],
-    // An interval along x on a forest plot row, with a group offset.
-    [1.5, 3, 0.8, 2.2, 0, 0.2, 0],
-    // The inner mark of a grouped violin: the quartiles and the median point.
-    [0, 10, 8, 12, 1, -0.2, 1],
-    // A forest interval that the axis clips at both ends, thus each end draws an arrow.
-    [1.5, 3, 0.8, 2.2, 0, 0, 0, 3],
-];
-
-const OUTLINE_ITEMS: readonly number[][] = [outlineItem(0, 0), outlineItem(3, -0.2), outlineItem(1, 0.2)];
-
 /** The parameters of an oncoprint series: the color of each class, and the ground of each cell. */
 const GLYPH_PARAMS = { itemPayload: { colors: ["#009e73", "#d55e00"], ground: "#e0e0e0" } };
-
-/** The shared item vector of the cell glyph: a cell with no alteration, and a cell of each class. */
-const GLYPH_ITEMS: readonly number[][] = [
-    [0, 0, -1],
-    [3, 1, 0],
-    [7, 2, 1],
-];
-
-/** The shared item vector of the stem: a single mutation, a hotspot, and a stem at the origin. */
-const STEM_ITEMS: readonly number[][] = [
-    [315, 1],
-    [882, 27],
-    [0, 0],
-];
 
 /** One rendered element that a page renderer built: the members the tests read, and the children one level down. */
 type PageElement = {
@@ -107,47 +74,11 @@ type PageElement = {
     children?: PageElement[];
 };
 
-/** The rendered element that a page renderer built, each child read one level down. */
-
-/** One renderer function of the page: checked as a function, and read as the twin of the server renderer.
- * The drawn value is the object that the page built, so each read of the test compares what the page built. */
-function isRendererFunction(value: unknown): value is (params: unknown, api: RenderApi) => PageElement {
-    return typeof value === "function";
-}
-
 /** The four edges that the shape of one glyph child carries, as numbers. */
 function rectShape(element: PageElement, place: number): { x: number; y: number; width: number; height: number } {
     const shape = optionOf(childAt(element, place).shape);
     return { x: optionNumber(shape.x), y: optionNumber(shape.y), width: optionNumber(shape.width), height: optionNumber(shape.height) };
 }
-
-/** The page twin of the renderers and of the registration step, as the bootstrap runs them. */
-const made: unknown = pageExports([], [], CHART_RENDERERS_SOURCE, [
-    ["interval", "reportIntervalRenderer"],
-    ["outline", "reportOutlineRenderer"],
-    ["glyph", "reportCellGlyphRenderer"],
-    ["stem", "reportStemRenderer"],
-    ["register", "reportRegisterRenderers"],
-]);
-const page = optionOf(made);
-
-function rendererOf(name: string): (params: unknown, api: RenderApi) => PageElement {
-    const member = page[name];
-    if (!isRendererFunction(member)) throw new Error(`the page source holds no ${name}`);
-    return member;
-}
-
-const onThePage = {
-    interval: rendererOf("interval"),
-    outline: rendererOf("outline"),
-    glyph: rendererOf("glyph"),
-    stem: rendererOf("stem"),
-    register: (runtime: { registerCustomSeries(name: string, render: unknown): void }): void => {
-        const member = page.register;
-        if (typeof member !== "function") throw new Error("the page source holds no register");
-        Reflect.apply(member, undefined, [runtime]);
-    },
-};
 
 describe("the named renderers", () => {
     it("draws an error bar as one line between the bounds and two caps", () => {
@@ -240,34 +171,6 @@ describe("the named renderers", () => {
         expect(childAt(element, 1).shape).toEqual({ cx: 882, cy: 27, r: STEM_HEAD_RADIUS_PX });
         expect(childAt(element, 1).style).toMatchObject({ fill: SERIES_COLOR });
     });
-
-    it("gives the same elements on the page as on the server, for every item", () => {
-        expect(INTERVAL_ITEMS.map((item) => onThePage.interval({}, stubApi(item)))).toEqual(INTERVAL_ITEMS.map((item) => intervalRenderer({}, stubApi(item))));
-        expect(OUTLINE_ITEMS.map((item) => onThePage.outline({}, stubApi(item)))).toEqual(OUTLINE_ITEMS.map((item) => outlineRenderer({}, stubApi(item))));
-        expect(GLYPH_ITEMS.map((item) => onThePage.glyph(GLYPH_PARAMS, stubApi(item)))).toEqual(
-            GLYPH_ITEMS.map((item) => cellGlyphRenderer(GLYPH_PARAMS, stubApi(item))),
-        );
-        expect(STEM_ITEMS.map((item) => onThePage.stem({}, stubApi(item)))).toEqual(STEM_ITEMS.map((item) => stemRenderer({}, stubApi(item))));
-    });
-
-    it("registers each renderer under its name on both sides, with the function of that side", () => {
-        const server = new Map<string, ChartRenderer>();
-        registerChartRenderers({ registerCustomSeries: (name, render) => server.set(name, render) });
-        const page = new Map<string, unknown>();
-        onThePage.register({ registerCustomSeries: (name, render) => page.set(name, render) });
-
-        expect([...server.keys()]).toEqual(["interval", "outline", "cell-glyph", "stem"]);
-        expect(server.get("interval")).toBe(intervalRenderer);
-        expect(server.get("outline")).toBe(outlineRenderer);
-        expect(server.get("cell-glyph")).toBe(cellGlyphRenderer);
-        expect(server.get("stem")).toBe(stemRenderer);
-        // The page registers the same names, and each page function draws what its server twin draws.
-        expect([...page.keys()]).toEqual(CHART_RENDERERS.map((entry) => entry.name));
-        expect(page.get("interval")).toBe(onThePage.interval);
-        expect(page.get("outline")).toBe(onThePage.outline);
-        expect(page.get("cell-glyph")).toBe(onThePage.glyph);
-        expect(page.get("stem")).toBe(onThePage.stem);
-    });
 });
 
 /**
@@ -275,11 +178,7 @@ describe("the named renderers", () => {
  * each renderer as a string, and the runtime finds the function in its registry.
  */
 function ssrSvg(option: Record<string, unknown>): string {
-    // Each item of these options holds numbers alone, thus each renderer reads a number at each dimension.
-    registerChartRenderers({
-        registerCustomSeries: (name, render) =>
-            echarts.registerCustomSeries(name, (params, api) => render({ itemPayload: params.itemPayload }, rendererApi(api))),
-    });
+    registerChartParts(echarts);
     const chart = echarts.init(null, null, { renderer: "svg", ssr: true, width: 400, height: 300 });
     try {
         chart.setOption({ animation: false, ...option });

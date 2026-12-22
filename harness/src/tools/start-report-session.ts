@@ -6,11 +6,9 @@
  * conversation. It carries the intent brief of the ask, and the spawn seeds the
  * context of the child with that brief.
  *
- * The order of the checks is fixed. The eyes gate runs first. A composition
- * that names no route to a look is a permanent condition, and the advice is
- * transient state. The advice runs next. At one user turn or less of the parent
- * past the anchor of the newest report child, the tool starts nothing and it
- * names that child. The spawn runs last.
+ * The advice runs before the spawn. At one user turn or less of the parent past
+ * the anchor of the newest report child, the tool starts nothing and it names
+ * that child.
  *
  * Inside a durable step, the child id is the UUIDv5 of the key of the step. A
  * rerun of the call after the spawn, before the checkpoint of the step, finds
@@ -18,8 +16,7 @@
  * part.
  *
  * Each degraded condition is a typed outcome in the ok channel: a scope with no
- * thread id, a composition with no eyes, the advice, each refusal of the spawn,
- * and a store fault. The tool never throws for one of them.
+ * thread id, the advice, each refusal of the spawn, and a store fault. The tool never throws for one of them.
  */
 
 import { ok, type Result } from "neverthrow";
@@ -27,12 +24,10 @@ import type { Querier } from "../state/db.js";
 import { z } from "zod";
 
 import type { EnsureSessionStateResult } from "../app/report-session-runtime.js";
-import { compositionHasEyes, createReportSessionSpawn, type ReportSessionSpawnDeps, type SpawnRefusal } from "../app/spawn-report-session.js";
+import { createReportSessionSpawn, type SpawnRefusal } from "../app/spawn-report-session.js";
 import { ReportBriefSchema } from "../contracts/report-brief.js";
-import type { ChromeConfig } from "../lib/chrome.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { describeDbError, type Connectable, type DbError } from "../lib/db-result.js";
-import type { AcquireEyes } from "../lib/eyes.js";
 import type { Logger } from "../lib/logger.js";
 import { createThreadStore, type ThreadInputError, type ThreadType } from "../memory/thread-store.js";
 import type { MemoryPort } from "../memory/port.js";
@@ -62,7 +57,7 @@ export type StartReportSessionInput = z.infer<typeof startReportSessionInput>;
  * never throws for a degraded condition.
  *
  * `started` and `existing-session` name a report thread. `refused` names a call
- * whose scope carries no conversation thread. The three refusals of the spawn
+ * whose scope carries no conversation thread. The refusals of the spawn
  * keep their own names, thus the agent reads one reason from the spawn and from
  * the tool alike. `failed` is a store fault, and it carries a short line.
  */
@@ -70,7 +65,6 @@ export type StartReportSessionResult =
     | { outcome: "started"; threadId: string; title: string | null }
     | { outcome: "existing-session"; threadId: string; title: string | null }
     | { outcome: "refused"; detail: string }
-    | { outcome: "no_browser"; detail: string }
     | { outcome: "parent_not_found" }
     | { outcome: "parent_not_a_conversation"; threadType: ThreadType }
     | { outcome: "failed"; detail: string };
@@ -81,22 +75,9 @@ export type StartReportSessionResult =
  * The fields build the spawn operation inside the factory. Thus one singleton
  * tool serves every conversation, and it reads the parent from the scope of each
  * call.
- *
- * Two of the fields name a route to a look at the rendered page: `eyes` and a
- * `chrome` config that names a browser. The tool binds no capture seam. That
- * seam replaces the transport of the eyes tool, and the tool here never looks at
- * a page. A composition that binds a capture seam straight to the spawn still
- * opens the gate of that spawn.
  */
 export type StartReportSessionToolDeps = {
     readonly pool: Querier & Connectable;
-    readonly chrome: ChromeConfig;
-    /**
-     * The eyes seam of the composition. A bound seam gives a browser for one
-     * look, thus the spawn accepts a session with no configured endpoint. The
-     * tool passes the seam to the spawn, and it acquires no lease.
-     */
-    readonly eyes?: AcquireEyes;
     /**
      * The anchor operation of the report session runtime, which the spawn runs
      * after the seed of the child lands. The composition binds it, thus the tool
@@ -129,8 +110,6 @@ const STORE_REFUSED_DETAIL = "the thread store refused the shape of the child se
  */
 function toOutcome(fault: SpawnRefusal | DbError | ThreadInputError): StartReportSessionResult {
     switch (fault.type) {
-        case "no_browser":
-            return { outcome: "no_browser", detail: fault.detail };
         case "parent_not_found":
             return { outcome: "parent_not_found" };
         case "parent_not_a_conversation":
@@ -152,32 +131,18 @@ function causeOf(fault: SpawnRefusal | DbError | ThreadInputError): unknown {
     return "cause" in fault ? fault.cause : undefined;
 }
 
-/**
- * Make the tool that starts a report session, over one Postgres pool and the
- * eyes of the composition.
- *
- * The factory builds the deps of the spawn one time. The spawn and the gate of
- * the tool read that one value, thus the two gates cannot disagree. The tool
- * holds no per-conversation value.
- */
+/** Make the tool that starts a report session. The tool holds no per-conversation value. */
 export function createStartReportSessionTool(deps: StartReportSessionToolDeps): Tool<StartReportSessionInput, StartReportSessionResult> {
     const logger = (deps.logger ?? createNoopLogger()).named("start-report-session");
-    const spawnDeps: ReportSessionSpawnDeps = {
+    const spawn = createReportSessionSpawn({
         pool: deps.pool,
-        chrome: deps.chrome,
-        eyes: deps.eyes,
         anchorSession: deps.anchorSession,
         provenance: deps.provenance,
         memory: deps.memory,
         logger: deps.logger,
-    };
-    const spawn = createReportSessionSpawn(spawnDeps);
+    });
     const threads = createThreadStore(deps.pool);
     const stepKey = deps.stepKey ?? durableStepKey;
-    // The gate reads the routes of the very spawn below, thus the two answers
-    // come from one value. The routes are fixed at construction, thus the gate
-    // reads one boolean and never a live probe of the sidecar.
-    const eyesAvailable = compositionHasEyes(spawnDeps);
 
     return defineTool({
         id: "start_report_session",
@@ -192,7 +157,6 @@ export function createStartReportSessionTool(deps: StartReportSessionToolDeps): 
             "starts nothing and it names that session. The ask that started that session is not new work. " +
             "Then tell the user to continue in that chat. " +
             "The result `outcome` is `started` or `existing-session` with the `threadId` of the report chat. " +
-            "`no_browser` means that this deployment has no browser for the report agent, thus no report session can start; tell the user. " +
             "`refused`, `parent_not_found`, `parent_not_a_conversation`, and `failed` mean that nothing started, and `detail` gives the reason where there is one.",
         inputSchema: startReportSessionInput,
         view: "none",
@@ -226,12 +190,7 @@ export function createStartReportSessionTool(deps: StartReportSessionToolDeps): 
                 rerun = earlier.value !== null;
             }
 
-            // The eyes gate has priority over the advice, and the advice costs two
-            // reads. The spawn holds the same gate before each read of its own,
-            // thus a blind composition reaches the `no_browser` refusal of the
-            // spawn with no read and no write. As a result the tool copies no
-            // detail line of the spawn.
-            if (eyesAvailable && !rerun) {
+            if (!rerun) {
                 const delta = await spawn.reportSessionDelta(parentThreadId);
                 if (delta.isErr()) {
                     logger.warn("the report session delta did not read", {

@@ -1,26 +1,18 @@
 /**
  * The record tool of a report session.
  *
- * The tool records one version of the report. A version that the gate did not accept must never stand, thus
- * the tool runs the whole gate first, and only a pass reaches the store. The gate and the look rule run on
- * every record, the first and each later one alike.
+ * The tool records one version of the report. The gate and the look rule run on every record, the first and each later
+ * one alike, thus a version that the gate refused never stands.
  *
- * The gate has three parts, in order of cost. The finish gates the schema, the unique ids, and the
- * structural tier, and a gap list returns as data. The look-before-record rule then compares the seen hash
- * against the hash of the current draft, on the state that the load already read. A never-seen page and a
- * stale look each refuse with a distinct reason, and the rule reads no model judgment. The full validation
- * resolves every reference through the injected resolver, matches each chart encoding, and matches each
- * assert. A failure names the block that holds the failed part, thus the agent repairs one block and not the
- * report at large.
+ * The finish gates the schema, the unique ids, and the structural tier, and a gap list returns as data. The build of
+ * the view then resolves every reference, matches each chart encoding, and matches each assert. A failure names the
+ * block that holds the failed part. The look rule compares each chart of that view with the chart that the last look
+ * at the block showed, and it reads no model judgment. An edit of prose needs no new look, and a figure needs none,
+ * because its bytes are pinned.
  *
- * The look runs before the validation on purpose. The validation builds the resolver and its prepare pass
- * can start a container, thus the cheap look guards the expensive pass. A never-seen or stale draft refuses
- * before the resolver constructs.
- *
- * On a pass the store records the document that the gate validated, the pinned snapshot, and the anchor from
- * the thread row. A record on a thread that holds a version replaces that version whole, under the same
- * version id. Thus the loop is unbounded: the agent amends, looks again, and records again, and the stored
- * version equals the page that the last look accepted. A refused record leaves the stored version as it was.
+ * On a pass the store records the document that the gate validated, the pinned snapshot, the view that the gate
+ * built, and the anchor from the thread row. A record on a thread that holds a version replaces that version whole, under the same
+ * version id. Thus the loop is unbounded: the agent amends, looks again, and records again. A refused record leaves the stored version as it was.
  * The outcome of a pass carries the version id, and it names a replacement. Inside a durable step, the id
  * of a new version is the UUIDv5 of the key of the step. Thus a rerun of the step gives the same version, and
  * it does not read as a replacement.
@@ -46,7 +38,6 @@ import { referencedPaths, walkBlocks, type ReportWarning } from "../../report-mo
 import { finishDraft, type FinishGap, type SessionDerivation } from "../../report-model/draft-finish.js";
 import { computeDraftHash } from "../../report-model/draft-hash.js";
 import type { ReferenceResolver, ReportResolverScope } from "../../report-model/reference-resolver.js";
-import { validateReport, type ResolutionFailure, type SchemaIssue } from "../../report-model/validate.js";
 import { deleteSessionArtifacts } from "../../state/artifacts.js";
 import type { Querier } from "../../state/db.js";
 import type { RecordVersionError, ReportVersionStore } from "../../state/report-versions.js";
@@ -55,6 +46,9 @@ import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 import { durableStepKey, stepUuid } from "../workspace/edit-file.js";
 import { openReportThread, type ReportSessionStateGateway, type SessionRefusal } from "../report-authoring/authoring-tools.js";
 import { bindSessionEmit, type ProvenanceSeam } from "../../provenance/seam.js";
+import type { ReadAccess } from "../../workspace/read-access.js";
+import { buildSessionView, unseenCharts, type SessionViewFailure } from "./session-view.js";
+import { showDraft } from "./show-draft.js";
 
 /** The empty input. The tool records the current draft of the thread, thus it needs no field. */
 const recordVersionInput = z.object({});
@@ -66,20 +60,15 @@ export type RecordVersionInput = z.infer<typeof recordVersionInput>;
  * degraded condition.
  *
  * `gaps` names each completeness gap of the draft. `gaps` and `recorded` carry the advisory warnings of the
- * finish. `never-seen` means that no eyes ran on the current draft.
- * `stale-look` means that the eyes ran, and the agent then changed the draft. `root-unresolvable` means that
- * the resolver construction cannot resolve the workspace root. `invalid` names each gate failure, and a
- * resolution failure carries the block that holds it. `recorded` carries the version id, and `replaced` is
+ * finish. `charts-not-seen` names each chart that changed after its last look, or that no look showed.
+ * `recorded` carries the version id, and `replaced` is
  * true when the record wrote over the earlier version of the thread.
  */
 export type RecordVersionResult =
     | { outcome: "refused"; refusal: SessionRefusal }
     | { outcome: "gaps"; gaps: FinishGap[]; warnings: ReportWarning[] }
-    | { outcome: "never-seen" }
-    | { outcome: "stale-look" }
-    | { outcome: "resolver-unavailable" }
-    | { outcome: "root-unresolvable"; detail: string }
-    | { outcome: "invalid"; schemaIssues?: SchemaIssue[]; duplicateIds?: string[]; resolutionFailures?: ResolutionFailure[] }
+    | SessionViewFailure
+    | { outcome: "charts-not-seen"; blockIds: string[] }
     | { outcome: "record-failed"; detail: string }
     | { outcome: "recorded"; versionId: string; replaced: boolean; warnings: ReportWarning[] };
 
@@ -98,10 +87,12 @@ export type RecordVersionResult =
 export type RecordVersionToolDeps = {
     readonly gateway: ReportSessionStateGateway;
     readonly store: ReportVersionStore;
-    readonly threads: Pick<ThreadStore, "getThread">;
+    readonly threads: Pick<ThreadStore, "getThread" | "setAutoTitle">;
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
     /** The artifact ledger, where the prune deletes the row of each derived table that it removes. */
     readonly pool: Querier;
+    /** Each figure of the recorded view is read through it. */
+    readonly readAccess: ReadAccess;
     readonly makeResolver?: (scope: ReportResolverScope) => Promise<ReferenceResolver>;
     /** The provenance seam; an unbound session emit emits nothing and the record runs the same. */
     readonly provenance?: ProvenanceSeam;
@@ -219,9 +210,9 @@ export function createRecordVersionTool(deps: RecordVersionToolDeps): Tool<Recor
             "Record the current draft as one report version. The tool runs the whole gate first: it finishes the draft, " +
             "resolves each reference, matches each chart encoding, and matches each assert. An incomplete draft gives back the gap list, " +
             "and a failed reference gives back the block that broke. The gap list and the recorded version each carry the advisory warnings of the finish. " +
-            "The tool records a version only after examine_page looked at the page of the current draft: " +
-            "with no look it gives back never-seen, and after an edit since the look it gives back stale-look. " +
-            "A thread holds one version, thus a later record replaces it whole. Amend the draft, look at the page again, and record again. " +
+            "The tool records a version only after look_at_block showed each chart as it is now: " +
+            "charts-not-seen names each chart that needs a look. " +
+            "A thread holds one version, thus a later record replaces it whole. Amend the draft, look at each chart that changed, and record again. " +
             "After the version lands, the tool removes the file of each derived table that no block of the recorded report binds.",
         inputSchema: recordVersionInput,
         view: "none",
@@ -238,7 +229,7 @@ export function createRecordVersionTool(deps: RecordVersionToolDeps): Tool<Recor
             if (opened.isErr()) {
                 return ok({ outcome: "refused", refusal: opened.error });
             }
-            const { threadId, analysisId, state, seenDocumentHash, derivations } = opened.value;
+            const { threadId, analysisId, state, token, seenCharts, renderedHash, derivations } = opened.value;
             const { document: draft, snapshot } = state;
 
             const finished = finishDraft(draft, snapshot, derivations);
@@ -246,40 +237,13 @@ export function createRecordVersionTool(deps: RecordVersionToolDeps): Tool<Recor
                 return ok({ outcome: "gaps", gaps: finished.gaps, warnings: finished.warnings });
             }
 
-            // The look-before-record rule runs before the resolver and the validation, on the state that the
-            // load already read. The preview stamps the rendered hash, and the eyes copy it onto the seen
-            // hash. A never-seen page carries no seen hash. A stale look carries the hash of an earlier draft,
-            // thus a mismatch against the current draft refuses. Each refusal skips the expensive validation.
-            const currentHash = computeDraftHash(draft);
-            if (seenDocumentHash === null) {
-                return ok({ outcome: "never-seen" });
-            }
-            if (seenDocumentHash !== currentHash) {
-                return ok({ outcome: "stale-look" });
-            }
-
-            if (deps.makeResolver === undefined) {
-                return ok({ outcome: "resolver-unavailable" });
-            }
-            // The resolver construction resolves the workspace root inside, and that seam rejects on an
-            // unresolvable root. The guard turns the rejection into a typed outcome that names the fault, thus a
-            // control-flow exception propagates and the unresolvable root does not.
-            let resolver: ReferenceResolver;
-            try {
-                resolver = await deps.makeResolver({ analysisId, identity: ctx.session.identity, auth: ctx.session.auth, session: ctx.session });
-            } catch (cause) {
-                logger.warn("the workspace root did not resolve", { threadId, analysisId, ...logger.errorFields(cause) });
-                return ok({ outcome: "root-unresolvable", detail: "the workspace root did not resolve" });
-            }
-
-            const validation = await validateReport(finished.document, snapshot, resolver);
-            if (!validation.valid) {
-                const invalid: RecordVersionResult = { outcome: "invalid" };
-                if (validation.schemaIssues) invalid.schemaIssues = validation.schemaIssues;
-                if (validation.duplicateIds) invalid.duplicateIds = validation.duplicateIds;
-                if (validation.resolutionFailures) invalid.resolutionFailures = validation.resolutionFailures;
-                return ok(invalid);
-            }
+            const built = await buildSessionView(
+                { makeResolver: deps.makeResolver, readAccess: deps.readAccess, logger },
+                { analysisId, session: ctx.session, document: finished.document, snapshot, derivations },
+            );
+            if (built.outcome !== "built") return ok(built);
+            const blockIds = unseenCharts(built.view, seenCharts);
+            if (blockIds.length > 0) return ok({ outcome: "charts-not-seen", blockIds });
 
             const thread = await deps.threads.getThread(threadId);
             if (thread.isErr()) {
@@ -294,6 +258,7 @@ export function createRecordVersionTool(deps: RecordVersionToolDeps): Tool<Recor
             const recorded = await deps.store.record({
                 document: finished.document,
                 snapshot,
+                view: built.view,
                 analysisId,
                 threadId,
                 parentThreadId: thread.value.parentThreadId,
@@ -304,6 +269,12 @@ export function createRecordVersionTool(deps: RecordVersionToolDeps): Tool<Recor
             if (recorded.isOk()) {
                 // The version stands from here, thus the event states a version that a reader can open.
                 observe({ type: "record-version", analysisId, threadId, versionId: recorded.value.versionId, replaced: recorded.value.outcome === "replaced" });
+                // An edit of prose needs no new preview, thus the saved view of the draft can be older than the version.
+                const hash = computeDraftHash(draft);
+                if (hash !== renderedHash) {
+                    const shown = await showDraft({ ...deps, logger }, ctx, { threadId, rendered: { hash, view: built.view }, token });
+                    if (shown.isErr()) logger.warn("the draft kept its earlier view", { threadId, analysisId, detail: shown.error });
+                }
                 // The prune reclaims the bytes of each derivation that the recorded document ignores, and it
                 // decides nothing about the outcome. It runs on each record, thus an output that an amend
                 // unbound goes at the next record.

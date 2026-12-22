@@ -14,10 +14,9 @@
  *   is the first lane where its line and its name overlap no gene before it, in the order of the gene starts.
  * - A variant whose stored p is 0 draws an upward triangle at the top of the plotted range, and it leads.
  *
- * The points and the recombination line come from the composition machinery, thus a window of many thousand
- * variants reads the shared payload. The r² rides the points as a continuous color, and a piecewise map bins
+ * The points and the recombination line come from the composition machinery. The r² rides the points as a continuous color, and a piecewise map bins
  * it. The composition drops a row whose color is not numeric, thus the points of no r² draw in a series of
- * their own after the composition, with their rows inline. The tick names, the lead, and the genes follow them.
+ * their own after the composition. The tick names, the lead, and the genes follow them.
  *
  * The chart runtime takes no function in the option, thus the axis cannot print a position divided by 10⁶.
  * The axis hides its own ticks and labels, and a series of named points draws each tick in megabases, as the

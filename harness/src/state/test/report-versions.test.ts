@@ -12,12 +12,33 @@ import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import type { ReportDocument } from "../../contracts/report-blocks.js";
+import type { ReportView, ReportViewTable } from "../../contracts/report-view.js";
 import { nullProtoRecord } from "../../lib/null-proto.js";
 import type { ReportSnapshot } from "../../report-model/reference-resolver.js";
 import { upsertAnalysis } from "../analyses.js";
 import { createReportVersionStore, type ReportVersionStore } from "../report-versions.js";
 import { presentAt } from "../../lib/present.js";
 import { citedSnapshot, validDocument } from "./__fixtures__/report-docs.js";
+
+// The table has its own type, because a property named `constructor` gets no contextual type from the record.
+const table: ReportViewTable = {
+    type: "table",
+    columns: [{ name: "gene", label: "Gene", kind: "identifier", filter: "text" }],
+    rows: [["TP\u000053"], [null]],
+    total: 2,
+};
+
+/** A view with a cell that holds `\u0000`, and a block whose id is a member name of each plain object. */
+const recordedView: ReportView = {
+    version: 1,
+    document: validDocument,
+    values: { constructor: table },
+    citations: {},
+    sources: [],
+    markers: { constructor: [1] },
+};
+
+const amendedView: ReportView = { ...recordedView, values: { m1: { type: "metric", text: "2" } }, markers: {} };
 
 describe("createReportVersionStore", () => {
     let pool: Pool;
@@ -46,7 +67,15 @@ describe("createReportVersionStore", () => {
         const threadId = "thread-round-trip";
 
         const ref = (
-            await store.record({ document: validDocument, snapshot: citedSnapshot, analysisId, threadId, parentThreadId: "conv-anchor", parentSeq: 7 })
+            await store.record({
+                view: recordedView,
+                document: validDocument,
+                snapshot: citedSnapshot,
+                analysisId,
+                threadId,
+                parentThreadId: "conv-anchor",
+                parentSeq: 7,
+            })
         )._unsafeUnwrap();
         expect(ref.outcome).toBe("created");
 
@@ -68,7 +97,15 @@ describe("createReportVersionStore", () => {
         const threadId = "thread-one-per-thread";
 
         const first = (
-            await store.record({ document: validDocument, snapshot: citedSnapshot, analysisId, threadId, parentThreadId: "first-anchor", parentSeq: 1 })
+            await store.record({
+                view: recordedView,
+                document: validDocument,
+                snapshot: citedSnapshot,
+                analysisId,
+                threadId,
+                parentThreadId: "first-anchor",
+                parentSeq: 1,
+            })
         )._unsafeUnwrap();
 
         const amendedDocument: ReportDocument = {
@@ -86,6 +123,7 @@ describe("createReportVersionStore", () => {
 
         const second = (
             await store.record({
+                view: recordedView,
                 document: amendedDocument,
                 snapshot: amendedSnapshot,
                 analysisId,
@@ -121,12 +159,28 @@ describe("createReportVersionStore", () => {
         const threadId = "thread-record-outcome";
 
         const first = (
-            await store.record({ document: validDocument, snapshot: citedSnapshot, analysisId, threadId, parentThreadId: null, parentSeq: null })
+            await store.record({
+                view: recordedView,
+                document: validDocument,
+                snapshot: citedSnapshot,
+                analysisId,
+                threadId,
+                parentThreadId: null,
+                parentSeq: null,
+            })
         )._unsafeUnwrap();
         expect(first.outcome).toBe("created");
 
         const second = (
-            await store.record({ document: validDocument, snapshot: citedSnapshot, analysisId, threadId, parentThreadId: null, parentSeq: null })
+            await store.record({
+                view: recordedView,
+                document: validDocument,
+                snapshot: citedSnapshot,
+                analysisId,
+                threadId,
+                parentThreadId: null,
+                parentSeq: null,
+            })
         )._unsafeUnwrap();
         expect(second.outcome).toBe("replaced");
         expect(second.versionId).toBe(first.versionId);
@@ -138,13 +192,31 @@ describe("createReportVersionStore", () => {
         const threadId = "thread-replace-time";
 
         const ref = (
-            await store.record({ document: validDocument, snapshot: citedSnapshot, analysisId, threadId, parentThreadId: null, parentSeq: null })
+            await store.record({
+                view: recordedView,
+                document: validDocument,
+                snapshot: citedSnapshot,
+                analysisId,
+                threadId,
+                parentThreadId: null,
+                parentSeq: null,
+            })
         )._unsafeUnwrap();
         const stored = (await store.getVersion(ref.versionId))._unsafeUnwrap();
         if (stored === null) throw new Error("the stored version is absent");
         const created = stored.createdAt;
 
-        (await store.record({ document: validDocument, snapshot: citedSnapshot, analysisId, threadId, parentThreadId: null, parentSeq: null }))._unsafeUnwrap();
+        (
+            await store.record({
+                view: recordedView,
+                document: validDocument,
+                snapshot: citedSnapshot,
+                analysisId,
+                threadId,
+                parentThreadId: null,
+                parentSeq: null,
+            })
+        )._unsafeUnwrap();
 
         // The row keeps the time of its first record, thus the column reads as its name states.
         const replacedRow = (await store.getVersion(ref.versionId))._unsafeUnwrap();
@@ -160,10 +232,26 @@ describe("createReportVersionStore", () => {
         const threadB = "thread-two-b";
 
         const refA = (
-            await store.record({ document: validDocument, snapshot: citedSnapshot, analysisId, threadId: threadA, parentThreadId: null, parentSeq: null })
+            await store.record({
+                view: recordedView,
+                document: validDocument,
+                snapshot: citedSnapshot,
+                analysisId,
+                threadId: threadA,
+                parentThreadId: null,
+                parentSeq: null,
+            })
         )._unsafeUnwrap();
         const refB = (
-            await store.record({ document: validDocument, snapshot: citedSnapshot, analysisId, threadId: threadB, parentThreadId: null, parentSeq: null })
+            await store.record({
+                view: recordedView,
+                document: validDocument,
+                snapshot: citedSnapshot,
+                analysisId,
+                threadId: threadB,
+                parentThreadId: null,
+                parentSeq: null,
+            })
         )._unsafeUnwrap();
 
         const versionA = (await store.getThreadVersion(threadA))._unsafeUnwrap();
@@ -182,10 +270,19 @@ describe("createReportVersionStore", () => {
         const childThread = "thread-parent-null-child";
 
         const parent = (
-            await store.record({ document: validDocument, snapshot: citedSnapshot, analysisId, threadId: parentThread, parentThreadId: null, parentSeq: null })
+            await store.record({
+                view: recordedView,
+                document: validDocument,
+                snapshot: citedSnapshot,
+                analysisId,
+                threadId: parentThread,
+                parentThreadId: null,
+                parentSeq: null,
+            })
         )._unsafeUnwrap();
         const child = (
             await store.record({
+                view: recordedView,
                 document: validDocument,
                 snapshot: citedSnapshot,
                 analysisId,
@@ -217,7 +314,15 @@ describe("createReportVersionStore", () => {
         });
 
         const ref = (
-            await store.record({ document: validDocument, snapshot: citedSnapshot, analysisId, threadId, parentThreadId: null, parentSeq: null })
+            await store.record({
+                view: recordedView,
+                document: validDocument,
+                snapshot: citedSnapshot,
+                analysisId,
+                threadId,
+                parentThreadId: null,
+                parentSeq: null,
+            })
         )._unsafeUnwrap();
 
         await pool.query({ text: "DELETE FROM cortex_analysis_threads WHERE thread_id = $1", values: [threadId] });
@@ -233,7 +338,15 @@ describe("createReportVersionStore", () => {
         const threadId = "thread-malformed";
 
         const failure = (
-            await store.record({ document: { notReport: true }, snapshot: citedSnapshot, analysisId, threadId, parentThreadId: null, parentSeq: null })
+            await store.record({
+                view: recordedView,
+                document: { notReport: true },
+                snapshot: citedSnapshot,
+                analysisId,
+                threadId,
+                parentThreadId: null,
+                parentSeq: null,
+            })
         )._unsafeUnwrapErr();
         expect(failure.type).toBe("malformed_document");
         if (failure.type === "malformed_document") {
@@ -254,6 +367,7 @@ describe("createReportVersionStore", () => {
         // declared type that is malformed at the boundary it reaches.
         const failure = (
             await store.record({
+                view: recordedView,
                 document: validDocument,
                 snapshot: { artifacts: { "runs/r1/output/bad.csv": { hash: "broken-snapshot", rows: [{ broken: null }] } } },
                 analysisId,
@@ -278,7 +392,7 @@ describe("createReportVersionStore", () => {
         const pinned: ReportSnapshot = { artifacts: { "runs/r1/output/a.csv": { hash: "pinned-hash", fileType: "output" } } };
 
         const ref = (
-            await store.record({ document: validDocument, snapshot: pinned, analysisId, threadId, parentThreadId: null, parentSeq: null })
+            await store.record({ view: recordedView, document: validDocument, snapshot: pinned, analysisId, threadId, parentThreadId: null, parentSeq: null })
         )._unsafeUnwrap();
 
         // A later ledger write must not reach a recorded snapshot.
@@ -303,7 +417,15 @@ describe("createReportVersionStore", () => {
         const withProto: ReportSnapshot = { artifacts };
 
         const ref = (
-            await store.record({ document: validDocument, snapshot: withProto, analysisId, threadId, parentThreadId: null, parentSeq: null })
+            await store.record({
+                view: recordedView,
+                document: validDocument,
+                snapshot: withProto,
+                analysisId,
+                threadId,
+                parentThreadId: null,
+                parentSeq: null,
+            })
         )._unsafeUnwrap();
 
         const version = (await store.getVersion(ref.versionId))._unsafeUnwrap();
@@ -319,7 +441,15 @@ describe("createReportVersionStore", () => {
         const snapThread = "thread-corrupt-snapshot";
 
         const badDoc = (
-            await store.record({ document: validDocument, snapshot: citedSnapshot, analysisId, threadId: docThread, parentThreadId: null, parentSeq: null })
+            await store.record({
+                view: recordedView,
+                document: validDocument,
+                snapshot: citedSnapshot,
+                analysisId,
+                threadId: docThread,
+                parentThreadId: null,
+                parentSeq: null,
+            })
         )._unsafeUnwrap();
         await pool.query({ text: `UPDATE cortex_report_versions SET document = '{"bad":true}'::jsonb WHERE version_id = $1`, values: [badDoc.versionId] });
 
@@ -332,7 +462,15 @@ describe("createReportVersionStore", () => {
         }
 
         const badSnap = (
-            await store.record({ document: validDocument, snapshot: citedSnapshot, analysisId, threadId: snapThread, parentThreadId: null, parentSeq: null })
+            await store.record({
+                view: recordedView,
+                document: validDocument,
+                snapshot: citedSnapshot,
+                analysisId,
+                threadId: snapThread,
+                parentThreadId: null,
+                parentSeq: null,
+            })
         )._unsafeUnwrap();
         await pool.query({
             text: `UPDATE cortex_report_versions SET snapshot = '{"artifacts":"nope"}'::jsonb WHERE version_id = $1`,
@@ -356,6 +494,7 @@ describe("createReportVersionStore", () => {
 
         const owned = (
             await store.record({
+                view: recordedView,
                 document: validDocument,
                 snapshot: citedSnapshot,
                 analysisId: analysisOwner,
@@ -367,6 +506,7 @@ describe("createReportVersionStore", () => {
 
         const failure = (
             await store.record({
+                view: recordedView,
                 document: validDocument,
                 snapshot: citedSnapshot,
                 analysisId: analysisOther,
@@ -393,6 +533,7 @@ describe("createReportVersionStore", () => {
 
         const failure = (
             await store.record({
+                view: recordedView,
                 document: validDocument,
                 snapshot: citedSnapshot,
                 analysisId,
@@ -406,6 +547,142 @@ describe("createReportVersionStore", () => {
 
         const version = (await store.getThreadVersion(threadId))._unsafeUnwrap();
         expect(version).toBeNull();
+    });
+
+    /** Record one version of a new live report thread, with `recordedView`. */
+    async function recordThread(name: string): Promise<{ analysisId: string; threadId: string; versionId: string }> {
+        const analysisId = `analysis-${name}`;
+        await seedAnalysis(analysisId);
+        const threadId = `thread-${name}`;
+        await pool.query({
+            text: "INSERT INTO cortex_analysis_threads (thread_id, analysis_id, thread_type, user_id) VALUES ($1, $2, 'report', 'u-1')",
+            values: [threadId, analysisId],
+        });
+        const ref = (
+            await store.record({
+                document: validDocument,
+                snapshot: citedSnapshot,
+                view: recordedView,
+                analysisId,
+                threadId,
+                parentThreadId: null,
+                parentSeq: null,
+            })
+        )._unsafeUnwrap();
+        return { analysisId, threadId, versionId: ref.versionId };
+    }
+
+    it("reads the recorded view back, with a NUL cell and a block id that is `constructor`", async () => {
+        const { analysisId, threadId, versionId } = await recordThread("view-round-trip");
+
+        const read = (await store.getThreadView(threadId, analysisId))._unsafeUnwrap();
+        expect(read?.view).toEqual(recordedView);
+        expect(read?.version.versionId).toBe(versionId);
+        expect(read?.version.document).toEqual(validDocument);
+    });
+
+    it("gives no view for a thread of a different analysis", async () => {
+        const { analysisId, threadId, versionId } = await recordThread("view-owner");
+        await seedAnalysis("analysis-view-other");
+
+        expect((await store.getThreadView(threadId, "analysis-view-other"))._unsafeUnwrap()).toBeNull();
+        expect((await store.getThreadView(threadId, analysisId))._unsafeUnwrap()?.version.versionId).toBe(versionId);
+    });
+
+    for (const [state, name, change] of [
+        ["an archived", "view-archived", "UPDATE cortex_analysis_threads SET deleted_at = now() WHERE thread_id = $1"],
+        ["an absent", "view-no-thread", "DELETE FROM cortex_analysis_threads WHERE thread_id = $1"],
+    ] as const) {
+        it(`gives no view for ${state} thread whose version row survives`, async () => {
+            const { analysisId, threadId, versionId } = await recordThread(name);
+            expect((await store.getThreadView(threadId, analysisId))._unsafeUnwrap()?.version.versionId).toBe(versionId);
+
+            expect((await pool.query({ text: change, values: [threadId] })).rowCount).toBe(1);
+
+            expect((await store.getThreadView(threadId, analysisId))._unsafeUnwrap()).toBeNull();
+            expect((await store.getVersion(versionId))._unsafeUnwrap()?.threadId).toBe(threadId);
+        });
+    }
+
+    for (const [name, replacementAnalysisId, threadType] of [
+        ["view-reused-analysis", "analysis-view-replacement", "report"],
+        ["view-reused-conversation", "analysis-view-reused-conversation", "conversation"],
+    ] as const) {
+        it(`gives no view after thread ID reuse (${name})`, async () => {
+            const { analysisId, threadId, versionId } = await recordThread(name);
+            expect((await store.getThreadView(threadId, analysisId))._unsafeUnwrap()?.version.versionId).toBe(versionId);
+
+            await seedAnalysis(replacementAnalysisId);
+            await pool.query({ text: "DELETE FROM cortex_analysis_threads WHERE thread_id = $1", values: [threadId] });
+            await pool.query({
+                text: "INSERT INTO cortex_analysis_threads (thread_id, analysis_id, thread_type, user_id) VALUES ($1, $2, $3, 'u-1')",
+                values: [threadId, replacementAnalysisId, threadType],
+            });
+
+            expect((await store.getVersion(versionId))._unsafeUnwrap()?.threadId).toBe(threadId);
+            expect((await store.getThreadView(threadId, analysisId))._unsafeUnwrap()).toBeNull();
+        });
+    }
+
+    for (const view of ["[]", '"view"', "1", "null"]) {
+        it(`refuses the stored view ${view}, because it is not an object`, async () => {
+            const { threadId } = await recordThread(`check-view-${view}`);
+            await expect(
+                pool.query({ text: "UPDATE cortex_report_versions SET view = $2::json WHERE thread_id = $1", values: [threadId, view] }),
+            ).rejects.toMatchObject({ code: "23514", constraint: "cortex_report_versions_view_check" });
+        });
+    }
+
+    it("takes the new view on a replace", async () => {
+        const { analysisId, threadId } = await recordThread("view-replace");
+
+        (
+            await store.record({
+                document: validDocument,
+                snapshot: citedSnapshot,
+                view: amendedView,
+                analysisId,
+                threadId,
+                parentThreadId: null,
+                parentSeq: null,
+            })
+        )._unsafeUnwrap();
+
+        expect((await store.getThreadView(threadId, analysisId))._unsafeUnwrap()?.view).toEqual(amendedView);
+    });
+
+    it("gives the version and a null view for a row with no view", async () => {
+        const { analysisId, threadId, versionId } = await recordThread("view-absent");
+        await pool.query({ text: "UPDATE cortex_report_versions SET view = NULL WHERE thread_id = $1", values: [threadId] });
+
+        const read = (await store.getThreadView(threadId, analysisId))._unsafeUnwrap();
+        expect(read?.view).toBeNull();
+        expect(read?.version.versionId).toBe(versionId);
+    });
+
+    it("refuses a stored view that the schema refuses as a corrupt version", async () => {
+        const { analysisId, threadId, versionId } = await recordThread("view-corrupt");
+        await pool.query({ text: `UPDATE cortex_report_versions SET view = '{"version":2}'::json WHERE thread_id = $1`, values: [threadId] });
+
+        const failure = (await store.getThreadView(threadId, analysisId))._unsafeUnwrapErr();
+        expect(failure.type).toBe("corrupt_version");
+        if (failure.type === "corrupt_version") {
+            expect(failure.versionId).toBe(versionId);
+            expect(failure.part).toBe("view");
+            expect(failure.issues.length).toBeGreaterThan(0);
+        }
+    });
+
+    it("reads a version whose stored view is not valid, because the read selects no view", async () => {
+        const { threadId, versionId } = await recordThread("view-unread");
+        await pool.query({ text: `UPDATE cortex_report_versions SET view = '{"version":2}'::json WHERE thread_id = $1`, values: [threadId] });
+
+        expect((await store.getThreadVersion(threadId))._unsafeUnwrap()?.versionId).toBe(versionId);
+        expect((await store.getVersion(versionId))._unsafeUnwrap()?.document).toEqual(validDocument);
+    });
+
+    it("gives an absence of the view for a thread with no version", async () => {
+        expect((await store.getThreadView("thread-with-no-version", "analysis-with-no-version"))._unsafeUnwrap()).toBeNull();
     });
 
     it("gives an absence for a version id that no row holds", async () => {
