@@ -199,6 +199,8 @@ function isTypedLiteral(value: ProvScalar): value is ProvTypedLiteral {
 function isNonNegativeIntTypedLiteral(value: ProvAttrValue): boolean {
     if (Array.isArray(value) || !isTypedLiteral(value)) return false;
     if (value.type !== "xsd:int") return false;
+    // tsprov 0.6.0 writes `$` as a JSON number, and 0.7.0 writes it as text.
+    if (typeof value.$ === "string") return isAsciiDigits(value.$) && (value.$ === "0" || !value.$.startsWith("0"));
     return typeof value.$ === "number" && Number.isInteger(value.$) && value.$ >= 0;
 }
 
