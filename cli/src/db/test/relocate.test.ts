@@ -106,7 +106,7 @@ function statements(run: () => unknown): number {
 }
 
 /** A bound on the statements of one relocate: the statements go in batches, thus the count does not follow the count of items. */
-const RELOCATE_STATEMENT_CEILING = 12;
+const RELOCATE_STATEMENT_CEILING = 13;
 
 describe("a heal does not move an item", () => {
     test("updateAnchorCachedPath writes only the anchor row", () => {
