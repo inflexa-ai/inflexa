@@ -25,14 +25,14 @@ If the hook gives an `err`, the client MUST refuse the spawn with the `SandboxEr
 The client MUST NOT make the step tree, and it MUST NOT call a backend. `createSandbox` MUST
 give the refusal as an `err` value, the same as each other `SandboxError` of the client seam.
 
-The lease workflow is the only caller of `createSandbox` (see the sandbox-leases spec). If the
-suspend flag is true, the lease workflow pauses under the work of its consumer (see the
+The lease is the only caller of `createSandbox` (see the sandbox-leases spec). If the
+suspend flag is true, the start of the machine pauses under the work of the consumer (see the
 work-pause spec).
 
 #### Scenario: A spawn path with no label code gets the host labels
 
 - **GIVEN** a sandbox client whose hook gives `{ "example.com/tenant": "acme" }`
-- **WHEN** the lease workflow of a step spawns the machine of the lease
+- **WHEN** the lease of a step spawns its machine
 - **THEN** the sandbox carries the label `example.com/tenant=acme`
 
 #### Scenario: The hook gets the session of the spawn
@@ -59,8 +59,8 @@ work-pause spec).
 #### Scenario: A refusal with the suspend flag pauses the start of the machine
 
 - **GIVEN** a hook that gives `err({ reason: "no_funds", suspend: true })` for the spawn of a lease of a run step
-- **WHEN** the lease workflow spawns the machine
-- **THEN** the lease workflow pauses under the run, and no machine starts
+- **WHEN** the lease spawns the machine
+- **THEN** the `start` method of the lease waits under the run, and no machine starts
 
 ### Requirement: Each sandbox carries the harness label set on both backends
 
@@ -80,10 +80,10 @@ On Docker, the container MUST carry the labels. On K8s, the Job metadata and the
 metadata MUST both carry the labels. A cost reconciler of a host reads the labels of a pod. Thus
 a label on the Job only is not visible to that reconciler.
 
-The owner workflow id (`spec.ownerWorkflowId`) MUST be the label `cortex/owner-workflow-id` on
-Docker. On K8s, the owner workflow id MUST be the Job annotation `cortex/owner-workflow-id`. The
-owner workflow is the lease workflow that spawns the machine. A
-DBOS workflow id can be longer than 63 characters, and it can hold `:`. Thus it is not a valid
+The lease id (`spec.leaseId`) MUST be the label `cortex/owner-workflow-id` on
+Docker. On K8s, the lease id MUST be the Job annotation `cortex/owner-workflow-id`. The
+lease is the one that starts the machine. A
+lease id can be longer than 63 characters, and it can hold `:`. Thus it is not a valid
 K8s label value, but an annotation holds it with no change.
 
 #### Scenario: A Docker container carries the label set
@@ -91,14 +91,14 @@ K8s label value, but an annotation holds it with no change.
 - **GIVEN** a `SpawnSession` for the analysis `an-1`, the run `run-1`, and the step `step-a`, and the sandbox id `sbx-run1-0a1b2c3d4e5f`
 - **WHEN** the Docker backend makes the container
 - **THEN** the container carries `app.kubernetes.io/managed-by=cortex`, `role=sandbox`, `cortex/sandbox-id=sbx-run1-0a1b2c3d4e5f`, `cortex/analysis-id=an-1`, `cortex/run-id=run-1`, and `cortex/step-id=step-a`
-- **AND** the container carries the label `cortex/owner-workflow-id` with the value of `spec.ownerWorkflowId`
+- **AND** the container carries the label `cortex/owner-workflow-id` with the value of `spec.leaseId`
 
 #### Scenario: A K8s Job and its pod template carry the same label set
 
 - **GIVEN** a `SpawnSession` for the analysis `an-1`, the run `run-1`, and the step `step-a`, on the K8s backend
 - **WHEN** the K8s backend makes the Job
 - **THEN** the Job metadata and the pod template metadata each carry the six harness labels
-- **AND** the Job annotation `cortex/owner-workflow-id` holds `spec.ownerWorkflowId` with no change
+- **AND** the Job annotation `cortex/owner-workflow-id` holds `spec.leaseId` with no change
 
 ### Requirement: The host labels merge under the harness labels with no rewrite
 
