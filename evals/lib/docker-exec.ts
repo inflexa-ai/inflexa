@@ -173,6 +173,20 @@ export async function openRealSandbox(paths: RealSandboxPaths): Promise<RealSand
  */
 export async function generateInputs(program: string, root: string): Promise<void> {
     const key = createHash("sha256").update(SANDBOX_IMAGE).update(program).digest("hex").slice(0, 16);
+    // The trials of a case start together, and two programs that write one file break each other.
+    let made = generated.get(key);
+    if (made === undefined) {
+        made = generateFixture(program, key);
+        generated.set(key, made);
+    }
+    cpSync(await made, root, { recursive: true });
+}
+
+/** The fixture of each program that this process made or makes. */
+const generated = new Map<string, Promise<string>>();
+
+/** Run `program` when no earlier run left its files, and give the folder that holds them. */
+async function generateFixture(program: string, key: string): Promise<string> {
     const out = join(FIXTURES_DIR, key);
     const done = join(FIXTURES_DIR, `${key}.done`);
     if (!existsSync(done)) {
@@ -213,7 +227,7 @@ export async function generateInputs(program: string, root: string): Promise<voi
         if (run.exitCode !== 0) throw new Error(`the input generator failed: ${run.stderr.trim().slice(-2000)}`);
         writeFileSync(done, "");
     }
-    cpSync(out, root, { recursive: true });
+    return out;
 }
 
 /** The image is present, thus a run fails fast and does not pull mid-trial. */
