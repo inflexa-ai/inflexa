@@ -235,9 +235,11 @@ export function writeBelow(
     );
 }
 
+/** The entries in the order of the code units of their names, because `readdir` gives the order of the disk. */
 async function entriesOf(directory: string, dirents: readonly Dirent[]): Promise<ListedEntry[]> {
+    const sorted = [...dirents].sort((a, b) => (a.name < b.name ? -1 : 1));
     return Promise.all(
-        dirents.map(async (dirent): Promise<ListedEntry> => {
+        sorted.map(async (dirent): Promise<ListedEntry> => {
             if (dirent.isDirectory()) return { name: dirent.name, type: "directory" };
             // `lstat`, thus a symlink entry gives its own size, never the size of its target.
             const size = await lstat(join(directory, dirent.name)).then(
