@@ -340,13 +340,11 @@ export const DEFAULT_PREDECESSOR_WAIT_OPTS: PredecessorWaitOpts = {
  * Wait until the process of `predecessor` exits: the successor of a restart binds the port, writes the discovery file,
  * and takes the runtime lock only after the exit of its predecessor. The start token makes a reused pid read as an exit.
  * A predecessor that lives past the limit gives the message, because a second server must not share the data home. A
- * stop signal during the wait (a cancelled restart) gives `stopping`: the shutdown of this process runs, and the process
- * must not bind the port before its exit, also when the predecessor exits in that time.
+ * stop signal that this process handled during the wait gives `stopping`: its shutdown runs, and it must not bind the
+ * port. A signal that this process handles later stops the new server. A predecessor that cancels the restart kills this
+ * process before its own exit ({@link startRestartSuccessor}).
  */
 export async function waitForPredecessor(predecessor: Predecessor, opts: PredecessorWaitOpts): Promise<Result<"exited" | "stopping", string>> {
-    // A signal that came while this process loaded runs its handler only at a turn of the event loop, not within a
-    // microtask. Without the turn, the first look sees no stop, and the successor binds the port before it stops.
-    await opts.sleep(0);
     const deadline = opts.now() + opts.limitMs;
     while (!opts.stopping()) {
         if (!opts.isAlive(predecessor)) return ok("exited");
@@ -370,7 +368,9 @@ export function startRestartSuccessor<C extends Pick<Subprocess, "unref" | "kill
 ): Result<Successor, FsError> {
     return spawnDetachedServer(logPath, serveOpts, ownProcessIdentity()).map((child) => ({
         end: () => {
-            child.kill();
+            // The exit of this process is the go of the successor to bind the port. A signal with a handler can run after
+            // the successor saw that exit. SIGKILL has no handler, and a successor that waits has nothing to clean up.
+            child.kill("SIGKILL");
             unlinkResult(handoverPath, "delete the session handover file").match(
                 () => undefined,
                 (e) => getLogger("server").warn({ err: e.cause, path: handoverPath }, "could not delete the session handover file"),
