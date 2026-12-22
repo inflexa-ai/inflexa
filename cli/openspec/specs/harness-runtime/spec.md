@@ -354,117 +354,6 @@ bundle, or workflow registration.
 - **WHEN** the new CLI reaches its pre-launch hook
 - **THEN** it cancels the row before recovery and then launches without an ephemeral workflow registration
 
-### Requirement: The CLI realizes the report page-asset lookup
-
-The composition root MUST bind the asset lookup that `assembleCoreRuntime` accepts, in a release build alone. The lookup MUST map a manifest specifier onto the materialized file under the assets directory. The manifest that the harness exports MUST be the one source of that mapping, thus the composition restates no file name.
-
-The lookup MUST throw for a specifier that the manifest does not carry. The preview tool wraps each call in a guard, and it turns a throw into its own typed outcome. Thus the throw is the protocol of the seam, and it is not a break of the rule that a failure rides the `Result` channel. The realization MUST carry the reason on the site.
-
-A development build MUST bind nothing. A checkout holds the installation of the harness, thus the default lookup of the preview tool resolves each specifier there.
-
-#### Scenario: A release build binds the materialized files
-
-- **WHEN** a compiled binary composes the harness runtime after the content materializes
-- **THEN** the composition binds a lookup that gives the path of each manifest entry under the assets directory
-
-#### Scenario: The preview tool finds each asset in a compiled binary
-
-- **WHEN** a report session renders a page in a compiled binary
-- **THEN** the chart runtime and each font land beside the page, and the tool reports the page path
-
-#### Scenario: An unknown specifier reaches the caller as a typed outcome
-
-- **WHEN** the lookup receives a specifier that the manifest does not carry
-- **THEN** it throws, and the preview tool gives back its write-failure outcome that names the cause
-
-#### Scenario: A development build leaves the lookup unbound
-
-- **WHEN** a development build composes the harness runtime
-- **THEN** it passes no lookup, and the harness resolves each specifier against its own installation
-
-### Requirement: The CLI realizes the eyes of a report session
-
-The composition root MUST bind the eyes seam that `assembleCoreRuntime` accepts. The harness refuses every report-session spawn under a composition with no eyes, thus this binding is what makes the report path exist on this host.
-
-The realization MUST start one container for one look. A standing sidecar cannot serve this host, because an anchor puts each workspace root in a different user folder and no fixed mount set covers them.
-
-The mount MUST repeat the workspace root of the scope on both sides. The browser navigates a `file://` URL of the host tree, and the container holds its own filesystem. Thus a container path that differed would resolve nothing. The mount argument MUST come from the runtime descriptor, because the two runtimes diverge on it.
-
-The container MUST publish its devtools port on the loopback interface alone. The browser reads the workspace of the user, and a port on every interface would serve that tree to the network.
-
-The container MUST carry a shared-memory allowance that holds a full-page capture bitmap. The runtime default of 64 MiB refuses the capture of a tall page. The look then fails with a protocol error, although the page itself is sound.
-
-The container MUST carry its own deadline, and that deadline MUST NOT depend on this process. A process can die between the acquire and the release, thus no release of a caller is the guarantee.
-
-The realization MUST bound how many browsers run at one time. The page gate of the harness bounds one endpoint, and each look here names a new endpoint.
-
-The browser image MUST be pinned by digest. A moved tag would change what a look runs against, and the infrastructure images of this host are pinned the same way.
-
-An acquire that fails MUST remove what it started, and it MUST give its slot back. No lease exists to do either.
-
-The realization MUST run on the container runtime that the boot pinned already. Thus one boot names one container engine.
-
-#### Scenario: A spawn passes the eyes gate
-
-- **WHEN** the composition root assembles the harness runtime
-- **THEN** it binds an eyes seam, and a report-session spawn does not refuse with `no_browser`
-
-#### Scenario: One look mounts the root of its own analysis
-
-- **WHEN** the seam acquires a lease for a scope
-- **THEN** the container mounts the workspace root of that scope at the identical path
-
-#### Scenario: A lost release still ends the browser
-
-- **WHEN** a lease is acquired and no release ever runs
-- **THEN** the container ends at its own deadline
-
-#### Scenario: The count bound holds a look until a release
-
-- **WHEN** the bound number of browsers already run and a further look acquires
-- **THEN** the acquire waits, and it proceeds after one release
-
-#### Scenario: A failed acquire leaves nothing behind
-
-- **WHEN** the container starts and the endpoint never answers
-- **THEN** the acquire removes the container, it gives its slot back, and it throws
-
-#### Scenario: The shared-memory allowance rides the run args
-
-- **WHEN** the seam starts the container of one look
-- **THEN** the run args carry the shared-memory size, and the size holds a full-page capture of a tall report page
-
-### Requirement: The CLI realizes the session-page publisher
-
-The runtime that the local server boots MUST bind the `makeSessionPagePublisher` seam that `assembleCoreRuntime` accepts. The realization MUST mint a page grant for the analysis of the scope and the thread of the call. It MUST mint into the grant store of the server process (refer to the `local-server` spec). The grant MUST carry the base URL of the local server, `http://127.0.0.1:<port>`, the token, and the expiry. Thus the `rendered` arm of `preview_report` carries the URL of the page beside its path, and a browser opens that URL through the page route.
-
-The mint MUST give the grant in each case. One process mints and checks the token, thus no remote call can refuse it.
-
-A runtime that no server holds MUST bind no publisher. The dev `run --plan` boots such a runtime. No route of that process serves a page, thus a grant would name a page that no route serves.
-
-The composition MUST NOT bind `resolveReportPageUrl`. The eyes container holds the workspace root at the host path, and it opens the page through a `file://` URL. Also, the `Host` check of the server refuses a request from a container.
-
-#### Scenario: A preview carries the URL of the page
-
-- **WHEN** a report session renders a page under a runtime that the server booted
-- **THEN** the `rendered` arm carries the page path and a granted access, whose URL names the local server and `/report-sessions/{analysisId}/{threadId}/index.html?t=`
-
-#### Scenario: The URL of a preview opens the page
-
-- **GIVEN** the URL that a preview gave
-- **WHEN** a browser requests that URL within 900 s
-- **THEN** the page route answers 200 with the page
-
-#### Scenario: A runtime with no server binds no publisher
-
-- **WHEN** the dev `run --plan` boots its own runtime
-- **THEN** the composition binds no session-page publisher
-
-#### Scenario: The eyes keep the file URL
-
-- **WHEN** the composition root assembles the harness runtime
-- **THEN** it binds no page-URL resolver, and a look opens the page through `file://`
-
 ### Requirement: The composition root binds the package-store seams
 
 The composition root MUST bind the three package-store values of the
@@ -616,7 +505,28 @@ Each import of a skill, a template, or an agent file MUST give the files to the 
 - **WHEN** `inflexa skill import` reads a skill directory with more files than the limit of the pipeline
 - **THEN** the import fails with the refusal of the pipeline, and it writes no file
 
-### Requirement: Local realizations for each conversation dependency
+### Requirement: The CLI realizes the report-asset lookup
+
+The composition root MUST bind the asset lookup that `assembleCoreRuntime` accepts, in a release build alone. The lookup MUST map a manifest specifier onto the materialized file under the assets directory. The manifest that the harness exports MUST be the one source of that mapping, thus the composition restates no file name. The lookup MUST throw for a specifier that the manifest does not carry, because the throw is the contract of the lookup.
+
+A development build MUST bind nothing. A checkout holds the installation of the harness, thus the default lookup of the harness resolves each specifier there.
+
+#### Scenario: A release build binds the materialized report assets
+
+- **WHEN** a compiled binary composes the harness runtime after the content materializes
+- **THEN** the composition binds a lookup that gives the path of each manifest entry under the assets directory
+
+#### Scenario: An unknown specifier
+
+- **WHEN** the lookup receives a specifier that the manifest does not carry
+- **THEN** it throws, and the message names the specifier
+
+#### Scenario: A development build binds no report-asset lookup
+
+- **WHEN** a development build composes the harness runtime
+- **THEN** it passes no lookup, and the harness resolves each specifier against its own installation
+
+### Requirement: Local realizations for each conversation dependency, with no browser
 
 The composition MUST realize the dependency surface of the conversation agent
 from deliberate local wiring. It MUST use again the shared realizations of the
@@ -627,7 +537,6 @@ the authorizer, and the launcher. It MUST supply these values:
   the chat agent and its conversation sub-agents
 - a skills path that the config can override, with the release and development
   defaults and the pre-flight gate
-- an empty local Chrome config
 - the `run_inflexa` host tool, through the `hostTools` factory. The factory MUST give
   the same list for each turn, thus the tools of a conversation do not change.
 
@@ -638,16 +547,6 @@ candidate agent ids, or selection decisions.
 
 - **WHEN** the runtime composes a conversation model distinct from sandbox
 - **THEN** chat/sub-agent traffic uses conversation and the run engine uses sandbox over the same configured connection
-
-#### Scenario: Report preview degrades visibly, report building does not
-
-- **WHEN** a report session previews its page under a runtime that binds no session-page publisher
-- **THEN** the result carries the page path alone, and report iteration and recording still work
-
-#### Scenario: A report preview under the server carries the URL of the page
-
-- **WHEN** a report session previews its page under the runtime of the local server
-- **THEN** the result carries the page path and the URL of the page on the local server, and report iteration and recording still work
 
 #### Scenario: The conversation agent carries the inflexa CLI host tool
 

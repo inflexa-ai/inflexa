@@ -95,47 +95,8 @@ The in-progress document and the pinned snapshot of a thread MUST live in one du
 - **WHEN** one process lands an add, and a different process serves the next turn
 - **THEN** the outline of the next turn holds the added block
 
-### Requirement: The session tools name their calls
-The report tools MUST give a call detail that names their subject. `add_block` names the kind, with the title of a section or the file name of a bound artifact. `change_block`, `move_block`, and `remove_block` name the block id. On an ok outcome, `preview_report` names the page path. `record_report_version` names the version on a creation, and it names the replacement on a later record. `examine_page` names the look outcome, and the listing tool names the listed count with the truncation.
-
-#### Scenario: An added section names its title
-- **WHEN** the agent adds a section block titled "Summary"
-- **THEN** the call line reads the kind and the title
-
-#### Scenario: An added table names its file
-- **WHEN** the agent adds a table block bound to a workspace path
-- **THEN** the call line reads the kind and the file name of the path
-
-#### Scenario: The preview names the page
-- **WHEN** the preview renders the page
-- **THEN** the finished line names the page path
-
-#### Scenario: A re-record names the replacement
-- **WHEN** the agent records on a thread that holds a version
-- **THEN** the call line names the update, and it does not read as a refusal
-
-### Requirement: The URL space of a session page
-The `res` claim formula of a session page MUST be `report-sessions/{analysisId}/{threadId}`, with no leading slash and no trailing slash (`reportSessionResourceId` in `contracts/content-url.ts`). The URL of a served page MUST be `{contentBaseUrl}/report-sessions/{analysisId}/{threadId}/{pagePath}?t={token}`, with the token URL-encoded (`buildReportSessionUrl`). The TypeScript formulas and the Go mirrors of the storage backend MUST stay locked by the shared test vectors at `src/__tests__/fixtures/preview-res.json` and `src/__tests__/fixtures/report-session-res.json`, each a byte-identical copy of the storage backend's `kernel/contenttoken/testdata` file.
-
-The claim carries the analysis id, because the URL needs an authorization boundary. On disk the page sits at `report-sessions/{threadId}/` under the workspace root, thus a host that serves the space owns the map between the two.
-
-#### Scenario: The formula matches the shared vector
-- **WHEN** the TypeScript formula runs over each report-session vector of the shared fixture
-- **THEN** each result equals the recorded res of that vector
-
-#### Scenario: The URL spells the res space
-- **WHEN** `buildReportSessionUrl` composes a URL over a base, an analysis, a thread, a page path, and a token
-- **THEN** the URL is the base, the res, and the page path, with the encoded token under the `t` query parameter
-
-### Requirement: The session-page publisher seam
-The composition MUST give the hosted view of a session page through one publisher seam, bound as a per-call factory over the analysis and the auth of the tool call — a realization mints under the credential of the caller, and it holds no ambient state. The mint operation takes the thread id, and it returns the grant or the typed refusal. A grant carries the base URL of the content server, the token, and the expiry — the caller spells the whole URL through `buildReportSessionUrl`, thus the formula lives in the contract and never in a realization. The local default MUST return the not-ok arm, thus a composition with no hosted surface stays on the page path.
-
-#### Scenario: The local default refuses
-- **WHEN** the unavailable publisher mints
-- **THEN** the result is not-ok, and the message names the unavailable hosted view
-
 ### Requirement: The value bridge
-A pure module beside the renderer MUST map resolved values onto `RenderValues`: a scalar to a metric value, rows to a table, and a file echo to a figure source through a caller-supplied policy. The policy of the preview tool MUST stage the bound image into `assets/` beside the page, and the `src` is that relative path. The bridge MUST NOT read a file and MUST NOT resolve a reference itself.
+A pure module beside the renderer MUST map resolved values onto `RenderValues`: a scalar to a metric value, rows to a table, and a file echo to a figure source through a caller-supplied policy. The view build gives a policy that returns the data URL of the pinned bytes. The bridge MUST NOT read a file and MUST NOT resolve a reference itself.
 
 #### Scenario: A file echo becomes a figure source
 - **WHEN** the bridge maps a resolved file echo with a policy that builds a source string
@@ -195,15 +156,15 @@ The paragraph MUST name no dataset and no preset list, because the block schema 
 
 ### Requirement: The preview announces a rendered page as one durable chat part
 
-When the page lands and the stamp passes, `preview_report` SHALL emit one `data-report-rendered` part through the emit sink of its tool context. The part SHALL carry an `id` unique to the emission, the `renderedAt` ISO timestamp of the render, and the `title` of the rendered document. The tool SHALL NOT emit the part on any degraded arm, because a degraded arm shows no fresh page.
+When the preview passes and the stamp lands, `preview_report` SHALL emit one `data-report-rendered` part through the emit sink of its tool context. The part SHALL carry an `id` unique to the emission, the `renderedAt` ISO timestamp of the render, and the `title` of the rendered document. A record of a draft that no preview showed SHALL emit the same part, and a record of the draft that the last preview showed SHALL emit none. The tool SHALL NOT emit the part on any degraded arm, because a degraded arm shows no fresh report.
 
 The part SHALL be a durable conversation part in the part registry, thus the display projection of the turn persists it in the position of its emission. A reload then shows the entry where the render ran.
 
-The part is a placement record and a freshness signal only. The part SHALL carry no page path, no format field, no version internals, and no minted URL. The version store and the session-page mint SHALL stay the authority for what is viewable.
+The part is a placement record and a freshness signal only. The part SHALL carry no page path, no format field, no version internals, and no minted URL. The version store and the view read of the runtime SHALL stay the authority for what is viewable.
 
 #### Scenario: A rendered page emits one part
 
-- **WHEN** the agent calls `preview_report` and the page lands
+- **WHEN** the agent calls `preview_report` and the preview passes
 - **THEN** the tool emits exactly one `data-report-rendered` part, with a per-emission id, the ISO timestamp of the render, and the title of the document
 
 #### Scenario: A degraded arm emits nothing
@@ -263,35 +224,6 @@ After the stamp passes, the preview tool MUST give the trimmed title of the rend
 - **WHEN** `setAutoTitle` fails
 - **THEN** the tool logs a warning, and the result is the `rendered` arm
 
-### Requirement: The prompt limits the looks and the finish calls
-
-Each look and each tool result stays in the context of each later request of the turn. Thus the prompt MUST teach a build loop with few looks and few finish calls. The prompt MUST state these rules:
-
-- When the agent knows the content of a section, it adds the section with its atoms in one `add_block` call.
-- After the first preview that passes, the agent looks at the whole page one time. It makes each repair that this look shows before it looks again.
-- After a repair, the agent previews. Then it looks only at each block that it repaired, and it gives the block id to the look tool.
-- The record accepts a look at one block of the current page.
-- A `block` coverage holds the named block alone, and the rest of the page is absent from that look.
-- The agent does not call `finish_draft` directly before a preview. The preview runs the same finish, and it gives the same gaps and warnings.
-- An amend is the whole set of changes of one user request. The agent makes the whole amend, and then it runs the loop again.
-- Before the agent names a column, it gives the path of the artifact to the listing tool. It takes the column name from the columns that the tool gives.
-
-#### Scenario: The prompt teaches the short loop
-
-- **WHEN** a reviewer reads the prompt module
-- **THEN** the add of a whole section, the one look at the whole page, and the block look after a repair are present
-- **AND** the rule against a finish before a preview, and the whole amend, are present
-
-#### Scenario: The prompt names the block coverage
-
-- **WHEN** a reviewer reads the prompt module
-- **THEN** a `block` coverage names the rest of the page as absent from the look
-
-#### Scenario: The prompt routes a column name through the path
-
-- **WHEN** a reviewer reads the prompt module
-- **THEN** the agent takes a column name from the listing tool, called with the path of the artifact
-
 ### Requirement: The read-only roster holds no sandbox tool
 The roster of the agent MUST hold: the workspace read tools (`read_file`, `list_files`, `file_stat`, and `grep`), the workspace search, `inspect_run`, `inspect_data_profile`, the authoring tools, the pinned-artifact listing tool, and the render-and-preview tool. The roster MUST NOT hold a planner, a run launcher, a working-memory write, or a sandbox mutate surface. Thus no tool starts a run, no tool changes an analysis, and no tool starts a sandbox.
 
@@ -338,49 +270,6 @@ The listing MUST give each pinned citation as its key with the short citation be
 #### Scenario: The roster holds no sandbox tool
 - **WHEN** the assembled agent lists its tools
 - **THEN** no tool runs a command in a sandbox, and `derive_table` is not present
-
-### Requirement: The render-and-preview tool stages the closure of the page
-The preview tool MUST run the finish on the draft first. A gap list MUST return as data, and no render runs. On a pass, the tool MUST resolve each reference through the injected `ReferenceResolver`, bridge the values, and render with `renderReportPage`. The page and its staged assets MUST land in the session directory `report-sessions/{threadId}/` under the workspace root. The result MUST carry the page path as data. When the page lands, the tool MUST stamp the hash of the rendered document on the session state.
-
-When the composition binds the session-page publisher, the tool MUST mint one grant after the page lands, and the `rendered` arm MUST carry the URL of the space `report-sessions/{analysisId}/{threadId}` beside the page path. A refused mint MUST ride the arm as data, and it MUST NOT fail the render. An unbound publisher MUST change nothing: the arm carries the path alone. An unresolved reference, a resolver absence, and a failed write MUST each return a typed outcome that names the cause. The tool MUST NOT throw for any of these outcomes.
-
-The preview MUST stage each data-script payload and each table sidecar beside the page, in the pipeline that stages the figures. It MUST place each manifest static under `assets/deps/`, and each report-side file at the `assets/` root. The stage MUST be authoritative over the assets directory: after the page lands, every file that the new page does not reference goes, and the `deps/` statics stay. Thus a removed block leaves no orphan, and the directory is exactly the page's closure.
-
-#### Scenario: An unfinished draft returns the gaps
-- **WHEN** the agent calls the preview on a draft with an empty section
-- **THEN** the result carries the gap list, and no page lands
-
-#### Scenario: The page path returns for a local host
-- **WHEN** the render passes
-- **THEN** the result carries the page path, and the page is on disk
-
-#### Scenario: The URL rides beside the path
-- **WHEN** the render passes and the bound publisher grants
-- **THEN** the `rendered` arm carries the page path and the URL of the session page
-
-#### Scenario: A refused mint keeps the render
-- **WHEN** the render passes and the bound publisher refuses
-- **THEN** the `rendered` arm carries the page path, the refusal as data, and the page is on disk
-
-#### Scenario: The session directory stays off the old namespaces
-- **WHEN** the preview tool writes a page
-- **THEN** no write touches `previews/` or `reports/`
-
-#### Scenario: The stamp follows the page
-- **WHEN** the preview writes the page
-- **THEN** the session state holds the hash of the rendered document
-
-#### Scenario: The data asset lands beside the page
-- **WHEN** the preview renders a document with a bound table
-- **THEN** the data-script asset and the raw sidecar sit under `assets/`, and the page references both
-
-#### Scenario: The statics group under deps
-- **WHEN** the preview stages the page assets
-- **THEN** each library and each font sits under `assets/deps/`, and each report-side file sits at the `assets/` root
-
-#### Scenario: The stage removes what nothing references
-- **WHEN** a block goes and the next preview runs
-- **THEN** the stale data asset and the stale sidecar are gone, and the `deps/` statics stay
 
 ### Requirement: The prompt obligations of report composition
 The prompt of the agent MUST name its tools and their mechanisms, and it MUST NOT name a dataset, a path, or a format. The prompt MUST carry an explicit "Do NOT" list with the failure modes of report composition. The prompt MUST state that the agent grounds each claim through a reference, and that it does not transcribe a number from memory.
@@ -517,13 +406,13 @@ The gateway MUST serve each derivation record of the session as a member of the 
 
 ### Requirement: The edits of the draft run in a script
 
-The report agent MUST hold `add_block`, `change_block`, `remove_block`, `move_block`, `set_title`, `read_outline`, and `read_block` as script tools, and it MUST NOT declare one of them as a tool. It MUST hold `finish_draft`, `list_pinned_artifacts`, `preview_report`, `examine_page`, and `record_report_version` as tools. Each edit MUST declare its result type, thus a script reads `applied` and the refusal of a refused edit.
+The report agent MUST hold `add_block`, `change_block`, `remove_block`, `move_block`, `set_title`, `read_outline`, and `read_block` as script tools, and it MUST NOT declare one of them as a tool. It MUST hold `finish_draft`, `list_pinned_artifacts`, `preview_report`, `look_at_block`, and `record_report_version` as tools. Each edit MUST declare its result type, thus a script reads `applied` and the refusal of a refused edit.
 
 #### Scenario: The roster of the report agent
 
 - **WHEN** the report agent is built
 - **THEN** its script tools hold the seven edits and reads of the draft, and its tools hold none of them
-- **AND** its tools hold `preview_report`, `examine_page`, and `record_report_version`
+- **AND** its tools hold `preview_report`, `look_at_block`, and `record_report_version`
 
 #### Scenario: A refused edit in a script
 
@@ -556,3 +445,45 @@ A brief that names its findings MUST NOT get an outline proposal: the agent comp
 - **GIVEN** a report session whose brief names its findings
 - **WHEN** the person asks the agent to start
 - **THEN** the agent adds blocks to the draft
+
+### Requirement: The preview gives the report as the person sees it
+The preview tool MUST run the finish first. A gap list MUST return as data. On a pass, the tool MUST resolve each reference and build the report view, and it MUST give for each block with a value the text that a reader sees: the printed metric, the header labels and the first rows of a table in printed form with its row counts, and the type, the axis titles, the series, and the drawn points of a chart. It MUST write no file. An unresolved reference, a resolver absence, a value problem, and a view past its limit MUST each be a typed outcome that names the cause. On a pass, the tool MUST stamp the hash of the draft on the session state.
+
+#### Scenario: The agent reads the printed number
+- **WHEN** the preview passes over a metric that binds `0.0000381`
+- **THEN** the result holds the text `3.8e-5` for that block
+
+#### Scenario: An unfinished draft returns the gaps
+- **WHEN** the agent calls the preview on a draft with an empty section
+- **THEN** the result carries the gap list, and no stamp lands
+
+#### Scenario: A view past the limit
+- **WHEN** the figures of the draft pass the limit of the view
+- **THEN** the outcome names the largest blocks and their sizes
+
+### Requirement: The prompt teaches the look at each chart
+The prompt MUST teach this loop: preview, compare each printed number with the prose, look at each chart that is new or changed, repair, and record. The prompt MUST state that the record refuses while a chart has no look at its current form, and that a change of prose needs no look. The prompt MUST name the faults that only a picture shows: clipped or covered text, a raw column name on an axis, an unreadable scale, an empty plot, and a caption that promises what the plot does not show. The prompt MUST state that a person exports the HTML file and the Word file from the report, and prints a PDF, and that no script makes one.
+
+#### Scenario: The prompt teaches the short loop
+- **WHEN** a reviewer reads the prompt module
+- **THEN** the look at each new or changed chart is present, and no line names a page, a slice, a coverage, a console, or a request
+
+#### Scenario: A person asks for a PDF
+- **GIVEN** a finished draft
+- **WHEN** the person asks for the report as a PDF
+- **THEN** the agent records the version and tells the person to export or print it, and it calls no script tool for a file
+
+### Requirement: The report tools name their calls
+The report tools MUST give a call detail that names their subject. `add_block` names the kind, with the title of a section or the file name of a bound artifact. `change_block`, `move_block`, and `remove_block` name the block id. On an ok outcome, `preview_report` names the count of its blocks. `record_report_version` names the version on a creation, and it names the replacement on a later record. `look_at_block` names the block and the look outcome, and the listing tool names the listed count with the truncation.
+
+#### Scenario: An added section names its title
+- **WHEN** the agent adds a section block titled "Summary"
+- **THEN** the call line reads the kind and the title
+
+#### Scenario: An added table names its file
+- **WHEN** the agent adds a table block bound to a workspace path
+- **THEN** the call line reads the kind and the file name of the path
+
+#### Scenario: A re-record names the replacement
+- **WHEN** the agent records on a thread that holds a version
+- **THEN** the call line names the update, and it does not read as a refusal

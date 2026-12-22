@@ -277,7 +277,7 @@ The `BusEvent` union MUST carry the report provenance family, each member scoped
 - `prov.report_block_added`, `prov.report_block_changed`, `prov.report_block_removed`, `prov.report_block_moved` — each carries `threadId`, `blockId`, and `blockKind`.
 - `prov.report_title_set` — carries `threadId` and `title`.
 - `prov.report_derivation_run` — carries `threadId`, `outputPath`, `outputHash`, `scriptHash`, and `sources` as `(path, hash)` pairs.
-- `prov.report_previewed` — carries `threadId`, `pagePath`, and `documentHash`.
+- `prov.report_previewed` — carries `threadId` and `documentHash`.
 - `prov.report_version_recorded` — carries `threadId`, `versionId`, and `replaced`.
 
 The payload ref types MUST come from `@inflexa-ai/prov-kernel`, re-exported through `src/types/prov.ts` like the core refs, because the kernel owns the dialect shapes. The events live in `src/types/events.ts`. The bus telemetry projection MUST surface identifying fields for each member: the thread id, plus the block id and its kind, the version id, or the output path where the member carries one. The payload MUST NOT carry API keys, credentialed URLs, or prompt content.
