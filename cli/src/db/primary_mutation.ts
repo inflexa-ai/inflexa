@@ -864,6 +864,10 @@ export function relocateAnchors(relocations: readonly AnchorRelocation[], fromPr
                                    FROM json_each($anchors) r WHERE anchors.id = r.value ->> 'id'`,
                           )
                           .run({ $now: now, $anchors: JSON.stringify(relocations) }).changes;
+            conn.query(
+                `UPDATE projects SET updated_at = $now, download_dir = $new || substr(download_dir, length($old) + 1)
+                     WHERE ${underPathSql("download_dir", "$old")}`,
+            ).run({ $now: now, $sep: separator, $bound: pathBound(form), $old: fromPrefix, $new: toPrefix });
             conn.query("CREATE TEMP TABLE relocate_items (id TEXT NOT NULL PRIMARY KEY, path TEXT NOT NULL, keep_entry INTEGER)").run();
             const moved = conn
                 .query(

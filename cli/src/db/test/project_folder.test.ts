@@ -234,6 +234,22 @@ describe("relocateAnchors with a standing item", () => {
     });
 });
 
+describe("relocateAnchors with a download folder", () => {
+    test("a folder at or below the prefix moves with it, and a folder beside it stays", () => {
+        const at = newProjectId("at");
+        const below = newProjectId("below");
+        const beside = newProjectId("beside");
+        const unset = newProjectId("unset");
+        setDownloadDir(at, "/a/b")._unsafeUnwrap();
+        setDownloadDir(below, "/a/b/downloads")._unsafeUnwrap();
+        setDownloadDir(beside, "/a/bc")._unsafeUnwrap();
+
+        relocateAnchors([], "/a/b", "/x")._unsafeUnwrap();
+
+        expect([at, below, beside, unset].map((id) => getProjectDownloads(id)._unsafeUnwrap()?.downloadDir)).toEqual(["/x", "/x/downloads", "/a/bc", null]);
+    });
+});
+
 describe("the download settings", () => {
     test("a new project has no folder and no answer, a set reads back, and a project that is gone gives null and 0", () => {
         const p1 = newProjectId("P1");
