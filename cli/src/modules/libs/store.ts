@@ -75,7 +75,6 @@ import {
 import { classifyProvisionerRun, runProvisioner, type ProvisionerError, type ProvisionerRunner } from "./provisioner.ts";
 import { cancelCatalogTransfer, installedCatalogManifest, runCatalogTransfer, startCatalogTransfer } from "./store_download.ts";
 import {
-    anyLiveStoreFlight,
     bothHitRemedy,
     describeStoreFlightSpec,
     enqueueStoreAdd,
@@ -102,13 +101,6 @@ const FLIGHT_WAIT_MS = 600_000;
 
 /** How often a reclamation tests whether the flights and the compositions finished. */
 const FLIGHT_POLL_MS = 250;
-
-/**
- * The hidden flag of the agent route: enqueue and return, with no flush. The
- * run-inflexa tool passes it, thus the batch of one agent turn shares one
- * provisioner run instead of splitting per approval.
- */
-export const STORE_QUEUED_FLAG = "--queued";
 
 /** Start the detached flush child. The chat calls this when the asks of a turn settle and the pending set is not empty. */
 export function startPendingFlushChild(): number | null {
@@ -1515,9 +1507,4 @@ function printPending(pending: readonly StorePendingInspection[]): void {
     for (const entry of pending) {
         console.log(`    ${entry.spec}  ${entry.analysis === null ? "no analysis" : `analysis "${entry.analysis}"`}`);
     }
-}
-
-/** Whether any live store work — a flight, a pending flush — is on this machine. The reclaim reads it, and a test seeds it. */
-export function storeHasLiveWork(): boolean {
-    return anyLiveStoreFlight();
 }

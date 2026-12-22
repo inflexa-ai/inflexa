@@ -286,20 +286,6 @@ export async function ensurePostgresReady(): Promise<Result<PostgresConnection, 
     return ok(conn);
 }
 
-/**
- * The exit-on-error variant of {@link ensurePostgresReady} for the TUI launch path:
- * print actionable guidance and exit non-zero rather than throwing. The error
- * message names the failing step, the active runtime, and the recovery path.
- */
-export async function ensurePostgresReadyOrExit(): Promise<PostgresConnection> {
-    const result = await ensurePostgresReady();
-    if (result.isErr()) {
-        console.error(`\n  ${result.error.message}\n`);
-        process.exit(1);
-    }
-    return result.value;
-}
-
 /** The resolved Postgres connection of `config`, with no password: the body says only if the config holds one. */
 export function postgresSettings(config: Config = readConfig()): PostgresSettings {
     const { password: _password, ...postgres } = resolvePostgresConfig();

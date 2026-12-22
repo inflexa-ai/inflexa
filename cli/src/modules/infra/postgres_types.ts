@@ -5,9 +5,8 @@
 // composition root.
 //
 // The provisioning lifecycle lives in setup.ts (with its owning module, rather
-// than in lib/ which is reserved for cross-cutting infrastructure). The pieces
-// the TUI/launch path reuse are `ensurePostgresReady()` and its exit-on-error
-// variant `ensurePostgresReadyOrExit()`.
+// than in lib/ which is reserved for cross-cutting infrastructure). The piece
+// that the TUI/launch path reuses is `ensurePostgresReady()`.
 
 /**
  * Fixed image — PG 18 + pgvector bundled — pinned by version tag AND manifest digest, so a republished

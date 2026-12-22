@@ -12,7 +12,7 @@ import {
     writeFileSync,
     type Stats,
 } from "node:fs";
-import { access, mkdir, open, readFile, readlink, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, open, readlink, rename, rm, stat, writeFile } from "node:fs/promises";
 import { type Result, ResultAsync, ok, err } from "neverthrow";
 import PQueue from "p-queue";
 
@@ -41,11 +41,6 @@ export function readFileResult(path: string, op: string): Result<string, FsError
     } catch (cause) {
         return err({ type: "io_failed", op, cause });
     }
-}
-
-/** {@link readFileResult} off the event loop, for a caller that must not stop on a hung mount. */
-export function readFileResultAsync(path: string, op: string): ResultAsync<string, FsError> {
-    return ResultAsync.fromPromise(readFile(path, "utf8"), (cause): FsError => ({ type: "io_failed", op, cause }));
 }
 
 /** Write a text file, wrapping `writeFileSync` throws into `Result`. */

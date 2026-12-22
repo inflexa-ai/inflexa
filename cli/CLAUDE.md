@@ -452,7 +452,7 @@ wire types of the two sides. Refer to [The local server](#the-local-server).
     per-analysis farms, the acquisition flights, the catalog transfer, and the
     GHCR refs of the two images (`sandbox-base`, `sandbox-provisioner`) with the
     `sandbox` and `store` command actions
-  - `project/` — `projectForAnalysis`, the project of an analysis. The `project new` and
+  - `project/` — the project view that the harness reads, and the lock of a project. The `project new` and
     `project ls` commands are clients of the local server in
     `src/client/commands/projects.ts`
   - `prov/` — the provenance recorder. It is a bus subscriber that builds, signs,

@@ -511,11 +511,6 @@ let active: HarnessRuntime | null = null;
 // covers a COMPLETED boot; this covers the window between the first call and that completion.
 let booting: Promise<Result<HarnessRuntime, HarnessBootError>> | null = null;
 
-/** The booted runtime, if any — passive callers (status views) may read, never boot. */
-export function activeHarnessRuntime(): HarnessRuntime | null {
-    return active;
-}
-
 /** Test hook: drop the singleton without shutting anything down. Test-only. */
 export function __resetHarnessRuntimeForTest(): void {
     active = null;

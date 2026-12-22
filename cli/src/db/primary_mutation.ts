@@ -1482,7 +1482,7 @@ export function subscribeStoreFlight(params: { flightId: string; analysisId: str
  * Remove one subscription. Returns rows changed: `0` when that subscriber was not subscribed.
  *
  * A cancel removes one subscription and never the flight. The flight stops when the count reaches zero,
- * and its owner is what reads that count — refer to `countStoreFlightSubscribers`.
+ * and its owner is what reads that count.
  *
  * The two branches are one statement each rather than `analysis_id IS ?`, because SQLite compares a bound
  * NULL with `=` as unknown, thus the terminal subscription would never match.

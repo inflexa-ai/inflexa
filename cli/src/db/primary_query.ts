@@ -1008,14 +1008,6 @@ export function listStoreFlights(): Result<{ flight: StoreFlightRow; analysisIds
     });
 }
 
-/** How many subscriptions a flight still carries. The owner stops the flight when this reaches zero. */
-export function countStoreFlightSubscribers(flightId: string): Result<number, DbError> {
-    return tryQuery("countStoreFlightSubscribers", (conn) => {
-        const row = conn.query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM package_store_flight_subscriptions WHERE flight_id = ?").get(flightId);
-        return row?.n ?? 0;
-    });
-}
-
 /**
  * Whether one subscriber still holds a subscription to a flight.
  *
