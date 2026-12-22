@@ -62,7 +62,7 @@
         "@ai-sdk/amazon-bedrock": "^5.0.170",
         "@inflexa-ai/oxlint-plugin": "0.8.0",
         "@inflexa-ai/typecheck": "0.8.0",
-        "@types/bun": "latest",
+        "@types/bun": "1.4.2",
         "@types/js-yaml": "^4.0.9",
         "@types/json-schema": "^7.0.15",
         "@types/node": "^24.13.3",
