@@ -29,7 +29,7 @@ import {
     type SourceKind,
     type SourceState,
 } from "../types/source.ts";
-import { pathBound, pathFormOf, pathSeparator } from "../lib/paths.ts";
+import { parentPathOf, pathBound, pathFormOf, pathSeparator } from "../lib/paths.ts";
 import { entryKey } from "../lib/source_entry.ts";
 import { asStr256, type IdOrName, type Str256 } from "../lib/types.ts";
 import { tryQuery } from "./util.ts";
@@ -1337,6 +1337,52 @@ export function listItemsOfSource(sourceId: string, afterWalkKey: string, limit:
     });
 }
 
+/** The live item of the Local files source of a project that holds a folder: its folder item at the folder or above it. */
+export type HoldingItem = WalkItem & { sourceId: string };
+
+/**
+ * The folder item with the longest path among the candidates in `?2`, a JSON array of a folder and each folder above it. The
+ * `CROSS JOIN` makes the candidates the outer loop, as in {@link LIST_LIVE_ITEM_PATHS_SQL}, thus each one probes
+ * `uq_source_items_path`. `GRANT_PROJECT_COPY_SQL` embeds the statement, thus `?1` and `?2` keep their meaning there too.
+ */
+export const ITEM_OVER_PATH_SQL = `SELECT i.id, i.path, i.entry, i.is_dir, i.copy_allowed, i.entry || '/' AS walk_key, i.source_id FROM json_each(?2) j
+ CROSS JOIN source_items i ON i.path = j.value AND i.removed_at IS NULL
+ WHERE i.source_id = (SELECT id FROM sources WHERE project_id = ?1 AND kind = 'local') AND i.is_dir = 1
+ ORDER BY length(i.path) DESC LIMIT 1`;
+
+/** The candidates of {@link ITEM_OVER_PATH_SQL} for a canonical absolute host path: the folder and each folder above it, as a JSON array. */
+export function folderAndAboveJson(folder: string): string {
+    const candidates: string[] = [];
+    // A root is its own parent, thus the walk stops there.
+    for (let at = folder, below = ""; at !== below; below = at, at = parentPathOf(at)) candidates.push(at);
+    return JSON.stringify(candidates);
+}
+
+/**
+ * The live folder item of the Local files source of a project whose path is `folder`, a canonical absolute host path, or a
+ * folder above it, in one statement. The items of a source can nest, thus the longest path wins. `null` when no item holds the folder.
+ */
+export function getItemOverPath(projectId: string, folder: string): Result<HoldingItem | null, DbError> {
+    return tryQuery("getItemOverPath", (conn) => {
+        // The statement selects each column of the row type by name, so the row shape below holds.
+        const row = conn
+            .query<{ id: string; path: string; entry: string; is_dir: number; copy_allowed: number; walk_key: string; source_id: string }, [string, string]>(
+                ITEM_OVER_PATH_SQL,
+            )
+            .get(projectId, folderAndAboveJson(folder));
+        if (row === null) return null;
+        return {
+            id: row.id,
+            path: row.path,
+            entry: row.entry,
+            isDir: row.is_dir === 1,
+            copyAllowed: row.copy_allowed === 1,
+            walkKey: row.walk_key,
+            sourceId: row.source_id,
+        };
+    });
+}
+
 /** The cursor of the first page of {@link listTombstones}. */
 export const TOMBSTONES_FROM_START: TombstoneCursor = { removedAt: 0, id: "" };
 
@@ -1686,23 +1732,6 @@ export function listSourceIds(ids: readonly string[]): Result<Set<string>, DbErr
     });
 }
 
-/** The ids of the sources whose profile waits. The partial `idx_source_states_pending` holds an entry only while a mark is set. Exported for the plan test. */
-export const LIST_PENDING_PROFILES_SQL = "SELECT source_id FROM source_states WHERE profile_pending = 1";
-
-/**
- * The ids of the sources whose profile waits, in one scan of the partial index `idx_source_states_pending`, thus the
- * read follows the count of the marks and not the count of the sources.
- */
-export function listPendingProfiles(): Result<string[], DbError> {
-    return tryQuery("listPendingProfiles", (conn) => {
-        // The statement selects `source_id` by name, so the row shape below holds.
-        return conn
-            .query<{ source_id: string }, []>(LIST_PENDING_PROFILES_SQL)
-            .all()
-            .map((r) => r.source_id);
-    });
-}
-
 /**
  * The SQL test that `column` is the path `prefix` or a path under it on a true path boundary: a range on `uq_source_items_path`
  * (`$bound` is the character after the separator), then the boundary test inside the range (`$sep`). A form with a top-level `OR`
@@ -1734,11 +1763,16 @@ export function countItemsUnder(prefix: string): Result<number, DbError> {
     });
 }
 
-const LIST_PROJECTS_UNDER_SQL = `SELECT DISTINCT s.project_id FROM sources s CROSS JOIN source_items i INDEXED BY uq_source_items_path
+const LIST_PROJECTS_UNDER_SQL = `SELECT s.project_id FROM sources s CROSS JOIN source_items i INDEXED BY uq_source_items_path
  WHERE i.source_id = s.id AND i.removed_at IS NULL AND ${underPathSql("i.path", "$prefix")}
- ORDER BY s.project_id`;
+ UNION
+ SELECT id FROM projects WHERE ${underPathSql("download_dir", "$prefix")}
+ ORDER BY project_id`;
 
-/** Distinct project ids holding live items at or under `prefix` on a true path boundary, in sorted order for lock acquisition. */
+/**
+ * Distinct ids of the projects with a live item or a download folder at or under `prefix` on a true path boundary, the rows
+ * that a relocate from `prefix` moves, in sorted order for lock acquisition.
+ */
 export function listProjectIdsUnderPrefix(prefix: string): Result<string[], DbError> {
     return tryQuery("listProjectIdsUnderPrefix", (conn) => {
         const form = pathFormOf(prefix);
