@@ -10,27 +10,11 @@
 
 import { z } from "zod";
 
-import { createNoopLogger } from "../../lib/console-logger.js";
-import type { Logger } from "../../lib/logger.js";
-import { presentAt } from "../../lib/present.js";
-import { apiFetchValidated, describeApiError, isUnexpectedApiError, zWireNumber, type ApiError } from "./api-utils.js";
+import { apiFetchValidated, describeApiError, zWireNumber } from "./api-utils.js";
 import { CHEMBL_BASE, CHEMBL_HEADERS as HEADERS } from "./chembl-config.js";
 
 /** The `max_phase` of an approved drug. ChEMBL serializes it as the string "4.0". */
 const APPROVED_MAX_PHASE = 4;
-
-/**
- * Report one molecule that a per-molecule lookup dropped from its result.
- *
- * These loops turned every error into a skipped molecule, thus a ChEMBL contract
- * break emptied a whole modulator list in silence. An unexpected cause now
- * reaches the injected `Logger` before the loop degrades. An expected miss, such
- * as an HTTP 404, stays silent, because ChEMBL holds no record of that molecule.
- */
-function reportSkippedMolecule(logger: Logger, error: ApiError, moleculeChemblId: string): void {
-    if (!isUnexpectedApiError(error)) return;
-    logger.error("molecule dropped from the result", { moleculeChemblId, cause: describeApiError(error) });
-}
 
 /** How many disease terms one drug can contribute to an indication read. */
 const INDICATIONS_PER_DRUG = 20;
@@ -82,27 +66,6 @@ export type ChemblDrug = {
     moleculeType: string | null;
     firstApproval: number | null;
     indication: string | null;
-};
-
-export type ChemblModulator = {
-    moleculeChemblId: string;
-    parentChemblId: string | null;
-    preferredName: string | null;
-    maxPhase: number | null;
-    moleculeType: string | null;
-    firstApproval: number | null;
-};
-
-export type ChemblPolypharmHit = {
-    moleculeChemblId: string;
-    targetChemblId: string;
-    targetName: string | null;
-    /** The assay the reported activity was measured in, when ChEMBL names one. */
-    assayChemblId: string | null;
-    standardType: string | null;
-    standardValue: number | null;
-    standardUnits: string | null;
-    pchemblValue: number | null;
 };
 
 const TargetComponentSynonymSchema = z.object({
@@ -167,7 +130,6 @@ const RawChemblMoleculeSchema = z.object({
     max_phase: zWireNumber.nullable().optional(),
     molecule_type: z.string().nullable().optional(),
     first_approval: z.number().nullable().optional(),
-    molecule_hierarchy: z.object({ parent_chembl_id: z.string().optional() }).optional(),
 });
 type RawChemblMolecule = z.infer<typeof RawChemblMoleculeSchema>;
 
@@ -180,13 +142,6 @@ export const MechanismsResponseSchema = z.object({ mechanisms: z.array(RawChembl
 export const DrugIndicationsResponseSchema = z.object({ drug_indications: z.array(RawDrugIndicationSchema).optional() });
 export const MoleculeSearchResponseSchema = z.object({ molecules: z.array(RawChemblMoleculeSchema).optional() });
 const TargetNameResponseSchema = z.object({ pref_name: z.string().optional() });
-export const MoleculeStructuresResponseSchema = z.object({
-    molecule_structures: z.object({ standard_inchi_key: z.string().nullable().optional() }).nullable().optional(),
-});
-const TargetComponentsResponseSchema = z.object({
-    target_components: z.array(z.object({ accession: z.string().optional(), component_type: z.string().optional() })).optional(),
-});
-
 // A single schema that both validates and normalizes one ChEMBL molecule
 // record for the compound search: the `.object(...)` half is the snake_case wire
 // shape (every field optional — ChEMBL omits absent values), the
@@ -572,261 +527,4 @@ export async function getDrugInfo(query: string, limit = 25): Promise<ChemblDrug
     const byName = await searchApprovedDrugsByName(query, limit);
     if (byName.length > 0) return byName;
     return searchDrugsByIndication(query, limit);
-}
-
-/**
- * Fetch all clinical-stage modulators (max_phase ≥ 2 by default) for a target.
- * Used for §2.6.6 (class precedent) and as the input to §2.6.4 (off-target panel).
- */
-export async function getTargetModulators(
-    targetChemblId: string,
-    options: { minPhase?: number; limit?: number } = {},
-    logger?: Logger,
-): Promise<ChemblModulator[]> {
-    const log = (logger ?? createNoopLogger()).named("chembl-client.target-modulators").with({ targetChemblId });
-    const minPhase = options.minPhase ?? 2;
-    const limit = options.limit ?? 200;
-    const mechUrl = `${CHEMBL_BASE}/mechanism.json?target_chembl_id=${encodeURIComponent(targetChemblId)}` + `&limit=${limit}`;
-    const mechRes = await apiFetchValidated(mechUrl, MechanismsResponseSchema, { headers: HEADERS });
-    if (mechRes.isErr()) {
-        if (mechRes.error.type === "http_status" && mechRes.error.status === 404) return [];
-        throw new Error(describeApiError(mechRes.error));
-    }
-    const moleculeIds = new Set<string>();
-    for (const mech of mechRes.value.mechanisms ?? []) {
-        if (mech.molecule_chembl_id) moleculeIds.add(mech.molecule_chembl_id);
-    }
-    if (moleculeIds.size === 0) return [];
-
-    const modulators: ChemblModulator[] = [];
-    const ids = [...moleculeIds];
-    const concurrency = 5;
-    for (let i = 0; i < ids.length; i += concurrency) {
-        const batch = ids.slice(i, i + concurrency);
-        const results = await Promise.all(
-            batch.map(async (id) => {
-                const res = await apiFetchValidated(`${CHEMBL_BASE}/molecule/${id}.json`, RawChemblMoleculeSchema, {
-                    headers: HEADERS,
-                });
-                if (res.isErr()) {
-                    reportSkippedMolecule(log, res.error, id);
-                    return null;
-                }
-                const m = res.value;
-                const phase = m.max_phase ?? null;
-                if (phase == null || phase < minPhase) return null;
-                return {
-                    moleculeChemblId: m.molecule_chembl_id ?? id,
-                    parentChemblId: m.molecule_hierarchy?.parent_chembl_id ?? null,
-                    preferredName: m.pref_name ?? null,
-                    maxPhase: phase,
-                    moleculeType: m.molecule_type ?? null,
-                    firstApproval: m.first_approval ?? null,
-                };
-            }),
-        );
-        for (const r of results) if (r) modulators.push(r);
-    }
-    return modulators;
-}
-
-/**
- * Fetch off-target binding hits for a modulator: every target the molecule
- * has been measured against (excluding the primary target), with potency.
- * Used for §2.6.4 / §2.8 off-target panel.
- */
-export async function getModulatorPolypharmacology(
-    moleculeChemblId: string,
-    options: { minPchembl?: number; limit?: number; excludeTargetChemblId?: string } = {},
-): Promise<ChemblPolypharmHit[]> {
-    const minPchembl = options.minPchembl ?? 5;
-    const limit = options.limit ?? 200;
-    const url = `${CHEMBL_BASE}/activity.json?molecule_chembl_id=${encodeURIComponent(moleculeChemblId)}` + `&limit=${limit}&pchembl_value__gte=${minPchembl}`;
-    const res = await apiFetchValidated(url, ActivitiesResponseSchema, { headers: HEADERS });
-    if (res.isErr()) {
-        if (res.error.type === "http_status" && res.error.status === 404) return [];
-        throw new Error(describeApiError(res.error));
-    }
-
-    const byTarget = new Map<string, ChemblPolypharmHit>();
-    for (const raw of res.value.activities ?? []) {
-        const tid = raw.target_chembl_id;
-        if (!tid) continue;
-        if (options.excludeTargetChemblId && tid === options.excludeTargetChemblId) continue;
-        const pchembl = raw.pchembl_value ?? null;
-        const existing = byTarget.get(tid);
-        if (!existing || (pchembl != null && (existing.pchemblValue == null || pchembl > existing.pchemblValue))) {
-            byTarget.set(tid, {
-                moleculeChemblId,
-                targetChemblId: tid,
-                targetName: null,
-                assayChemblId: raw.assay_chembl_id ?? null,
-                standardType: raw.standard_type ?? null,
-                standardValue: raw.standard_value ?? null,
-                standardUnits: raw.standard_units ?? null,
-                pchemblValue: pchembl,
-            });
-        }
-    }
-    const hits = [...byTarget.values()];
-
-    const tids = hits.map((h) => h.targetChemblId);
-    const concurrency = 5;
-    for (let i = 0; i < tids.length; i += concurrency) {
-        const batch = tids.slice(i, i + concurrency);
-        const names = await Promise.all(batch.map(fetchTargetName));
-        for (const [idx, id] of batch.entries()) {
-            const hit = hits.find((h) => h.targetChemblId === id);
-            if (hit) hit.targetName = names[idx] ?? null;
-        }
-    }
-
-    return hits.sort((a, b) => (b.pchemblValue ?? 0) - (a.pchemblValue ?? 0));
-}
-
-/**
- * Fetch the median pChEMBL value for a modulator measured against its primary
- * on-target. Filters to activities with non-null pchembl_value against the
- * specified target ChEMBL ID. Returns null when no activities are found.
- *
- * Used by the polypharm fanout step so the assembler's computeSelectivity
- * can produce real fold values instead of selectivity_unknown.
- */
-export async function getModulatorOnTargetPchembl(modulatorChemblId: string, targetChemblId: string, logger?: Logger): Promise<number | null> {
-    const log = (logger ?? createNoopLogger()).named("chembl-client.on-target-pchembl").with({ targetChemblId });
-    const url =
-        `${CHEMBL_BASE}/activity.json?molecule_chembl_id=${encodeURIComponent(modulatorChemblId)}` +
-        `&target_chembl_id=${encodeURIComponent(targetChemblId)}` +
-        `&pchembl_value__isnull=false&limit=10`;
-    const res = await apiFetchValidated(url, ActivitiesResponseSchema, { headers: HEADERS });
-    if (res.isErr()) {
-        reportSkippedMolecule(log, res.error, modulatorChemblId);
-        return null;
-    }
-    const values = (res.value.activities ?? []).map((a) => a.pchembl_value).filter((v) => v != null);
-    if (values.length === 0) return null;
-    values.sort((a, b) => a - b);
-    const mid = Math.floor(values.length / 2);
-    return values.length % 2 === 1
-        ? presentAt(values, mid, "the middle activity value")
-        : (presentAt(values, mid - 1, "the lower middle activity value") + presentAt(values, mid, "the middle activity value")) / 2;
-}
-
-/**
- * Secondary path: fetch clinical-stage small molecules via the activity table.
- *
- * ChEMBL's mechanism table can lag behind for newer programmes (e.g.,
- * orforglipron for GLP1R). Querying the activity table with
- * `max_phase__gte` catches these molecules earlier. The activity table
- * carries `molecule_chembl_id` but not `max_phase` or `molecule_type` —
- * those require a follow-up molecule lookup. We batch unique molecule IDs
- * and fetch molecule records in slices of 5.
- *
- * Returns one `ChemblModulator` per unique molecule that passes the
- * min-phase and molecule-type filters.
- */
-export async function getModulatorsViaActivity(
-    args: {
-        target_chembl_id: string;
-        max_phase_min?: number;
-        molecule_type?: string;
-        limit?: number;
-    },
-    logger?: Logger,
-): Promise<ChemblModulator[]> {
-    const { target_chembl_id, max_phase_min = 2, molecule_type, limit = 50 } = args;
-    const log = (logger ?? createNoopLogger()).named("chembl-client.modulators-via-activity").with({ targetChemblId: target_chembl_id });
-
-    let url = `${CHEMBL_BASE}/activity.json?target_chembl_id=${encodeURIComponent(target_chembl_id)}` + `&max_phase__gte=${max_phase_min}&limit=${limit}`;
-    if (molecule_type) {
-        url += `&molecule_type=${encodeURIComponent(molecule_type)}`;
-    }
-
-    const res = await apiFetchValidated(url, ActivitiesResponseSchema, { headers: HEADERS });
-    if (res.isErr()) {
-        if (res.error.type === "http_status" && res.error.status === 404) return [];
-        throw new Error(describeApiError(res.error));
-    }
-
-    // Collect unique molecule IDs from activity rows.
-    const moleculeIds = new Set<string>();
-    for (const row of res.value.activities ?? []) {
-        if (row.molecule_chembl_id) moleculeIds.add(row.molecule_chembl_id);
-    }
-    if (moleculeIds.size === 0) return [];
-
-    const modulators: ChemblModulator[] = [];
-    const ids = [...moleculeIds];
-    const concurrency = 5;
-    for (let i = 0; i < ids.length; i += concurrency) {
-        const batch = ids.slice(i, i + concurrency);
-        const results = await Promise.all(
-            batch.map(async (id) => {
-                const molRes = await apiFetchValidated(`${CHEMBL_BASE}/molecule/${id}.json`, RawChemblMoleculeSchema, {
-                    headers: HEADERS,
-                });
-                if (molRes.isErr()) {
-                    reportSkippedMolecule(log, molRes.error, id);
-                    return null;
-                }
-                const m = molRes.value;
-                const phase = m.max_phase ?? null;
-                if (phase == null || phase < max_phase_min) return null;
-                const molType: string | null = m.molecule_type ?? null;
-                if (molecule_type && molType !== molecule_type) return null;
-                return {
-                    moleculeChemblId: m.molecule_chembl_id ?? id,
-                    parentChemblId: m.molecule_hierarchy?.parent_chembl_id ?? null,
-                    preferredName: m.pref_name ?? null,
-                    maxPhase: phase,
-                    moleculeType: molType,
-                    firstApproval: m.first_approval ?? null,
-                };
-            }),
-        );
-        for (const r of results) if (r) modulators.push(r);
-    }
-    return modulators;
-}
-
-/**
- * Fetch the canonical InChI key for a ChEMBL molecule. Returns null when
- * ChEMBL has no recorded structure (typical for peptide/protein entries
- * with `molecule_type: "Unknown"`).
- */
-export async function getMoleculeInChIKey(moleculeChemblId: string): Promise<string | null> {
-    const res = await apiFetchValidated(`${CHEMBL_BASE}/molecule/${moleculeChemblId}.json`, MoleculeStructuresResponseSchema, { headers: HEADERS });
-    if (res.isErr()) return null;
-    return res.value.molecule_structures?.standard_inchi_key ?? null;
-}
-
-/**
- * Resolve a drug's mechanism-of-action targets to UniProt accessions.
- * Returns deduplicated accessions across all mechanism rows.
- * Empty array on no mechanism, missing target, or non-protein target.
- */
-export async function getDrugPrimaryTargetUniprots(moleculeChemblId: string): Promise<string[]> {
-    const mechRes = await apiFetchValidated(
-        `${CHEMBL_BASE}/mechanism.json?molecule_chembl_id=${encodeURIComponent(moleculeChemblId)}&limit=20`,
-        MechanismsResponseSchema,
-        { headers: HEADERS },
-    );
-    if (mechRes.isErr()) return [];
-    const targetIds = new Set<string>();
-    for (const m of mechRes.value.mechanisms ?? []) {
-        if (m.target_chembl_id) targetIds.add(m.target_chembl_id);
-    }
-    if (targetIds.size === 0) return [];
-
-    const accessions = new Set<string>();
-    for (const targetId of targetIds) {
-        const tRes = await apiFetchValidated(`${CHEMBL_BASE}/target/${targetId}.json`, TargetComponentsResponseSchema, { headers: HEADERS });
-        if (tRes.isErr()) continue;
-        for (const c of tRes.value.target_components ?? []) {
-            if (c.accession && (c.component_type ?? "").toUpperCase() === "PROTEIN") {
-                accessions.add(c.accession);
-            }
-        }
-    }
-    return [...accessions];
 }

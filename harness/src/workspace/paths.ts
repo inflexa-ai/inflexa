@@ -432,12 +432,6 @@ export function stepRunId(reusedStepRunById: Readonly<Record<string, string>> | 
     return reusedStepRunById !== undefined && Object.hasOwn(reusedStepRunById, stepId) ? (reusedStepRunById[stepId] ?? runId) : runId;
 }
 
-/** Report output directory, workspace-root-relative. */
-export function reportDir(reportId: string): string {
-    assertSafeId(reportId, "reportId");
-    return `reports/${reportId}`;
-}
-
 /**
  * Reserved id of the run-phase synthesis row in `cortex_step_executions` — the
  * ledger row `executeAnalysis` writes for run-level synthesis so progress

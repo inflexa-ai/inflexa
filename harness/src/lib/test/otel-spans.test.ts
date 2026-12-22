@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { context, propagation, ROOT_CONTEXT, SpanStatusCode, trace, TraceFlags, type Span as ApiSpan } from "@opentelemetry/api";
 import { isTracingSuppressed } from "@opentelemetry/core";
 import { InMemorySpanExporter, SimpleSpanProcessor, type ReadableSpan } from "@opentelemetry/sdk-trace-base";
+import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
 
 /** A `fetch` test double: the callable plus the `preconnect` member that `typeof fetch` carries. */
 function fetchDouble(run: (input: string | URL | Request, init?: RequestInit) => Promise<Response>): typeof fetch {
@@ -23,7 +24,6 @@ import {
     ATTR_INFLEXA_STEP_ID,
     createHarnessSampler,
     DbosSpanProcessor,
-    HarnessTracerProvider,
     recordSpanFailure,
     stableSpan,
     untracedFetch,
@@ -31,12 +31,12 @@ import {
 } from "../otel-spans.js";
 
 let exporter: InMemorySpanExporter;
-let provider: HarnessTracerProvider;
+let provider: NodeTracerProvider;
 let untracedCounter = 0;
 
 beforeEach(() => {
     exporter = new InMemorySpanExporter();
-    provider = new HarnessTracerProvider({
+    provider = new NodeTracerProvider({
         sampler: createHarnessSampler(),
         spanProcessors: [new DbosSpanProcessor(new SimpleSpanProcessor(exporter))],
     });

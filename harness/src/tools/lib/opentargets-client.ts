@@ -66,21 +66,6 @@ export type DiseaseCandidate = {
     description: string | null;
 };
 
-export type BaselineExpressionEntry = {
-    tissueId: string;
-    tissueLabel: string;
-    organSystem: string | null;
-    /**
-     * The Open Targets datasource of the row, for example `gtex`,
-     * `tabula_sapiens` or `DICE`. One target carries rows of more than one
-     * datasource, and each datasource has its own unit and its own resolution.
-     * Thus a consumer that compares two entries must first compare this value.
-     */
-    datasourceId: string;
-    rna: { value: number; unit: string } | null;
-    protein: { level: number | null } | null;
-};
-
 const TARGET_QUERY = `
   query TargetAssociations($ensemblId: String!, $size: Int!) {
     target(ensemblId: $ensemblId) {
@@ -156,39 +141,6 @@ const SAFETY_QUERY = `
     }
   }
 `;
-
-const EXPRESSION_QUERY = `
-  query TargetBaselineExpression($ensemblId: String!, $size: Int!) {
-    target(ensemblId: $ensemblId) {
-      id
-      approvedSymbol
-      baselineExpression(page: { size: $size, index: 0 }) {
-        count
-        rows {
-          unit
-          median
-          q1
-          q3
-          min
-          max
-          datasourceId
-          targetId
-          tissueBiosample { biosampleId biosampleName }
-          tissueBiosampleParent { biosampleId biosampleName }
-        }
-      }
-    }
-  }
-`;
-
-/**
- * The page size of one `baselineExpression` request.
- *
- * `Pagination.size` caps at 3000 in the SDL, and one target carries more than
- * 1400 rows. Thus a smaller page drops tissues, and it gives no signal that it
- * dropped them.
- */
-const BASELINE_EXPRESSION_PAGE_SIZE = 3000;
 
 // Open Targets GraphQL `data` payload schemas, validated at the fetch boundary.
 // Fields the mapping code reads behind a guard (optional chaining, `?? default`,
@@ -298,41 +250,6 @@ export const TargetSafetyDataSchema = z.object({
         })
         .nullable()
         .optional(),
-});
-
-/** `Biosample`, as `BaselineExpressionRow` embeds it. Both leaf fields are non-null in the SDL. */
-const BiosampleSchema = z.object({ biosampleId: z.string(), biosampleName: z.string() });
-
-/**
- * `Target.baselineExpression`, per the SDL.
- *
- * The modifiers come from the SDL and from nothing else: `BaselineExpression!`
- * and its `count`, `rows`, `unit`, `datasourceId` and `targetId` are non-null,
- * the five quantile fields are `Float` and thus nullable, and each biosample
- * link is a nullable `Biosample`.
- */
-export const TargetExpressionDataSchema = z.object({
-    target: z
-        .object({
-            baselineExpression: z.object({
-                count: z.number(),
-                rows: z.array(
-                    z.object({
-                        unit: z.string(),
-                        median: z.number().nullable(),
-                        q1: z.number().nullable(),
-                        q3: z.number().nullable(),
-                        min: z.number().nullable(),
-                        max: z.number().nullable(),
-                        datasourceId: z.string(),
-                        targetId: z.string(),
-                        tissueBiosample: BiosampleSchema.nullable(),
-                        tissueBiosampleParent: BiosampleSchema.nullable(),
-                    }),
-                ),
-            }),
-        })
-        .nullable(),
 });
 
 function extractDatatype(datatypeScores: { id?: string; score?: number }[], id: string): number | null {
@@ -467,41 +384,4 @@ export async function getTargetSafetyLiabilities(ensemblId: string): Promise<{ t
     }));
 
     return { targetSymbol: target.approvedSymbol, safetyLiabilities };
-}
-
-/**
- * Map one `baselineExpression` page onto the baseline-expression entries.
- *
- * The function is pure, thus the golden-fixture table exercises it against a
- * stored payload.
- */
-export function mapBaselineExpression(data: z.infer<typeof TargetExpressionDataSchema>): BaselineExpressionEntry[] {
-    const entries: BaselineExpressionEntry[] = [];
-    for (const row of data.target?.baselineExpression.rows ?? []) {
-        // A row with no tissue biosample measures a cell type alone, thus it
-        // carries no tissue identity and it cannot become a tissue entry.
-        const tissue = row.tissueBiosample;
-        if (!tissue) continue;
-        entries.push({
-            tissueId: tissue.biosampleId,
-            tissueLabel: tissue.biosampleName,
-            organSystem: row.tissueBiosampleParent?.biosampleName ?? null,
-            datasourceId: row.datasourceId,
-            rna: row.median === null ? null : { value: row.median, unit: row.unit },
-            // The `baselineExpression` surface carries no protein measurement,
-            // thus the protein level of an entry is always absent.
-            protein: null,
-        });
-    }
-    return entries;
-}
-
-/**
- * Fetch baseline RNA expression across tissues. Open Targets gives one row for
- * each tissue and datasource, with the parent biosample as the organ system —
- * used by §2.7 (Off-Tissue Risk) and §3.9 (Normal Tissue Expression).
- */
-export async function getBaselineExpression(ensemblId: string, limit = BASELINE_EXPRESSION_PAGE_SIZE): Promise<BaselineExpressionEntry[]> {
-    const data = await gqlFetch(EXPRESSION_QUERY, { ensemblId, size: limit }, TargetExpressionDataSchema);
-    return mapBaselineExpression(data);
 }

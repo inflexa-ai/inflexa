@@ -52,7 +52,7 @@ import { recordKeyFor } from "./accounting.js";
 import { createCallLock, type CallLock, type CallTicket } from "./call-lock.js";
 import type { AgentRunUsage } from "./metrics.js";
 import { computeDetail, computeResultDetail, type ToolCallDetail } from "./tool-detail.js";
-import type { ToolOutcome } from "./tool-outcome.js";
+import type { ToolOutcome } from "../contracts/chat-events.js";
 import { excerptOf, keptTextOf, TOOL_RESULT_CAP, toolOutputRef, type ToolOutputStore } from "./tool-output.js";
 import { errorToolValue, makeToolCallValue } from "./tool-value.js";
 import type { EmitFn, EventSource } from "./types.js";

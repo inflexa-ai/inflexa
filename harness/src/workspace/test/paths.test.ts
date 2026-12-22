@@ -3,6 +3,7 @@ import { resolve as resolvePath, sep } from "node:path";
 
 import {
     assertSafeId,
+    runDir,
     assertSafeTail,
     reportSessionDir,
     resolveForWrite,
@@ -219,6 +220,11 @@ describe("stepWritePrefix", () => {
 });
 
 describe("assertSafeId", () => {
+    it("accepts a run id of 80 letters, because the label rule applies to a step id only", () => {
+        const runId = "r".repeat(80);
+        expect(runDir(runId)).toBe(`runs/${runId}`);
+    });
+
     it("accepts UUID-shaped and dashed/dotted ids", () => {
         expect(() => assertSafeId("01890f2a-7c3e-7abc-9def-000000000000", "runId")).not.toThrow();
         expect(() => assertSafeId("data-profile", "stepId")).not.toThrow();

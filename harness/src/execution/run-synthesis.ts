@@ -33,7 +33,6 @@ import type { StepSummary } from "../schemas/step-summary.js";
 import { isSafeId, runDir, stepRunId, stepSummaryPaths } from "../workspace/paths.js";
 import type { ReadAccess } from "../workspace/read-access.js";
 
-import type { ChatDataPart } from "../loop/types.js";
 import { readToolResultImages, withToolCallRecord, withToolResultImages, type Tool } from "../tools/define-tool.js";
 
 // ── Types ────────────────────────────────────────────────────────────
@@ -349,11 +348,10 @@ export async function readSynthesisTexts(reader: FinishedWorkReader, runIds: rea
 }
 
 /**
- * The validated synthesis record of a run as the flat `data-run-synthesis` part, the shape that the run
- * stream carries for the same record. It gives `null` for a record that {@link readSynthesisTexts} does not
- * give, for text that is not JSON, and for JSON that fails {@link StoredRunSynthesisSchema}. A read that fails is
- * an `err`, thus a caller can read again. The run row stays the authority on whether a synthesis exists, thus the
- * read does not consult it.
+ * The validated synthesis record of a run as the flat `data-run-synthesis` part, which the run workflow writes to its
+ * stream. It gives `null` for a record that {@link readSynthesisTexts} does not give, for text that is not JSON, and
+ * for JSON that fails {@link StoredRunSynthesisSchema}. A read that fails is an `err`, thus a caller can read again.
+ * The run row stays the authority on whether a synthesis exists, thus the read does not consult it.
  */
 export async function readRunSynthesis({
     runId,
@@ -375,7 +373,13 @@ function synthesisPartOf(runId: string, text: string | undefined): RunSynthesisP
     if (!parsed.success) {
         return null;
     }
-    return { type: "data-run-synthesis", ...runSynthesisPartFields(runId, parsed.data) };
+    return {
+        type: "data-run-synthesis",
+        id: `synthesis-${runId}`,
+        runId,
+        findings: parsed.data.findings,
+        limitations: parsed.data.limitations,
+    };
 }
 
 // ── Embedding text ──────────────────────────────────────────────────
@@ -428,25 +432,4 @@ export function methodSourcesBlock(methods: readonly RunStepMethods[]): string {
         "",
         blocks.join("\n\n"),
     ].join("\n");
-}
-
-// ── Chat data part builders ─────────────────────────────────────────
-
-/**
- * Build the `data-run-synthesis` chat part the parent stream emits when the
- * run agent submits a synthesis. The schema mirrors the harness's contracts
- * `RunSynthesisPart` interface — keep them in lockstep.
- */
-export function buildRunSynthesisPart(runId: string, synthesis: RunSynthesis): ChatDataPart {
-    return { type: "data-run-synthesis", data: runSynthesisPartFields(runId, synthesis) };
-}
-
-/** The flat fields of the `data-run-synthesis` part, shared by the stream part and the stored-record read. */
-function runSynthesisPartFields(runId: string, synthesis: RunSynthesis): Omit<RunSynthesisPart, "type"> {
-    return {
-        id: `synthesis-${runId}`,
-        runId,
-        findings: synthesis.findings,
-        limitations: synthesis.limitations,
-    };
 }
