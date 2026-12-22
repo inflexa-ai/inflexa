@@ -15,7 +15,7 @@ import {
     type AuthError,
     type StoredAuth,
 } from "../auth.ts";
-import { currentUserEmail, decodeIdTokenClaims } from "../whoami.ts";
+import { currentUserEmail, currentUserSubject, decodeIdTokenClaims } from "../whoami.ts";
 import { env } from "../../../lib/env.ts";
 import { refreshHoldingLock } from "../../../test_support/auth0_child.ts";
 import { fakeFetch, fetchInputUrl } from "../../../test_support/fake_fetch.ts";
@@ -233,7 +233,7 @@ describe("tokenWireToStoredAuth", () => {
     });
 });
 
-describe("currentUserEmail", () => {
+describe("currentUserEmail and currentUserSubject", () => {
     /** Put a session on disk where `loadAuth` reads it, inside the sandbox of the test preload. */
     function writeStoredSession(auth: StoredAuth): void {
         mkdirSync(dirname(env.authPath), { recursive: true });
@@ -251,6 +251,15 @@ describe("currentUserEmail", () => {
     test("gives the email claim of the stored token", () => {
         writeStoredSession(storedAuth({ idToken: jwtWithPayload(JSON.stringify({ sub: "auth0|1", email: "ada@example.com" })) }));
         expect(currentUserEmail()).toBe("ada@example.com");
+    });
+
+    test("gives the subject of the stored token, and null when it is absent or empty", () => {
+        writeStoredSession(storedAuth({ idToken: jwtWithPayload(JSON.stringify({ sub: "auth0|1", email: "ada@example.com" })) }));
+        expect(currentUserSubject()).toBe("auth0|1");
+        writeStoredSession(storedAuth({ idToken: jwtWithPayload(JSON.stringify({ email: "ada@example.com" })) }));
+        expect(currentUserSubject()).toBeNull();
+        writeStoredSession(storedAuth({ idToken: jwtWithPayload(JSON.stringify({ sub: "" })) }));
+        expect(currentUserSubject()).toBeNull();
     });
 
     test("gives null when the token carries no email claim", () => {

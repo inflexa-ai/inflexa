@@ -11,7 +11,7 @@ import { getAnalysisProvenance } from "../../db/primary_query.ts";
 // policy — is `@inflexa-ai/prov-kernel`'s; nothing here appends a core statement.
 
 /**
- * The cli's historical QName digest: `Bun.hash(s).toString(36)`. Every file/command/agent QName in
+ * The cli's historical QName digest: `Bun.hash(s).toString(36)`. Every file/command/model-agent QName in
  * an existing local document embeds this derivation, and documents are immutable and signed —
  * switching to the kernel's default digest would fork the identifier space, so re-emission after
  * an upgrade would mint new QNames for the same files and `unified()` would keep both. Pinned by

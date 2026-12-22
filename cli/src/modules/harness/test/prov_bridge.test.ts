@@ -982,7 +982,7 @@ describe("createSessionEmit — the approval of a plan", () => {
         const event = onlyEvent();
         if (event.type !== "prov.plan_approved") throw new Error(`expected prov.plan_approved, got ${event.type}`);
         expect(event.analysisId).toBe(sessionAnalysisId);
-        expect(event.actor).toEqual({ kind: "user", id: "ada@example.com", email: "ada@example.com" });
+        expect(event.actor).toEqual({ kind: "user", id: "u-b03e5d4509cd3747" });
         expect("model" in event).toBe(false);
         expect(event.approval).toEqual({ threadId: "thread-conv-1", planId: "pln-0000000a", runId: "r1", approvedAtMs: 1_700_000_000_000 });
     });

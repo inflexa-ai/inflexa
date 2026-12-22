@@ -5,12 +5,11 @@
  * `events.ts` and every prov module consume these names from here, so the cli-facing import path
  * stays local while the shapes stay the kernel's.
  *
- * Two cli identity conventions ride on top of the kernel shapes (documents are immutable and
- * signed, so both are continuity-load-bearing for existing local documents):
+ * Two cli identity conventions ride on top of the kernel shapes:
  *
- * - `ProvActor` user: the cli passes `id` = the person's email — the value it historically keyed
- *   user agents by — and also passes `email`, so the derived `agent-user-…` QNames stay
- *   byte-identical on existing documents.
+ * - `ProvActor` user: the cli passes an opaque `id` and never an `email`. A stored document can also
+ *   hold an agent that an earlier version keyed by an email. It stays, because a document is
+ *   append-only, thus one person can have more than one user agent in one document.
  * - `ProvActor` system: the cli passes `label: "inflexa cli"` and always a `commit`, matching the
  *   attributes its historical system agent carried.
  */

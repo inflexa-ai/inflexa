@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Buffer } from "node:buffer";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomUUIDv7 } from "bun";
@@ -31,9 +31,19 @@ import type {
     ProvCallRef,
     ProvCommandRef,
 } from "../../../types/prov.ts";
-import { attestationSchema, computeChainHash, computePayloadDigest, verifyHexDigest, verifyProvenance, verifyPayload } from "@inflexa-ai/prov-kernel";
+import {
+    attestationSchema,
+    auditProvPhi,
+    computeChainHash,
+    computePayloadDigest,
+    verifyHexDigest,
+    verifyProvenance,
+    verifyPayload,
+} from "@inflexa-ai/prov-kernel";
 import { provModel, serializeProvenance } from "../document.ts";
 import { updateAnalysisProvenance } from "../../../db/primary_mutation.ts";
+import { createAnalysis } from "../../analysis/analysis.ts";
+import { exportAnalysisProvenance } from "../export.ts";
 import { currentUserActor, initProvenanceRecording, flushProvenanceAsync, resetProvenanceRecorderForTests, resolveAnalysisForProv } from "../prov.ts";
 import { getAnalysisIntegrity } from "../../../db/primary_query.ts";
 import { resetSigningForTests, loadOrGenerateKeypair } from "../signing.ts";
@@ -77,7 +87,7 @@ const analysis: Analysis = {
     projectId: "p1",
 };
 
-// `id` = the email the cli keys user agents by (the kernel derives the QName from `id`).
+// A user as an earlier version recorded one: the email is the key and an attribute.
 const user: ProvActor = { kind: "user", id: "alice@example.org", email: "alice@example.org" };
 const system: ProvActor = { kind: "system", label: "inflexa cli", version: "0.0.1", commit: "abc1234" };
 const anon: ProvActor = { kind: "anonymous" };
@@ -1396,13 +1406,100 @@ describe("currentUserActor", () => {
         );
     }
 
+    beforeEach(() => {
+        freshDb();
+        resetProvenanceRecorderForTests();
+        initProvenanceRecording();
+    });
+
     // The suite shares one process, thus a file that survives a failing case would make a later
     // read of the identity see a session that the later case never asked for.
     afterEach(() => rmSync(env.authPath, { force: true }));
 
-    test("a stored session with an email gives the user actor keyed by that email", () => {
+    test("a stored session gives an opaque id that stays when the email changes", () => {
         writeStoredSession({ sub: "auth0|1", email: "ada@example.com", name: "Ada" });
-        expect(currentUserActor()).toEqual({ kind: "user", id: "ada@example.com", email: "ada@example.com" });
+        expect(currentUserActor()).toEqual({ kind: "user", id: "u-b03e5d4509cd3747" });
+        writeStoredSession({ sub: "auth0|1", email: "ada@new.example", name: "Ada" });
+        expect(currentUserActor()).toEqual({ kind: "user", id: "u-b03e5d4509cd3747" });
+    });
+
+    test("a document of a user whose subject holds an email passes the PHI audit", () => {
+        writeStoredSession({ sub: "samlp|okta|ada@example.com", email: "ada@example.com", name: "Ada" });
+        const doc = freshDocument(analysis);
+        appendCreation(doc, "a1", currentUserActor());
+        const json = doc.unified().serialize("json");
+        expect(parsedJson(json, z.object({ agent: z.json() })).agent).toEqual({
+            "inflexa:agent-user-u-8dbe84b242137eec": { "prov:type": "prov:Person" },
+        });
+        expect(json).not.toContain("ada@example.com");
+        expect(auditProvPhi(json)._unsafeUnwrap().findings).toEqual([]);
+    });
+
+    test("a stored document keeps the user agent that an email keys, and the next action adds the opaque one", async () => {
+        const tmpDir = join(tmpdir(), `prov-user-agents-${randomUUIDv7()}`);
+        mkdirSync(tmpDir, { recursive: true });
+        resetSigningForTests(join(tmpDir, "prov_key.json"));
+        insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis(analysis);
+        const read = () => {
+            const doc = parsedJson(
+                present(getAnalysisProvenance("a1")._unsafeUnwrap()),
+                z.object({ agent: z.record(z.string(), unknownRecordSchema), wasAssociatedWith: z.record(z.string(), unknownRecordSchema) }),
+            );
+            return { agents: doc.agent, associations: Object.values(doc.wasAssociatedWith) };
+        };
+        const earlierAgent = "inflexa:agent-user-alice_example_org";
+        const opaqueAgent = "inflexa:agent-user-u-b03e5d4509cd3747";
+
+        Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: "a1", actor: user });
+        await flushProvenanceAsync();
+        const earlier = read();
+        expect(Object.keys(earlier.agents)).toEqual([earlierAgent]);
+        expect(earlier.associations.map((a) => a["prov:agent"])).toEqual([earlierAgent]);
+
+        resetProvenanceRecorderForTests();
+        writeStoredSession({ sub: "auth0|1", email: "alice@example.org", name: "Alice" });
+        Bus.emit("inflexa", {
+            type: "prov.plan_approved",
+            analysisId: "a1",
+            actor: currentUserActor(),
+            approval: { threadId: "t1", planId: "pln-1", runId: runRef.runId, approvedAtMs: runRef.startedAtMs },
+        });
+        await flushProvenanceAsync();
+
+        const later = read();
+        expect(Object.keys(later.agents).sort()).toEqual([earlierAgent, opaqueAgent]);
+        expect(later.agents[earlierAgent]).toEqual(earlier.agents[earlierAgent]);
+        expect(later.associations.filter((a) => a["prov:agent"] === earlierAgent)).toEqual(earlier.associations);
+        expect(later.associations.filter((a) => a["prov:agent"] === opaqueAgent)).toHaveLength(1);
+
+        resetSigningForTests(null);
+        rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    test("the export of an analysis that a signed-in user creates names the opaque agent and holds no email", async () => {
+        const dir = realpathSync(mkdtempSync(join(tmpdir(), "prov-user-export-")));
+        resetSigningForTests(join(dir, "prov_key.json"));
+        writeStoredSession({ sub: "auth0|1", email: "ada@example.com", name: "Ada" });
+
+        const created = (await createAnalysis({ cwd: dir, name: asStr256("Study") }))._unsafeUnwrap();
+        await flushProvenanceAsync();
+        const exported = (await exportAnalysisProvenance(created.analysis, "json", join(dir, "provenance.json")))._unsafeUnwrap();
+
+        const json = readFileSync(exported.path, "utf8");
+        expect(parsedJson(json, z.object({ agent: z.json() })).agent).toEqual({
+            "inflexa:agent-user-u-b03e5d4509cd3747": { "prov:type": "prov:Person" },
+        });
+        expect(json).not.toContain("ada@example.com");
+        expect(json).not.toContain("inflexa:email");
+
+        resetSigningForTests(null);
+        rmSync(dir, { recursive: true, force: true });
+    });
+
+    test("a session with no subject gives the anonymous actor, also when it has an email", () => {
+        writeStoredSession({ email: "ada@example.com", name: "Ada" });
+        expect(currentUserActor()).toEqual({ kind: "anonymous" });
     });
 
     test("no stored session gives the anonymous actor", () => {
