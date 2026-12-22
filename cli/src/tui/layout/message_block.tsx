@@ -696,7 +696,7 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
 
 /**
  * A render of the page of the open report session. A click opens the page through the same flow as the
- * "Open report page" command, which asks the server for a fresh grant. The flow is imported at the click,
+ * "Open report page" command, which writes the HTML file again. The flow is imported at the click,
  * because the command module reaches this layout through the design gallery.
  */
 function ReportRenderedEntry(props: { title?: string; renderedAt: string }): JSX.Element {

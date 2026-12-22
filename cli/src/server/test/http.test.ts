@@ -8,7 +8,6 @@ import type { ServerBoot } from "../boot.ts";
 import {
     apiError,
     listEnvelope,
-    loggedPath,
     MAX_BODY_BYTES,
     parseCount,
     parsePage,
@@ -186,17 +185,6 @@ describe("readBody", () => {
         } finally {
             await server.stop(true);
         }
-    });
-});
-
-describe("loggedPath", () => {
-    test("the token after the grant segment becomes `<token>`", () => {
-        expect(loggedPath("/report-sessions/a1/t1/.grant/abc123/assets/fig.png")).toBe("/report-sessions/a1/t1/.grant/<token>/assets/fig.png");
-    });
-
-    test("a path with no grant segment, or with nothing after it, stays as it is", () => {
-        expect(loggedPath("/api/v1/analyses/a1")).toBe("/api/v1/analyses/a1");
-        expect(loggedPath("/report-sessions/a1/t1/.grant")).toBe("/report-sessions/a1/t1/.grant");
     });
 });
 

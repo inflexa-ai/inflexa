@@ -1,6 +1,17 @@
 import { describe, expect, test } from "bun:test";
 
-import { canonicalPath, isRootPath, pathBaseName, pathBound, pathFormOf, pathRoot, pathSegments, pathSeparator, pinnedFolder } from "../paths.ts";
+import {
+    canonicalPath,
+    isOnThisMachine,
+    isRootPath,
+    pathBaseName,
+    pathBound,
+    pathFormOf,
+    pathRoot,
+    pathSegments,
+    pathSeparator,
+    pinnedFolder,
+} from "../paths.ts";
 
 describe("pinnedFolder", () => {
     const root = "/data/trial/.inflexa/analyses/qc";
@@ -143,5 +154,29 @@ describe("the root and the segments of a path", () => {
         // The bound is the character after the separator in the binary order.
         expect("/".charCodeAt(0) + 1).toBe("0".charCodeAt(0));
         expect("\\".charCodeAt(0) + 1).toBe("]".charCodeAt(0));
+    });
+});
+
+describe("isOnThisMachine", () => {
+    test.each(["C:\\Users\\a\\report.html", "c:/a.html"])("on win32, %s is on a drive", (path) => {
+        expect(isOnThisMachine(path, "win32")).toBe(true);
+    });
+
+    test.each([
+        "\\\\srv\\share\\report.html",
+        "//srv/share/report.html",
+        "/\\srv\\share\\report.html",
+        "\\\\?\\C:\\a.html",
+        "//?/C:/a.html",
+        "\\\\.\\pipe\\x",
+        "\\\\?\\UNC\\srv\\share\\a.html",
+        "\\a.html",
+        "report.html",
+    ])("on win32, %s is a share, a device, or a path with no drive", (path) => {
+        expect(isOnThisMachine(path, "win32")).toBe(false);
+    });
+
+    test("on POSIX, each absolute path is on this machine", () => {
+        expect(["/home/a/report.html", "//home/a/report.html", "report.html"].map((path) => isOnThisMachine(path, "linux"))).toEqual([true, true, false]);
     });
 });

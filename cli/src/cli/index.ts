@@ -148,7 +148,7 @@ function joinOwnVersionValues(root: Command, argv: readonly string[]): string[] 
  */
 /** The groups of the root help, in the order of the help, with the top-level commands of each. A test fails for a command in no group. */
 const HELP_GROUPS: readonly (readonly [heading: string, commands: readonly string[]])[] = [
-    ["Analyses:", ["new", "ls", "resume", "open", "status", "usage", "source", "run", "chat", "analysis", "project"]],
+    ["Analyses:", ["new", "ls", "resume", "open", "status", "usage", "source", "report", "run", "chat", "analysis", "project"]],
     ["Agents:", ["agent", "skill", "template", "connector", "credential", "mcp"]],
     ["Data:", ["geo", "refs"]],
     ["Provenance:", ["prov", "repair", "relocate", "prune"]],
@@ -1234,6 +1234,27 @@ export function buildProgram(): Command {
         async (name: string) => {
             const { mcpLogout } = await import("../client/commands/customization.ts");
             await mcpLogout(name);
+        },
+    );
+
+    const report = cli.command("report").description("Work with the reports of an analysis");
+
+    // `approval`: `export` writes a file.
+    registerAction(
+        report
+            .command("export")
+            .description("Write a report as one HTML file or one Word file (into its workspace folder by default)")
+            .argument("<analysis>", "Analysis that holds the report, by id or name")
+            .option("--report <id>", "The report session, when the analysis has more than one")
+            .option("--format <format>", "html (a page with no script) or docx (Word)", "html")
+            .option("--draft", "Export the last finished draft instead of the recorded version")
+            .option("--output <file>", "Write to this file instead of the folder of the report session"),
+        "instance",
+        { kind: "approval" },
+        async (analysisRef: string, options: { report?: string; format?: string; draft?: boolean; output?: string }) => {
+            const { requireAnalysisByRef } = await import("../client/commands/analyses.ts");
+            const { reportExport } = await import("../client/commands/reports.ts");
+            await reportExport(await requireAnalysisByRef(analysisRef), options);
         },
     );
 

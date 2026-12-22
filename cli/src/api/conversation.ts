@@ -45,8 +45,8 @@ export type ListedThreadSummary = ThreadSummary & { reportPage: ReportPageSummar
 
 /**
  * The state of the page of a report: `none` (no draft), `draft` (a draft and no recorded version), or `recorded`. A
- * recorded version wins over a draft. `rendered` is true when a preview rendered a page, also when the draft changed
- * after that. It is the marker of the render, not a check of the disk, thus a request for the page can still give 404.
+ * recorded version wins over a draft. `rendered` is true when a preview finished the draft, also when the draft changed
+ * after that.
  * `recordedAt` is ISO 8601.
  */
 export type ReportPageSummary = { state: "none" } | { state: "draft"; rendered: boolean } | { state: "recorded"; versionId: string; recordedAt: string };
@@ -197,14 +197,6 @@ export type AskList = ListEnvelope<"asks", PendingAsk>;
 /** The body of `POST {A}/asks/:askId/answer`. */
 export type AnswerAskResponse = {
     applied: true;
-};
-
-/** The body of `POST {A}/report-sessions/:threadId/access`: a URL that opens the page of a report session. */
-export type ReportSessionAccess = {
-    /** `{base}/report-sessions/{analysisId}/{threadId}/index.html?t={token}`. The token is in the URL, thus a client keeps the URL out of a log. */
-    url: string;
-    /** When the grant behind `url` ends, ISO 8601. */
-    expiresAt: string;
 };
 
 /** The events of a thread with no cursor: the harness `ThreadEvent`, one variant at a time. */

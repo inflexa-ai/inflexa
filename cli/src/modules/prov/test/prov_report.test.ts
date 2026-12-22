@@ -236,7 +236,7 @@ describe("report provenance recorder (report bus members → kernel dispatch →
             analysisId: "a1",
             actor: system,
             model,
-            preview: { threadId: reportThread, pagePath: "report-sessions/t1/index.html", documentHash: "hashDoc001" },
+            preview: { threadId: reportThread, documentHash: "hashDoc001" },
         });
         const json = await flushedJson();
 
@@ -254,7 +254,6 @@ describe("report provenance recorder (report bus members → kernel dispatch →
         );
 
         const preview = oneActivityOfType(json, "inflexa:PreviewReport");
-        expect(attrValues(preview["inflexa:pagePath"])).toEqual(["report-sessions/t1/index.html"]);
         expect(attrValues(preview["inflexa:documentHash"])).toEqual(["hashDoc001"]);
     });
 

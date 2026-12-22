@@ -12,9 +12,8 @@ import { createUpdateService, DEFAULT_UPDATE_OPTS, type UpdateOpts } from "../mo
 import { describeCause } from "../lib/cause.ts";
 import type { ServerBoot } from "./boot.ts";
 import { SIGN_IN_AGAIN_MESSAGE, SIGN_IN_PATH, sessionCookieName, type BrowserSessionStore } from "./browser_session.ts";
-import { apiError, listenerPort, loggedPath, type ServerEnv } from "./http.ts";
+import { apiError, listenerPort, type ServerEnv } from "./http.ts";
 import type { ServerLifecycle } from "./lifecycle.ts";
-import type { PageGrantStore } from "./report_page_grants.ts";
 import type { SetupService } from "./setup.ts";
 import { analysisGuard } from "./analysis_guard.ts";
 import { analysisCollectionRoutes, analysisRoutes, DEFAULT_ANALYSIS_LIST_OPTS, DEFAULT_ANALYSIS_ROUTE_OPTS } from "./routes/analyses.ts";
@@ -32,7 +31,7 @@ import { pausedWorkCollectionRoutes, pausedWorkRoutes, workRoutes } from "./rout
 import { DEFAULT_PROJECT_ROUTE_OPTS, projectRoutes } from "./routes/projects.ts";
 import { DEFAULT_SOURCE_ROUTE_OPTS, sourceRoutes } from "./routes/sources.ts";
 import { provenanceRoutes } from "./routes/provenance.ts";
-import { reportPageRoutes, reportSessionAccessRoutes } from "./routes/report_pages.ts";
+import { reportRoutes } from "./routes/reports.ts";
 import { DEFAULT_RUN_ROUTES_OPTS, runRoutes } from "./routes/runs.ts";
 import { serverRoutes } from "./routes/server.ts";
 import { setupRoutes } from "./routes/setup.ts";
@@ -47,8 +46,6 @@ export type AppDeps = {
     readonly token: string;
     readonly boot: ServerBoot;
     readonly lifecycle: ServerLifecycle;
-    /** The page grants of the report sessions. The one store of the process: the publisher of the runtime mints into it. */
-    readonly pageGrants: PageGrantStore;
     /** The setup model of the server: the same service that the boot reads its setup gate from. */
     readonly setup: SetupService;
     /** The browser sessions of the server. A restart hands their digests to the successor. */
@@ -113,13 +110,11 @@ export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<
     app.route("/api/v1/analyses/:analysisId/usage", usageRoutes());
     app.route("/api/v1/analyses/:analysisId/provenance", provenanceRoutes());
     app.route("/api/v1/analyses/:analysisId/artifacts", artifactRoutes(deps.boot));
-    app.route("/api/v1/analyses/:analysisId/report-sessions", reportSessionAccessRoutes(deps.pageGrants));
+    app.route("/api/v1/analyses/:analysisId/report-sessions", reportRoutes(deps.boot));
     app.route("/api/v1/analyses/:analysisId/paused-work", pausedWorkRoutes(deps.boot));
     app.route("/api/v1/analyses/:analysisId/work", workRoutes(deps.boot));
     app.route("/api/v1/analyses/:analysisId", runRoutes(deps.boot, DEFAULT_RUN_ROUTES_OPTS));
     app.route("/api/v1/analyses/:analysisId", farmLinkRoutes());
-    // Outside `/api`: no API credential reaches it, and only a page grant gives access.
-    app.route("/report-sessions", reportPageRoutes(deps.pageGrants));
     app.get("/gui", (c) => c.redirect("/gui/", 301));
     app.route("/gui/", guiRoutes(license));
     app.get("/favicon.ico", (c) =>
@@ -129,7 +124,7 @@ export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<
     // A handler gives its failures as error bodies. This is the net for a throw past that, for example from
     // a harness call, and it keeps the internal cause out of the response.
     app.onError((cause, c) => {
-        getLogger("server").error({ err: cause, method: c.req.method, path: loggedPath(c.req.path) }, "a route failed");
+        getLogger("server").error({ err: cause, method: c.req.method, path: c.req.path }, "a route failed");
         return apiError(c, "internal_error", "The server failed to handle the request.");
     });
     return app;
@@ -153,10 +148,6 @@ function isLoopbackHost(host: string): boolean {
  * (`ssh -L 9000:127.0.0.1:<port>`) gives the browser a different local port. A page of a different local server
  * passes this check, but it has no bearer token, and `credentialAuth` refuses its cookie on a cross-port fetch.
  *
- * The one exception is `Origin: null` on a `GET` or `HEAD` under `/report-sessions/`. A report page runs in a
- * sandbox, thus its origin is opaque, and it sends `null` when it fetches a font. The `Host` check still runs there,
- * and the route gives a guarded file only to a page grant. `/api/*` keeps the full check.
- *
  * A request with no Bun server is an in-process `app.request()` of a test. No socket carried it, thus no browser
  * sent it, and it passes.
  */
@@ -169,8 +160,7 @@ function hostOriginGuard(): MiddlewareHandler<ServerEnv> {
                 return apiError(c, "forbidden", `The Host header must be ${names}, with any port. The server answers only a request to a loopback address.`);
             }
             const origin = c.req.header("Origin")?.toLowerCase();
-            const opaquePageFetch = origin === "null" && (c.req.method === "GET" || c.req.method === "HEAD") && c.req.path.startsWith("/report-sessions/");
-            if (origin !== undefined && !opaquePageFetch && !(origin.startsWith("http://") && isLoopbackHost(origin.slice("http://".length)))) {
+            if (origin !== undefined && !(origin.startsWith("http://") && isLoopbackHost(origin.slice("http://".length)))) {
                 return apiError(
                     c,
                     "forbidden",

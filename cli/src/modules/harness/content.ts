@@ -1,9 +1,9 @@
-// The first run materializes the skills tree and the report page assets that the
+// The first run materializes the skills tree and the report assets that the
 // binary embeds. A release build ships those trees packed inside the executable (see scripts/build.ts +
 // content-pack.ts); on boot this extracts them to the hash-keyed dir under env.contentDir that config.ts
 // already resolves skillsDir to, so the harness — which reads the skills tree as a plain
 // directory tree off disk — finds it. See the content-assets and harness-runtime specs. The assets
-// directory has no entry in config.ts. The boot binds the page-asset lookup over the return value of the
+// directory has no entry in config.ts. The boot binds the report-asset lookup over the return value of the
 // extract, thus no other code derives that path.
 //
 // This module is reached ONLY through runtime.ts's release-gated `await import("./content.ts")`. That

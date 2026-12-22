@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PAGE_ASSETS } from "@inflexa-ai/harness/report-render/assets.js";
 import { err, errAsync, ok, okAsync } from "neverthrow";
 
 import type { ServerBootState, ServerState, ShutdownMode } from "../../api/server.ts";
@@ -18,7 +17,7 @@ import { signIn } from "../../test_support/browser_session.ts";
 import { freshDb, insertTestAnalysis } from "../../test_support/db.ts";
 import { offlineGateOpts } from "../../test_support/license.ts";
 import { errorBody, jsonBody } from "../../test_support/response_body.ts";
-import { heldBoot, idleAppDeps, idleLifecycle, startTestServer, type TestServer } from "../../test_support/server.ts";
+import { heldBoot, idleAppDeps, idleLifecycle, startTestServer } from "../../test_support/server.ts";
 import type { MachineSandboxReadiness } from "../../api/machine.ts";
 import { fetchSetupStatus, selectSetupEngine, startPostgresSetup } from "../../client/setup.ts";
 import { runtimes } from "../../lib/container.ts";
@@ -384,49 +383,6 @@ describe("the Host and Origin check", () => {
         } finally {
             await server.stop();
         }
-    });
-});
-
-describe("the Origin null exception of the report pages", () => {
-    // A font of the page asset manifest needs no grant, thus the page route answers it past the proof.
-    const FONT_PATH = `/report-sessions/a1/t1/assets/${present(PAGE_ASSETS.find((asset) => asset.file.endsWith(".woff2"))).file}`;
-    let server: TestServer;
-
-    beforeEach(() => {
-        server = startTestServer();
-    });
-
-    afterEach(async () => {
-        await server.stop();
-    });
-
-    async function expectForbidden(response: Response, header: "Host" | "Origin"): Promise<void> {
-        expect(response.status).toBe(403);
-        const body = await errorBody(response);
-        expect(body.error).toBe("forbidden");
-        expect(body.message).toStartWith(`The ${header} header must be`);
-    }
-
-    test("a GET and a HEAD under `/report-sessions/` with `Origin: null` pass the check and reach the page route", async () => {
-        for (const method of ["GET", "HEAD"]) {
-            const response = await fetch(`${server.baseUrl}${FONT_PATH}`, { method, headers: { Origin: "null" } });
-            // 404 comes from the page route, which finds no analysis `a1`. The check answered 403 before the route.
-            expect(response.status).toBe(404);
-            expect(response.headers.get("Content-Security-Policy")).toBe("sandbox allow-scripts allow-downloads");
-        }
-    });
-
-    test("an `Origin: null` request to `/api/` gets 403 `forbidden`, also with the bearer token", async () => {
-        const auth = { Authorization: `Bearer ${server.token}` };
-        await expectForbidden(await fetch(`${server.baseUrl}/api/v1/projects`, { headers: { ...auth, Origin: "null" } }), "Origin");
-        // A HEAD response has no body to read.
-        expect((await fetch(`${server.baseUrl}/api/v1/server`, { method: "HEAD", headers: { ...auth, Origin: "null" } })).status).toBe(403);
-    });
-
-    test("the exception is for GET and HEAD only, and it keeps the Host check and the check of a named origin", async () => {
-        await expectForbidden(await fetch(`${server.baseUrl}${FONT_PATH}`, { method: "POST", headers: { Origin: "null" } }), "Origin");
-        await expectForbidden(await fetch(`${server.baseUrl}${FONT_PATH}`, { headers: { Origin: "null", Host: `rebind.example:${server.port}` } }), "Host");
-        await expectForbidden(await fetch(`${server.baseUrl}${FONT_PATH}`, { headers: { Origin: "http://rebind.example" } }), "Origin");
     });
 });
 

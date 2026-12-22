@@ -64,10 +64,12 @@ import {
 import type { ItemView } from "../api/sources.ts";
 import { displayPath } from "../lib/project_name.ts";
 import { DEFAULT_PER_PAGE, MAX_PER_PAGE } from "../api/common.ts";
-import type { ReportSessionAccess, ThreadList, ThreadSummary } from "../api/conversation.ts";
-import { fetchThread, fetchThreads, mintReportSessionAccess } from "../client/conversation.ts";
+import type { ThreadList, ThreadSummary } from "../api/conversation.ts";
+import type { ExportReportResult } from "../api/reports.ts";
+import { fetchThread, fetchThreads } from "../client/conversation.ts";
+import { previewReport } from "../client/reports.ts";
 import type { ProjectSummary } from "../api/projects.ts";
-import { openByHandHint, openUrl, revealExternal, type OpenExternalError } from "../lib/open_external.ts";
+import { openByHandHint, openDocument, revealExternal, type OpenExternalError } from "../lib/open_external.ts";
 import type { AgentEffort, AgentName, ListedModelView as ListedModel, MeView, ModelList, PutAgentRequest } from "../api/machine.ts";
 import { fetchAgents, fetchMe, fetchModels, fetchSettings, updateAgent } from "../client/machine.ts";
 import { createTransfer } from "../client/store.ts";
@@ -170,10 +172,10 @@ export type SessionOpts = {
      * instance lock of a different process). Real: {@link workingDirFor}, which reads `GET {A}`.
      */
     readonly workingDirFor: (a: Analysis) => string | null | Promise<string | null>;
-    /** Ask the server for a fresh grant on the page of a report session. Real: `POST {A}/report-sessions/{T}/access`. */
-    readonly mintReportPageAccess: (analysisId: string, threadId: string) => ResultAsync<ReportSessionAccess, ClientError>;
-    /** Open a URL in the default browser of the machine. Real: {@link openUrl}. */
-    readonly openUrl: (url: string) => ResultAsync<void, OpenExternalError>;
+    /** Write the HTML file of a report session. Real: `POST {A}/report-sessions/{T}/export`. */
+    readonly exportReportHtml: (analysisId: string, threadId: string) => ResultAsync<ExportReportResult, ClientError>;
+    /** Open a file in its default application. Real: {@link openDocument}. */
+    readonly openDocument: (path: string) => ResultAsync<void, OpenExternalError>;
     /** Raise a transient toast. Real: {@link notify}. Injected so refusals and degrades are observable. */
     readonly notify: (notice: Notice) => void;
 };
@@ -189,8 +191,8 @@ export const DEFAULT_SESSION_OPTS: SessionOpts = {
     getThread: (analysisId, threadId) => fetchThread(analysisId, threadId),
     resolveThreadId,
     workingDirFor,
-    mintReportPageAccess: (analysisId, threadId) => mintReportSessionAccess(analysisId, threadId),
-    openUrl: (url) => openUrl(url),
+    exportReportHtml: (analysisId, threadId) => previewReport(analysisId, threadId),
+    openDocument: (path) => openDocument(path),
     notify,
 };
 
@@ -1269,15 +1271,9 @@ export async function openSwitchReportSession(ctx: Workspace, opts: SessionOpts 
 }
 
 /**
- * Open the page of the open report session in the default browser, through the local server.
- *
- * The URL comes from the access route and not from a file path: the page needs its grant and its sandbox,
- * and a `file://` page has neither. Each open asks for a new grant, thus an older URL that expired does not
- * stop a person who opens the page again. The refusals with no open analysis and before `ready` speak, because
- * a leader chord dispatches by id and skips the `enabled` predicate of the command.
- *
- * The success notice omits the URL: it carries the grant token, and a toast is on the screen for a while.
- * The failure notice of the opener carries it, because the person then has no other way to the page.
+ * Open the page of the open report session in the default browser: the server writes a private HTML file, and the machine
+ * opens it. Each open writes a new file, thus it shows the last finished draft. The refusals with no open analysis
+ * and before `ready` speak, because a leader chord dispatches by id and skips the `enabled` predicate of the command.
  */
 export async function openReportPage(ctx: Workspace, opts: SessionOpts = DEFAULT_SESSION_OPTS): Promise<void> {
     const analysis = ctx.analysis;
@@ -1305,18 +1301,22 @@ export async function openReportPage(ctx: Workspace, opts: SessionOpts = DEFAULT
         opts.notify({ kind: "info", text: NOT_A_REPORT_SESSION });
         return;
     }
-    const minted = await opts.mintReportPageAccess(analysis.id, threadId);
+    const exported = await opts.exportReportHtml(analysis.id, threadId);
     if (!scopeStillOpen(ctx, analysis, threadId, opts)) return;
-    await minted.match(
-        (access) =>
-            opts.openUrl(access.url).match(
-                () => opts.notify({ kind: "info", text: "Opened the report page in the browser." }),
-                (e) => opts.notify({ kind: "warn", text: openByHandHint(e, access.url) }),
+    await exported.match(
+        ({ path, current }) =>
+            opts.openDocument(path).match(
+                () =>
+                    opts.notify({
+                        kind: "info",
+                        text: current ? "Opened the report page in the browser." : "Opened the last finished draft. The agent changed the report after it.",
+                    }),
+                (e) => opts.notify({ kind: "warn", text: openByHandHint(e, path) }),
             ),
         (e) =>
             opts.notify(
                 e.type === "http" && e.status === 404
-                    ? { kind: "info", text: "This report session has no page yet — the agent renders one with a preview." }
+                    ? { kind: "info", text: "This report has no finished draft yet — ask the agent to show it." }
                     : { kind: "warn", text: `Could not open the report page: ${describeClientError(e)}` },
             ),
     );

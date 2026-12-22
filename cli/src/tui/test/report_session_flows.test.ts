@@ -3,7 +3,7 @@ import { errAsync, okAsync } from "neverthrow";
 
 import type { ThreadSummary } from "../../api/conversation.ts";
 import type { ClientError } from "../../client/api.ts";
-import { mintReportSessionAccess } from "../../client/conversation.ts";
+import { previewReport } from "../../client/reports.ts";
 import { buildAnalysis, buildWorkspace } from "../../test_support/builders.ts";
 import { sessionOptsDouble, sessionScopeDouble } from "../../test_support/session_doubles.ts";
 import { fakeClient, type FakeResponse } from "../../test_support/fake_client.ts";
@@ -636,68 +636,69 @@ describe("report session flows", () => {
     });
 
     describe("the open report page command", () => {
-        const PAGE_URL = "http://127.0.0.1:8436/report-sessions/a1/thread-report-1/index.html?t=abc123";
-        const GRANT: FakeResponse = { status: 200, body: { url: PAGE_URL, expiresAt: "2030-01-01T00:00:00.000Z" } };
+        const PAGE_PATH = "/work/.inflexa/analyses/beta/report-sessions/thread-report-1/report.html";
+        const WRITTEN: FakeResponse = { status: 200, body: { path: PAGE_PATH, current: true } };
 
         /**
-         * Options whose mint goes through the real fetcher over a fake client, and whose opener records the
-         * URLs it was asked to open. The client fake shows the request the flow sends, and the opener shows
-         * what the person's browser would receive.
+         * Options whose export goes through the real fetcher over a fake client, and whose opener records the
+         * files it was asked to open. The client fake shows the request the flow sends, and the opener shows
+         * what the machine of the person would open.
          */
         function pageOpts(answer: FakeResponse, over: Partial<SessionOpts> = {}, openerFails = false) {
             const client = fakeClient(() => answer);
-            const urls: string[] = [];
+            const files: string[] = [];
             const t = sessionOptsDouble({
                 getThread: rowsByThreadId([PARENT, CHILD]),
-                mintReportPageAccess: (analysisId, threadId) => mintReportSessionAccess(analysisId, threadId, client.opts),
-                openUrl: (url) => {
-                    urls.push(url);
+                exportReportHtml: (analysisId, threadId) => previewReport(analysisId, threadId, client.opts),
+                openDocument: (path) => {
+                    files.push(path);
                     return openerFails ? errAsync({ type: "open_failed", code: "ENOENT", cause: null }) : okAsync(undefined);
                 },
                 ...over,
             });
-            return { ...t, requests: client.requests, urls };
+            return { ...t, requests: client.requests, files };
         }
 
-        test("a report session opens the URL of the server in the browser, and no file path", async () => {
+        test("a report session writes its HTML file again at each open, and the machine opens it", async () => {
             __setBootStateForTest(READY);
             const w = sessionScopeDouble(ANALYSIS, CHILD.id);
-            const t = pageOpts(GRANT);
+            const t = pageOpts(WRITTEN);
 
             await openReportPage(w.ws, t.opts);
+            await openReportPage(w.ws, t.opts);
 
-            expect(t.requests).toEqual([
-                { method: "POST", path: `/api/v1/analyses/${FIXTURE_ANALYSIS_ID}/report-sessions/${CHILD.id}/access`, body: undefined },
-            ]);
-            expect(t.urls).toEqual([PAGE_URL]);
-            expect(t.notices).toEqual([{ kind: "info", text: "Opened the report page in the browser." }]);
-            // The grant token rides the URL, thus the toast must not repeat it.
-            expect(t.notices[0]?.text).not.toContain("abc123");
+            const request = {
+                method: "POST",
+                path: `/api/v1/analyses/${FIXTURE_ANALYSIS_ID}/report-sessions/${CHILD.id}/export`,
+                body: { format: "html", draft: true, preview: true },
+            };
+            expect(t.requests).toEqual([request, request]);
+            expect(t.files).toEqual([PAGE_PATH, PAGE_PATH]);
+            expect(t.notices[0]).toEqual({ kind: "info", text: "Opened the report page in the browser." });
             expect(w.dialogs()).toBe(0);
             expect(w.opened).toEqual([]);
         });
 
-        test("each open asks the server for a new grant", async () => {
+        test("a draft that changed after its last finished form opens that form, and the notice says so", async () => {
             __setBootStateForTest(READY);
             const w = sessionScopeDouble(ANALYSIS, CHILD.id);
-            const t = pageOpts(GRANT);
+            const t = pageOpts({ status: 200, body: { path: PAGE_PATH, current: false } });
 
             await openReportPage(w.ws, t.opts);
-            await openReportPage(w.ws, t.opts);
 
-            expect(t.requests).toHaveLength(2);
-            expect(t.urls).toHaveLength(2);
+            expect(t.files).toEqual([PAGE_PATH]);
+            expect(t.notices[0]?.text).toContain("last finished draft");
         });
 
         test("a conversation has no page: a notice names the reason and nothing opens", async () => {
             __setBootStateForTest(READY);
             const w = sessionScopeDouble(ANALYSIS, PARENT.id);
-            const t = pageOpts(GRANT);
+            const t = pageOpts(WRITTEN);
 
             await openReportPage(w.ws, t.opts);
 
             expect(t.requests).toEqual([]);
-            expect(t.urls).toEqual([]);
+            expect(t.files).toEqual([]);
             expect(t.notices).toHaveLength(1);
             expect(t.notices[0]?.kind).toBe("info");
             expect(t.notices[0]?.text).toContain("not a report session");
@@ -706,12 +707,12 @@ describe("report session flows", () => {
         test("a thread with no row is no report session, and it opens nothing", async () => {
             __setBootStateForTest(READY);
             const w = sessionScopeDouble(ANALYSIS, "thread-without-row");
-            const t = pageOpts(GRANT);
+            const t = pageOpts(WRITTEN);
 
             await openReportPage(w.ws, t.opts);
 
             expect(t.requests).toEqual([]);
-            expect(t.urls).toEqual([]);
+            expect(t.files).toEqual([]);
             expect(t.notices).toHaveLength(1);
             expect(t.notices[0]?.text).toContain("not a report session");
         });
@@ -720,7 +721,7 @@ describe("report session flows", () => {
             __setBootStateForTest(READY);
             const w = sessionScopeDouble(ANALYSIS, null);
             let reads = 0;
-            const t = pageOpts(GRANT, {
+            const t = pageOpts(WRITTEN, {
                 getThread: () => {
                     reads += 1;
                     return okAsync(null);
@@ -730,7 +731,7 @@ describe("report session flows", () => {
             await openReportPage(w.ws, t.opts);
 
             expect(reads).toBe(0);
-            expect(t.urls).toEqual([]);
+            expect(t.files).toEqual([]);
             expect(t.notices).toHaveLength(1);
             expect(t.notices[0]?.text).toContain("not a report session");
         });
@@ -738,28 +739,28 @@ describe("report session flows", () => {
         test("an unreadable thread raises the error notice and opens nothing", async () => {
             __setBootStateForTest(READY);
             const w = sessionScopeDouble(ANALYSIS, CHILD.id);
-            const t = pageOpts(GRANT, { getThread: () => errAsync(serverErr) });
+            const t = pageOpts(WRITTEN, { getThread: () => errAsync(serverErr) });
 
             await openReportPage(w.ws, t.opts);
 
             expect(t.requests).toEqual([]);
-            expect(t.urls).toEqual([]);
+            expect(t.files).toEqual([]);
             expect(t.notices).toHaveLength(1);
             expect(t.notices[0]?.kind).toBe("error");
             expect(t.notices[0]?.text).toContain("Could not read this session");
         });
 
-        test("a session with no page yet gets a notice and nothing opens", async () => {
+        test("a session with no finished draft gets a notice and nothing opens", async () => {
             __setBootStateForTest(READY);
             const w = sessionScopeDouble(ANALYSIS, CHILD.id);
-            const t = pageOpts({ status: 404, body: { error: "not_found", message: "no page" } });
+            const t = pageOpts({ status: 404, body: { error: "not_found", message: "no draft" } });
 
             await openReportPage(w.ws, t.opts);
 
-            expect(t.urls).toEqual([]);
+            expect(t.files).toEqual([]);
             expect(t.notices).toHaveLength(1);
             expect(t.notices[0]?.kind).toBe("info");
-            expect(t.notices[0]?.text).toContain("no page yet");
+            expect(t.notices[0]?.text).toContain("no finished draft");
         });
 
         test("any other failure of the request is a warning that describes it", async () => {
@@ -769,35 +770,35 @@ describe("report session flows", () => {
 
             await openReportPage(w.ws, t.opts);
 
-            expect(t.urls).toEqual([]);
+            expect(t.files).toEqual([]);
             expect(t.notices).toHaveLength(1);
             expect(t.notices[0]?.kind).toBe("warn");
             expect(t.notices[0]?.text).toContain("Could not open the report page");
             expect(t.notices[0]?.text).toContain("workspace folder is lost");
         });
 
-        test("an opener that fails gives a warning that carries the URL", async () => {
+        test("an opener that fails gives a warning that carries the path", async () => {
             __setBootStateForTest(READY);
             const w = sessionScopeDouble(ANALYSIS, CHILD.id);
-            const t = pageOpts(GRANT, {}, true);
+            const t = pageOpts(WRITTEN, {}, true);
 
             await openReportPage(w.ws, t.opts);
 
-            expect(t.urls).toEqual([PAGE_URL]);
+            expect(t.files).toEqual([PAGE_PATH]);
             expect(t.notices).toHaveLength(1);
             expect(t.notices[0]?.kind).toBe("warn");
-            expect(t.notices[0]?.text).toContain(PAGE_URL);
+            expect(t.notices[0]?.text).toContain(PAGE_PATH);
         });
 
         test("a dispatch with no open analysis names the reason and opens nothing", async () => {
             __setBootStateForTest(READY);
             const w = sessionScopeDouble(null, null);
-            const t = pageOpts(GRANT);
+            const t = pageOpts(WRITTEN);
 
             await openReportPage(w.ws, t.opts);
 
             expect(t.requests).toEqual([]);
-            expect(t.urls).toEqual([]);
+            expect(t.files).toEqual([]);
             const notices: unknown = t.notices;
             expect(notices).toEqual([{ kind: "info", text: stringContaining("No analysis is open") }]);
             expect(w.dialogs()).toBe(0);
@@ -808,52 +809,52 @@ describe("report session flows", () => {
             const w = sessionScopeDouble(ANALYSIS, CHILD.id);
 
             __setBootStateForTest({ phase: "booting" });
-            const booting = pageOpts(GRANT);
+            const booting = pageOpts(WRITTEN);
             await openReportPage(w.ws, booting.opts);
             expect(booting.requests).toEqual([]);
-            expect(booting.urls).toEqual([]);
+            expect(booting.files).toEqual([]);
             const bootingNotices: unknown = booting.notices;
             expect(bootingNotices).toEqual([{ kind: "info", text: stringContaining("still booting") }]);
 
             __setBootStateForTest({ phase: "failed", message: "postgres unreachable" });
-            const failed = pageOpts(GRANT);
+            const failed = pageOpts(WRITTEN);
             await openReportPage(w.ws, failed.opts);
-            expect(failed.urls).toEqual([]);
+            expect(failed.files).toEqual([]);
             expect(failed.notices).toHaveLength(1);
             expect(failed.notices[0]?.kind).toBe("warn");
             expect(failed.notices[0]?.text).toContain("did not start");
         });
 
-        test("a session that changes across the mint opens nothing", async () => {
+        test("a session that changes across the export opens nothing", async () => {
             __setBootStateForTest(READY);
             const w = sessionScopeDouble(ANALYSIS, CHILD.id);
-            const t = pageOpts(GRANT, {
-                mintReportPageAccess: () => {
+            const t = pageOpts(WRITTEN, {
+                exportReportHtml: () => {
                     w.swapTo({ sessionId: "thread-elsewhere" });
-                    return okAsync({ url: PAGE_URL, expiresAt: "2030-01-01T00:00:00.000Z" });
+                    return okAsync({ path: PAGE_PATH, current: true });
                 },
             });
 
             await openReportPage(w.ws, t.opts);
 
-            expect(t.urls).toEqual([]);
+            expect(t.files).toEqual([]);
             expect(t.notices).toHaveLength(1);
             expect(t.notices[0]?.text).toContain("Session changed");
         });
 
-        test("an analysis that changes across the mint opens nothing", async () => {
+        test("an analysis that changes across the export opens nothing", async () => {
             __setBootStateForTest(READY);
             const w = sessionScopeDouble(ANALYSIS, CHILD.id);
-            const t = pageOpts(GRANT, {
-                mintReportPageAccess: () => {
+            const t = pageOpts(WRITTEN, {
+                exportReportHtml: () => {
                     w.swapTo({ analysis: OTHER });
-                    return okAsync({ url: PAGE_URL, expiresAt: "2030-01-01T00:00:00.000Z" });
+                    return okAsync({ path: PAGE_PATH, current: true });
                 },
             });
 
             await openReportPage(w.ws, t.opts);
 
-            expect(t.urls).toEqual([]);
+            expect(t.files).toEqual([]);
             expect(t.notices).toHaveLength(1);
             expect(t.notices[0]?.text).toContain("Analysis changed");
         });

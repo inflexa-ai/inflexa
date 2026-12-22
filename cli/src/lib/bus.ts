@@ -147,7 +147,6 @@ function eventFields(event: StampedEvent): Record<string, unknown> {
                 analysisId: event.analysisId,
                 actorKind: event.actor.kind,
                 threadId: event.preview.threadId,
-                pagePath: event.preview.pagePath,
                 model: event.model,
             };
         case "prov.report_version_recorded":

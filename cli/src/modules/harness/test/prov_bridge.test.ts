@@ -1,28 +1,17 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { Buffer } from "node:buffer";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { randomUUIDv7 } from "bun";
+import { dirname } from "node:path";
 import type { ArtifactManifestEntry, ArtifactRegistrationInput, RunProvenanceEvent } from "@inflexa-ai/harness";
-import { attestationSchema, verifyAttestation } from "@inflexa-ai/prov-kernel";
 
-import { insertAnchor } from "../../../db/primary_mutation.ts";
-import { getAnalysisProvenance } from "../../../db/primary_query.ts";
 import { Bus } from "../../../lib/bus.ts";
 import { env } from "../../../lib/env.ts";
-import { asStr256 } from "../../../lib/types.ts";
 import { captureBusEvents } from "../../../test_support/bus_spy.ts";
 import { buildAgentSession } from "../../../test_support/builders.ts";
-import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { fakeCollector, type FakeProducer } from "../../../test_support/fake_collector.ts";
-import type { Analysis } from "../../../types/analysis.ts";
 import type { StampedEvent } from "../../../types/events.ts";
 import type { ProvModelId } from "../../../types/prov.ts";
 import { provModel } from "../../prov/document.ts";
-import { flushProvenanceAsync, initProvenanceRecording, resetProvenanceRecorderForTests } from "../../prov/prov.ts";
-import { resetSigningForTests } from "../../prov/signing.ts";
-import { parsedJson } from "../../../test_support/json.ts";
 
 const { fileQName } = provModel;
 import {
@@ -33,7 +22,6 @@ import {
     createSwappableSandboxEmitters,
     installProvenanceSeam,
     provenanceSeam,
-    readProvenanceExport,
 } from "../prov_bridge.ts";
 import { present } from "../../../lib/present.ts";
 
@@ -785,7 +773,6 @@ describe("createSessionEmit", () => {
             type: "preview",
             analysisId: sessionAnalysisId,
             threadId: reportThreadId,
-            pagePath: "report-sessions/t/page.html",
             documentHash: "h-doc",
         });
         emitSession({ type: "record-version", analysisId: sessionAnalysisId, threadId: reportThreadId, versionId: "v1", replaced: true });
@@ -794,7 +781,7 @@ describe("createSessionEmit", () => {
         if (title?.type !== "prov.report_title_set") throw new Error("expected prov.report_title_set");
         expect(title.title).toEqual({ threadId: reportThreadId, title: "Differential expression" });
         if (preview?.type !== "prov.report_previewed") throw new Error("expected prov.report_previewed");
-        expect(preview.preview).toEqual({ threadId: reportThreadId, pagePath: "report-sessions/t/page.html", documentHash: "h-doc" });
+        expect(preview.preview).toEqual({ threadId: reportThreadId, documentHash: "h-doc" });
         if (version?.type !== "prov.report_version_recorded") throw new Error("expected prov.report_version_recorded");
         expect(version.version).toEqual({ threadId: reportThreadId, versionId: "v1", replaced: true });
     });
@@ -1009,96 +996,16 @@ describe("createSessionEmit — the approval of a plan", () => {
     });
 });
 
-const analysis: Analysis = {
-    id: "a1",
-    createdAt: 1_700_000_000_000,
-    updatedAt: 1_700_000_000_000,
-    name: asStr256("My Analysis"),
-    slug: "my-analysis",
-    anchorId: "anchor1",
-    projectId: "p1",
-};
-
-describe("readProvenanceExport", () => {
-    let tmpDir: string;
-
-    beforeEach(() => {
-        freshDb();
-        resetProvenanceRecorderForTests();
-        // A real keypair in a temp dir: the flush refuses to write unsigned bytes, so a test that reads
-        // the column at all needs signing to succeed.
-        tmpDir = join(tmpdir(), `prov-bridge-test-${randomUUIDv7()}`);
-        mkdirSync(tmpDir, { recursive: true });
-        resetSigningForTests(join(tmpDir, "prov_key.json"));
-        initProvenanceRecording(); // idempotent: subscribes once across the whole test run
-
-        insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertTestAnalysis(analysis);
-    });
-
-    afterEach(() => {
-        resetSigningForTests(null);
-        rmSync(tmpDir, { recursive: true, force: true });
-    });
-
-    test("a populated analysis gives the stored bytes and an attestation over them", async () => {
-        emitSession({ type: "add-block", analysisId: "a1", threadId: reportThreadId, blockId: "b1", blockKind: "text" });
-        await flushProvenanceAsync();
-
-        const provenance = await readProvenanceExport("a1");
-        expect(provenance).toBeDefined();
-        // The exact bytes of the column, which are the bytes the chain hash covers.
-        expect(present(provenance).document).toBe(present(getAnalysisProvenance("a1")._unsafeUnwrap()));
-        const attestation = parsedJson(present(present(provenance).attestation), attestationSchema);
-        expect((await verifyAttestation(present(provenance).document, attestation)).status).toBe("valid");
-    });
-
-    test("the drain runs first, so a read gives the bytes that include the act", async () => {
-        // The recorder writes the column on a debounced flush, and this read never awaits one itself.
-        emitSession({ type: "record-version", analysisId: "a1", threadId: reportThreadId, versionId: "v-drain", replaced: false });
-
-        const provenance = await readProvenanceExport("a1");
-        expect(provenance).toBeDefined();
-        expect(present(provenance).document).toContain("v-drain");
-    });
-
-    test("an unknown analysis gives absence", async () => {
-        expect(await readProvenanceExport("no-such-analysis")).toBeUndefined();
-    });
-
-    test("an analysis whose provenance column is null gives absence", async () => {
-        // The row exists, and no act has flushed a document onto it.
-        expect(getAnalysisProvenance("a1")._unsafeUnwrap()).toBeNull();
-
-        expect(await readProvenanceExport("a1")).toBeUndefined();
-    });
-
-    test("a failed attestation build gives absence, and the document never reaches the page without its proof", async () => {
-        emitSession({ type: "add-block", analysisId: "a1", threadId: reportThreadId, blockId: "b1", blockKind: "text" });
-        await flushProvenanceAsync();
-        expect(getAnalysisProvenance("a1")._unsafeUnwrap()).not.toBeNull();
-
-        // A parseable key file that holds no importable key: the build of the attestation then fails
-        // while the column still holds a document. The failure also reaches the log.
-        const corruptPath = join(tmpDir, "corrupt_key.json");
-        writeFileSync(corruptPath, JSON.stringify({ publicKey: {}, privateKey: {} }));
-        resetSigningForTests(corruptPath);
-
-        expect(await readProvenanceExport("a1")).toBeUndefined();
-    });
-});
-
 describe("createProvenanceSeam", () => {
     afterEach(() => {
         installProvenanceSeam(null);
     });
 
-    test("the seam binds the three members, and its run emit is the holder's stable handle", () => {
+    test("the seam binds the two emits, and its run emit is the holder's stable handle", () => {
         const emitters = createSwappableSandboxEmitters("anthropic/claude-old");
         const seam = createProvenanceSeam({ emitters, sessionModel: () => "openai/gpt-5" });
 
         expect(seam.emitRunEvent).toBe(emitters.emitProvenance);
-        expect(seam.readExport).toBe(readProvenanceExport);
 
         // The session emit is bound over the source that the constructor took, thus a record of an act
         // names the model of THIS seam and of no other.
