@@ -23,45 +23,41 @@ describe("extensionChain", () => {
 
 describe("detectFormat", () => {
     it("reports a compressed file's inner format with its wrapper", () => {
-        expect(detectFormat({ path: "data/inputs/s.vcf.gz", extensions: ["vcf", "gz"], prefix: GZIP })).toEqual({ format: "vcf", wrapper: "gzip" });
-        expect(detectFormat({ path: "data/inputs/s.vcf.gz", extensions: ["vcf", "gz"], prefix: BGZIP })).toEqual({ format: "vcf", wrapper: "bgzip" });
+        expect(detectFormat({ extensions: ["vcf", "gz"], prefix: GZIP })).toEqual({ format: "vcf", wrapper: "gzip" });
+        expect(detectFormat({ extensions: ["vcf", "gz"], prefix: BGZIP })).toEqual({ format: "vcf", wrapper: "bgzip" });
     });
 
     it("never reports the wrapper as the format", () => {
-        const detected = detectFormat({ path: "data/inputs/s.bam", extensions: ["bam"], prefix: BGZIP });
+        const detected = detectFormat({ extensions: ["bam"], prefix: BGZIP });
         expect(detected.format).toBe("bam");
         expect(detected.format).not.toBe("gzip");
     });
 
     it("prefers content over extension for an uncompressed file", () => {
         const vcfText = Buffer.from("##fileformat=VCFv4.2\n#CHROM\tPOS\n");
-        expect(detectFormat({ path: "data/inputs/mislabelled.txt", extensions: ["txt"], prefix: vcfText }).format).toBe("vcf");
+        expect(detectFormat({ extensions: ["txt"], prefix: vcfText }).format).toBe("vcf");
     });
 
     it("specialises a container by extension where the magic is generic", () => {
-        expect(detectFormat({ path: "data/inputs/a.h5ad", extensions: ["h5ad"], prefix: HDF5 }).format).toBe("h5ad");
-        expect(detectFormat({ path: "data/inputs/a.loom", extensions: ["loom"], prefix: HDF5 }).format).toBe("loom");
-        expect(detectFormat({ path: "data/inputs/a.h5", extensions: ["h5"], prefix: HDF5 }).format).toBe("hdf5");
+        expect(detectFormat({ extensions: ["h5ad"], prefix: HDF5 }).format).toBe("h5ad");
+        expect(detectFormat({ extensions: ["loom"], prefix: HDF5 }).format).toBe("loom");
+        expect(detectFormat({ extensions: ["h5"], prefix: HDF5 }).format).toBe("hdf5");
     });
 
     it("tells PLINK's binary .bed from an interval .bed by its magic", () => {
         const plink = Buffer.from([0x6c, 0x1b, 0x01, 0x00]);
         const intervals = Buffer.from("chr1\t100\t200\tfeature\n");
-        expect(detectFormat({ path: "g.bed", extensions: ["bed"], prefix: plink }).format).toBe("plink-bed");
-        expect(detectFormat({ path: "r.bed", extensions: ["bed"], prefix: intervals }).format).toBe("bed");
+        expect(detectFormat({ extensions: ["bed"], prefix: plink }).format).toBe("plink-bed");
+        expect(detectFormat({ extensions: ["bed"], prefix: intervals }).format).toBe("bed");
     });
 
     it.each(["constructor", "toString", "__proto__"])("reports the extension %s as unknown", (extension) => {
-        expect(detectFormat({ path: `a.${extension}`, extensions: [extension], prefix: null })).toEqual({ format: "unknown" });
+        expect(detectFormat({ extensions: [extension], prefix: null })).toEqual({ format: "unknown" });
     });
 
     it("reports an unrecognised format as unknown, extension chain intact", () => {
-        const detected = detectFormat({ path: "data/inputs/x.qqq", extensions: ["qqq"], prefix: Buffer.from([0x00, 0x01, 0x02]) });
+        const detected = detectFormat({ extensions: ["qqq"], prefix: Buffer.from([0x00, 0x01, 0x02]) });
         expect(detected.format).toBe("unknown");
         expect(detected.wrapper).toBeUndefined();
-    });
-
-    it("treats every member of a .zarr store as one format", () => {
-        expect(detectFormat({ path: "data/inputs/x.zarr/0/0/0", extensions: [], prefix: null }).format).toBe("zarr");
     });
 });

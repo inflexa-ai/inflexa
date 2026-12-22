@@ -91,7 +91,7 @@ const MAX_LISTED_FILES = 100;
 export function scanOutputs(files: readonly OutputFile[]): OutputScan {
     const scanned = files.map(({ path, size }) => {
         const extensions = extensionChain(path.slice(path.lastIndexOf("/") + 1));
-        return { path, size, extensions, ...detectFormat({ path, extensions, prefix: null }) };
+        return { path, size, extensions, ...detectFormat({ extensions, prefix: null }) };
     });
     const detected = detectSets(scanned);
     return { detected, menu: buildSetMenu(detected) };

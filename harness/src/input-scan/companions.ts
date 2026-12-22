@@ -94,6 +94,7 @@ export function attachCompanions(files: readonly ScannedFile[]): MemberFile[] {
         const companions = (attached.get(file.path) ?? []).sort((a, b) => a.path.localeCompare(b.path, "en"));
         members.push({
             path: file.path,
+            dataset: file.dataset,
             name: basenameOf(file.path),
             size: file.size,
             format: file.format,
@@ -102,6 +103,11 @@ export function attachCompanions(files: readonly ScannedFile[]): MemberFile[] {
         });
     }
     return members;
+}
+
+/** The files on the disk that the members stand for: their companions, and each file of a dataset. */
+export function fileCountOf(members: readonly MemberFile[]): number {
+    return members.reduce((total, { dataset, companions }) => total + (dataset?.members ?? 1) + companions.length, 0);
 }
 
 /**

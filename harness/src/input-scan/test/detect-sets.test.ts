@@ -6,12 +6,13 @@ import { basenameOf } from "../tokens.js";
 import type { ScannedFile } from "../types.js";
 import { presentAt, presentFind } from "../../lib/present.js";
 
-function file(path: string, options: { format?: string; size?: number; wrapper?: string } = {}): ScannedFile {
+function file(path: string, options: Partial<Pick<ScannedFile, "dataset" | "format" | "size" | "wrapper">> = {}): ScannedFile {
     const base = basenameOf(path);
     const dot = base.indexOf(".");
     const extensions = dot <= 0 ? [] : base.slice(dot + 1).split(".");
     return {
         path,
+        dataset: options.dataset,
         size: options.size ?? 1024,
         extensions,
         format: options.format ?? extensions[0] ?? "unknown",
@@ -132,21 +133,16 @@ describe("detectSets", () => {
         expect(set.pathTemplate).toBe("inputs/panel_<digits:3>.{vcf,vcf.gz}");
     });
 
-    it("reports a marker-claimed directory as one set instead of mining its filenames", () => {
+    it("takes a dataset as one member, and counts each of its files", () => {
         const files = [
-            file("inputs/counts/matrix.mtx.gz", { format: "matrix-market", wrapper: "gzip" }),
-            file("inputs/counts/barcodes.tsv.gz", { format: "tsv", wrapper: "gzip" }),
-            file("inputs/counts/features.tsv.gz", { format: "tsv", wrapper: "gzip" }),
+            ...["s1", "s2", "s3"].map((name) => file(`inputs/${name}`, { format: "10x", dataset: { kind: "10x", members: 3 } })),
+            file("inputs/notes.md", { format: "markdown" }),
         ];
 
         const result = detectSets(files);
 
-        expect(result.sets).toHaveLength(1);
-        expect(presentAt(result.sets, 0).origin).toBe("marker");
-        expect(presentAt(result.sets, 0).marker).toBe("feature-barcode-matrix");
-        expect(presentAt(result.sets, 0).pathTemplate).toBe("inputs/counts/**");
-        expect(presentAt(result.sets, 0).slots).toEqual([]);
-        expect(result.coverage).toBe(1);
+        expect(result.keptFileCount).toBe(10);
+        expect(presentAt(result.sets, 0)).toMatchObject({ memberCount: 3, fileCount: 9 });
     });
 
     it("gathers files no set speaks for into one aggregate", () => {

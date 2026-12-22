@@ -10,23 +10,6 @@ function member(path: string): MemberFile {
 }
 
 describe("applyMarkers", () => {
-    it("claims the directory holding a matrix triplet", () => {
-        const files = [
-            member("data/inputs/counts/matrix.mtx.gz"),
-            member("data/inputs/counts/barcodes.tsv.gz"),
-            member("data/inputs/counts/features.tsv.gz"),
-            member("data/inputs/panel.csv"),
-        ];
-
-        const { units, unclaimed } = applyMarkers(files);
-
-        expect(units).toHaveLength(1);
-        expect(presentAt(units, 0).label).toBe("feature-barcode-matrix");
-        expect(presentAt(units, 0).root).toBe("data/inputs/counts");
-        expect(presentAt(units, 0).members).toHaveLength(3);
-        expect(unclaimed.map((f) => f.path)).toEqual(["data/inputs/panel.csv"]);
-    });
-
     it("leaves an incomplete triplet to inference", () => {
         const files = [member("data/inputs/counts/matrix.mtx.gz"), member("data/inputs/counts/barcodes.tsv.gz")];
 

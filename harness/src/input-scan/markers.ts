@@ -3,8 +3,8 @@
  *
  * Some collections announce themselves. Where a marker file names the collection, it
  * identifies it more precisely than its filenames ever could, so the claimed files
- * skip inference entirely: mining a matrix triplet into name templates would report
- * three unrelated singletons where the directory is one thing.
+ * skip inference entirely: mining a study of cBioPortal into name templates would report
+ * unrelated singletons where the subtree is one thing.
  *
  * The catalogue is a floor, not a closed set.
  */
@@ -12,18 +12,6 @@
 import type { MemberFile } from "./set-types.js";
 import { basenameOf, dirnameOf } from "./tokens.js";
 import { presentFirst } from "../lib/present.js";
-
-/** A marker whose presence claims the directory it sits in, and nothing below it. */
-const DIRECTORY_MARKERS: readonly { readonly label: string; readonly requires: readonly ((name: string) => boolean)[] }[] = [
-    {
-        label: "feature-barcode-matrix",
-        requires: [
-            nameIs("matrix.mtx", "matrix.mtx.gz"),
-            nameIs("barcodes.tsv", "barcodes.tsv.gz"),
-            nameIs("features.tsv", "features.tsv.gz", "genes.tsv", "genes.tsv.gz"),
-        ],
-    },
-];
 
 /**
  * A marker whose presence claims its whole subtree.
@@ -36,11 +24,6 @@ const SUBTREE_MARKERS: readonly { readonly label: string; readonly name: string;
     { label: "study-manifest", name: "meta_study.txt" },
     { label: "dataset-descriptor", name: "dataset_description.json", corroborate: (segment) => segment.startsWith("sub-") },
 ];
-
-function nameIs(...names: string[]): (name: string) => boolean {
-    const known = new Set(names);
-    return (name) => known.has(name);
-}
 
 export type MarkerUnit = {
     readonly label: string;
@@ -64,12 +47,8 @@ export function applyMarkers(files: readonly MemberFile[]): { units: MarkerUnit[
     }
 
     const subtrees: { label: string; root: string }[] = [];
-    const directories: { label: string; root: string }[] = [];
     for (const [directory, members] of byDirectory) {
         const names = members.map((member) => basenameOf(member.path));
-        for (const marker of DIRECTORY_MARKERS) {
-            if (marker.requires.every((matches) => names.some((name) => matches(name)))) directories.push({ label: marker.label, root: directory });
-        }
         for (const marker of SUBTREE_MARKERS) {
             if (!names.includes(marker.name)) continue;
             if (marker.corroborate && !hasCorroboratingChild(files, directory, marker.corroborate)) continue;
@@ -90,12 +69,6 @@ export function applyMarkers(files: readonly MemberFile[]): { units: MarkerUnit[
     for (const claim of outermost) {
         const prefix = claim.root === "" ? "" : `${claim.root}/`;
         const members = files.filter((file) => !claimed.has(file.path) && file.path.startsWith(prefix));
-        if (members.length === 0) continue;
-        for (const member of members) claimed.add(member.path);
-        units.push({ label: claim.label, root: claim.root, members });
-    }
-    for (const claim of directories) {
-        const members = (byDirectory.get(claim.root) ?? []).filter((file) => !claimed.has(file.path));
         if (members.length === 0) continue;
         for (const member of members) claimed.add(member.path);
         units.push({ label: claim.label, root: claim.root, members });
