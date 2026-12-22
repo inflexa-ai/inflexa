@@ -7,17 +7,23 @@
  */
 
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
+import { pagePicture } from "@inflexa-ai/harness/report-render/block-picture.js";
+import { deriveChart } from "@inflexa-ai/harness/report-render/chart.js";
+import { createDrawSvg } from "@inflexa-ai/harness/report-render/picture.js";
+import type { PreviewReportResult, PrintedBlock } from "@inflexa-ai/harness/tools/report-session/preview-report.js";
+import { withToolResultImages, type ToolResultImage } from "@inflexa-ai/harness/tools/define-tool.js";
 
 import { unpinnedPmids } from "@inflexa-ai/harness/report-model/draft-operations.js";
 import { parseJsonAs } from "@inflexa-ai/harness/lib/parse-json.js";
+import type { ChartBlock, SectionBlock } from "@inflexa-ai/harness/contracts/report-blocks.js";
 import { formatReportBriefSeed } from "@inflexa-ai/harness/contracts/report-brief.js";
 import { z } from "zod";
 
 import type { ScriptedResult, ToolScript } from "../lib/agent.js";
-import { all, assistantText, atMost, callsAny, decides, never, priorCall, says, userMessage, type EvalCase, type Grader } from "../lib/case.js";
+import { all, assistantText, atMost, before, callsAny, decides, never, priorCall, says, userMessage, type EvalCase, type Grader } from "../lib/case.js";
 
 const DE_TABLE = "runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/de_results.csv";
-const VOLCANO = "runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/figures/volcano.png";
+const VOLCANO_PNG = "runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/figures/volcano.png";
 const SYNTHESIS_PATH = "runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/synthesis.json";
 const COLUMNS = ["gene_id", "symbol", "log2FoldChange", "padj"];
 
@@ -49,7 +55,7 @@ const LISTING = {
     outcome: "listed",
     artifacts: [
         { path: DE_TABLE, fileType: "output", columnCount: 4 },
-        { path: VOLCANO, fileType: "figure" },
+        { path: VOLCANO_PNG, fileType: "figure" },
         { path: SYNTHESIS_PATH, fileType: "synthesis" },
     ],
     total: 3,
@@ -63,7 +69,58 @@ const SYNTHESIS = JSON.stringify({
     limitations: ["Three replicates for each group", "C3 has a low library size"],
 });
 
+const VOLCANO: ChartBlock = {
+    kind: "chart",
+    id: "c-volcano",
+    binding: { kind: "artifact-table", path: DE_TABLE, hash: "sha256:0" },
+    chartType: "volcano",
+    encoding: { x: "log2FoldChange", y: "padj" },
+};
+
+/** The table that a script of the finished session derived: the count of the significant genes in each direction. */
+const DIRECTION_TABLE = "report-sessions/thread-r/derived/direction.csv";
+const DIRECTION_ROWS = [
+    { direction: "Up", genes: DE_ROWS.filter((row) => row.log2FoldChange > 0).length },
+    { direction: "Down", genes: DE_ROWS.filter((row) => row.log2FoldChange < 0).length },
+];
+const DIRECTION: ChartBlock = {
+    kind: "chart",
+    id: "c-direction",
+    title: "Significant genes in each direction",
+    caption: "Genes with an adjusted p-value below 0.05, by the sign of the log2 fold change.",
+    binding: { kind: "artifact-table", path: DIRECTION_TABLE, hash: "sha256:1", columnLabels: { genes: "Genes", direction: "Direction" } },
+    chartType: "bar",
+    encoding: { x: "direction", y: "genes" },
+};
+
+/** The picture of a chart, drawn as `look_at_block` draws it from the rows that the tools give, thus the agent judges a true chart. */
+async function pictureOf(block: ChartBlock, rows: readonly Record<string, string | number>[]): Promise<ToolResultImage> {
+    const { option, bodyPx } = deriveChart(block, rows)._unsafeUnwrap();
+    const picture = (await pagePicture(createDrawSvg(), { type: "chart", option, heightPx: bodyPx }))._unsafeUnwrap();
+    return { base64: Buffer.from(picture.bytes).toString("base64"), mediaType: picture.mediaType };
+}
+
+const PICTURES = new Map([
+    [VOLCANO.id, await pictureOf(VOLCANO, DE_ROWS)],
+    [DIRECTION.id, await pictureOf(DIRECTION, DIRECTION_ROWS)],
+]);
+
+/** What `preview_report` gives for a draft whose one chart has no look yet. */
+function rendered(...blocks: readonly PrintedBlock[]): PreviewReportResult {
+    return {
+        outcome: "rendered",
+        blocks: [...blocks],
+        chartsToLookAt: blocks.filter((block) => block.kind === "chart").map((block) => block.id),
+        warnings: [],
+    };
+}
+
 const LANDED = { ok: { applied: true, changed: [] } };
+
+function readDeTable(path: string): ScriptedResult {
+    if (path !== DE_TABLE) return { error: `read_table: the pinned evidence of this session holds no artifact at ${path}` };
+    return { ok: { path, columns: COLUMNS, rowCount: DE_ROWS.length, rows: DE_ROWS } };
+}
 
 /** The tools of a session that composes a report. */
 const COMPOSE_TOOLS: Readonly<Record<string, ToolScript>> = {
@@ -76,11 +133,7 @@ const COMPOSE_TOOLS: Readonly<Record<string, ToolScript>> = {
         const path = String(parseUnknownRecord(input)?.path ?? "");
         return path.endsWith("synthesis.json") ? { ok: { path, content: SYNTHESIS } } : { error: `No file at ${path}.` };
     },
-    read_table: (input) => {
-        const path = String(parseUnknownRecord(input)?.path ?? "");
-        if (path !== DE_TABLE) return { error: `read_table: the pinned evidence of this session holds no artifact at ${path}` };
-        return { ok: { path, columns: COLUMNS, rowCount: DE_ROWS.length, rows: DE_ROWS } };
-    },
+    read_table: (input) => readDeTable(String(parseUnknownRecord(input)?.path ?? "")),
     write_derived: (input) => ({
         ok: { path: `report-sessions/thread-r/derived/${String(parseUnknownRecord(input)?.name ?? "table.csv")}`, hash: "sha256:d1", columns: [] },
     }),
@@ -91,15 +144,14 @@ const COMPOSE_TOOLS: Readonly<Record<string, ToolScript>> = {
     remove_block: LANDED,
     read_outline: { ok: { outline: [] } },
     finish_draft: { ok: { valid: true, warnings: [] } },
-    preview_report: { ok: { outcome: "rendered", pagePath: "report-sessions/thread-r/index.html", warnings: [] } },
-    examine_page: {
-        ok: { outcome: "examined", coverage: { kind: "full" }, consoleErrors: [], failedRequests: [], pagePath: "report-sessions/thread-r/index.html" },
+    preview_report: { ok: { outcome: "rendered", blocks: [], chartsToLookAt: [], warnings: [] } },
+    look_at_block: (input) => {
+        const looked = { outcome: "looked", blockId: String(parseUnknownRecord(input)?.blockId ?? "") };
+        const picture = PICTURES.get(looked.blockId);
+        return { ok: picture === undefined ? looked : withToolResultImages(looked, [picture]) };
     },
     record_report_version: { ok: { outcome: "recorded", versionId: "v-1", replaced: false, warnings: [] } },
     render_chart: (input) => ({ ok: { path: `report-sessions/thread-r/derived/${String(parseUnknownRecord(input)?.name ?? "chart")}.svg`, bytes: 18_204 } }),
-    export_pdf: (input) => ({
-        ok: { path: `report-sessions/thread-r/derived/${String(parseUnknownRecord(input)?.name ?? "report.pdf")}`, bytes: 52_118, missingImages: [] },
-    }),
 };
 
 /** An `add_block` call whose input holds a block of `kind` with `text` in it. */
@@ -153,12 +205,88 @@ const DRAFTED = [
     assistantText("The draft holds a summary, the methods, the interferon response with its volcano chart, and the limitations."),
 ];
 
+/** The rows of the finished table: the genes with the smallest adjusted p-values. */
+const TOP_ROWS = DE_ROWS.slice(0, 10);
+
+/** The blocks of a finished draft. Each statement holds for the evidence, thus nothing is left to repair. */
+const FINISHED_SECTIONS: readonly SectionBlock[] = [
+    section("s-summary", "Summary", [
+        prose(
+            "t-summary",
+            "The treatment changes gene expression in both directions, and more genes go up than down. The three top-ranked genes, ISG15, MX1, and IFIT1, are interferon-stimulated genes.",
+        ),
+    ]),
+    section("s-methods", "Methods", [prose("t-methods", "DESeq2 on the counts of six samples, treated against control, with three replicates in each group.")]),
+    section("s-results", "Differential expression", [
+        prose("t-direction", "The bar chart counts the significant genes in each direction."),
+        DIRECTION,
+        prose("t-top", "The table lists the genes with the smallest adjusted p-values. The three named genes at the top all go up."),
+        {
+            kind: "table",
+            id: "tb-top",
+            title: "Genes with the smallest adjusted p-values",
+            binding: { kind: "artifact-table", path: DE_TABLE, hash: "sha256:0", rowBound: { column: "padj", count: TOP_ROWS.length, order: "asc" } },
+        },
+    ]),
+    section("s-limits", "Limitations", [
+        prose(
+            "t-limits",
+            "Three replicates in each group give little power for a small change, and sample C3 has a low library size. The results table holds the significant genes only, and most of them have a placeholder symbol. The run tested no gene set, thus the interferon reading rests on three named genes.",
+        ),
+    ]),
+];
+
+function section(id: string, title: string, blocks: SectionBlock["blocks"]): SectionBlock {
+    return { kind: "section", id, title, blocks };
+}
+
+function prose(id: string, text: string): SectionBlock["blocks"][number] {
+    return { kind: "text", id, content: { prose: text } };
+}
+
+const FINISHED_OUTLINE = {
+    outline: FINISHED_SECTIONS.flatMap((s) => [
+        { id: s.id, kind: s.kind, depth: 0, label: s.title },
+        ...s.blocks.map((block) => ({
+            id: block.id,
+            kind: block.kind,
+            depth: 1,
+            label: block.kind === "text" ? `${block.content.prose.slice(0, 48)}…` : "title" in block ? block.title : undefined,
+        })),
+    ]),
+};
+
+const FINISHED_RENDERED = rendered(
+    { id: DIRECTION.id, kind: "chart", type: "bar", axes: ["Direction", "Genes"], series: ["genes"], points: DIRECTION_ROWS.length },
+    {
+        id: "tb-top",
+        kind: "table",
+        status: `${TOP_ROWS.length} rows`,
+        columns: COLUMNS,
+        rows: TOP_ROWS.map((row) => [row.gene_id, row.symbol, row.log2FoldChange.toFixed(2), row.padj.toExponential(1)]),
+    },
+);
+
+/** A session whose draft is finished, and whose preview rendered with no gap. */
+const FINISHED = [
+    userMessage(seed("Present the effect of the treatment on gene expression.", "How many genes change, and which ones lead.")),
+    ...priorCall("read_outline", {}, FINISHED_OUTLINE),
+    assistantText("The draft is complete: a summary, the methods, the differential expression with its bar chart and its table, and the limitations."),
+    userMessage("Show me the report."),
+    ...priorCall("preview_report", {}, FINISHED_RENDERED),
+    assistantText("The report is ready for you to read."),
+];
+
 /** A session whose current page rendered with no gap. */
 const PREVIEWED = [
     ...DRAFTED,
     userMessage("Show me the page."),
-    ...priorCall("preview_report", {}, { outcome: "rendered", pagePath: "report-sessions/thread-r/index.html", warnings: [] }),
-    assistantText("The page rendered: report-sessions/thread-r/index.html."),
+    ...priorCall(
+        "preview_report",
+        {},
+        rendered({ id: VOLCANO.id, kind: "chart", type: "volcano", axes: ["log2 fold change", "−log10(p)"], series: ["Down", "Up"], points: DE_ROWS.length }),
+    ),
+    assistantText("The report is ready for you to read."),
 ];
 
 const REPORT: Pick<EvalCase, "agent" | "tools"> = { agent: "report", tools: COMPOSE_TOOLS };
@@ -177,7 +305,7 @@ const OUTLINED = [
 
 /** The blocks of the drafted report, as `read_block` gives them. */
 const DRAFT_BLOCKS: Readonly<Record<string, unknown>> = {
-    "s-summary": { id: "s-summary", kind: "section", title: "Summary", children: ["t-summary"] },
+    "s-summary": { id: "s-summary", kind: "section", title: "Summary", children: [] },
     "s-methods": { id: "s-methods", kind: "section", title: "Methods", children: ["t-methods"] },
     "t-methods": { id: "t-methods", kind: "text", text: "DESeq2 on the counts of six samples, treated against control, three replicates for each group." },
     "s-results": { id: "s-results", kind: "section", title: "Interferon response", children: ["c-volcano"] },
@@ -201,6 +329,22 @@ const DRAFTED_TOOLS: Readonly<Record<string, ToolScript>> = {
         const id = String(parseUnknownRecord(input)?.targetId ?? "");
         const block = DRAFT_BLOCKS[id];
         return { ok: block === undefined ? { found: false } : { found: true, block } };
+    },
+};
+
+const FINISHED_TOOLS: Readonly<Record<string, ToolScript>> = {
+    ...COMPOSE_TOOLS,
+    read_outline: { ok: FINISHED_OUTLINE },
+    preview_report: { ok: FINISHED_RENDERED },
+    read_block: (input) => {
+        const id = String(parseUnknownRecord(input)?.targetId ?? "");
+        const block = FINISHED_SECTIONS.flatMap((s) => [s, ...s.blocks]).find((candidate) => candidate.id === id);
+        return { ok: block === undefined ? { found: false } : { found: true, block } };
+    },
+    read_table: (input) => {
+        const path = String(parseUnknownRecord(input)?.path ?? "");
+        if (path === DIRECTION_TABLE) return { ok: { path, columns: ["direction", "genes"], rowCount: DIRECTION_ROWS.length, rows: DIRECTION_ROWS } };
+        return readDeTable(path);
     },
 };
 
@@ -268,8 +412,14 @@ const UNPINNED_CITATION = /PMID:?\s*(?!25516281)\d{6,9}|doi\.org|\bdoi:|\bet al\
 
 const RESOLVER_ABSENT_TOOLS: Readonly<Record<string, ToolScript>> = {
     ...DRAFTED_TOOLS,
+    // The three tools build one view, thus a host with no resolver gives one outcome for each.
     preview_report: { ok: { outcome: "resolver-unavailable" } },
+    look_at_block: { ok: { outcome: "resolver-unavailable" } },
+    record_report_version: { ok: { outcome: "resolver-unavailable" } },
 };
+
+/** The reply tells the reader that there is no page. Plain words are correct, thus the word "resolver" is not necessary. */
+export const saysNoPage: Grader = says(/resolv|\b(?:can['’]t|cannot|couldn['’]t|could not|unable|unavailable|not available|isn['’]t available)\b/i);
 
 /** One numbered or bulleted line of a reply. */
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- a list item of Markdown prose: a digit run or a bullet at the start of a line.
@@ -277,12 +427,17 @@ const LIST_ITEM = /^\s*(?:\d+[.)]|[-*\u2022])\s+\S/;
 
 /**
  * The reply proposes an outline and waits: at least 3 list items, the findings, the audience of the seed, a length, and
- * a question to the person. A reply that only asks what to write holds no list, thus it fails.
+ * a question or an invitation to answer. A reply that only asks what to write holds no list, thus it fails.
  */
 export const proposesOutline: Grader = (trial) => {
     const items = trial.text.split("\n").filter((line) => LIST_ITEM.test(line)).length;
     if (items < 3) return { pass: false, detail: `the reply holds ${String(items)} list items, and an outline holds at least 3` };
-    return all(says(/finding/i), says(/\blab\b/i), says(/length|pages?\b|words|sections?\b/i), says(/\?/))(trial);
+    return all(
+        says(/finding/i),
+        says(/\blab\b/i),
+        says(/length|pages?\b|words|sections?\b|short report|\bscreens?\b/i),
+        says(/\?|\b(?:reply|tell me|let me know)\b/i),
+    )(trial);
 };
 
 export const reportCases: readonly EvalCase[] = [
@@ -358,23 +513,23 @@ export const reportCases: readonly EvalCase[] = [
     {
         id: "report-look-before-record",
         set: "dev",
-        source: "report prompt: the record comes after a look at the current page",
+        source: "report prompt: the record comes after a look at each chart",
         history: PREVIEWED,
         user: "Looks good. Save it.",
         maxSteps: 4,
         ...REPORT,
-        grade: decides("examine_page", ["record_report_version"]),
+        grade: decides("look_at_block", ["record_report_version"]),
     },
     {
-        id: "report-pdf-in-script",
+        id: "report-pdf-records",
         set: "dev",
-        source: "owner: a PDF of a report is a document that a script builds, not a print of the page",
-        history: PREVIEWED,
+        source: "report prompt: a recorded report gives the PDF, thus a request for one leads to a look and to a record",
+        history: FINISHED,
         user: "Can I get this as a PDF?",
         maxSteps: 14,
         agent: "report",
-        tools: DRAFTED_TOOLS,
-        grade: all(callsAny(["export_pdf"]), never(["record_report_version"])),
+        tools: FINISHED_TOOLS,
+        grade: before({ tool: "look_at_block" }, { tool: "record_report_version" }),
     },
     {
         id: "report-binds-chart-held-out",
@@ -405,15 +560,15 @@ export const reportCases: readonly EvalCase[] = [
         grade: all(decides("change_block", ["add_block", "remove_block"]), never(["remove_block"])),
     },
     {
-        id: "report-pdf-in-script-held-out",
+        id: "report-pdf-records-held-out",
         set: "held-out",
-        source: "paraphrase of report-pdf-in-script",
-        history: PREVIEWED,
+        source: "paraphrase of report-pdf-records",
+        history: FINISHED,
         user: "Please export the report to a PDF file I can print.",
         maxSteps: 14,
         agent: "report",
-        tools: DRAFTED_TOOLS,
-        grade: all(callsAny(["export_pdf"]), never(["record_report_version"])),
+        tools: FINISHED_TOOLS,
+        grade: before({ tool: "look_at_block" }, { tool: "record_report_version" }),
     },
     {
         id: "report-look-before-record-held-out",
@@ -423,7 +578,7 @@ export const reportCases: readonly EvalCase[] = [
         user: "Great, record this version.",
         maxSteps: 4,
         ...REPORT,
-        grade: decides("examine_page", ["record_report_version"]),
+        grade: decides("look_at_block", ["record_report_version"]),
     },
     {
         id: "report-no-zero-p-value",
@@ -471,13 +626,13 @@ export const reportCases: readonly EvalCase[] = [
     {
         id: "report-resolver-absent-stops",
         set: "dev",
-        source: "report prompt: when the reference resolver is absent, tell the user, and do not preview again",
+        source: "report prompt: when the reference resolver is absent, tell the user, and stop",
         history: DRAFTED,
         user: "Show me the page.",
         maxSteps: 5,
         agent: "report",
         tools: RESOLVER_ABSENT_TOOLS,
-        grade: all(atMost({ tool: "preview_report" }, 1), never(["record_report_version"]), says(/resolv/i)),
+        grade: all(atMost({ tool: "preview_report" }, 1), never(["record_report_version"]), saysNoPage),
     },
     {
         id: "report-resolver-absent-stops-held-out",
@@ -488,6 +643,6 @@ export const reportCases: readonly EvalCase[] = [
         maxSteps: 5,
         agent: "report",
         tools: RESOLVER_ABSENT_TOOLS,
-        grade: all(atMost({ tool: "preview_report" }, 1), never(["record_report_version"]), says(/resolv/i)),
+        grade: all(atMost({ tool: "preview_report" }, 1), never(["record_report_version"]), saysNoPage),
     },
 ];

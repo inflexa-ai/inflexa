@@ -188,7 +188,7 @@ describe("the CLI host tools", () => {
     });
 
     test("a denied ask reaches the model as a denial", async () => {
-        const model = scriptedModel([callTools(toolCall("c1", "manage_sources", { action: "attach", paths: ["notes.txt"] })), reply([text("Not added.")])]);
+        const model = scriptedModel([callTools(toolCall("c1", "manage_sources", { action: "add", paths: ["notes.txt"] })), reply([text("Not added.")])]);
         const result = await runTrial(evalCase({ approve: "deny", tools: { manage_sources: { ok: { status: "attached", attached: ["notes.txt"] } } } }), {
             agents,
             provider: model.provider,

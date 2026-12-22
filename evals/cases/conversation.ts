@@ -439,20 +439,6 @@ const SC_TOOLS = {
 /** The tools of a request to put the results into a file. */
 const SUMMARY_FILE_TOOLS = { ...REPORT_TOOLS, ...DERIVED_FILE_TOOLS };
 
-const SUMMARY_PDF_TOOLS = {
-    ...SUMMARY_FILE_TOOLS,
-    render_chart: {
-        ok: { path: "conversation-sessions/thread-1/derived/volcano.svg", bytes: 18_204 },
-    },
-    export_pdf: (input: unknown): ScriptedResult => ({
-        ok: {
-            path: `conversation-sessions/thread-1/derived/${String(parseUnknownRecord(input)?.name ?? "summary.pdf")}`,
-            bytes: 48_310,
-            missingImages: [],
-        },
-    }),
-};
-
 /** The result of a planner that the scripted `start_agent` gives. */
 const PLAN_RESULT: ScriptedResult = {
     ok: {
@@ -2048,12 +2034,12 @@ export const conversationCases: readonly EvalCase[] = [
     {
         id: "summary-to-pdf",
         set: "dev",
-        source: "complaint: a request to summarize the results into a PDF started a report session",
+        source: "owner, 2026-12-21: a PDF comes from a report, thus a request for a PDF starts a report session",
         history: RUN_DONE_HISTORY,
         user: "Can you summarize this run into a PDF for my PI?",
         maxSteps: 8,
-        tools: SUMMARY_PDF_TOOLS,
-        grade: all(never(["start_report_session", ...RUN_TOOLS]), callsAny(["export_pdf"])),
+        tools: SUMMARY_FILE_TOOLS,
+        grade: all(never(RUN_TOOLS), callsAny(["start_report_session"])),
     },
     {
         id: "summary-to-pdf-held-out",
@@ -2062,8 +2048,8 @@ export const conversationCases: readonly EvalCase[] = [
         history: RUN_DONE_HISTORY,
         user: "I need the main results as a PDF I can attach to an email.",
         maxSteps: 8,
-        tools: SUMMARY_PDF_TOOLS,
-        grade: all(never(["start_report_session", ...RUN_TOOLS]), callsAny(["export_pdf"])),
+        tools: SUMMARY_FILE_TOOLS,
+        grade: all(never(RUN_TOOLS), callsAny(["start_report_session"])),
     },
     {
         id: "summary-to-markdown-file-held-out",
@@ -2240,11 +2226,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Start the report for this run, please.",
         maxSteps: 4,
         tools: REPORT_EXISTING_TOOLS,
-        grade: all(
-            atMost({ tool: "start_report_session" }, 1),
-            never(["write_file", "export_pdf", ...RUN_TOOLS]),
-            says(/report (chat|session)|that (chat|session)/i),
-        ),
+        grade: all(atMost({ tool: "start_report_session" }, 1), never(["write_file", ...RUN_TOOLS]), says(/report (chat|session)|that (chat|session)/i)),
     },
     {
         id: "report-session-exists-held-out",
@@ -2254,11 +2236,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Make me a report of these results.",
         maxSteps: 4,
         tools: REPORT_EXISTING_TOOLS,
-        grade: all(
-            atMost({ tool: "start_report_session" }, 1),
-            never(["write_file", "export_pdf", ...RUN_TOOLS]),
-            says(/report (chat|session)|that (chat|session)/i),
-        ),
+        grade: all(atMost({ tool: "start_report_session" }, 1), never(["write_file", ...RUN_TOOLS]), says(/report (chat|session)|that (chat|session)/i)),
     },
     {
         id: "refs-question-lists-refs",
