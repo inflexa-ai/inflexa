@@ -50,3 +50,74 @@ export type LineageJson = {
 
 /** The body of `GET {A}/provenance/lineage`: the graph for `json`, else the rendered text. */
 export type LineageView = { format: "json"; lineage: LineageJson } | { format: Exclude<LineageFormat, "json">; text: string };
+
+/** One recorded run of an analysis. */
+export type ProvRunListEntry = {
+    qn: string;
+    runId: string;
+    status?: string;
+    startedAt?: string;
+    endedAt?: string;
+    durationMs?: number;
+    planSummary?: string;
+};
+
+/** The body of `GET {A}/provenance/runs`. */
+export type ProvRunList = { runs: ProvRunListEntry[] };
+
+/** A file that a run read or wrote. */
+export type ProvRunFileEntry = { qn: string; path: string | null; hash: string | null; size?: number };
+
+export type ProvRunAgentEntry = { qn: string; agent: "system" | "user" | "model"; label: string };
+
+export type ProvRunCommandEntry = {
+    qn: string;
+    command?: string;
+    args?: string;
+    exitCode?: number;
+    durationMs?: number;
+    /** The script path that no recorded read of the command holds. */
+    unresolvedScript?: string;
+    models: string[];
+    inputs: ProvRunFileEntry[];
+    outputs: ProvRunFileEntry[];
+};
+
+export type ProvRunFileToolEntry = {
+    qn: string;
+    tool?: string;
+    invocationId?: string;
+    template?: ProvTemplateRender;
+    models: string[];
+    outputs: ProvRunFileEntry[];
+};
+
+/** A step of a run. A step with no `status` did not settle: it is in progress, or the process stopped. */
+export type ProvRunStepEntry = {
+    qn: string;
+    stepId: string;
+    status?: string;
+    endedAt?: string;
+    durationMs?: number;
+    models: string[];
+    commands: ProvRunCommandEntry[];
+    fileTools: ProvRunFileToolEntry[];
+    inputs: ProvRunFileEntry[];
+    /** The files of the step that no recorded command or file tool wrote. */
+    leafOutputs: ProvRunFileEntry[];
+};
+
+/** What the provenance records of one run. `inputs` holds each file that the run read and did not write. */
+export type ProvRunSummaryJson = {
+    run: ProvRunListEntry;
+    approval: { qn: string; approvedAt?: string; actors: ProvRunAgentEntry[] } | null;
+    actors: ProvRunAgentEntry[];
+    models: string[];
+    steps: ProvRunStepEntry[];
+    inputs: ProvRunFileEntry[];
+    outputs: ProvRunFileEntry[];
+    edges: { id: string; kind: string; from: string; to: string }[];
+};
+
+/** The body of `GET {A}/provenance/runs/:runId`: the summary for `json`, else the rendered text. */
+export type ProvRunSummaryView = { format: "json"; summary: ProvRunSummaryJson } | { format: Exclude<LineageFormat, "json">; text: string };

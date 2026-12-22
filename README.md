@@ -57,6 +57,7 @@ Ask for changes. Inflexa asks for your approval before it runs the plan.
 
 ```bash
 inflexa prov lineage <analysis> <file>   # the inputs and the commands that made the file
+inflexa prov run <analysis> [runId]       # the record of one run, or the list of the runs
 inflexa prov verify <analysis>           # make sure that the hash chain and the signature are correct
 inflexa prov export <analysis>           # export the record as W3C PROV
 ```

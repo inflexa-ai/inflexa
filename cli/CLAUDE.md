@@ -458,8 +458,8 @@ wire types of the two sides. Refer to [The local server](#the-local-server).
   - `prov/` — the provenance recorder. It is a bus subscriber that builds, signs,
     and stores the PROV document of each analysis. It gives the export, the
     verification, and the lineage walk that the provenance routes of the local
-    server call. The `prov export`, `prov lineage`, and `prov verify` commands are
-    clients of the server in `src/client/commands/prov.ts`
+    server call. The `prov export`, `prov lineage`, `prov run`, and `prov verify`
+    commands are clients of the server in `src/client/commands/prov.ts`
   - `staging/` — the sources of a project: the source rules, the clone or the
     copy of an open file, and the pass that stages a source into its root under
     the sources dir and writes the records of its staged files.

@@ -4,8 +4,9 @@ import { formatVerifyResult } from "@inflexa-ai/prov-kernel";
 
 import type { ProvExportFormat } from "../../api/provenance.ts";
 import { fail } from "../../lib/cli.ts";
+import { visibleRow } from "../../lib/env.ts";
 import { describeClientError, DEFAULT_CLIENT_OPTS, type ClientOpts } from "../api.ts";
-import { createProvenanceExport, fetchLineage, fetchProvenanceVerification } from "../provenance.ts";
+import { createProvenanceExport, fetchLineage, fetchProvenanceRun, fetchProvenanceRuns, fetchProvenanceVerification } from "../provenance.ts";
 
 /** The analysis that a provenance command acts on: the id for the route, the name for the output. */
 export type ProvAnalysis = { id: string; name: string };
@@ -73,4 +74,37 @@ export async function provLineage(
         (e) => fail(describeClientError(e)),
     );
     console.log(view.format === "json" ? JSON.stringify(view.lineage, null, 2) : view.text);
+}
+
+/** `inflexa prov run <analysis> [runId]`: what one run did, or the recorded runs when no run is given. */
+export async function provRun(
+    analysis: ProvAnalysis,
+    runRef: string | undefined,
+    flags: { format?: string },
+    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): Promise<void> {
+    const format = (flags.format ?? "tree").toLowerCase();
+    if (runRef !== undefined) {
+        const view = (await fetchProvenanceRun(analysis.id, runRef, format, opts)).match(
+            (v) => v,
+            (e) => fail(describeClientError(e)),
+        );
+        console.log(view.format === "json" ? JSON.stringify(view.summary, null, 2) : view.text);
+        return;
+    }
+    if (format !== "tree" && format !== "json") fail(`The list of runs has the formats "tree" and "json", got "${format}". Name a run for a graph.`);
+    const list = (await fetchProvenanceRuns(analysis.id, opts)).match(
+        (v) => v,
+        (e) => fail(describeClientError(e)),
+    );
+    if (format === "json") {
+        console.log(JSON.stringify(list, null, 2));
+        return;
+    }
+    if (list.runs.length === 0) console.log(visibleRow(`No runs recorded in the provenance of "${analysis.name}".`));
+    for (const run of list.runs) {
+        const row = [run.runId, run.status && `[${run.status}]`, run.startedAt && `started ${run.startedAt}`, run.planSummary].filter(Boolean).join("  ");
+        // A model writes the plan summary, thus no character of it can act on the terminal.
+        console.log(visibleRow(row));
+    }
 }

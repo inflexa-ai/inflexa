@@ -458,6 +458,11 @@ export function visibleText(text: string): string {
     return text.replace(INVISIBLE_CHARS, "");
 }
 
+/** `text` as one row of a terminal: {@link visibleText}, with a space for each line break and each tab, so that the words stay apart. */
+export function visibleRow(text: string): string {
+    return visibleText(["\n", "\r", "\u2028", "\u2029", "\t"].reduce((row, char) => row.replaceAll(char, " "), text));
+}
+
 /**
  * `bootError` with its message and each detail line made visible by {@link visibleText}. A boot error can quote the body
  * of an endpoint answer. The message keeps its line breaks, because `describeBootError` writes a message of more than one line.
