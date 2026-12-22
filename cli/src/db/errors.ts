@@ -20,4 +20,6 @@ export type DbError =
     | { type: "mutation_failed"; op: string; cause: unknown }
     | { type: "constraint_violation"; constraint: ConstraintKind; op: string; cause: unknown }
     /** `message` is the text for the person, for example the process that holds the migration lock. */
-    | { type: "migration_failed"; message: string; cause: unknown };
+    | { type: "migration_failed"; message: string; cause: unknown }
+    /** A newer CLI wrote the database. `message` is the text for the person. */
+    | { type: "schema_too_new"; message: string; cause: null };

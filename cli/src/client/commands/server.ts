@@ -313,7 +313,7 @@ export function readLogTail(path: string, lines: number): Result<{ text: string;
 }
 
 /** Give the bytes of `path` from `from` to `to` to `sink`, one chunk at a time. */
-function readLogRange(path: string, from: number, to: number, sink: (bytes: Buffer) => void): Result<void, FsError> {
+export function readLogRange(path: string, from: number, to: number, sink: (bytes: Buffer) => void): Result<void, FsError> {
     let fd: number | undefined;
     try {
         fd = openSync(path, "r");

@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,6 +7,7 @@ import { join } from "node:path";
 import { err, ok } from "neverthrow";
 import { z } from "zod";
 
+import { STORE_FLUSH_FLAG } from "../../../lib/child_flags.ts";
 import { env } from "../../../lib/env.ts";
 import { unknownRecordSchema } from "../../../lib/json_record.ts";
 import * as lockModule from "../../../lib/lock.ts";
@@ -13,9 +15,22 @@ import { instanceLockPath, PACKAGE_STORE_RECLAIM_LOCK_KEY, processIdentity } fro
 import { db } from "../../../db/primary.ts";
 import type { DbError } from "../../../db/errors.ts";
 import { getStoreFlight, listPendingStoreAdds } from "../../../db/primary_query.ts";
-import { claimPendingStoreAdds, claimStoreFlight, deleteStoreFlight, promoteStoreFlightBatch, settleStoreFlightFailure } from "../../../db/primary_mutation.ts";
+import {
+    claimPendingStoreAdds,
+    claimStoreFlight,
+    deleteStoreFlight,
+    promoteStoreFlightBatch,
+    settleStoreFlightFailure,
+    subscribeStoreFlight,
+    insertAnchor,
+} from "../../../db/primary_mutation.ts";
 import { FARM_PARITY_FIXTURE } from "../../../test_support/fixtures.ts";
+import { errnoCode } from "../../../lib/fs.ts";
+import { asStr256 } from "../../../lib/types.ts";
+import { freshDb, insertTestAnalysis, resetDb } from "../../../test_support/db.ts";
+import { arrayContaining, stringContaining } from "../../../test_support/matchers.ts";
 import { assertTestSandbox } from "../../../test_support/sandbox.ts";
+import { NEWEST_VERSION, recordVersion } from "../../../test_support/schema_version.ts";
 import type { CaptureResult } from "../../../lib/container.ts";
 import {
     acquireReportSchema,
@@ -29,10 +44,11 @@ import {
     readStoreFlights,
     storeFlightKey,
 } from "../store_flight.ts";
-import { flushAndPrint } from "../store.ts";
+import { createPendingFlushGate, DEFAULT_PENDING_FLUSH_OPTS, flushAndPrint } from "../store.ts";
 import type { LoadCheckRunner, ProvisionerRunner } from "../provisioner.ts";
 import { present } from "../../../lib/present.ts";
 import { parsedJson } from "../../../test_support/json.ts";
+import { until } from "../../../test_support/until.ts";
 import { withoutPrefix } from "../../../lib/text.ts";
 
 const graphNodesSchema = z.object({ nodes: z.record(z.string(), z.json()) });
@@ -128,6 +144,18 @@ afterEach(() => {
 });
 
 describe("the dead-holder sweep", () => {
+    test("deletes a flight that ran, and does not put its approval back", () => {
+        const dead = Bun.spawnSync(["true"]);
+        const key = "python::alpha::";
+        claimStoreFlight({ id: key, ecosystem: "python", spelling: "alpha", specifier: "", holderPid: dead.pid })._unsafeUnwrap();
+        subscribeStoreFlight({ flightId: key, analysisId: null })._unsafeUnwrap();
+        promoteStoreFlightBatch({ ids: [key], holderPid: dead.pid, cap: 1 })._unsafeUnwrap();
+
+        expect(readStoreFlights()).toEqual([]);
+
+        expect(listPendingStoreAdds()._unsafeUnwrap()).toEqual([]);
+    });
+
     test("keeps a row that a second process claimed again between the list and the delete", () => {
         const dead = Bun.spawnSync(["true"]);
         const key = "any::alpha::";
@@ -378,6 +406,158 @@ describe("flushPendingStoreAdds", () => {
             holder.kill();
             await holder.exited;
         }
+    });
+
+    test("a live reclamation starts no flush child, and its release starts one that lands the add (scenario: A reclamation holds the start of the flush)", async () => {
+        const root = tempStore();
+        const NEW_DIR = "newpkg-1.0-00000000000new01";
+        enqueueStoreAdd({ query: { spelling: "newpkg", track: "python" }, analysisId: null })._unsafeUnwrap();
+        const holder = Bun.spawn(["sleep", "60"]);
+        // Only `pid` and `unref` of the child are read, thus an exited process stands in for the flush child.
+        const child = Bun.spawn(["true"]);
+        mkdirSync(env.locksDir, { recursive: true });
+        writeFileSync(instanceLockPath(PACKAGE_STORE_RECLAIM_LOCK_KEY), JSON.stringify(processIdentity(holder.pid)));
+        const spawn = spyOn(Bun, "spawn").mockImplementation(() => child);
+        let now = Date.now();
+        const gate = createPendingFlushGate({ ...DEFAULT_PENDING_FLUSH_OPTS, now: () => now });
+        const stepFor = (ms: number) => {
+            for (const end = now + ms; now < end;) {
+                now += DEFAULT_PENDING_FLUSH_OPTS.pollMs;
+                gate.step();
+            }
+        };
+
+        try {
+            stepFor(120_000);
+            expect(spawn).toHaveBeenCalledTimes(0);
+            expect(listPendingStoreAdds()._unsafeUnwrap()).toHaveLength(1);
+
+            holder.kill();
+            await holder.exited;
+            stepFor(DEFAULT_PENDING_FLUSH_OPTS.flushAfterMs);
+            expect(spawn).toHaveBeenCalledTimes(1);
+            expect(spawn.mock.calls[0]).toMatchObject([{ cmd: arrayContaining(["store", "add", STORE_FLUSH_FLAG]) }]);
+
+            // The work of the child, with no container.
+            const run = acquiringRunner(
+                { "python:newpkg": { outcome: "acquired", store_dirs: [NEW_DIR] } },
+                { [NEW_DIR]: { track: "python", name: "newpkg", version: "1.0", order: "0a", edges: [] } },
+            );
+            (await flushPendingStoreAdds(root, { run, loadCheck: loadCheck([]) }))._unsafeUnwrap();
+            expect(parsedJson(readFileSync(join(root, "deps.json"), "utf8"), graphSchema).nodes[NEW_DIR]).toBeDefined();
+            stepFor(60_000);
+            expect(spawn).toHaveBeenCalledTimes(1);
+        } finally {
+            spawn.mockRestore();
+            holder.kill();
+            await holder.exited;
+        }
+    });
+
+    test("a newer CLI that migrates during the wait for a reclamation leaves the approvals in the pending set (scenario: A newer CLI migrates while a flush waits)", async () => {
+        const root = tempStore();
+        const conn = freshDb();
+        enqueueStoreAdd({ query: { spelling: "alpha", track: "python" }, analysisId: null })._unsafeUnwrap();
+        const holder = Bun.spawn(["sleep", "60"]);
+        mkdirSync(env.locksDir, { recursive: true });
+        writeFileSync(instanceLockPath(PACKAGE_STORE_RECLAIM_LOCK_KEY), JSON.stringify(processIdentity(holder.pid)));
+
+        try {
+            const flush = flushPendingStoreAdds(root, { reclaimWaitMs: 5_000, pollMs: 5 });
+            recordVersion(conn, NEWEST_VERSION + 1);
+            holder.kill();
+            await holder.exited;
+            const result = (await flush)._unsafeUnwrap();
+
+            expect(conn.query("SELECT spelling FROM pending_store_adds").all()).toEqual([{ spelling: "alpha" }]);
+            expect(result).toMatchObject({ type: "deferred", reason: stringContaining(`version ${NEWEST_VERSION + 1},`) });
+        } finally {
+            holder.kill();
+            await holder.exited;
+            resetDb();
+        }
+    });
+
+    test("a newer CLI cannot migrate between the claim of the approvals and their flights (scenario: A newer CLI migrates while a flush takes the adds)", async () => {
+        const conn = freshDb();
+        const newer = new Database(env.dbPath);
+        const dead = Bun.spawnSync(["true"]);
+        claimStoreFlight({ id: "any::debris::", ecosystem: null, spelling: "debris", specifier: "", holderPid: dead.pid })._unsafeUnwrap();
+        enqueueStoreAdd({ query: { spelling: "alpha", track: "python" }, analysisId: null })._unsafeUnwrap();
+        // The sweep of the flush probes the dead pid after the claim and before the flights.
+        const realIsPidAlive = lockModule.isPidAlive;
+        const migrations: string[] = [];
+        const probe = spyOn(lockModule, "isPidAlive").mockImplementation((pid) => {
+            if (pid === dead.pid && listPendingStoreAdds().unwrapOr([]).length === 0) {
+                try {
+                    recordVersion(newer, NEWEST_VERSION + 1);
+                    migrations.push("landed");
+                } catch (cause) {
+                    migrations.push(errnoCode(cause) ?? "no code");
+                }
+            }
+            return realIsPidAlive(pid);
+        });
+        const promote: typeof promoteStoreFlightBatch = () => err<number, DbError>({ type: "query_failed", op: "test", cause: new Error("stop") });
+        try {
+            expect((await flushPendingStoreAdds(tempStore(), { promote, pollMs: 5 })).isErr()).toBe(true);
+
+            expect(migrations[0]).toBe("SQLITE_BUSY");
+            expect(conn.query("SELECT spelling FROM package_store_flights WHERE id = 'python::alpha::'").all()).toEqual([{ spelling: "alpha" }]);
+        } finally {
+            probe.mockRestore();
+            newer.close();
+            resetDb();
+        }
+    });
+
+    test("a newer CLI that migrates during the wait for a slot returns the approvals to the pending set (scenario: A newer CLI migrates while a flush waits for a slot)", async () => {
+        const conn = freshDb();
+        const now = Date.now();
+        insertAnchor({ id: "a1", createdAt: now, updatedAt: now, cachedPath: "/tmp/slot", markerWritten: false, lastSeen: now })._unsafeUnwrap();
+        insertTestAnalysis({ id: "an1", createdAt: now, updatedAt: now, name: asStr256("slot"), slug: "slot", anchorId: "a1", projectId: "p1" });
+        const holder = Bun.spawn(["sleep", "60"]);
+        try {
+            claimStoreFlight({ id: "any::blocker::", ecosystem: null, spelling: "blocker", specifier: "", holderPid: holder.pid })._unsafeUnwrap();
+            promoteStoreFlightBatch({ ids: ["any::blocker::"], holderPid: holder.pid, cap: 1 })._unsafeUnwrap();
+            enqueueStoreAdd({ query: { spelling: "alpha", track: "python", version: "1.0" }, analysisId: "an1" })._unsafeUnwrap();
+            enqueueStoreAdd({ query: { spelling: "alpha", track: "python", version: "1.0" }, analysisId: null })._unsafeUnwrap();
+
+            const flush = flushPendingStoreAdds(tempStore(), { cap: 1, pollMs: 5 });
+            await until(() => listPendingStoreAdds()._unsafeUnwrap().length === 0);
+            recordVersion(conn, NEWEST_VERSION + 1);
+            expect((await flush).isErr()).toBe(true);
+
+            // The newer CLI reads the database after the exit of the flush.
+            conn.run("DELETE FROM _migrations WHERE version = ?", [NEWEST_VERSION + 1]);
+            const realIsPidAlive = lockModule.isPidAlive;
+            const probe = spyOn(lockModule, "isPidAlive").mockImplementation((pid) => pid !== process.pid && realIsPidAlive(pid));
+            try {
+                expect(readStoreFlights().map((flight) => flight.row.id)).toEqual(["any::blocker::"]);
+            } finally {
+                probe.mockRestore();
+            }
+            const pending = listPendingStoreAdds()._unsafeUnwrap();
+            const alpha = { spelling: "alpha", specifier: "==1.0", ecosystem: "python" };
+            expect(pending).toHaveLength(2);
+            expect(pending).toMatchObject([alpha, alpha]);
+            expect(new Set(pending.map((entry) => entry.analysisId))).toEqual(new Set(["an1", null]));
+        } finally {
+            holder.kill();
+            await holder.exited;
+            resetDb();
+        }
+    });
+
+    test("a refusal at the promote settles the rows with the two versions", async () => {
+        enqueueStoreAdd({ query: { spelling: "alpha", track: "python" }, analysisId: null })._unsafeUnwrap();
+        const message = "The database has the schema version 16, but this Inflexa supports only up to version 15.";
+        const promote: typeof promoteStoreFlightBatch = () => err<number, DbError>({ type: "schema_too_new", message, cause: null });
+
+        const result = await flushPendingStoreAdds(tempStore(), { promote, pollMs: 5 });
+
+        expect(result.isErr()).toBe(true);
+        expect(readStoreFlights()[0]?.row.message).toContain(message);
     });
 
     test("a dead holder's running flight frees its cap slot through the per-poll sweep", async () => {

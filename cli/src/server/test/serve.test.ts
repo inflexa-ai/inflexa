@@ -1,7 +1,20 @@
 import { afterEach, beforeEach, describe, expect, onTestFinished, spyOn, test } from "bun:test";
 import type { Subprocess } from "bun";
 import { Database } from "bun:sqlite";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+    chmodSync,
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    realpathSync,
+    rmSync,
+    statSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -29,6 +42,7 @@ import {
     serverStopLine,
     sessionHandoverPath,
     spawnDetachedServer,
+    startFailureReason,
     startRestartSuccessor,
     takeOverSessions,
     waitForPredecessor,
@@ -43,6 +57,7 @@ import { replaceProperty } from "../../test_support/replace_property.ts";
 import { present } from "../../lib/present.ts";
 import { parsedJson } from "../../test_support/json.ts";
 import { awaitOk } from "../../test_support/result.ts";
+import { databaseBytes, NEWEST_VERSION, placeDatabase } from "../../test_support/schema_version.ts";
 import { freeLocalPort, runStackChild, srcPath, stackChildEnv, type StackChildResult } from "../../test_support/stack_child.ts";
 
 let dir: string | null = null;
@@ -407,6 +422,94 @@ describe("a second server of one data root", () => {
             const probe = Bun.serve({ hostname: "127.0.0.1", port, fetch: () => new Response() });
             await probe.stop(true);
         });
+
+        // The first command is a client of the server. The others open the database in their own process.
+        test.each([
+            [["project", "ls"]],
+            [["store", "ls"]],
+            [["store", "cancel"]],
+            [["store", "add", "scanpy", "--queued"]],
+            [["sandbox", "status"]],
+            [["setup", "--yes"]],
+        ])(
+            "`inflexa %p` on a database of a newer CLI prints the two versions and the update, starts no server, and changes no byte (scenario: A command meets a database of a newer CLI)",
+            async (argv) => {
+                const home = realpathSync(tempDir());
+                const root = join(home, "data", "inflexa");
+                const dbPath = join(root, "agent.dev.db");
+                placeDatabase(dbPath, NEWEST_VERSION + 1);
+                const before = databaseBytes(dbPath);
+                const errPath = join(home, "stderr");
+
+                const command = Bun.spawn([process.execPath, srcPath("index.ts"), ...argv], {
+                    cwd: home,
+                    env: stackChildEnv(home, { INFLEXA_SERVER_PORT: String(freeLocalPort()) }),
+                    stdin: "ignore",
+                    stdout: "ignore",
+                    stderr: Bun.file(errPath),
+                });
+                const exitCode = await command.exited;
+                // A server that starts is the defect under test, and it must not outlive the test.
+                const started = readServerDiscovery(join(root, "server.dev.json"))._unsafeUnwrap();
+                if (started !== null) process.kill(started.pid, "SIGKILL");
+
+                const stderr = readFileSync(errPath, "utf8");
+                expect(started).toBeNull();
+                expect(exitCode).toBe(1);
+                for (const part of [`version ${NEWEST_VERSION + 1},`, `version ${NEWEST_VERSION}.`, "`inflexa upgrade`"]) expect(stderr).toContain(part);
+                expect(stderr.split("\n").filter((line) => line.trimStart().startsWith("at "))).toEqual([]);
+                expect(databaseBytes(dbPath)).toEqual(before);
+            },
+            60_000,
+        );
+
+        test("the start of a server from the TUI gives the same reason in its error, and not on the terminal (requirement: A detached start that fails gives the reason of its child)", async () => {
+            const dataHome = tempDir();
+            placeDatabase(join(dataHome, "inflexa", "agent.dev.db"), NEWEST_VERSION + 1);
+            // The start of `startServerFromChat`. Its module draws the TUI, which a child with no terminal cannot import.
+            const script = `
+                await import(${JSON.stringify(srcPath("extensions/index.ts"))});
+                const { DEFAULT_ENSURE_SERVER_OPTS, describeServerError, ensureServer, startDetachedServer } = await import(${JSON.stringify(srcPath("client/server.ts"))});
+                const started = await ensureServer({ ...DEFAULT_ENSURE_SERVER_OPTS, startServer: () => startDetachedServer("pipe"), notice: () => undefined });
+                console.log(started.isOk() ? "STARTED" : describeServerError(started.error));
+                if (started.isOk()) process.kill(started.value.discovery.pid, "SIGKILL");
+            `;
+
+            const child = await runStackChild(script, { vars: { XDG_DATA_HOME: dataHome, INFLEXA_SERVER_PORT: String(freeLocalPort()) } });
+
+            for (const part of [`version ${NEWEST_VERSION + 1},`, `version ${NEWEST_VERSION}.`, "`inflexa upgrade`"]) expect(child.stdout).toContain(part);
+            expect(child.stderr).toBe("");
+        }, 60_000);
+    });
+});
+
+describe("startFailureReason (requirement: A detached start that fails gives the reason of its child)", () => {
+    const earlier = "an old error of an earlier server\n";
+    const header = "\n--- inflexa server 1.0.0, started 2026-12-22T00:00:00.000Z ---\n";
+
+    /** The reason for a child that wrote `output` to a log that already holds the output of an earlier server. */
+    function reasonFor(output: string): string {
+        const dir = mkdtempSync(join(tmpdir(), "inflexa-start-failure-"));
+        onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+        const path = join(dir, "server.log");
+        writeFileSync(path, earlier + header + output);
+        return startFailureReason(path, earlier.length, 7);
+    }
+
+    test("the reason is the output of the child only, with no header and no last period", () => {
+        expect(reasonFor("The port is in use.\n")).toBe("The port is in use");
+    });
+
+    test("a child that wrote nothing gives its exit code", () => {
+        expect(reasonFor("")).toBe("the server exited with code 7 during its start");
+    });
+
+    test("an output of more than one line keeps its line breaks and loses its escape sequences", () => {
+        expect(reasonFor("first\u001b[2J\nsecond\n")).toBe("first[2J\nsecond");
+    });
+
+    test("an output above the bound gives its last 4 KiB", () => {
+        expect(reasonFor("a".repeat(5000) + "end")).toBe("a".repeat(4093) + "end");
     });
 });
 

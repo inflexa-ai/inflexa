@@ -338,7 +338,7 @@ describe("two processes apply a migration once", () => {
         const opts = fakeClockOpts((call) => {
             if (call !== 1) return;
             rmSync(instanceLockPath(MIGRATE_LOCK_KEY), { force: true });
-            runMigrations(connect(), migrations)._unsafeUnwrap();
+            runMigrations(connect(), through14)._unsafeUnwrap();
         });
         const counting: MigrateOpts = {
             ...opts,
@@ -367,6 +367,48 @@ describe("two processes apply a migration once", () => {
 
         expect(opts.sleeps()).toBe(0);
         expect(instanceLockHolder(MIGRATE_LOCK_KEY)).toBe(holder);
+    });
+
+    test("a newer process migrates above the newest version during the wait: this process applies nothing and gives the error (scenario: A database becomes newer during the wait)", () => {
+        const conn = v13Db();
+        const newer = connect();
+        seedForeignHolder();
+        const opts = fakeClockOpts(() => {
+            newer.run("INSERT INTO _migrations (version, applied_at) VALUES (15, 1)");
+            rmSync(instanceLockPath(MIGRATE_LOCK_KEY));
+        });
+
+        const error = runMigrations(conn, through14, opts)._unsafeUnwrapErr();
+
+        expect(error.type).toBe("schema_too_new");
+        const message = error.type === "schema_too_new" ? error.message : "";
+        for (const part of ["version 15,", "version 14.", "`inflexa upgrade`"]) expect(message).toContain(part);
+        expect(readFile(dbPath).tables).toContain("analysis_inputs");
+        expect(conn.query("SELECT 1 FROM _migrations WHERE version = 14").get()).toBeNull();
+    });
+
+    test("a database above the newest version at the start of the runner gives the error, takes no lock, and does not change (scenario: A newer database is refused)", () => {
+        const conn = v13Db();
+        runMigrations(conn, migrations)._unsafeUnwrap();
+        seedForeignHolder();
+        const opts = fakeClockOpts();
+        const before = conn.query("SELECT * FROM _migrations").all();
+
+        expect(runMigrations(conn, through14, opts)._unsafeUnwrapErr().type).toBe("schema_too_new");
+
+        expect(opts.sleeps()).toBe(0);
+        expect(conn.query("SELECT * FROM _migrations").all()).toEqual(before);
+    });
+
+    test("a newer process that migrates and keeps the lock to the deadline gives the refusal, not the timeout (scenario: The lock times out on a newer database)", () => {
+        const conn = v13Db();
+        const newer = connect();
+        seedForeignHolder();
+        const opts = fakeClockOpts((call) => {
+            if (call === 1) newer.run("INSERT INTO _migrations (version, applied_at) VALUES (15, 1)");
+        });
+
+        expect(runMigrations(conn, through14, opts)._unsafeUnwrapErr().type).toBe("schema_too_new");
     });
 
     test("a held lock times out after 20 s with a message that names the holder, and the database stays at version 13", () => {

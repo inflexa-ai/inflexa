@@ -16,6 +16,8 @@ import {
     settleTransfer,
     startTransferRun,
 } from "../../../db/primary_mutation.ts";
+import { db } from "../../../db/primary.ts";
+import { NEWEST_VERSION, recordVersion } from "../../../test_support/schema_version.ts";
 import { FARM_PARITY_FIXTURE } from "../../../test_support/fixtures.ts";
 import { assertTestSandbox } from "../../../test_support/sandbox.ts";
 import type { CaptureResult } from "../../../lib/container.ts";
@@ -80,6 +82,40 @@ afterEach(() => {
     rmSync(instanceLockPath(PACKAGE_STORE_RECLAIM_LOCK_KEY), { force: true });
     for (const flight of readStoreFlights()) deleteStoreFlight(flight.row.id).unwrapOr(0);
     claimPendingStoreAdds().unwrapOr([]);
+});
+
+describe("a database that does not answer is no proof that no flight is live", () => {
+    /** Runs `body` while the shared database is above the version of this CLI, with one live flight in it. */
+    async function withNewerDatabase(body: (root: string, invocations: (readonly string[])[]) => Promise<void>): Promise<void> {
+        const root = tempStore();
+        mkdirSync(join(root, "store", DEBRIS_DIR), { recursive: true });
+        claimStoreFlight({ id: "any::live::", ecosystem: null, spelling: "live", specifier: "", holderPid: process.pid })._unsafeUnwrap();
+        const conn = db()._unsafeUnwrap();
+        recordVersion(conn, NEWEST_VERSION + 1);
+        const invocations: (readonly string[])[] = [];
+        try {
+            await body(root, invocations);
+        } finally {
+            conn.query("DELETE FROM _migrations WHERE version = ?").run(NEWEST_VERSION + 1);
+        }
+        expect(invocations).toEqual([]);
+    }
+
+    test("the reclamation refuses with the reason, and no container starts", () =>
+        withNewerDatabase(async (root, invocations) => {
+            const outcome = await reclaimStore({ storeRoot: root }, { run: countingRunner(invocations), flightWaitMs: 30, flightPollMs: 5 });
+
+            const error = outcome._unsafeUnwrapErr();
+            expect(error.type).toBe("io_failed");
+            expect(error.message).toContain("`inflexa upgrade`");
+        }));
+
+    test("the debris pass yields, and no container starts", () =>
+        withNewerDatabase(async (root, invocations) => {
+            const outcome = (await collectStoreDebris(root, { run: countingRunner(invocations) }))._unsafeUnwrap();
+
+            expect(outcome.swept).toBe(false);
+        }));
 });
 
 describe("collectStoreDebris", () => {

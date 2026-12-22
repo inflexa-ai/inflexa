@@ -11,6 +11,7 @@ import pkg from "../../package.json";
 import { API_VERSION, type ServerBootState, type ServerDiscovery, type ShutdownMode } from "../api/server.ts";
 import { readServerDiscovery, serverBaseUrl } from "../client/api.ts";
 import { DEFAULT_ENSURE_SERVER_OPTS, describeServerError, discoveryProcess, lookupServer, SERVER_STOP_WAIT_MS, waitForServer } from "../client/server.ts";
+import { readLogRange } from "../client/commands/server.ts";
 import { db } from "../db/primary.ts";
 import { DEFAULT_AGENT_PATH_OPTS, prunePreviews } from "../modules/harness/artifact_open.ts";
 import { sweepLegacyInputs } from "../modules/project/legacy_inputs.ts";
@@ -18,8 +19,8 @@ import { describeCause } from "../lib/cause.ts";
 import { fail } from "../lib/cli.ts";
 import { selfInvocation } from "../lib/self_invocation.ts";
 import { SERVE_AFTER_PID_FLAG, SERVE_AFTER_START_FLAG, SERVE_DETACHED_CHILD_FLAG } from "../lib/child_flags.ts";
-import { env, fsPoolSize, printable, serverChildEnv } from "../lib/env.ts";
-import { errnoCode, mkdirResult, READ_NO_FOLLOW_FLAGS, renameResult, rmResult, unlinkResult, writeFileResult, type FsError } from "../lib/fs.ts";
+import { env, fsPoolSize, printable, serverChildEnv, visibleText } from "../lib/env.ts";
+import { errnoCode, mkdirResult, READ_NO_FOLLOW_FLAGS, renameResult, rmResult, statResult, unlinkResult, writeFileResult, type FsError } from "../lib/fs.ts";
 import { foreignHost, isProcessAlive, ownProcessIdentity, type ProcessIdentity } from "../lib/lock.ts";
 import { getLogger } from "../lib/log.ts";
 import { onShutdown, setSignalStop, shutdown, shutdownStarted, SIGINT_EXIT_CODE } from "../lib/shutdown.ts";
@@ -123,7 +124,7 @@ export async function runServe(predecessor?: Predecessor): Promise<void> {
         () => undefined,
         (e) =>
             fail(
-                e.type === "migration_failed"
+                e.type === "migration_failed" || e.type === "schema_too_new"
                     ? e.message
                     : `Could not open the database ${printable(env.dbPath)} (${printable(describeCause(e.cause))}). Make the file readable, or move it away.`,
             ),
@@ -257,6 +258,10 @@ export async function runServeDetached(serveOpts: ServeDetachedOpts): Promise<vo
         () => undefined,
         (e) => console.error(`Could not rotate the server log ${env.serverLogPath} (${describeCause(e.cause)}). The start continues.`),
     );
+    const logStart = statResult(env.serverLogPath, "measure the server log").match(
+        (stats) => stats.size,
+        () => 0,
+    );
     const child = spawnDetachedServer(env.serverLogPath, serveOpts).match(
         (c) => c,
         (e) => fail(`Could not start the Inflexa server (${describeCause(e.cause)}). See its log: ${env.serverLogPath}`),
@@ -266,11 +271,39 @@ export async function runServeDetached(serveOpts: ServeDetachedOpts): Promise<vo
         exitCode = code;
     });
 
-    const answered = await waitForServer(opts, () => (exitCode === null ? null : `the server exited with code ${exitCode} during its start`));
+    const answered = await waitForServer(opts, () => (exitCode === null ? null : startFailureReason(env.serverLogPath, logStart, exitCode)));
     answered.match(
         (server) => console.log(`Inflexa server started: pid ${server.discovery.pid}, port ${server.discovery.port}.\n  Log: ${env.serverLogPath}`),
         (e) => fail(describeServerError(e)),
     );
+}
+
+/** The start of the line that divides the output of two detached servers in the log. */
+const SERVER_LOG_HEADER = "--- inflexa server ";
+
+/** The most bytes of the server log that a start error quotes. */
+const START_FAILURE_BYTES = 4096;
+
+/**
+ * Why the detached child stopped during its start: what it wrote to the log after the byte `from`, without the header
+ * of {@link spawnDetachedServer}, or its exit code when it wrote nothing.
+ */
+export function startFailureReason(logPath: string, from: number, exitCode: number): string {
+    const chunks: Buffer[] = [];
+    // A log that does not read leaves the exit code as the reason.
+    statResult(logPath, "measure the server log")
+        .andThen(({ size }) => readLogRange(logPath, Math.max(from, size - START_FAILURE_BYTES), size, (bytes) => chunks.push(bytes)))
+        .unwrapOr(undefined);
+    const said = Buffer.concat(chunks)
+        .toString("utf8")
+        .split("\n")
+        .filter((line) => !line.startsWith(SERVER_LOG_HEADER))
+        .map(visibleText)
+        .join("\n")
+        .trim();
+    if (said === "") return `the server exited with code ${exitCode} during its start`;
+    // The start error puts its own period after the reason.
+    return said.endsWith(".") ? said.slice(0, -1) : said;
 }
 
 /**
@@ -569,7 +602,7 @@ export function spawnDetachedServer<C extends Pick<Subprocess, "unref">>(
         let fd: number | undefined;
         try {
             fd = openSync(logPath, "a", 0o600);
-            writeSync(fd, `\n--- inflexa server ${pkg.version}, started ${new Date().toISOString()} ---\n`);
+            writeSync(fd, `\n${SERVER_LOG_HEADER}${pkg.version}, started ${new Date().toISOString()} ---\n`);
             const child = serveOpts.spawn({
                 cmd: selfInvocation(
                     [

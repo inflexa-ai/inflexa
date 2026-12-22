@@ -57,6 +57,7 @@ import {
 } from "../../lib/env.ts";
 import { formatIecBytes } from "../../lib/bytes.ts";
 import { createCredentialSource, credentialErrorMessage, type Credential, type CredentialScheme } from "../../lib/credential.ts";
+import { exitOnNewerDatabase } from "../../db/guard.ts";
 import { select, promptText, promptTextOptional, confirm, stdinIsTTY } from "../../lib/cli.ts";
 import { recordOrEmpty, unknownRecordSchema } from "../../lib/json_record.ts";
 import { isAsciiDigits, isHeaderToken, trimTrailing, withoutSuffix } from "../../lib/text.ts";
@@ -675,6 +676,7 @@ export async function setup(options: SetupOptions): Promise<void> {
         process.exitCode = 1;
         return;
     }
+    exitOnNewerDatabase();
 
     /** Whether a step may still ask a question — the exact complement of batch resolution. */
     const canPrompt = !batch;

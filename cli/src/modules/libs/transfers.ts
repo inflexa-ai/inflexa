@@ -35,6 +35,7 @@ import {
     type EnginePullProgress,
 } from "../../lib/container.ts";
 import { acquireInstanceLock, instanceLockHolder, releaseInstanceLock, TRANSFER_LOCK_KEY_PREFIX } from "../../lib/lock.ts";
+import { exitOnNewerDatabase } from "../../db/guard.ts";
 import { getTransfer, listTransfers } from "../../db/primary_query.ts";
 import { recordTransferProgress, recordTransferResolve, settleTransfer, startTransferRun } from "../../db/primary_mutation.ts";
 import { TRANSFER_KINDS, type TransferKind, type TransferRow, type TransferStatus } from "../../types/store.ts";
@@ -191,6 +192,7 @@ const PULL_HEARTBEAT_MS = 2000;
  * nothing and returns, thus two children can never both transfer one kind.
  */
 export async function runImageTransfer(kind: "runtime_image" | "provisioner_image"): Promise<void> {
+    exitOnNewerDatabase();
     const lock = acquireInstanceLock(transferLockKey(kind));
     if (!lock.acquired) return;
     try {
