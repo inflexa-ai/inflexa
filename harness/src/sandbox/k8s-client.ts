@@ -59,6 +59,7 @@ import type { Logger } from "../lib/logger.js";
 const SESSION_VOLUME_NAME = "session";
 const LIBS_VOLUME_NAME = "libs";
 const SHADOW_VOLUME_NAME = "shadow";
+const READ_VOLUME_NAME = "read";
 
 const SANDBOX_SERVER_PORT = 8765;
 /**
@@ -284,6 +285,15 @@ function buildJobSpec(
             subPath: subPaths.ro,
             readOnly: true,
         });
+        if (sandboxSpec.readMounts.volume !== undefined) {
+            volumes.push({ ...sandboxSpec.readMounts.volume.volume, name: READ_VOLUME_NAME });
+            for (const { containerPath, subPath } of plan.hostMounts) {
+                volumeMounts.push({ name: READ_VOLUME_NAME, mountPath: containerPath, subPath, readOnly: true });
+            }
+            for (const { containerPath, tail } of plan.localFolderMounts) {
+                volumeMounts.push({ name: SESSION_VOLUME_NAME, mountPath: containerPath, subPath: `${subPaths.ro}/${tail}`, readOnly: true });
+            }
+        }
         if (plan.writableStepPath && subPaths.rw) {
             volumeMounts.push({
                 name: SESSION_VOLUME_NAME,

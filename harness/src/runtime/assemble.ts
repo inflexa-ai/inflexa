@@ -48,6 +48,7 @@ import type { ThreadType } from "../memory/thread-store.js";
 import { launchPlanRun, type LaunchPlanRunDeps, type LaunchPlanRunInput, type LaunchPlanRunRefusal, type PlanLaunch } from "../tools/execute-analysis.js";
 import { registerExecuteAnalysis, type ExecuteAnalysisDeps, type ExecuteAnalysisInput, type ExecuteAnalysisResult } from "../workflows/execute-analysis.js";
 import type { SandboxClient } from "../sandbox/client.js";
+import type { ResolveReadVolume } from "../sandbox/types.js";
 import { createSandboxLeases, type SandboxLeases } from "../sandbox/leases.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { dbosClientFor } from "../execution/dbos-workflow-purger.js";
@@ -125,6 +126,8 @@ export type CoreSandboxDeps = {
     readonly client: SandboxClient;
     /** How long a lease can go unused before it loses its machine. Absent: 15 minutes. */
     readonly idlePeriodMs?: number;
+    /** Gives each machine a volume of the host with its read-only trees. Kubernetes only. Absent: the session volume holds the trees. */
+    readonly resolveReadVolume?: ResolveReadVolume;
 };
 
 /** The registered, callable workflow handles. */
@@ -387,7 +390,7 @@ export type CoreRuntime = {
     /** The run canceler of `work`. It also ends the sandbox leases of the canceled workflows at once. */
     readonly runCanceler: RunCanceler;
     /**
-     * Whether a sandbox of an analysis, or of one lease of it, can still read and write its files. A host stops the work
+     * Whether a sandbox of an analysis or of an index root, or of one lease of it, can still read and write its files. A host stops the work
      * and asks this before it deletes the files of a step.
      */
     readonly hasLiveSandbox: SandboxLeases["hasLiveSandbox"];
@@ -534,6 +537,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         resolveProjectView: deps.resolveProjectView,
         runAuthorizer: conversation.runAuthorizer,
         idlePeriodMs: deps.sandbox.idlePeriodMs,
+        resolveReadVolume: deps.sandbox.resolveReadVolume,
         pauseRetryDelaysMs,
         logger: conversation.logger,
         dbosClient: () => dbosClientFor(conversation.pool, conversation.logger ?? createNoopLogger()),

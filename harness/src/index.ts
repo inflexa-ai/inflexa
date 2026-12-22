@@ -862,7 +862,9 @@ export type { AcquireOutcome, BoundLease, LeaseBinding, NoLease, SandboxLeases }
 // The client calls it at each spawn with the `SpawnSession` of the spawn, on
 // both backends, and stamps each label as the hook gives it under the harness
 // label set.
-export type { ResolveSandboxLabels, SandboxLabels, SandboxSpec } from "./sandbox/types.js";
+// Hook: the read volume. An optional gate on the sandbox part of the assembly. It
+// gives a machine on Kubernetes a volume of the host for its read-only trees.
+export type { ResolveReadVolume, ResolveSandboxLabels, SandboxLabels, SandboxReadVolume, SandboxSpec } from "./sandbox/types.js";
 export type { SpawnSession } from "./auth/types.js";
 // The throw of the client seam. An embedder matches the class and reads the
 // typed variant on `error`, instead of a string match on the message.

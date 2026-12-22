@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
-import { errAsync, ResultAsync } from "neverthrow";
+import { errAsync, okAsync, ResultAsync } from "neverthrow";
 import type { Pool, QueryConfig, QueryResultRow } from "pg";
 import { z } from "zod";
 
@@ -36,7 +36,7 @@ import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../workspace/project-vi
 import type { SandboxClient } from "../client.js";
 import { leaseRecordTail, newLeaseId } from "../lease-names.js";
 import { createSandboxLeases, type BoundLease, type LeaseBinding } from "../leases.js";
-import type { ExecRequest, ExecResult, SandboxRef, SandboxSpec } from "../types.js";
+import type { ExecRequest, ExecResult, ResolveReadVolume, SandboxReadVolume, SandboxRef, SandboxSpec } from "../types.js";
 
 if (DBOS.isInitialized()) {
     await DBOS.shutdown();
@@ -152,12 +152,25 @@ const logs = createCapturingLogger();
 /** The view that the port gives each machine. A test sets it, and the next machine reads it. */
 let projectView: ProjectView = EMPTY_PROJECT_VIEW;
 
+/** The read volume gate of the host. A test sets it, and each other test runs without it. */
+let resolveReadVolume: ResolveReadVolume | undefined;
+
+const READ_VOLUME: SandboxReadVolume = {
+    volume: { csi: { driver: "files.example.com", volumeAttributes: { mount: "m-1" } } },
+    mounts: [{ mountPath: "/project/ir-1", subPath: "project/ir-1" }],
+    localFolders: ["runs/run-leases/s0"],
+};
+
 const leases = createSandboxLeases({
     pool: lazyPool,
     client,
     resourcePolicy: { perStep: { maxCpu: 4, maxMemoryGb: 8, maxGpuCount: 0 }, budget: { cpu: 4, memoryGb: 8 } },
     resolveWorkspaceRoot: (id) => Promise.resolve(join(root, id)),
-    resolveProjectView: () => Promise.resolve(projectView),
+    resolveProjectView: () =>
+        resolveReadVolume === undefined ? Promise.resolve(projectView) : Promise.reject(new Error("a machine with a read volume needs no project view")),
+    get resolveReadVolume() {
+        return resolveReadVolume;
+    },
     runAuthorizer: createLocalRunAuthorizer(),
     idlePeriodMs: 1_000,
     logger: logs,
@@ -309,6 +322,7 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
+    resolveReadVolume = undefined;
     backend.spawned.length = 0;
     backend.standingAtSpawn.length = 0;
     backend.torn.length = 0;
@@ -507,6 +521,18 @@ describe("the label gate", () => {
         return rows.find((row) => row.state === "paused");
     }
 
+    async function resumeRun(analysisId: string): Promise<void> {
+        const work = createWork({
+            pool: livePool(),
+            runAuthorizer: createLocalRunAuthorizer(),
+            stopTurn: () => Promise.reject(new Error("no turn stops in this file")),
+            runCanceler: { cancel: () => Promise.reject(new Error("no run stops in this file")) },
+            stopProfile: () => Promise.reject(new Error("no profile stops in this file")),
+        });
+        const session = { identity: { user: "u-1", org: "org-1" }, scope: { kind: "analysis" as const, analysisId, projectId: "p1" }, auth: makeLocalAuth() };
+        expect(await work.resume(session, RUN_ID)).toEqual({ kind: "resumed", workflows: 1 });
+    }
+
     it("pauses the start of the machine under the work of the consumer, mirrors the pause, and a resume of the work spawns", async () => {
         const analysisId = rig.nextWorkflowId("an-");
         backend.refusals.push({ reason: "account_frozen", suspend: true });
@@ -528,15 +554,7 @@ describe("the label gate", () => {
         expect(backend.spawned).toHaveLength(0);
         await until(() => Promise.resolve(run.parts.some((part) => part.state === "paused") ? true : undefined), "the mirrored pause part");
 
-        const work = createWork({
-            pool: livePool(),
-            runAuthorizer: createLocalRunAuthorizer(),
-            stopTurn: () => Promise.reject(new Error("no turn stops in this file")),
-            runCanceler: { cancel: () => Promise.reject(new Error("no run stops in this file")) },
-            stopProfile: () => Promise.reject(new Error("no profile stops in this file")),
-        });
-        const session = { identity: { user: "u-1", org: "org-1" }, scope: { kind: "analysis" as const, analysisId, projectId: "p1" }, auth: makeLocalAuth() };
-        expect(await work.resume(session, RUN_ID)).toEqual({ kind: "resumed", workflows: 1 });
+        await resumeRun(analysisId);
 
         expect(await run.result).toEqual({ kind: "granted", size: SMALL });
         expect(backend.spawned).toHaveLength(1);
@@ -547,6 +565,48 @@ describe("the label gate", () => {
         expect(paused).toMatchObject({ state: "paused", cause: { kind: "host", reason: "account_frozen" }, pausedAt: pause.pausedAt, attempt: 0 });
         expect(ended).toMatchObject({ state: "running", cause: { kind: "host", reason: "account_frozen" }, pausedAt: pause.pausedAt, end: "resume" });
         expect(Date.parse(ended?.endedAt ?? "")).toBeGreaterThanOrEqual(Date.parse(pause.pausedAt));
+    }, 60_000);
+
+    it("pauses at a refusal of the read volume with the suspend flag, and a resume asks again", async () => {
+        const analysisId = rig.nextWorkflowId("an-");
+        const answers: ResolveReadVolume[] = [() => errAsync({ reason: "no_mandate", suspend: true }), () => okAsync(READ_VOLUME)];
+        const asked: { leaseKey: string; sandboxId: string }[] = [];
+        resolveReadVolume = (machine) => {
+            asked.push({ leaseKey: machine.leaseKey, sandboxId: machine.sandboxId });
+            return presentAt(answers.splice(0, 1), 0)(machine);
+        };
+        const run = start(analysisId, async (lease) => {
+            const outcome = await lease.acquire(SMALL);
+            await lease.release();
+            return outcome;
+        });
+
+        expect((await until(() => pauseOf(analysisId), "the pause of the lease")).cause).toEqual({ kind: "host", reason: "no_mandate" });
+        expect(backend.spawned).toHaveLength(0);
+        await resumeRun(analysisId);
+
+        expect(await run.result).toEqual({ kind: "granted", size: SMALL });
+        expect(backend.spawned.map(({ spec }) => spec.readMounts.volume)).toEqual([READ_VOLUME]);
+        const machine = { leaseKey: run.caseId, sandboxId: presentAt(backend.spawned, 0).sandboxId };
+        expect(asked).toEqual([machine, machine]);
+    }, 60_000);
+
+    it("ends the lease at a refusal of the read volume with no suspend flag", async () => {
+        resolveReadVolume = () => errAsync({ reason: "closed", suspend: false });
+        const run = start(rig.nextWorkflowId("an-"), (lease) => lease.acquire(SMALL));
+
+        expect(await run.result).toEqual({ kind: "refused", reason: "closed" });
+        expect(backend.spawned).toHaveLength(0);
+        expect(await leaseOf(run.caseId)).toBeUndefined();
+    }, 60_000);
+
+    it("ends the lease when the start of its machine throws, thus the lease holds no capacity", async () => {
+        resolveReadVolume = () => new ResultAsync(Promise.reject(new Error("the gate has a defect")));
+        const run = start(rig.nextWorkflowId("an-"), (lease) => lease.acquire(SMALL));
+
+        expect(await run.result).toEqual({ kind: "failed", detail: "the gate has a defect" });
+        expect(await leaseOf(run.caseId)).toBeUndefined();
+        expect(backend.spawned).toHaveLength(0);
     }, 60_000);
 
     it("ends the lease at a refusal with no suspend flag, and acquire gives the reason", async () => {
@@ -1098,6 +1158,24 @@ describe("a crash in a method", () => {
         expect(backend.machines.size).toBe(0);
     }, 60_000);
 
+    it("asks for the read volume again with the same key and the same machine when a start continues", async () => {
+        const analysisId = rig.nextWorkflowId("an-");
+        const asked: { user: string; leaseKey: string; sandboxId: string }[] = [];
+        resolveReadVolume = ({ session, leaseKey, sandboxId }) => {
+            asked.push({ user: session.identity.user, leaseKey, sandboxId });
+            return okAsync(READ_VOLUME);
+        };
+        const run = start(analysisId, (lease) => lease.acquire(SMALL));
+
+        await crashIn("spawn", "start", `${analysisId}:${run.caseId}`, () => Promise.resolve());
+
+        const { sandboxId } = presentAt(backend.spawned, 0);
+        const machine = { user: "u-1", leaseKey: run.caseId, sandboxId };
+        expect(asked).toEqual([machine, machine]);
+        await run.result;
+        await leases.release(run.caseId);
+    }, 60_000);
+
     it("continues a release, and the machine goes", async () => {
         const analysisId = rig.nextWorkflowId("an-");
         const run = start(analysisId, (lease) => lease.acquire(SMALL));
@@ -1160,7 +1238,49 @@ describe("a crash in a method", () => {
     }, 60_000);
 });
 
+describe("the read volume of the host", () => {
+    it("takes the place of the sources and the other analyses of the view", async () => {
+        const analysisId = rig.nextWorkflowId("an-");
+        await mkdir(join(root, "sources", "ir-1", "files"), { recursive: true });
+        await mkdir(join(root, "an-sibling"), { recursive: true });
+        projectView = {
+            project: { indexRoots: [{ indexRootId: "ir-1", name: "ir-1", root: { hostPath: join(root, "sources", "ir-1") } }] },
+            siblings: [{ analysisId: "an-sibling", name: "sibling" }],
+        };
+        resolveReadVolume = () => okAsync(READ_VOLUME);
+        const run = start(analysisId, (lease) => lease.acquire(SMALL));
+
+        const outcome = await run.result;
+        projectView = EMPTY_PROJECT_VIEW;
+
+        expect(outcome).toEqual({ kind: "granted", size: SMALL });
+        expect(backend.spawned.map(({ spec }) => spec.readMounts)).toEqual([
+            { ownRoot: join(root, analysisId), indexRoots: [], siblings: [], volume: READ_VOLUME },
+        ]);
+        await leases.release(run.caseId);
+    }, 60_000);
+});
+
 describe("the answer whether a sandbox still lives", () => {
+    it("answers for an index root, and not for another one", async () => {
+        const indexRootId = rig.nextWorkflowId("src-");
+        const run = start("unused", (lease) => lease.acquire(SMALL), undefined, { indexRootId, root: join(root, "sources", indexRootId, "profile") });
+        await run.result;
+
+        expect(await leases.hasLiveSandbox({ indexRootId })).toBe(true);
+        expect(await leases.hasLiveSandbox({ indexRootId, leaseKey: run.caseId })).toBe(true);
+        expect(await leases.hasLiveSandbox({ indexRootId, leaseKey: "another-profile" })).toBe(false);
+        expect(await leases.hasLiveSandbox({ indexRootId: "another-source" })).toBe(false);
+        expect(await leases.hasLiveSandbox({ analysisId: indexRootId })).toBe(false);
+
+        backend.failedTeardowns = 1;
+        await leases.release(run.caseId);
+        expect(await leases.hasLiveSandbox({ indexRootId })).toBe(true);
+
+        await sweep();
+        expect(await leases.hasLiveSandbox({ indexRootId })).toBe(false);
+    }, 60_000);
+
     it("is true for a machine that runs and for one whose teardown failed, and false after the sweep removed it", async () => {
         const analysisId = rig.nextWorkflowId("an-");
         const run = start(analysisId, (lease) => lease.acquire(SMALL));

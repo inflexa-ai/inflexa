@@ -14,7 +14,7 @@ import {
     clearIdleMachine,
     clearMachine,
     deleteReleasedLeases,
-    leasesOfAnalysis,
+    leasesOfOwner,
     leasesOwnedBy,
     machineNamesOfKey,
     nameMachine,
@@ -393,18 +393,48 @@ describe("the released leases", () => {
     });
 });
 
-describe("the leases of an analysis", () => {
+describe("the leases of an owner", () => {
     it("gives each lease of the analysis, the released ones included, or each of one key", async () => {
         await request("l-1", "k1", { cpu: 1, memoryGb: 2 });
         await request("l-2", "k2", { cpu: 1, memoryGb: 2 });
         (await releaseLease(pool, "l-2"))._unsafeUnwrap();
 
-        expect((await leasesOfAnalysis(pool, "a1"))._unsafeUnwrap().sort((a, b) => a.leaseId.localeCompare(b.leaseId))).toEqual([
+        expect((await leasesOfOwner(pool, { analysisId: "a1" }))._unsafeUnwrap().sort((a, b) => a.leaseId.localeCompare(b.leaseId))).toEqual([
             { leaseId: "l-1", state: "requested" },
             { leaseId: "l-2", state: "released" },
         ]);
-        expect((await leasesOfAnalysis(pool, "a1", "k2"))._unsafeUnwrap()).toEqual([{ leaseId: "l-2", state: "released" }]);
-        expect((await leasesOfAnalysis(pool, "a2"))._unsafeUnwrap()).toEqual([]);
+        expect((await leasesOfOwner(pool, { analysisId: "a1" }, "k2"))._unsafeUnwrap()).toEqual([{ leaseId: "l-2", state: "released" }]);
+        expect((await leasesOfOwner(pool, { analysisId: "a2" }))._unsafeUnwrap()).toEqual([]);
+    });
+
+    it("gives only the leases of the index root, the released ones included, or each of one key", async () => {
+        const requestOfIndexRoot = async (leaseId: string, leaseKey: string, indexRootId: string): Promise<void> => {
+            (
+                await requestLease(pool, {
+                    indexRootId,
+                    rootPath: `/srv/index-roots/${indexRootId}/profile`,
+                    leaseId,
+                    leaseKey,
+                    ownerWorkflowId: leaseKey,
+                    workKind: "profile",
+                    workId: leaseKey,
+                    requested: { cpu: 1, memoryGb: 2 },
+                })
+            )._unsafeUnwrap();
+        };
+        await requestOfIndexRoot("l-1", "k1", "src-1");
+        await requestOfIndexRoot("l-2", "k2", "src-1");
+        await requestOfIndexRoot("l-3", "k3", "src-2");
+        await request("l-4", "k4", { cpu: 1, memoryGb: 2 });
+        (await releaseLease(pool, "l-2"))._unsafeUnwrap();
+
+        expect((await leasesOfOwner(pool, { indexRootId: "src-1" }))._unsafeUnwrap().sort((a, b) => a.leaseId.localeCompare(b.leaseId))).toEqual([
+            { leaseId: "l-1", state: "requested" },
+            { leaseId: "l-2", state: "released" },
+        ]);
+        expect((await leasesOfOwner(pool, { indexRootId: "src-1" }, "k2"))._unsafeUnwrap()).toEqual([{ leaseId: "l-2", state: "released" }]);
+        expect((await leasesOfOwner(pool, { indexRootId: "src-1" }, "k4"))._unsafeUnwrap()).toEqual([]);
+        expect((await leasesOfOwner(pool, { indexRootId: "a1" }))._unsafeUnwrap()).toEqual([]);
     });
 });
 

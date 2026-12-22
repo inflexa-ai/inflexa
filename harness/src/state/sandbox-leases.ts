@@ -338,12 +338,18 @@ export function deleteReleasedLeases(pool: Querier, keep: readonly string[], old
     });
 }
 
-/** Each lease of an analysis, or each of one key of it. The released rows are included. */
-export function leasesOfAnalysis(pool: Querier, analysisId: string, leaseKey?: string): ResultAsync<{ leaseId: string; state: LeaseState }[], DbError> {
-    return tryQuery("sandboxLeases.ofAnalysis", async () => {
+/** The id of the owner of a lease. */
+export type LeaseOwnerId =
+    | { readonly analysisId: string; readonly indexRootId?: undefined }
+    | { readonly indexRootId: string; readonly analysisId?: undefined };
+
+/** Each lease of an owner, or each of one key of it. The released rows are included. */
+export function leasesOfOwner(pool: Querier, owner: LeaseOwnerId, leaseKey?: string): ResultAsync<{ leaseId: string; state: LeaseState }[], DbError> {
+    return tryQuery("sandboxLeases.ofOwner", async () => {
+        const [column, id] = owner.analysisId !== undefined ? ["analysis_id", owner.analysisId] : ["index_root_id", owner.indexRootId];
         const { rows } = await pool.query({
-            text: `SELECT lease_id, state FROM cortex_sandbox_leases WHERE analysis_id = $1 AND ($2::text IS NULL OR lease_key = $2)`,
-            values: [analysisId, leaseKey ?? null],
+            text: `SELECT lease_id, state FROM cortex_sandbox_leases WHERE ${column} = $1 AND ($2::text IS NULL OR lease_key = $2)`,
+            values: [id, leaseKey ?? null],
         });
         const shape = LeaseRowSchema.pick({ lease_id: true, state: true });
         return rows.map((row) => {

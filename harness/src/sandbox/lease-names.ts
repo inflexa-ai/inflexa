@@ -2,7 +2,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 
-import type { LeaseOwner } from "../state/sandbox-leases.js";
+import type { LeaseOwner, LeaseOwnerId } from "../state/sandbox-leases.js";
 import { HARNESS_PRIVATE_DIR, tailWritePrefix, type ResolveWorkspaceRoot } from "../workspace/paths.js";
 
 /**
@@ -15,7 +15,7 @@ export const LEASE_OBJECT = "sandboxlease";
  * The start of the id of each lease of an owner, or of one key of it. No id of an analysis holds a `/`, thus the prefix of
  * an analysis never matches a lease of an index root.
  */
-export function leaseIdPrefix(owner: LeaseOwner, leaseKey?: string): string {
+export function leaseIdPrefix(owner: LeaseOwnerId, leaseKey?: string): string {
     const ownerPrefix = `${owner.analysisId ?? `index-root/${owner.indexRootId}`}:`;
     return leaseKey === undefined ? ownerPrefix : `${ownerPrefix}${leaseKey}:`;
 }

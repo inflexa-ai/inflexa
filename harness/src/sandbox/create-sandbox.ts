@@ -283,9 +283,6 @@ export function createSandboxClient(config: CreateSandboxClientConfig): SandboxC
         spec: SandboxSpec,
         identity: Parameters<typeof ops.createSandbox>[2],
     ): Promise<Result<SandboxRef, SandboxError>> => {
-        // The label hook runs first: a refusal makes no step tree and calls no backend.
-        const hostLabels = await hostLabelsFor(session);
-        if (hostLabels.isErr()) return err(hostLabels.error);
         const createFailed =
             (op: string) =>
             (cause: unknown): SandboxError => ({
@@ -294,6 +291,12 @@ export function createSandboxClient(config: CreateSandboxClientConfig): SandboxC
                 sandboxId: identity.sandboxId,
                 cause,
             });
+        if (spec.readMounts.volume !== undefined && (backend !== "k8s" || !config.sessionPvc)) {
+            return err(createFailed("createSandbox.readVolume")(new Error("a read volume of the host needs the Kubernetes backend with a session volume")));
+        }
+        // A refusal of the label hook makes no step tree and calls no backend.
+        const hostLabels = await hostLabelsFor(session);
+        if (hostLabels.isErr()) return err(hostLabels.error);
         const treeDeps = { ownRoot: spec.readMounts.ownRoot, stepTreeAccess };
         const coords = mountCoordsOf(session, spec);
         const precreated = await ResultAsync.fromPromise(
