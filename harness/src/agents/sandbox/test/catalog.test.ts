@@ -148,6 +148,14 @@ describe("the sandbox agents of the catalog", () => {
         expect(analyst.systemPrompt.includes(sandboxAnalysisStepStandardsPrompt.trim())).toBe(true);
     });
 
+    it("an executor names the default formats of its data", () => {
+        for (const id of ["analyst", "drug-analyst"]) {
+            const { systemPrompt } = presentGet(agents, id);
+            expect(systemPrompt, id).toContain("Parquet for a table");
+            expect(systemPrompt, id).toContain("`.h5ad` for an annotated matrix");
+        }
+    });
+
     it("the step contract holds no working preference, which belongs to the agent body", () => {
         expect(sandboxAnalysisStepStandardsPrompt).not.toContain("## Language Policy");
         expect(sandboxAnalysisStepStandardsPrompt).not.toContain("## Figure Standards");

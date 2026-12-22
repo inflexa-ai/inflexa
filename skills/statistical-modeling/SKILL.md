@@ -79,7 +79,7 @@ Escalate complexity only when simpler models underperform:
 ## Output Conventions
 
 - Save model performance as JSON: metric name, mean, CI_lower, CI_upper, n_folds.
-- Save feature importance as TSV: feature, importance_score, rank, direction (if applicable).
+- Save feature importance: feature, importance_score, rank, direction (if applicable).
 
 ## Anti-Patterns
 

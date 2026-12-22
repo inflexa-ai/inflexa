@@ -50,9 +50,8 @@ When R produces objects (DESeqDataSet, phyloseq, SummarizedExperiment), extract 
 ## Output Format Standards
 
 - **Intermediate data**: `.h5ad` or `.h5mu` (universal, travels with metadata)
-- **Tabular results**: CSV with descriptive column names (`log2_fold_change`, `adjusted_pvalue`)
+- **Tabular results**: descriptive column names (`log2_fold_change`, `adjusted_pvalue`)
 - **Figures**: PNG (300 DPI) + PDF (vector) with same base filename
-- **Dual-format output**: Save both native format AND generic CSV for cross-cutting agents
 
 ## Regulons
 
@@ -95,7 +94,7 @@ When you need gene ID conversion, annotation, or organism databases:
 
 ## R ↔ Python Format Conversion
 
-- **zellkonverter** (R via rpy2): Convert between AnnData (.h5ad) and SingleCellExperiment (.rds). Use `readH5AD()` / `writeH5AD()` in R when an R package requires SCE input.
+- **zellkonverter** (R via rpy2): Convert between AnnData (.h5ad) and SingleCellExperiment (.rds). Use `readH5AD(path, reader = "R")` in R when an R package requires SCE input. The default reader and `writeH5AD()` download a Python, thus they fail in the sandbox: write the AnnData from Python.
 - **SeuratDisk** (R via rpy2): The Seurat-native route for the same crossing — `Convert()` between `.h5ad` and `.h5seurat`, then `LoadH5Seurat()`. Reach for it when the R side needs a Seurat object specifically (Azimuth, ProjecTILs, scGate) rather than an SCE.
 
 ## Visualization Packages

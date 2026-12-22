@@ -145,7 +145,7 @@ TF from a peak's nearest gene and present it as motif evidence.
 
 - Peak files: BED or narrowPeak/broadPeak format.
 - Count matrices: AnnData (.h5ad) with peaks as `var`, samples/cells as `obs`.
-- Differential results: CSV with `chr`, `start`, `end`, `log2FC`, `pvalue`,
+- Differential results: `chr`, `start`, `end`, `log2FC`, `pvalue`,
   `padj`, `nearest_gene`, `distance_to_TSS`.
 - Signal tracks: bigWig files (RPKM-normalized).
 

@@ -94,7 +94,7 @@ identifiers, or activity values to fill it.
 ## Output Conventions
 
 - Tractability JSON per target (when evaluating tractability): `{ target, chembl_id, compound_count, series_count, best_potency_nM, pains_clean_pct, drug_like_pct, tractability_verdict, top_scaffolds }`
-- Property tables as CSV with columns: SMILES, name, MW, logP, TPSA, HBD, HBA, RotBonds, scaffold, alerts
+- Property tables with the columns: SMILES, name, MW, logP, TPSA, HBD, HBA, RotBonds, scaffold, alerts
 - QSAR model reports: algorithm, fingerprint type/radius/bits, train/test split method, CV folds, R2, RMSE (regression) or ROC-AUC, accuracy (classification)
 - Structural alert reports: per-compound alert status, alert description, clean/flagged counts, most common alert classes
 

@@ -177,10 +177,10 @@ on position and alleles.
 ## Output Conventions
 
 - Filtered variants: VCF format with proper headers, FILTER field populated.
-- Summary tables: CSV with columns `chrom`, `pos`, `ref`, `alt`, `gene`,
+- Summary tables: the columns `chrom`, `pos`, `ref`, `alt`, `gene`,
   `consequence`, `clinical_significance`, plus the resource and version each
   annotation came from.
-- GWAS results: CSV with `rsid`, `chrom`, `pos`, `ref`, `alt`, `beta`/`OR`,
+- GWAS results: `rsid`, `chrom`, `pos`, `ref`, `alt`, `beta`/`OR`,
   `se`, `pvalue`, `maf`.
 
 ## Additional Available Packages

@@ -139,9 +139,9 @@ Should I rarefy?
 ## Output Conventions
 
 - Feature tables: BIOM format or AnnData (.h5ad) with taxa as `var`, samples as `obs`, counts as `X`.
-- Taxonomy tables: CSV with `feature_id`, `kingdom`, `phylum`, `class`, `order`, `family`, `genus`, `species`, `confidence`.
-- Differential results: CSV with `taxon`, `log2FC`, `se`, `pvalue`, `padj`, `method` (ANCOM-BC2/ALDEx2/MaAsLin2).
-- Diversity results: CSV with `sample_id`, `shannon`, `simpson`, `chao1`, `faiths_pd`.
+- Taxonomy tables: `feature_id`, `kingdom`, `phylum`, `class`, `order`, `family`, `genus`, `species`, `confidence`.
+- Differential results: `taxon`, `log2FC`, `se`, `pvalue`, `padj`, `method` (ANCOM-BC2/ALDEx2/MaAsLin2).
+- Diversity results: `sample_id`, `shannon`, `simpson`, `chao1`, `faiths_pd`.
 - Use biom-format package for BIOM file I/O in Python, phyloseq for R-based operations.
 
 ## Additional Available Packages

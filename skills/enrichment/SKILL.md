@@ -79,7 +79,7 @@ After enrichment, collapse redundant terms with **rrvgo** (R via rpy2, GO semant
 - Report the nominal p-value and the Benjamini-Hochberg FDR.
 - For GSEA, report the NES, the FDR q-value, and the number of leading-edge genes.
 - For ORA, report the fold enrichment, the p-value, the adjusted p-value, and the overlap genes.
-- Write the results as TSV or CSV with the columns term, source, size, overlap/NES, p-value, FDR, and genes.
+- Write the results with the columns term, source, size, overlap/NES, p-value, FDR, and genes.
 
 ## Anti-Patterns
 

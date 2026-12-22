@@ -93,9 +93,9 @@ Start with MOFA+ (unsupervised). Move to DIABLO if the question has a clear cate
 
 ## Output Conventions
 
-- Save factor/component scores as TSV: sample, factor_1, factor_2, ..., factor_k.
-- Save feature loadings/weights as TSV: feature, modality, factor, loading, rank.
-- Save variance explained as TSV: factor, modality, variance_explained_pct.
+- Save factor/component scores: sample, factor_1, factor_2, ..., factor_k.
+- Save feature loadings/weights: feature, modality, factor, loading, rank.
+- Save variance explained: factor, modality, variance_explained_pct.
 
 ## Anti-Patterns
 

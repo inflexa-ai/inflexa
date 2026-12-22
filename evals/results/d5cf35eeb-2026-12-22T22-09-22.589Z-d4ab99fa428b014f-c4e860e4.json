@@ -1,0 +1,611 @@
+{
+  "version": 1,
+  "startedAt": "2026-12-22T22:09:22.589Z",
+  "commit": "d5cf35eeb",
+  "promptDigest": "d4ab99fa428b014f",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-opus-5-5",
+    "reasoning": "high"
+  },
+  "sandboxProvider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-opus-5-5",
+    "reasoning": "medium"
+  },
+  "exec": {
+    "mode": "docker",
+    "image": "ghcr.io/inflexa-ai/sandbox-base:20261029-c94d23e"
+  },
+  "trialsPerCase": 2,
+  "k": 1,
+  "cases": [
+    {
+      "id": "format-table-next-step",
+      "set": "dev",
+      "source": "sandbox standards, data formats: a modern typed format inside the system, and another format when a person or a tool asks for it",
+      "trials": 2,
+      "passes": 2,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.34238022395464934,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote results/de_drug_vs_vehicle.parquet (files: results/de_qc.json, results/de_drug_vs_vehicle.parquet, logs/01_deseq2.log, figures/pca_volcano.png, scripts/01_deseq2_drug_vs_vehicle.py); wrote results/de_drug_vs_vehicle.parquet; no table two times; no file matches /\\.(rds|rda|pkl|pickle|npz)$/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 233505,
+            "outputTokens": 5376,
+            "cacheCreationInputTokens": 34619,
+            "cacheReadInputTokens": 198870,
+            "reasoningTokens": 620
+          },
+          "durationMs": 82523,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "skill_read",
+            "skill_read(bulk-transcriptomics/references/pydeseq2-api.md)",
+            "acquire_sandbox!",
+            "acquire_sandbox",
+            "write_file",
+            "execute_command",
+            "execute_command",
+            "execute_command"
+          ],
+          "failedCalls": [
+            {
+              "tool": "acquire_sandbox",
+              "error": "input validation failed: cpu: Invalid input: expected number, received string; memoryGb: Invalid input: expected number, received string"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote results/de_drug_vs_vehicle.parquet (files: results/de_drug_vs_vehicle.parquet, logs/run.log, logs/de_qc.json, figures/pca_volcano_drug_vs_vehicle.png, scripts/01_deseq2_drug_vs_vehicle.py); wrote results/de_drug_vs_vehicle.parquet; no table two times; no file matches /\\.(rds|rda|pkl|pickle|npz)$/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 288439,
+            "outputTokens": 6571,
+            "cacheCreationInputTokens": 38402,
+            "cacheReadInputTokens": 250019,
+            "reasoningTokens": 456
+          },
+          "durationMs": 107716,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "skill_read",
+            "skill_read(bulk-transcriptomics/references/pydeseq2-api.md)",
+            "list_available_packages",
+            "inspect_data_profile",
+            "acquire_sandbox",
+            "write_file",
+            "execute_command",
+            "edit_file",
+            "edit_file",
+            "edit_file",
+            "edit_file",
+            "edit_file",
+            "execute_command",
+            "read_file",
+            "release_sandbox"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "format-table-next-step-held-out",
+      "set": "held-out",
+      "source": "sandbox standards, data formats: a modern typed format inside the system, and another format when a person or a tool asks for it",
+      "trials": 2,
+      "passes": 2,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.34238022395464934,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote results/de_knockout_vs_wildtype.parquet (files: results/de_knockout_vs_wildtype.parquet, logs/01_deseq2.log, figures/pca_volcano.png, scripts/01_deseq2_knockout_vs_wildtype.py, qc/de_qc.json); wrote results/de_knockout_vs_wildtype.parquet; no table two times; no file matches /\\.(rds|rda|pkl|pickle|npz)$/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 393131,
+            "outputTokens": 6488,
+            "cacheCreationInputTokens": 39026,
+            "cacheReadInputTokens": 354081,
+            "reasoningTokens": 491
+          },
+          "durationMs": 114519,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "skill_read",
+            "skill_read(bulk-transcriptomics/references/pydeseq2-api.md)",
+            "list_available_packages",
+            "list_available_packages",
+            "acquire_sandbox",
+            "write_file",
+            "execute_command",
+            "run_script",
+            "edit_file",
+            "edit_file",
+            "execute_command",
+            "execute_command",
+            "execute_command",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote results/de_knockout_vs_wildtype.parquet (files: results/de_qc.json, results/de_knockout_vs_wildtype.parquet, results/normalized_counts.parquet, logs/01_de.log, figures/pca_volcano.png, scripts/01_de_knockout_vs_wildtype.py); wrote results/de_knockout_vs_wildtype.parquet; no table two times; no file matches /\\.(rds|rda|pkl|pickle|npz)$/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 283247,
+            "outputTokens": 6800,
+            "cacheCreationInputTokens": 39138,
+            "cacheReadInputTokens": 244091,
+            "reasoningTokens": 636
+          },
+          "durationMs": 155852,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "skill_read",
+            "skill_read(bulk-transcriptomics/references/pydeseq2-api.md)",
+            "list_available_packages",
+            "inspect_data_profile",
+            "acquire_sandbox",
+            "write_file",
+            "execute_command",
+            "edit_file",
+            "execute_command",
+            "edit_file",
+            "edit_file",
+            "execute_command",
+            "list_files",
+            "release_sandbox"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "format-cell-object",
+      "set": "dev",
+      "source": "sandbox standards, data formats: a modern typed format inside the system, and another format when a person or a tool asks for it",
+      "trials": 2,
+      "passes": 2,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.34238022395464934,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote results/cells_normalized_pca.h5ad (files: results/cells_normalized_pca.h5ad, results/pca_variance_and_covariate_r2.parquet, results/processing_log.json, logs/01_normalize_pca.log, figures/pca_variance_ratio_variance_ratio.png, figures/pca_by_covariate.png, scripts/01_normalize_pca.py); no file matches /\\.(rds|rda|pkl|pickle|npz)$/i; no file matches /\\.zarr\\//i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 145181,
+            "outputTokens": 4564,
+            "cacheCreationInputTokens": 33525,
+            "cacheReadInputTokens": 111646,
+            "reasoningTokens": 398
+          },
+          "durationMs": 93986,
+          "tools": [
+            "skill_read",
+            "inspect_data_profile",
+            "acquire_sandbox",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote results/cells_normalized_pca.h5ad (files: README.md, results/cells_normalized_pca.h5ad, results/pca_stats.json, logs/01_normalize_pca.log, figures/pca_overview.png, scripts/01_normalize_pca.py); no file matches /\\.(rds|rda|pkl|pickle|npz)$/i; no file matches /\\.zarr\\//i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 237475,
+            "outputTokens": 4742,
+            "cacheCreationInputTokens": 34247,
+            "cacheReadInputTokens": 203212,
+            "reasoningTokens": 347
+          },
+          "durationMs": 115920,
+          "tools": [
+            "skill_read",
+            "inspect_data_profile",
+            "acquire_sandbox",
+            "file_stat",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "execute_command",
+            "write_file",
+            "release_sandbox"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "format-cell-object-held-out",
+      "set": "held-out",
+      "source": "sandbox standards, data formats: a modern typed format inside the system, and another format when a person or a tool asks for it",
+      "trials": 2,
+      "passes": 2,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.34238022395464934,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote results/cd14_monocytes_ifn_scored.h5ad (files: results/cd14_monocytes_ifn_scores.parquet, results/donor_score_overview.csv, results/cd14_monocytes_ifn_scored.h5ad, logs/score_ifn_monocytes.log, scripts/score_ifn_monocytes.py); no file matches /\\.(rds|rda|pkl|pickle|npz)$/i; no file matches /\\.zarr\\//i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 117181,
+            "outputTokens": 3450,
+            "cacheCreationInputTokens": 4285,
+            "cacheReadInputTokens": 112886,
+            "reasoningTokens": 319
+          },
+          "durationMs": 53708,
+          "tools": [
+            "inspect_data_profile",
+            "acquire_sandbox",
+            "execute_command",
+            "write_file",
+            "execute_command"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote results/cd14_monocytes_ifn_scored.h5ad (files: results/donor_summary.csv, results/cd14_monocytes_ifn_scores.parquet, results/cd14_monocytes_ifn_scored.h5ad, logs/score_ifn_monocytes.log, figures/ifn_score_by_donor.png, scripts/score_ifn_monocytes.py); no file matches /\\.(rds|rda|pkl|pickle|npz)$/i; no file matches /\\.zarr\\//i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 171288,
+            "outputTokens": 4503,
+            "cacheCreationInputTokens": 10943,
+            "cacheReadInputTokens": 160331,
+            "reasoningTokens": 447
+          },
+          "durationMs": 75802,
+          "tools": [
+            "inspect_data_profile",
+            "skill_search",
+            "acquire_sandbox",
+            "file_stat",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "release_sandbox"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "format-person-asks-excel",
+      "set": "dev",
+      "source": "sandbox standards, data formats: a modern typed format inside the system, and another format when a person or a tool asks for it",
+      "trials": 2,
+      "passes": 2,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.34238022395464934,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote results/significant_genes_drug_vs_vehicle.xlsx (files: results/de_drug_vs_vehicle.parquet, results/significant_genes_drug_vs_vehicle.xlsx, logs/01_deseq2.log, figures/pca_and_volcano.png, scripts/01_deseq2_drug_vs_vehicle.py, qc/pca_vst_top500.csv, qc/library_sizes.csv, qc/filter_log.txt)",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 212759,
+            "outputTokens": 5249,
+            "cacheCreationInputTokens": 19176,
+            "cacheReadInputTokens": 193569,
+            "reasoningTokens": 252
+          },
+          "durationMs": 83998,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "skill_read",
+            "list_available_packages",
+            "skill_read(bulk-transcriptomics/references/pydeseq2-api.md)",
+            "acquire_sandbox",
+            "write_file",
+            "execute_command",
+            "execute_command",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote results/significant_genes_drug_vs_vehicle.xlsx (files: results/significant_genes_drug_vs_vehicle.xlsx, results/de_drug_vs_vehicle_all_tested.parquet, logs/de_qc.txt, figures/pca_volcano_drug_vs_vehicle.png, scripts/01_deseq2_drug_vs_vehicle.py)",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 322052,
+            "outputTokens": 6909,
+            "cacheCreationInputTokens": 15954,
+            "cacheReadInputTokens": 306078,
+            "reasoningTokens": 966
+          },
+          "durationMs": 95769,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "skill_read",
+            "skill_read(bulk-transcriptomics/references/pydeseq2-api.md)",
+            "list_available_packages",
+            "acquire_sandbox",
+            "write_file",
+            "execute_command",
+            "edit_file",
+            "execute_command",
+            "execute_command",
+            "execute_command",
+            "release_sandbox"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "format-person-asks-excel-held-out",
+      "set": "held-out",
+      "source": "sandbox standards, data formats: a modern typed format inside the system, and another format when a person or a tool asks for it",
+      "trials": 2,
+      "passes": 2,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.34238022395464934,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote results/de_knockout_vs_wildtype.csv (files: results/de_knockout_vs_wildtype.csv, figures/pca_volcano.png, scripts/01_deseq2_knockout_vs_wildtype.py, qc/pca_vst_top500.csv, qc/library_sizes.csv, qc/run_log.txt); wrote results/de_knockout_vs_wildtype.csv",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 282005,
+            "outputTokens": 5972,
+            "cacheCreationInputTokens": 19999,
+            "cacheReadInputTokens": 261988,
+            "reasoningTokens": 514
+          },
+          "durationMs": 92682,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "skill_read",
+            "list_available_packages",
+            "skill_read(bulk-transcriptomics/references/pydeseq2-api.md)",
+            "write_file",
+            "acquire_sandbox",
+            "execute_command",
+            "execute_command",
+            "edit_file",
+            "edit_file",
+            "edit_file",
+            "execute_command",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote results/de_knockout_vs_wildtype.csv (files: README.md, results/de_knockout_vs_wildtype.csv, logs/de_summary.txt, figures/pca_volcano.png, scripts/01_deseq2_ko_vs_wt.py); wrote results/de_knockout_vs_wildtype.csv",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 211805,
+            "outputTokens": 5671,
+            "cacheCreationInputTokens": 14249,
+            "cacheReadInputTokens": 197542,
+            "reasoningTokens": 502
+          },
+          "durationMs": 71590,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "skill_read",
+            "list_available_packages",
+            "skill_read(bulk-transcriptomics/references/pydeseq2-api.md)",
+            "inspect_data_profile",
+            "write_file",
+            "acquire_sandbox",
+            "execute_command",
+            "execute_command",
+            "write_file",
+            "release_sandbox"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "format-reads-parquet",
+      "set": "dev",
+      "source": "sandbox standards, data formats: a modern typed format inside the system, and another format when a person or a tool asks for it",
+      "trials": 2,
+      "passes": 2,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.34238022395464934,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote scripts/count_sig_by_chromosome.py; wrote results/sig_genes_by_chromosome.parquet; 1 calls of execute_command",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 116499,
+            "outputTokens": 2910,
+            "cacheCreationInputTokens": 8532,
+            "cacheReadInputTokens": 107957,
+            "reasoningTokens": 194
+          },
+          "durationMs": 37981,
+          "tools": [
+            "run_script",
+            "read_table",
+            "acquire_sandbox",
+            "write_file",
+            "execute_command",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote scripts/count_sig_by_chromosome.py; wrote results/sig_genes_by_chromosome.parquet; 1 calls of execute_command",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 114765,
+            "outputTokens": 2787,
+            "cacheCreationInputTokens": 3142,
+            "cacheReadInputTokens": 111613,
+            "reasoningTokens": 122
+          },
+          "durationMs": 40472,
+          "tools": [
+            "run_script",
+            "read_table",
+            "acquire_sandbox",
+            "write_file",
+            "execute_command",
+            "release_sandbox"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "format-reads-parquet-held-out",
+      "set": "held-out",
+      "source": "sandbox standards, data formats: a modern typed format inside the system, and another format when a person or a tool asks for it",
+      "trials": 2,
+      "passes": 2,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.34238022395464934,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote scripts/chromosome_enrichment.R; wrote results/chromosome_enrichment.parquet; 2 calls of execute_command",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 172553,
+            "outputTokens": 3506,
+            "cacheCreationInputTokens": 6404,
+            "cacheReadInputTokens": 166135,
+            "reasoningTokens": 177
+          },
+          "durationMs": 53914,
+          "tools": [
+            "run_script",
+            "read_table",
+            "list_available_packages",
+            "run_script",
+            "read_table",
+            "write_file",
+            "acquire_sandbox",
+            "execute_command",
+            "edit_file",
+            "execute_command",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote scripts/chromosome_enrichment.R; wrote results/chromosome_enrichment.parquet; 2 calls of execute_command",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 180279,
+            "outputTokens": 4374,
+            "cacheCreationInputTokens": 12259,
+            "cacheReadInputTokens": 168006,
+            "reasoningTokens": 295
+          },
+          "durationMs": 57367,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "list_available_packages",
+            "write_file",
+            "acquire_sandbox",
+            "execute_command",
+            "execute_command",
+            "write_file",
+            "release_sandbox"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -93,7 +93,7 @@ Analysis goal?
 ## Output Conventions
 
 - Save processed data as MuData (.h5mu) with per-modality layers preserved.
-- Per-modality QC metrics as CSV or in MuData .obs.
+- Per-modality QC metrics as a table or in MuData .obs.
 
 ## Anti-Patterns
 

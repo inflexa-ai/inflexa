@@ -127,10 +127,14 @@ your working directory after your work, thus write no summary of the step.
 
 ## Data Formats
 
-Give each output the format that makes logical and scientific sense to a
-bioinformatician or a biologist who opens it, and to the agent of a later step
-that reads it. A reader must understand each file without the script that made
-it.
+Write data as Parquet for a table and as \`.h5ad\` for an annotated matrix. These
+formats keep the types and the exact values, Python and R both read them, and a
+large table loads many times faster than text.
+
+Write another format when the request or the next tool asks for it, and CSV for
+a small table that only a person opens. Write no CSV copy of a Parquet table: an
+agent converts it when a person asks. A figure and a report keep their own
+formats. A reader must understand each file without the script that made it.
 
 ## Findings
 
