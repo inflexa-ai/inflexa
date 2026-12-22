@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { closeSync, fsyncSync, openSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { randomUUIDv7 } from "bun";
 import { Result, ok, err } from "neverthrow";
@@ -7,6 +7,7 @@ import type { DbError } from "./errors.ts";
 import type { Migration } from "./util.ts";
 import { acquireInstanceLock, instanceLockHolder, releaseInstanceLock } from "../lib/lock.ts";
 import { printable } from "../lib/env.ts";
+import { syncFolder } from "../lib/fs.ts";
 import { getLogger } from "../lib/log.ts";
 import { canonicalPath, isRootPath, parentPathOf, pathBaseName, pathFormOf } from "../lib/paths.ts";
 import { projectNameFromFolder } from "../lib/project_name.ts";
@@ -1147,19 +1148,6 @@ function copyBeforeMigration(db: Database, opts: MigrateOpts): Result<void, DbEr
                 "Free that space, then start inflexa again",
             cause,
         });
-    }
-}
-
-/** Writes the entries of the folder `dir` to the disk, thus a rename in it outlives a power loss. It throws when the folder does not open or does not sync. */
-function syncFolder(dir: string): void {
-    // Windows gives no sync of a folder handle: `fsyncSync` calls `FlushFileBuffers`, which needs write access, and the
-    // folder opens for read only, thus the sync fails with EPERM.
-    if (process.platform === "win32") return;
-    const fd = openSync(dir, "r");
-    try {
-        fsyncSync(fd);
-    } finally {
-        closeSync(fd);
     }
 }
 

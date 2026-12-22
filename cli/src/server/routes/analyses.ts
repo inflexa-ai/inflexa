@@ -57,6 +57,7 @@ import type { HarnessRuntime } from "../../modules/harness/runtime.ts";
 import { removeAnalysisFarm } from "../../modules/libs/composition.ts";
 import { DEFAULT_JOIN_CHECK_OPTS, folderOnOtherFileSystem, lockProjectOfAnalysis, type JoinCheckOpts } from "../../modules/project/project.ts";
 import { exportAnalysisProvenance } from "../../modules/prov/export.ts";
+import { damagedKeyMessage, loadPublicKey } from "../../modules/prov/signing.ts";
 import { flushProvenanceAsync } from "../../modules/prov/prov.ts";
 import { env } from "../../lib/env.ts";
 import type { Analysis } from "../../types/analysis.ts";
@@ -746,7 +747,11 @@ async function analysisDetail<R extends PoolRuntime>(
  * - The flush precedes the export because the serializer reads the stored chain, not the memory of the
  *   recorder, and a delete right after work in the analysis is when the tail is still unwritten.
  *
- * A failed flush or export is stepped over: the user asked to delete the analysis, not to export
+ * A damaged signing key refuses a delete that must export, before any step runs. The row holds the only copy
+ * of the signed history, and no signed export can leave with that key: the person repairs the key, or
+ * deletes the files too.
+ *
+ * Each other failed flush or export is stepped over: the user asked to delete the analysis, not to export
  * provenance. A failed disposal or purge stops with the row intact, and the message says that nothing
  * was lost, because a new delete archives an already-moved folder as `absent` and the purge is idempotent.
  */
@@ -760,6 +765,14 @@ async function deleteLadder<R extends PoolRuntime>(
 ): Promise<Response> {
     let exportOutcome: DeleteExportOutcome = "none";
     if (mode === "keep" && exportFormat !== "none" && (await opts.hasWorkspaceOnDisk(a))) {
+        const key = await loadPublicKey();
+        if (key.isErr()) {
+            return apiError(
+                c,
+                "conflict",
+                `The analysis was NOT deleted, because its provenance cannot be exported. ${damagedKeyMessage(key.error)} To delete the analysis anyway, delete its files too.`,
+            );
+        }
         const flushed = await opts.flushProvenance();
         const exported = await opts.exportProvenance(a, exportFormat === "prov-json" ? "json" : "provn");
         exportOutcome = !exported ? "failed" : flushed ? "written" : "written_unflushed";

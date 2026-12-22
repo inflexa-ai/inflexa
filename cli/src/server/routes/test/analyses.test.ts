@@ -18,6 +18,7 @@ import { asStr256 } from "../../../lib/types.ts";
 import { defaultOutputSubdir, disposeWorkspace, type WorkspaceDisposal, type WorkspaceError } from "../../../modules/analysis/output.ts";
 import { lockProjects } from "../../../modules/project/project.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
+import { loadOrGenerateKeypair, resetSigningForTests } from "../../../modules/prov/signing.ts";
 import type { Analysis } from "../../../types/analysis.ts";
 import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { stringContaining } from "../../../test_support/matchers.ts";
@@ -1050,6 +1051,65 @@ describe("DELETE {A} — the ordered delete", () => {
         const body = await jsonBody(appWith(readyBoot, noFolder.opts).request(`/api/v1/analyses/${b.id}?export=prov-json`, { method: "DELETE" }));
         expect(body).toHaveProperty("export", "none");
         expect(noFolder.steps[0]).toBe("dispose:archive");
+    });
+
+    describe("with a damaged signing key", () => {
+        let key: string;
+
+        beforeEach(() => {
+            key = join(tmp(), "prov_key.json");
+            resetSigningForTests(key);
+        });
+        afterEach(() => resetSigningForTests(null));
+
+        /** An analysis with a real workspace folder, and a delete that would really archive it. */
+        async function onDisk(): Promise<{ analysis: Analysis; folder: string; opts: AnalysisRouteOpts<PoolRuntime>; steps: string[] }> {
+            const dir = tmp();
+            const analysis = await seedAnalysis(dir);
+            const folder = join(dir, defaultOutputSubdir(analysis.slug));
+            mkdirSync(folder, { recursive: true });
+            const l = ladder();
+            const opts = { ...l.opts, hasWorkspaceOnDisk: DEFAULT_ANALYSIS_ROUTE_OPTS.hasWorkspaceOnDisk, disposeWorkspace };
+            return { analysis, folder, opts, steps: l.steps };
+        }
+
+        test.each(["prov-json", "prov-n"])("a delete that keeps the files and exports %s refuses, and the row and the folder stay", async (format) => {
+            writeFileSync(key, "not json");
+            const { analysis, folder, opts, steps } = await onDisk();
+
+            const response = await appWith(readyBoot, opts).request(`/api/v1/analyses/${analysis.id}?workspace=keep&export=${format}`, { method: "DELETE" });
+
+            expect(response.status).toBe(409);
+            const { message } = await errorBody(response);
+            expect(message).toContain("The analysis was NOT deleted");
+            expect(message).toContain(`${key} is damaged`);
+            expect(message).toEndWith("To delete the analysis anyway, delete its files too.");
+            expect(getAnalysis(analysis.id)._unsafeUnwrap()).not.toBeNull();
+            expect(existsSync(folder)).toBe(true);
+            expect(steps).toEqual([]);
+        });
+
+        test("a delete with no export continues", async () => {
+            writeFileSync(key, "not json");
+            const { analysis, folder, opts } = await onDisk();
+
+            const response = await appWith(readyBoot, opts).request(`/api/v1/analyses/${analysis.id}?workspace=keep&export=none`, { method: "DELETE" });
+
+            expect(response.status).toBe(200);
+            expect(getAnalysis(analysis.id)._unsafeUnwrap()).toBeNull();
+            expect(existsSync(folder)).toBe(false);
+        });
+
+        test("a good key in memory lets the delete export and continue", async () => {
+            (await loadOrGenerateKeypair())._unsafeUnwrap();
+            writeFileSync(key, "not json");
+            const { analysis, opts, steps } = await onDisk();
+
+            const response = await appWith(readyBoot, opts).request(`/api/v1/analyses/${analysis.id}?workspace=keep&export=prov-json`, { method: "DELETE" });
+
+            expect(response.status).toBe(200);
+            expect(steps).toEqual(["flush", "export:json", "purge", "delete-row", "remove-farm"]);
+        });
     });
 
     test("a failed purge keeps the row, and the message names the archive path", async () => {

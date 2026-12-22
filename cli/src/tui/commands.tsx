@@ -1505,7 +1505,7 @@ export const DEFAULT_ANALYSIS_DELETE_OPTS: AnalysisDeleteOpts = {
  * folder, the disposal of the folder, the purge of the stored conversations and run history, and only
  * then the row. A failed disposal or purge leaves the analysis in place, and its message says so.
  *
- * A failed export does not stop the delete: the user asked to delete the analysis, not to export
+ * A damaged signing key refuses a delete that keeps the files. Each other failed export does not stop the delete: the user asked to delete the analysis, not to export
  * provenance. The fact rides the outcome notice of the delete, because the toast channel replaces what is
  * showing with the next arrival.
  */

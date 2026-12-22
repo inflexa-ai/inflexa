@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyProvEvent, auditProvPhi, PROV_UNIFY_OPTIONS } from "@inflexa-ai/prov-kernel";
@@ -7,10 +7,12 @@ import { Hono } from "hono";
 import { z } from "zod";
 
 import { insertAnchor, updateAnalysisProvenance } from "../../../db/primary_mutation.ts";
+import { Bus } from "../../../lib/bus.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { defaultOutputSubdir, invalidateWorkspaceRoot } from "../../../modules/analysis/output.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import { provModel, provSubject } from "../../../modules/prov/document.ts";
+import { flushProvenanceAsync, initProvenanceRecording, resetProvenanceRecorderForTests } from "../../../modules/prov/prov.ts";
 import { loadOrGenerateKeypair, resetSigningForTests } from "../../../modules/prov/signing.ts";
 import { verifyExportFile } from "../../../modules/prov/verify_file.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
@@ -22,7 +24,7 @@ import { provenanceRoutes } from "../provenance.ts";
 import { parsedJson } from "../../../test_support/json.ts";
 
 // The routes alone, mounted at their path with no bearer check and no analysis guard: `app.test.ts`
-// covers those. The recorder has no subscriber in this process, thus the flush before each read is a
+// covers those. Except where a test emits an event, the recorder holds no append, thus the flush before each read is a
 // no-op and the stored column is what the routes read. A test that computes on a body parses the fields that it reads.
 const treeLineage = z.looseObject({ format: z.literal("tree"), text: z.string() });
 const jsonLineage = z.looseObject({ format: z.literal("json"), lineage: z.looseObject({ nodes: z.record(z.string(), z.looseObject({ kind: z.string() })) }) });
@@ -137,6 +139,22 @@ describe("POST {A}/provenance/export", () => {
         expect(await verifyExportFile(output)).toEqual({ status: "valid" });
     });
 
+    test("a damaged signing key refuses the export, writes nothing, and names the file and the remedy", async () => {
+        const key = join(home, "prov_key.json");
+        writeFileSync(key, "not json");
+        const output = join(home, "refused.json");
+
+        const response = await post("export", { format: "prov-json", output });
+
+        expect(response.status).toBe(500);
+        const { message } = z.object({ message: z.string() }).parse(await response.json());
+        expect(message).toStartWith("Signing failed (keypair_corrupt) — provenance is never exported unsigned.");
+        expect(message).toContain(`${key} is damaged`);
+        expect(message).toContain("Restore the file from a backup");
+        expect(existsSync(output)).toBe(false);
+        expect(readFileSync(key, "utf8")).toBe("not json");
+    });
+
     test("an unknown format, relative `output`, or invalid deidentify options is 400 `validation_error`", async () => {
         for (const body of [
             { format: "xml" },
@@ -173,6 +191,42 @@ describe("GET {A}/provenance/verify", () => {
         (await loadOrGenerateKeypair())._unsafeUnwrap();
         // The placeholder chain hash cannot match the bytes, which is the verdict a changed document gets.
         expect(await jsonBody(get("verify"))).toHaveProperty("status", "tampered");
+    });
+
+    test("a damaged key gives `verify-error` with the file and the remedy, for each state of the chain", async () => {
+        const key = join(home, "prov_key.json");
+        writeFileSync(key, "not json");
+        const verdict = z.object({ status: z.literal("verify-error"), detail: z.string() });
+
+        expect(verdict.parse(await jsonBody(get("verify"))).detail).toContain(`${key} is damaged`);
+        storeLineageDocument();
+        expect(verdict.parse(await jsonBody(get("verify"))).detail).toContain(`${key} is damaged`);
+        expect(readFileSync(key, "utf8")).toBe("not json");
+    });
+
+    test("a verification after the repair of a damaged key saves the held history first", async () => {
+        const key = join(home, "prov_key.json");
+        (await loadOrGenerateKeypair())._unsafeUnwrap();
+        const good = readFileSync(key, "utf8");
+        resetSigningForTests(key);
+        writeFileSync(key, "not json");
+        initProvenanceRecording();
+        try {
+            Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: ANALYSIS.id, actor: { kind: "anonymous" } });
+            await flushProvenanceAsync();
+            writeFileSync(key, good);
+
+            expect(await jsonBody(get("verify"))).toEqual({ status: "valid" });
+        } finally {
+            resetProvenanceRecorderForTests();
+        }
+    });
+
+    test("an absent key gives `no-key`, and the check makes no key", async () => {
+        storeLineageDocument();
+
+        expect(await jsonBody(get("verify"))).toEqual({ status: "no-key" });
+        expect(existsSync(join(home, "prov_key.json"))).toBe(false);
     });
 });
 
