@@ -123,7 +123,7 @@ function portWith(over: Partial<ProjectDownloads> = {}, limits: { maxFileBytes?:
             const placed = files.map((file): CompletedPlace => {
                 const path = `downloads/${file.path}`;
                 hosted.set(path, Buffer.alloc(file.sizeBytes));
-                return { kind: "placed", indexRootId: ROOT, path };
+                return { kind: "placed", indexRootId: ROOT, path, version: versions.get(path) ?? "1" };
             });
             return okAsync(placed);
         },
@@ -196,8 +196,9 @@ function tarOf(files: Record<string, string>): Buffer {
 describe("a file by URL", () => {
     const url = "https://ftp.ensembl.org/pub/x.fa.gz";
 
-    test("lands at its host and path, and the host, the ledger, and the lineage get its hash and its source", async () => {
+    test("lands at its host and path, the host gets its hash, and the lineage names the version of the host and the source", async () => {
         serve("ftp.ensembl.org/pub/x.fa.gz", "ACGT");
+        versions.set("downloads/ftp.ensembl.org/pub/x.fa.gz", '"etag-7"');
         const { ask, result } = await run(urls(url));
 
         expect(ask).toBeUndefined();
@@ -212,7 +213,7 @@ describe("a file by URL", () => {
                 files: [
                     {
                         path: "/project/s1/downloads/ftp.ensembl.org/pub/x.fa.gz",
-                        hash: `sha256:${sha256("ACGT")}`,
+                        hash: 'version:"etag-7"',
                         size: 4,
                         source: { kind: "url", url },
                     },

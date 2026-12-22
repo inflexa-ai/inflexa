@@ -177,7 +177,7 @@ export type SessionProvenanceEvent =
           /**
            * One script of `run_script` that read or wrote a file. The script, each file that it read, and each
            * file that it derived carry the hash of their exact bytes, thus a derived file chains to the files
-           * that made it. The harness emits it from the fold of the call record, thus a replay emits it again
+           * that made it. A read of a file of the project carries its version (`version:{version}`). The harness emits it from the fold of the call record, thus a replay emits it again
            * with the same values.
            */
           type: "run-script";
@@ -199,8 +199,8 @@ export type SessionProvenanceEvent =
       }
     | {
           /**
-           * One download into the project. Each file carries the hash of its exact bytes and its source, thus a step that
-           * reads the file chains to the download and the source. The tool emits it after the files are files of the
+           * One download into the project. Each file carries its version as its hash (`version:{version}`) and its source,
+           * thus a step or a script that reads the file chains to the download and the source. The tool emits it after the files are files of the
            * project, and a replay of the call emits it again with the same values.
            */
           type: "download";

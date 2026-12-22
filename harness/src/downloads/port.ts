@@ -24,11 +24,13 @@ export type CompletedFile = {
 /**
  * Where an agent reads a completed file, or why no agent can read it.
  *
+ * - `placed`: `version` is the version that `HostFiles` gives for the file, thus the lineage names a download and each
+ *   later read of its file as one entity.
  * - `left_out`: a rule of the host leaves the file out, thus a new download changes nothing.
  * - `failed`: the host did not publish the file, and a new download can.
  */
 export type CompletedPlace =
-    | { readonly kind: "placed"; readonly indexRootId: string; readonly path: string }
+    | { readonly kind: "placed"; readonly indexRootId: string; readonly path: string; readonly version: string }
     | { readonly kind: "left_out" | "failed"; readonly reason: string };
 
 /** The download folder of a project, which the host gives, and the notice that files are complete. The host makes them files of the project. */

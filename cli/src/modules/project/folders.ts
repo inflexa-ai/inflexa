@@ -212,7 +212,7 @@ async function itemOfDownloads(projectId: ProjectId, path: string): Promise<Resu
 }
 
 function placeOf(sourceId: string, outcome: ArrivedOutcome): CompletedPlace {
-    return outcome.kind === "staged" ? { kind: "placed", indexRootId: sourceId, path: outcome.rel } : outcome;
+    return outcome.kind === "staged" ? { kind: "placed", indexRootId: sourceId, path: outcome.rel, version: outcome.version } : outcome;
 }
 
 async function publishDownloads(

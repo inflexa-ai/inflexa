@@ -427,7 +427,7 @@ describe("POST /api/v1/projects/:projectId/sources/:sourceId/refresh", () => {
     test("scenario: a refresh with no sandbox image answers 409 `conflict` with the line of the gate", async () => {
         const p = project();
         const { sourceId } = addRaw(p.id, "/data/trial/a");
-        const pending: PassOutcome = { kind: "passed", report: reportOf(), pending: true };
+        const pending: PassOutcome = { kind: "passed", report: reportOf(), pending: true, retagged: false };
         const opts = { ...IDLE, work: fakeWork(undefined, pending), sandboxRefusal: () => Promise.resolve("The sandbox image is not installed.") };
 
         const response = await appWith(opts, readyBoot).request(`/api/v1/projects/${p.id}/sources/${sourceId}/refresh`, { method: "POST" });

@@ -21,7 +21,7 @@ function fakeFs(behavior: (path: string) => FileWindow): WorkspaceFilesystem {
         readAccess: refusingReadAccess,
         readFile({ path }) {
             const window = behavior(ownTarget(path).relative);
-            return okAsync<ReadFileResult>(window.kind === "ok" || window.kind === "truncated" ? { ...window, target: ownTarget(path) } : window);
+            return okAsync<ReadFileResult>(window.kind === "ok" || window.kind === "truncated" ? { ...window, target: ownTarget(path), version: "1" } : window);
         },
         list() {
             throw new Error("list: not used");
@@ -144,7 +144,7 @@ describe("createReadFileTool", () => {
             readFile({ headLines, tailLines }) {
                 seenHead = headLines;
                 seenTail = tailLines;
-                return okAsync({ kind: "ok", content: Buffer.from("a\nb\nc"), truncated: false, target: ownTarget("x.txt") });
+                return okAsync({ kind: "ok", content: Buffer.from("a\nb\nc"), truncated: false, target: ownTarget("x.txt"), version: "1" });
             },
             list() {
                 throw new Error("not used");
@@ -167,7 +167,7 @@ describe("createReadFileTool", () => {
             readAccess: refusingReadAccess,
             readFile({ tailLines }) {
                 seenTail = tailLines;
-                return okAsync({ kind: "ok", content: Buffer.from("y\nz"), truncated: false, target: ownTarget("x.txt") });
+                return okAsync({ kind: "ok", content: Buffer.from("y\nz"), truncated: false, target: ownTarget("x.txt"), version: "1" });
             },
             list() {
                 throw new Error("not used");

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { randomUUIDv7 } from "bun";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { IndexRootFacts, IndexRootProfileTrigger } from "@inflexa-ai/harness";
@@ -458,6 +458,71 @@ describe("the profile trigger of a source", () => {
         expect(triggers).toEqual([]);
     });
 
+    test("scenario: Another name of the file changes only its change time: the items get the new version, and no profile starts", async () => {
+        const work = await started();
+        const { id, dir } = folderSource();
+        (await work.pass(id, "refresh"))._unsafeUnwrap();
+        await fireTimers();
+        rows.states.set(id, "completed");
+        triggers = [];
+        facts = [];
+        linkSync(join(dir, "counts.csv"), join(tmp("inflexa-queue-other-"), "second-name.csv"));
+
+        (await work.pass(id, "chat_open"))._unsafeUnwrap();
+        (await work.pass(id, "chat_open"))._unsafeUnwrap();
+        await fireTimers();
+
+        expect(facts).toEqual([id]);
+        expect(triggers).toEqual([]);
+        expect(pending(id)).toBe(false);
+    });
+
+    test("scenario: A server that stops before the refresh: the first pass after the start refreshes the facts one time", async () => {
+        const before = await started();
+        const { id } = folderSource();
+        (await before.pass(id, "refresh"))._unsafeUnwrap();
+        await fireTimers();
+        rows.states.set(id, "completed");
+        facts = [];
+        triggers = [];
+
+        const after = await started();
+        (await after.pass(id, "chat_open"))._unsafeUnwrap();
+        await fireTimers();
+        (await after.pass(id, "chat_open"))._unsafeUnwrap();
+        await fireTimers();
+
+        expect(facts).toEqual([id]);
+        expect(triggers).toEqual([]);
+        expect(pending(id)).toBe(false);
+    });
+
+    test("a refresh of the facts that failed runs again after the next pass", async () => {
+        const work = createSourceWork(optsWith());
+        let failures = 1;
+        await work.start({
+            rows,
+            profiles: {
+                ...profiles,
+                refreshIndexRootFacts: (params) => {
+                    facts.push(params.indexRootId);
+                    return failures-- > 0 ? errAsync({ kind: "scan_failed", cause: new Error("no listing") }) : okAsync(factsOutcome);
+                },
+            },
+        });
+        const { id } = folderSource();
+        (await work.pass(id, "refresh"))._unsafeUnwrap();
+        await fireTimers();
+        rows.states.set(id, "completed");
+
+        for (let i = 0; i < 2; i++) {
+            (await work.pass(id, "chat_open"))._unsafeUnwrap();
+            await fireTimers();
+        }
+
+        expect(facts).toEqual([id, id]);
+    });
+
     test("scenario: a stop between the pass and the trigger waits for the next message or open", async () => {
         const before = await started();
         const { id, projectId } = folderSource();
@@ -642,7 +707,7 @@ describe("a download that arrives", () => {
         writeFileSync(join(dir, "downloads", "z.csv"), "gene");
         const outcome = await work.arrive(id, itemOver(projectId, dir), [{ below: "downloads/z.csv", sizeBytes: 4, sha256: sha256("gene") }]);
 
-        expect(outcome._unsafeUnwrap()).toEqual([{ kind: "staged", rel: "trial/downloads/z.csv" }]);
+        expect(outcome._unsafeUnwrap()).toMatchObject([{ kind: "staged", rel: "trial/downloads/z.csv" }]);
         const staged = join(sourcesDir, id, "files", "trial", "downloads", "z.csv");
         expect(readFileSync(staged, "utf8")).toBe("gene");
         release();

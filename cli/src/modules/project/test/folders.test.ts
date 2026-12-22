@@ -3,20 +3,36 @@ import { randomUUIDv7 } from "bun";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
-import { makeLocalAuth, type AgentSession, type CompletedFile, type ProjectDownloads } from "@inflexa-ai/harness";
+import { Readable } from "node:stream";
+import { createWorkspaceDiskFiles, makeLocalAuth, type AgentSession, type CompletedFile, type ProjectDownloads, type ProjectView } from "@inflexa-ai/harness";
+import { DownloadSourceSchema } from "@inflexa-ai/harness/downloads/source.js";
+import { reconcileManifestWithDisk } from "@inflexa-ai/harness/execution/reconcile-manifest.js";
+import { ProvenanceCollector } from "@inflexa-ai/harness/provenance/collector.js";
+import { feedExecFrame } from "@inflexa-ai/harness/provenance/exec-frame.js";
+import { createDownloadTool } from "@inflexa-ai/harness/tools/downloads/download.js";
+import { createReadAccess } from "@inflexa-ai/harness/workspace/read-access.js";
 import { okAsync } from "neverthrow";
+import { z } from "zod";
 
 import { addItems, removeItem, setCopyAnswer } from "../../../db/primary_mutation.ts";
 import { getItemOverPath, getProjectDownloads, getProjectSource, listItems } from "../../../db/primary_query.ts";
 import { asStr256 } from "../../../lib/types.ts";
+import { present } from "../../../lib/present.ts";
 import { createSourceWork, type SourceWork } from "../../../server/source_queue.ts";
+import { buildToolContext } from "../../../test_support/builders.ts";
 import { freshDb, itemsOf } from "../../../test_support/db.ts";
+import { fakeTransactionalPool } from "../../../test_support/fake_pool.ts";
+import { parsedJson } from "../../../test_support/json.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 import { memoryProfileRows, recordOf, recordsOf } from "../../../test_support/source_store.ts";
 import { realTempDir } from "../../../test_support/temp_dir.ts";
 import type { ProjectId } from "../../../types/project.ts";
 import { createAnalysis } from "../../analysis/analysis.ts";
 import { getOrCreateAnchorForCwd } from "../../anchor/anchor.ts";
+import { createBusArtifactRegistry, createSessionEmit } from "../../harness/prov_bridge.ts";
+import { walkAnalysisLineage } from "../../prov/lineage.ts";
+import { flushProvenanceAsync, initProvenanceRecording, resetProvenanceRecorderForTests, resolveAnalysisForProv } from "../../prov/prov.ts";
+import { resetSigningForTests } from "../../prov/signing.ts";
 import { DEFAULT_LINK, type LinkCall } from "../../staging/link.ts";
 import { SOURCE_RECORDS } from "../../staging/pass.ts";
 import { readProtectedFolders } from "../../staging/rules.ts";
@@ -215,7 +231,7 @@ describe("the download folder", () => {
 
         const sourceId = sourceIdOf(projectId);
         const path = "trial/downloads/example.org/data/counts.csv";
-        expect(places).toEqual([{ kind: "placed", indexRootId: sourceId, path }]);
+        expect(places).toMatchObject([{ kind: "placed", indexRootId: sourceId, path }]);
         expect(readFileSync(join(sourcesDir, sourceId, "files", path), "utf8")).toBe("gene");
         expect(recordOf(sourceId, path)?.sha256).toBe(file.sha256);
         expect(held(projectId)).toEqual([{ path: dir, entry: "trial", standing: true }]);
@@ -237,7 +253,7 @@ describe("the download folder", () => {
         const folder = await awaitOk(port.folderOf(session));
         expect(folder.hostPath).toBe(refs);
         const places = await awaitOk(port.filesComplete(session, folder, [complete(refs, "a.csv", "gene")]));
-        expect(places).toEqual([{ kind: "placed", indexRootId: sourceIdOf(projectId), path: "refs/a.csv" }]);
+        expect(places).toMatchObject([{ kind: "placed", indexRootId: sourceIdOf(projectId), path: "refs/a.csv" }]);
         expect(await awaitOk(changeDownloadFolder(projectId, refs))).toEqual({ path: refs, addedTo: null });
     });
 
@@ -413,4 +429,114 @@ describe("the copy question of a project", () => {
         expect(existsSync(join(dir, "downloads", "a.csv"))).toBe(true);
         expect(mounted(projectId)).toEqual([]);
     });
+});
+
+/** The Postgres of the harness in memory: the ledger keeps the rows of the downloads, and each other read gives none. */
+function memoryLedger(): ReturnType<typeof fakeTransactionalPool> {
+    const cells = z.array(z.array(z.union([z.string(), z.number()])));
+    let ledger: readonly object[] = [];
+    return fakeTransactionalPool(({ text, values }) => {
+        if (text.includes("INSERT INTO cortex_downloads")) {
+            const [roots = [], paths = [], versions = [], sizes = [], , , , sources = []] = cells.parse(values);
+            ledger = paths.map((path, row) => ({
+                index_root_id: roots[row],
+                path,
+                version: versions[row],
+                size_bytes: String(sizes[row]),
+                source: parsedJson(String(sources[row]), DownloadSourceSchema),
+                downloaded_at: new Date(0),
+            }));
+        }
+        return text.includes("JOIN cortex_downloads") ? ledger : [];
+    });
+}
+
+describe("the lineage of a download", () => {
+    beforeEach(() => {
+        resetProvenanceRecorderForTests();
+        resetSigningForTests(join(tmp(), "prov_key.json"));
+        initProvenanceRecording();
+    });
+
+    afterEach(() => resetSigningForTests(null));
+
+    for (const { how, link } of [
+        { how: "a link", link: DEFAULT_LINK },
+        { how: "a copy", link: noLink },
+    ]) {
+        test(`scenario: The output of a step leads to the download of the file that it read, for a file staged as ${how}`, async () => {
+            const url = "https://ftp.ensembl.org/pub/counts.csv";
+            const work = await startedWork(link);
+            const { analysisId, projectId, session } = await trial();
+            setCopyAnswer(projectId, true)._unsafeUnwrap();
+            const tree = tmp();
+            const resolveWorkspaceRoot = (): Promise<string> => Promise.resolve(tree);
+            const viewNow = (): ProjectView => {
+                const sourceId = getProjectSource(projectId)._unsafeUnwrap()?.source.id;
+                const indexRoots =
+                    sourceId === undefined ? [] : [{ indexRootId: sourceId, name: "Local files", root: { hostPath: join(sourcesDir, sourceId) } }];
+                return { project: { indexRoots }, output: null, siblings: [] };
+            };
+            const resolveProjectView = (): Promise<ProjectView> => Promise.resolve(viewNow());
+            const readAccess = createReadAccess({ files: createWorkspaceDiskFiles({ resolveWorkspaceRoot, resolveProjectView }), resolveProjectView });
+            const pool = memoryLedger();
+            const tool = createDownloadTool({
+                options: { port: portOf(work) },
+                pool,
+                resolveProjectView,
+                readAccess,
+                githubToken: () => Promise.resolve(undefined),
+                provenance: { emitSessionEvent: createSessionEmit(() => "anthropic/chat-model") },
+                network: {
+                    resolveHost: () => Promise.resolve([{ address: "93.184.216.34", family: 4 }]),
+                    request: () => Promise.resolve({ status: 200, headers: {}, body: Readable.from([Buffer.from("gene")]) }),
+                    pause: () => Promise.resolve(),
+                },
+            });
+            const { downloads } = (await tool.execute({ source: { kind: "urls", urls: [url] } }, buildToolContext(session)))._unsafeUnwrap();
+            const downloaded = present(present(downloads[0]).path);
+
+            const step = { runId: "run-1", stepId: "qc" };
+            const output = `runs/${step.runId}/${step.stepId}/output/qc.csv`;
+            mkdirSync(dirname(join(tree, output)), { recursive: true });
+            writeFileSync(join(tree, output), "ok");
+            const collector = new ProvenanceCollector(step);
+            feedExecFrame({
+                collector,
+                mountRoot: `/${analysisId}`,
+                command: ["python3", "qc.py"],
+                exitCode: 0,
+                durationMs: 1,
+                provenance: {
+                    disabled: false,
+                    reads: [{ path: downloaded, layers: ["python"] }],
+                    writes: [{ path: `/${analysisId}/${output}`, layers: ["inotify"] }],
+                    deletes: [],
+                },
+            });
+            const { manifest } = await reconcileManifestWithDisk({
+                workspaceRoot: tree,
+                resourceId: analysisId,
+                ...step,
+                agentId: "qc-agent",
+                manifest: [{ ...step, path: "output/qc.csv", type: "output", size: 2 }],
+                collector,
+                beyond: { pool, view: viewNow(), readAccess, session, resolveWorkspaceRoot, startedAtFsMs: Date.now() },
+            });
+            await awaitOk(
+                createBusArtifactRegistry("anthropic/step-model").register({ resourceId: analysisId, ...step, artifacts: manifest, collector }, session),
+            );
+            await flushProvenanceAsync();
+
+            const analysis = resolveAnalysisForProv(analysisId)._unsafeUnwrap();
+            const view = walkAnalysisLineage(analysis, output, { forward: false, format: "json" })._unsafeUnwrap();
+            if (view.format !== "json") throw new Error("the walk gave no graph");
+            const { nodes, edges } = view.lineage;
+            const read = Object.entries(nodes).flatMap(([qn, node]) => (node.kind === "file" && node.path === downloaded ? [qn] : []));
+            expect(read).toHaveLength(1);
+            const edgesOfRead = edges.filter(({ from }) => from === read[0]);
+            expect(edgesOfRead.map(({ kind }) => kind).sort()).toEqual(["wasDerivedFrom", "wasGeneratedBy"]);
+            expect(edgesOfRead.map(({ to }) => nodes[to])).toContainEqual({ kind: "download_source", label: url });
+        });
+    }
 });

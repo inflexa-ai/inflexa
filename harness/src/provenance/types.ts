@@ -72,6 +72,14 @@ export type Producer = z.infer<typeof ProducerSchema>;
 export const InputSourceSchema = z.enum(["input", "project", "artifact", "own"]);
 export type InputSource = z.infer<typeof InputSourceSchema>;
 
+/**
+ * The hash of a file of the project in each record of the lineage. A download, a read of a step, and a read of a script
+ * use it, because an entity of the lineage is a path and a hash.
+ */
+export function projectFileHash(version: string): string {
+    return `version:${version}`;
+}
+
 /** A single input reference in a lineage chain. */
 export const InputRefSchema = z.object({
     /**

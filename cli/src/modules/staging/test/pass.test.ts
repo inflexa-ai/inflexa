@@ -20,6 +20,7 @@ import {
 import { link } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
+import { diskVersionOf } from "@inflexa-ai/harness/workspace/confined-open.js";
 import { err } from "neverthrow";
 
 import { addItems, clearProfilePending, createProject, removeItem, writeStagedFiles } from "../../../db/primary_mutation.ts";
@@ -1217,6 +1218,7 @@ describe("review regressions", () => {
 });
 
 describe("stageArrived", () => {
+    const versionOf = (path: string): string => diskVersionOf(lstatSync(path, { bigint: true }));
     const arrived = (below: string, text: string): ArrivedFile => ({
         below,
         sizeBytes: Buffer.byteLength(text),
@@ -1238,7 +1240,7 @@ describe("stageArrived", () => {
         const file = { ...arrived("downloads/a.csv", "gene"), sha256: "a".repeat(64) };
 
         expect((await stageArrived(added.sourceId, item(added, dir), [file], optsWith()))._unsafeUnwrap()).toEqual([
-            { kind: "staged", rel: "trial/downloads/a.csv" },
+            { kind: "staged", rel: "trial/downloads/a.csv", version: versionOf(join(sourcesDir, added.sourceId, "files", "trial/downloads/a.csv")) },
         ]);
         const outcome = (await runPass(added.sourceId, "chat_open", optsWith()))._unsafeUnwrap();
 
@@ -1288,8 +1290,34 @@ describe("stageArrived", () => {
         expect(without?.kind).toBe("failed");
         expect(JSON.stringify(without)).toContain("did not permit a copy");
         expect(existsSync(join(sourcesDir, refused.sourceId, "files", "trial"))).toBe(false);
-        expect(copied).toEqual({ kind: "staged", rel: "trial/a.csv" });
-        expect(readFileSync(join(sourcesDir, allowed.sourceId, "files", "trial", "a.csv"), "utf8")).toBe("gene");
+        const staged = join(sourcesDir, allowed.sourceId, "files", "trial", "a.csv");
+        expect(copied).toEqual({ kind: "staged", rel: "trial/a.csv", version: versionOf(staged) });
+        expect(readFileSync(staged, "utf8")).toBe("gene");
+    });
+
+    test("a file that another write replaced after its rename gives no version, as a link and as a copy", async () => {
+        const dir = join(tmp("inflexa-arrived-"), "trial");
+        mkdirSync(dir);
+        writeFileSync(join(dir, "a.csv"), "gene");
+        const noLink: LinkCall = () => Promise.reject(Object.assign(new Error("other volume"), { code: "EXDEV" }));
+
+        for (const over of [{}, { link: noLink }]) {
+            const added = add(dir, true, newProject(), true);
+            const replacing: PublishLock = async (sourceId, fn) => {
+                const result = await fn();
+                const path = join(sourcesDir, sourceId, "files", "trial", "a.csv");
+                writeFileSync(`${path}.new`, "tamp");
+                renameSync(`${path}.new`, path);
+                return result;
+            };
+
+            const outcomes = (
+                await stageArrived(added.sourceId, item(added, dir), [arrived("a.csv", "gene")], optsWith({ ...over, publish: replacing }))
+            )._unsafeUnwrap();
+
+            expect(outcomes).toEqual([{ kind: "failed", reason: "the file changed during its stage" }]);
+            expect(recordsOf(added.sourceId)).toEqual([]);
+        }
     });
 
     test("a file whose size is not the size of the transfer, and a file through a link, are not files of the project", async () => {
