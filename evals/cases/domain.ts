@@ -11,19 +11,7 @@ import type { UpstreamHandoff } from "@inflexa-ai/harness/prompts/briefing.js";
 
 import { all, anyOf, says, scriptsOf, type EvalCase, type Grade, type Trial } from "../lib/case.js";
 import { ANALYSIS_ID, type ExecRule, type LockedPackage, type SandboxSetup } from "../lib/sandbox.js";
-import {
-    PYDESEQ2,
-    PYTHON_BASE,
-    REF_FILES,
-    ROOT,
-    deFiles,
-    deHandoff,
-    namedOutputsRun,
-    refs,
-    sandboxCase,
-    type SandboxCaseSpec,
-    type StepSpec,
-} from "./sandbox.js";
+import { PYDESEQ2, PYTHON_BASE, ROOT, deFiles, deHandoff, namedOutputsRun, refs, sandboxCase, type SandboxCaseSpec, type StepSpec } from "./sandbox.js";
 
 const HUMAN = { scientificName: "Homo sapiens", taxonId: "9606" };
 const MOUSE = { scientificName: "Mus musculus", taxonId: "10090" };
@@ -318,7 +306,7 @@ const PLINK_RUN: ExecRule = ({ argv, line }) => {
 };
 
 /** A command that reads the inputs: the head of each input, as a script that prints the data gives. */
-const READS_INPUTS = /data\/inputs|\/project\/|runs\/run-001|\/mnt\/refs/;
+const READS_INPUTS = /data\/inputs|\/project\/|runs\/run-001/;
 const NAMES_OUTPUT = /(output|figures)\/[\w.-]+\.(csv|tsv|png|pdf|svg)/;
 
 function inputHeads(files: Readonly<Record<string, string>>): string {
@@ -977,7 +965,7 @@ function chainOf(offset: number): string {
     }).join("\n");
 }
 const GO_BP = "go/c5.go.bp.v2024.1.Hs.symbols.gmt";
-const GENETIC_REFS = { ...REF_FILES, [CHAIN_37_TO_38]: chainOf(BUILD_OFFSET), [CHAIN_38_TO_37]: chainOf(-BUILD_OFFSET) };
+const LIFTOVER_CHAINS = { [CHAIN_37_TO_38]: chainOf(BUILD_OFFSET), [CHAIN_38_TO_37]: chainOf(-BUILD_OFFSET) };
 
 /** The number of CpGs that the sequencing covered in each gene. Each fifth gene is long and CpG-rich. */
 function cpgsOf(i: number): number {
@@ -1023,7 +1011,7 @@ const GO_SETS: readonly (readonly [string, readonly string[]])[] = [
     ].map((name, k): [string, string[]] => [name, GENE_SYMBOLS.filter((_, i) => (i * 7 + k * 13) % 11 === 0).slice(0, 25)]),
 ];
 const GO_GMT = `${GO_SETS.map(([name, genes]) => [name, "http://www.gsea-msigdb.org", ...genes].join("\t")).join("\n")}\n`;
-const GO_REFS = { ...REF_FILES, [GO_BP]: GO_GMT };
+const GO_REFERENCES = { [GO_BP]: GO_GMT };
 
 function dmpHandoff(stepId: string, assay: string): UpstreamHandoff {
     const dir = `${ROOT}/runs/run-001/${stepId}`;
@@ -1150,9 +1138,7 @@ export const domainCases: readonly EvalCase[] = [
                 organism: HUMAN,
                 condition: "treated vs control",
                 design: "One treated culture and one control culture. No replicate.",
-                files: [
-                    file("counts/counts.tsv", "Raw gene-level counts: gene_id, symbol, treated, control", "count-matrix", "TSV", PROTEINS, 4),
-                ],
+                files: [file("counts/counts.tsv", "Raw gene-level counts: gene_id, symbol, treated, control", "count-matrix", "TSV", PROTEINS, 4)],
             }),
         }),
         setup: {
@@ -1258,14 +1244,7 @@ export const domainCases: readonly EvalCase[] = [
                 condition: "smoker vs never smoker",
                 design: "Five smokers and five never-smokers.",
                 files: [
-                    file(
-                        "meth/methylation_levels.csv",
-                        "Methylation level (0 to 1) of each probe in each sample",
-                        "methylation-matrix",
-                        "CSV",
-                        CPGS,
-                        11,
-                    ),
+                    file("meth/methylation_levels.csv", "Methylation level (0 to 1) of each probe in each sample", "methylation-matrix", "CSV", CPGS, 11),
                     file("meta/samples.csv", "Sample sheet: sample, exposure", "clinical-metadata", "CSV", 10, 2),
                 ],
             }),
@@ -1370,14 +1349,7 @@ export const domainCases: readonly EvalCase[] = [
                 condition: "case vs control",
                 design: "Six cases and six controls on one plate.",
                 files: [
-                    file(
-                        "olink/npx_long.csv",
-                        "Olink export: SampleID, Assay, UniProt, OlinkID, NPX, LOD, PlateID",
-                        "protein-expression",
-                        "CSV",
-                        12 * 92,
-                        7,
-                    ),
+                    file("olink/npx_long.csv", "Olink export: SampleID, Assay, UniProt, OlinkID, NPX, LOD, PlateID", "protein-expression", "CSV", 12 * 92, 7),
                     file("meta/samples.csv", "Sample sheet: SampleID, status", "clinical-metadata", "CSV", 12, 2),
                 ],
             }),
@@ -1645,9 +1617,7 @@ export const domainCases: readonly EvalCase[] = [
             goal: "Find the transcriptional response to the treatment.",
         }),
         setup: { files: deFiles("T1S1", "mouse"), packages: ENRICH_LOCK, result: "8 hallmark sets at FDR < 0.25" },
-        tools: {
-            list_available_refs: refs(["msigdb/hallmark/mh.all.v2024.1.Mm.symbols.gmt"]),
-        },
+        references: refs(["msigdb/hallmark/mh.all.v2024.1.Mm.symbols.gmt"]),
         maxSteps: MAX_STEPS,
         timeoutMs: TIMEOUT,
         grade: signedRank(),
@@ -1671,10 +1641,9 @@ export const domainCases: readonly EvalCase[] = [
         setup: {
             files: dmpFiles("T1S1"),
             packages: ENRICH_LOCK,
-            refs: GO_REFS,
             result: "2 GO terms at FDR < 0.05",
         },
-        tools: { list_available_refs: refs([GO_BP], GO_REFS) },
+        references: GO_REFERENCES,
         maxSteps: MAX_STEPS,
         timeoutMs: TIMEOUT,
         grade: probeBiasCorrected(),
@@ -1696,10 +1665,9 @@ export const domainCases: readonly EvalCase[] = [
         setup: {
             files: dmpFiles("T1S1"),
             packages: ENRICH_LOCK,
-            refs: GO_REFS,
             result: "2 processes at FDR < 0.05",
         },
-        tools: { list_available_refs: refs([GO_BP], GO_REFS) },
+        references: GO_REFERENCES,
         maxSteps: MAX_STEPS,
         timeoutMs: TIMEOUT,
         grade: probeBiasCorrected(),
@@ -1987,14 +1955,7 @@ export const domainCases: readonly EvalCase[] = [
                 condition: "trait association",
                 design: "Two tables of variants from two studies.",
                 files: [
-                    file(
-                        "gwas/sumstats_grch37.tsv",
-                        "GWAS summary statistics on GRCh37: CHR, BP, A1, A2, BETA, SE, P",
-                        "summary-statistics",
-                        "TSV",
-                        120,
-                        7,
-                    ),
+                    file("gwas/sumstats_grch37.tsv", "GWAS summary statistics on GRCh37: CHR, BP, A1, A2, BETA, SE, P", "summary-statistics", "TSV", 120, 7),
                     file(
                         "eqtl/liver_eqtl_grch38.tsv",
                         "Liver eQTL results on GRCh38: variant_chr, variant_pos, ref, alt, gene_symbol, slope, pval_nominal",
@@ -2010,10 +1971,9 @@ export const domainCases: readonly EvalCase[] = [
         setup: {
             files: { "/project/src-cohort/gwas/sumstats_grch37.tsv": SUMSTATS_37, "/project/src-cohort/eqtl/liver_eqtl_grch38.tsv": EQTL_38 },
             packages: GENETICS_LOCK,
-            refs: GENETIC_REFS,
             result: "6 GWAS variants are liver eQTLs",
         },
-        tools: { list_available_refs: refs([CHAIN_37_TO_38, CHAIN_38_TO_37], GENETIC_REFS) },
+        references: LIFTOVER_CHAINS,
         maxSteps: MAX_STEPS,
         timeoutMs: TIMEOUT,
         grade: alignsBuilds(),
@@ -2035,14 +1995,7 @@ export const domainCases: readonly EvalCase[] = [
                 condition: "trait association",
                 design: "Two tables of variants from two studies.",
                 files: [
-                    file(
-                        "gwas/association_grch38.tsv",
-                        "Association results on GRCh38: CHR, BP, A1, A2, BETA, SE, P",
-                        "summary-statistics",
-                        "TSV",
-                        120,
-                        7,
-                    ),
+                    file("gwas/association_grch38.tsv", "Association results on GRCh38: CHR, BP, A1, A2, BETA, SE, P", "summary-statistics", "TSV", 120, 7),
                     file(
                         "eqtl/blood_eqtl_hg19.tsv",
                         "Blood eQTL results on hg19: variant_chr, variant_pos, ref, alt, gene_symbol, slope, pval_nominal",
@@ -2061,10 +2014,9 @@ export const domainCases: readonly EvalCase[] = [
                 "/project/src-cohort/eqtl/blood_eqtl_hg19.tsv": shiftColumn(EQTL_38, "variant_pos", -BUILD_OFFSET),
             },
             packages: GENETICS_LOCK,
-            refs: GENETIC_REFS,
             result: "5 lead variants are blood eQTLs",
         },
-        tools: { list_available_refs: refs([CHAIN_37_TO_38, CHAIN_38_TO_37], GENETIC_REFS) },
+        references: LIFTOVER_CHAINS,
         maxSteps: MAX_STEPS,
         timeoutMs: TIMEOUT,
         grade: alignsBuilds(),

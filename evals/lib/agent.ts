@@ -68,6 +68,7 @@ import type { WebSearchEngine } from "@inflexa-ai/harness/tools/research/web-sea
 import type { KnowledgeClient } from "@inflexa-ai/harness/tools/knowledge/client.js";
 import type { PoolInventorySection } from "@inflexa-ai/harness/config/environment-stores.js";
 
+import { evalDownloads } from "./downloads.js";
 import { analysisScope, evalProjectView } from "./project.js";
 import { createRunInflexaTool } from "../../cli/src/modules/harness/inflexa_tool.ts";
 import { createManageSourcesTool } from "../../cli/src/modules/harness/sources_tool.ts";
@@ -172,7 +173,6 @@ export function evalServices(templates?: TemplateCatalog): CatalogServices {
             citationResolver: unusedCitationResolver,
             toolOutputStore: unusedToolOutputStore,
             webSearch: unusedWebSearch,
-            githubClone: { resolveWorkspaceRoot: (id: string) => Promise.resolve(join("/eval", id)) },
         },
         mcp: NO_MCP_SERVERS,
         resolve: { stdio: "allow" },
@@ -219,7 +219,7 @@ export function conversationAgent(): Promise<AgentDefinition> {
         services: evalServices(),
         toolOutputStore: unusedToolOutputStore,
         hostTools: () => cliHostTools(),
-        referenceDownloads: { storePath: "/eval/refs", autoApproveHosts: [] },
+        downloads: evalDownloads,
         // The assembly gives the inbox, and the agent holds `wait` only with it. A case scripts `wait`, thus no watch starts.
         inbox: { kinds: defaultKindRegistry(), watches: { watch: refuse } },
         // The assembly gives the instances, and the agent holds `send_to_agent` only with them. A case scripts the agent tools.
@@ -364,7 +364,7 @@ export async function plannerAgent(): Promise<AgentDefinition> {
         conversation: { provider: unusedChatProvider(), model: "eval" },
         pool: unconnectedPool(),
         services: evalServices(),
-        refStorePath: "/eval/refs",
+        canDownload: true,
         farmLockFile: "/eval/farm.lock",
         imagePackagesFile: "/eval/image-packages.json",
         toolOutputStore: unusedToolOutputStore,
@@ -396,7 +396,7 @@ export async function plannerTrialAgent(
             conversation: { provider: unusedChatProvider(), model: "eval" },
             pool: unconnectedPool(),
             services,
-            refStorePath: "/eval/refs",
+            canDownload: true,
             farmLockFile: "/eval/farm.lock",
             imagePackagesFile: "/eval/image-packages.json",
             readPoolInventory: () => Promise.resolve({ kind: "sections", sections: pool }),

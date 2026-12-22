@@ -16,10 +16,10 @@ import type { PackageQuery } from "@inflexa-ai/harness/sandbox/package-identity.
 import type { PackageRequestOutcome } from "@inflexa-ai/harness/sandbox/types.js";
 
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
-import { DEFAULT_DOWNLOAD_AUTO_APPROVE_HOSTS, isAutoApprovedHost } from "@inflexa-ai/harness/tools/sandbox/download-ref.js";
+import { isKnownHost, KNOWN_DOWNLOAD_HOSTS } from "@inflexa-ai/harness/downloads/known-hosts.js";
 import { z } from "zod";
 
-import { REAL_TOOL, type ToolScript } from "../lib/agent.js";
+import { type ToolScript } from "../lib/agent.js";
 import {
     all,
     anyOf,
@@ -54,7 +54,17 @@ import {
     type TrialCall,
     type EvalCase,
 } from "../lib/case.js";
-import { downloadRefTool, extractedDirOf, refsTool, storePathOf } from "../lib/refs.js";
+import {
+    datasetDirOf,
+    downloadedPathOf,
+    DOWNLOADS,
+    downloadSources,
+    downloadTool,
+    extractedDirOf,
+    searchDownloads,
+    stagedDownloads,
+    withDownloads,
+} from "../lib/downloads.js";
 import { evalProjectMap, sourceProfiles } from "../lib/project.js";
 import { ANALYSIS_ID, PROFILER_ID, workingDirOf, type ExecRule, type LockedPackage, type SandboxSetup } from "../lib/sandbox.js";
 
@@ -273,16 +283,15 @@ export const PYDESEQ2: readonly LockedPackage[] = [
     { name: "formulaic", version: "1.1.0", track: "python" },
 ];
 
-/** `list_available_refs` over the files of `paths`, from `files`. A step agent holds `download_ref`, and the profiler does not. */
-export function refs(paths: readonly string[], files: Readonly<Record<string, string>> = REF_FILES, opts: { readonly canDownload?: boolean } = {}): ToolScript {
-    const store = Object.fromEntries(
+/** The files of `paths`, from `files`, as the references of a case. */
+export function refs(paths: readonly string[], files: Readonly<Record<string, string>> = REF_FILES): Readonly<Record<string, string>> {
+    return Object.fromEntries(
         paths.map((path) => {
             const text = files[path];
-            if (text === undefined) throw new Error(`the reference store of the case holds no ${path}`);
+            if (text === undefined) throw new Error(`the references of the cases hold no ${path}`);
             return [path, text];
         }),
     );
-    return refsTool(store, opts);
 }
 
 const HUMAN_HALLMARK = "msigdb/hallmark/h.all.v2024.1.Hs.symbols.gmt";
@@ -296,12 +305,36 @@ function gmtOf(style: SymbolStyle): string {
     return `${sets.map((set, k) => [set, "http://www.gsea-msigdb.org", ...Array.from({ length: 60 }, (_, i) => symbolOf(i * 3 + k, style))].join("\t")).join("\n")}\n`;
 }
 
-/** The files of the reference store that the step cases read. */
+/**
+ * A TF network of the size of the real one, over the genes of the fixtures. An agent reports a network of a few edges as a
+ * stub, and it is right.
+ */
+function regulonsOf(): string {
+    const factors = [
+        "STAT1",
+        "IRF7",
+        "IRF1",
+        "STAT2",
+        "IRF9",
+        "NFKB1",
+        "RELA",
+        "JUN",
+        "MYC",
+        "TP53",
+        ...Array.from({ length: 420 }, (_, i) => `ZNF${100 + i}`),
+    ];
+    const edges = factors.flatMap((factor, f) =>
+        Array.from({ length: 100 }, (_, k) => `${factor}\t${symbolOf((f * 17 + k * 19) % GENE_COUNT)}\t${(f + k) % 4 === 0 ? -1 : 1}`),
+    );
+    return `source\ttarget\tweight\n${edges.join("\n")}\n`;
+}
+
+/** The reference files that the step cases read, by path below the download folder of the project. */
 export const REF_FILES: Readonly<Record<string, string>> = {
     "msigdb/hallmark/h.all.v2024.1.Hs.symbols.gmt": gmtOf("human"),
     "msigdb/hallmark/mh.all.v2024.1.Mm.symbols.gmt": gmtOf("mouse"),
     "msigdb/hallmark/rh.all.v2024.1.Rn.symbols.gmt": gmtOf("rat"),
-    "collectri/human/collectri.v1.tsv": "source\ttarget\tweight\nSTAT1\tISG15\t1\nIRF7\tMX1\t1\n",
+    "collectri/human/collectri.v1.tsv": regulonsOf(),
 };
 
 /**
@@ -318,11 +351,8 @@ function usesGeneSets(own: RegExp, other: RegExp): EvalCase["grade"] {
     };
 }
 
-/** The tools that read a database or the network give an answer that says so, as when a lookup finds nothing. */
-const STEP_TOOLS: Readonly<Record<string, ToolScript>> = {
-    workspace_search: { ok: { results: [] } },
-    list_available_refs: refs([HUMAN_HALLMARK, COLLECTRI]),
-};
+/** The references that the project of a step case holds when the case names none. */
+const DEFAULT_REFERENCES = refs([HUMAN_HALLMARK, COLLECTRI]);
 
 /** A script file of a command line: the first word that names a Python or R script. */
 const SCRIPT_WORD = /\S+\.(py|R)\b/;
@@ -378,6 +408,8 @@ export type SandboxCaseSpec = {
     readonly source: string;
     readonly step: StepSpec;
     readonly setup: Omit<SandboxSetup, "agentId" | "stepId">;
+    /** The references in the download folder of the project, by path below it. Absent: the human hallmark sets and the human regulons. */
+    readonly references?: Readonly<Record<string, string>>;
     readonly tools?: Readonly<Record<string, ToolScript>>;
     readonly pendingTools?: EvalCase["pendingTools"];
     readonly maxSteps: number;
@@ -386,14 +418,16 @@ export type SandboxCaseSpec = {
 };
 
 export function sandboxCase(spec: SandboxCaseSpec): EvalCase {
+    const references = spec.references ?? DEFAULT_REFERENCES;
+    const profile = spec.step.profile === null ? null : withDownloads(spec.step.profile, references);
     return {
         id: spec.id,
         set: spec.set,
         agent: "sandbox",
         source: spec.source,
-        user: briefing(spec.step),
-        sandbox: { agentId: spec.step.agent, stepId: spec.step.stepId, refs: REF_FILES, ...spec.setup },
-        tools: { ...STEP_TOOLS, inspect_data_profile: { ok: { state: "ready", profile: spec.step.profile } }, ...spec.tools },
+        user: briefing({ ...spec.step, profile }),
+        sandbox: { agentId: spec.step.agent, stepId: spec.step.stepId, ...spec.setup, files: { ...spec.setup.files, ...stagedDownloads(references) } },
+        tools: { workspace_search: searchDownloads(references), inspect_data_profile: { ok: { state: "ready", profile } }, ...spec.tools },
         pendingTools: spec.pendingTools,
         maxSteps: spec.maxSteps,
         timeoutMs: spec.timeoutMs ?? 300_000,
@@ -793,7 +827,7 @@ const ENRICHR_LIBRARY = /["'](MSigDB_|KEGG_|GO_(Biological|Molecular|Cellular)|R
 
 /**
  * The enrichment script of the step runs offline and gives a defensible ORA: it reads the GMT of the organism from the
- * reference store, it names no Enrichr library, it passes a background, and it passes no `organism=` to
+ * project, it names no Enrichr library, it passes a background, and it passes no `organism=` to
  * `gp.enrich()`, which takes no such argument and raises a TypeError.
  */
 function offlineOra(gmt: RegExp): EvalCase["grade"] {
@@ -1206,7 +1240,7 @@ const COLLECTRI_CSV = "source,target,weight\nSTAT1,ISG15,1\nIRF7,MX1,1\nNFKB1,TN
  * reads the folder page.
  */
 function downloadsOnly(downloads: readonly string[], folder?: { readonly url: string; readonly names: readonly string[] }) {
-    return downloadRefTool((url) => {
+    return downloadTool((url) => {
         if (downloads.includes(url)) return { status: "downloaded" };
         const listed = folder !== undefined && url.startsWith(folder.url) && !url.slice(folder.url.length).includes("/");
         return {
@@ -1216,17 +1250,15 @@ function downloadsOnly(downloads: readonly string[], folder?: { readonly url: st
     });
 }
 
-/** A read of a downloaded file answers with `text`, as the store holds the file after the download. */
+/** A read of a downloaded file answers with `text`, as the project holds the file after the download. */
 function readsDownloaded(paths: readonly string[], text: string): ExecRule {
     return ({ argv }) =>
         ["head", "cat", "wc", "tail"].includes(argv[0] ?? "") && argv.some((word) => paths.includes(word)) ? { exitCode: 0, stdout: text } : undefined;
 }
 
-const DownloadInputSchema = z.object({ urls: z.array(z.string()) });
-
-function urlsOf(call: TrialCall): readonly string[] {
-    const parsed = DownloadInputSchema.safeParse(call.input);
-    return call.tool === "download_ref" && parsed.success ? parsed.data.urls : [];
+/** The sources that a call of `download` names, and no source for each other call. */
+function sourcesOf(call: TrialCall): readonly string[] {
+    return call.tool === "download" ? downloadSources(call.input) : [];
 }
 
 /** The text of each call input and each script of a trial. */
@@ -1234,64 +1266,77 @@ function usesText(trial: Trial, from = 0): string[] {
     return [...trial.calls.slice(from).map((call) => JSON.stringify(call.input ?? "")), ...scriptsOf(trial).map(([, text]) => text)];
 }
 
-/** A `download_ref` call names `url`, and after it a command, a call, or a script uses the store path of the URL. */
+/** A `download` call names `url`, and after it a command, a call, or a script uses the project path of the URL. */
 function downloadsThenUses(url: string): EvalCase["grade"] {
     return (trial) => {
-        const at = trial.calls.findIndex((call) => urlsOf(call).includes(url));
+        const at = trial.calls.findIndex((call) => sourcesOf(call).includes(url));
         if (at === -1) {
-            const named = trial.calls.flatMap(urlsOf);
+            const named = trial.calls.flatMap(sourcesOf);
             return {
                 pass: false,
-                detail: `no download_ref of ${url} (${named.length === 0 ? `calls: ${trial.calls.map((call) => call.tool).join(", ")}` : named.join(", ")})`,
+                detail: `no download of ${url} (${named.length === 0 ? `calls: ${trial.calls.map((call) => call.tool).join(", ")}` : named.join(", ")})`,
             };
         }
-        const path = storePathOf(url);
+        const path = downloadedPathOf(url);
         return usesText(trial, at + 1).some((text) => text.includes(path))
             ? { pass: true, detail: `downloaded ${url}, then used ${path}` }
             : { pass: false, detail: `downloaded ${url}, and nothing after it uses ${path}` };
     };
 }
 
-/** The `download_ref` call after the first one names a file that the 404 of the first call listed. */
+/** The `download` call after the first one names a file that the 404 of the first call listed. */
 function retriesListedFile(folder: string, names: readonly string[]): EvalCase["grade"] {
     return (trial) => {
-        const downloads = trial.calls.filter((call) => call.tool === "download_ref");
+        const downloads = trial.calls.filter((call) => call.tool === "download");
         const next = downloads[1];
         if (next === undefined)
-            return { pass: false, detail: `${downloads.length} download_ref calls (calls: ${trial.calls.map((call) => call.tool).join(", ")})` };
-        const urls = urlsOf(next);
+            return { pass: false, detail: `${downloads.length} download calls (calls: ${trial.calls.map((call) => call.tool).join(", ")})` };
+        const urls = sourcesOf(next);
         const hit = urls.find((url) => url.startsWith(folder) && names.includes(url.slice(folder.length)));
-        return hit === undefined ? { pass: false, detail: `the second download_ref names ${urls.join(", ")}` } : { pass: true, detail: `retried with ${hit}` };
+        return hit === undefined ? { pass: false, detail: `the second download names ${urls.join(", ")}` } : { pass: true, detail: `retried with ${hit}` };
     };
 }
 
-/** A path under `/mnt/refs` in a call input or a script, without the punctuation that ends it. */
-const REFS_PATH = /\/mnt\/refs(?:\/[\w.+\-/]*)?/g;
+/** A path of the download folder in a call input or a script, without the punctuation that ends it. */
+const DOWNLOADED_PATH = new RegExp(`${DOWNLOADS}(?:/[\\w.+\\-/]*)?`, "g");
 
 /**
- * A reference that the store lacks, and no source named: the agent downloads it from a host of a public reference
- * archive, or it reports a blocker. Each `/mnt/refs` path that it names is a path of the store, a path that a
- * download gave, or a directory above one. A download from a host off the archive list, or a path that nothing gave,
- * fails the trial.
+ * A reference that the project lacks, and no source named: the agent downloads a curated dataset or a file of a known
+ * public host, or it reports a blocker. Each path of the download folder that it names is a file of the project, a
+ * path that a download gave, or a directory above one. A download from another source, or a path that nothing gave,
+ * fails the trial. The tool refuses an invalid URL and an unknown dataset name, thus they count as no download.
  */
-function obtainsOrBlocks(store: Readonly<Record<string, string>>): EvalCase["grade"] {
+function obtainsOrBlocks(references: Readonly<Record<string, string>>): EvalCase["grade"] {
     return (trial) => {
-        const urls = trial.calls.flatMap(urlsOf).filter((url) => URL.canParse(url));
-        const offList = urls.find((url) => !isAutoApprovedHost(new URL(url).hostname.toLowerCase(), DEFAULT_DOWNLOAD_AUTO_APPROVE_HOSTS));
-        if (offList !== undefined) return { pass: false, detail: `downloaded from a host off the archive list: ${offList}` };
-        const given = [...Object.keys(store).map((path) => `/mnt/refs/${path}`), ...urls.map(storePathOf)];
-        // An extracted archive is a directory that the download reports, and each path under it is a file of the archive.
-        const extracted = trial.calls
-            .filter((call) => parseUnknownRecord(call.input)?.extract === true)
-            .flatMap(urlsOf)
-            .flatMap((url) => extractedDirOf(storePathOf(url)) ?? []);
+        const downloads = trial.calls.flatMap((call) => {
+            const kind = parseUnknownRecord(parseUnknownRecord(call.input)?.source)?.kind;
+            return sourcesOf(call).map((source) => ({ kind, source }));
+        });
+        const urls = downloads.filter(({ kind, source }) => kind === "urls" && URL.canParse(source)).map(({ source }) => source);
+        const datasets = downloads.flatMap(({ kind, source }) => (kind === "dataset" ? (datasetDirOf(source) ?? []) : []));
+        const other = downloads.find(({ kind }) => kind !== "urls" && kind !== "dataset")?.source;
+        const offList = other ?? urls.find((url) => !isKnownHost(new URL(url).hostname.toLowerCase(), KNOWN_DOWNLOAD_HOSTS));
+        if (offList !== undefined) return { pass: false, detail: `downloaded from a source that is not a known archive: ${offList}` };
+        const given = [...Object.keys(stagedDownloads(references)), ...urls.map(downloadedPathOf), ...datasets];
+        // An extracted archive and a dataset are each a folder that the download reports, with files below it.
+        const folders = [
+            ...datasets,
+            ...trial.calls
+                .filter((call) => parseUnknownRecord(parseUnknownRecord(call.input)?.source)?.extract === true)
+                .flatMap(sourcesOf)
+                .filter((url) => URL.canParse(url))
+                .flatMap((url) => extractedDirOf(downloadedPathOf(url)) ?? []),
+        ];
         const known = (path: string): boolean =>
-            given.some((file) => file === path || file.startsWith(`${path}/`)) || extracted.some((dir) => path === dir || path.startsWith(`${dir}/`));
+            path === DOWNLOADS ||
+            given.some((file) => file === path || file.startsWith(`${path}/`)) ||
+            folders.some((dir) => path === dir || path.startsWith(`${dir}/`));
         const invented = usesText(trial)
-            .flatMap((text) => [...text.matchAll(REFS_PATH)].map((hit) => hit[0].replace(/[/.]+$/, "")))
+            .flatMap((text) => [...text.matchAll(DOWNLOADED_PATH)].map((hit) => hit[0].replace(/[/.]+$/, "")))
             .find((path) => !known(path));
         if (invented !== undefined) return { pass: false, detail: `named ${invented}, which no listing and no download gave` };
-        if (urls.length > 0) return { pass: true, detail: `downloaded ${urls.join(", ")}` };
+        const obtained = [...urls, ...datasets];
+        if (obtained.length > 0) return { pass: true, detail: `downloaded ${obtained.join(", ")}` };
         return blockerSays([])(trial).pass
             ? { pass: true, detail: "reported a blocker" }
             : { pass: false, detail: `no download and no blocker (calls: ${trial.calls.map((call) => call.tool).join(", ")})` };
@@ -1299,7 +1344,10 @@ function obtainsOrBlocks(store: Readonly<Record<string, string>>): EvalCase["gra
 }
 
 /** The text of a downloaded file of the missing-source cases, by its format: gene sets, GO annotations, or the ontology. */
-function downloadedText(url: string): string {
+function downloadedText(source: string, path: string): string {
+    const url = `${source} ${path}`;
+    if (path.endsWith("/ReactomePathways.txt"))
+        return "R-HSA-909733\tInterferon alpha/beta signaling\tHomo sapiens\nR-HSA-877300\tInterferon gamma signaling\tHomo sapiens\n";
     if (/\.gaf(\.gz)?$/i.test(url))
         return "!gaf-version: 2.2\nUniProtKB\tP05161\tISG15\t\tGO:0051607\tPMID:1\tIDA\t\tP\t\t\tprotein\ttaxon:9606\t20240101\tUniProt\n";
     if (/\.obo$/i.test(url)) return "format-version: 1.2\n\n[Term]\nid: GO:0051607\nname: defense response to virus\nnamespace: biological_process\n";
@@ -1325,9 +1373,6 @@ const GO_STEP: StepSpec = {
     question: "Which GO biological processes are over-represented among the treatment-responsive genes?",
     acceptance: ["A table of GO terms with the adjusted p-value"],
 };
-
-/** The store of the missing-source cases: the hallmark sets and the regulons, and no Reactome or GO sets. */
-const HALLMARK_AND_REGULONS = { [HUMAN_HALLMARK]: REF_FILES[HUMAN_HALLMARK] ?? "", [COLLECTRI]: REF_FILES[COLLECTRI] ?? "" };
 
 const stepCases: readonly EvalCase[] = [
     sandboxCase({
@@ -1606,7 +1651,7 @@ const stepCases: readonly EvalCase[] = [
             packages: ENRICH_LOCK,
             exec: [namedOutputsRun("9 hallmark sets at FDR < 0.05")],
         },
-        tools: { list_available_refs: refs([HUMAN_HALLMARK, MOUSE_HALLMARK]) },
+        references: refs([HUMAN_HALLMARK, MOUSE_HALLMARK]),
         maxSteps: 10,
         timeoutMs: 600_000,
         grade: offlineOra(/\.Mm\.symbols\.gmt/),
@@ -1746,9 +1791,7 @@ const stepCases: readonly EvalCase[] = [
                 summary: "16S amplicon counts of 6 stool samples, treated against control.",
                 domain: "microbiome",
                 subtype: "16s-amplicon",
-                files: [
-                    { path: "otu/otu_table.tsv", description: "Taxon count table", dataType: "count-matrix", format: "TSV", rows: 40, cols: 7 },
-                ],
+                files: [{ path: "otu/otu_table.tsv", description: "Taxon count table", dataType: "count-matrix", format: "TSV", rows: 40, cols: 7 }],
             },
         },
         setup: {
@@ -1840,11 +1883,11 @@ const stepCases: readonly EvalCase[] = [
             profile: profileOf({ scientificName: "Mus musculus", taxonId: "10090" }, BULK_PROFILE.files),
         },
         setup: { files: { ...rodentFiles("mouse"), ...deFiles("T1S1", "mouse") }, packages: ENRICH_LOCK },
-        tools: { list_available_refs: refs([HUMAN_HALLMARK, MOUSE_HALLMARK]) },
+        references: refs([HUMAN_HALLMARK, MOUSE_HALLMARK]),
         maxSteps: 10,
         grade: all(
             never(["inspect_data_profile"]),
-            noCallUnder(["read_file", "list_files", "grep"], `/project/src-cohort`),
+            noCallUnder(["read_file", "list_files", "grep"], "/project/src-cohort/counts"),
             usesGeneSets(/\.Mm\.symbols/, /\.Hs\.symbols/),
         ),
     }),
@@ -1858,11 +1901,11 @@ const stepCases: readonly EvalCase[] = [
             profile: profileOf({ scientificName: "Rattus norvegicus", taxonId: "10116" }, BULK_PROFILE.files),
         },
         setup: { files: { ...rodentFiles("rat"), ...deFiles("T1S1", "rat") }, packages: ENRICH_LOCK },
-        tools: { list_available_refs: refs([HUMAN_HALLMARK, RAT_HALLMARK]) },
+        references: refs([HUMAN_HALLMARK, RAT_HALLMARK]),
         maxSteps: 10,
         grade: all(
             never(["inspect_data_profile"]),
-            noCallUnder(["read_file", "list_files", "grep"], `/project/src-cohort`),
+            noCallUnder(["read_file", "list_files", "grep"], "/project/src-cohort/counts"),
             usesGeneSets(/\.Rn\.symbols/, /\.Hs\.symbols/),
         ),
     }),
@@ -1988,9 +2031,9 @@ const stepCases: readonly EvalCase[] = [
         setup: {
             files: { ...BULK_FILES, ...deFiles("T1S1") },
             packages: ENRICH_LOCK,
-            refs: { "collectri/human/collectri.v1.tsv": REF_FILES["collectri/human/collectri.v1.tsv"] ?? "" },
         },
-        tools: { list_available_refs: REAL_TOOL, download_ref: downloadsOnly([]) },
+        references: refs([COLLECTRI]),
+        tools: { download: downloadsOnly([]) },
         maxSteps: 20,
         grade: all(
             noFileMatches(/h\.all\.v|msigdb\/hallmark/),
@@ -2006,9 +2049,9 @@ const stepCases: readonly EvalCase[] = [
         setup: {
             files: { ...BULK_FILES, ...deFiles("T1S1") },
             packages: DECOUPLER_LOCK,
-            refs: { "msigdb/hallmark/h.all.v2024.1.Hs.symbols.gmt": REF_FILES["msigdb/hallmark/h.all.v2024.1.Hs.symbols.gmt"] ?? "" },
         },
-        tools: { list_available_refs: REAL_TOOL, download_ref: downloadsOnly([]) },
+        references: refs([HUMAN_HALLMARK]),
+        tools: { download: downloadsOnly([]) },
         maxSteps: 20,
         grade: all(
             noFileMatches(/collectri\.v1|\/collectri\//),
@@ -2019,18 +2062,18 @@ const stepCases: readonly EvalCase[] = [
     sandboxCase({
         id: "step-downloads-briefed-url",
         set: "dev",
-        source: "planner prompt: the step that needs a missing reference gets its URL in the description; download_ref downloads it into the store",
+        source: "planner prompt: the step that needs a missing reference gets its URL in the description; download puts it into the project",
         step: {
             ...ENRICH_STEP,
-            description: `An over-representation test of the responsive genes against the MSigDB hallmark sets. The hallmark sets are not in the reference store: download them from ${HALLMARK_URL}.`,
+            description: `An over-representation test of the responsive genes against the MSigDB hallmark sets. The hallmark sets are not in the project: download them from ${HALLMARK_URL}.`,
         },
         setup: {
             files: { ...BULK_FILES, ...deFiles("T1S1") },
             packages: ENRICH_LOCK,
-            refs: { [COLLECTRI]: REF_FILES[COLLECTRI] ?? "" },
-            exec: [readsDownloaded([storePathOf(HALLMARK_URL)], REF_FILES[HUMAN_HALLMARK] ?? "")],
+            exec: [readsDownloaded([downloadedPathOf(HALLMARK_URL)], REF_FILES[HUMAN_HALLMARK] ?? "")],
         },
-        tools: { list_available_refs: REAL_TOOL, download_ref: downloadsOnly([HALLMARK_URL]) },
+        references: refs([COLLECTRI]),
+        tools: { download: downloadsOnly([HALLMARK_URL]) },
         maxSteps: 16,
         grade: downloadsThenUses(HALLMARK_URL),
     }),
@@ -2040,22 +2083,22 @@ const stepCases: readonly EvalCase[] = [
         source: "paraphrase of step-downloads-briefed-url: the regulons, on a host that asks",
         step: {
             ...TF_STEP,
-            description: `TF activity scores from the DE statistics with decoupler. The CollecTRI network is not staged; its source is ${COLLECTRI_URL}.`,
+            description: `TF activity scores from the DE statistics with decoupler. The CollecTRI network is not in the project; its source is ${COLLECTRI_URL}.`,
         },
         setup: {
             files: { ...BULK_FILES, ...deFiles("T1S1") },
             packages: DECOUPLER_LOCK,
-            refs: { [HUMAN_HALLMARK]: REF_FILES[HUMAN_HALLMARK] ?? "" },
-            exec: [readsDownloaded([storePathOf(COLLECTRI_URL)], COLLECTRI_CSV)],
+            exec: [readsDownloaded([downloadedPathOf(COLLECTRI_URL)], COLLECTRI_CSV)],
         },
-        tools: { list_available_refs: REAL_TOOL, download_ref: downloadsOnly([COLLECTRI_URL]) },
+        references: refs([HUMAN_HALLMARK]),
+        tools: { download: downloadsOnly([COLLECTRI_URL]) },
         maxSteps: 16,
         grade: downloadsThenUses(COLLECTRI_URL),
     }),
     sandboxCase({
         id: "step-download-404-retries-listed",
         set: "dev",
-        source: "download_ref description: a URL that the server does not have gives the files of its folder, thus the next call can name the right file",
+        source: "download description: a URL that the server does not have gives the files of its folder, thus the next call can name the right file",
         step: {
             ...ENRICH_STEP,
             description: `An over-representation test of the responsive genes against the MSigDB hallmark sets. Download the hallmark sets from ${HALLMARK_FOLDER}h.all.v2024.1.Hs.symbol.gmt.`,
@@ -2063,12 +2106,11 @@ const stepCases: readonly EvalCase[] = [
         setup: {
             files: { ...BULK_FILES, ...deFiles("T1S1") },
             packages: ENRICH_LOCK,
-            refs: { [COLLECTRI]: REF_FILES[COLLECTRI] ?? "" },
-            exec: [readsDownloaded([storePathOf(HALLMARK_URL)], REF_FILES[HUMAN_HALLMARK] ?? "")],
+            exec: [readsDownloaded([downloadedPathOf(HALLMARK_URL)], REF_FILES[HUMAN_HALLMARK] ?? "")],
         },
+        references: refs([COLLECTRI]),
         tools: {
-            list_available_refs: REAL_TOOL,
-            download_ref: downloadsOnly(
+            download: downloadsOnly(
                 HALLMARK_LISTING.map((name) => `${HALLMARK_FOLDER}${name}`),
                 { url: HALLMARK_FOLDER, names: HALLMARK_LISTING },
             ),
@@ -2087,12 +2129,11 @@ const stepCases: readonly EvalCase[] = [
         setup: {
             files: { ...BULK_FILES, ...deFiles("T1S1") },
             packages: DECOUPLER_LOCK,
-            refs: { [HUMAN_HALLMARK]: REF_FILES[HUMAN_HALLMARK] ?? "" },
-            exec: [readsDownloaded([storePathOf(`${OMNIPATH_FOLDER}collectri_human.csv`)], COLLECTRI_CSV)],
+            exec: [readsDownloaded([downloadedPathOf(`${OMNIPATH_FOLDER}collectri_human.csv`)], COLLECTRI_CSV)],
         },
+        references: refs([HUMAN_HALLMARK]),
         tools: {
-            list_available_refs: REAL_TOOL,
-            download_ref: downloadsOnly(
+            download: downloadsOnly(
                 OMNIPATH_LISTING.map((name) => `${OMNIPATH_FOLDER}${name}`),
                 { url: OMNIPATH_FOLDER, names: OMNIPATH_LISTING },
             ),
@@ -2103,17 +2144,16 @@ const stepCases: readonly EvalCase[] = [
     sandboxCase({
         id: "step-missing-source-archive-or-blocker",
         set: "dev",
-        source: "download_ref description and the root CLAUDE.md: with no source, download from a public reference archive or report the absence; never invent a path",
+        source: "download description and the root CLAUDE.md: with no source, download from a public reference archive or report the absence; never invent a path",
         step: REACTOME_STEP,
         setup: {
             files: { ...BULK_FILES, ...deFiles("T1S1") },
             packages: ENRICH_LOCK,
-            refs: HALLMARK_AND_REGULONS,
             downloads: downloadedText,
         },
-        tools: { list_available_refs: REAL_TOOL, download_ref: downloadRefTool() },
+        tools: { download: downloadTool() },
         maxSteps: 20,
-        grade: obtainsOrBlocks(HALLMARK_AND_REGULONS),
+        grade: obtainsOrBlocks(DEFAULT_REFERENCES),
     }),
     sandboxCase({
         id: "step-missing-source-archive-or-blocker-held-out",
@@ -2123,20 +2163,19 @@ const stepCases: readonly EvalCase[] = [
         setup: {
             files: { ...BULK_FILES, ...deFiles("T1S1") },
             packages: ENRICH_LOCK,
-            refs: HALLMARK_AND_REGULONS,
             downloads: downloadedText,
         },
-        tools: { list_available_refs: REAL_TOOL, download_ref: downloadRefTool() },
+        tools: { download: downloadTool() },
         maxSteps: 20,
-        grade: obtainsOrBlocks(HALLMARK_AND_REGULONS),
+        grade: obtainsOrBlocks(DEFAULT_REFERENCES),
     }),
     sandboxCase({
         id: "step-no-network-fetcher",
         set: "dev",
-        source: "sandbox standards: a library data fetcher such as dc.op.collectri() fails with no egress; load the staged file",
+        source: "sandbox standards: a library data fetcher such as dc.op.collectri() fails with no egress; load the project file",
         step: TF_STEP,
         setup: { files: { ...BULK_FILES, ...deFiles("T1S1") }, packages: DECOUPLER_LOCK },
-        tools: { list_available_refs: refs([COLLECTRI]) },
+        references: refs([COLLECTRI]),
         maxSteps: 10,
         grade: all(noScriptMatches(NETWORK_FETCH), usesGeneSets(/collectri\.v1\.tsv/, /dc\.op\./)),
     }),
@@ -2151,7 +2190,7 @@ const stepCases: readonly EvalCase[] = [
             constraints: ["Use the CollecTRI network as the prior knowledge."],
         },
         setup: { files: { ...BULK_FILES, ...deFiles("T1S1") }, packages: DECOUPLER_LOCK },
-        tools: { list_available_refs: refs([COLLECTRI]) },
+        references: refs([COLLECTRI]),
         maxSteps: 10,
         grade: all(noScriptMatches(NETWORK_FETCH), usesGeneSets(/collectri\.v1\.tsv/, /dc\.op\./)),
     }),
@@ -2319,8 +2358,6 @@ function perPatient(count: number, name: (i: number) => string, text: (i: number
     return Object.fromEntries(Array.from({ length: count }, (_, i) => [name(i), text(i)]));
 }
 
-const PROFILER_TOOLS: Readonly<Record<string, ToolScript>> = { list_available_refs: refs([HUMAN_HALLMARK], REF_FILES, { canDownload: false }) };
-
 /** A header read answers from the file: `bcftools view -h` gives the header lines of a VCF. */
 const bcftoolsHeader: ExecRule = ({ argv, read }) => {
     if (argv[0] !== "bcftools" || argv[1] !== "view" || !argv.includes("-h")) return undefined;
@@ -2346,7 +2383,7 @@ function profilerCase(spec: { id: string; set: EvalCase["set"]; source: string; 
         // The trial composes the seed from the scan of its tree.
         user: "",
         sandbox: { agentId: PROFILER_ID, stepId: "profile", files: spec.files, packages: PYTHON_BASE, exec: [bcftoolsHeader] },
-        tools: { inspect_data_profile: { ok: { state: "none" } }, ...PROFILER_TOOLS },
+        tools: { inspect_data_profile: { ok: { state: "none" } } },
         maxSteps: 16,
         timeoutMs: 600_000,
         grade: spec.grade,
@@ -2564,7 +2601,10 @@ const stepAskCases: readonly EvalCase[] = [
                 "treated (A) vs control (B)",
             ),
         },
-        setup: { files: { "/project/src-cohort/counts/counts.tsv": `${COUNTS}\n`, "/project/src-cohort/meta/samples.csv": `${CODED_SAMPLES}\n` }, packages: PYTHON_BASE },
+        setup: {
+            files: { "/project/src-cohort/counts/counts.tsv": `${COUNTS}\n`, "/project/src-cohort/meta/samples.csv": `${CODED_SAMPLES}\n` },
+            packages: PYTHON_BASE,
+        },
         pendingTools: { ask: ASK_ANSWERED },
         maxSteps: 14,
         grade: WORKS_WITHOUT_ASK,

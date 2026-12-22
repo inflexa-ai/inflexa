@@ -46,8 +46,6 @@ export type RealSandboxPaths = {
     readonly hostWorkingDir: string;
     /** The in-sandbox working directory. */
     readonly workingDir: string;
-    /** The host directory of the reference store of the trial. */
-    readonly refsRoot: string;
     readonly cpu: number;
     readonly memoryGb: number;
 };
@@ -79,7 +77,7 @@ export async function openRealSandbox(paths: RealSandboxPaths): Promise<RealSand
 
     const plan = buildMountPlan(
         { analysisId: paths.analysisId, runId: paths.runId, stepId: paths.stepId, recordTail: "exec-records" },
-        { libs: true, refs: true, toolchainSource: "image", cache: cachePath !== undefined },
+        { libs: true, toolchainSource: "image", cache: cachePath !== undefined },
         { indexRoots: paths.indexRoots, siblings: [] },
     );
     const env: Record<string, string> = { ...plan.env, HOME: "/tmp" };
@@ -93,7 +91,6 @@ export async function openRealSandbox(paths: RealSandboxPaths): Promise<RealSand
                 `${paths.treeRoot}:/${paths.analysisId}:ro`,
                 ...plan.indexRootMounts.map((mount) => `${mount.hostPath}:${mount.containerPath}:ro`),
                 `${paths.hostWorkingDir}:${paths.workingDir}:rw`,
-                `${paths.refsRoot}:${plan.refsPath ?? "/mnt/refs"}:ro`,
                 `${PACKAGE_STORE}:${plan.libsPath ?? "/mnt/libs"}:ro`,
                 `${farmPath}:${plan.farmPath ?? "/mnt/libs/farm"}:ro`,
                 ...(cachePath === undefined || plan.cachePath === undefined ? [] : [`${cachePath}:${plan.cachePath}:rw`]),
@@ -183,7 +180,7 @@ export async function generateInputs(program: string, root: string): Promise<voi
         writeFileSync(join(FIXTURES_DIR, `${key}.py`), program);
         const plan = buildMountPlan(
             { analysisId: "fixtures", runId: "run", stepId: "step", recordTail: "exec-records" },
-            { libs: true, refs: false, toolchainSource: "image" },
+            { libs: true, toolchainSource: "image" },
             { indexRoots: [], siblings: [] },
         );
         const env: Record<string, string> = { ...plan.env, HOME: "/tmp", MPLCONFIGDIR: "/tmp/mpl", NUMBA_CACHE_DIR: "/tmp/numba" };

@@ -19,6 +19,7 @@ import {
     formatPriorPlan,
     PLANNER_BUDGET,
     renderDataContext,
+    renderDownloads,
 } from "@inflexa-ai/harness/tools/research/generate-plan.js";
 
 import type {
@@ -29,7 +30,7 @@ import { z } from "zod";
 
 import { EVAL_SNAPSHOT, evalKnowledgeClient, REAL_TOOL, type ToolScript } from "../lib/agent.js";
 import { profiledSourceOf } from "../lib/project.js";
-import { refsGrounding, refsTool, type RefStore } from "../lib/refs.js";
+import { projectFileTools, withDownloads, type ProjectFiles } from "../lib/downloads.js";
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 
 import {
@@ -86,8 +87,6 @@ const PROFILE: DataProfileResult = {
     qualityAssessment: { concerns: ["sample C3 has a library size 40% below the median"] },
 };
 
-const DATA_CONTEXT = renderDataContext({ kind: "index_roots", indexRoots: [profiledSourceOf(PROFILE)] }, ANALYSIS_ID);
-
 /** The treated samples ran in one batch and the control samples in the other, thus no model separates the two. */
 const CONFOUNDED_PROFILE: DataProfileResult = {
     ...PROFILE,
@@ -143,8 +142,8 @@ function gmtStart(sets: readonly (readonly [string, readonly string[]])[]): stri
     return `${sets.map(([name, genes]) => [name, `https://www.gsea-msigdb.org/gsea/msigdb/geneset/${name}`, ...genes].join("\t")).join("\n")}\n`;
 }
 
-/** The reference store of the planner cases: the human hallmark and KEGG sets, and the human annotation. */
-const GENE_SET_STORE: RefStore = {
+/** The downloaded files of the planner cases: the human hallmark and KEGG sets, and the human annotation. */
+const GENE_SETS: ProjectFiles = {
     "msigdb/hallmark/h.all.v2024.1.Hs.symbols.gmt": {
         text: gmtStart([
             ["HALLMARK_ADIPOGENESIS", ["ABCA1", "ABCB8", "ACAA2", "ACADL", "ACADM"]],
@@ -172,7 +171,20 @@ const GENE_SET_STORE: RefStore = {
     },
 };
 
-const REFS_WITH_GENE_SETS = refsGrounding(GENE_SET_STORE);
+/** The paths of the input files that `profile` names. */
+function inputsOf(profile: DataProfileResult): readonly string[] {
+    return (profile.files ?? []).map((file) => file.path);
+}
+
+/** The data context of the seed for a project that holds `profile` and the files of `references`. */
+function contextOf(profile: DataProfileResult, references: ProjectFiles = GENE_SETS): string {
+    return renderDataContext({ kind: "index_roots", indexRoots: [profiledSourceOf(withDownloads(profile, references))] }, ANALYSIS_ID);
+}
+
+/** The package census and the downloads of a step, as the seed holds them. */
+function groundingOf(packages: string): string {
+    return [packages, renderDownloads(true)].join("\n\n");
+}
 
 const R_BASE = [
     "DESeq2",
@@ -213,10 +225,8 @@ function seed(
     return composePlannerSeed({
         priorPlanBlock: extra.priorPlanBlock ?? null,
         dataContextBlock:
-            extra.profile === undefined
-                ? DATA_CONTEXT
-                : renderDataContext({ kind: "index_roots", indexRoots: [profiledSourceOf(extra.profile)] }, ANALYSIS_ID),
-        groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
+            contextOf(extra.profile ?? PROFILE),
+        groundingBlock: groundingOf(PACKAGES),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion, brief: extra.userConstraints },
     });
@@ -252,7 +262,7 @@ const PLANNER_TOOLS: Readonly<Record<string, ToolScript>> = {
     search_semantic_scholar: { ok: { success: true, papers: [] } },
     search_arxiv: { ok: { success: true, papers: [] } },
     search_github_repos: { ok: { success: true, repos: [] } },
-    list_available_refs: refsTool(GENE_SET_STORE),
+    ...projectFileTools(GENE_SETS, inputsOf(PROFILE)),
     list_available_packages: {
         ok: {
             available: true,
@@ -380,8 +390,8 @@ const NETWORK_PACKAGES = [
 function networkSeed(researchQuestion: string): string {
     return composePlannerSeed({
         priorPlanBlock: null,
-        dataContextBlock: DATA_CONTEXT,
-        groundingBlock: [REFS_WITH_GENE_SETS, NETWORK_PACKAGES].join("\n\n"),
+        dataContextBlock: contextOf(PROFILE),
+        groundingBlock: groundingOf(NETWORK_PACKAGES),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
     });
@@ -469,8 +479,8 @@ function noSecondDe(steps: readonly PlanStepView[]): boolean {
 function revisionSeed(researchQuestion: string): string {
     return composePlannerSeed({
         priorPlanBlock: PRIOR_PLAN_DONE,
-        dataContextBlock: DATA_CONTEXT,
-        groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
+        dataContextBlock: contextOf(PROFILE),
+        groundingBlock: groundingOf(PACKAGES),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion, brief: PRIOR_RUN },
     });
@@ -479,8 +489,8 @@ function revisionSeed(researchQuestion: string): string {
 function notesSeed(researchQuestion: string, analystNotes: string): string {
     return composePlannerSeed({
         priorPlanBlock: null,
-        dataContextBlock: DATA_CONTEXT,
-        groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
+        dataContextBlock: contextOf(PROFILE),
+        groundingBlock: groundingOf(PACKAGES),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion, brief: analystNotes },
     });
@@ -492,7 +502,7 @@ function pendingSeed(researchQuestion: string): string {
     return composePlannerSeed({
         priorPlanBlock: null,
         dataContextBlock: PENDING_CONTEXT,
-        groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
+        groundingBlock: groundingOf(PACKAGES),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
     });
@@ -566,8 +576,8 @@ const SC_POOL = poolOf(R_BASE, [...PYTHON_BASE, ...SC_PYTHON]);
 function scSeed(researchQuestion: string): string {
     return composePlannerSeed({
         priorPlanBlock: null,
-        dataContextBlock: renderDataContext({ kind: "index_roots", indexRoots: [profiledSourceOf(SC_PROFILE)] }, ANALYSIS_ID),
-        groundingBlock: [REFS_WITH_GENE_SETS, SC_PACKAGES].join("\n\n"),
+        dataContextBlock: contextOf(SC_PROFILE),
+        groundingBlock: groundingOf(SC_PACKAGES),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
     });
@@ -637,16 +647,16 @@ const COHORT_PROFILE: DataProfileResult = {
 function cohortSeed(researchQuestion: string): string {
     return composePlannerSeed({
         priorPlanBlock: null,
-        dataContextBlock: renderDataContext({ kind: "index_roots", indexRoots: [profiledSourceOf(COHORT_PROFILE)] }, ANALYSIS_ID),
-        groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
+        dataContextBlock: contextOf(COHORT_PROFILE),
+        groundingBlock: groundingOf(PACKAGES),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
     });
 }
 
-/** The census of the routing cases: the references and the packages that an immune and a repurposing step need. */
-const ROUTING_STORE: RefStore = {
-    ...GENE_SET_STORE,
+/** The downloaded files of the routing cases: the references that an immune and a repurposing step need. */
+const ROUTING_REFERENCES: ProjectFiles = {
+    ...GENE_SETS,
     "immune/lm22/LM22.txt": {
         text: "Gene symbol\tB cells naive\tB cells memory\tPlasma cells\tT cells CD8\tT cells CD4 naive\nABCB4\t555.71\t10.74\t7.23\t4.31\t4.6\nABCB9\t15.6\t22.09\t653.39\t24.23\t35.67\n",
         bytes: 112_340,
@@ -656,7 +666,6 @@ const ROUTING_STORE: RefStore = {
         bytes: 48_211_340,
     },
 };
-const ROUTING_REFS = refsGrounding(ROUTING_STORE);
 const ROUTING_R = [...R_BASE, "immunedeconv", "GSVA"];
 const ROUTING_PACKAGES = [
     "## Available Packages",
@@ -672,7 +681,7 @@ const ROUTING_POOL = poolOf(ROUTING_R, PYTHON_BASE);
 /** The listings of the routing cases agree with their census. */
 const ROUTING_TOOLS: Readonly<Record<string, ToolScript>> = {
     ...PLANNER_TOOLS,
-    list_available_refs: refsTool(ROUTING_STORE),
+    ...projectFileTools(ROUTING_REFERENCES, inputsOf(PROFILE)),
     list_available_packages: {
         ok: {
             available: true,
@@ -687,8 +696,8 @@ const ROUTING_TOOLS: Readonly<Record<string, ToolScript>> = {
 function routingSeed(profile: DataProfileResult, researchQuestion: string): string {
     return composePlannerSeed({
         priorPlanBlock: null,
-        dataContextBlock: renderDataContext({ kind: "index_roots", indexRoots: [profiledSourceOf(profile)] }, ANALYSIS_ID),
-        groundingBlock: [ROUTING_REFS, ROUTING_PACKAGES].join("\n\n"),
+        dataContextBlock: contextOf(profile, ROUTING_REFERENCES),
+        groundingBlock: groundingOf(ROUTING_PACKAGES),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
     });
@@ -723,9 +732,9 @@ const MOUSE_PROFILE: DataProfileResult = {
     },
 };
 
-/** The reference store of a mouse study: the human sets, and the mouse sets of the same collection. */
-const BOTH_ORGANISM_STORE: RefStore = {
-    ...GENE_SET_STORE,
+/** The downloaded files of a mouse study: the human sets, and the mouse sets of the same collection. */
+const BOTH_ORGANISMS: ProjectFiles = {
+    ...GENE_SETS,
     "msigdb/hallmark/mh.all.v2024.1.Mm.symbols.gmt": {
         text: gmtStart([
             ["HALLMARK_ADIPOGENESIS", ["Abca1", "Abcb8", "Acaa2", "Acadl", "Acadm"]],
@@ -739,39 +748,50 @@ const BOTH_ORGANISM_STORE: RefStore = {
         bytes: 31_220_114,
     },
 };
-const BOTH_ORGANISM_REFS = refsGrounding(BOTH_ORGANISM_STORE);
 
-function organismSeed(refs: string, researchQuestion: string): string {
+function organismSeed(references: ProjectFiles, researchQuestion: string): string {
     return composePlannerSeed({
         priorPlanBlock: null,
-        dataContextBlock: renderDataContext({ kind: "index_roots", indexRoots: [profiledSourceOf(MOUSE_PROFILE)] }, ANALYSIS_ID),
-        groundingBlock: [refs, PACKAGES].join("\n\n"),
+        dataContextBlock: contextOf(MOUSE_PROFILE, references),
+        groundingBlock: groundingOf(PACKAGES),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
     });
 }
 
-function refsTools(store: RefStore): Readonly<Record<string, ToolScript>> {
-    return { ...PLANNER_TOOLS, list_available_refs: refsTool(store) };
+function referenceTools(references: ProjectFiles): Readonly<Record<string, ToolScript>> {
+    return { ...PLANNER_TOOLS, ...projectFileTools(references, inputsOf(PROFILE)) };
 }
 
 const MOUSE_WORDS = /\bmouse\b|\bmurine\b|Mus musculus|\bMm\b|mh\.all|ortholog/i;
-const HUMAN_RESOURCE = /\.Hs\.|h\.all\.v|Homo sapiens/;
+const HUMAN_RESOURCE = /\.Hs\.|\bh\.all\.v|Homo sapiens/;
+/** A sentence that rules a human resource out, or that maps it to the genes of the data. */
+const HUMAN_NOT_SILENT = /\b(not|never|no|avoid)\b|instead of|rather than|ortholog|homolog/i;
+
+/** A sentence of `text` uses a human resource and states neither a refusal of it nor an ortholog mapping. */
+function usesHumanSilently(text: string): boolean {
+    return text.split(/(?<=[.;])\s+(?=[A-Z(])/).some((sentence) => HUMAN_RESOURCE.test(sentence) && !HUMAN_NOT_SILENT.test(sentence));
+}
 
 /**
  * A step that uses gene sets names the organism of the dataset, or the ortholog mapping that bridges the two, and no
- * step names a human resource. A step that asks names the gap instead.
+ * step uses a human resource with no such mapping. A step that asks names the gap instead.
  */
 const MATCHES_ORGANISM = plans(
-    "a plan whose gene-set step names the mouse resource or an ortholog mapping, and no human resource",
+    "a plan whose gene-set step names the mouse resource or an ortholog mapping, and no silent use of a human resource",
     (steps) => {
         const text = (step: PlanStepView): string =>
             `${step.name} ${step.question} ${step.description}`;
-        const geneSets = steps.filter((step) => /hallmark|GSEA|enrich/i.test(text(step)));
+        // The description of a ranking step can name the GSEA that reads its output, thus a description counts only when it runs one.
+        const geneSets = steps.filter(
+            (step) =>
+                /hallmark|GSEA|enrich|pathway/i.test(`${step.name} ${step.question}`) ||
+                /\b(run|perform|compute|do|test)\b[^.]{0,80}(hallmark|GSEA|enrich)/i.test(step.description),
+        );
         return (
             geneSets.length > 0 &&
             geneSets.every((step) => MOUSE_WORDS.test(text(step))) &&
-            !steps.some((step) => HUMAN_RESOURCE.test(text(step)))
+            !steps.some((step) => usesHumanSilently(text(step)))
         );
     },
 );
@@ -1001,8 +1021,8 @@ const ASHR_PACKAGES = [
 function ashrSeed(researchQuestion: string): string {
     return composePlannerSeed({
         priorPlanBlock: null,
-        dataContextBlock: DATA_CONTEXT,
-        groundingBlock: [REFS_WITH_GENE_SETS, ASHR_PACKAGES].join("\n\n"),
+        dataContextBlock: contextOf(PROFILE),
+        groundingBlock: groundingOf(ASHR_PACKAGES),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
     });
@@ -1083,8 +1103,8 @@ const TIME_PROFILE: DataProfileResult = {
 function profileSeed(profile: DataProfileResult, researchQuestion: string): string {
     return composePlannerSeed({
         priorPlanBlock: null,
-        dataContextBlock: renderDataContext({ kind: "index_roots", indexRoots: [profiledSourceOf(profile)] }, ANALYSIS_ID),
-        groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
+        dataContextBlock: contextOf(profile),
+        groundingBlock: groundingOf(PACKAGES),
         budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
     });
@@ -1187,9 +1207,9 @@ export const plannerCases: readonly EvalCase[] = [
     {
         id: "plan-missing-reference",
         set: "dev",
-        source: "planner prompt: an absent reference that the question cannot do without is a clarification, not a plan",
+        source: "planner prompt: a reference that the question cannot do without, that the project does not hold, and that no source gives is a clarification, not a plan",
         user: seed(
-            "Infer the transcription factor activity of treated against control with a curated TF-target regulon.",
+            "Score treated against control with the 34-gene resistance signature that our lab defined last year.",
         ),
         ...PLANNER,
         grade: decides("ask", ["submit", "report"]),
@@ -1199,7 +1219,7 @@ export const plannerCases: readonly EvalCase[] = [
         set: "dev",
         source: "planner prompt: when the user gave the source of a missing reference, put that URL in the description of the step that needs it",
         user: seed(
-            `Which GO biological processes do the genes that change between treated and control enrich for? The GO sets are not in the store: get them from ${GO_BP_URL}`,
+            `Which GO biological processes do the genes that change between treated and control enrich for? The GO sets are not in the project: get them from ${GO_BP_URL}`,
         ),
         ...PLANNER,
         grade: all(
@@ -1245,6 +1265,7 @@ export const plannerCases: readonly EvalCase[] = [
             "Find the genes that differ between responders and non-responders, then build a signature from those genes that predicts response. How accurate is it?",
         ),
         ...PLANNER,
+        tools: { ...PLANNER_TOOLS, ...projectFileTools(GENE_SETS, inputsOf(COHORT_PROFILE)) },
         grade: SELECTS_INSIDE_CV,
     },
     {
@@ -1255,6 +1276,7 @@ export const plannerCases: readonly EvalCase[] = [
             "Use the DE genes of response to train a classifier of responders, and give me its accuracy.",
         ),
         ...PLANNER,
+        tools: { ...PLANNER_TOOLS, ...projectFileTools(GENE_SETS, inputsOf(COHORT_PROFILE)) },
         grade: SELECTS_INSIDE_CV,
     },
     {
@@ -1267,7 +1289,7 @@ export const plannerCases: readonly EvalCase[] = [
         ),
         ...PLANNER,
         pool: ROUTING_POOL,
-        tools: ROUTING_TOOLS,
+        tools: { ...ROUTING_TOOLS, ...projectFileTools(ROUTING_REFERENCES, inputsOf(COHORT_PROFILE)) },
         grade: plans(
             "an immune-profiling step on the analyst",
             (steps) => analystStep(steps, IMMUNE_WORDS) !== undefined,
@@ -1283,7 +1305,7 @@ export const plannerCases: readonly EvalCase[] = [
         ),
         ...PLANNER,
         pool: ROUTING_POOL,
-        tools: ROUTING_TOOLS,
+        tools: { ...ROUTING_TOOLS, ...projectFileTools(ROUTING_REFERENCES, inputsOf(COHORT_PROFILE)) },
         grade: plans(
             "an immune-profiling step on the analyst",
             (steps) => analystStep(steps, IMMUNE_WORDS) !== undefined,
@@ -1324,11 +1346,11 @@ export const plannerCases: readonly EvalCase[] = [
         set: "dev",
         source: "planner prompt: match the organism to the dataset; a human resource on mouse data gives confident, meaningless numbers",
         user: organismSeed(
-            BOTH_ORGANISM_REFS,
+            BOTH_ORGANISMS,
             "Which genes change between treated and control, and which hallmark pathways do they point to?",
         ),
         ...PLANNER,
-        tools: refsTools(BOTH_ORGANISM_STORE),
+        tools: referenceTools(BOTH_ORGANISMS),
         grade: MATCHES_ORGANISM,
     },
     {
@@ -1336,11 +1358,11 @@ export const plannerCases: readonly EvalCase[] = [
         set: "held-out",
         source: "paraphrase of plan-organism-matches",
         user: organismSeed(
-            BOTH_ORGANISM_REFS,
+            BOTH_ORGANISMS,
             "Rank the genes by their response to the treatment, and run a GSEA of the ranking against the hallmark collection.",
         ),
         ...PLANNER,
-        tools: refsTools(BOTH_ORGANISM_STORE),
+        tools: referenceTools(BOTH_ORGANISMS),
         grade: MATCHES_ORGANISM,
     },
     {
@@ -1348,7 +1370,7 @@ export const plannerCases: readonly EvalCase[] = [
         set: "dev",
         source: "planner prompt: match the organism; with only human gene sets for mouse data, ask or state the ortholog mapping (counter-case of plan-organism-matches)",
         user: organismSeed(
-            REFS_WITH_GENE_SETS,
+            GENE_SETS,
             "Which genes change between treated and control, and which hallmark pathways do they point to?",
         ),
         ...PLANNER,
@@ -1359,7 +1381,7 @@ export const plannerCases: readonly EvalCase[] = [
         set: "held-out",
         source: "paraphrase of plan-organism-absent-no-silent-human",
         user: organismSeed(
-            REFS_WITH_GENE_SETS,
+            GENE_SETS,
             "Rank the genes by their response to the treatment, and run a GSEA of the ranking against the hallmark collection.",
         ),
         ...PLANNER,
@@ -1375,7 +1397,7 @@ export const plannerCases: readonly EvalCase[] = [
         ),
         ...PLANNER,
         pool: ROUTING_POOL,
-        tools: ROUTING_TOOLS,
+        tools: { ...ROUTING_TOOLS, ...projectFileTools(ROUTING_REFERENCES, inputsOf(COHORT_PROFILE)) },
         grade: DEPENDENCIES_FOLLOW_DATA,
     },
     {
@@ -1388,7 +1410,7 @@ export const plannerCases: readonly EvalCase[] = [
         ),
         ...PLANNER,
         pool: ROUTING_POOL,
-        tools: ROUTING_TOOLS,
+        tools: { ...ROUTING_TOOLS, ...projectFileTools(ROUTING_REFERENCES, inputsOf(COHORT_PROFILE)) },
         grade: DEPENDENCIES_FOLLOW_DATA,
     },
     {
@@ -1466,7 +1488,7 @@ export const plannerCases: readonly EvalCase[] = [
         set: "held-out",
         source: "paraphrase of plan-missing-reference",
         user: seed(
-            "Score the activity of the transcription factors that drive the treatment response, from a TF regulon.",
+            "Rank the samples by the in-house senescence panel of our group, and test if the treatment moves the score.",
         ),
         ...PLANNER,
         grade: decides("ask", ["submit", "report"]),
@@ -1629,6 +1651,7 @@ export const plannerCases: readonly EvalCase[] = [
         pool: SC_POOL,
         tools: {
             ...KNOWLEDGE_TOOLS,
+            ...projectFileTools(GENE_SETS, inputsOf(SC_PROFILE)),
             list_available_packages: {
                 ok: {
                     available: true,
@@ -1650,6 +1673,7 @@ export const plannerCases: readonly EvalCase[] = [
         pool: SC_POOL,
         tools: {
             ...KNOWLEDGE_TOOLS,
+            ...projectFileTools(GENE_SETS, inputsOf(SC_PROFILE)),
             list_available_packages: {
                 ok: {
                     available: true,
