@@ -8,9 +8,10 @@
  *
  * Compression wrappers are reported ALONGSIDE the inner format, never in place of
  * it: `.vcf.gz` is a VCF, and a shape observed on the wrapper would present
- * unrelated data as mechanically alike. The wrapper comes from the bytes; the inner
- * format of a wrapped file comes from its extension chain, which the header
- * readout then confirms against the decompressed prefix.
+ * unrelated data as mechanically alike. The wrapper comes from the bytes, or from the
+ * extension of a file that the scan did not read; the inner format of a wrapped file comes
+ * from its extension chain, which the header readout then confirms against the
+ * decompressed prefix.
  *
  * The recognised list is a floor, not a closed set. An unrecognised format reports
  * `unknown` with its extension chain preserved, and still joins a shape — shape
@@ -21,98 +22,108 @@
 export const MAGIC_PREFIX_BYTES = 512;
 
 /** Compression wrappers, keyed by the extension that names them. */
-const WRAPPER_EXTENSIONS = new Set(["gz", "bgz", "bgzf", "zst", "zstd", "bz2", "xz"]);
+const WRAPPER_EXTENSIONS: ReadonlyMap<string, string> = new Map([
+    ["gz", "gzip"],
+    ["bgz", "bgzip"],
+    ["bgzf", "bgzip"],
+    ["zst", "zstd"],
+    ["zstd", "zstd"],
+    ["bz2", "bzip2"],
+    ["xz", "xz"],
+]);
 
 /**
  * Extension → format. This table IS the platform's format floor (see the
  * input-scan-manifest spec); an extension absent from it detects as `unknown`
  * unless its bytes are recognised.
  */
-const EXTENSION_FORMATS: Readonly<Record<string, string>> = {
-    // Variants
-    vcf: "vcf",
-    bcf: "bcf",
-    tbi: "tabix-index",
-    csi: "csi-index",
-    // Alignments
-    sam: "sam",
-    bam: "bam",
-    cram: "cram",
-    bai: "bam-index",
-    crai: "cram-index",
-    // Sequence
-    fa: "fasta",
-    fasta: "fasta",
-    fna: "fasta",
-    faa: "fasta",
-    fq: "fastq",
-    fastq: "fastq",
-    // Intervals and annotation
-    bed: "bed",
-    gff: "gff",
-    gff3: "gff3",
-    gtf: "gtf",
-    wig: "wig",
-    bw: "bigwig",
-    bigwig: "bigwig",
-    bb: "bigbed",
-    bigbed: "bigbed",
-    chain: "chain",
-    // Matrices and containers
-    h5: "hdf5",
-    hdf5: "hdf5",
-    h5ad: "h5ad",
-    loom: "loom",
-    mtx: "matrix-market",
-    zarr: "zarr",
-    rds: "rds",
-    rdata: "rdata",
-    // Tabular
-    csv: "csv",
-    tsv: "tsv",
-    txt: "text",
-    tab: "tsv",
-    parquet: "parquet",
-    xlsx: "excel",
-    xls: "excel",
-    // Genotype
-    bim: "plink-bim",
-    fam: "plink-fam",
-    pgen: "plink-pgen",
-    pvar: "plink-pvar",
-    psam: "plink-psam",
-    // Chemistry and structure
-    sdf: "sdf",
-    mol: "mol",
-    mol2: "mol2",
-    smi: "smiles",
-    smiles: "smiles",
-    pdb: "pdb",
-    cif: "mmcif",
-    mmcif: "mmcif",
-    // Mass spectrometry
-    mzml: "mzml",
-    mzxml: "mzxml",
-    mzid: "mzidentml",
-    mgf: "mgf",
-    // Arrays
-    idat: "idat",
-    cel: "cel",
-    // Imaging
-    dcm: "dicom",
-    nii: "nifti",
-    tif: "tiff",
-    tiff: "tiff",
-    // Documents and config
-    pdf: "pdf",
-    docx: "docx",
-    md: "markdown",
-    markdown: "markdown",
-    json: "json",
-    yaml: "yaml",
-    yml: "yaml",
-    log: "text",
-};
+const EXTENSION_FORMATS: ReadonlyMap<string, string> = new Map(
+    Object.entries({
+        // Variants
+        vcf: "vcf",
+        bcf: "bcf",
+        tbi: "tabix-index",
+        csi: "csi-index",
+        // Alignments
+        sam: "sam",
+        bam: "bam",
+        cram: "cram",
+        bai: "bam-index",
+        crai: "cram-index",
+        // Sequence
+        fa: "fasta",
+        fasta: "fasta",
+        fna: "fasta",
+        faa: "fasta",
+        fq: "fastq",
+        fastq: "fastq",
+        // Intervals and annotation
+        bed: "bed",
+        gff: "gff",
+        gff3: "gff3",
+        gtf: "gtf",
+        wig: "wig",
+        bw: "bigwig",
+        bigwig: "bigwig",
+        bb: "bigbed",
+        bigbed: "bigbed",
+        chain: "chain",
+        // Matrices and containers
+        h5: "hdf5",
+        hdf5: "hdf5",
+        h5ad: "h5ad",
+        loom: "loom",
+        mtx: "matrix-market",
+        zarr: "zarr",
+        rds: "rds",
+        rdata: "rdata",
+        // Tabular
+        csv: "csv",
+        tsv: "tsv",
+        txt: "text",
+        tab: "tsv",
+        parquet: "parquet",
+        xlsx: "excel",
+        xls: "excel",
+        // Genotype
+        bim: "plink-bim",
+        fam: "plink-fam",
+        pgen: "plink-pgen",
+        pvar: "plink-pvar",
+        psam: "plink-psam",
+        // Chemistry and structure
+        sdf: "sdf",
+        mol: "mol",
+        mol2: "mol2",
+        smi: "smiles",
+        smiles: "smiles",
+        pdb: "pdb",
+        cif: "mmcif",
+        mmcif: "mmcif",
+        // Mass spectrometry
+        mzml: "mzml",
+        mzxml: "mzxml",
+        mzid: "mzidentml",
+        mgf: "mgf",
+        // Arrays
+        idat: "idat",
+        cel: "cel",
+        // Imaging
+        dcm: "dicom",
+        nii: "nifti",
+        tif: "tiff",
+        tiff: "tiff",
+        // Documents and config
+        pdf: "pdf",
+        docx: "docx",
+        md: "markdown",
+        markdown: "markdown",
+        json: "json",
+        yaml: "yaml",
+        yml: "yaml",
+        log: "text",
+    }),
+);
 
 /**
  * Every suffix the table above recognises, plus the compression wrappers.
@@ -121,7 +132,7 @@ const EXTENSION_FORMATS: Readonly<Record<string, string>> = {
  * two-token extension chain and a two-token stem, and reading `somatic` as part of
  * the extension would hide a categorical position inside what looks like a format.
  */
-export const KNOWN_EXTENSIONS: ReadonlySet<string> = new Set([...Object.keys(EXTENSION_FORMATS), ...WRAPPER_EXTENSIONS]);
+export const KNOWN_EXTENSIONS: ReadonlySet<string> = new Set([...EXTENSION_FORMATS.keys(), ...WRAPPER_EXTENSIONS.keys()]);
 
 /**
  * `.bed` is PLINK's binary genotype table AND the interval format, and only the
@@ -234,7 +245,8 @@ export type DetectedFormat = {
 /**
  * Identify a file's format from a bounded prefix of its bytes, falling back to the
  * extension chain — which is all a wrapped file can offer the host, since reading
- * the inner format's magic would mean decompressing.
+ * the inner format's magic would mean decompressing. A `null` prefix is a file that
+ * nothing read: its name alone gives its format and its wrapper.
  *
  * A path segment ending `.zarr` names a chunked store whose members are individually
  * meaningless, so every file beneath one reports `zarr`.
@@ -244,10 +256,10 @@ export function detectFormat(args: { readonly path: string; readonly extensions:
 
     if (path.split("/").some((segment) => segment.toLowerCase().endsWith(".zarr"))) return { format: "zarr" };
 
-    const wrapper = prefix ? detectWrapper(prefix) : undefined;
+    const wrapper = prefix === null ? WRAPPER_EXTENSIONS.get(extensions.at(-1) ?? "") : detectWrapper(prefix);
     const inner = innerExtensions(extensions);
     const innerExt = inner[inner.length - 1];
-    const byExtension = innerExt ? EXTENSION_FORMATS[innerExt] : undefined;
+    const byExtension = innerExt === undefined ? undefined : EXTENSION_FORMATS.get(innerExt);
 
     if (wrapper) {
         // The inner bytes are behind a decoder; the extension chain is the only inner

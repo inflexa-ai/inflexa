@@ -138,7 +138,7 @@ export function resolveForWrite(args: {
     if (resolved.kind === "out_of_scope") return { kind: "out_of_scope" };
     // The records of the harness take no write of an agent or a script, whatever the working directory.
     const relative = resolved.relative.split(sep).join("/");
-    if (relative === HARNESS_PRIVATE_DIR || relative.startsWith(`${HARNESS_PRIVATE_DIR}/`)) return { kind: "out_of_scope" };
+    if (isPrivate(relative)) return { kind: "out_of_scope" };
 
     const prefix = resolvePath(args.workingDir);
     if (resolved.absolute !== prefix && !resolved.absolute.startsWith(prefix + sep)) {
@@ -402,6 +402,11 @@ export function assertSafeId(value: string, label: string): void {
  * lists or reads it, and no artifact walk reaches it.
  */
 export const HARNESS_PRIVATE_DIR = ".sandbox";
+
+/** Whether a path below a root is in the records of the harness. A disk can ignore the case of a name, thus the case does not count. */
+export function isPrivate(relative: string): boolean {
+    return relative.split("/", 1)[0]?.toLowerCase() === HARNESS_PRIVATE_DIR;
+}
 
 /** Root directory for a specific workflow run, workspace-root-relative. */
 export function runDir(runId: string): string {

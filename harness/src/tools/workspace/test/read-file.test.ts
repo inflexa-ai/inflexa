@@ -20,11 +20,8 @@ function fakeFs(behavior: (path: string) => FileWindow): WorkspaceFilesystem {
     return {
         readAccess: refusingReadAccess,
         readFile({ path }) {
-            const window = behavior(path);
+            const window = behavior(ownTarget(path).relative);
             return okAsync<ReadFileResult>(window.kind === "ok" || window.kind === "truncated" ? { ...window, target: ownTarget(path) } : window);
-        },
-        readBytes() {
-            throw new Error("not used");
         },
         list() {
             throw new Error("list: not used");
@@ -114,9 +111,6 @@ describe("createReadFileTool", () => {
             readFile() {
                 throw new Error("upstream 502");
             },
-            readBytes() {
-                throw new Error("not used");
-            },
             list() {
                 throw new Error("not used");
             },
@@ -152,9 +146,6 @@ describe("createReadFileTool", () => {
                 seenTail = tailLines;
                 return okAsync({ kind: "ok", content: Buffer.from("a\nb\nc"), truncated: false, target: ownTarget("x.txt") });
             },
-            readBytes() {
-                throw new Error("not used");
-            },
             list() {
                 throw new Error("not used");
             },
@@ -178,9 +169,6 @@ describe("createReadFileTool", () => {
                 seenTail = tailLines;
                 return okAsync({ kind: "ok", content: Buffer.from("y\nz"), truncated: false, target: ownTarget("x.txt") });
             },
-            readBytes() {
-                throw new Error("not used");
-            },
             list() {
                 throw new Error("not used");
             },
@@ -201,9 +189,6 @@ describe("createReadFileTool", () => {
             readFile() {
                 called = true;
                 return okAsync({ kind: "not_found" });
-            },
-            readBytes() {
-                throw new Error("not used");
             },
             list() {
                 throw new Error("not used");

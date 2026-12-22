@@ -7,6 +7,7 @@ import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { createRenderTemplateTool, renderTemplateFiles } from "../render-template.js";
 import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
+import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
 
 const TEMPLATE_MD = [
     "---",
@@ -67,7 +68,9 @@ describe("render_template", () => {
         roots.push(root);
         return {
             root,
-            fs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: () => Promise.resolve(root) }),
+            fs: createWorkspaceFilesystem(
+                diskReads({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: () => Promise.resolve(root) }),
+            ),
         };
     }
 

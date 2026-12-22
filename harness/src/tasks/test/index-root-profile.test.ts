@@ -55,6 +55,7 @@ import {
     type IndexRootProfileTriggerDeps,
     type IndexRootProfileWorkflowInput,
 } from "../index-root-profile.js";
+import { diskReads } from "../../workspace/__fixtures__/read-access.js";
 
 if (DBOS.isInitialized()) {
     await DBOS.shutdown();
@@ -204,7 +205,7 @@ beforeAll(async () => {
     shared = {
         logger: silentLogger,
         pool,
-        workspaceFs: createWorkspaceFilesystem({ resolveProjectView, resolveWorkspaceRoot }),
+        workspaceFs: createWorkspaceFilesystem(diskReads({ resolveProjectView, resolveWorkspaceRoot })),
         resolveWorkspaceRoot,
         resolveProjectView,
         model: "test-model",
@@ -259,7 +260,7 @@ async function setIdOf(indexRootId: string, fragment: string): Promise<string> {
         provenance: { agentId: "test", callPath: ["test"] },
         auth: makeLocalAuth(),
     };
-    const fs = createWorkspaceFilesystem({ resolveProjectView, resolveWorkspaceRoot: () => Promise.reject(new Error("no analysis")) });
+    const fs = createWorkspaceFilesystem(diskReads({ resolveProjectView, resolveWorkspaceRoot: () => Promise.reject(new Error("no analysis")) }));
     const scan = await scanInputTree({ session, fs, root: `/project/${indexRootId}` });
     const menu = buildSetMenu(detectSets(scan.files));
     return presentFind(menu.sets, (set) => set.pathTemplate.includes(fragment), "the set of the fragment").id;

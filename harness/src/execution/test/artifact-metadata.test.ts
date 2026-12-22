@@ -25,6 +25,7 @@ import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { generateFileMetadata, scanOutputs, type GenerateFileMetadataOptions, type OutputFile } from "../artifact-metadata.js";
 import { presentAt, presentFind } from "../../lib/present.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
+import { diskReads } from "../../workspace/__fixtures__/read-access.js";
 
 /** A reply that calls `submit_file_metadata` with `notes`. */
 function submitCall(id: string, notes: unknown[]): ScriptedReply {
@@ -188,12 +189,14 @@ describe("the notes of a step on its output files", () => {
         const stepDir = join(base, "analysis-001", "runs", "run-1", "step-1");
         await mkdir(join(stepDir, "output"), { recursive: true });
         await writeFile(join(stepDir, "output", "a.csv"), "gene,count\nTP53,42\n");
-        const fs = createWorkspaceFilesystem({
-            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-            resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)),
-        });
+        const fs = createWorkspaceFilesystem(
+            diskReads({
+                resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)),
+            }),
+        );
         const { provider, calls } = scriptedModel([readFileCall("r1", "output/a.csv"), submitCall("t1", [desc("output/a.csv")]), stopTurn()]);
-        const step = stepAgent([createReadFileTool(fs, stepDir), createGrepTool(fs, stepDir)]);
+        const step = stepAgent([createReadFileTool(fs, "/analysis-001/runs/run-1/step-1"), createGrepTool(fs, "/analysis-001/runs/run-1/step-1")]);
 
         const { notes } = await generateFileMetadata(options(provider, files("output/a.csv"), { resourceId: "analysis-001", ...step }));
 

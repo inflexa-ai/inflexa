@@ -12,7 +12,7 @@ import type { Logger } from "../lib/logger.js";
 import { openBelow } from "../workspace/confined-open.js";
 import { HARNESS_PRIVATE_DIR, type ResolveWorkspaceRoot } from "../workspace/paths.js";
 import { resolveProjectViewOf, type ProjectIndexRoot, type ProjectViewFailure, type ResolveProjectView } from "../workspace/project-view.js";
-import { INDEX_ROOT_FILES_DIR, indexRootFilesRoot } from "../workspace/read-access.js";
+import { INDEX_ROOT_FILES_DIR, indexRootFilesRoot } from "../workspace/disk-roots.js";
 import { MAX_MOUNTED_INDEX_ROOTS } from "./mount-plan.js";
 import type { SandboxReadMounts } from "./types.js";
 

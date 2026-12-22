@@ -22,6 +22,7 @@ import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { createWorkspaceMutator } from "../../workspace/mutator.js";
 import { contractAnswer, fakeKnowledgeClient, renderAnswer, SNAPSHOT, substituteRenderAnswer } from "../__fixtures__/fake-client.js";
 import { createRunTemplateTool, hasSuccessfulTemplateRun, RUN_TEMPLATE_TOOL_ID, type TemplateBinding } from "../run-template.js";
+import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
 
 const ANALYSIS = "analysis-001";
 const TEMPLATE = "tpl-deseq2-two-group@1.0.0";
@@ -72,10 +73,12 @@ describe("run_template", () => {
             },
             REF,
         );
-        const workspaceFs = createWorkspaceFilesystem({
-            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-            resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
-        });
+        const workspaceFs = createWorkspaceFilesystem(
+            diskReads({
+                resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
+            }),
+        );
         const tool = createRunTemplateTool({
             source: fake.client,
             template: opts.template ?? TEMPLATE,
@@ -84,7 +87,6 @@ describe("run_template", () => {
             lease,
             workingDir: WORK_DIR,
             workspaceFs,
-            hostWorkingDir: workingDir,
             lineageCollector: collector,
             mountRoot: `/${ANALYSIS}`,
         });

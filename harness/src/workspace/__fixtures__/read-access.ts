@@ -1,36 +1,98 @@
-/** Test values of the read access: a target of the own tree, and an access that refuses each path. */
+/** Read accesses for tests: over the directories of a disk, over files in memory, and one that refuses each path. */
 
-import { okAsync } from "neverthrow";
+import { okAsync, ResultAsync } from "neverthrow";
 
+import { createWorkspaceDiskFiles, type DiskRootsDeps } from "../disk-roots.js";
+import { createWorkspaceFilesystem, type WorkspaceFilesystem } from "../filesystem.js";
+import type { FolderQuery, HostFiles, ListedFile, RangeOutcome } from "../host-files.js";
 import { EMPTY_PROJECT_VIEW } from "../project-view.js";
-import { createReadAccess, type ReadAccess, type ReadTarget } from "../read-access.js";
+import { createReadAccess, type ReadAccess, type ReadableFile, type ReadAccessDeps, type ReadTarget } from "../read-access.js";
+
+/** The dependencies of the reads of an embedder that holds each root on a disk. */
+export function diskReads(deps: DiskRootsDeps): ReadAccessDeps {
+    return { files: createWorkspaceDiskFiles(deps), resolveProjectView: deps.resolveProjectView, logger: deps.logger };
+}
 
 /** The read access of a session whose own tree is `root`, and whose view holds nothing more. */
 export function readAccessOver(root: string): ReadAccess {
-    return createReadAccess({ resolveWorkspaceRoot: () => Promise.resolve(root), resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) });
+    return createReadAccess(diskReads({ resolveWorkspaceRoot: () => Promise.resolve(root), resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) }));
+}
+
+/** What a host was asked for: each listing by its folder, and each range. */
+export type HostCalls = { readonly lists: string[]; readonly ranges: { readonly path: string; readonly start: number; readonly length: number }[] };
+
+/** A host that holds files in memory, by their path below any root. The version of a file is its place in `files`, thus no file changes. */
+export function memoryHost(files: Readonly<Record<string, string | Uint8Array>>): { readonly host: HostFiles; readonly calls: HostCalls } {
+    const calls: HostCalls = { lists: [], ranges: [] };
+    const held = new Map(Object.entries(files).map(([path, content]) => [path, typeof content === "string" ? Buffer.from(content) : content]));
+    const paths = [...held.keys()].sort((a, b) => (a < b ? -1 : 1));
+    const listed = (path: string): ListedFile => ({ path, version: "1", size: held.get(path)?.length ?? 0, modifiedAt: "2026-01-01T00:00:00.000Z" });
+    const entriesOf = ({ path: folder, recursive }: FolderQuery): Map<string, "file" | "folder"> => {
+        const prefix = folder === "" ? "" : `${folder}/`;
+        const entries = new Map<string, "file" | "folder">();
+        for (const path of paths) {
+            if (!path.startsWith(prefix)) continue;
+            const slash = path.indexOf("/", prefix.length);
+            if (recursive || slash < 0) entries.set(path, "file");
+            else entries.set(path.slice(0, slash), "folder");
+        }
+        return entries;
+    };
+    return {
+        calls,
+        host: {
+            list: (_session, query) => {
+                calls.lists.push(query.path);
+                const entries = [...entriesOf(query)];
+                const start = Number(query.cursor ?? 0);
+                const page = entries.slice(start, start + query.pageSize);
+                return okAsync({
+                    kind: "ok",
+                    files: page.flatMap(([path, kind]) => (kind === "file" ? [listed(path)] : [])),
+                    folders: page.flatMap(([path, kind]) => (kind === "folder" ? [path] : [])),
+                    nextCursor: start + page.length < entries.length ? String(start + page.length) : null,
+                });
+            },
+            read: (_session, _root, ranges) =>
+                okAsync(
+                    ranges.map(({ file, start, length }): RangeOutcome => {
+                        const bytes = held.get(file.path)?.slice(start, start + length);
+                        if (bytes === undefined) return { kind: "absent" };
+                        calls.ranges.push({ path: file.path, start, length });
+                        return { kind: "ok", bytes };
+                    }),
+                ),
+        },
+    };
+}
+
+/** A workspace whose own tree holds `files` in memory. `beforeRead` runs before each read of ranges. */
+export function memoryWorkspace(
+    files: Readonly<Record<string, string | Uint8Array>>,
+    beforeRead: () => Promise<void> = () => Promise.resolve(),
+): { readonly fs: WorkspaceFilesystem; readonly calls: HostCalls } {
+    const { host, calls } = memoryHost(files);
+    const waiting: HostFiles = { ...host, read: (...args) => ResultAsync.fromSafePromise(beforeRead()).andThen(() => host.read(...args)) };
+    return { fs: createWorkspaceFilesystem({ files: waiting, resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) }), calls };
 }
 
 /** The target of a path of the own tree of `analysisId`, as a fake read seam gives it. */
-export function ownTarget(path: string, analysisId = "analysis-001"): ReadTarget {
+export function ownTarget(named: string | ReadableFile, analysisId = "analysis-001"): ReadTarget {
+    if (typeof named !== "string") return named.target;
+    const path = named;
     const prefix = `/${analysisId}/`;
     const relative = path.startsWith(prefix) ? path.slice(prefix.length) : path.startsWith("/") ? path.slice(1) : path;
-    return {
-        kind: "ok",
-        root: { kind: "own" },
-        hostRoot: `/fake/${analysisId}`,
-        relative,
-        absolute: `/fake/${analysisId}/${relative}`,
-        canonical: `/${analysisId}/${relative}`,
-    };
+    return { kind: "ok", root: { kind: "own" }, relative, canonical: `/${analysisId}/${relative}` };
 }
 
 /** A read access for a fake read seam whose test reads no path through it: each path is out of scope, and the view is empty. */
 export const refusingReadAccess: ReadAccess = {
     resolve: () => okAsync({ kind: "out_of_scope" }),
     allows: (_session, paths) => okAsync(paths.map(() => ({ kind: "out_of_scope" }) as const)),
-    open: () => okAsync({ kind: "out_of_scope" }),
-    openEach: (_session, paths) => okAsync(paths.map(() => ({ kind: "out_of_scope" }) as const)),
+    find: () => okAsync({ kind: "out_of_scope" }),
+    findEach: (_session, paths) => okAsync(paths.map(() => ({ kind: "out_of_scope" }) as const)),
     list: () => okAsync({ kind: "out_of_scope" }),
-    stat: () => okAsync({ kind: "out_of_scope" }),
+    open: () => okAsync({ kind: "out_of_scope" }),
+    firstBytes: (_session, files) => Promise.resolve(files.map(() => ({ kind: "out_of_scope" }) as const)),
     view: () => okAsync(EMPTY_PROJECT_VIEW),
 };

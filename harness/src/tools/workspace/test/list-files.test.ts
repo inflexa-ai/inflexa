@@ -12,6 +12,7 @@ import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { createFileStatTool } from "../file-stat.js";
 import { createListFilesTool } from "../list-files.js";
+import { diskReads, memoryWorkspace } from "../../../workspace/__fixtures__/read-access.js";
 
 let base: string;
 let pool: Pool;
@@ -22,7 +23,7 @@ beforeAll(async () => {
     base = await mkdtemp(join(tmpdir(), "list-files-"));
     await mkdir(join(base, "analyses", "A"), { recursive: true });
     for (const indexRootId of ["src1", "src2"]) await mkdir(join(base, "sources", indexRootId, "files", "raw"), { recursive: true });
-    // A source of the view that is not staged yet: no `files` directory, thus no entry.
+    // An index root of the view with no file: no `files` directory.
     await mkdir(join(base, "sources", "src3"), { recursive: true });
     await writeFile(join(base, "sources", "src1", "files", "raw", "a.fastq"), "@r\n");
 });
@@ -34,20 +35,22 @@ afterAll(async () => {
 
 describe("list_files", () => {
     const ctx = { ...makeToolContext().ctx, session: makeSession({ scope: { kind: "analysis", analysisId: "A", projectId: "P" } }) };
-    const workspaceFs = createWorkspaceFilesystem({
-        resolveWorkspaceRoot: (id) => Promise.resolve(join(base, "analyses", id)),
-        resolveProjectView: () =>
-            Promise.resolve({
-                project: {
-                    indexRoots: ["src1", "src2", "src3"].map((indexRootId) => ({
-                        indexRootId,
-                        name: indexRootId,
-                        root: { hostPath: join(base, "sources", indexRootId) },
-                    })),
-                },
-                siblings: [],
-            }),
-    });
+    const workspaceFs = createWorkspaceFilesystem(
+        diskReads({
+            resolveWorkspaceRoot: (id) => Promise.resolve(join(base, "analyses", id)),
+            resolveProjectView: () =>
+                Promise.resolve({
+                    project: {
+                        indexRoots: ["src1", "src2", "src3"].map((indexRootId) => ({
+                            indexRootId,
+                            name: indexRootId,
+                            root: { hostPath: join(base, "sources", indexRootId) },
+                        })),
+                    },
+                    siblings: [],
+                }),
+        }),
+    );
     const listTool = () => createListFilesTool(workspaceFs, pool);
 
     it("states its roots in its description, and names no other tool", () => {
@@ -59,15 +62,38 @@ describe("list_files", () => {
         expect(tool.description).not.toContain("`list_dir`");
     });
 
-    it("lists /project as the source directories of the view whose files are staged", async () => {
+    it("lists /project as the index roots of the view, and gives one with no file as an empty directory", async () => {
         const listed = (await listTool().execute({ path: "/project" }, ctx))._unsafeUnwrap();
         expect(listed).toMatchObject({
             status: "ok",
             entries: [
                 { name: "src1", type: "directory" },
                 { name: "src2", type: "directory" },
+                { name: "src3", type: "directory" },
             ],
         });
+        expect((await listTool().execute({ path: "/project/src3" }, ctx))._unsafeUnwrap()).toMatchObject({ status: "ok", entries: [] });
+        expect((await listTool().execute({ path: "/project/src3/x" }, ctx))._unsafeUnwrap()).toMatchObject({ status: "not_found" });
+    });
+
+    it("gives a large directory in parts, each file one time, and tells how to continue", async () => {
+        const names = Array.from({ length: 2500 }, (_, i) => `f_${String(i).padStart(4, "0")}.csv`);
+        const { fs } = memoryWorkspace(Object.fromEntries(names.map((name) => [`big/${name}`, "x"])));
+        const tool = createListFilesTool(fs, pool);
+        const seen: string[] = [];
+        const sizes: number[] = [];
+        let cursor: string | undefined;
+        do {
+            const listed = (await tool.execute({ path: "big", cursor }, ctx))._unsafeUnwrap();
+            if (listed.status !== "ok") throw new Error(listed.status);
+            seen.push(...listed.entries.map(({ name }) => name));
+            sizes.push(listed.entries.length);
+            if (listed.more !== undefined) expect(listed.more.next).toContain("Call list_files again");
+            cursor = listed.more?.cursor;
+        } while (cursor !== undefined);
+
+        expect(sizes).toEqual([1000, 1000, 500]);
+        expect(seen).toEqual(names);
     });
 
     it("gives the source of a file that a download gave, also in file_stat, and none for another file", async () => {
@@ -95,8 +121,7 @@ describe("list_files", () => {
         const stated = (await createFileStatTool(workspaceFs, pool).execute({ path: "/project/src1/raw/x.fa.gz" }, ctx))._unsafeUnwrap();
 
         if (listed.status !== "ok") throw new Error(listed.status);
-        const byName = [...listed.entries].sort((a, b) => a.name.localeCompare(b.name));
-        expect(byName.map(({ name, source }) => ({ name, source }))).toEqual([
+        expect(listed.entries.map((entry) => ({ name: entry.name, source: entry.type === "file" ? entry.source : undefined }))).toEqual([
             { name: "a.fastq", source: undefined },
             { name: "x.fa.gz", source: url },
         ]);

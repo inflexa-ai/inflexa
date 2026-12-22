@@ -121,11 +121,16 @@ harness. The hard decisions and their reasons are in the OpenSpec specs under
   layout inside it. A sandbox always sees it at `/{resourceId}`. The workspace has
   two surfaces with different requirements:
   - **Read surface** (`WorkspaceFilesystem`) — `read_file`, `list_files`,
-    `file_stat`, `grep`, and the semantic `workspace_search`. It operates on the
-    file system and the index directly, and it is **sandbox-independent**. It is
-    available to an agent with no sandbox. The conversation agent reads and
-    searches the workspace, holds the two file tools, and never holds a
-    sandbox.
+    `file_stat`, `grep`, and the semantic `workspace_search`. It is
+    **sandbox-independent**, thus it is available to an agent with no sandbox.
+    The conversation agent reads and searches the workspace, holds the two file
+    tools, and never holds a sandbox. `ReadAccess` (`workspace/read-access.ts`)
+    decides each path for the session. Then it lists or reads through
+    `HostFiles` (`workspace/host-files.ts`), the port of the embedder. The port
+    gives pages of a folder, and ranges of a file at a version. The embedder
+    decides if the bytes come from a disk or from a storage. The harness ships
+    the realization for a disk, `createWorkspaceDiskFiles`
+    ([host-files](openspec/specs/host-files/spec.md)).
   - **Mutate surface** (`WorkspaceMutator`) — `write_file` and `edit_file`, plus
     the raw `execute_command` chokepoint. Only `execute_command` is
     **sandbox-gated**. `write_file` and `edit_file` resolve the path, confine it

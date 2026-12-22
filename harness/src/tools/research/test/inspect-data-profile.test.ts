@@ -12,6 +12,7 @@ import type { Scope } from "../../../auth/types.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../../workspace/project-view.js";
 import { createReadAccess } from "../../../workspace/read-access.js";
+import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
 
 // `makeToolContext` builds a session scoped to this analysis.
 const ANALYSIS = "analysis-001";
@@ -97,7 +98,9 @@ beforeAll(async () => {
     ({ pool, drop } = await withSchema("inspect_data_profile"));
     tool = createInspectDataProfileTool(
         pool,
-        createReadAccess({ resolveWorkspaceRoot: () => Promise.reject(new Error("no tree is read")), resolveProjectView: () => Promise.resolve(view) }),
+        createReadAccess(
+            diskReads({ resolveWorkspaceRoot: () => Promise.reject(new Error("no tree is read")), resolveProjectView: () => Promise.resolve(view) }),
+        ),
     );
 });
 

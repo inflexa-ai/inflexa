@@ -1,10 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { okAsync, ResultAsync } from "neverthrow";
 
 import type { SandboxClient } from "../../sandbox/client.js";
 import { makeFakeSandboxClient } from "../../agents/sandbox/__fixtures__/deps.js";
 import type { ExecRequest, ExecResult } from "../../sandbox/types.js";
-import type { ListResult, ReadBytesResult, ReadFileResult, StatResult, WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { readFileSync } from "node:fs";
 
 import { zipSync } from "fflate";
@@ -18,7 +16,7 @@ import { observeShapes } from "../shapes.js";
 import type { ScannedFile } from "../types.js";
 import type { AgentSession } from "../../auth/types.js";
 import { presentAt, presentFind } from "../../lib/present.js";
-import { ownTarget, refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
+import { memoryWorkspace } from "../../workspace/__fixtures__/read-access.js";
 
 const PARQUET = readFileSync(new URL("../../report-model/__fixtures__/sample.parquet", import.meta.url));
 const DOCX = Buffer.from(zipSync({ "docProps/app.xml": new TextEncoder().encode("<Properties><Pages>3</Pages></Properties>") }));
@@ -45,27 +43,6 @@ function motivatingTree(): ScannedFile[] {
         ...Array.from({ length: 1200 }, (_, i) => file(`data/inputs/bam/SAMPLE_${pad(i + 1)}.bam`, "bam")),
         ...Array.from({ length: 3 }, (_, i) => file(`data/inputs/meta/sheet_${i + 1}.csv`, "csv")),
     ];
-}
-
-/** A read seam over an in-memory tree; every read is recorded with its byte budget. */
-function readSeam(contents: Record<string, Buffer>): { fs: WorkspaceFilesystem; reads: { path: string; length: number }[] } {
-    const reads: { path: string; length: number }[] = [];
-    const fs: WorkspaceFilesystem = {
-        readAccess: refusingReadAccess,
-        readFile: () => okAsync<ReadFileResult>({ kind: "not_found" }),
-        readBytes({ path, length }: { path: string; length: number }) {
-            reads.push({ path, length });
-            const bytes = contents[path];
-            const window = bytes?.subarray(0, length);
-            return okAsync<ReadBytesResult>(window ? { kind: "ok", bytes: window, target: ownTarget(path) } : { kind: "not_found" });
-        },
-        stat: ({ path }: { path: string }) => {
-            const bytes = contents[path];
-            return okAsync<StatResult>(bytes ? { kind: "ok", type: "file", size: bytes.length } : { kind: "not_found" });
-        },
-        list: () => okAsync<ListResult>({ kind: "not_found" }),
-    };
-    return { fs, reads };
 }
 
 function recordingSandbox(): { client: SandboxClient; submitted: ExecRequest[] } {
@@ -103,15 +80,16 @@ function enrichArgs(overrides: Pick<EnrichShapesArgs, "shapes" | "fs"> & Partial
 
 describe("enrichShapes", () => {
     it("reads one member per shape, not one per file, and never touches the sandbox for them", async () => {
-        const observed = observeShapes(motivatingTree());
-        const { fs, reads } = readSeam({});
+        const tree = motivatingTree();
+        const observed = observeShapes(tree);
+        const { fs, calls } = memoryWorkspace(Object.fromEntries(tree.map(({ path }) => [path, "x"])));
         const { client, submitted } = recordingSandbox();
 
         const shapes = await enrichShapes(
             enrichArgs({ shapes: observed.shapes, fs, lease: leaseOverClient(client, { sandboxId: "s1", host: "127.0.0.1", port: 8080, backend: "docker" }) }),
         );
 
-        expect(reads.map((read) => read.path).sort()).toEqual([
+        expect([...new Set(calls.ranges.map((range) => range.path))].sort()).toEqual([
             "data/inputs/bam/SAMPLE_0001.bam",
             "data/inputs/meta/sheet_1.csv",
             "data/inputs/tbi/PATIENT_0001.vcf.gz.tbi",
@@ -128,7 +106,7 @@ describe("enrichShapes", () => {
 
     it("reads a header in process, with no sandbox wired at all", async () => {
         const observed = observeShapes([file("data/inputs/meta/sheet_1.csv", "csv"), file("data/inputs/meta/sheet_2.csv", "csv")]);
-        const { fs } = readSeam({ "data/inputs/meta/sheet_1.csv": Buffer.from("subject,arm,dose\nS1,a,10\n") });
+        const { fs } = memoryWorkspace({ "data/inputs/meta/sheet_1.csv": Buffer.from("subject,arm,dose\nS1,a,10\n") });
 
         const shapes = await enrichShapes(enrichArgs({ shapes: observed.shapes, fs }));
 
@@ -137,16 +115,16 @@ describe("enrichShapes", () => {
 
     it("bounds the read it issues per member", async () => {
         const observed = observeShapes([file("data/inputs/meta/sheet_1.csv", "csv"), file("data/inputs/meta/sheet_2.csv", "csv")]);
-        const { fs, reads } = readSeam({});
+        const { fs, calls } = memoryWorkspace({ "data/inputs/meta/sheet_1.csv": Buffer.alloc(1024 * 1024, "a,b\n") });
 
         await enrichShapes(enrichArgs({ shapes: observed.shapes, fs }));
 
-        expect(presentAt(reads, 0).length).toBe(262_144);
+        expect(calls.ranges).toEqual([{ path: "data/inputs/meta/sheet_1.csv", start: 0, length: 262_144 }]);
     });
 
     it("notes an unreadable member instead of dropping its shape", async () => {
         const observed = observeShapes([file("data/inputs/meta/sheet_1.csv", "csv"), file("data/inputs/meta/sheet_2.csv", "csv")]);
-        const { fs } = readSeam({});
+        const { fs } = memoryWorkspace({});
 
         const shapes = await enrichShapes(enrichArgs({ shapes: observed.shapes, fs }));
 
@@ -162,7 +140,7 @@ describe("enrichShapes", () => {
             file("data/inputs/docs/methods_1.docx", "docx"),
             file("data/inputs/docs/methods_2.docx", "docx"),
         ]);
-        const { fs, reads } = readSeam({ "data/inputs/docs/methods_1.docx": DOCX, "data/inputs/tables/counts_1.parquet": PARQUET });
+        const { fs, calls } = memoryWorkspace({ "data/inputs/docs/methods_1.docx": DOCX, "data/inputs/tables/counts_1.parquet": PARQUET });
         const { client, submitted } = recordingSandbox();
 
         const shapes = await enrichShapes(
@@ -177,28 +155,65 @@ describe("enrichShapes", () => {
             rowCount: 3,
         });
         expect(presentFind(shapes, (shape) => shape.format === "docx").header?.fields).toEqual({ parts: 1, pages: 3 });
-        expect(reads.map((read) => read.path).sort()).toEqual(["data/inputs/docs/methods_1.docx", "data/inputs/tables/counts_1.parquet"]);
+        expect([...new Set(calls.ranges.map((range) => range.path))].sort()).toEqual([
+            "data/inputs/docs/methods_1.docx",
+            "data/inputs/tables/counts_1.parquet",
+        ]);
     });
 
     it("reads a DOCX with no lease at all", async () => {
         const observed = observeShapes([file("data/inputs/docs/methods_1.docx", "docx"), file("data/inputs/docs/methods_2.docx", "docx")]);
-        const { fs } = readSeam({ "data/inputs/docs/methods_1.docx": DOCX });
+        const { fs } = memoryWorkspace({ "data/inputs/docs/methods_1.docx": DOCX });
 
         const shapes = await enrichShapes(enrichArgs({ shapes: observed.shapes, fs }));
 
         expect(presentAt(shapes, 0).header?.fields).toEqual({ parts: 1, pages: 3 });
     });
 
-    it("refuses a Parquet file over the table cap of read_table from its size, with no read", async () => {
-        const { fs, reads } = readSeam({ "data/big.parquet": Buffer.alloc(16 * 1024 * 1024 + 1) });
+    it("reads only the end of a large Parquet file, also when its footer is longer than the first read", async () => {
+        const data = Buffer.alloc(40 * 1024 * 1024);
+        const sample = Buffer.concat([data, PARQUET]);
+        const footerLength = 200_000;
+        const long = Buffer.concat([data, Buffer.alloc(footerLength), Buffer.from([0x40, 0x0d, 0x03, 0x00]), Buffer.from("PAR1")]);
+        const { fs, calls } = memoryWorkspace({ "data/big.parquet": sample, "data/long.parquet": long });
+        const readouts = await readHeaders({
+            ...enrichArgs({ shapes: [], fs }),
+            targets: [
+                { path: "data/big.parquet", format: "parquet" },
+                { path: "data/long.parquet", format: "parquet" },
+            ],
+        });
+
+        expect(readouts.get("data/big.parquet")?.fields).toEqual({ columnCount: 3, columns: "gene, score, rank", rowCount: 3 });
+        const bytesOf = (path: string) => calls.ranges.filter((range) => range.path === path).reduce((sum, range) => sum + range.length, 0);
+        expect(bytesOf("data/big.parquet")).toBe(64 * 1024);
+        // The footer of zeros is no footer, but the read took exactly its bytes and its trailer.
+        expect(bytesOf("data/long.parquet")).toBe(footerLength + 8);
+    });
+
+    it("reads no footer of a file that does not end as a Parquet file", async () => {
+        const trailer = Buffer.alloc(8);
+        trailer.writeUInt32LE(200_000);
+        const { fs, calls } = memoryWorkspace({ "data/not.parquet": Buffer.concat([Buffer.alloc(1024 * 1024), trailer]) });
+        const readouts = await readHeaders({ ...enrichArgs({ shapes: [], fs }), targets: [{ path: "data/not.parquet", format: "parquet" }] });
+
+        expect(readouts.get("data/not.parquet")?.unavailable).toBe("the parquet read did not succeed");
+        expect(calls.ranges).toHaveLength(1);
+    });
+
+    it("refuses a Parquet footer over the table cap of read_table, with one read of the end of the file", async () => {
+        const trailer = Buffer.alloc(8);
+        trailer.writeUInt32LE(16 * 1024 * 1024 + 1);
+        trailer.write("PAR1", 4, "latin1");
+        const { fs, calls } = memoryWorkspace({ "data/big.parquet": Buffer.concat([Buffer.alloc(20 * 1024 * 1024), trailer]) });
         const readouts = await readHeaders({ ...enrichArgs({ shapes: [], fs }), targets: [{ path: "data/big.parquet", format: "parquet" }] });
 
-        expect(readouts.get("data/big.parquet")?.unavailable).toBe("file larger than the readout's byte cap of 16 MiB: acquire a sandbox to read this file");
-        expect(reads).toEqual([]);
+        expect(readouts.get("data/big.parquet")?.unavailable).toBe("footer larger than the readout's byte cap of 16 MiB: acquire a sandbox to read this file");
+        expect(calls.ranges).toHaveLength(1);
     });
 
     it("refuses a document over the byte cap from its size, with no read", async () => {
-        const { fs, reads } = readSeam({ "data/big.docx": Buffer.alloc(DOCUMENT_READOUT_BYTES + 1) });
+        const { fs, calls } = memoryWorkspace({ "data/big.docx": Buffer.alloc(DOCUMENT_READOUT_BYTES + 1) });
         const readouts = await readHeaders({ ...enrichArgs({ shapes: [], fs }), targets: [{ path: "data/big.docx", format: "docx" }] });
 
         expect(readouts.get("data/big.docx")).toEqual({
@@ -206,11 +221,11 @@ describe("enrichShapes", () => {
             fields: {},
             unavailable: "file larger than the readout's byte cap of 32 MiB: acquire a sandbox to read this file",
         });
-        expect(reads).toEqual([]);
+        expect(calls.ranges).toEqual([]);
     });
 
     it("sends a PDF to the sandbox decoder, never to a host parser", async () => {
-        const { fs, reads } = readSeam({ "data/paper.pdf": Buffer.from("%PDF-1.7\n") });
+        const { fs, calls } = memoryWorkspace({ "data/paper.pdf": Buffer.from("%PDF-1.7\n") });
         const { client, submitted } = recordingSandbox();
         const readouts = await readHeaders({
             ...enrichArgs({ shapes: [], fs, lease: leaseOverClient(client, { sandboxId: "s1", host: "127.0.0.1", port: 8080, backend: "docker" }) }),
@@ -219,7 +234,7 @@ describe("enrichShapes", () => {
 
         expect(submitted.map((body) => body.command.slice(3))).toEqual([["/a1/data/paper.pdf"]]);
         expect(readouts.get("data/paper.pdf")?.fields).toEqual({ columnCount: 7 });
-        expect(reads).toEqual([]);
+        expect(calls.ranges).toEqual([]);
     });
 
     it("keeps a wrapped container out of the sandbox and out of the host container readout", async () => {
@@ -227,7 +242,7 @@ describe("enrichShapes", () => {
         const readouts = await readHeaders({
             ...enrichArgs({
                 shapes: [],
-                fs: readSeam({}).fs,
+                fs: memoryWorkspace({}).fs,
                 lease: leaseOverClient(client, { sandboxId: "s1", host: "127.0.0.1", port: 8080, backend: "docker" }),
             }),
             targets: [{ path: "data/cells.h5ad.gz", format: "h5ad", wrapper: "gzip" }],
@@ -239,7 +254,7 @@ describe("enrichShapes", () => {
 
     it("says that a sandbox can read a container that the host cannot, when no lease is given", async () => {
         const readouts = await readHeaders({
-            ...enrichArgs({ shapes: [], fs: readSeam({}).fs }),
+            ...enrichArgs({ shapes: [], fs: memoryWorkspace({}).fs }),
             targets: [
                 { path: "data/cells.h5ad", format: "h5ad" },
                 { path: "data/paper.pdf", format: "pdf" },
@@ -253,18 +268,14 @@ describe("enrichShapes", () => {
         const docx = Buffer.from(zipSync({ "docProps/app.xml": new TextEncoder().encode("<Pages>1</Pages>") }));
         const contents: Record<string, Buffer> = {};
         for (let i = 0; i < 6; i++) contents[`data/d${String(i)}.docx`] = docx;
-        const { fs } = readSeam(contents);
         const slotsAtRead: number[] = [];
-        const counting: WorkspaceFilesystem = {
-            ...fs,
-            readBytes: (read) => {
-                slotsAtRead.push(hostWorkerSlotsForTest().decode.inUse);
-                return fs.readBytes(read);
-            },
-        };
+        const { fs } = memoryWorkspace(contents, () => {
+            slotsAtRead.push(hostWorkerSlotsForTest().decode.inUse);
+            return Promise.resolve();
+        });
 
         const readouts = await readHeaders({
-            ...enrichArgs({ shapes: [], fs: counting }),
+            ...enrichArgs({ shapes: [], fs }),
             targets: Object.keys(contents).map((path) => ({ path, format: "docx" })),
         });
 
@@ -276,11 +287,10 @@ describe("enrichShapes", () => {
         const docx = Buffer.from(zipSync({ "docProps/app.xml": new TextEncoder().encode("<Pages>1</Pages>") }));
         const contents: Record<string, Buffer> = { "data/a.docx": docx, "data/b.docx": docx, "data/c.docx": docx };
 
-        const { fs } = readSeam(contents);
         // The first read outlasts the budget, thus no readout ends before the budget is spent.
-        const slowFs: WorkspaceFilesystem = { ...fs, readBytes: (args) => ResultAsync.fromSafePromise(Bun.sleep(20)).andThen(() => fs.readBytes(args)) };
+        const { fs } = memoryWorkspace(contents, () => Bun.sleep(20));
         const readouts = await readHeaders({
-            ...enrichArgs({ shapes: [], fs: slowFs }),
+            ...enrichArgs({ shapes: [], fs }),
             targets: Object.keys(contents).map((path) => ({ path, format: "docx" })),
             budgetMs: 1,
         });
@@ -289,7 +299,7 @@ describe("enrichShapes", () => {
     });
 
     it("reads no container after a cancel", async () => {
-        const { fs, reads } = readSeam({ "data/methods.docx": Buffer.from("PK") });
+        const { fs, calls } = memoryWorkspace({ "data/methods.docx": Buffer.from("PK") });
         const controller = new AbortController();
         controller.abort();
         const readouts = await readHeaders({
@@ -299,7 +309,7 @@ describe("enrichShapes", () => {
         });
 
         expect(readouts.get("data/methods.docx")?.unavailable).toBe("container decode was cancelled");
-        expect(reads).toEqual([]);
+        expect(calls.ranges).toEqual([]);
     });
 
     it("gives an HDF5 readout with a lease that holds no sandbox the reason that names acquire_sandbox", async () => {
@@ -307,7 +317,7 @@ describe("enrichShapes", () => {
         const readouts = await readHeaders({
             ...enrichArgs({
                 shapes: [],
-                fs: readSeam({}).fs,
+                fs: memoryWorkspace({}).fs,
                 lease: leaseOverClient(client, { sandboxId: "s1", host: "127.0.0.1", port: 8080, backend: "docker" }, { held: false }),
             }),
             targets: [{ path: "data/b.h5", format: "hdf5" }],
@@ -319,7 +329,7 @@ describe("enrichShapes", () => {
 
     it("says why it read no container when no sandbox is wired, keeping the shape", async () => {
         const observed = observeShapes([file("data/inputs/tables/counts_1.h5ad", "h5ad"), file("data/inputs/tables/counts_2.h5ad", "h5ad")]);
-        const { fs } = readSeam({});
+        const { fs } = memoryWorkspace({});
 
         const shapes = await enrichShapes(enrichArgs({ shapes: observed.shapes, fs }));
 
@@ -329,7 +339,7 @@ describe("enrichShapes", () => {
 
     it("names the exec's own failure when the decoder produced no line for a container", async () => {
         const observed = observeShapes([file("data/inputs/tables/counts_1.h5ad", "h5ad"), file("data/inputs/tables/counts_2.h5ad", "h5ad")]);
-        const { fs } = readSeam({});
+        const { fs } = memoryWorkspace({});
         const client = failingSandbox({ exitCode: 1, stderr: "python3: not found" });
 
         const shapes = await enrichShapes(
@@ -341,7 +351,7 @@ describe("enrichShapes", () => {
 
     it("names a decoder timeout rather than reporting silence", async () => {
         const observed = observeShapes([file("data/inputs/tables/counts_1.h5ad", "h5ad"), file("data/inputs/tables/counts_2.h5ad", "h5ad")]);
-        const { fs } = readSeam({});
+        const { fs } = memoryWorkspace({});
         const client = failingSandbox({ exitCode: null, timedOut: true });
 
         const shapes = await enrichShapes(
@@ -353,7 +363,7 @@ describe("enrichShapes", () => {
 
     it("reports silence as silence when the decoder exited cleanly", async () => {
         const observed = observeShapes([file("data/inputs/tables/counts_1.h5ad", "h5ad"), file("data/inputs/tables/counts_2.h5ad", "h5ad")]);
-        const { fs } = readSeam({});
+        const { fs } = memoryWorkspace({});
         const client = failingSandbox({ exitCode: 0 });
 
         const shapes = await enrichShapes(
@@ -372,7 +382,7 @@ describe("enrichShapes", () => {
         const readouts = await readHeaders({
             ...enrichArgs({
                 shapes: [],
-                fs: readSeam({}).fs,
+                fs: memoryWorkspace({}).fs,
                 lease: leaseOverClient(failingSandbox({ stdout }), { sandboxId: "s1", host: "127.0.0.1", port: 8080, backend: "docker" }),
             }),
             targets: [
@@ -392,7 +402,7 @@ describe("enrichShapes", () => {
         return readHeaders({
             ...enrichArgs({
                 shapes: [],
-                fs: readSeam({}).fs,
+                fs: memoryWorkspace({}).fs,
                 lease: leaseOverClient(failingSandbox({ stdout, stdoutTruncated: true }), {
                     sandboxId: "s1",
                     host: "127.0.0.1",
@@ -424,7 +434,7 @@ describe("enrichShapes", () => {
         const readouts = await readHeaders({
             ...enrichArgs({
                 shapes: [],
-                fs: readSeam({}).fs,
+                fs: memoryWorkspace({}).fs,
                 lease: leaseOverClient(failingSandbox({ stdout: "", stdoutTruncated: true, exitCode: 2, stderr: "boom" }), {
                     sandboxId: "s1",
                     host: "127.0.0.1",
@@ -444,7 +454,7 @@ describe("enrichShapes", () => {
         const readouts = await readHeaders({
             ...enrichArgs({
                 shapes: [],
-                fs: readSeam({}).fs,
+                fs: memoryWorkspace({}).fs,
                 lease: leaseOverClient(failingSandbox({ stdout: "", stdoutTruncated: true, timedOut: true, exitCode: null }), {
                     sandboxId: "s1",
                     host: "127.0.0.1",
@@ -461,7 +471,7 @@ describe("enrichShapes", () => {
     });
 
     it("issues nothing when there is nothing to read", async () => {
-        const { fs, reads } = readSeam({});
+        const { fs, calls } = memoryWorkspace({});
         const { client, submitted } = recordingSandbox();
 
         const shapes = await enrichShapes(
@@ -469,7 +479,7 @@ describe("enrichShapes", () => {
         );
 
         expect(shapes).toEqual([]);
-        expect(reads).toEqual([]);
+        expect(calls.ranges).toEqual([]);
         expect(submitted).toEqual([]);
     });
 });

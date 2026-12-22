@@ -64,7 +64,7 @@ import { PROJECT_ROOT } from "../workspace/read-access.js";
 import { DATA_PROFILE_RESOURCES } from "../sandbox/estimate-data-profile-resources.js";
 import { generateExecutionId } from "../sandbox/execution-id.js";
 import { replaceFileIndexProfile, type FileIndexOwner, type FileIndexProfileRow } from "../state/file-index.js";
-import { analysisIndexOwner, fileIndexText, isTableFile, tableColumnsOfHandle, type FileIndexProfileFacts } from "../workspace/file-index-writes.js";
+import { analysisIndexOwner, fileIndexText, isTableFile, tableColumnsOf, type FileIndexProfileFacts } from "../workspace/file-index-writes.js";
 import type { ReadAccess } from "../workspace/read-access.js";
 import { z } from "zod";
 
@@ -74,6 +74,7 @@ import { detectSets } from "../input-scan/detect-sets.js";
 import { buildSetMenu, renderSetMenu, type SetMenu } from "../input-scan/menu.js";
 import type { ReadoutTarget } from "../input-scan/readout-budget.js";
 import type { DetectedSets } from "../input-scan/set-types.js";
+import { READOUT_PREFIX_BYTES } from "../input-scan/readout.js";
 import { scanInputTree } from "../input-scan/scan.js";
 import type { HeaderReadout } from "../input-scan/types.js";
 import { buildProfileIndexRows } from "./data-profile-index.js";
@@ -364,19 +365,6 @@ async function* embeddedProfilePages(
     }
 }
 
-/**
- * Replace the rows of a profile in the file index of the project, under its owner (`buildProfileIndexRows`).
- *
- * A pure projection of the persisted profile, so an absorb rebuilds it the same way. Embedding is not a model judgement:
- * leaving the index behind after an absorb would make the newly absorbed members
- * unsearchable while the record said they were profiled.
- *
- * Replace, don't merge: the rows are a projection of THIS profile, and an upsert keyed by entry
- * leaves a renamed group, a dropped variation, and a file with no note behind — searchable, and
- * describing a profile that no longer exists. Best-effort: a failure keeps the rows of the earlier
- * profile next to the rows that landed, goes to the log, and never fails the profile. The next
- * profile of the owner deletes those earlier rows.
- */
 /** The file rows of a profile with the column names of each table, from a bounded read of its header under one view of the session. */
 async function withTableColumns(
     readAccess: ReadAccess,
@@ -391,10 +379,11 @@ async function withTableColumns(
         const { entry } = presentAt(rows, index, "a file row of the profile");
         return root === "" ? entry : `${root}/${entry}`;
     });
-    const read = await readAccess.openEach(session, paths, { kind: "file" }, (opened) => tableColumnsOfHandle(opened.target.relative, opened));
-    // A failed read gives the rows no column names, the same as a file that is no table.
-    if (read.isErr()) return out;
-    for (const [position, outcome] of read.value.entries()) {
+    const read = await readAccess.firstBytes(session, paths, READOUT_PREFIX_BYTES, (bytes, { target, size }) =>
+        tableColumnsOf(target.relative, bytes, size > bytes.length),
+    );
+    for (const [position, outcome] of read.entries()) {
+        // A failed read gives the row no column names, the same as a file that is no table.
         if (outcome.kind !== "ok" || outcome.value === undefined) continue;
         const index = presentAt(tables, position, "a table row of the profile");
         out[index] = { ...presentAt(out, index, "a file row of the profile"), columns: outcome.value };
@@ -405,6 +394,19 @@ async function withTableColumns(
 /** The profile that the index projects, or `"empty"` for an empty input set, which has no row. */
 export type IndexedProfile = DataProfileResult | "empty";
 
+/**
+ * Replace the rows of a profile in the file index of the project, under its owner (`buildProfileIndexRows`).
+ *
+ * A pure projection of the persisted profile, so an absorb rebuilds it the same way. Embedding is not a model judgement:
+ * leaving the index behind after an absorb would make the newly absorbed members
+ * unsearchable while the record said they were profiled.
+ *
+ * Replace, don't merge: the rows are a projection of THIS profile, and an upsert keyed by entry
+ * leaves a renamed group, a dropped variation, and a file with no note behind — searchable, and
+ * describing a profile that no longer exists. Best-effort: a failure keeps the rows of the earlier
+ * profile next to the rows that landed, goes to the log, and never fails the profile. The next
+ * profile of the owner deletes those earlier rows.
+ */
 export async function indexProfile(args: {
     readonly deps: Pick<DataProfileDeps, "pool" | "embedding" | "workspaceFs">;
     readonly owner: FileIndexOwner;

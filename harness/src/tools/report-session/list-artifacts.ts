@@ -14,22 +14,21 @@
  * agent reads a stable set. A snapshot can pin many thousands of staged inputs, thus the listing stops at
  * a cap and it carries the total count and a truncation marker.
  *
- * The columns come from a bounded header read of a listed entry. The path of a snapshot entry is
- * untrusted, thus the read contains it with the one workspace-path resolver first. The extension gates
- * the read, because a file type states a role and not a data format.
+ * The columns come from the first bytes of a listed entry. The path of a snapshot entry is untrusted, thus
+ * the read access decides it first. The extension gates the read, because a file type states a role and not
+ * a data format.
  *
  * An absent file, an unreadable file, and an unresolvable workspace root each give no columns and no
  * error. Absence is a normal condition here: the listing is orientation, and the hash is the evidence.
  */
 
 import { ok, type Result } from "neverthrow";
-import type { FileHandle } from "node:fs/promises";
 import { extname } from "node:path";
 import { z } from "zod";
 
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { splitLines } from "../../lib/text.js";
-import { tryFs } from "../../lib/fs-result.js";
+import { presentAt } from "../../lib/present.js";
 import type { Logger } from "../../lib/logger.js";
 import { citationRecordOf, fileTypeHoldsNoCell, snapshotEntry } from "../../report-model/reference-resolver.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
@@ -89,12 +88,7 @@ export type ListPinnedArtifactsResult =
     | { outcome: "artifact"; artifact: PinnedArtifact }
     | { outcome: "not-pinned"; path: string };
 
-/**
- * The construction deps of the listing tool.
- *
- * `resolveWorkspaceRoot` maps the analysis of the call onto its workspace root, thus one singleton tool
- * serves every analysis and it resolves the root per call from the scope.
- */
+/** The construction deps of the listing tool. The session of each call names its analysis, thus one tool serves every analysis. */
 export type ListPinnedArtifactsToolDeps = {
     readonly gateway: ReportSessionStateGateway;
     /** Each header read of a pinned artifact goes through it, with the session of the call. */
@@ -133,68 +127,19 @@ function delimiterOf(path: string): string | undefined {
 }
 
 /**
- * The first line of a file, with the mark of a line that the window cut.
- *
- * `cut` is true when the window filled and it holds no line end. Then the bytes stop inside the header,
- * and the last name of the line is a fragment.
- */
-type HeaderRead = {
-    readonly line: string;
-    readonly cut: boolean;
-};
-
-/**
- * Read the first line of a file under the cap, or give `undefined` when the bytes do not come back.
- *
- * The read takes a bounded byte window, thus a file of any size costs the cap. An absent file and a
- * genuine read fault both give `undefined`, because the listing reports no error for a header.
- */
-async function readHeaderLine(handle: FileHandle): Promise<HeaderRead | undefined> {
-    const head = await tryFs<{ text: string; filled: boolean } | undefined>("listPinnedArtifacts.readHeader", async () => {
-        const buffer = Buffer.alloc(HEADER_CAP_BYTES);
-        const { bytesRead } = await handle.read(buffer, 0, HEADER_CAP_BYTES, 0);
-        return { text: buffer.subarray(0, bytesRead).toString("utf8"), filled: bytesRead === HEADER_CAP_BYTES };
-    }).unwrapOr(undefined);
-    if (head === undefined) {
-        return undefined;
-    }
-    const [line = ""] = splitLines(head.text).slice(0, 1);
-    if (line.length === 0) {
-        return undefined;
-    }
-    return { line, cut: head.filled && !head.text.includes("\n") };
-}
-
-/**
- * Split a header line into column names on the delimiter, or give `undefined` when no whole name comes
- * out of it.
+ * The column names of the first line of a file, or `undefined` when no whole name comes out of it. `more` says that
+ * the file has bytes after `head`.
  *
  * A double quote makes a field that can hold the delimiter itself, thus the naive split gives wrong
  * names. A cut line ends inside its last name, and an agent writes a column name into a locator. Both
  * conditions give no columns, because a wrong name is worse than an absent one.
  */
-function columnsOf(read: HeaderRead, delimiter: string): string[] | undefined {
-    if (read.line.includes('"')) {
-        return undefined;
-    }
-    const names = read.line.split(delimiter).map((name) => name.trim());
-    const whole = read.cut ? names.slice(0, -1) : names;
+function headerColumns(head: string, more: boolean, delimiter: string): string[] | undefined {
+    const [line = ""] = splitLines(head).slice(0, 1);
+    if (line.length === 0 || line.includes('"')) return undefined;
+    const names = line.split(delimiter).map((name) => name.trim());
+    const whole = more && !head.includes("\n") ? names.slice(0, -1) : names;
     return whole.length > 0 ? whole : undefined;
-}
-
-/**
- * The header columns of an open file, or `undefined` when the file gives none.
- *
- * `path` decides whether the file carries a header at all, and `handle` is the open file of the read access. The
- * file index reads the columns of a table the same way, thus the two surfaces describe a table with one rule.
- */
-export async function readHeaderColumns(path: string, handle: FileHandle): Promise<string[] | undefined> {
-    const delimiter = delimiterOf(path);
-    if (delimiter === undefined) {
-        return undefined;
-    }
-    const read = await readHeaderLine(handle);
-    return read === undefined ? undefined : columnsOf(read, delimiter);
 }
 
 /**
@@ -253,23 +198,35 @@ export function createListPinnedArtifactsTool(deps: ListPinnedArtifactsToolDeps)
 
             // A read fault costs the columns of its entry alone and never the whole call: the listing still serves the
             // path and the file type of each entry.
-            const describe = async (path: string): Promise<{ artifact: PinnedArtifact; columns?: string[] }> => {
-                const fileType = snapshotEntry(state.snapshot, path)?.fileType ?? undefined;
-                const artifact: PinnedArtifact = { path, fileType };
-                if (fileTypeHoldsNoCell(fileType)) {
-                    return { artifact };
+            const describe = async (paths: readonly string[]): Promise<{ artifact: PinnedArtifact; columns?: string[] }[]> => {
+                const artifacts = paths.map((path): PinnedArtifact => ({ path, fileType: snapshotEntry(state.snapshot, path)?.fileType ?? undefined }));
+                const tables = artifacts.flatMap(({ path, fileType }) => {
+                    const delimiter = fileTypeHoldsNoCell(fileType) ? undefined : delimiterOf(path);
+                    return delimiter === undefined ? [] : [{ path, delimiter }];
+                });
+                const read = await deps.readAccess.firstBytes(
+                    ctx.session,
+                    tables.map(({ path }) => path),
+                    HEADER_CAP_BYTES,
+                    (head, { size }, index) => headerColumns(head.toString("utf8"), size > head.length, presentAt(tables, index, "a pinned table").delimiter),
+                );
+                const columnsOf = new Map<string, string[]>();
+                for (const [index, { path }] of tables.entries()) {
+                    const outcome = presentAt(read, index, "the header of a pinned table");
+                    if (outcome.kind === "failed") logger.warn("the header of a pinned artifact did not read", { threadId, analysisId, op: outcome.error.op });
+                    if (outcome.kind === "ok" && outcome.value !== undefined) columnsOf.set(path, outcome.value);
                 }
-                const read = await deps.readAccess.open(ctx.session, path, { kind: "file" }, ({ handle }) => readHeaderColumns(path, handle));
-                if (read.isErr()) logger.warn("the header of a pinned artifact did not read", { threadId, analysisId, op: read.error.op });
-                const columns = read.isOk() && read.value.kind === "ok" ? read.value.value : undefined;
-                return columns === undefined ? { artifact } : { artifact: { ...artifact, columnCount: columns.length }, columns };
+                return artifacts.map((artifact) => {
+                    const columns = columnsOf.get(artifact.path);
+                    return columns === undefined ? { artifact } : { artifact: { ...artifact, columnCount: columns.length }, columns };
+                });
             };
 
             if (input.path !== undefined) {
                 if (!Object.hasOwn(state.snapshot.artifacts, input.path)) {
                     return ok({ outcome: "not-pinned", path: input.path });
                 }
-                const { artifact, columns } = await describe(input.path);
+                const { artifact, columns } = presentAt(await describe([input.path]), 0, "the described artifact");
                 return ok({ outcome: "artifact", artifact: columns === undefined ? artifact : { ...artifact, columns } });
             }
 
@@ -277,10 +234,7 @@ export function createListPinnedArtifactsTool(deps: ListPinnedArtifactsToolDeps)
             // The cap cuts the tail of the same order, thus a truncated listing is a prefix of the whole
             // listing and a second call over one snapshot names the same entries.
             const listed = paths.slice(0, LISTING_CAP);
-            const artifacts: PinnedArtifact[] = [];
-            for (const path of listed) {
-                artifacts.push((await describe(path)).artifact);
-            }
+            const artifacts = (await describe(listed)).map(({ artifact }) => artifact);
             // The pin stores the citation keys sorted, thus the listing keeps that order. A snapshot that
             // pinned no citation gives an empty list, and an empty list is a complete answer. A key with no
             // pinned record lists bare, thus a stored pin that holds no record map still orients the agent.

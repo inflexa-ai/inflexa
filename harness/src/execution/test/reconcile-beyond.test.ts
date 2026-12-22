@@ -24,6 +24,7 @@ import { insertStepExecution } from "../../state/step-executions.js";
 import type { ProjectView } from "../../workspace/project-view.js";
 import { createReadAccess } from "../../workspace/read-access.js";
 import { reconcileManifestWithDisk } from "../reconcile-manifest.js";
+import { diskReads } from "../../workspace/__fixtures__/read-access.js";
 
 const RUN = "run-001";
 const STEP = "de";
@@ -51,13 +52,15 @@ let portCalls = 0;
 
 /** The view of the step at its start, from the port of a read access, the same as the step body. */
 async function startView(portView: ProjectView): Promise<ProjectView> {
-    const access = createReadAccess({
-        resolveWorkspaceRoot: (id) => Promise.resolve(rootOf(id)),
-        resolveProjectView: () => {
-            portCalls++;
-            return Promise.resolve(portView);
-        },
-    });
+    const access = createReadAccess(
+        diskReads({
+            resolveWorkspaceRoot: (id) => Promise.resolve(rootOf(id)),
+            resolveProjectView: () => {
+                portCalls++;
+                return Promise.resolve(portView);
+            },
+        }),
+    );
     return (await access.view(session))._unsafeUnwrap();
 }
 

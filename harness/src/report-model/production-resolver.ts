@@ -1,16 +1,16 @@
 /**
- * The production realization of the reference resolver. It reads the pinned artifact on disk, and it
+ * The production realization of the reference resolver. It reads the pinned artifact through `ReadAccess`, and it
  * gives the value that the belief points at.
  *
  * The realization holds three layers. Layer one is identity: membership through `snapshotEntry`, and a
- * streamed hash compare with `computeSha256File`. A hash mismatch fails before any parse. Layer two is
+ * compare of the hash of its bytes. A hash mismatch fails before any parse. Layer two is
  * the host fast path: an in-process parse of a CSV, a TSV, a JSON, or a parquet file at or under the cap.
  * Layer three is the fall-through: an over-cap file or a host parse fault fails as `extraction-unavailable`.
  * On any doubt the read falls through, thus the host parser never gives a partial or guessed answer. An
  * extension that names no tabular format refuses the same way.
  *
  * A read of the bytes is the expensive part, thus an optional `ArtifactReadCache` outlives one resolver. It
- * holds the streamed hash and the parsed rows against a stat signature. Two tool calls of one analysis
+ * holds the hash and the parsed rows against the version of the file. Two tool calls of one analysis
  * share one cache.
  *
  * The realization calls the shared assert functions in `assert-rules.ts` and the shared reference reads in
@@ -19,8 +19,7 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
-import type { Stats } from "node:fs";
-import type { FileHandle } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { extname } from "node:path";
 import { parquetMetadataAsync, parquetReadObjects, parquetSchema, type AsyncBuffer } from "hyparquet";
 import { z } from "zod";
@@ -29,8 +28,10 @@ import type { ArtifactFileReference, ArtifactTableReference, ArtifactValueRefere
 import { delimitedRecords } from "../lib/delimited.js";
 import { allWithConcurrency } from "../lib/async-utils.js";
 import { ownBuffer, withDecodeSlot } from "../lib/host-workers.js";
-import { computeSha256Handle } from "../lib/fs-helpers.js";
 import { parseJsonAs } from "../lib/parse-json.js";
+import { presentAt } from "../lib/present.js";
+import type { AgentSession } from "../auth/types.js";
+import type { FindOutcome, OpenFile, ReadableFile, ReadAccess } from "../workspace/read-access.js";
 import { checkValueAssertion } from "./assert-rules.js";
 import { parquetFooterFits } from "./parquet-footer.js";
 import { fail, readArtifactTable, resolveCitation, resolveDerivation, selectRow } from "./reference-read.js";
@@ -58,29 +59,28 @@ const HOST_CELL_BUDGET = 1_000_000;
 const PREPARE_CONCURRENCY = 8;
 
 /**
- * The disk facts of one artifact that outlive one resolver.
+ * The facts of one artifact that outlive one resolver.
  *
- * `signature` states the bytes that the pass read: the size, the modification time, and the inode. A later
- * pass compares its own stat against it before it trusts anything here, thus a file that changed on disk is
- * read again. `rows` is present only for a clean read, because a read fault is transient and it must not
+ * `version` states the bytes that the pass read. A later pass compares the version of the file that it found
+ * against it before it trusts anything here, thus a file that changed is read again. `rows` is present only for a clean read, because a read fault is transient and it must not
  * stick to the analysis.
  */
 export type ArtifactRead = {
-    readonly signature: string;
+    readonly version: string;
     readonly hash: string;
     readonly rows?: Array<Record<string, string | number>>;
 };
 
 /**
- * The read cache of one analysis. It holds what a read of the bytes costs: the streamed hash, and the parsed
+ * The read cache of one analysis. It holds what a read of the bytes costs: the hash, and the parsed
  * rows. Two resolvers of one analysis share one cache, thus a preview and the record that follows it hash and
  * parse one unchanged file one time.
  *
  * The cache holds no authorization and no session value.
  */
 export type ArtifactReadCache = {
-    get(absolutePath: string): ArtifactRead | undefined;
-    set(absolutePath: string, read: ArtifactRead): void;
+    get(canonicalPath: string): ArtifactRead | undefined;
+    set(canonicalPath: string, read: ArtifactRead): void;
 };
 
 /** The read cache that the host process holds, with one view for each analysis. */
@@ -119,18 +119,18 @@ export function createArtifactReadStore(): ArtifactReadStore {
     };
     return {
         forAnalysis(analysisId) {
-            const keyOf = (absolutePath: string): string => `${analysisId}\u0000${absolutePath}`;
+            const keyOf = (canonicalPath: string): string => `${analysisId}\u0000${canonicalPath}`;
             return {
-                get(absolutePath) {
-                    const key = keyOf(absolutePath);
+                get(canonicalPath) {
+                    const key = keyOf(canonicalPath);
                     const held = entries.get(key);
                     if (held === undefined) return undefined;
                     entries.delete(key);
                     entries.set(key, held);
                     return held.read;
                 },
-                set(absolutePath, read) {
-                    const key = keyOf(absolutePath);
+                set(canonicalPath, read) {
+                    const key = keyOf(canonicalPath);
                     drop(key);
                     const cells = cellsOf(read);
                     entries.set(key, { read, cells });
@@ -147,29 +147,15 @@ export function createArtifactReadStore(): ArtifactReadStore {
 }
 
 /**
- * One read of a path of a snapshot, through the access component of the session of the call: the open handle, its
- * `fstat`, and the canonical path that keys the read cache. `refused` is a path outside the view of the session, and
- * `absent` is a path with no readable file.
- */
-export type OpenArtifact = <T>(
-    path: string,
-    use: (opened: { readonly handle: FileHandle; readonly stats: Stats; readonly key: string }) => Promise<T>,
-) => Promise<ArtifactOpen<T>>;
-
-export type ArtifactOpen<T> = { readonly kind: "ok"; readonly value: T } | { readonly kind: "refused" } | { readonly kind: "absent" };
-
-/** The facts of a readable artifact that its identity takes from one open. */
-type IdentityFacts = { readonly key: string; readonly size: number; readonly signature: string; readonly onDiskHash: string };
-
-/**
  * The construction deps of the production resolver.
  *
- * `openArtifact` contains each untrusted snapshot path, the same as each other host read. `cap` gates the cell read,
- * and it defaults to 16 MiB. `readCache` is optional, thus a resolver with no cache reads every artifact itself and
- * its reads die with it.
+ * An agent authors a report reference, thus each path is untrusted, and `readAccess` decides it for `session`. `cap`
+ * gates the cell read, and it defaults to 16 MiB. `readCache` is optional, thus a resolver with no cache reads every
+ * artifact itself and its reads die with it.
  */
 export type ProductionResolverDeps = {
-    readonly openArtifact: OpenArtifact;
+    readonly readAccess: ReadAccess;
+    readonly session: AgentSession;
     readonly cap?: number;
     readonly readCache?: ArtifactReadCache;
 };
@@ -178,10 +164,7 @@ export type ProductionResolverDeps = {
 export type TabularFormat = "csv" | "tsv" | "json" | "parquet";
 
 /** The identity of one artifact, computed one time for each path. */
-type Identity =
-    | { kind: "missing" }
-    | { kind: "unreadable"; detail: string }
-    | { kind: "ready"; onDiskHash: string; fileType?: string | null; key: string; size: number; signature: string };
+type Identity = { kind: "missing" } | { kind: "unreadable"; detail: string } | { kind: "ready"; hash: string; fileType?: string | null; file: ReadableFile };
 
 /** The identity of an artifact that is present, contained, and readable. */
 type ReadyIdentity = Extract<Identity, { kind: "ready" }>;
@@ -503,21 +486,23 @@ export async function decodeTable(format: TabularFormat, bytes: Uint8Array, opti
  * Read the cells of one artifact through the host fast path. An over-cap file and a parse fault each give
  * back a fall-through. An extension that names no tabular format stops here.
  */
-async function hostReadCells(open: OpenArtifact, cap: number, path: string, identity: ReadyIdentity): Promise<HostRead> {
+async function hostReadCells(
+    { readAccess, session, cap = DEFAULT_CAP_BYTES }: ProductionResolverDeps,
+    path: string,
+    { file }: ReadyIdentity,
+): Promise<HostRead> {
     const format = detectFormat(path);
     if (format === undefined) {
         return { kind: "unsupported-format", detail: `the file at ${path} has no supported tabular format, thus no reader is decided for it` };
     }
-    if (identity.size > cap) {
-        return { kind: "fall-through", detail: `the file size of ${identity.size} bytes is over the ${cap}-byte cap` };
+    if (file.size > cap) {
+        return { kind: "fall-through", detail: `the file size of ${file.size} bytes is over the ${cap}-byte cap` };
     }
     // The decode slot is held from before the read, thus a read that waits for a slot holds no bytes.
     const held = await withDecodeSlot(undefined, async (run) => {
-        // The bytes come from the handle of the decided file. A file that moved since its identity gives no cells.
-        const opened = await open(path, async ({ handle, stats }) => (signatureOf(stats) === identity.signature ? handle.readFile() : undefined)).catch(
-            () => undefined,
-        );
-        const bytes = opened?.kind === "ok" ? opened.value : undefined;
+        // A file that changed since its identity gives no cells.
+        const read = await readAccess.open(session, file, {}, async (open) => (open.file.version === file.version ? open.bytes(0, file.size) : undefined));
+        const bytes = read.isOk() && read.value.kind === "ok" ? read.value.value : undefined;
         if (bytes === undefined) return undefined;
         return run({ kind: "table", bytes: ownBuffer(bytes), path, format, options: { cellBudget: HOST_CELL_BUDGET, numericText: false } });
     });
@@ -563,53 +548,68 @@ const PARSE_FAULT_DETAIL: Record<TabularFormat, string> = {
     parquet: "the parquet read did not succeed",
 };
 
-/**
- * Compute the identity of one artifact: membership, containment, and the on-disk hash.
- *
- * An agent authors a report reference, thus the path is untrusted. `resolveWorkspacePath` contains the
- * path against the workspace root, the same containment as the preview tool. The hash streams at every
- * size, thus a huge file never loads into memory here.
- *
- * The stat runs before the cache read, thus a deleted file is unreadable even when the cache holds its
- * bytes. A cached hash serves only bytes whose stat signature did not move. `fileType` states a role, and
- * the snapshot of this pass gives it, thus the cache never carries a role from an earlier snapshot.
- */
-async function computeIdentity(open: OpenArtifact, path: string, snapshot: ReportSnapshot, readCache?: ArtifactReadCache): Promise<Identity> {
-    const entry = snapshotEntry(snapshot, path);
-    if (entry === undefined) {
-        return { kind: "missing" };
-    }
-    let opened: ArtifactOpen<IdentityFacts>;
-    try {
-        opened = await open(path, async ({ handle, stats, key }): Promise<IdentityFacts> => {
-            const signature = signatureOf(stats);
-            const shared = readCache?.get(key);
-            if (shared !== undefined && shared.signature === signature) return { key, size: stats.size, signature, onDiskHash: shared.hash };
-            const onDiskHash = await computeSha256Handle(handle);
-            readCache?.set(key, { signature, hash: onDiskHash });
-            return { key, size: stats.size, signature, onDiskHash };
-        });
-    } catch {
-        return { kind: "unreadable", detail: `the artifact at ${path} is not readable on disk` };
-    }
-    if (opened.kind === "refused") return { kind: "unreadable", detail: `the artifact path ${path} is outside the files that this session reads` };
-    if (opened.kind === "absent") return { kind: "unreadable", detail: `the artifact at ${path} is not readable on disk` };
-    return { kind: "ready", fileType: entry.fileType, ...opened.value };
+/** One range of a hash. The bytes of a range are free before the next one loads, thus a huge file never loads into memory. */
+const HASH_RANGE_BYTES = 8 * 1024 * 1024;
+
+async function hashOf({ file, bytes }: OpenFile): Promise<string> {
+    const hash = createHash("sha256");
+    for (let at = 0; at < file.size; at += HASH_RANGE_BYTES) hash.update(await bytes(at, HASH_RANGE_BYTES));
+    return `sha256:${hash.digest("hex")}`;
 }
 
-/** The size, the modification time, and the inode together move when the bytes move. A rewrite in place moves the time, and a replace by rename moves the inode. */
-function signatureOf(stats: Stats): string {
-    return `${stats.size}:${stats.mtimeMs}:${stats.ino}`;
+/** The identity of a file that the access component found. A cached hash serves only the version that it came from. */
+async function identityOf(deps: ProductionResolverDeps, path: string, found: FindOutcome, fileType: string | null | undefined): Promise<Identity> {
+    const { readAccess, session, readCache } = deps;
+    if (found.kind === "out_of_scope") return { kind: "unreadable", detail: `the artifact path ${path} is outside the files that this session reads` };
+    const unreadable: Identity = { kind: "unreadable", detail: `the artifact at ${path} is not readable` };
+    if (found.kind !== "file") return unreadable;
+    const key = found.file.target.canonical;
+    const shared = readCache?.get(key);
+    if (shared !== undefined && shared.version === found.file.version) return { kind: "ready", fileType, file: found.file, hash: shared.hash };
+    const read = await readAccess.open(session, found.file, {}, hashOf);
+    if (read.isErr() || read.value.kind !== "ok") return unreadable;
+    const { file, value: hash } = read.value;
+    readCache?.set(key, { version: file.version, hash });
+    return { kind: "ready", fileType, file, hash };
+}
+
+/**
+ * Compute the identities of some artifacts: membership, the decision of the access component, and the hash of the
+ * bytes. One listing serves each path of a folder. The find runs before the cache read, thus a deleted file is
+ * unreadable even when the cache holds its bytes. `fileType` states a role, and the snapshot of this pass gives it, thus
+ * the cache never carries a role from an earlier snapshot.
+ */
+async function computeIdentities(deps: ProductionResolverDeps, paths: readonly string[], snapshot: ReportSnapshot): Promise<ReadonlyMap<string, Identity>> {
+    const pinned = paths.flatMap((path) => {
+        const entry = snapshotEntry(snapshot, path);
+        return entry === undefined ? [] : [{ path, fileType: entry.fileType }];
+    });
+    const identities = new Map<string, Identity>(paths.map((path) => [path, { kind: "missing" }]));
+    if (pinned.length === 0) return identities;
+    const found = await deps.readAccess.findEach(
+        deps.session,
+        pinned.map(({ path }) => path),
+    );
+    await allWithConcurrency(
+        pinned.map(({ path, fileType }, index) => async () => {
+            const identity: Identity = found.isErr()
+                ? { kind: "unreadable", detail: `the artifact at ${path} is not readable` }
+                : await identityOf(deps, path, presentAt(found.value, index, "the state of an artifact"), fileType);
+            identities.set(path, identity);
+        }),
+        PREPARE_CONCURRENCY,
+    );
+    return identities;
 }
 
 /**
  * Give back the rows that an earlier pass read for these exact bytes, or `undefined` when nothing shared
- * them. The signature compare is the whole guard: a file that changed on disk holds a different signature,
+ * them. The version compare is the whole guard: a file that changed holds a different version,
  * thus the earlier rows never answer for the new bytes.
  */
 function sharedRows(readCache: ArtifactReadCache | undefined, identity: ReadyIdentity): Row[] | undefined {
-    const held = readCache?.get(identity.key);
-    return held !== undefined && held.signature === identity.signature && held.rows !== undefined ? held.rows : undefined;
+    const held = readCache?.get(identity.file.target.canonical);
+    return held?.version === identity.file.version ? held.rows : undefined;
 }
 
 /**
@@ -617,7 +617,7 @@ function sharedRows(readCache: ArtifactReadCache | undefined, identity: ReadyIde
  * read is transient, thus only rows enter the cache.
  */
 function shareRows(readCache: ArtifactReadCache | undefined, identity: ReadyIdentity, rows: Row[]): void {
-    readCache?.set(identity.key, { signature: identity.signature, hash: identity.onDiskHash, rows });
+    readCache?.set(identity.file.target.canonical, { version: identity.file.version, hash: identity.hash, rows });
 }
 
 /**
@@ -660,8 +660,7 @@ type PathIntent = {
  * artifact on both paths, and never one read for each reference.
  */
 export function createProductionResolver(deps: ProductionResolverDeps): ReferenceResolver {
-    const { openArtifact, readCache } = deps;
-    const cap = deps.cap ?? DEFAULT_CAP_BYTES;
+    const { readCache } = deps;
 
     // The per-pass caches. `prepare` clears and refills them, thus a later pass reads the artifacts again.
     const idCache = new Map<string, Identity>();
@@ -676,7 +675,7 @@ export function createProductionResolver(deps: ProductionResolverDeps): Referenc
         if (cached !== undefined) {
             return cached;
         }
-        const identity = await computeIdentity(openArtifact, path, snapshot, readCache);
+        const identity = (await computeIdentities(deps, [path], snapshot)).get(path) ?? { kind: "missing" };
         idCache.set(path, identity);
         return identity;
     }
@@ -697,7 +696,7 @@ export function createProductionResolver(deps: ProductionResolverDeps): Referenc
             cellsCache.set(path, held);
             return held;
         }
-        const read = await hostReadCells(openArtifact, cap, path, identity);
+        const read = await hostReadCells(deps, path, identity);
         if (read.kind === "rows") {
             const parsed: Cells = { kind: "rows", rows: read.rows };
             shareRows(readCache, identity, read.rows);
@@ -712,7 +711,7 @@ export function createProductionResolver(deps: ProductionResolverDeps): Referenc
     /**
      * The identity gate that a cell-reading reference passes before a read of cells.
      *
-     * The gate answers membership, the on-disk hash, and the file type. A hash mismatch fails before any
+     * The gate answers membership, the hash of the bytes, and the file type. A hash mismatch fails before any
      * parse, thus a drifted file never reaches the host parser.
      */
     async function gateCells(
@@ -726,8 +725,8 @@ export function createProductionResolver(deps: ProductionResolverDeps): Referenc
         if (identity.kind === "unreadable") {
             return err({ reference, reason: "unreadable-artifact", detail: identity.detail });
         }
-        if (reference.hash !== identity.onDiskHash) {
-            return err({ reference, reason: "hash-mismatch", detail: `expected ${reference.hash} but the artifact hash is ${identity.onDiskHash}` });
+        if (reference.hash !== identity.hash) {
+            return err({ reference, reason: "hash-mismatch", detail: `expected ${reference.hash} but the artifact hash is ${identity.hash}` });
         }
         if (fileTypeHoldsNoCell(identity.fileType)) {
             return err({ reference, reason: "unreadable-artifact", detail: `the ${String(identity.fileType)} at ${reference.path} holds no cell to read` });
@@ -783,10 +782,10 @@ export function createProductionResolver(deps: ProductionResolverDeps): Referenc
         if (identity.kind === "unreadable") {
             return fail(reference, "unreadable-artifact", identity.detail);
         }
-        if (reference.hash !== identity.onDiskHash) {
-            return fail(reference, "hash-mismatch", `expected ${reference.hash} but the artifact hash is ${identity.onDiskHash}`);
+        if (reference.hash !== identity.hash) {
+            return fail(reference, "hash-mismatch", `expected ${reference.hash} but the artifact hash is ${identity.hash}`);
         }
-        return ok({ type: "file", path: reference.path, hash: identity.onDiskHash });
+        return ok({ type: "file", path: reference.path, hash: identity.hash });
     }
 
     async function resolve(reference: Reference, snapshot: ReportSnapshot): Promise<Result<ResolvedValue, UnresolvedReference>> {
@@ -824,22 +823,15 @@ export function createProductionResolver(deps: ProductionResolverDeps): Referenc
             }
         }
 
-        // Compute the identity of each path, one read each, under the fan-out bound.
         const entries = [...byPath.entries()];
-        const identityPairs = await allWithConcurrency(
-            entries.map(([path]) => async () => ({ path, identity: await computeIdentity(openArtifact, path, snapshot, readCache) })),
-            PREPARE_CONCURRENCY,
-        );
-        for (const { path, identity } of identityPairs) {
-            idCache.set(path, identity);
-        }
+        for (const [path, identity] of await computeIdentities(deps, [...byPath.keys()], snapshot)) idCache.set(path, identity);
 
-        // Read cells for each cell-reading path whose on-disk hash matches an expected pin. A hash that no
+        // Read cells for each cell-reading path whose hash of the bytes matches an expected pin. A hash that no
         // pin expects means every reference at the path mismatches, thus no parse runs on a drifted file.
         const cellTargets: Array<{ path: string; identity: ReadyIdentity }> = [];
         for (const [path, intent] of entries) {
             const identity = idCache.get(path);
-            if (intent.needsCells && identity !== undefined && identity.kind === "ready" && intent.cellHashes.has(identity.onDiskHash)) {
+            if (intent.needsCells && identity !== undefined && identity.kind === "ready" && intent.cellHashes.has(identity.hash)) {
                 cellTargets.push({ path, identity });
             }
         }
@@ -855,7 +847,7 @@ export function createProductionResolver(deps: ProductionResolverDeps): Referenc
             }
         }
         const reads = await allWithConcurrency(
-            pending.map((target) => async () => ({ target, read: await hostReadCells(openArtifact, cap, target.path, target.identity) })),
+            pending.map((target) => async () => ({ target, read: await hostReadCells(deps, target.path, target.identity) })),
             PREPARE_CONCURRENCY,
         );
 

@@ -2,6 +2,7 @@ import { err, ok, type Result } from "neverthrow";
 
 import type { AgentSession } from "../../auth/types.js";
 import type { ImportFiles, ImportItemKind } from "../../contracts/customization-import.js";
+import { presentAt } from "../../lib/present.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { ToolError } from "../define-tool.js";
 
@@ -18,26 +19,23 @@ function trimSlashes(path: string): string {
 }
 
 async function readDirectory(fs: WorkspaceFilesystem, session: AgentSession, root: string): Promise<Result<ImportFiles, ToolError>> {
-    const files: Record<string, Uint8Array> = {};
-    const pending = [""];
-    while (pending.length > 0) {
-        const relative = pending.shift() ?? "";
-        const listed = await fs.list({ session, path: relative === "" ? root : `${root}/${relative}` });
-        if (listed.isErr()) return err({ error: `The workspace did not list ${root}.`, retryable: true });
-        if (listed.value.kind !== "ok") return err({ error: `The path ${root} is not a directory of this analysis.`, retryable: false });
-        for (const entry of listed.value.entries) {
-            const path = relative === "" ? entry.name : `${relative}/${entry.name}`;
-            if (entry.type === "directory") {
-                pending.push(path);
-                continue;
-            }
-            if (Object.keys(files).length >= ITEM_FILE_CAP) return ok(files);
-            const read = await fs.readFile({ session, path: `${root}/${path}`, maxBytes: ITEM_BYTE_CAP });
-            if (read.isErr()) return err({ error: `The workspace did not read ${path}.`, retryable: true });
-            if (read.value.kind === "ok" || read.value.kind === "truncated") files[path] = read.value.content;
-        }
+    const listed = await fs.list({ session, path: root, recursive: true, limit: ITEM_FILE_CAP });
+    if (listed.isErr()) return err({ error: `The workspace did not list ${root}.`, retryable: true });
+    if (listed.value.kind !== "ok") return err({ error: `The path ${root} is not a directory of this analysis.`, retryable: false });
+    const entries = listed.value.entries.flatMap((entry) => (entry.type === "file" ? [entry] : []));
+    const read = await fs.readAccess.firstBytes(
+        session,
+        entries.map(({ file }) => file),
+        ITEM_BYTE_CAP,
+        (bytes) => bytes,
+    );
+    const files: [string, Uint8Array][] = [];
+    for (const [index, { name }] of entries.entries()) {
+        const outcome = presentAt(read, index, "a file of the item");
+        if (outcome.kind === "failed" || outcome.kind === "changed") return err({ error: `The workspace did not read ${name}.`, retryable: true });
+        if (outcome.kind === "ok") files.push([name, outcome.value]);
     }
-    return ok(files);
+    return ok(Object.fromEntries(files));
 }
 
 /**
@@ -54,7 +52,8 @@ export async function readWorkspaceItem(
     const root = trimSlashes(path);
     if (kind !== "agent" || !root.endsWith(".md")) return readDirectory(fs, session, root);
     const read = await fs.readFile({ session, path: root, maxBytes: ITEM_BYTE_CAP });
-    if (read.isErr() || read.value.kind === "not_found" || read.value.kind === "out_of_scope")
+    if (read.isErr() || read.value.kind === "changed") return err({ error: `The workspace did not read ${root}.`, retryable: true });
+    if (read.value.kind === "not_found" || read.value.kind === "out_of_scope")
         return err({ error: `The path ${root} is not a file of this analysis.`, retryable: false });
     return ok({ [root.slice(root.lastIndexOf("/") + 1)]: read.value.content });
 }

@@ -12,9 +12,10 @@ import { createEditFileTool, type EditIntent, type EditIntentStore } from "../ed
 import { createReadFileTool } from "../read-file.js";
 import { createWorkspaceMutator } from "../mutator.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
-import { stepWritePrefix } from "../../../workspace/paths.js";
+import { stepWritePrefix, toSandboxPath } from "../../../workspace/paths.js";
 import { scopeResource } from "../../../auth/types.js";
 import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
+import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
 
 const ANALYSIS = "analysis-001";
 const RUN = "run-abc";
@@ -47,10 +48,12 @@ describe("edit_file tool", () => {
 
     function buildTool(opts: { readonly intents?: EditIntentStore; readonly stepKey?: () => string | undefined } = {}) {
         const workspaceRoot = join(sessionsBasePath, ANALYSIS);
-        const fs = createWorkspaceFilesystem({
-            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-            resolveWorkspaceRoot: (id) => Promise.resolve(join(sessionsBasePath, id)),
-        });
+        const fs = createWorkspaceFilesystem(
+            diskReads({
+                resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                resolveWorkspaceRoot: (id) => Promise.resolve(join(sessionsBasePath, id)),
+            }),
+        );
         const workingDir = stepWritePrefix({
             workspaceRoot,
             runId: RUN,
@@ -64,7 +67,7 @@ describe("edit_file tool", () => {
         const tool = createEditFileTool({
             mutator,
             workspaceFilesystem: fs,
-            workingDir,
+            workingDir: toSandboxPath(workspaceRoot, ANALYSIS, workingDir),
             intents: opts.intents ?? createFakeIntentStore().store,
             stepKey: opts.stepKey,
         });

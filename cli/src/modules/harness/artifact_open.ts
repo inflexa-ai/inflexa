@@ -3,8 +3,9 @@ import { chmod, mkdir, readdir, rm, stat } from "node:fs/promises";
 import { basename, dirname, extname, join, posix } from "node:path";
 import { makeLocalAuth, type AgentSession, type ProjectView, type ResolveProjectView } from "@inflexa-ai/harness";
 import { validatePath } from "@inflexa-ai/harness/tools/lib/path-validation";
-import { openBelow } from "@inflexa-ai/harness/workspace/confined-open.js";
-import { createReadAccess, type OpenedTarget, type ReadAccess, type ReadTarget } from "@inflexa-ai/harness/workspace/read-access.js";
+import { openBelow, type OpenedBelow } from "@inflexa-ai/harness/workspace/confined-open.js";
+import { createWorkspaceDiskFiles, hostDirectoryOf } from "@inflexa-ai/harness/workspace/disk-roots.js";
+import { createReadAccess, type ReadAccess, type ReadTarget } from "@inflexa-ai/harness/workspace/read-access.js";
 import { err, ok, type Result, type ResultAsync } from "neverthrow";
 
 import { getAnalysis, getItemOfRecordPath } from "../../db/primary_query.ts";
@@ -122,26 +123,33 @@ export async function materializeTarget(analysisId: string, target: Presentation
 /** What the resolve of an agent path reads and writes beyond SQLite. Tests replace each one. */
 export type AgentPathOpts = {
     readonly readAccess: ReadAccess;
+    /** The directory of this disk that holds the root of a decided path. */
+    readonly directoryOf: (session: AgentSession, root: ReadTarget["root"]) => Promise<string>;
     /** The private copies of the documents of an agent, one folder for each copy. */
     readonly previewsDir: string;
     /** The clock of the removal of the previews. */
     readonly now: () => number;
 };
 
+/** The decision of a path and the directory of its root, over one port of the project view. */
+function agentReadsOver(resolveProjectView: ResolveProjectView): Pick<AgentPathOpts, "readAccess" | "directoryOf"> {
+    const roots = { resolveWorkspaceRoot: resolveWorkspaceRootPort, resolveProjectView, logger: harnessLogger("server") };
+    return {
+        readAccess: createReadAccess({ files: createWorkspaceDiskFiles(roots), resolveProjectView, logger: roots.logger }),
+        directoryOf: (session, root) => hostDirectoryOf(roots, session, root),
+    };
+}
+
 /** The production {@link AgentPathOpts}: one ReadAccess over the ports of the harness, and the previews dir of the channel. */
 export const DEFAULT_AGENT_PATH_OPTS: AgentPathOpts = {
-    readAccess: createReadAccess({
-        resolveWorkspaceRoot: resolveWorkspaceRootPort,
-        resolveProjectView: resolveProjectViewPort,
-        logger: harnessLogger("server"),
-    }),
+    ...agentReadsOver(resolveProjectViewPort),
     previewsDir: env.previewsDir,
     now: Date.now,
 };
 
 /**
  * Wrap `opts` with a request-scoped project-view cache so resolving a multi-entry gallery reads SQLite's project view
- * once per distinct `ask` set instead of twice per entry (`resolve` + `stat`). Leaves custom test `readAccess` untouched.
+ * once per distinct `ask` set instead of twice per entry (the decision and the directory of the root). Leaves custom test `readAccess` untouched.
  */
 export function scopedAgentPathOpts(opts: AgentPathOpts): AgentPathOpts {
     if (opts.readAccess !== DEFAULT_AGENT_PATH_OPTS.readAccess) return opts;
@@ -154,14 +162,7 @@ export function scopedAgentPathOpts(opts: AgentPathOpts): AgentPathOpts {
         views.set(key, pending);
         return pending;
     };
-    return {
-        ...opts,
-        readAccess: createReadAccess({
-            resolveWorkspaceRoot: resolveWorkspaceRootPort,
-            resolveProjectView: cachedView,
-            logger: harnessLogger("server"),
-        }),
-    };
+    return { ...opts, ...agentReadsOver(cachedView) };
 }
 
 /** A preview older than this goes at the next start of the server or at the next preview. */
@@ -208,8 +209,22 @@ export async function resolveAgentPath(
     materialize: boolean,
     opts: AgentPathOpts = DEFAULT_AGENT_PATH_OPTS,
 ): Promise<AgentPath> {
-    if (!materialize) return displayPathOf(session, path, opts);
-    const opened = await opts.readAccess.open(session, path, { kind: "any" }, (target) => readyOf(target, opts));
+    const decided = await opts.readAccess.resolve(session, path);
+    if (decided.isErr()) return unresolved(session, path, decided.error);
+    const target = decided.value;
+    if (target.kind !== "ok") return { type: "degraded", path: null, reason: target.kind === "out_of_scope" ? "out_of_scope" : "not_found" };
+    let directory: string;
+    try {
+        directory = await opts.directoryOf(session, target.root);
+    } catch (cause) {
+        return unresolved(session, path, cause);
+    }
+    const display = displayOf(target, directory);
+    // The open goes by the confinement rule, thus a link that the lexical decision let pass is out of scope here.
+    const opened = await openBelow(directory, target.relative, "any", (file): Promise<AgentPath> => {
+        if (materialize) return readyOf(target, file, opts);
+        return Promise.resolve(display === null ? { type: "degraded", path: null, reason: "not_found" } : { type: "ready", path: display, open: null });
+    });
     if (opened.isErr()) return unresolved(session, path, opened.error);
     switch (opened.value.kind) {
         case "ok":
@@ -217,7 +232,7 @@ export async function resolveAgentPath(
         case "out_of_scope":
             return { type: "degraded", path: null, reason: "out_of_scope" };
         case "not_found":
-            return { type: "degraded", path: opened.value.target === undefined ? null : displayOf(opened.value.target), reason: "not_found" };
+            return { type: "degraded", path: display, reason: "not_found" };
         default: {
             const exhaustive: never = opened.value;
             throw new Error(`unhandled read outcome: ${JSON.stringify(exhaustive)}`);
@@ -230,23 +245,9 @@ function unresolved(session: AgentSession, path: string, cause: unknown): AgentP
     return { type: "degraded", path: null, reason: "unresolved" };
 }
 
-async function displayPathOf(session: AgentSession, path: string, opts: AgentPathOpts): Promise<AgentPath> {
-    const decided = await opts.readAccess.resolve(session, path);
-    if (decided.isErr()) return unresolved(session, path, decided.error);
-    if (decided.value.kind !== "ok") return { type: "degraded", path: null, reason: decided.value.kind === "out_of_scope" ? "out_of_scope" : "not_found" };
-    const display = displayOf(decided.value);
-    const facts = await opts.readAccess.stat(session, path);
-    if (facts.isErr()) return unresolved(session, path, facts.error);
-    // The stat opens by the confinement rule, thus a link that the lexical decision let pass is out of scope here.
-    if (facts.value.kind === "out_of_scope") return { type: "degraded", path: null, reason: "out_of_scope" };
-    return facts.value.kind === "ok" && display !== null
-        ? { type: "ready", path: display, open: null }
-        : { type: "degraded", path: display, reason: "not_found" };
-}
-
 /** The path that a person sees for a target: the original of a project file, else the host path of the target. */
-function displayOf(target: ReadTarget): string | null {
-    if (target.root.kind !== "index_root") return target.absolute;
+function displayOf(target: ReadTarget, directory: string): string | null {
+    if (target.root.kind !== "index_root") return join(directory, target.relative);
     const original = originalOf(target.root.indexRootId, target.relative);
     return original === null ? null : join(original.base, original.relative);
 }
@@ -266,9 +267,9 @@ function originalOf(sourceId: string, relative: string): { sourcePath: string; b
     return { sourcePath: item.path, base: item.path, relative: below };
 }
 
-async function readyOf(opened: OpenedTarget, opts: AgentPathOpts): Promise<AgentPath> {
+async function readyOf(target: ReadTarget, opened: OpenedBelow, opts: AgentPathOpts): Promise<AgentPath> {
     const facts = { isFile: opened.stats.isFile(), isFolder: opened.stats.isDirectory() };
-    if (opened.target.root.kind === "index_root") return projectFileOf(opened.target.root.indexRootId, opened.target.relative);
+    if (target.root.kind === "index_root") return projectFileOf(target.root.indexRootId, target.relative);
     if (isDocument(opened.realPath, facts.isFile)) return previewOf(opened, opts);
     return { type: "ready", path: opened.realPath, open: openActionOf(opened.realPath, facts) };
 }
@@ -314,7 +315,7 @@ function previewName(base: string, id: string): string {
  * of the previews dir (`0700`), with the mode `0444`. An agent can swap the file for a link after the decision, and
  * the copy keeps the bytes and the type of the decision.
  */
-async function previewOf(opened: OpenedTarget, opts: AgentPathOpts): Promise<AgentPath> {
+async function previewOf(opened: OpenedBelow, opts: AgentPathOpts): Promise<AgentPath> {
     const slot = await previewSlot(basename(opened.realPath), opts);
     if (slot === null) return { type: "degraded", path: null, reason: "unresolved" };
     const { folder, preview } = slot;

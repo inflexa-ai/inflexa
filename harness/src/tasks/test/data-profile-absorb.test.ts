@@ -17,6 +17,7 @@ import { resolveProfile } from "../data-profile-resolve.js";
 import { buildDataProfileResult, createSubmitProfileTool } from "../data-profile.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
 import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
+import { diskReads } from "../../workspace/__fixtures__/read-access.js";
 
 function file(path: string, format = "csv"): ScannedFile {
     return { path, size: 10, extensions: [format], format };
@@ -110,10 +111,12 @@ describe("Structurally familiar new files are absorbed without a model", () => {
         const outcome = absorbProfile(PRIOR, detected, menu, new Map());
         if (outcome.kind !== "partial") throw new Error(`expected a partial absorb, got ${outcome.kind}`);
         const { ctx } = makeToolContext();
-        const fs = createWorkspaceFilesystem({
-            resolveProjectView: () => Promise.reject(new Error("no read")),
-            resolveWorkspaceRoot: () => Promise.reject(new Error("no read")),
-        });
+        const fs = createWorkspaceFilesystem(
+            diskReads({
+                resolveProjectView: () => Promise.reject(new Error("no read")),
+                resolveWorkspaceRoot: () => Promise.reject(new Error("no read")),
+            }),
+        );
         const scan = { fs, session: ctx.session, detected, menu };
         const notes = [
             ...outcome.replayed.entries,

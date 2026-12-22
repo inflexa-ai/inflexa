@@ -71,7 +71,7 @@ import type { AgentSession } from "../auth/types.js";
 import { createThreadStore } from "../memory/thread-store.js";
 import type { MemoryPort } from "../memory/port.js";
 import { createPostgresMemory } from "../memory/postgres-memory.js";
-import { createArtifactReadStore, createProductionResolver, type OpenArtifact } from "../report-model/production-resolver.js";
+import { createArtifactReadStore, createProductionResolver } from "../report-model/production-resolver.js";
 import { configureHostWorkers } from "../lib/host-workers.js";
 import type { ReferenceResolver, ReportResolverScope } from "../report-model/reference-resolver.js";
 import { createReportVersionStore } from "../state/report-versions.js";
@@ -681,7 +681,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
 
     // The read cache of the production report path, with one view for each analysis. A preview
     // and the record that follows it are two tool calls over one draft, thus they meet the
-    // same artifacts. The store carries the streamed hash and the parsed rows between them,
+    // same artifacts. The store carries the hash and the parsed rows between them,
     // thus one unchanged file costs one hash and one parse.
     const reportArtifactReads = createArtifactReadStore();
 
@@ -689,20 +689,10 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     // the pinned artifacts of one analysis, thus the factory binds one analysis and one caller
     // for each tool call. The cap gates the host read, and the resolver defaults it to 16 MiB.
     const makeProductionReportResolver = (scope: ReportResolverScope): Promise<ReferenceResolver> => {
-        const openArtifact: OpenArtifact = async (path, use) => {
-            const opened = await conversation.workspaceFs.readAccess.open(scope.session, path, { kind: "file" }, ({ handle, stats, target }) =>
-                use({ handle, stats, key: target.canonical }),
-            );
-            if (opened.isErr()) return { kind: "absent" };
-            return opened.value.kind === "ok"
-                ? { kind: "ok", value: opened.value.value }
-                : opened.value.kind === "out_of_scope"
-                  ? { kind: "refused" }
-                  : { kind: "absent" };
-        };
         return Promise.resolve(
             createProductionResolver({
-                openArtifact,
+                readAccess: conversation.workspaceFs.readAccess,
+                session: scope.session,
                 readCache: reportArtifactReads.forAnalysis(scope.analysisId),
                 cap: deps.reportHostReadCapBytes,
             }),

@@ -104,12 +104,10 @@ export type RunTemplateDeps = {
     readonly binding?: TemplateBinding;
     readonly mutator: WorkspaceMutator;
     readonly lease: BoundLease;
-    /** In-sandbox absolute path of the working directory: the default directory of the script and of the run. */
+    /** Canonical path of the working directory, which a sandbox and a read of the host share: the default directory of the script and of the run. */
     readonly workingDir: string;
     /** Host workspace read seam used to verify that an explicit `cwd` exists before spawning a sandbox exec. */
     readonly workspaceFs?: WorkspaceFilesystem;
-    /** Absolute host path corresponding to `workingDir`, for resolving a relative `cwd` against `workspaceFs`. */
-    readonly hostWorkingDir?: string;
     /** Step-scoped lineage collector: the exec frame of the run goes here, as for `execute_command`. */
     readonly lineageCollector?: ProvenanceCollector;
     /** Analysis resource mount root (`/{resourceId}`). */
@@ -425,7 +423,7 @@ export function createRunTemplateTool(deps: RunTemplateDeps): Tool<z.infer<typeo
 
             const runDir = cwd === undefined ? deps.workingDir : cwd.startsWith("/") ? cwd : posixPath.join(deps.workingDir, cwd);
             if (cwd !== undefined && deps.workspaceFs !== undefined) {
-                const statted = await deps.workspaceFs.stat({ session: ctx.session, path: cwd, workingDir: deps.hostWorkingDir });
+                const statted = await deps.workspaceFs.stat({ session: ctx.session, path: runDir });
                 if (statted.isErr()) {
                     logger.info("run_template failed to stat cwd", { template: render.template, cwd: runDir, error: statted.error.type });
                     return err({

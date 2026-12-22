@@ -1,0 +1,163 @@
+/**
+ * The realization of `HostFiles` for a disk: each root is a host directory, and each listing and each read goes through
+ * the confinement rule of the platform (`confined-open.ts`).
+ */
+
+import type { FileHandle } from "node:fs/promises";
+
+import { err, errAsync, ok, ResultAsync, type Result } from "neverthrow";
+import PQueue from "p-queue";
+
+import type { FsError } from "../lib/fs-result.js";
+import type { Logger } from "../lib/logger.js";
+import { CONFINEMENT_RULE, diskVersionOf, listBelow, openBelow, provesDescriptorsOnWin32, type ListedEntry, type ListedPart } from "./confined-open.js";
+import {
+    queryFault,
+    rangesFault,
+    type FileRange,
+    type FolderPage,
+    type HostFiles,
+    type ListedFile,
+    type RangeOutcome,
+    type ReadRoot,
+    type Refused,
+} from "./host-files.js";
+import type { ViewSession } from "./project-view.js";
+
+export type DiskFilesDeps = {
+    /** The host directory of a root. A rejection is a failure of the call. */
+    readonly directoryOf: (session: ViewSession, root: ReadRoot) => Promise<string>;
+    readonly logger?: Logger;
+};
+
+/** The ranges that one call reads at one time. */
+const READ_WIDTH = 8;
+
+const REFUSED: Refused = { kind: "refused" };
+
+function childOf(folder: string, name: string): string {
+    return folder === "" ? name : `${folder}/${name}`;
+}
+
+function fileOf(folder: string, { name, size, version, modifiedAt }: Extract<ListedEntry, { type: "file" }>): ListedFile {
+    return { path: childOf(folder, name), version, size, modifiedAt };
+}
+
+/** A part of a folder. An absent folder has no entry. */
+async function partOf(directory: string, folder: string, from: string, limit: number): Promise<Result<ListedPart | Refused, FsError>> {
+    const listed = await listBelow(directory, folder, { from, limit });
+    return listed.map((outcome) => (outcome.kind === "ok" ? outcome.value : outcome.kind === "out_of_scope" ? REFUSED : { entries: [], next: null }));
+}
+
+/** The direct entries of a folder. The cursor is the name of the next entry. */
+async function direct(directory: string, folder: string, cursor: string | null, pageSize: number): Promise<Result<FolderPage | Refused, FsError>> {
+    const listed = await partOf(directory, folder, cursor ?? "", pageSize);
+    return listed.map((part) =>
+        "kind" in part
+            ? part
+            : {
+                  kind: "ok",
+                  files: part.entries.flatMap((entry) => (entry.type === "file" ? [fileOf(folder, entry)] : [])),
+                  folders: part.entries.flatMap((entry) => (entry.type === "directory" ? [childOf(folder, entry.name)] : [])),
+                  nextCursor: part.next,
+              },
+    );
+}
+
+/**
+ * Add the files below a folder to `files`, folder by folder, until it holds `limit`. `start` holds the segments of the
+ * path to start from, thus a page opens only the folders on that path and after it.
+ */
+async function collect(
+    directory: string,
+    folder: string,
+    start: readonly string[],
+    limit: number,
+    files: ListedFile[],
+): Promise<Result<Refused | undefined, FsError>> {
+    const [first = "", ...deeper] = start;
+    let from: string | null = first;
+    while (from !== null && files.length < limit) {
+        const listed = await partOf(directory, folder, from, limit - files.length);
+        if (listed.isErr()) return err(listed.error);
+        const part = listed.value;
+        if ("kind" in part) return ok(part);
+        for (const entry of part.entries) {
+            if (files.length >= limit) return ok(undefined);
+            if (entry.type === "file") {
+                files.push(fileOf(folder, entry));
+                continue;
+            }
+            // A subfolder that a link replaced during the walk is refused, and it gives no entry.
+            const below = await collect(directory, childOf(folder, entry.name), entry.name === first ? deeper : [], limit, files);
+            if (below.isErr()) return err(below.error);
+        }
+        from = part.next;
+    }
+    return ok(undefined);
+}
+
+/** The files below a folder. The cursor is the path of the next file, below the folder. */
+async function recursive(directory: string, folder: string, cursor: string | null, pageSize: number): Promise<Result<FolderPage | Refused, FsError>> {
+    const files: ListedFile[] = [];
+    const collected = await collect(directory, folder, cursor?.split("/") ?? [], pageSize + 1, files);
+    return collected.map((refused) => {
+        const next = files[pageSize]?.path;
+        const nextCursor = next === undefined ? null : folder === "" ? next : next.slice(folder.length + 1);
+        return refused ?? { kind: "ok", files: files.slice(0, pageSize), folders: [], nextCursor };
+    });
+}
+
+/** The bytes of a range of an open file, or `changed` when the file is not at the version of the range before and after the read. */
+export async function rangeOf(handle: Pick<FileHandle, "stat" | "read">, { file, start, length }: FileRange): Promise<RangeOutcome> {
+    if (diskVersionOf(await handle.stat({ bigint: true })) !== file.version) return { kind: "changed" };
+    const bytes = Buffer.alloc(length);
+    let filled = 0;
+    while (filled < length) {
+        const { bytesRead } = await handle.read(bytes, filled, length - filled, start + filled);
+        if (bytesRead === 0) break;
+        filled += bytesRead;
+    }
+    // A write during the read can leave the bytes of two versions in the buffer.
+    if (filled < length || diskVersionOf(await handle.stat({ bigint: true })) !== file.version) return { kind: "changed" };
+    return { kind: "ok", bytes };
+}
+
+export function createDiskFiles(deps: DiskFilesDeps): HostFiles {
+    if (CONFINEMENT_RULE === "win32") {
+        void provesDescriptorsOnWin32().then((proves) => {
+            if (!proves) deps.logger?.warn("the confinement of a read cannot prove the final path of a descriptor, and keeps only the check before the open");
+        });
+    }
+    const directoryOf = (session: ViewSession, root: ReadRoot): ResultAsync<string, FsError> =>
+        ResultAsync.fromPromise(deps.directoryOf(session, root), (cause): FsError => ({ type: "read_failed", op: "diskFiles.directoryOf", cause }));
+
+    return {
+        list: (session, query) => {
+            const fault = queryFault(query);
+            if (fault !== undefined) return errAsync({ type: "read_failed", op: "diskFiles.list", path: query.path, cause: fault });
+            const { root, path, cursor, pageSize } = query;
+            return directoryOf(session, root).andThen(
+                (directory) => new ResultAsync((query.recursive ? recursive : direct)(directory, path, cursor, pageSize)),
+            );
+        },
+
+        read: (session, root, ranges) => {
+            const fault = rangesFault(ranges);
+            if (fault !== undefined) return errAsync({ type: "read_failed", op: "diskFiles.read", cause: fault });
+            return directoryOf(session, root).andThen((directory) => {
+                const queue = new PQueue({ concurrency: READ_WIDTH });
+                const reads = ranges.map((range) =>
+                    queue.add(async (): Promise<RangeOutcome> => {
+                        const opened = await openBelow(directory, range.file.path, "file", ({ handle }) => rangeOf(handle, range));
+                        return opened.match(
+                            (outcome) => (outcome.kind === "ok" ? outcome.value : outcome.kind === "out_of_scope" ? REFUSED : { kind: "absent" }),
+                            (error) => ({ kind: "failed", error }),
+                        );
+                    }),
+                );
+                return ResultAsync.fromSafePromise(Promise.all(reads));
+            });
+        },
+    };
+}

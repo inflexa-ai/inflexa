@@ -26,7 +26,7 @@ import type {
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import type { ToolContext } from "../../define-tool.js";
 import { createListPinnedArtifactsTool, type ListPinnedArtifactsResult, type PinnedArtifact } from "../list-artifacts.js";
-import { readAccessOver } from "../../../workspace/__fixtures__/read-access.js";
+import { readAccessOver, diskReads } from "../../../workspace/__fixtures__/read-access.js";
 import { createReadAccess } from "../../../workspace/read-access.js";
 import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 
@@ -325,10 +325,12 @@ describe("the columns", () => {
         gateway.seed("t1", { artifacts: { "runs/r1/step-a/output/de.csv": { hash: "sha256:aaa", fileType: "output" } } });
         const tool = createListPinnedArtifactsTool({
             gateway,
-            readAccess: createReadAccess({
-                resolveWorkspaceRoot: () => Promise.reject(new Error("the workspace root did not resolve")),
-                resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-            }),
+            readAccess: createReadAccess(
+                diskReads({
+                    resolveWorkspaceRoot: () => Promise.reject(new Error("the workspace root did not resolve")),
+                    resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                }),
+            ),
         });
 
         const artifact = await artifactAt(tool, "runs/r1/step-a/output/de.csv");

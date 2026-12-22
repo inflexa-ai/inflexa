@@ -76,12 +76,10 @@ async function readFigure(readAccess: ReadAccess, session: AgentSession, { path,
     if (mediaType === undefined) {
         return { outcome: "unreadable", detail: `A report shows a PNG, a JPEG, a GIF, a WebP, or an SVG, and ${path} is none of them.` };
     }
-    const read = await readAccess.open(session, path, { kind: "file" }, async ({ handle, stats }): Promise<FigureRead> => {
-        if (stats.size > maxBytes) return { outcome: "too-large", bytes: stats.size };
-        const bytes = new Uint8Array(stats.size);
-        const { bytesRead } = await handle.read(bytes, 0, stats.size, 0);
-        const image = bytes.subarray(0, bytesRead);
-        // The resolver hashed an earlier open of the path, thus only this hash proves the bytes that the view keeps.
+    const read = await readAccess.open(session, path, {}, async ({ file, bytes }): Promise<FigureRead> => {
+        if (file.size > maxBytes) return { outcome: "too-large", bytes: file.size };
+        const image = await bytes(0, file.size);
+        // The resolver hashed an earlier read of the path, thus only this hash proves the bytes that the view keeps.
         if (computeSha256(image) !== hash) return { outcome: "unreadable", detail: `${path} changed after the report pinned it.` };
         return { outcome: "read", mediaType, bytes: image };
     });

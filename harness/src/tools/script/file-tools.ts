@@ -104,6 +104,7 @@ async function readScriptFile(args: ScriptFileRead): Promise<Result<ReadBytes, s
     const file = read.value;
     if (file.kind === "not_found") return err(`${path} does not exist; find the path with workspace_search or list_files`);
     if (file.kind === "out_of_scope") return err(`${path} is outside this analysis`);
+    if (file.kind === "changed") return err(`${path} changes while it is read; read it again when its writer ended`);
     if (file.kind === "truncated") {
         recordReadRefusal("too_large");
         return err(`${path} is ${String(file.totalSize)} bytes, over the ${String(cap / (1024 * 1024))} MiB cap of a script read; ${args.tooLarge}`);

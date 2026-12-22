@@ -1,37 +1,39 @@
 /**
  * The input scan — one deterministic pass over a staged input tree.
  *
- * Runs in the harness process over the workspace read seam, which is
- * sandbox-independent: the walk touches names and metadata, and format detection
- * compares a bounded byte prefix against a table. Neither is a decode, so neither
- * needs a container. Only a footer-indexed container reaches the sandbox, and only
- * through the per-shape header readout (`enrich.ts`).
+ * One recursive listing gives the names and the sizes, and the sets come from the names. Then one
+ * batch reads the first bytes of one file for each format of each set, and of a bounded count of
+ * the files in no set. Thus the cost of the reads depends on the sets, and not on the files. A
+ * prefix compared against a table is not a decode, thus no part of the scan needs a container.
+ * Only an HDF5 container or a PDF reaches the sandbox, and only through the header readout
+ * (`enrich.ts`).
  *
- * The scan is the SOLE enumeration pass. Before it, the profiler agent discovered
- * structure by issuing one command per input file, so its cost scaled with file
- * count and its step budget did not.
+ * The scan is the SOLE enumeration pass: the profiler agent never issues a command per file to
+ * discover structure.
  */
 
 import type { AgentSession } from "../auth/types.js";
+import { presentAt } from "../lib/present.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
+import { MAX_LIST_PAGE } from "../workspace/host-files.js";
+import type { ReadableFile } from "../workspace/read-access.js";
 
+import { detectSets } from "./detect-sets.js";
 import { MAGIC_PREFIX_BYTES, detectFormat, extensionChain } from "./formats.js";
+import type { DetectedSets, MemberFile } from "./set-types.js";
 import { observeShapes } from "./shapes.js";
 import type { FormatCount, InputScan, InputScanManifest, ScannedFile } from "./types.js";
 
 /**
- * Files walked before the scan reports truncation instead of completing.
- *
- * Header decode is O(shapes), but the walk and its per-file prefix read are O(files),
- * and that arm needs a stated ceiling rather than an implicit one. 100k files is ~30s
- * of stat-and-prefix work against a 20-minute profile deadline, and well above the
- * largest input trees the platform is expected to stage. Past it the scan
- * stops and SAYS it stopped: a silently sampled manifest would describe a fraction of
- * the tree while reading as a description of all of it, which is the failure mode this
- * capability exists to remove.
+ * Files listed before the scan reports truncation instead of completing. Past it the scan stops
+ * and SAYS it stopped: a silently sampled manifest would describe a fraction of the tree while
+ * reading as a description of all of it, which is the failure mode this capability exists to remove.
  */
 export const MAX_SCANNED_FILES = 100_000;
+
+/** Formats of one set whose first bytes the scan reads. The members of a further format keep what their names say. */
+const MAX_FORMATS_READ_PER_SET = 16;
 
 export type ScanInputTreeArgs = {
     readonly session: AgentSession;
@@ -43,48 +45,78 @@ export type ScanInputTreeArgs = {
     readonly signal?: AbortSignal;
 };
 
-/** Walk the tree breadth-first, reading a bounded prefix of each file for format detection. */
-async function walk(args: ScanInputTreeArgs): Promise<{ files: ScannedFile[]; truncated: boolean }> {
-    const { session, fs, root, signal } = args;
-    const limit = args.limit ?? MAX_SCANNED_FILES;
-    const files: ScannedFile[] = [];
-    const queue: string[] = [root];
-    let truncated = false;
+type ListedInput = { readonly path: string; readonly file: ReadableFile };
 
-    while (queue.length > 0) {
+/** Each file below the root, sorted by path, up to the ceiling. */
+async function listInputs({ session, fs, root, signal, limit = MAX_SCANNED_FILES }: ScanInputTreeArgs): Promise<{ files: ListedInput[]; truncated: boolean }> {
+    const files: ListedInput[] = [];
+    let cursor: string | null = null;
+    do {
         signal?.throwIfAborted();
-        const dir = queue.shift();
-        if (dir === undefined) break;
-        const listing = unwrapOrThrow(await fs.list({ session, path: dir }));
-        // A directory that vanished mid-walk, or one the seam refuses, is not a scan
-        // failure — the tree is being described, not validated.
-        if (listing.kind !== "ok") continue;
-
+        const step = Math.min(MAX_LIST_PAGE, limit - files.length);
+        const listed: Awaited<ReturnType<WorkspaceFilesystem["list"]>> = await fs.list({ session, path: root, recursive: true, cursor, limit: step });
+        const listing = unwrapOrThrow(listed);
+        // A folder that is not there, or one that the session cannot read, holds no input.
+        if (listing.kind !== "ok") break;
         for (const entry of listing.entries) {
-            const path = dir === "" ? entry.name : `${dir}/${entry.name}`;
-            if (entry.type === "directory") {
-                queue.push(path);
-                continue;
-            }
-            if (files.length >= limit) {
-                truncated = true;
-                return { files, truncated };
-            }
-            const extensions = extensionChain(entry.name);
-            const read = unwrapOrThrow(await fs.readBytes({ session, path, length: MAGIC_PREFIX_BYTES }));
-            const prefix = read.kind === "ok" ? read.bytes : null;
-            const { format, wrapper } = detectFormat({ path, extensions, prefix });
-            files.push({
-                path,
-                size: entry.size ?? 0,
-                extensions,
-                format,
-                wrapper,
-            });
+            if (entry.type === "file") files.push({ path: root === "" ? entry.name : `${root}/${entry.name}`, file: entry.file });
+        }
+        cursor = listing.nextCursor;
+    } while (cursor !== null && files.length < limit);
+    files.sort((a, b) => (a.path < b.path ? -1 : 1));
+    return { files, truncated: cursor !== null };
+}
+
+/** The files that one read speaks for. The first one that is not empty is read. */
+function readGroups({ sets, leftoverMembers, readout }: DetectedSets): (readonly MemberFile[])[] {
+    const ofSets = sets.flatMap(({ members }) => {
+        const formats = new Map<string, MemberFile[]>();
+        for (const member of members) {
+            const named = member.format === "unknown" ? extensionChain(member.name).join(".") : member.format;
+            const key = `${named} ${member.wrapper ?? ""}`;
+            const held = formats.get(key);
+            if (held === undefined) formats.set(key, [member]);
+            else held.push(member);
+        }
+        return [...formats.values()].slice(0, MAX_FORMATS_READ_PER_SET);
+    });
+    const individual = new Set(readout.individual);
+    return [...ofSets, ...leftoverMembers.filter(({ path }) => individual.has(path)).map((member) => [member])];
+}
+
+/** The listed files with their formats: from the bytes of the file that speaks for each group, else from the name. */
+async function withFormats({ session, fs }: ScanInputTreeArgs, listed: readonly ListedInput[]): Promise<ScannedFile[]> {
+    const files = new Map(
+        listed.map(({ path, file }) => {
+            const extensions = extensionChain(path.slice(path.lastIndexOf("/") + 1));
+            return [path, { path, size: file.size, extensions, ...detectFormat({ path, extensions, prefix: null }) } satisfies ScannedFile];
+        }),
+    );
+    const readable = new Map(listed.map(({ path, file }) => [path, file]));
+    const reads = readGroups(detectSets([...files.values()])).flatMap((members) => {
+        const read = members.find(({ size }) => size > 0);
+        const file = read === undefined ? undefined : readable.get(read.path);
+        return read === undefined || file === undefined ? [] : [{ members, path: read.path, file }];
+    });
+    const detected = await fs.readAccess.firstBytes(
+        session,
+        reads.map(({ file }) => file),
+        MAGIC_PREFIX_BYTES,
+        (prefix, _file, index) => {
+            const { path } = presentAt(reads, index, "a file that speaks for its group");
+            return detectFormat({ path, extensions: files.get(path)?.extensions ?? [], prefix });
+        },
+    );
+    for (const [index, { members }] of reads.entries()) {
+        const outcome = presentAt(detected, index, "the format of a group");
+        if (outcome.kind !== "ok") continue;
+        const { format, wrapper } = outcome.value;
+        for (const { path } of members) {
+            const file = files.get(path);
+            if (file !== undefined) files.set(path, { ...file, format, wrapper });
         }
     }
-
-    return { files, truncated };
+    return [...files.values()];
 }
 
 function formatCensus(files: readonly ScannedFile[]): FormatCount[] {
@@ -93,7 +125,7 @@ function formatCensus(files: readonly ScannedFile[]): FormatCount[] {
     return [...counts.entries()].map(([format, count]) => ({ format, count })).sort((a, b) => b.count - a.count || a.format.localeCompare(b.format, "en"));
 }
 
-/** Assemble a manifest from an already-walked file set. Pure — the seam of the unit tests. */
+/** Assemble a manifest from an already-listed file set. Pure. */
 export function buildManifest(root: string, files: readonly ScannedFile[], truncated: boolean, limit: number = MAX_SCANNED_FILES): InputScan {
     const observed = observeShapes(files);
     const base: InputScanManifest = {
@@ -111,11 +143,11 @@ export function buildManifest(root: string, files: readonly ScannedFile[], trunc
     return { files, manifest, positionValues: observed.positionValues };
 }
 
-/** Walk a staged input tree and observe its shapes. No model, no container. */
+/** List a staged input tree and observe its shapes. No model, no container. */
 export async function scanInputTree(args: ScanInputTreeArgs): Promise<InputScan> {
     const limit = args.limit ?? MAX_SCANNED_FILES;
-    const { files, truncated } = await walk(args);
-    return buildManifest(args.root, files, truncated, limit);
+    const { files, truncated } = await listInputs(args);
+    return buildManifest(args.root, await withFormats(args, files), truncated, limit);
 }
 
 export function formatBytes(bytes: number): string {

@@ -7,6 +7,7 @@ import { makeSession } from "../../../providers/__fixtures__/session.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { readWorkspaceItem } from "../workspace-item.js";
 import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
+import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
 
 const session = makeSession({ user: "u1", scope: { kind: "analysis", analysisId: "a1", projectId: "p1", threadId: "t1" } });
 const SKILL_MD = "---\nname: qc\ndescription: Read before you check a count table.\n---\n# QC\n";
@@ -21,7 +22,9 @@ async function workspace() {
     roots.push(root);
     return {
         root,
-        fs: createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: () => Promise.resolve(root) }),
+        fs: createWorkspaceFilesystem(
+            diskReads({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot: () => Promise.resolve(root) }),
+        ),
     };
 }
 
@@ -38,6 +41,16 @@ describe("readWorkspaceItem", () => {
         const files = await readWorkspaceItem(fs, session, "skill", "notes/qc/");
 
         expect(text(files._unsafeUnwrap())).toEqual({ "SKILL.md": SKILL_MD, "references/a.md": "A" });
+    });
+
+    it("gives a file by its name, also when the name is one of the prototype", async () => {
+        const { root, fs } = await workspace();
+        await mkdir(join(root, "qc"));
+        for (const name of ["SKILL.md", "__proto__"]) await writeFile(join(root, "qc", name), name);
+
+        const files = (await readWorkspaceItem(fs, session, "skill", "qc"))._unsafeUnwrap();
+
+        expect(Object.keys(files).sort()).toEqual(["SKILL.md", "__proto__"]);
     });
 
     it("reads an agent file by its own name", async () => {

@@ -35,6 +35,7 @@ import {
     type FileIndexMoveWorkflow,
     type MoveFileIndexToScope,
 } from "../file-index-move.js";
+import { diskReads } from "../../workspace/__fixtures__/read-access.js";
 
 // Reopen the registration window if an earlier test file already launched the shared DBOS engine.
 if (DBOS.isInitialized()) {
@@ -142,11 +143,13 @@ async function failedMove(analysisId: string, attempt: number): Promise<void> {
 
 /** A search of the analysis through the tool, with the view of a person who reads no other analysis. */
 async function searchOf(analysisId: string, query: string): Promise<WorkspaceSearchHit[]> {
-    const readAccess = createReadAccess({
-        resolveWorkspaceRoot: (id) => Promise.resolve(`/roots/${id}`),
-        resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-        logger: silentLogger,
-    });
+    const readAccess = createReadAccess(
+        diskReads({
+            resolveWorkspaceRoot: (id) => Promise.resolve(`/roots/${id}`),
+            resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+            logger: silentLogger,
+        }),
+    );
     const tool = createWorkspaceSearchTool(pool, embedding, readAccess);
     const ctx = { ...makeToolContext().ctx, session: makeSession({ scope: { kind: "analysis", analysisId, projectId: "P" } }) };
     return (await tool.execute({ query, limit: 20 }, ctx))._unsafeUnwrap().results;

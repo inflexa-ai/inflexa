@@ -18,8 +18,9 @@ import { fileItem, profileResult } from "../../contracts/__fixtures__/data-profi
 import type { DataProfileResult } from "../../contracts/data-profile.js";
 import { claimIndexRootProfile } from "../../state/index-root-profiles.js";
 import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
-import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
+import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../workspace/project-view.js";
 import { indexProfile } from "../data-profile.js";
+import { diskReads } from "../../workspace/__fixtures__/read-access.js";
 
 const ANALYSIS_ID = "an-index-profile";
 
@@ -65,7 +66,7 @@ describe("the index of a profile", () => {
 
     it("gives a described object no raw tier, and a described table its column names", async () => {
         const resolveWorkspaceRoot = (id: string) => Promise.resolve(join(root, id));
-        const workspaceFs = createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot });
+        const workspaceFs = createWorkspaceFilesystem(diskReads({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot }));
 
         await indexProfile({
             deps: { pool, embedding, workspaceFs },
@@ -92,7 +93,7 @@ describe("the index of a profile", () => {
         await mkdir(join(root, analysisId, "data", "inputs", "t"), { recursive: true });
         for (const member of members) await writeFile(join(root, analysisId, member), "gene,count\nTP53,1\n");
         const resolveWorkspaceRoot = (id: string) => Promise.resolve(join(root, id));
-        const workspaceFs = createWorkspaceFilesystem({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot });
+        const workspaceFs = createWorkspaceFilesystem(diskReads({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot }));
 
         await indexProfile({
             deps: { pool, embedding, workspaceFs },
@@ -117,16 +118,18 @@ describe("the index of a profile", () => {
         await mkdir(join(hostPath, "files", "t"), { recursive: true });
         for (const name of ["a", "b", "c"]) await writeFile(join(hostPath, "files", "t", `${name}.csv`), "gene,count\nTP53,1\n");
         (await claimIndexRootProfile(pool, indexRootId, "wf-src-tables"))._unsafeUnwrap();
-        let portCalls = 0;
-        const workspaceFs = createWorkspaceFilesystem({
-            resolveProjectView: () => {
-                portCalls++;
-                return Promise.resolve({
-                    project: { indexRoots: [{ indexRootId, name: "Tables", root: { hostPath } }] },
-                    siblings: [],
-                });
-            },
+        const view: ProjectView = { project: { indexRoots: [{ indexRootId, name: "Tables", root: { hostPath } }] }, siblings: [] };
+        let decisions = 0;
+        const { files } = diskReads({
+            resolveProjectView: () => Promise.resolve(view),
             resolveWorkspaceRoot: () => Promise.reject(new Error("a source scope resolves no analysis root")),
+        });
+        const workspaceFs = createWorkspaceFilesystem({
+            files,
+            resolveProjectView: () => {
+                decisions++;
+                return Promise.resolve(view);
+            },
         });
 
         await indexProfile({
@@ -143,6 +146,6 @@ describe("the index of a profile", () => {
             [indexRootId],
         );
         expect(rows).toEqual(["a", "b", "c"].map((name) => ({ entry: `t/${name}.csv`, columns: ["gene", "count"] })));
-        expect(portCalls).toBe(1);
+        expect(decisions).toBe(1);
     });
 });

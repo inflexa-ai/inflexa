@@ -8,7 +8,7 @@
  *
  * A Parquet table and a DOCX or XLSX document under a byte cap run in a decode worker
  * (`lib/host-workers.ts`), because each parser takes user-supplied bytes. The Parquet
- * readout reads on the table decode of `read_table` under its cap, with no row. The HDF5
+ * readout reads the footer of its file only, on the table decode of `read_table`, with no row. The HDF5
  * family and a PDF read in the sandbox, from
  * `decoder/container_readout.py`, a package asset delivered on the command line
  * through the existing `runSandboxExec` path.
@@ -25,7 +25,8 @@ import type { EmitFn } from "../tools/define-tool.js";
 import type { BoundLease } from "../sandbox/leases.js";
 import { runSandboxExec } from "../tools/workspace/run-exec.js";
 import type { ExecResult } from "../sandbox/types.js";
-import type { ReadBytesResult, StatResult, WorkspaceFilesystem } from "../workspace/filesystem.js";
+import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
+import type { OpenFile } from "../workspace/read-access.js";
 import { ownBuffer, withDecodeSlot, type HostTaskFailure } from "../lib/host-workers.js";
 import { DOCUMENT_READOUT_BYTES, isHostContainerFormat, type HostContainerFormat } from "./container-readout.js";
 import { joinKeys } from "./readout.js";
@@ -44,13 +45,6 @@ export const MEMBERS_DECODED_PER_SHAPE = 1;
 /** Wall-clock bound on the container-decode exec. It opens footers, nothing more. */
 const ENRICH_TIMEOUT_SECONDS = 120;
 
-/**
- * Prefix reads in flight at once. Each is a bounded read over the workspace seam; running
- * them one at a time makes a menu of sixty leftovers sixty serial round trips, and running
- * them all at once hands the seam an unbounded burst.
- */
-export const READOUT_CONCURRENCY = 8;
-
 /** Characters of decoder stderr carried into a per-file reason. */
 const MAX_STDERR_CHARS = 160;
 
@@ -64,8 +58,11 @@ function hostFormatOf(format: string): HostFormat | undefined {
     return format === "parquet" || isHostContainerFormat(format) ? format : undefined;
 }
 
-/** The bytes that a host readout reads at most: the table cap of `read_table` for Parquet, else the document cap. */
-const HOST_READ_CAP_BYTES: Record<HostFormat, number> = { parquet: TABLE_READ_CAP_BYTES, docx: DOCUMENT_READOUT_BYTES, excel: DOCUMENT_READOUT_BYTES };
+/** The first read of the end of a Parquet file. Most footers fit in it. */
+const PARQUET_TAIL_BYTES = 64 * 1024;
+
+/** The length of the footer and the magic bytes, after the footer of a Parquet file. */
+const PARQUET_TRAILER_BYTES = 8;
 
 /** Whether a target decodes in the sandbox. A wrapped container is no container that the decoder opens. */
 function decodesInSandbox(target: ReadoutTargetSpec): boolean {
@@ -163,16 +160,7 @@ export async function readHeaders(args: ReadHeadersArgs): Promise<Map<string, He
             readouts.set(path, spent ? { path, fields: {}, unavailable: BUDGET_SPENT } : readout);
         }
     };
-    let next = 0;
-    await Promise.all([
-        readInHost(),
-        ...Array.from({ length: Math.min(READOUT_CONCURRENCY, prefixed.length) }, async () => {
-            for (let i = next++; i < prefixed.length; i = next++) {
-                const target = presentAt(prefixed, i, "readout targets");
-                readouts.set(target.path, await readFromPrefix(args, target));
-            }
-        }),
-    ]);
+    await Promise.all([readInHost(), readFromPrefixes(args, prefixed, readouts)]);
 
     const { lease } = args;
     if (containers.length > 0 && lease) {
@@ -214,25 +202,32 @@ export async function enrichShapes(args: EnrichShapesArgs): Promise<FileShape[]>
     });
 }
 
-async function readFromPrefix(args: ReadHeadersArgs, target: ReadoutTargetSpec): Promise<HeaderReadout> {
-    const { path } = target;
-    const read = await args.fs
-        .readBytes({ session: args.session, path, length: READOUT_PREFIX_BYTES })
-        .unwrapOr<ReadBytesResult | { readonly kind: "read_failed" }>({ kind: "read_failed" });
-    if (read.kind !== "ok") return { path, fields: {}, unavailable: `prefix unreadable (${read.kind})` };
-
-    const readout = await readPrefix({ prefix: read.bytes, format: target.format, wrapper: target.wrapper, more: read.bytes.length === READOUT_PREFIX_BYTES });
-    return { path, fields: readout.fields, unavailable: readout.unavailable };
+/** Read the header of each target whose first bytes hold it. */
+async function readFromPrefixes(args: ReadHeadersArgs, targets: readonly ReadoutTargetSpec[], readouts: Map<string, HeaderReadout>): Promise<void> {
+    const read = await args.fs.readAccess.firstBytes(
+        args.session,
+        targets.map(({ path }) => path),
+        READOUT_PREFIX_BYTES,
+        (prefix, file, index) => {
+            const { format, wrapper } = presentAt(targets, index, "a readout target");
+            return readPrefix({ prefix, format, wrapper, more: file.size > prefix.length });
+        },
+    );
+    for (const [index, { path }] of targets.entries()) {
+        const outcome = presentAt(read, index, "the readout of a target");
+        const readout = outcome.kind === "ok" ? outcome.value : { fields: {}, unavailable: `prefix unreadable (${outcome.kind})` };
+        readouts.set(path, { path, fields: readout.fields, unavailable: readout.unavailable });
+    }
 }
 
 /**
  * Read a container in a decode worker. The bytes load inside the decode slot, thus the process holds the bytes of at
- * most the decode slots. A Parquet file reads on the path of `read_table`, with no row: the metadata gives the columns
- * and the row count, and no page decodes.
+ * most the decode slots. A Parquet file gives its footer to the table decode, with no row: the footer gives the
+ * columns and the row count, and no page decodes.
  */
 async function readFromContainer(args: ReadHeadersArgs, path: string, format: HostFormat, signal: AbortSignal): Promise<HeaderReadout> {
     const held = await withDecodeSlot(signal, async (run): Promise<HeaderReadout> => {
-        const bytes = await containerBytes(args, path, HOST_READ_CAP_BYTES[format]);
+        const bytes = await containerBytes(args, path, format);
         if (typeof bytes === "string") return { path, fields: {}, unavailable: bytes };
         const buffer = ownBuffer(bytes);
         const options = { deadlineMs: CONTAINER_READOUT_DEADLINE_MS };
@@ -253,20 +248,31 @@ function parquetReadout(path: string, table: TableAnswer): HeaderReadout {
     return { path, fields: { columnCount: table.columns.length, columns: joinKeys(table.columns), rowCount: table.totalRows } };
 }
 
-/** The bytes of a container that its readout parses, up to `cap`, or why the readout reads none. */
-async function containerBytes(args: ReadHeadersArgs, path: string, cap: number): Promise<Buffer | string> {
-    const stat = await args.fs.stat({ session: args.session, path }).unwrapOr<StatResult | { readonly kind: "read_failed" }>({ kind: "read_failed" });
-    if (stat.kind === "ok" && stat.size > cap) return tooLarge(cap);
-    // One byte past the cap tells a file at the cap from one that grew after the stat.
-    const read = await args.fs
-        .readBytes({ session: args.session, path, length: cap + 1 })
-        .unwrapOr<ReadBytesResult | { readonly kind: "read_failed" }>({ kind: "read_failed" });
-    if (read.kind !== "ok") return `container unreadable (${read.kind})`;
-    return read.bytes.length > cap ? tooLarge(cap) : read.bytes;
+/** The bytes of a container that its readout parses, or why the readout reads none. */
+async function containerBytes(args: ReadHeadersArgs, path: string, format: HostFormat): Promise<Buffer | string> {
+    const read = await args.fs.readAccess.open(args.session, path, {}, (open) => (format === "parquet" ? parquetFooter(open) : wholeDocument(open)));
+    return read.match(
+        (outcome) => (outcome.kind === "ok" ? outcome.value : `container unreadable (${outcome.kind})`),
+        () => "container unreadable (failed)",
+    );
 }
 
-function tooLarge(cap: number): string {
-    return `file larger than the readout's byte cap of ${String(cap / (1024 * 1024))} MiB: acquire a sandbox to read this file`;
+async function wholeDocument({ file, bytes }: OpenFile): Promise<Buffer | string> {
+    return file.size > DOCUMENT_READOUT_BYTES ? tooLarge("file", DOCUMENT_READOUT_BYTES) : bytes(0, file.size);
+}
+
+/** The end of a Parquet file from the start of its footer. A trailer that declares a wrong length gives what the decode refuses. */
+async function parquetFooter({ file, bytes }: OpenFile): Promise<Buffer | string> {
+    const tail = await bytes(Math.max(0, file.size - PARQUET_TAIL_BYTES), PARQUET_TAIL_BYTES);
+    if (tail.length < PARQUET_TRAILER_BYTES || tail.toString("latin1", tail.length - 4) !== "PAR1") return tail;
+    const length = tail.readUInt32LE(tail.length - PARQUET_TRAILER_BYTES) + PARQUET_TRAILER_BYTES;
+    if (length <= tail.length || length > file.size) return tail;
+    if (length > TABLE_READ_CAP_BYTES) return tooLarge("footer", TABLE_READ_CAP_BYTES);
+    return Buffer.concat([await bytes(file.size - length, length - tail.length), tail]);
+}
+
+function tooLarge(what: "file" | "footer", cap: number): string {
+    return `${what} larger than the readout's byte cap of ${String(cap / (1024 * 1024))} MiB: acquire a sandbox to read this file`;
 }
 
 function decodeFailure(failure: HostTaskFailure): string {

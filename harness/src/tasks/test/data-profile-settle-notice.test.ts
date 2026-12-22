@@ -27,6 +27,7 @@ import { upsertFileIndexRows } from "../../state/file-index.js";
 import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { runDataProfileBody, type DataProfileDeps, type DataProfileSettlement, type NotifyDataProfileSettled } from "../data-profile.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
+import { diskReads } from "../../workspace/__fixtures__/read-access.js";
 
 const inputSummary = { count: 1, totalBytes: 30, signature: { count: 1, digest: "d1" } };
 const emptySummary = { count: 0, totalBytes: 0, signature: { count: 0, digest: "d0" } };
@@ -85,10 +86,12 @@ describe("the settle notice of the data profile", () => {
             provider: unusedChatProvider(),
             pool,
             leases: fakeLeases(lease),
-            workspaceFs: createWorkspaceFilesystem({
-                resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-                resolveWorkspaceRoot: (id) => Promise.resolve(join(root, id)),
-            }),
+            workspaceFs: createWorkspaceFilesystem(
+                diskReads({
+                    resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                    resolveWorkspaceRoot: (id) => Promise.resolve(join(root, id)),
+                }),
+            ),
             resolveWorkspaceRoot: (id) => Promise.resolve(join(root, id)),
             model: "test-model",
             runAuthorizer: {

@@ -30,6 +30,8 @@ import { absorbProfile } from "../data-profile-absorb.js";
 import { resolveProfile } from "../data-profile-resolve.js";
 import { buildDataProfileResult } from "../data-profile.js";
 import { factsProfile, indexRootNeedsProfile, refreshIndexRootFacts, type IndexRootFacts } from "../index-root-facts.js";
+import type { HostFiles } from "../../workspace/host-files.js";
+import { diskReads } from "../../workspace/__fixtures__/read-access.js";
 
 const ROOT = "/project/src1";
 
@@ -188,7 +190,7 @@ describe("refreshIndexRootFacts over a staged folder", () => {
     }
 
     async function refresh(indexRootId: string): Promise<IndexRootFacts> {
-        const deps = { pool, workspaceFs: createWorkspaceFilesystem({ resolveProjectView, resolveWorkspaceRoot: noAnalysis }), resolveProjectView };
+        const deps = { pool, workspaceFs: createWorkspaceFilesystem(diskReads({ resolveProjectView, resolveWorkspaceRoot: noAnalysis })), resolveProjectView };
         return (await refreshIndexRootFacts(deps, { identity: { user: "embedder", org: "org-1" }, auth: makeLocalAuth(), indexRootId }))._unsafeUnwrap();
     }
 
@@ -211,7 +213,7 @@ describe("refreshIndexRootFacts over a staged folder", () => {
 
         expect(await refresh("src2")).toEqual({ kind: "updated", undescribed: 1 });
 
-        const tool = createInspectDataProfileTool(pool, createReadAccess({ resolveWorkspaceRoot: noAnalysis, resolveProjectView }));
+        const tool = createInspectDataProfileTool(pool, createReadAccess(diskReads({ resolveWorkspaceRoot: noAnalysis, resolveProjectView })));
         const output = (await tool.execute({ scope: "items" }, makeToolContext().ctx))._unsafeUnwrap();
         const wire = JSON.stringify(output);
         expect(wire).toContain("/project/src2/counts.csv");
@@ -260,17 +262,18 @@ describe("refreshIndexRootFacts over a staged folder", () => {
         await refresh("src2");
         const before = presentResult(await rowOf("src2"));
         const newer = { ...before, overview: { summary: "The newer profile.", organism: null, varies: [] }, profiledAt: "2099-01-01T00:00:00.000Z" };
-        const fs = createWorkspaceFilesystem({ resolveProjectView, resolveWorkspaceRoot: noAnalysis });
-        const workspaceFs = {
-            ...fs,
-            readBytes: (request: Parameters<typeof fs.readBytes>[0]) =>
+        const deps = diskReads({ resolveProjectView, resolveWorkspaceRoot: noAnalysis });
+        const files: HostFiles = {
+            ...deps.files,
+            read: (...args) =>
                 fromSafePromise(
                     (async () => {
                         (await claimIndexRootProfile(pool, "src2", "wf-3"))._unsafeUnwrap();
                         (await completeIndexRootProfile(pool, "src2", "wf-3", newer))._unsafeUnwrap();
                     })(),
-                ).andThen(() => fs.readBytes(request)),
+                ).andThen(() => deps.files.read(...args)),
         };
+        const workspaceFs = createWorkspaceFilesystem({ ...deps, files });
 
         const params = { identity: { user: "embedder", org: "org-1" }, auth: makeLocalAuth(), indexRootId: "src2" };
         const outcome = (await refreshIndexRootFacts({ pool, workspaceFs, resolveProjectView }, params))._unsafeUnwrap();

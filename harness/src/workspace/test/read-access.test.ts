@@ -7,8 +7,10 @@ import { join } from "node:path";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import type { AgentSession } from "../../auth/types.js";
 import type { LogFields, Logger } from "../../lib/logger.js";
-import { createReadAccess, resolveSessionRoot, type ReadAccess } from "../read-access.js";
+import { hostDirectoryOf, resolveSessionRoot } from "../disk-roots.js";
+import { createReadAccess, type ReadAccess } from "../read-access.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView, type ResolveProjectView } from "../project-view.js";
+import { diskReads } from "../__fixtures__/read-access.js";
 
 type Record_ = { msg: string; fields?: LogFields };
 
@@ -50,19 +52,21 @@ const views: Record<string, ProjectView> = {
 };
 
 function accessFor(logger: Logger, resolveProjectView?: ResolveProjectView): ReadAccess {
-    return createReadAccess({
-        resolveWorkspaceRoot: (id) => (roots[id] === undefined ? Promise.reject(new Error(`unknown resource ${id}`)) : Promise.resolve(roots[id])),
-        resolveProjectView:
-            resolveProjectView ??
-            ((session, ask) => {
-                const view = views[session.identity.user] ?? EMPTY_PROJECT_VIEW;
-                const project = { indexRoots: view.project.indexRoots.map((indexRoot) => ({ ...indexRoot, root: { hostPath: roots.ir1 ?? "" } })) };
-                // The embedder names each asked analysis of the project: C, never D of another project.
-                const asked = (ask?.analysisIds ?? []).filter((id) => id === "C").map((id) => ({ analysisId: id, name: "Cohort C" }));
-                return Promise.resolve({ project, siblings: [...view.siblings, ...asked] });
-            }),
-        logger,
-    });
+    return createReadAccess(
+        diskReads({
+            resolveWorkspaceRoot: (id) => (roots[id] === undefined ? Promise.reject(new Error(`unknown resource ${id}`)) : Promise.resolve(roots[id])),
+            resolveProjectView:
+                resolveProjectView ??
+                ((session, ask) => {
+                    const view = views[session.identity.user] ?? EMPTY_PROJECT_VIEW;
+                    const project = { indexRoots: view.project.indexRoots.map((indexRoot) => ({ ...indexRoot, root: { hostPath: roots.ir1 ?? "" } })) };
+                    // The embedder names each asked analysis of the project: C, never D of another project.
+                    const asked = (ask?.analysisIds ?? []).filter((id) => id === "C").map((id) => ({ analysisId: id, name: "Cohort C" }));
+                    return Promise.resolve({ project, siblings: [...view.siblings, ...asked] });
+                }),
+            logger,
+        }),
+    );
 }
 
 beforeAll(async () => {
@@ -89,7 +93,7 @@ afterAll(async () => {
 });
 
 const readText = async (access: ReadAccess, path: string, session = sessionOf()) =>
-    (await access.open(session, path, { kind: "file" }, async ({ handle }) => (await handle.readFile()).toString("utf8")))._unsafeUnwrap();
+    (await access.open(session, path, {}, async ({ file, bytes }) => (await bytes(0, file.size)).toString("utf8")))._unsafeUnwrap();
 
 describe("ReadAccess: each root, each operation", () => {
     it("reads the own tree, an index root, and a listed sibling, and marks only the sibling", async () => {
@@ -98,29 +102,29 @@ describe("ReadAccess: each root, each operation", () => {
         expect(own).toMatchObject({
             kind: "ok",
             value: "gene,padj\nA,0.01\n",
-            target: { canonical: "/A/runs/r1/de/work/output/de.csv", root: { kind: "own" } },
+            file: { target: { canonical: "/A/runs/r1/de/work/output/de.csv", root: { kind: "own" } } },
         });
-        expect(own.kind === "ok" ? own.target.fromAnalysis : "absent").toBeUndefined();
+        expect(own.kind === "ok" ? own.file.target.fromAnalysis : "absent").toBeUndefined();
 
         const indexRoot = await readText(access, "/project/ir1/raw/a.fastq");
         expect(indexRoot).toMatchObject({
             kind: "ok",
             value: "@read\nACGT\n",
-            target: { canonical: "/project/ir1/raw/a.fastq", root: { kind: "index_root", indexRootId: "ir1" } },
+            file: { target: { canonical: "/project/ir1/raw/a.fastq", root: { kind: "index_root", indexRootId: "ir1" } } },
         });
-        expect(indexRoot.kind === "ok" ? indexRoot.target.fromAnalysis : "absent").toBeUndefined();
+        expect(indexRoot.kind === "ok" ? indexRoot.file.target.fromAnalysis : "absent").toBeUndefined();
 
         const sibling = await readText(access, "/B/runs/r1/de/work/output/de.csv");
         expect(sibling).toMatchObject({ kind: "ok", value: "gene,padj\nB,0.01\n" });
         // The name is cleaned of its bidi override, the same as in the project map.
-        expect(sibling.kind === "ok" ? sibling.target.fromAnalysis : undefined).toEqual({ analysisId: "B", name: "Cohort B" });
+        expect(sibling.kind === "ok" ? sibling.file.target.fromAnalysis : undefined).toEqual({ analysisId: "B", name: "Cohort B" });
     });
 
     it("asks the port for an analysis of the project that the list does not name", async () => {
         const access = accessFor(recordingLogger().logger);
         expect(await readText(access, "/C/runs/r1/de/work/output/de.csv")).toMatchObject({
             kind: "ok",
-            target: { fromAnalysis: { analysisId: "C", name: "Cohort C" } },
+            file: { target: { fromAnalysis: { analysisId: "C", name: "Cohort C" } } },
         });
     });
 
@@ -148,22 +152,35 @@ describe("ReadAccess: each root, each operation", () => {
         });
     }
 
+    it("resolves a relative path against the canonical working directory, and refuses a working directory of the host", async () => {
+        const access = accessFor(recordingLogger().logger);
+        const inFolder = async (workingDir: string) =>
+            (await access.open(sessionOf(), "output/de.csv", { workingDir }, ({ file }) => Promise.resolve(file.target.canonical)))._unsafeUnwrap();
+        expect(await inFolder("/A/runs/r1/de/work")).toMatchObject({ kind: "ok", value: "/A/runs/r1/de/work/output/de.csv" });
+        expect(await inFolder(join(roots.A ?? "", "runs", "r1", "de", "work"))).toEqual({ kind: "out_of_scope" });
+    });
+
     it("gives not_found for a named pipe in a sibling, with no wait", async () => {
         expect(await readText(accessFor(recordingLogger().logger), "/B/runs/r1/de/work/pipe")).toMatchObject({ kind: "not_found" });
     });
 
     it("lists /project as the index root directories of the view, and hides .sandbox under each root", async () => {
         const access = accessFor(recordingLogger().logger);
-        expect((await access.list(sessionOf(), "/project"))._unsafeUnwrap()).toEqual({ kind: "ok", entries: [{ name: "ir1", type: "directory" }] });
+        expect((await access.list(sessionOf(), "/project"))._unsafeUnwrap()).toEqual({
+            kind: "ok",
+            entries: [{ name: "ir1", type: "directory" }],
+            nextCursor: null,
+        });
         const sibling = (await access.list(sessionOf(), "/B"))._unsafeUnwrap();
         expect(sibling.kind === "ok" ? sibling.entries.map((entry) => entry.name) : []).toEqual(["runs"]);
         expect((await access.list(sessionOf(), "/B/.sandbox"))._unsafeUnwrap()).toEqual({ kind: "out_of_scope" });
     });
 
-    it("stats a file of an index root and refuses the stat of a symlink", async () => {
+    it("finds a file of an index root, and finds a symlink as the entry itself, whose read is refused", async () => {
         const access = accessFor(recordingLogger().logger);
-        expect((await access.stat(sessionOf(), "/project/ir1/raw/a.fastq"))._unsafeUnwrap()).toMatchObject({ kind: "ok", type: "file", size: 11 });
-        expect((await access.stat(sessionOf(), "/A/runs/r1/de/work/leaf.txt"))._unsafeUnwrap()).toEqual({ kind: "out_of_scope" });
+        expect((await access.find(sessionOf(), "/project/ir1/raw/a.fastq"))._unsafeUnwrap()).toMatchObject({ kind: "file", file: { size: 11 } });
+        expect((await access.find(sessionOf(), "/A/runs/r1/de/work/leaf.txt"))._unsafeUnwrap()).toMatchObject({ kind: "file" });
+        expect(await readText(access, "/A/runs/r1/de/work/leaf.txt")).toEqual({ kind: "out_of_scope" });
     });
 
     it("decides the hits of a search with one view, and drops each hit outside the view", async () => {
@@ -199,7 +216,7 @@ describe("ReadAccess: each root, each operation", () => {
         const failed = await accessFor(recordingLogger().logger, () => Promise.reject(new Error("down"))).open(
             sessionOf(),
             "/project/ir1/raw/a.fastq",
-            { kind: "file" },
+            {},
             () => Promise.resolve("read"),
         );
         expect(failed._unsafeUnwrapErr()).toMatchObject({ type: "read_failed", op: "readAccess.view" });
@@ -223,6 +240,18 @@ describe("ReadAccess: each root, each operation", () => {
             },
         ]);
         expect(JSON.stringify(records)).not.toContain("secret-token");
+    });
+});
+
+describe("hostDirectoryOf", () => {
+    const deps = {
+        resolveWorkspaceRoot: (id: string) => Promise.resolve(`/trees/${id}`),
+        resolveProjectView: () => Promise.resolve(views["u-member"] ?? EMPTY_PROJECT_VIEW),
+    };
+
+    it("gives the tree of a sibling of the view, and rejects an analysis outside it", async () => {
+        expect(await hostDirectoryOf(deps, sessionOf(), { kind: "sibling", analysisId: "B" })).toBe("/trees/B");
+        await expect(hostDirectoryOf(deps, sessionOf(), { kind: "sibling", analysisId: "D" })).rejects.toThrow("the view does not hold the analysis D");
     });
 });
 
