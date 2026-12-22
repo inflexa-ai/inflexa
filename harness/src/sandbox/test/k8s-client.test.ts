@@ -340,6 +340,19 @@ describe("k8s createSandbox", () => {
         expect(podSpec.runtimeClassName).toBe("gvisor");
     });
 
+    test("the pod template tells Karpenter not to disrupt the node of a sandbox", async () => {
+        const { stub, result } = await spawnSandbox([
+            {
+                status: { phase: "Running", podIP: "10.0.0.5" },
+                metadata: { name: "sbx-k" },
+            },
+        ]);
+
+        result._unsafeUnwrap();
+
+        expect(presentAt(stub.createdJobs, 0).spec?.template.metadata?.annotations).toEqual({ "karpenter.sh/do-not-disrupt": "true" });
+    });
+
     test("scheduling fields absent when config omits them", async () => {
         const { stub, result } = await spawnSandbox([
             {
