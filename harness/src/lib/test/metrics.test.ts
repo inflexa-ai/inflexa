@@ -20,7 +20,6 @@ import {
     recordSandboxExec,
     recordStepCompleted,
     stepOutcomeOf,
-    trackLeaseWorkflow,
     trackWorkPaused,
 } from "../metrics.js";
 import { presentFind } from "../present.js";
@@ -67,18 +66,6 @@ describe("the counts of waiting workflows in this process", () => {
             [{ work_kind: "run" }, 1],
             [{ work_kind: "profile" }, 0],
         ]);
-    });
-
-    it("counts each lease workflow until it stops", async () => {
-        metrics.setGlobalMeterProvider(provider);
-
-        const first = trackLeaseWorkflow();
-        trackLeaseWorkflow();
-        first();
-
-        const exported = await collect();
-        const leases = presentFind(exported, (m) => m.descriptor.name === "cortex.sandbox.lease.workflows");
-        expect(leases.dataPoints.map((p) => p.value)).toEqual([1]);
     });
 });
 

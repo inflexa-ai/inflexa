@@ -34,9 +34,10 @@ import {
 } from "@kubernetes/client-node";
 import { ResultAsync, err, ok, type Result } from "neverthrow";
 
-import { type SandboxError, trySandbox } from "./sandbox-error.js";
+import { waitUntilMachineGone } from "./machine-gone.js";
+import { type SandboxError, statusOf, trySandbox } from "./sandbox-error.js";
 import { readFarmLock, resolveFarmSource } from "./farm.js";
-import { harnessLabels, MANAGED_BY_LABEL, MANAGED_BY_VALUE, mergeLabels, OWNER_WORKFLOW_KEY, SANDBOX_ID_LABEL } from "./labels.js";
+import { harnessLabels, MANAGED_BY_LABEL, MANAGED_BY_VALUE, mergeLabels, LEASE_ID_KEY, SANDBOX_ID_LABEL } from "./labels.js";
 import { buildMountPlan, buildSessionSubPaths, mountCoordsOf } from "./mount-plan.js";
 import { EXEC_TOKEN_ENV, mintExecToken, withoutHarnessEnv } from "./identity.js";
 import { threadLimitEnv } from "./thread-env.js";
@@ -55,11 +56,6 @@ import type {
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 
-/** Read the originating HTTP status off any `SandboxError` variant that carries one. */
-function statusOf(e: SandboxError): number | undefined {
-    return "status" in e ? e.status : undefined;
-}
-
 const SESSION_VOLUME_NAME = "session";
 const LIBS_VOLUME_NAME = "libs";
 const SHADOW_VOLUME_NAME = "shadow";
@@ -75,18 +71,9 @@ const POD_POLL_INTERVAL_MS = 1_000;
  */
 const POD_READY_SLOW_MS = 60_000;
 
-/**
- * Annotation key of the owning DBOS workflow id. An annotation value has neither
- * a length cap nor a charset restriction, so the id round-trips verbatim and can
- * be handed back to `DBOS.getWorkflowStatus`. Deliberately not a label: nothing
- * selects on it, and a DBOS workflow id can be longer than 63 characters and can
- * hold `:`, thus it is not a valid label value.
- */
-const OWNER_WORKFLOW_ANNOTATION = OWNER_WORKFLOW_KEY;
-
-/** The owner workflow id recorded on a Job, or null if it records none. */
-function readOwnerWorkflowId(metadata: V1ObjectMeta | undefined): string | null {
-    return metadata?.annotations?.[OWNER_WORKFLOW_ANNOTATION] ?? null;
+/** The lease id recorded on a Job, or null if it records none. */
+function readLeaseId(metadata: V1ObjectMeta | undefined): string | null {
+    return metadata?.annotations?.[LEASE_ID_KEY] ?? null;
 }
 
 /** The Job operations of `BatchV1Api` the module reads, read structurally so tests build fakes cast-free. */
@@ -408,7 +395,7 @@ function buildJobSpec(
             name: sandboxId,
             namespace: config.namespace,
             annotations: {
-                [OWNER_WORKFLOW_ANNOTATION]: sandboxSpec.ownerWorkflowId,
+                [LEASE_ID_KEY]: sandboxSpec.leaseId,
             },
             labels,
         },
@@ -544,31 +531,9 @@ function existingPodIsTerminal(coreApi: CorePodApi, namespace: string, sandboxId
     });
 }
 
-/** Poll until a deleted Job's name is free again — K8s deletion is async, and
- *  recreating under the same name before the old object is gone 409s. */
+/** The Job stays until its pod is gone, because the delete has the propagation `Foreground`. */
 function waitForJobGone(batchApi: BatchJobApi, namespace: string, name: string): ResultAsync<void, SandboxError> {
-    const createFailed = (status: number | undefined, cause: unknown): SandboxError => ({
-        type: "container_create_failed",
-        op: "k8s.waitForJobGone",
-        sandboxId: name,
-        status,
-        cause,
-    });
-    return new ResultAsync(
-        (async () => {
-            const deadline = Date.now() + 60_000;
-            while (Date.now() < deadline) {
-                const read = await trySandbox(() => batchApi.readNamespacedJob({ namespace, name }), createFailed);
-                // A 404 means the prior Job is finally gone — the name is free.
-                if (read.isErr()) {
-                    if (statusOf(read.error) === 404) return ok(undefined);
-                    return err(read.error);
-                }
-                await timerSleep(500);
-            }
-            return err(createFailed(undefined, new Error(`K8sSandbox ${name}: prior Job did not delete within 60s`)));
-        })(),
-    );
+    return waitUntilMachineGone(name, "k8s.waitUntilGone", () => batchApi.readNamespacedJob({ namespace, name }));
 }
 
 /**
@@ -579,7 +544,7 @@ function waitForJobGone(batchApi: BatchJobApi, namespace: string, name: string):
  * name to free, and recreate fresh.
  *
  * Adoption (and deletion) is **owner-guarded**: the existing Job's recorded
- * owner workflow id must match this step's `ownerWorkflowId`.
+ * lease id must match the `leaseId` of this step.
  * Only a recovery re-run carries the same checkpointed identity, so a mismatch
  * means an (astronomically rare) name collision with a *different* step —
  * adopting its pod would send the execs of this step to a sibling, and deleting
@@ -590,7 +555,7 @@ function createOrAdoptJob(
     coreApi: CorePodApi,
     namespace: string,
     sandboxId: string,
-    ownerWorkflowId: string,
+    leaseId: string,
     job: V1Job,
 ): ResultAsync<{ readonly adoptedEnv?: readonly V1EnvVar[] }, SandboxError> {
     const createFailed = (status: number | undefined, cause: unknown): SandboxError => ({
@@ -608,8 +573,8 @@ function createOrAdoptJob(
 
             const existingRead = await trySandbox(() => batchApi.readNamespacedJob({ namespace, name: sandboxId }), createFailed);
             if (existingRead.isErr()) return err(existingRead.error);
-            const owner = readOwnerWorkflowId(existingRead.value.metadata);
-            if (owner !== ownerWorkflowId) {
+            const owner = readLeaseId(existingRead.value.metadata);
+            if (owner !== leaseId) {
                 return err({
                     type: "name_conflict",
                     op: "k8s.createSandbox",
@@ -638,6 +603,7 @@ export function createK8sSandboxOps(config: K8sClientConfig): {
     createSandbox(session: SpawnSession, spec: SandboxSpec, identity: SandboxIdentity, hostLabels: SandboxLabels): ResultAsync<SandboxRef, SandboxError>;
     teardown(ref: SandboxRef): ResultAsync<void, SandboxError>;
     teardownById(sandboxId: string): ResultAsync<void, SandboxError>;
+    waitUntilGone(sandboxId: string): ResultAsync<void, SandboxError>;
     isAlive(ref: SandboxRef): ResultAsync<SandboxLiveness, SandboxError>;
     isAliveById(sandboxId: string): ResultAsync<SandboxLiveness, SandboxError>;
     listManagedSandboxes(): ResultAsync<ManagedSandbox[], SandboxError>;
@@ -702,7 +668,7 @@ export function createK8sSandboxOps(config: K8sClientConfig): {
                     const mintedToken = mintExecToken();
                     const job = buildJobSpec(session, spec, hostLabels, config, identity, farm, libsMounted, mintedToken);
 
-                    const adopted = await createOrAdoptJob(batchApi, coreApi, config.namespace, sandboxId, spec.ownerWorkflowId, job);
+                    const adopted = await createOrAdoptJob(batchApi, coreApi, config.namespace, sandboxId, spec.leaseId, job);
                     if (adopted.isErr()) return err(adopted.error);
 
                     // A Job whose pod never schedules (quota rejection, no nodes, spot
@@ -735,6 +701,10 @@ export function createK8sSandboxOps(config: K8sClientConfig): {
             return deleteJobIgnoreMissing(batchApi, config.namespace, ref.sandboxId);
         },
 
+        waitUntilGone(sandboxId) {
+            return waitForJobGone(batchApi, config.namespace, sandboxId);
+        },
+
         teardownById(sandboxId) {
             return deleteJobIgnoreMissing(batchApi, config.namespace, sandboxId);
         },
@@ -759,7 +729,7 @@ export function createK8sSandboxOps(config: K8sClientConfig): {
                         const ts = j.metadata?.creationTimestamp;
                         return {
                             sandboxId: labels[SANDBOX_ID_LABEL] ?? j.metadata?.name ?? "",
-                            ownerWorkflowId: readOwnerWorkflowId(j.metadata),
+                            leaseId: readLeaseId(j.metadata),
                             createdAtMs: ts ? new Date(ts).getTime() : null,
                         };
                     })

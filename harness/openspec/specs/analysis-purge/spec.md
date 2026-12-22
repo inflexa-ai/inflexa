@@ -122,7 +122,7 @@ Coverage of the workflow footprint is normative, and it is not optional. The DBO
 - **WHEN** `purgeAnalysis` completes successfully
 - **THEN** no `cortex_report_versions` row remains for the analysis
 
-#### Scenario: The leases are removed
+#### Scenario: The leases are released
 
 - **GIVEN** an analysis whose run step holds a lease, and whose data profile released a lease
 - **WHEN** `purgeAnalysis` completes successfully
@@ -150,7 +150,7 @@ A lease workflow is not a descendant of its consumer, thus only its namespace re
 - **WHEN** `purgeAnalysis` completes successfully
 - **THEN** those workflows and their dependent rows are gone
 
-#### Scenario: Lease workflows are reclaimed by their namespace
+#### Scenario: The methods of a lease are reclaimed by its key
 
 - **GIVEN** an analysis whose step holds a lease, with its lease workflow in the `sandboxlease:{analysisId}:` id namespace
 - **WHEN** `purgeAnalysis` completes successfully

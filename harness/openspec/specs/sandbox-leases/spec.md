@@ -196,7 +196,7 @@ The module MUST give each lease one directory of exec records, outside each writ
 
 The lease workflow MUST call the label gate before each spawn. A refusal with the suspend flag MUST pause the lease workflow under the work of the consumer. `acquire` MUST continue to wait, and it MUST write the pause part to the stream of the consumer. A refusal with no suspend flag MUST end the lease, and `acquire` MUST give `refused` with the reason of the host.
 
-#### Scenario: A resume of the run reaches the lease workflow
+#### Scenario: A resume of the run reaches the pause of the lease
 
 - **GIVEN** a label hook that gives `err({ reason: "account_frozen", suspend: true })` and then `ok`
 - **WHEN** a step acquires a lease, and the user resumes the run
@@ -226,12 +226,6 @@ The lease workflow MUST call the label gate before each spawn. A refusal with th
 ### Requirement: A reconciler removes each machine that no live lease owns
 
 The harness MUST register a scheduled reconciler that runs each 5 minutes. It MUST remove each managed machine whose lease workflow is terminal. It MUST mark `released` each lease whose lease workflow is terminal. It MUST send a release to each lease whose owner is terminal. A machine whose owner does not resolve MUST be removed only when a liveness probe finds it dead.
-
-#### Scenario: An operator cancels a lease workflow
-
-- **GIVEN** a lease workflow that an operator canceled while it held a machine
-- **WHEN** the reconciler runs
-- **THEN** the machine goes away, and the lease row is `released`
 
 #### Scenario: A live machine with no resolved owner stays
 

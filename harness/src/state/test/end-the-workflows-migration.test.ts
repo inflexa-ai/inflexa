@@ -10,10 +10,10 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { DBOS } from "@dbos-inc/dbos-sdk";
 import { Pool } from "pg";
 
 import { makeWorkflowTable, newDatabase, workflowStatuses, type OwnDatabase } from "../../__tests__/setup/own-database.js";
+import { takeRegistrations } from "../../__tests__/setup/registrations.js";
 import { createInMemoryCatalog } from "../../catalog/memory.js";
 import { singleCatalog } from "../../catalog/owner.js";
 import { createThreadStore } from "../../memory/thread-store.js";
@@ -77,8 +77,8 @@ async function seedWork(pool: Pool): Promise<void> {
     );
     await pool.query("UPDATE cortex_analysis_state SET data_profile_workflow_id = 'profile-old' WHERE analysis_id = 'a1'");
     await pool.query(
-        `INSERT INTO cortex_sandbox_leases (lease_workflow_id, lease_key, generation, analysis_id, owner_workflow_id, work_kind, work_id, requested, state)
-         VALUES ('lease-old', 'run-old:s1', 1, 'a1', 'run-old', 'run', 'run-old', '{"cpu":1,"memoryGb":2}'::jsonb, 'granted')`,
+        `INSERT INTO cortex_sandbox_leases (lease_id, lease_key, analysis_id, owner_workflow_id, work_kind, work_id, requested, granted, state)
+         VALUES ('lease-old', 'run-old:s1', 'a1', 'run-old', 'run', 'run-old', '{"cpu":1,"memoryGb":2}', '{"cpu":1,"memoryGb":2}', 'granted')`,
     );
     (await seedStepExecutions(pool, [{ runId: "run-old", stepId: "s2", analysisId: "a1", wave: 1, agentId: "analyst" }]))._unsafeUnwrap();
     (await insertStepExecution(pool, { runId: "run-old", stepId: "s1", analysisId: "a1", wave: 0, agentId: "analyst" }))._unsafeUnwrap();
@@ -674,18 +674,22 @@ describe("the script of a rollback", () => {
             await requestLease(pool, {
                 indexRootId: "src-1",
                 rootPath: "/srv/src-1/profile",
-                leaseWorkflowId: "lease-src",
+                leaseId: "lease-src",
                 leaseKey: "k-src",
-                generation: 1,
                 ownerWorkflowId: "profile-src",
                 workKind: "profile",
                 workId: "profile-src",
                 requested: { cpu: 1, memoryGb: 2 },
             })
         )._unsafeUnwrap();
+        // The methods of the object, by the object that they name: a lease of an analysis, a lease of an index root,
+        // and a lease that no row of the schema has.
         await pool.query(
-            `INSERT INTO dbos.workflow_status (workflow_uuid, name, status)
-             VALUES ('profile-src', 'index-root-profile', 'PENDING'), ('lease-src', 'sandbox-lease', 'PENDING')`,
+            `INSERT INTO dbos.workflow_status (workflow_uuid, name, status, object_name, object_id, deduplication_id)
+             VALUES ('profile-src', 'index-root-profile', 'PENDING', NULL, NULL, NULL),
+                    ('start-a1', 'start', 'PENDING', 'sandboxlease', 'lease-old', NULL),
+                    ('tick-src', 'tick', 'ENQUEUED', 'sandboxlease', 'lease-src', 'lease-src:tick'),
+                    ('release-other', 'release', 'ENQUEUED', 'sandboxlease', 'a2:other', 'a2:other:release')`,
         );
 
         await pool.query(await readFile(SCRIPT, "utf8"));
@@ -693,17 +697,46 @@ describe("the script of a rollback", () => {
         expect((await workflowStatuses(pool))["other-app"]).toBe("PENDING");
         expect((await workflowStatuses(pool))["turn-old"]).toBe("CANCELLED");
         expect((await workflowStatuses(pool))["profile-src"]).toBe("CANCELLED");
-        expect((await workflowStatuses(pool))["lease-src"]).toBe("CANCELLED");
+        expect((await workflowStatuses(pool))["start-a1"]).toBe("CANCELLED");
+        expect((await workflowStatuses(pool))["tick-src"]).toBe("CANCELLED");
+        expect((await workflowStatuses(pool))["release-other"]).toBe("ENQUEUED");
+        // A canceled method frees its deduplication key, the same as a cancel of the engine.
+        const keys = await pool.query("SELECT deduplication_id FROM dbos.workflow_status WHERE deduplication_id IS NOT NULL");
+        expect(keys.rows).toEqual([{ deduplication_id: "a2:other:release" }]);
         await expectWorkEnded(pool);
         expect((await pool.query("SELECT status FROM cortex_source_profiles")).rows).toEqual([{ status: "failed" }]);
-        expect((await pool.query("SELECT count(*)::int AS n FROM cortex_sandbox_leases WHERE source_id IS NOT NULL")).rows).toEqual([{ n: 0 }]);
+        const salt = await pool.query(
+            `SELECT data_type, is_nullable, column_default FROM information_schema.columns
+             WHERE table_schema = current_schema() AND table_name = 'cortex_sandbox_leases' AND column_name = 'exec_salt'`,
+        );
+        expect(salt.rows).toEqual([{ data_type: "text", is_nullable: "NO", column_default: "(gen_random_uuid())::text" }]);
+        // The insert of a lease by the earlier release, with its columns.
+        await pool.query(
+            `INSERT INTO cortex_sandbox_leases (lease_workflow_id, lease_key, generation, analysis_id, owner_workflow_id, work_kind, work_id, requested, state)
+             VALUES ('lw-earlier', 'k', 1, 'a1', 'o', 'run', 'w', '{"cpu":1,"memoryGb":2}', 'requested')`,
+        );
+        await pool.query(
+            `UPDATE cortex_sandbox_leases SET state = 'granted', granted = requested, granted_at = now(), last_used_at = NULL,
+                    machine = '{"sandboxId":"sbx"}', machine_generation = 1, release_reason = NULL, released_at = NULL`,
+        );
         const { rows } = await pool.query<{ name: string }>("SELECT name FROM cortex_migration WHERE name >= $1", [MIGRATION]);
         expect(rows).toEqual([]);
+
+        // A later start of this release runs those migrations again.
+        await initCortexState(pool);
+        expect((await pool.query("SELECT lease_id, state, machine FROM cortex_sandbox_leases")).rows).toEqual([
+            { lease_id: "lw-earlier", state: "released", machine: null },
+        ]);
+        const after = await pool.query(
+            "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'cortex_sandbox_leases' AND column_name = 'exec_salt'",
+        );
+        expect(after.rows).toEqual([]);
     });
 
     it("merges returned items that share a coalesce key with a new item or another returned item, and keeps all item ids", async () => {
         const { pool } = database;
         await initCortexState(pool);
+        await makeWorkflowTable(pool);
         await seedCoalesceConflicts(pool);
 
         await pool.query(await readFile(SCRIPT, "utf8"));
@@ -716,13 +749,7 @@ describe("the names of the workflows of the harness", () => {
     it("equal the names that assembleCoreRuntime registers", async () => {
         const { assembleCoreRuntime } = await import("../../runtime/assemble.js");
         const { conversationDeps, constructionSandbox, constructionWorkflows } = await import("../../runtime/__fixtures__/construction-core.js");
-        const register = DBOS.registerWorkflow.bind(DBOS);
-        const names: string[] = [];
-        // The registry of DBOS is global to the process, and a launched engine refuses a registration.
-        Reflect.set(DBOS, "registerWorkflow", (workflow: unknown, options?: { readonly name?: string }) => {
-            if (options?.name !== undefined) names.push(options.name);
-            return workflow;
-        });
+        const registrations = takeRegistrations();
         try {
             assembleCoreRuntime({
                 mcp: { stdio: "allow" },
@@ -733,9 +760,9 @@ describe("the names of the workflows of the harness", () => {
                 catalogs: singleCatalog(createInMemoryCatalog()),
             });
         } finally {
-            Reflect.set(DBOS, "registerWorkflow", register);
+            registrations.restore();
         }
 
-        expect([...new Set(names)].sort()).toEqual([...HARNESS_WORKFLOW_NAMES].sort());
+        expect([...new Set(registrations.names)].sort()).toEqual([...HARNESS_WORKFLOW_NAMES].sort());
     });
 });

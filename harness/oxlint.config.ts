@@ -1,5 +1,13 @@
 import { restrictedSyntax, typescript } from "@inflexa-ai/oxlint-plugin";
 
+// DBOS puts no lock on a durable object: only the queue of its mailbox runs its
+// methods one at a time. Each form here reaches an object around that queue.
+const aroundTheMailbox = [
+    "MemberExpression[property.name='registerDurableObject']",
+    "ImportDeclaration[source.value='@dbos-inc/dbos-sdk'] > ImportSpecifier[imported.name='DurableObject']",
+    "CallExpression[callee.property.name='ref'][arguments.length=1]",
+].map((selector) => ({ selector, message: "Register a durable object with `registerObject` and call it through its mailbox (src/runtime/mailbox.ts)." }));
+
 // The js/recommended rule set of the plugin, written here because no public
 // path of the plugin gives a named copy of it: the factory applies the set to
 // `**/*.{ts,tsx}` only, and the harness scripts are JavaScript.
@@ -117,17 +125,24 @@ const config = typescript({
             rules: { "no-console": "off" },
         },
         {
+            // An override replaces the options of `eslint-js/no-restricted-syntax`, so
+            // this block and the next one restate the whole `restrictedSyntax()` set —
+            // the subset form the plugin's typing prescribes.
+            files: ["src/**"],
+            // The registration helper of the tests takes the registrations of DBOS, and it registers nothing.
+            excludeFiles: ["src/runtime/mailbox.ts", "src/__tests__/setup/registrations.ts"],
+            rules: { "eslint-js/no-restricted-syntax": ["error", ...Object.values(restrictedSyntax()), ...aroundTheMailbox] },
+        },
+        {
             // The JSX runtime rewrites `className` to `class` without a warning.
             // A silent rewrite invites a codebase that mixes the two. Thus the
-            // markup uses `class` only. An override replaces the options of
-            // `eslint-js/no-restricted-syntax`, so this block restates the whole
-            // `restrictedSyntax()` set beside the JSX entry — the subset form the
-            // plugin's typing prescribes.
+            // markup uses `class` only.
             files: ["**/*.tsx"],
             rules: {
                 "eslint-js/no-restricted-syntax": [
                     "error",
                     ...Object.values(restrictedSyntax()),
+                    ...aroundTheMailbox,
                     {
                         selector: "JSXAttribute[name.name='className']",
                         message: "Use the `class` attribute, not `className`.",

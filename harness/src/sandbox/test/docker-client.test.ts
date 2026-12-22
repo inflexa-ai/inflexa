@@ -214,7 +214,7 @@ const META = {
     runId: "run-1",
     stepId: "step-a",
     analysisId: "an-1",
-    ownerWorkflowId: OWNER,
+    leaseId: OWNER,
     recordTail: RECORD_TAIL,
     resources: { cpu: 2, memoryGb: 4 },
 } as const;
@@ -730,7 +730,7 @@ describe("docker createSandbox — mounts and platform", () => {
                     runId: "ephemeral",
                     stepId: "ephemeral",
                     analysisId: "an-1",
-                    ownerWorkflowId: "sandboxlease:an-1:ephemeral:1",
+                    leaseId: "sandboxlease:an-1:ephemeral:1",
                     recordTail: RECORD_TAIL,
                     resources: { cpu: 2, memoryGb: 4 },
                     readOnly: true,
@@ -1171,6 +1171,54 @@ describe("docker teardown / isAlive", () => {
         expect(removed).toContain(ref.sandboxId);
     });
 
+    test("teardown gives the failure of a removal, thus no caller takes the container as gone", async () => {
+        const { docker } = stubDocker();
+        const busy = Object.assign(new Error("the engine cannot remove the container"), { statusCode: 500 });
+        const ops = createDockerSandboxOps({
+            image: "sandbox-base:latest",
+            farmSource,
+            docker: { ...docker, getContainer: (id) => ({ ...docker.getContainer(id), remove: () => Promise.reject(busy) }) },
+        });
+
+        const result = await ops.teardownById("sbx-1");
+
+        expect(result._unsafeUnwrapErr()).toMatchObject({ type: "teardown_failed", sandboxId: "sbx-1", status: 500 });
+    });
+
+    test.each([
+        ["is gone already", 404],
+        ["is in another removal", 409],
+    ])("teardown succeeds when the container %s, and the wait ends when the container is gone", async (_what, statusCode) => {
+        const { docker, running } = stubDocker();
+        running.set("sbx-1", true);
+        let inspects = 0;
+        const answer = Object.assign(new Error("the engine answers the removal"), { statusCode });
+        const ops = createDockerSandboxOps({
+            image: "sandbox-base:latest",
+            farmSource,
+            docker: {
+                ...docker,
+                getContainer: (id) => {
+                    const container = docker.getContainer(id);
+                    return {
+                        ...container,
+                        remove: () => Promise.reject(answer),
+                        inspect: () => {
+                            inspects += 1;
+                            if (statusCode === 404 || inspects === 2) running.delete(id);
+                            return container.inspect();
+                        },
+                    };
+                },
+            },
+        });
+
+        expect((await ops.teardownById("sbx-1")).isOk()).toBe(true);
+        expect((await ops.waitUntilGone("sbx-1")).isOk()).toBe(true);
+
+        expect(inspects).toBe(statusCode === 404 ? 1 : 2);
+    });
+
     test("teardown of an already-gone container is a no-op success", async () => {
         const { docker } = stubDocker();
         const ops = createDockerSandboxOps({
@@ -1327,7 +1375,7 @@ function reconcileDocker(opts: { createStatus: number; standing: { labels: Recor
 }
 
 describe("docker createSandbox — recovery reconciliation", () => {
-    const ownedLabels = { [OWNER_WORKFLOW_LABEL]: META.ownerWorkflowId, role: "sandbox" };
+    const ownedLabels = { [OWNER_WORKFLOW_LABEL]: META.leaseId, role: "sandbox" };
 
     const reconcileOps = (docker: DockerEngine) =>
         createDockerSandboxOps({

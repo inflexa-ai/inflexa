@@ -212,12 +212,12 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler {
             } catch (err) {
                 logger.error("late-child cancel sweep failed", { runId, ...logger.errorFields(err) });
             }
-            // Before the pauses clear: a lease workflow that waits in a pause is ended through its pause row.
+            // Before the pauses clear: a lease that waits in a pause is ended through its pause row.
             if (deps.releaseLeasesOf !== undefined) {
                 try {
                     await deps.releaseLeasesOf([...new Set([workflowId, ...knownChildren, ...childIds(cutSteps ?? [])])]);
                 } catch (err) {
-                    logger.error("the sandbox leases of the run did not end; each ends at its next owner check", { runId, ...logger.errorFields(err) });
+                    logger.error("the sandbox leases of the run did not end; the next sweep ends each one", { runId, ...logger.errorFields(err) });
                 }
             }
             // The cancel ended each wait of a paused step, and no workflow of the run deletes its row again.

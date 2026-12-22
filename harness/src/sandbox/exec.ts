@@ -104,11 +104,11 @@ export function stepExecId(): string {
 }
 
 /**
- * The exec id of a step under a salt that no machine receives. The id is the same on each run of the step, but the
- * ids that a command can read in the exec records do not give the id of a later exec.
+ * The exec id of a step on a lease. The id is the same on each run of the step. No machine receives the id of its lease,
+ * thus the ids that a command can read in the exec records do not give the id of a later exec.
  */
-export function saltedStepExecId(salt: string): string {
-    return createHash("sha256").update(`${salt}:${stepExecId()}`).digest("hex");
+export function leaseStepExecId(leaseId: string): string {
+    return createHash("sha256").update(`${leaseId}:${stepExecId()}`).digest("hex");
 }
 
 /**

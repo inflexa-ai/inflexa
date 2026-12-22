@@ -44,19 +44,16 @@ import { scopeResource, type SpawnSession } from "../auth/types.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 import { tailWritePrefix } from "../workspace/paths.js";
-import { type SandboxError, trySandbox } from "./sandbox-error.js";
+import { waitUntilMachineGone } from "./machine-gone.js";
+import { type SandboxError, statusOf, trySandbox } from "./sandbox-error.js";
 import { readFarmLock, resolveFarmSource } from "./farm.js";
 import { EXEC_TOKEN_ENV, mintExecToken, withoutHarnessEnv } from "./identity.js";
-import { harnessLabels, MANAGED_BY_LABEL, MANAGED_BY_VALUE, mergeLabels, OWNER_WORKFLOW_KEY, SANDBOX_ID_LABEL } from "./labels.js";
+import { harnessLabels, MANAGED_BY_LABEL, MANAGED_BY_VALUE, mergeLabels, LEASE_ID_KEY, SANDBOX_ID_LABEL } from "./labels.js";
 import { buildMountPlan, mountCoordsOf, sandboxWriteTail } from "./mount-plan.js";
 import { CPU_ONLINE_PATH, CPUINFO_PATH, cpuFiles, readHostCpuinfoOnce } from "./cpu-files.js";
 import { threadLimitEnv } from "./thread-env.js";
 import { workloadIdentityOf, type SandboxExecutor } from "./workload-identity.js";
 
-/** Read the originating HTTP status off any `SandboxError` variant that carries one. */
-function statusOf(e: SandboxError): number | undefined {
-    return "status" in e ? e.status : undefined;
-}
 import type { FarmSource, ManagedSandbox, SandboxIdentity, SandboxLabels, SandboxLiveness, SandboxRef, SandboxSpec, ToolchainSource } from "./types.js";
 
 const SANDBOX_SERVER_PORT = 8765;
@@ -74,8 +71,6 @@ const SANDBOX_PORT_HOST_IP = "127.0.0.1";
  */
 const SANDBOX_ROOT_USER = "0:0";
 const HEALTH_POLL_MS = 250;
-
-const OWNER_WORKFLOW_LABEL = OWNER_WORKFLOW_KEY;
 
 /**
  * The process limit of a sandbox (`pids.max` of its cgroup). Linux counts each thread
@@ -282,7 +277,7 @@ async function createOrAdopt(
     docker: DockerEngine,
     createOpts: ContainerCreateOptions,
     name: string,
-    ownerWorkflowId: string,
+    leaseId: string,
     createFailed: (status: number | undefined, cause: unknown) => SandboxError,
     logger: Logger,
 ): Promise<Result<{ container: EngineContainer; alreadyRunning: boolean; adoptedEnv?: readonly string[] }, SandboxError>> {
@@ -296,15 +291,15 @@ async function createOrAdopt(
     if (inspected.isErr()) return err(created.error);
     const info = inspected.value;
 
-    const owner = info.Config?.Labels?.[OWNER_WORKFLOW_LABEL];
-    if (owner !== ownerWorkflowId) {
+    const owner = info.Config?.Labels?.[LEASE_ID_KEY];
+    if (owner !== leaseId) {
         return err({ type: "name_conflict", op: "docker.createSandbox", sandboxId: name, owner: owner ?? null });
     }
     // Both mutating reconcile outcomes are logged: adoption reuses a container the
     // current attempt did not create, so without a record here nothing ties the
     // step's sandbox back to the prior attempt that made it.
     if (info.State.Running) {
-        logger.info("adopted standing container on recovery re-run", { sandboxId: name, ownerWorkflowId });
+        logger.info("adopted standing container on recovery re-run", { sandboxId: name, leaseId });
         return ok({ container: existing, alreadyRunning: true, adoptedEnv: info.Config?.Env });
     }
 
@@ -312,7 +307,7 @@ async function createOrAdopt(
     if (removed.isErr()) return err(removed.error);
     const recreated = await trySandbox(() => docker.createContainer(createOpts), createFailed);
     if (recreated.isErr()) return err(recreated.error);
-    logger.info("removed stopped prior attempt and recreated", { sandboxId: name, ownerWorkflowId });
+    logger.info("removed stopped prior attempt and recreated", { sandboxId: name, leaseId });
     return ok({ container: recreated.value, alreadyRunning: false });
 }
 
@@ -320,8 +315,9 @@ function removeContainerIgnoreMissing(docker: DockerEngine, sandboxId: string): 
     return trySandbox(
         async () => {
             const container = docker.getContainer(sandboxId);
+            // The stop only gives the commands time to end. The forced removal also kills a container that did not stop.
             await container.stop({ t: 5 }).catch(() => {});
-            await container.remove({ force: true, v: true }).catch(() => {});
+            await container.remove({ force: true, v: true });
         },
         (status, cause) => ({
             type: "teardown_failed",
@@ -331,8 +327,8 @@ function removeContainerIgnoreMissing(docker: DockerEngine, sandboxId: string): 
             cause,
         }),
     ).orElse((e) =>
-        // A 404 means the container is already gone — an idempotent success.
-        statusOf(e) === 404 ? ok(undefined) : err(e),
+        // A 404 means that the container is gone, and a 409 that another removal of it runs. `waitUntilGone` sees its end.
+        statusOf(e) === 404 || statusOf(e) === 409 ? ok(undefined) : err(e),
     );
 }
 
@@ -340,6 +336,7 @@ export function createDockerSandboxOps(config: DockerClientConfig): {
     createSandbox(session: SpawnSession, spec: SandboxSpec, identity: SandboxIdentity, hostLabels: SandboxLabels): ResultAsync<SandboxRef, SandboxError>;
     teardown(ref: SandboxRef): ResultAsync<void, SandboxError>;
     teardownById(sandboxId: string): ResultAsync<void, SandboxError>;
+    waitUntilGone(sandboxId: string): ResultAsync<void, SandboxError>;
     isAlive(ref: SandboxRef): ResultAsync<SandboxLiveness, SandboxError>;
     isAliveById(sandboxId: string): ResultAsync<SandboxLiveness, SandboxError>;
     listManagedSandboxes(): ResultAsync<ManagedSandbox[], SandboxError>;
@@ -502,7 +499,7 @@ export function createDockerSandboxOps(config: DockerClientConfig): {
                         Env: env,
                         User: SANDBOX_ROOT_USER,
                         WorkingDir: plan.workingDir,
-                        Labels: mergeLabels(hostLabels, { ...harnessLabels(session, sandboxId), [OWNER_WORKFLOW_LABEL]: spec.ownerWorkflowId }),
+                        Labels: mergeLabels(hostLabels, { ...harnessLabels(session, sandboxId), [LEASE_ID_KEY]: spec.leaseId }),
                         ExposedPorts: { [`${SANDBOX_SERVER_PORT}/tcp`]: {} },
                         HostConfig: {
                             Binds: binds,
@@ -536,7 +533,7 @@ export function createDockerSandboxOps(config: DockerClientConfig): {
                     };
                     if (config.platform !== undefined) createOpts.platform = config.platform;
 
-                    const sandbox = await createOrAdopt(docker, createOpts, sandboxId, spec.ownerWorkflowId, createFailed, logger);
+                    const sandbox = await createOrAdopt(docker, createOpts, sandboxId, spec.leaseId, createFailed, logger);
                     if (sandbox.isErr()) return err(sandbox.error);
                     if (!sandbox.value.alreadyRunning) {
                         const started = await trySandbox(() => sandbox.value.container.start(), createFailed);
@@ -578,6 +575,10 @@ export function createDockerSandboxOps(config: DockerClientConfig): {
             return teardownSandbox(ref.sandboxId);
         },
 
+        waitUntilGone(sandboxId) {
+            return waitUntilMachineGone(sandboxId, "docker.waitUntilGone", () => docker.getContainer(sandboxId).inspect());
+        },
+
         teardownById(sandboxId) {
             return teardownSandbox(sandboxId);
         },
@@ -602,7 +603,7 @@ export function createDockerSandboxOps(config: DockerClientConfig): {
                         return {
                             sandboxId: labels[SANDBOX_ID_LABEL] ?? "",
                             // Docker label values are unconstrained, so the id is stored verbatim.
-                            ownerWorkflowId: labels[OWNER_WORKFLOW_LABEL] ?? null,
+                            leaseId: labels[LEASE_ID_KEY] ?? null,
                             // Docker reports `Created` as unix seconds.
                             createdAtMs: typeof c.Created === "number" ? c.Created * 1000 : null,
                         };

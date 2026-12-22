@@ -71,13 +71,12 @@ export function fakeLeases(lease: BoundLease, toolchainSource: ToolchainSource =
         bindings,
         releasedKeys,
         toolchainSource,
-        acquire: (_binding, size) => lease.acquire(size),
         release: (leaseKey) => {
             releasedKeys.push(leaseKey);
             return lease.release();
         },
         releaseOwnedBy: () => Promise.resolve(),
-        exec: (_leaseKey, request, emit, waits) => lease.exec(request, emit, waits?.invocationId),
+        hasLiveSandbox: () => Promise.resolve(false),
         bind: (binding) => {
             bindings.push(binding);
             return {

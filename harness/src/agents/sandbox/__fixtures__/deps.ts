@@ -91,7 +91,7 @@ export function makeFakeSandboxAgentDeps(over: MakeDepsOverrides = {}): SandboxA
 }
 
 /** The tail of a healthy sandbox client: alive from either id, and nothing to clean up. */
-export function healthySandboxTail(): Pick<SandboxClient, "isAlive" | "isAliveById" | "teardown" | "teardownById" | "listManagedSandboxes"> {
+export function healthySandboxTail(): Pick<SandboxClient, "isAlive" | "isAliveById" | "teardown" | "teardownById" | "waitUntilGone" | "listManagedSandboxes"> {
     return {
         isAlive() {
             return Promise.resolve({ alive: true, oomKilled: false });
@@ -101,6 +101,7 @@ export function healthySandboxTail(): Pick<SandboxClient, "isAlive" | "isAliveBy
         },
         async teardown() {},
         async teardownById() {},
+        async waitUntilGone() {},
         listManagedSandboxes() {
             return Promise.resolve([]);
         },

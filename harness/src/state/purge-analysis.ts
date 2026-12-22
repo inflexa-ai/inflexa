@@ -30,8 +30,9 @@
  * scheduled operational workflows (they belong to no analysis and accumulate
  * independently of any purge), the shared regulatory corpus, `messages` rows whose
  * thread row is already gone (nothing attributes them to an analysis), the sandbox
- * machines (the purge cancels their lease workflows, and the sandbox reconciler then
- * removes each machine whose lease workflow ended), the download ledger
+ * machines and the rows of their leases (the purge can run with no sandbox backend,
+ * thus it only marks each lease of the analysis `released`, and the sweep of the
+ * sandbox reconciler then removes the machine and after it the row), the download ledger
  * (`cortex_downloads`: a row belongs to its staged file, and it names the analysis
  * that made it), and workspace files on disk (the embedder owns their disposal).
  */
@@ -58,7 +59,7 @@ import { isSqlIdentifier } from "./vector-store.js";
  *    parameter. Confining the id to `[a-z0-9_-]` is what makes that derived name an
  *    identifier at all.
  *  - An unambiguous `dataprofile:`, `sandboxlease:`, and `file-index-move:` namespace.
- *    Profile, lease, and index-move workflows are found by the id prefixes
+ *    Profile workflows, lease methods, and index-move workflows are found by the id prefixes
  *    `dataprofile:{analysisId}:`, `sandboxlease:{analysisId}:`, and
  *    `file-index-move:{analysisId}:`, matched with `starts_with` and no
  *    delimiter check. An id holding a `:` makes analysis `a`'s prefix equally a
@@ -97,8 +98,8 @@ const THREAD_KEYED_DELETES: readonly { readonly op: string; readonly sql: string
 ];
 
 /**
- * The analysis-keyed deletes that follow the thread/message pair, in the order
- * they run.
+ * The analysis-keyed statements that follow the thread/message pair, in the order
+ * they run. Each one deletes, but the one of the leases, which releases them.
  *
  * `cortex_plans` carries its own statement, immediately ahead of the
  * `cortex_analysis_state` row it hangs off. The foreign key between the two
@@ -110,10 +111,13 @@ const THREAD_KEYED_DELETES: readonly { readonly op: string; readonly sql: string
  * silently leave the plans behind wherever it is not. The statement removes the
  * rows either way; the cascade stays a backstop behind it.
  */
-const ANALYSIS_KEYED_DELETES: readonly { readonly op: string; readonly sql: string }[] = [
+const ANALYSIS_KEYED_STATEMENTS: readonly { readonly op: string; readonly sql: string }[] = [
     { op: "purgeAnalysis.artifacts", sql: "DELETE FROM cortex_artifacts WHERE analysis_id = $1" },
     { op: "purgeAnalysis.stepExecutions", sql: "DELETE FROM cortex_step_executions WHERE analysis_id = $1" },
-    { op: "purgeAnalysis.sandboxLeases", sql: "DELETE FROM cortex_sandbox_leases WHERE analysis_id = $1" },
+    {
+        op: "purgeAnalysis.sandboxLeases",
+        sql: "UPDATE cortex_sandbox_leases SET state = 'released', machine = NULL, last_used_at = now() WHERE analysis_id = $1 AND state <> 'released'",
+    },
     { op: "purgeAnalysis.runs", sql: "DELETE FROM cortex_runs WHERE analysis_id = $1" },
     { op: "purgeAnalysis.workingMemory", sql: "DELETE FROM cortex_working_memory WHERE analysis_id = $1" },
     { op: "purgeAnalysis.asks", sql: "DELETE FROM cortex_asks WHERE analysis_id = $1" },
@@ -181,8 +185,8 @@ function refuse(op: string, message: string): ResultAsync<AnalysisPurgeOutcome, 
     return errAsync({ type: "mutation_failed", op, cause: new Error(message) });
 }
 
-/** Run one delete on the transaction's client and report how many rows it took. */
-function deleteRows(client: TransactionQuerier, op: string, text: string, analysisId: string): ResultAsync<number, DbError> {
+/** Run one statement on the transaction's client and report how many rows it changed. */
+function runStatement(client: TransactionQuerier, op: string, text: string, analysisId: string): ResultAsync<number, DbError> {
     return tryMutation(op, async () => {
         const { rowCount } = await client.query({ text, values: [analysisId] });
         return rowCount ?? 0;
@@ -197,7 +201,7 @@ export function createAnalysisPurge({ pool, workflows, memory, logger: injected 
      * that record them are all still on disk. `cortex_runs.run_id` IS the parent
      * workflow id, and those rows together with the `dataprofile:{analysisId}:` and the
      * `sandboxlease:{analysisId}:` id namespaces are the ONLY mapping from an analysis to its
-     * workflows. A lease workflow is no descendant of its consumer, thus only its namespace
+     * workflows. A method of a lease is no descendant of its consumer, thus only its namespace
      * reaches it. A delete
      * of `cortex_runs` that lands before this read completes strands the largest
      * part of the footprint permanently out of reach.
@@ -242,7 +246,7 @@ export function createAnalysisPurge({ pool, workflows, memory, logger: injected 
             // thread is still the analysis's, and a purge takes it too.
             waitForMessageIdBackfill(client, "purgeAnalysis.cortexRows")
                 .andThen(() =>
-                    deleteRows(
+                    runStatement(
                         client,
                         "purgeAnalysis.messages",
                         `DELETE FROM messages
@@ -251,7 +255,7 @@ export function createAnalysisPurge({ pool, workflows, memory, logger: injected 
                     ),
                 )
                 .andThen((messages) =>
-                    deleteRows(
+                    runStatement(
                         client,
                         "purgeAnalysis.messageIds",
                         `DELETE FROM cortex_message_ids
@@ -260,7 +264,7 @@ export function createAnalysisPurge({ pool, workflows, memory, logger: injected 
                     ).map(() => messages),
                 )
                 .andThen((messages) =>
-                    deleteRows(
+                    runStatement(
                         client,
                         "purgeAnalysis.turnRecords",
                         `DELETE FROM cortex_thread_turns
@@ -270,12 +274,12 @@ export function createAnalysisPurge({ pool, workflows, memory, logger: injected 
                 )
                 .andThen((messages) =>
                     THREAD_KEYED_DELETES.reduce<ResultAsync<void, DbError>>(
-                        (stage, { op, sql }) => stage.andThen(() => deleteRows(client, op, sql, analysisId).map(() => undefined)),
+                        (stage, { op, sql }) => stage.andThen(() => runStatement(client, op, sql, analysisId).map(() => undefined)),
                         okAsync(undefined),
                     ).map(() => messages),
                 )
                 .andThen((messages) =>
-                    deleteRows(client, "purgeAnalysis.threads", "DELETE FROM cortex_analysis_threads WHERE analysis_id = $1", analysisId).map((threads) => ({
+                    runStatement(client, "purgeAnalysis.threads", "DELETE FROM cortex_analysis_threads WHERE analysis_id = $1", analysisId).map((threads) => ({
                         threads,
                         messages,
                     })),
@@ -285,8 +289,8 @@ export function createAnalysisPurge({ pool, workflows, memory, logger: injected 
                 // every statement behind it comes back `25P02`, and the `op` naming the
                 // delete that actually broke is buried under theirs.
                 .andThen((counts) =>
-                    ANALYSIS_KEYED_DELETES.reduce<ResultAsync<void, DbError>>(
-                        (stage, { op, sql }) => stage.andThen(() => deleteRows(client, op, sql, analysisId).map(() => undefined)),
+                    ANALYSIS_KEYED_STATEMENTS.reduce<ResultAsync<void, DbError>>(
+                        (stage, { op, sql }) => stage.andThen(() => runStatement(client, op, sql, analysisId).map(() => undefined)),
                         okAsync(undefined),
                     ).map(() => counts),
                 )

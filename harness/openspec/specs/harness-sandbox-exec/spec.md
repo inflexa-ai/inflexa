@@ -96,7 +96,7 @@ its DBOS step throws the error through `unwrapOrThrow`.
 - **THEN** the returned client is the K8s implementation
 - **AND** `createSandbox` makes a K8s Job whose pod runs `sandbox-base`
 
-#### Scenario: Interface surface is the seven operations
+#### Scenario: Interface surface is the listed operations
 
 - **WHEN** a consumer imports `SandboxClient`
 - **THEN** the type exposes exactly `createSandbox`, `exec`, `isAlive`, `isAliveById`, `teardown`, `teardownById`, and `listManagedSandboxes`

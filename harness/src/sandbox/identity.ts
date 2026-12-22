@@ -1,6 +1,6 @@
 /**
- * The name of a sandbox machine. It comes from a key: the id of the lease workflow and the machine generation. Thus
- * a rerun of the spawn step adopts the machine of the earlier attempt, and no step checkpoints a name before a spawn.
+ * The name of a sandbox machine. It comes from a key: the workflow id of the method that spawns it. Thus a rerun
+ * of the spawn step adopts the machine of the earlier attempt, and no step checkpoints a name before a spawn.
  */
 
 import { createHash, randomBytes } from "node:crypto";

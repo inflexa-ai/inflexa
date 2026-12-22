@@ -27,11 +27,11 @@ export const RUN_ID_LABEL = "cortex/run-id";
 export const STEP_ID_LABEL = "cortex/step-id";
 
 /**
- * A Docker label value has no limit, thus Docker keeps the owner workflow id as
- * a label. A DBOS workflow id can be longer than 63 characters and can hold
- * `:`, thus K8s keeps it as a Job annotation.
+ * The id of the lease of a machine. A Docker label value has no limit, thus
+ * Docker keeps the id as a label. A lease id can be longer than 63 characters
+ * and can hold `:`, thus K8s keeps it as a Job annotation.
  */
-export const OWNER_WORKFLOW_KEY = "cortex/owner-workflow-id";
+export const LEASE_ID_KEY = "cortex/owner-workflow-id";
 
 /** A valid K8s label value: 1 to 63 characters, `[A-Za-z0-9._-]` only, a letter or a digit at each end. */
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the K8s label-value grammar: the bounded charset with the letter-or-digit ends; the shape is the K8s validation rule.

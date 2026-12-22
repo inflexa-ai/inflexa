@@ -108,6 +108,9 @@ const NOTHING_LEFT: Record<string, number> = {
     cortex_file_index_projects: 0,
 };
 
+/** The counts after the purge of a seeded analysis: the row of its lease stays, released, for the sweep. */
+const PURGED: Record<string, number> = { ...NOTHING_LEFT, cortex_sandbox_leases: 1 };
+
 /** What `seedAnalysis` writes, so a survival assertion can name the same numbers. */
 const FULLY_SEEDED: Record<string, number> = {
     cortex_analysis_state: 1,
@@ -142,7 +145,7 @@ type SeededAnalysis = {
     readonly threadIds: readonly string[];
     /** The `cortex_runs.run_id` values, which are the parent workflow ids directly. */
     readonly runIds: readonly string[];
-    /** Every workflow the analysis is traceable to: both runs, the child step, the data profile, the lease. */
+    /** Every workflow the analysis is traceable to: both runs, the child step, the data profile, the lease method. */
     readonly workflowIds: readonly string[];
 };
 
@@ -320,14 +323,15 @@ describe("createAnalysisPurge", () => {
         const dataProfileWorkflowId = `dataprofile:${analysisId}:${run}`;
         await ledger.seedWorkflow(dataProfileWorkflowId);
 
-        // The lease of the child step, reachable only through its id namespace: a lease
-        // workflow is no descendant of its consumer.
-        const leaseWorkflowId = `sandboxlease:${analysisId}:${childWorkflowId}:1`;
-        await ledger.seedWorkflow(leaseWorkflowId);
+        // A method of the lease of the child step, reachable only through its id namespace: a method is no
+        // descendant of its consumer. The lease has a live machine.
+        const leaseId = `${analysisId}:${childWorkflowId}`;
+        const methodWorkflowId = `sandboxlease:${leaseId}:start:${run}`;
+        await ledger.seedWorkflow(methodWorkflowId);
         await rig.pool.query({
-            text: `INSERT INTO cortex_sandbox_leases (lease_workflow_id, lease_key, generation, analysis_id, owner_workflow_id, work_kind, work_id, requested, state)
-                   VALUES ($1, $2, 1, $3, $2, 'run', $4, '{"cpu":1,"memoryGb":2}'::jsonb, 'granted')`,
-            values: [leaseWorkflowId, childWorkflowId, analysisId, runIds[0]],
+            text: `INSERT INTO cortex_sandbox_leases (lease_id, lease_key, analysis_id, owner_workflow_id, work_kind, work_id, requested, granted, state, sandbox_id, machine, last_used_at)
+                   VALUES ($1, $2, $3, $2, 'run', $4, '{"cpu":1,"memoryGb":2}', '{"cpu":1,"memoryGb":2}', 'granted', 'sbx-1', '{"sandboxId":"sbx-1"}', now() - interval '1 hour')`,
+            values: [leaseId, childWorkflowId, analysisId, runIds[0]],
         });
 
         // The file index refuses a row of an id that is not safe, thus such an analysis has no index row.
@@ -345,7 +349,7 @@ describe("createAnalysisPurge", () => {
             (await store.createIndex({ indexName: searchIndexName(analysisId), dimension: 3, metric: "cosine" }))._unsafeUnwrap();
         }
 
-        return { analysisId, threadIds, runIds, workflowIds: [...runIds, childWorkflowId, dataProfileWorkflowId, leaseWorkflowId] };
+        return { analysisId, threadIds, runIds, workflowIds: [...runIds, childWorkflowId, dataProfileWorkflowId, methodWorkflowId] };
     }
 
     async function countsByAnalysis(analysisId: string): Promise<Record<string, number>> {
@@ -423,7 +427,12 @@ describe("createAnalysisPurge", () => {
         const outcome = (await purge.purgeAnalysis(doomed.analysisId))._unsafeUnwrap();
         expect(outcome).toEqual({ threads: 2, messages: SEEDED_MESSAGES, workflows: 5, vectorIndexDropped: true });
 
-        expect(await countsByAnalysis(doomed.analysisId)).toEqual(NOTHING_LEFT);
+        expect(await countsByAnalysis(doomed.analysisId)).toEqual(PURGED);
+        const { rows: leases } = await rig.pool.query({
+            text: `SELECT state, machine, last_used_at > now() - interval '1 minute' AS marked_now FROM cortex_sandbox_leases WHERE analysis_id = $1`,
+            values: [doomed.analysisId],
+        });
+        expect(leases).toEqual([{ state: "released", machine: null, marked_now: true }]);
         expect(await countAttempts()).toBe(0);
         const { rows: preferences } = await rig.pool.query({
             text: `SELECT p.id, p.text, w.entry_ids FROM cortex_user_memory p
@@ -552,8 +561,8 @@ describe("createAnalysisPurge", () => {
         expect(await ledger.countDependentRows([profileWorkflowId])).toEqual(ledger.dependentRows(0));
     });
 
-    it("reclaims a lease workflow from its id namespace", async () => {
-        // A lease workflow is detached from its consumer, thus no run and no descendant
+    it("reclaims a method of a lease from its id namespace", async () => {
+        // A method of a lease is detached from its consumer, thus no run and no descendant
         // walk reaches it: the `sandboxlease:{analysisId}:` namespace is the only route.
         const analysisId = `purge-leased-${run}`;
         const now = new Date().toISOString();
@@ -561,14 +570,14 @@ describe("createAnalysisPurge", () => {
             text: `INSERT INTO cortex_analysis_state (analysis_id, status, created_at, updated_at) VALUES ($1, 'active', $2, $2)`,
             values: [analysisId, now],
         });
-        const leaseWorkflowId = `sandboxlease:${analysisId}:step-wf-${run}:1`;
-        await ledger.seedWorkflow(leaseWorkflowId);
+        const methodWorkflowId = `sandboxlease:${analysisId}:step-wf-${run}:release:${run}`;
+        await ledger.seedWorkflow(methodWorkflowId);
 
         const outcome = (await purge.purgeAnalysis(analysisId))._unsafeUnwrap();
         expect(outcome.workflows).toBe(1);
 
-        expect(await ledger.countStatusRows([leaseWorkflowId])).toBe(0);
-        expect(await ledger.countDependentRows([leaseWorkflowId])).toEqual(ledger.dependentRows(0));
+        expect(await ledger.countStatusRows([methodWorkflowId])).toBe(0);
+        expect(await ledger.countDependentRows([methodWorkflowId])).toEqual(ledger.dependentRows(0));
     });
 
     it("reclaims the workflows that move the old index of the analysis, and leaves those of an analysis whose id differs by one character", async () => {
@@ -857,6 +866,22 @@ describe("createAnalysisPurge", () => {
         expect(outcome).toEqual({ threads: 0, messages: 0, workflows: 0, vectorIndexDropped: false });
     });
 
+    it("keeps the last use of a lease that is released already", async () => {
+        const doomed = await seedAnalysis(`purge-released-${run}`);
+        await rig.pool.query({
+            text: `UPDATE cortex_sandbox_leases SET state = 'released', machine = NULL, last_used_at = '2026-01-01T00:00:00Z' WHERE analysis_id = $1`,
+            values: [doomed.analysisId],
+        });
+
+        (await purge.purgeAnalysis(doomed.analysisId))._unsafeUnwrap();
+
+        const { rows } = await rig.pool.query({
+            text: `SELECT last_used_at = '2026-01-01T00:00:00Z' AS kept FROM cortex_sandbox_leases WHERE analysis_id = $1`,
+            values: [doomed.analysisId],
+        });
+        expect(rows).toEqual([{ kept: true }]);
+    });
+
     it("succeeds reporting nothing on a second purge of the same analysis", async () => {
         const doomed = await seedAnalysis(`purge-twice-${run}`);
 
@@ -873,7 +898,7 @@ describe("createAnalysisPurge", () => {
 
         const outcome = (await purge.purgeAnalysis(doomed.analysisId))._unsafeUnwrap();
         expect(outcome).toEqual({ threads: 2, messages: SEEDED_MESSAGES, workflows: 5, vectorIndexDropped: false });
-        expect(await countsByAnalysis(doomed.analysisId)).toEqual(NOTHING_LEFT);
+        expect(await countsByAnalysis(doomed.analysisId)).toEqual(PURGED);
     });
 
     it("returns an error and deletes nothing when a workflow cannot be cancelled", async () => {

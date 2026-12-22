@@ -16,6 +16,7 @@ import type { V1Job, V1Pod } from "@kubernetes/client-node";
 
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { createK8sSandboxOps, waitForPodReady, type BatchJobApi, type CorePodApi, type K8sClientConfig } from "../k8s-client.js";
+import { waitUntilMachineGone } from "../machine-gone.js";
 import { keyedSandboxIdentity } from "../identity.js";
 import type { FarmSource, SandboxReadMounts } from "../types.js";
 import { splitSpawn, type TestSpawn } from "../__fixtures__/spawn.js";
@@ -95,7 +96,7 @@ const DEFAULT_SPAWN: TestSpawn = {
     runId: "run-1",
     stepId: "step-a",
     analysisId: "an-1",
-    ownerWorkflowId: "sandboxlease:an-1:run-1-0:1",
+    leaseId: "sandboxlease:an-1:run-1-0:1",
     recordTail: RECORD_TAIL,
     resources: { cpu: 2, memoryGb: 4 },
 };
@@ -228,7 +229,7 @@ describe("k8s createSandbox", () => {
             spawn: {
                 runId: "tail-run",
                 stepId: "tail",
-                ownerWorkflowId: "sandboxlease:an-1:tail:1",
+                leaseId: "sandboxlease:an-1:tail:1",
                 writableTail: "report-sessions/thread-1/derived",
                 resources: { cpu: 1, memoryGb: 1 },
             },
@@ -277,7 +278,7 @@ describe("k8s createSandbox", () => {
                 spawn: {
                     runId: "ephemeral",
                     stepId: "ephemeral",
-                    ownerWorkflowId: "ephemeral:x",
+                    leaseId: "ephemeral:x",
                     readOnly: true,
                 },
             },
@@ -467,7 +468,7 @@ describe("k8s host-side lock gate (libStorePvcRoot)", () => {
                     runId: "run-1",
                     stepId: "step-a",
                     analysisId: "an-1",
-                    ownerWorkflowId: "sandboxlease:an-1:run-1-0:1",
+                    leaseId: "sandboxlease:an-1:run-1-0:1",
                     recordTail: RECORD_TAIL,
                     resources: { cpu: 2, memoryGb: 4 },
                 }),
@@ -639,17 +640,17 @@ describe("k8s job ownership labels", () => {
         // 85 bytes with colons — over the 63-byte label cap and outside the label
         // charset twice over. It is a real DBOS workflow id, so what comes back out
         // has to be usable as a `getWorkflowStatus` key, byte for byte.
-        const ownerWorkflowId = "sandboxlease:01a01372-a1bd-73d6-8dd2-9dc7cb84aa2e:dataprofile:0f3c1d2e-4b5a-6c7d-8e9f-a0b1c2d3e4f5:1";
-        expect(ownerWorkflowId.length).toBeGreaterThan(63);
+        const leaseId = "sandboxlease:01a01372-a1bd-73d6-8dd2-9dc7cb84aa2e:dataprofile:0f3c1d2e-4b5a-6c7d-8e9f-a0b1c2d3e4f5:1";
+        expect(leaseId.length).toBeGreaterThan(63);
 
         const { stub, ops, result } = await spawnSandbox([{ status: { phase: "Running", podIP: "10.0.0.1" }, metadata: { name: "p" } }], {
-            spawn: { runId: "data-profile", stepId: "profile", ownerWorkflowId },
+            spawn: { runId: "data-profile", stepId: "profile", leaseId },
         });
 
         result._unsafeUnwrap();
 
         const managed = (await ops.listManagedSandboxes())._unsafeUnwrap();
-        expect(presentAt(managed, 0).ownerWorkflowId).toBe(ownerWorkflowId);
+        expect(presentAt(managed, 0).leaseId).toBe(leaseId);
 
         // The id lives in the annotation precisely because no label could hold it:
         // every label value on the Job still has to be admissible or the API server
@@ -685,7 +686,7 @@ describe("k8s job ownership labels", () => {
         });
 
         const managed = (await ops.listManagedSandboxes())._unsafeUnwrap();
-        expect(managed).toEqual([{ sandboxId: "sbx-ownerless", ownerWorkflowId: null, createdAtMs: 1_700_000_000_000 }]);
+        expect(managed).toEqual([{ sandboxId: "sbx-ownerless", leaseId: null, createdAtMs: 1_700_000_000_000 }]);
     });
 });
 
@@ -713,7 +714,7 @@ describe("k8s label set", () => {
         runId: "run-1",
         stepId: "step-a",
         analysisId: "an-1",
-        ownerWorkflowId: "sandboxlease:an-1:run-1-0:1",
+        leaseId: "sandboxlease:an-1:run-1-0:1",
         recordTail: RECORD_TAIL,
         resources: { cpu: 2, memoryGb: 4 },
     };
@@ -779,7 +780,7 @@ describe("k8s label set", () => {
                     runId: "data-profile",
                     stepId: "profile",
                     analysisId: "an-1",
-                    ownerWorkflowId: "dataprofile:an-1:n",
+                    leaseId: "dataprofile:an-1:n",
                     recordTail: RECORD_TAIL,
                     resources: { cpu: 1, memoryGb: 1 },
                 }),
@@ -837,6 +838,29 @@ describe("k8s teardown", () => {
         if (result.isErr()) {
             expect(result.error.type).toBe("teardown_failed");
         }
+    });
+});
+
+describe("the wait for the end of a machine", () => {
+    const gone = Object.assign(new Error("not found"), { code: 404 });
+
+    test("ends when the Job is gone, and not before", async () => {
+        let reads = 0;
+        const read = () => {
+            reads += 1;
+            return reads < 3 ? Promise.resolve({}) : Promise.reject(gone);
+        };
+
+        expect((await waitUntilMachineGone("sbx-1", "k8s.waitUntilGone", read)).isOk()).toBe(true);
+        expect(reads).toBe(3);
+    });
+
+    test("fails at its limit while the Job stays, and at a read that fails", async () => {
+        const stays = await waitUntilMachineGone("sbx-1", "k8s.waitUntilGone", () => Promise.resolve({}), 600);
+        const unreadable = await waitUntilMachineGone("sbx-1", "k8s.waitUntilGone", () => Promise.reject(Object.assign(new Error("down"), { code: 500 })));
+
+        expect(stays._unsafeUnwrapErr()).toMatchObject({ type: "teardown_failed", sandboxId: "sbx-1" });
+        expect(unreadable._unsafeUnwrapErr()).toMatchObject({ type: "teardown_failed", status: 500 });
     });
 });
 
@@ -926,7 +950,7 @@ describe("k8s createSandbox — the farm mounts", () => {
         runId: "run-1",
         stepId: "step-a",
         analysisId: "an-1",
-        ownerWorkflowId: "sandboxlease:an-1:run-1-0:1",
+        leaseId: "sandboxlease:an-1:run-1-0:1",
         recordTail: RECORD_TAIL,
         resources: { cpu: 1, memoryGb: 1 },
     } as const;

@@ -253,10 +253,11 @@ Harness host process
   |
   +- the sandbox module (sandbox/leases.ts)
   |   +- acquire / release / exec, by lease key (a tool gives its workflow id)
-  |   +- lease workflow (one for each generation of a lease, detached)
-  |   |     grant against one budget -> label gate -> keyed spawn
-  |   |     -> tick: owner test, idle removal -> release -> teardown
-  |   +- reconciler (sandbox/reconciler.ts), each 5 minutes
+  |   |     the consumer waits for its grant against one budget
+  |   +- lease object (one mailbox for each lease, runtime/mailbox.ts)
+  |   |     start: label gate -> keyed spawn | tick: idle removal | release: teardown
+  |   +- reconciler (sandbox/reconciler.ts), each minute
+  |         the machines of the backend against the lease rows, and the ended owners
   |
   +- createSandboxClient (sandbox/create-sandbox.ts), called only by the module
   |   +- Shared: exec step (sandbox/exec.ts), provenance, liveness probe

@@ -47,7 +47,7 @@ import { unwrapOrThrow, type DomainError } from "../lib/result.js";
 import type { ThreadType } from "../memory/thread-store.js";
 import { registerExecuteAnalysis, type ExecuteAnalysisDeps, type ExecuteAnalysisInput, type ExecuteAnalysisResult } from "../workflows/execute-analysis.js";
 import type { SandboxClient } from "../sandbox/client.js";
-import { createSandboxLeases } from "../sandbox/leases.js";
+import { createSandboxLeases, type SandboxLeases } from "../sandbox/leases.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { dbosClientFor } from "../execution/dbos-workflow-purger.js";
 import { registerSandboxStep, type SandboxStepDeps, type SandboxStepInput, type SandboxStepResult } from "../workflows/sandbox-step.js";
@@ -384,6 +384,11 @@ export type CoreRuntime = {
     readonly work: WorkSurface;
     /** The run canceler of `work`. It also ends the sandbox leases of the canceled workflows at once. */
     readonly runCanceler: RunCanceler;
+    /**
+     * Whether a sandbox of an analysis, or of one lease of it, can still read and write its files. A host stops the work
+     * and asks this before it deletes the files of a step.
+     */
+    readonly hasLiveSandbox: SandboxLeases["hasLiveSandbox"];
     /** Close the connection of each MCP server. The shutdown of the boot calls it. */
     readonly closeMcpConnections: () => Promise<void>;
     /** Close the listener of the signals across processes, when a turn opened it. The shutdown of the boot calls it. */
@@ -513,7 +518,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         }).afterFailure;
     const registerPausingSubAgent: SubAgentRegistrar = (name, body, options) => registerSubAgent(name, body, subAgentPauses, options);
 
-    // One sandbox module for each runtime: one budget, one lease workflow, and one reconciler.
+    // One sandbox module for each runtime: one budget, one lease object, and one reconciler.
     const leases = createSandboxLeases({
         pool: conversation.pool,
         client: deps.sandbox.client,
@@ -774,6 +779,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     return {
         agents: agentResolver,
         runCanceler,
+        hasLiveSandbox: (of) => leases.hasLiveSandbox(of),
         closeMcpConnections: () => mcp.close(),
         backgroundCalls: { sweep: () => callsOfProcess.sweep(), drain: (timeoutMs) => callsOfProcess.drain(timeoutMs), wakeWaiting },
         closeSignals: async () => {

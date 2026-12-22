@@ -36,6 +36,7 @@ function unusedOps(): ReturnType<typeof k8sClient.createK8sSandboxOps> {
         createSandbox: unreachable,
         teardown: unreachable,
         teardownById: unreachable,
+        waitUntilGone: unreachable,
         isAlive: unreachable,
         isAliveById: unreachable,
         listManagedSandboxes: unreachable,
@@ -339,7 +340,7 @@ describe("createSandboxClient — a spawn failure is a value", () => {
                         runId: "run-1",
                         stepId: "step-a",
                         analysisId: "an-1",
-                        ownerWorkflowId: "sandboxlease:an-1:run-1-0:1",
+                        leaseId: "sandboxlease:an-1:run-1-0:1",
                         recordTail: RECORD_TAIL,
                         resources: { cpu: 1, memoryGb: 1 },
                         readMounts: { ownRoot: root, indexRoots: [], siblings: [] },
@@ -379,7 +380,7 @@ describe("createSandboxClient — the executor fact", () => {
         runId: "run-1",
         stepId: "step-a",
         analysisId: "an-1",
-        ownerWorkflowId: "sandboxlease:an-1:run-1-0:1",
+        leaseId: "sandboxlease:an-1:run-1-0:1",
         recordTail: RECORD_TAIL,
         resources: { cpu: 1, memoryGb: 1 },
     };
@@ -447,7 +448,7 @@ describe("createSandboxClient — the label hook", () => {
         runId: "run-1",
         stepId: "step-a",
         analysisId: "an-1",
-        ownerWorkflowId: "sandboxlease:an-1:run-1-0:1",
+        leaseId: "sandboxlease:an-1:run-1-0:1",
         recordTail: RECORD_TAIL,
         resources: { cpu: 1, memoryGb: 1 },
     };
@@ -542,7 +543,7 @@ describe("createSandboxClient — engine connection threading", () => {
 
             const managed = await client.listManagedSandboxes();
 
-            expect(managed).toEqual([{ sandboxId: "sentinel-sbx", ownerWorkflowId: "wf-x", createdAtMs: 1700000 }]);
+            expect(managed).toEqual([{ sandboxId: "sentinel-sbx", leaseId: "wf-x", createdAtMs: 1700000 }]);
         } finally {
             await new Promise<void>((resolve) => server.close(() => resolve()));
             await rm(dir, { recursive: true, force: true });

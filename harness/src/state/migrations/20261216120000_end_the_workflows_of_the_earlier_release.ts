@@ -34,20 +34,25 @@
 import { sql, type RawBuilder } from "kysely";
 import type { Migration } from "kysely/migration";
 
-/** The name of each workflow that `assembleCoreRuntime` registers. */
+/**
+ * The name of each workflow that `assembleCoreRuntime` registers. A method of the durable object `sandboxlease`
+ * (`release`, `start`, `tick`) has its bare name, and its row names the object.
+ */
 export const HARNESS_WORKFLOW_NAMES: readonly string[] = [
     "chat-turn",
     "data-profile",
     "executeAnalysis",
     "file-index-move",
     "index-root-profile",
+    "release",
     "run-agent-turn",
-    "sandbox-lease",
     "sandbox-reconciler",
     "sandbox-step",
+    "start",
     "sub-agent.analogical-reasoner",
     "sub-agent.planner",
     "sub-agent.runner",
+    "tick",
 ];
 
 /**
@@ -61,6 +66,7 @@ const RETIRED_HARNESS_WORKFLOW_NAMES: readonly string[] = [
     "ephemeral",
     "executeTargetAssessment",
     "extract-values",
+    "sandbox-lease",
     "sandbox-reaper",
     "source-profile",
     "sandbox-watchdog-parent",
