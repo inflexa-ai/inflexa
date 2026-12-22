@@ -19,9 +19,8 @@ import type { AuthorizeRunInput, RunAuthorizer } from "../../execution/run-autho
 import { storedMessagesToChat } from "../../memory/conversation-display-replay.js";
 import { createThreadHistory } from "../../memory/thread-history.js";
 import { createThreadStore } from "../../memory/thread-store.js";
-import { upsertFileIndexRows } from "../../state/file-index.js";
+import { setAnalysisProject } from "../../state/items.js";
 import { insertRun, updateRunStatus, upsertAnalysis, upsertPlan } from "../../state/index.js";
-import { fileIndexScopeMove } from "../../tasks/file-index-move.js";
 import type { ProvenanceSeam } from "../../provenance/seam.js";
 import { approvePlan, type ApprovePlanDeps } from "../approve-plan.js";
 
@@ -100,11 +99,6 @@ function depsOf(d: ReturnType<typeof doubles>, over: Partial<ApprovePlanDeps> = 
         endDeadRun: noDeadRun,
         runModels: TEST_RUN_MODELS,
         services: testCatalogServices(createInMemoryCatalog()),
-        moveFileIndexToScope: fileIndexScopeMove({
-            pool,
-            runAuthorizer: d.runAuthorizer,
-            workflow: () => Promise.reject(new Error("no analysis of an approval test has an old index table")),
-        }),
         ...over,
     };
 }
@@ -146,13 +140,12 @@ describe("approvePlan", () => {
         expect(approval.message?.parts.map((part) => part.type)).toEqual(["data-plan-approval", "data-run-card"]);
     });
 
-    it("moves the analysis in the file index to the project of the scope of the approval", async () => {
-        const owner = { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p-earlier" } as const;
-        (await upsertFileIndexRows(pool, owner, [{ type: "output", entry: "runs/r1/de/output/de.csv", embedding: [1, 0, 0] }]))._unsafeUnwrap();
+    it("moves the analysis to the project of the scope of the approval", async () => {
+        (await setAnalysisProject(pool, ANALYSIS_ID, "p-earlier"))._unsafeUnwrap();
 
         (await approvePlan(depsOf(doubles()), input()))._unsafeUnwrap();
 
-        const { rows } = await pool.query<{ project_id: string }>("SELECT project_id FROM cortex_file_index_projects WHERE analysis_id = $1", [ANALYSIS_ID]);
+        const { rows } = await pool.query<{ project_id: string }>("SELECT project_id FROM cortex_analysis_projects WHERE analysis_id = $1", [ANALYSIS_ID]);
         expect(rows).toEqual([{ project_id: "p1" }]);
     });
 

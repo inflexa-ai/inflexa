@@ -12,21 +12,21 @@ import { asStr256 } from "../../../lib/types.ts";
 import { createSourceWork, type SourceWork } from "../../../server/source_queue.ts";
 import { freshDb, itemsOf } from "../../../test_support/db.ts";
 import { awaitOk } from "../../../test_support/result.ts";
-import { memorySourceStore, type MemorySourceStore } from "../../../test_support/source_store.ts";
+import { memoryProfileRows, recordOf, recordsOf } from "../../../test_support/source_store.ts";
 import { realTempDir } from "../../../test_support/temp_dir.ts";
 import type { ProjectId } from "../../../types/project.ts";
 import { createAnalysis } from "../../analysis/analysis.ts";
 import { getOrCreateAnchorForCwd } from "../../anchor/anchor.ts";
 import { DEFAULT_LINK, type LinkCall } from "../../staging/link.ts";
+import { SOURCE_RECORDS } from "../../staging/pass.ts";
 import { readProtectedFolders } from "../../staging/rules.ts";
 import { changeDownloadFolder, copyQuestionOf, downloadFolderOf, holdProjectFolder, projectDownloadsPort } from "../folders.ts";
 
-// The folders of a project over real folders, a real SQLite, and the real queues of the sources. The records of
-// Postgres are in memory, and the profile ports of the harness start nothing.
+// The folders of a project over real folders, a real SQLite, and the real queues of the sources. The rows of the
+// profiles in Postgres are in memory, and the profile ports of the harness start nothing.
 
 const created: string[] = [];
 let sourcesDir = "";
-let store: MemorySourceStore;
 
 function tmp(): string {
     const dir = realTempDir("inflexa-folders-");
@@ -37,7 +37,6 @@ function tmp(): string {
 beforeEach(() => {
     freshDb();
     sourcesDir = join(tmp(), "sources");
-    store = memorySourceStore();
 });
 
 afterEach(() => {
@@ -50,6 +49,7 @@ const noLink: LinkCall = () => Promise.reject(Object.assign(new Error("other vol
 async function startedWork(link: LinkCall = DEFAULT_LINK): Promise<SourceWork> {
     const work = createSourceWork({
         sourcesDir,
+        records: SOURCE_RECORDS,
         link,
         protectedFolders: () => readProtectedFolders(),
         sandboxRefusal: () => Promise.resolve(null),
@@ -58,7 +58,7 @@ async function startedWork(link: LinkCall = DEFAULT_LINK): Promise<SourceWork> {
         schedule: () => () => undefined,
     });
     await work.start({
-        store,
+        rows: memoryProfileRows(),
         profiles: {
             refreshIndexRootFacts: () => okAsync({ kind: "updated", undescribed: 0 }),
             triggerIndexRootProfile: () => okAsync("started"),
@@ -152,7 +152,7 @@ describe("the project folder", () => {
         await awaitOk(work.pass(sourceId, "chat_open"));
 
         expect(mounted(projectId)).toEqual(["trial", "trial/counts.csv"]);
-        expect([...store.rows.keys()]).toEqual([`${sourceId}\0trial/counts.csv`]);
+        expect(recordsOf(sourceId).map((record) => record.path)).toEqual(["trial/counts.csv"]);
     });
 
     test("scenario: A project whose folder a source rule refuses has no standing item, and the open continues", async () => {
@@ -217,7 +217,7 @@ describe("the download folder", () => {
         const path = "trial/downloads/example.org/data/counts.csv";
         expect(places).toEqual([{ kind: "placed", indexRootId: sourceId, path }]);
         expect(readFileSync(join(sourcesDir, sourceId, "files", path), "utf8")).toBe("gene");
-        expect(store.rows.get(`${sourceId}\0${path}`)?.sha256).toBe(file.sha256);
+        expect(recordOf(sourceId, path)?.sha256).toBe(file.sha256);
         expect(held(projectId)).toEqual([{ path: dir, entry: "trial", standing: true }]);
         expect(queued).toEqual([]);
     });

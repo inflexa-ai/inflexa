@@ -2,9 +2,9 @@
 
 ## Purpose
 
-Define the local artifact ledger (`cortex_artifacts`) and the per-step manifest
+Define the items of the files of a step (`cortex_items`) and the per-step manifest
 pipeline: how a step's produced files are discovered, content-attested, written
-to the ledger, and registered through the injected `ArtifactRegistry` seam.
+to the items, and registered through the injected `ArtifactRegistry` seam.
 
 A step's manifest is a **disk walk**, not a projection of provenance records.
 After the sandbox agent loop finishes, `walkStepArtifacts` walks the step
@@ -56,14 +56,14 @@ opening `<entry>/<basename>` down all of `sys.path`). Dropping upholds "never
 register a hashless lineage edge" exactly as a throw would, without destroying a
 legitimate analysis that has already produced its outputs; what remains terminal
 is a `stat` that fails some *other* way, where the file is there and cannot be
-read. The enrichment stages — file-metadata, step-summary, vector-index — stay
+read. The enrichment stages — the notes, the step summary, their embeddings — stay
 best-effort and keep degrading via `safeRun`, because they are search/UX quality,
 not integrity.
 
-The ledger is a thin index: identity (`path`, `hash`, `size`), provenance
-(`source_step`, `source_run`), and optional external registration state
-(`artifact_id`, `file_id`). It stores no file descriptions — the per-analysis
-vector index is the sole source of truth for descriptions and discovery.
+An item is a thin record: identity (`path`, `hash`, `size`), provenance (the step
+and the run), and optional external registration state (`artifact_id`,
+`file_id`). It stores no file descriptions — a note on the item holds the words
+of an agent.
 
 ## Requirements
 

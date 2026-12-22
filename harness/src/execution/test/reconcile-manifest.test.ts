@@ -18,6 +18,8 @@ import { __clearInputHashCacheForTest, reconcileManifestWithDisk } from "../reco
 import { computeSha256File } from "../../lib/fs-helpers.js";
 import type { ArtifactManifestEntry } from "../../schemas/artifact-manifest.js";
 import { presentAt } from "../../lib/present.js";
+import { makeSession } from "../../providers/__fixtures__/session.js";
+import { refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 
 /** The reconcile of one DE run under the suite root: the fixture ids, and the caller's manifest and collector. */
@@ -42,10 +44,12 @@ function reconcileDeRun(
 
 const RID = "a1";
 
-/** A step that reads nothing beyond its own tree: no staging record and no file of another analysis reaches it. */
+/** A step that reads nothing beyond its own tree: no item and no file of another analysis reaches it. */
 const NO_BEYOND_READS = {
     pool: { query: () => Promise.resolve({ rows: [], rowCount: 0 }) },
     view: EMPTY_PROJECT_VIEW,
+    readAccess: refusingReadAccess,
+    session: makeSession(),
     resolveWorkspaceRoot: () => Promise.reject(new Error("the step reads no file of another analysis")),
     startedAtFsMs: 0,
 };

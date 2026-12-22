@@ -7,11 +7,11 @@ import { checkProjectView, EMPTY_PROJECT_VIEW, MAX_LISTED_SIBLINGS, resolveProje
 
 const SCOPE_A: Scope = { kind: "analysis", analysisId: "A", projectId: "P" };
 const indexRoot = (indexRootId: string) => ({ indexRootId, name: `Index root ${indexRootId}`, root: { hostPath: `/roots/${indexRootId}` } });
-const sibling = (analysisId: string) => ({ analysisId, name: `Analysis ${analysisId}` });
+const sibling = (analysisId: string) => ({ analysisId, name: `Analysis ${analysisId}`, output: null });
 
 describe("checkProjectView", () => {
     it("keeps a view that names the index roots and the other analyses", () => {
-        const view: ProjectView = { project: { indexRoots: [indexRoot("ir1"), indexRoot("ir2")] }, siblings: [sibling("B")] };
+        const view: ProjectView = { project: { indexRoots: [indexRoot("ir1"), indexRoot("ir2")] }, output: null, siblings: [sibling("B")] };
         expect(checkProjectView(view, SCOPE_A, undefined, createCapturingLogger())._unsafeUnwrap()).toEqual(view);
     });
 
@@ -19,6 +19,7 @@ describe("checkProjectView", () => {
         const logger = createCapturingLogger();
         const view: ProjectView = {
             project: { indexRoots: [indexRoot("ir1"), indexRoot("ir1"), indexRoot("project")] },
+            output: null,
             siblings: [sibling("A"), sibling("B"), sibling("project"), sibling("B")],
         };
         const checked = checkProjectView(view, SCOPE_A, undefined, logger)._unsafeUnwrap();
@@ -35,20 +36,39 @@ describe("checkProjectView", () => {
 
     it("refuses an unsafe id whole", () => {
         const failures = [
-            { project: { indexRoots: [] }, siblings: [sibling("../B")] },
-            { project: { indexRoots: [indexRoot("ir 1")] }, siblings: [] },
+            { project: { indexRoots: [] }, output: null, siblings: [sibling("../B")] },
+            { project: { indexRoots: [indexRoot("ir 1")] }, output: null, siblings: [] },
         ] satisfies ProjectView[];
         for (const view of failures) {
             expect(checkProjectView(view, SCOPE_A, undefined, createCapturingLogger())._unsafeUnwrapErr().kind).toBe("invalid");
         }
     });
 
+    it("keeps the output place of each analysis, also the root of an index root", () => {
+        const view: ProjectView = {
+            project: { indexRoots: [indexRoot("ir1")] },
+            output: { indexRootId: "ir1", folder: "" },
+            siblings: [{ ...sibling("B"), output: { indexRootId: "ir2", folder: "results/one" } }],
+        };
+        expect(checkProjectView(view, SCOPE_A, undefined, createCapturingLogger())._unsafeUnwrap()).toEqual(view);
+    });
+
+    it("refuses whole a view with an output place that is absent or that is not safe", () => {
+        const place = (output: unknown) => ({ project: { indexRoots: [] }, output, siblings: [] });
+        const ofSibling = (output: unknown) => ({ ...EMPTY_PROJECT_VIEW, siblings: [{ analysisId: "B", name: "B", output }] });
+        for (const output of [undefined, { indexRootId: "ir1", folder: "../x" }, { indexRootId: "ir1", folder: "/x" }, { indexRootId: "../ir1", folder: "" }]) {
+            for (const view of [place(output), ofSibling(output)]) {
+                expect(checkProjectView(view, SCOPE_A, undefined, createCapturingLogger())._unsafeUnwrapErr().kind).toBe("invalid");
+            }
+        }
+    });
+
     it("takes the bounds and refuses one past each", () => {
         const ids = (count: number) => Array.from({ length: count }, (_, index) => `x${index}`);
-        const atBound: ProjectView = { project: { indexRoots: [] }, siblings: ids(MAX_LISTED_SIBLINGS).map(sibling) };
+        const atBound: ProjectView = { project: { indexRoots: [] }, output: null, siblings: ids(MAX_LISTED_SIBLINGS).map(sibling) };
         expect(checkProjectView(atBound, SCOPE_A, undefined, createCapturingLogger()).isOk()).toBe(true);
 
-        const listPast: ProjectView = { project: { indexRoots: [] }, siblings: ids(MAX_LISTED_SIBLINGS + 1).map(sibling) };
+        const listPast: ProjectView = { project: { indexRoots: [] }, output: null, siblings: ids(MAX_LISTED_SIBLINGS + 1).map(sibling) };
         expect(checkProjectView(listPast, SCOPE_A, undefined, createCapturingLogger())._unsafeUnwrapErr()).toEqual({
             kind: "invalid",
             reason: `the view lists ${MAX_LISTED_SIBLINGS + 1} siblings, past ${MAX_LISTED_SIBLINGS} and the ask`,
@@ -59,9 +79,10 @@ describe("checkProjectView", () => {
     });
 
     it("narrows the view of an index root scope to the index root of its scope", () => {
-        const view: ProjectView = { project: { indexRoots: [indexRoot("ir1"), indexRoot("ir2")] }, siblings: [sibling("B")] };
+        const view: ProjectView = { project: { indexRoots: [indexRoot("ir1"), indexRoot("ir2")] }, output: null, siblings: [sibling("B")] };
         expect(checkProjectView(view, { kind: "index_root", indexRootId: "ir1" }, undefined, createCapturingLogger())._unsafeUnwrap()).toEqual({
             project: { indexRoots: [indexRoot("ir1")] },
+            output: null,
             siblings: [],
         });
     });
@@ -75,7 +96,7 @@ describe("resolveProjectViewOf", () => {
     });
 
     it("refuses a malformed response without a project object as invalid instead of throwing", () => {
-        const failure = checkProjectView({ siblings: [] }, SCOPE_A, undefined, createCapturingLogger());
+        const failure = checkProjectView({ output: null, siblings: [] }, SCOPE_A, undefined, createCapturingLogger());
         expect(failure._unsafeUnwrapErr().kind).toBe("invalid");
     });
 });

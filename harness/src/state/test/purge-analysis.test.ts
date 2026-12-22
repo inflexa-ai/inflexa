@@ -38,10 +38,7 @@ import { withSchema } from "../../__tests__/setup/postgres.js";
 import { createDbosWorkflowPurger } from "../../execution/dbos-workflow-purger.js";
 import type { WorkflowPurger } from "../../execution/workflow-purger.js";
 import { createThreadStore } from "../../memory/thread-store.js";
-import { fileIndexMoveWorkflowId, FILE_INDEX_MOVE_ATTEMPTS } from "../../tasks/file-index-move.js";
 import { isSafeId } from "../../workspace/paths.js";
-import { searchIndexName } from "../../workspace/search-config.js";
-import { createVectorStore } from "../vector-store.js";
 import { createAnalysisPurge, type AnalysisPurge } from "../purge-analysis.js";
 import { presentAt } from "../../lib/present.js";
 
@@ -55,7 +52,6 @@ const SEEDED_EXECUTOR_ID = "purge-analysis-test";
 /** Every table the purge must clear for an analysis, asserted by name. */
 const ANALYSIS_KEYED_TABLES = [
     "cortex_analysis_state",
-    "cortex_artifacts",
     "cortex_runs",
     "cortex_step_executions",
     "cortex_plans",
@@ -75,16 +71,19 @@ const ANALYSIS_KEYED_TABLES = [
     "cortex_authoring_results",
     "cortex_paused_work",
     "cortex_sandbox_leases",
-    "cortex_file_index",
-    "cortex_file_index_projects",
+    "cortex_items",
+    "cortex_file_notes",
+    "cortex_analysis_projects",
 ] as const;
+
+/** Tables that name their analysis as the owner of a row (`owner_kind`, `owner_id`). */
+const OWNER_KEYED: ReadonlySet<string> = new Set(["cortex_items", "cortex_file_notes"]);
 
 /** Tables whose `analysis_id` names the maker of a row that something else owns. The purge keeps their rows. */
 const KEPT_TABLES = ["cortex_downloads"] as const;
 
 const NOTHING_LEFT: Record<string, number> = {
     cortex_analysis_state: 0,
-    cortex_artifacts: 0,
     cortex_runs: 0,
     cortex_step_executions: 0,
     cortex_plans: 0,
@@ -104,8 +103,9 @@ const NOTHING_LEFT: Record<string, number> = {
     cortex_authoring_results: 0,
     cortex_paused_work: 0,
     cortex_sandbox_leases: 0,
-    cortex_file_index: 0,
-    cortex_file_index_projects: 0,
+    cortex_items: 0,
+    cortex_file_notes: 0,
+    cortex_analysis_projects: 0,
 };
 
 /** The counts after the purge of a seeded analysis: the row of its lease stays, released, for the sweep. */
@@ -114,7 +114,6 @@ const PURGED: Record<string, number> = { ...NOTHING_LEFT, cortex_sandbox_leases:
 /** What `seedAnalysis` writes, so a survival assertion can name the same numbers. */
 const FULLY_SEEDED: Record<string, number> = {
     cortex_analysis_state: 1,
-    cortex_artifacts: 2,
     cortex_runs: 2,
     cortex_step_executions: 2,
     cortex_plans: 1,
@@ -134,8 +133,9 @@ const FULLY_SEEDED: Record<string, number> = {
     cortex_authoring_results: 1,
     cortex_paused_work: 1,
     cortex_sandbox_leases: 1,
-    cortex_file_index: 2,
-    cortex_file_index_projects: 1,
+    cortex_items: 2,
+    cortex_file_notes: 2,
+    cortex_analysis_projects: 1,
 };
 
 const SEEDED_MESSAGES = 4;
@@ -178,7 +178,7 @@ describe("createAnalysisPurge", () => {
      * archived) with messages, and the workflow footprint a profiled analysis with
      * two runs leaves — one run carrying a child step workflow.
      */
-    async function seedAnalysis(analysisId: string, opts?: { readonly vectorIndex?: boolean }): Promise<SeededAnalysis> {
+    async function seedAnalysis(analysisId: string): Promise<SeededAnalysis> {
         const now = new Date().toISOString();
         await rig.pool.query({
             text: `INSERT INTO cortex_analysis_state (analysis_id, status, created_at, updated_at)
@@ -307,11 +307,6 @@ describe("createAnalysisPurge", () => {
                        VALUES ($1, $2, $3, 0, 'rna-seq', 'completed')`,
                 values: [runId, `step-${index}`, analysisId],
             });
-            await rig.pool.query({
-                text: `INSERT INTO cortex_artifacts (analysis_id, path, hash, size, role, source_run, created_at)
-                       VALUES ($1, $2, 'h', 1, 'output', $3, $4)`,
-                values: [analysisId, `runs/${index}/output/out.csv`, runId, now],
-            });
             await ledger.seedWorkflow(runId);
         }
 
@@ -334,19 +329,23 @@ describe("createAnalysisPurge", () => {
             values: [leaseId, childWorkflowId, analysisId, runIds[0]],
         });
 
-        // The file index refuses a row of an id that is not safe, thus such an analysis has no index row.
+        // The items refuse a row of an id that is not safe, thus such an analysis has no item and no note.
         if (isSafeId(analysisId)) {
             await rig.pool.query({
-                text: `WITH record AS (INSERT INTO cortex_file_index_projects (analysis_id, project_id) VALUES ($1, 'p'))
-                   INSERT INTO cortex_file_index (analysis_id, type, entry, embedding)
-                   VALUES ($1, 'output', 'runs/0/output/out.csv', '[1,0,0]'), ($1, 'input-group', 'group/g', '[0,1,0]')`,
+                text: `INSERT INTO cortex_analysis_projects (analysis_id, project_id) VALUES ($1, 'p')`,
                 values: [analysisId],
             });
-        }
-
-        if (opts?.vectorIndex !== false) {
-            const store = createVectorStore(rig.pool);
-            (await store.createIndex({ indexName: searchIndexName(analysisId), dimension: 3, metric: "cosine" }))._unsafeUnwrap();
+            await rig.pool.query({
+                text: `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, hash)
+                       SELECT 'analysis', $1, p, 'analysis', 'file', 1, 'h' FROM unnest(ARRAY['runs/0/output/out.csv', 'notes/a.md']) AS p`,
+                values: [analysisId],
+            });
+            await rig.pool.query({
+                text: `INSERT INTO cortex_file_notes (owner_kind, owner_id, target, key, words, kind, name, pattern, files)
+                       VALUES ('analysis', $1, 'item', 'runs/0/output/out.csv', 'w', 'other', NULL, NULL, NULL),
+                              ('analysis', $1, 'group', 'group/g', NULL, NULL, 'g', 'g', 1)`,
+                values: [analysisId],
+            });
         }
 
         return { analysisId, threadIds, runIds, workflowIds: [...runIds, childWorkflowId, dataProfileWorkflowId, methodWorkflowId] };
@@ -358,7 +357,7 @@ describe("createAnalysisPurge", () => {
             const { rows } = await rig.pool.query<{ n: number }>({
                 // A table name cannot be a bind parameter; every value here comes from
                 // the literal tuple above, so nothing caller-shaped reaches the SQL.
-                text: `SELECT COUNT(*)::int AS n FROM ${table} WHERE analysis_id = $1`,
+                text: `SELECT COUNT(*)::int AS n FROM ${table} WHERE ${OWNER_KEYED.has(table) ? "owner_id" : "analysis_id"} = $1`,
                 values: [analysisId],
             });
             counts[table] = rows[0]?.n ?? 0;
@@ -382,15 +381,7 @@ describe("createAnalysisPurge", () => {
         return rows.map((row) => row.status);
     }
 
-    async function vectorTableExists(analysisId: string): Promise<boolean> {
-        const { rows } = await rig.pool.query<{ present: boolean }>({
-            text: "SELECT to_regclass($1::text) IS NOT NULL AS present",
-            values: [searchIndexName(analysisId)],
-        });
-        return rows[0]?.present ?? false;
-    }
-
-    it("leaves no analysis-keyed row, no vector table, and no workflow footprint", async () => {
+    it("leaves no analysis-keyed row and no workflow footprint", async () => {
         const doomed = await seedAnalysis(`purge-full-${run}`);
         const preferenceId = `preference-${run}`;
         await rig.pool.query({
@@ -405,12 +396,11 @@ describe("createAnalysisPurge", () => {
         });
         expect(await countsByAnalysis(doomed.analysisId)).toEqual(FULLY_SEEDED);
         expect(await countMessages(doomed.threadIds)).toBe(SEEDED_MESSAGES);
-        expect(await vectorTableExists(doomed.analysisId)).toBe(true);
         expect(await ledger.countStatusRows(doomed.workflowIds)).toBe(5);
         expect(await ledger.countDependentRows(doomed.workflowIds)).toEqual(ledger.dependentRows(5));
 
         const outcome = (await purge.purgeAnalysis(doomed.analysisId))._unsafeUnwrap();
-        expect(outcome).toEqual({ threads: 2, messages: SEEDED_MESSAGES, workflows: 5, vectorIndexDropped: true });
+        expect(outcome).toEqual({ threads: 2, messages: SEEDED_MESSAGES, workflows: 5 });
 
         expect(await countsByAnalysis(doomed.analysisId)).toEqual(PURGED);
         const { rows: leases } = await rig.pool.query({
@@ -426,7 +416,6 @@ describe("createAnalysisPurge", () => {
         });
         expect(preferences).toEqual([{ id: preferenceId, text: "Show units", entry_ids: [preferenceId] }]);
         expect(await countMessages(doomed.threadIds)).toBe(0);
-        expect(await vectorTableExists(doomed.analysisId)).toBe(false);
         // The status rows go, and every dependent row that cascades off them goes with
         // them — that is where the analysis's bulk actually lived.
         expect(await ledger.countStatusRows(doomed.workflowIds)).toBe(0);
@@ -439,8 +428,8 @@ describe("createAnalysisPurge", () => {
             // `search_path` to it ahead of `public`, so the probe reads the same schema
             // the tables were created in.
             `SELECT table_name FROM information_schema.columns
-             WHERE column_name = 'analysis_id' AND table_schema = current_schema()
-             ORDER BY table_name`,
+             WHERE column_name IN ('analysis_id', 'owner_kind') AND table_schema = current_schema() AND table_name LIKE 'cortex\\_%'
+             GROUP BY table_name ORDER BY table_name`,
         );
         expect(rows.map((row) => row.table_name)).toEqual([...ANALYSIS_KEYED_TABLES, ...KEPT_TABLES].sort());
 
@@ -494,7 +483,6 @@ describe("createAnalysisPurge", () => {
 
         expect(await countsByAnalysis(bystander.analysisId)).toEqual(FULLY_SEEDED);
         expect(await countMessages(bystander.threadIds)).toBe(SEEDED_MESSAGES);
-        expect(await vectorTableExists(bystander.analysisId)).toBe(true);
         expect(await ledger.countStatusRows(bystander.workflowIds)).toBe(5);
         expect(await ledger.countDependentRows(bystander.workflowIds)).toEqual(ledger.dependentRows(5));
 
@@ -510,8 +498,8 @@ describe("createAnalysisPurge", () => {
     });
 
     it("removes each kept tool output of the analysis, and keeps the one of a second analysis under the same reference", async () => {
-        const doomed = await seedAnalysis(`purge-kept-${run}`, { vectorIndex: false });
-        const bystander = await seedAnalysis(`purge-kept-other-${run}`, { vectorIndex: false });
+        const doomed = await seedAnalysis(`purge-kept-${run}`);
+        const bystander = await seedAnalysis(`purge-kept-other-${run}`);
 
         (await purge.purgeAnalysis(doomed.analysisId))._unsafeUnwrap();
 
@@ -562,27 +550,6 @@ describe("createAnalysisPurge", () => {
 
         expect(await ledger.countStatusRows([methodWorkflowId])).toBe(0);
         expect(await ledger.countDependentRows([methodWorkflowId])).toEqual(ledger.dependentRows(0));
-    });
-
-    it("reclaims the workflows that move the old index of the analysis, and leaves those of an analysis whose id differs by one character", async () => {
-        // The move of an old table is detached from each run and each profile: its id namespace is the only route.
-        // `_` is a wildcard of `LIKE`, thus the neighbour differs from the analysis at the place of a `_`.
-        const analysisId = `purge_mv_${run}`;
-        const neighbourId = `purgeXmv_${run}`;
-        const moves = (id: string): string[] => Array.from({ length: FILE_INDEX_MOVE_ATTEMPTS }, (_, index) => fileIndexMoveWorkflowId(id, index + 1));
-        for (const id of [...moves(analysisId), ...moves(neighbourId)]) await ledger.seedWorkflow(id);
-        await rig.pool.query(
-            `WITH record AS (INSERT INTO cortex_file_index_projects (analysis_id, project_id) VALUES ($1, 'p'))
-             INSERT INTO cortex_file_index (analysis_id, type, entry, embedding) VALUES ($1, 'output', 'a.csv', '[1,0,0]')`,
-            [analysisId],
-        );
-
-        const outcome = (await purge.purgeAnalysis(analysisId))._unsafeUnwrap();
-
-        expect(outcome.workflows).toBe(FILE_INDEX_MOVE_ATTEMPTS);
-        expect(await ledger.countStatusRows(moves(analysisId))).toBe(0);
-        expect(await ledger.countDependentRows(moves(analysisId))).toEqual(ledger.dependentRows(0));
-        expect(await ledger.countStatusRows(moves(neighbourId))).toBe(FILE_INDEX_MOVE_ATTEMPTS);
     });
 
     it("leaves no thread row and no message for an analysis whose threads form a hierarchy", async () => {
@@ -681,15 +648,15 @@ describe("createAnalysisPurge", () => {
         // an empty table and reclaims nothing — this reads 0 rather than one per
         // transcript, while every other assertion here still passes.
         const outcome = (await purge.purgeAnalysis(analysisId))._unsafeUnwrap();
-        expect(outcome).toEqual({ threads: 3, messages: transcripts.length, workflows: 0, vectorIndexDropped: false });
+        expect(outcome).toEqual({ threads: 3, messages: transcripts.length, workflows: 0 });
 
         expect(await countsByAnalysis(analysisId)).toEqual(NOTHING_LEFT);
         expect(await countMessages(threadIds)).toBe(0);
     });
 
     it("removes the recorded message ids of the threads of the analysis, and keeps those of a second analysis and of a thread with no row", async () => {
-        const doomed = await seedAnalysis(`purge-ids-${run}`, { vectorIndex: false });
-        const bystander = await seedAnalysis(`purge-ids-survivor-${run}`, { vectorIndex: false });
+        const doomed = await seedAnalysis(`purge-ids-${run}`);
+        const bystander = await seedAnalysis(`purge-ids-survivor-${run}`);
         const orphanThreadId = `purge-ids-orphan-${run}`;
         const threadIds = [...doomed.threadIds, ...bystander.threadIds, orphanThreadId];
         for (const threadId of threadIds) {
@@ -714,7 +681,7 @@ describe("createAnalysisPurge", () => {
     });
 
     it("removes the turn records of a conversation thread and of its child thread", async () => {
-        const doomed = await seedAnalysis(`purge-turns-${run}`, { vectorIndex: false });
+        const doomed = await seedAnalysis(`purge-turns-${run}`);
         const child = `turns-child-${run}`;
         (
             await createThreadStore(rig.pool).createThread({
@@ -745,8 +712,8 @@ describe("createAnalysisPurge", () => {
     });
 
     it("removes the inbox, the wake records, the run subscriptions, the dead letters, and the background calls of each thread", async () => {
-        const doomed = await seedAnalysis(`purge-inbox-${run}`, { vectorIndex: false });
-        const bystander = await seedAnalysis(`purge-inbox-survivor-${run}`, { vectorIndex: false });
+        const doomed = await seedAnalysis(`purge-inbox-${run}`);
+        const bystander = await seedAnalysis(`purge-inbox-survivor-${run}`);
         const seed = async (threadId: string): Promise<void> => {
             await rig.pool.query({
                 text: `INSERT INTO cortex_inbox_items (item_id, thread_id, kind, source, wake, priority, payload) VALUES ($1 || ':i', $1, 'call.done', 'call', true, 1, '{}')`,
@@ -847,7 +814,7 @@ describe("createAnalysisPurge", () => {
 
     it("succeeds reporting nothing for an analysis with no rows anywhere", async () => {
         const outcome = (await purge.purgeAnalysis(`purge-unknown-${run}`))._unsafeUnwrap();
-        expect(outcome).toEqual({ threads: 0, messages: 0, workflows: 0, vectorIndexDropped: false });
+        expect(outcome).toEqual({ threads: 0, messages: 0, workflows: 0 });
     });
 
     it("keeps the last use of a lease that is released already", async () => {
@@ -873,16 +840,7 @@ describe("createAnalysisPurge", () => {
         expect(first.threads).toBe(2);
 
         const second = (await purge.purgeAnalysis(doomed.analysisId))._unsafeUnwrap();
-        expect(second).toEqual({ threads: 0, messages: 0, workflows: 0, vectorIndexDropped: false });
-    });
-
-    it("reports no vector index dropped when the analysis never had one", async () => {
-        const doomed = await seedAnalysis(`purge-noindex-${run}`, { vectorIndex: false });
-        expect(await vectorTableExists(doomed.analysisId)).toBe(false);
-
-        const outcome = (await purge.purgeAnalysis(doomed.analysisId))._unsafeUnwrap();
-        expect(outcome).toEqual({ threads: 2, messages: SEEDED_MESSAGES, workflows: 5, vectorIndexDropped: false });
-        expect(await countsByAnalysis(doomed.analysisId)).toEqual(PURGED);
+        expect(second).toEqual({ threads: 0, messages: 0, workflows: 0 });
     });
 
     it("returns an error and deletes nothing when a workflow cannot be cancelled", async () => {
@@ -902,17 +860,12 @@ describe("createAnalysisPurge", () => {
 
         expect(await countsByAnalysis(doomed.analysisId)).toEqual(FULLY_SEEDED);
         expect(await countMessages(doomed.threadIds)).toBe(SEEDED_MESSAGES);
-        expect(await vectorTableExists(doomed.analysisId)).toBe(true);
         expect(await ledger.countStatusRows(doomed.workflowIds)).toBe(5);
     });
 
     it("returns an error and destroys nothing for an analysis id outside the purgeable shape", async () => {
-        // An uppercase letter and a dot both survive `searchIndexName`, which only
-        // swaps hyphens for underscores, so neither may reach the interpolated DDL. No
-        // vector table is seeded because none can be: the vector store refuses the same
-        // name on the write side.
         const analysisId = `Purge.Unsafe-${run}`;
-        const doomed = await seedAnalysis(analysisId, { vectorIndex: false });
+        const doomed = await seedAnalysis(analysisId);
 
         const failure = (await purge.purgeAnalysis(doomed.analysisId))._unsafeUnwrapErr();
         expect(failure.op).toBe("purgeAnalysis.analysisId");
@@ -934,42 +887,23 @@ describe("createAnalysisPurge", () => {
         // ambiguous in that namespace: `dataprofile:a:` is equally a prefix of every
         // workflow id of an analysis named `a:x`, and each id the prefix returns is
         // cancelled and then deleted with its descendants — another analysis's ledger
-        // rows and everything cascading off them. The id shape is what refuses it, so
-        // the check cannot be narrowed to the derived table name without re-opening
-        // this.
+        // rows and everything cascading off them.
         const analysisId = `purge-colon-${run}:child`;
-        const doomed = await seedAnalysis(analysisId, { vectorIndex: false });
+        const doomed = await seedAnalysis(analysisId);
 
         const failure = (await purge.purgeAnalysis(analysisId))._unsafeUnwrapErr();
         expect(failure.op).toBe("purgeAnalysis.analysisId");
 
-        expect(await countsByAnalysis(analysisId)).toEqual({ ...FULLY_SEEDED, cortex_file_index: 0, cortex_file_index_projects: 0 });
+        expect(await countsByAnalysis(analysisId)).toEqual({ ...FULLY_SEEDED, cortex_items: 0, cortex_file_notes: 0, cortex_analysis_projects: 0 });
         expect(await countMessages(doomed.threadIds)).toBe(SEEDED_MESSAGES);
         expect(await ledger.countStatusRows(doomed.workflowIds)).toBe(5);
         expect(await ledger.countDependentRows(doomed.workflowIds)).toEqual(ledger.dependentRows(5));
         expect(await workflowStatuses(doomed.workflowIds)).toEqual(["PENDING", "PENDING", "PENDING", "PENDING", "PENDING"]);
     });
 
-    it("returns an error for an empty analysis id, which derives a table belonging to no analysis", async () => {
-        // The empty id derives the bare table prefix — a legal identifier that would
-        // pass any check made of the derived name alone, while `dataprofile::` is a
-        // prefix of every data-profile workflow in the ledger.
-        expect(searchIndexName("")).toBe("search_");
-
+    it("returns an error for an empty analysis id", async () => {
         const failure = (await purge.purgeAnalysis(""))._unsafeUnwrapErr();
         expect(failure.op).toBe("purgeAnalysis.analysisId");
-    });
-
-    it("returns an error for an analysis id whose derived table name outgrows the identifier limit", async () => {
-        // Postgres keeps only the first 63 bytes of an identifier, so two ids sharing a
-        // long enough prefix derive one table — and a purge of either would drop the
-        // other analysis's index.
-        const analysisId = "a".repeat(60);
-        const twin = `${analysisId}b`;
-        expect(searchIndexName(analysisId).slice(0, 63)).toBe(searchIndexName(twin).slice(0, 63));
-
-        const failure = (await purge.purgeAnalysis(analysisId))._unsafeUnwrapErr();
-        expect(failure.op).toBe("purgeAnalysis.vectorIndexName");
     });
 
     it("returns an error and rolls the whole cortex stage back when one of its deletes fails", async () => {
@@ -991,8 +925,6 @@ describe("createAnalysisPurge", () => {
 
             expect(await countsByAnalysis(doomed.analysisId)).toEqual(FULLY_SEEDED);
             expect(await countMessages(doomed.threadIds)).toBe(SEEDED_MESSAGES);
-            // The drop is the stage after the transaction, so it never ran either.
-            expect(await vectorTableExists(doomed.analysisId)).toBe(true);
         } finally {
             // The rig's pool is shared by every test in this file, so the trigger cannot
             // be left standing on the schema's `cortex_asks`.
@@ -1031,7 +963,7 @@ describe("createAnalysisPurge", () => {
         // What the surviving mapping is for: a retry over a working seam still finds
         // all five workflows and reclaims the whole footprint.
         const retried = (await purge.purgeAnalysis(doomed.analysisId))._unsafeUnwrap();
-        expect(retried).toEqual({ threads: 2, messages: SEEDED_MESSAGES, workflows: 5, vectorIndexDropped: true });
+        expect(retried).toEqual({ threads: 2, messages: SEEDED_MESSAGES, workflows: 5 });
         expect(await ledger.countStatusRows(doomed.workflowIds)).toBe(0);
         expect(await ledger.countDependentRows(doomed.workflowIds)).toEqual(ledger.dependentRows(0));
     });

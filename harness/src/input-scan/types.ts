@@ -12,7 +12,6 @@
 
 import type { FolderDatasetKind } from "./datasets.js";
 
-/** One file the walk found. `path` is relative to the analysis root. */
 /** What a folder that is one dataset holds. */
 export type ScannedDataset = { readonly kind: FolderDatasetKind; readonly members: number };
 

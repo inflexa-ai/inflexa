@@ -47,7 +47,8 @@ function sessionOf(user = "u-member"): AgentSession {
 const views: Record<string, ProjectView> = {
     "u-member": {
         project: { indexRoots: [{ indexRootId: "ir1", name: "Raw", root: { hostPath: "" } }] },
-        siblings: [{ analysisId: "B", name: "Cohort ‮B" }],
+        output: null,
+        siblings: [{ analysisId: "B", name: "Cohort ‮B", output: null }],
     },
 };
 
@@ -61,8 +62,8 @@ function accessFor(logger: Logger, resolveProjectView?: ResolveProjectView): Rea
                     const view = views[session.identity.user] ?? EMPTY_PROJECT_VIEW;
                     const project = { indexRoots: view.project.indexRoots.map((indexRoot) => ({ ...indexRoot, root: { hostPath: roots.ir1 ?? "" } })) };
                     // The embedder names each asked analysis of the project: C, never D of another project.
-                    const asked = (ask?.analysisIds ?? []).filter((id) => id === "C").map((id) => ({ analysisId: id, name: "Cohort C" }));
-                    return Promise.resolve({ project, siblings: [...view.siblings, ...asked] });
+                    const asked = (ask?.analysisIds ?? []).filter((id) => id === "C").map((id) => ({ analysisId: id, name: "Cohort C", output: null }));
+                    return Promise.resolve({ project, output: null, siblings: [...view.siblings, ...asked] });
                 }),
             logger,
         }),
@@ -187,9 +188,9 @@ describe("ReadAccess: each root, each operation", () => {
         let calls = 0;
         const counting: ResolveProjectView = (session, ask) => {
             calls += 1;
-            const asked = (ask?.analysisIds ?? []).filter((id) => id === "C").map((id) => ({ analysisId: id, name: "Cohort C" }));
+            const asked = (ask?.analysisIds ?? []).filter((id) => id === "C").map((id) => ({ analysisId: id, name: "Cohort C", output: null }));
             const view = views[session.identity.user] ?? EMPTY_PROJECT_VIEW;
-            return Promise.resolve({ ...view, siblings: [...view.siblings, ...asked] });
+            return Promise.resolve({ ...view, output: null, siblings: [...view.siblings, ...asked] });
         };
         const decisions = (
             await accessFor(recordingLogger().logger, counting).allows(sessionOf(), ["/A/x.csv", "/B/y.csv", "/C/z.csv", "/D/w.csv"])
@@ -202,9 +203,9 @@ describe("ReadAccess: each root, each operation", () => {
         const asks: number[] = [];
         const counting: ResolveProjectView = (session, ask) => {
             asks.push(ask?.analysisIds.length ?? 0);
-            const asked = (ask?.analysisIds ?? []).filter((id) => id === "C").map((id) => ({ analysisId: id, name: "Cohort C" }));
+            const asked = (ask?.analysisIds ?? []).filter((id) => id === "C").map((id) => ({ analysisId: id, name: "Cohort C", output: null }));
             const view = views[session.identity.user] ?? EMPTY_PROJECT_VIEW;
-            return Promise.resolve({ ...view, siblings: [...view.siblings, ...asked] });
+            return Promise.resolve({ ...view, output: null, siblings: [...view.siblings, ...asked] });
         };
         const others = Array.from({ length: 50 }, (_, index) => `/X${index}/y.csv`);
         const decisions = (await accessFor(recordingLogger().logger, counting).allows(sessionOf(), [...others, "/C/z.csv"]))._unsafeUnwrap();
@@ -274,6 +275,7 @@ describe("resolveSessionRoot", () => {
                             },
                         ],
                     },
+                    output: null,
                     siblings: [],
                 })) satisfies ResolveProjectView,
         };

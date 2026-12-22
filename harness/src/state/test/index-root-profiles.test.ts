@@ -15,13 +15,16 @@ import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { fileItem, profileResult } from "../../contracts/__fixtures__/data-profile.js";
 import type { DataProfileResult } from "../../contracts/data-profile.js";
-import { replaceFileIndexProfile } from "../file-index.js";
+import { replaceProfileNotes, type NoteWrite } from "../file-notes.js";
 import {
     claimIndexRootProfile,
     completeEmptyIndexRootProfile,
     completeIndexRootProfile,
     deleteIndexRootProfiles,
+    ensureIndexRootRow,
     failIndexRootProfile,
+    INDEX_ROOT_ID_PAGE_MAX,
+    listIndexRootProfileIds,
     readIndexRootProfiles,
     reclaimIndexRootProfile,
     reconcileOrphanedIndexRootProfiles,
@@ -43,6 +46,11 @@ async function triggerOnce(pool: Pool, indexRootId: string, workflowId: string):
         if ((await claimIndexRootProfile(pool, indexRootId, workflowId))._unsafeUnwrap()) return "claimed";
     }
     throw new Error("the trigger changed no row in 4 passes");
+}
+
+/** The note of a group, as a profile writes it. */
+function groupNote(key: string): NoteWrite {
+    return { note: { target: "group", key, name: key, pattern: key, files: 1, note: null, header: null }, embedding: [1, 0, 0] };
 }
 
 describe("the ledger of the index root profiles", () => {
@@ -320,28 +328,28 @@ describe("the ledger of the index root profiles", () => {
             expect(await read(pool, "s2")).toMatchObject({ status: "completed", error: null, workflowId: null });
         });
 
-        it("deletes the index rows of the index root in the same transaction as the empty profile, and keeps the rows of another index root", async () => {
+        it("deletes the notes of the index root in the same transaction as the empty profile, and keeps the rows of another index root", async () => {
             for (const indexRootId of ["s1", "s2"]) {
                 (await claimIndexRootProfile(pool, indexRootId, `wf-${indexRootId}`))._unsafeUnwrap();
-                const row = { type: "input-group", entry: "group/g", embedding: [1, 0, 0] } as const;
-                (await replaceFileIndexProfile(pool, { kind: "index_root", indexRootId }, [[row]]))._unsafeUnwrap();
+                const row = groupNote("group/g");
+                (await replaceProfileNotes(pool, { kind: "index_root", indexRootId }, [[row]]))._unsafeUnwrap();
                 (await completeIndexRootProfile(pool, indexRootId, `wf-${indexRootId}`, RESULT))._unsafeUnwrap();
             }
 
             expect((await completeEmptyIndexRootProfile(pool, "s1"))._unsafeUnwrap()).toBe(true);
 
-            const { rows } = await pool.query<{ index_root_id: string }>("SELECT index_root_id FROM cortex_file_index ORDER BY index_root_id");
+            const { rows } = await pool.query<{ index_root_id: string }>("SELECT owner_id AS index_root_id FROM cortex_file_notes ORDER BY owner_id");
             expect(rows).toEqual([{ index_root_id: "s2" }]);
         });
 
-        it("keeps the index rows of a running attempt, because it completes nothing", async () => {
+        it("keeps the notes of a running attempt, because it completes nothing", async () => {
             (await claimIndexRootProfile(pool, "s1", "wf-1"))._unsafeUnwrap();
-            const row = { type: "input-group", entry: "group/g", embedding: [1, 0, 0] } as const;
-            (await replaceFileIndexProfile(pool, { kind: "index_root", indexRootId: "s1" }, [[row]]))._unsafeUnwrap();
+            const row = groupNote("group/g");
+            (await replaceProfileNotes(pool, { kind: "index_root", indexRootId: "s1" }, [[row]]))._unsafeUnwrap();
 
             expect((await completeEmptyIndexRootProfile(pool, "s1"))._unsafeUnwrap()).toBe(false);
 
-            expect((await pool.query("SELECT 1 FROM cortex_file_index WHERE index_root_id = 's1'")).rowCount).toBe(1);
+            expect((await pool.query("SELECT 1 FROM cortex_file_notes WHERE owner_id = 's1'")).rowCount).toBe(1);
         });
 
         it("leaves the rows of a later profile alone, and rejects the page of an earlier replace that ends after the completion", async () => {
@@ -354,18 +362,13 @@ describe("the ledger of the index root profiles", () => {
             const atFirstPage = new Promise<void>((resolve) => {
                 reached = resolve;
             });
-            const entry = (name: string): { type: "input-group"; entry: string; embedding: number[] } => ({
-                type: "input-group",
-                entry: name,
-                embedding: [1, 0, 0],
-            });
-            async function* earlier(): AsyncGenerator<{ type: "input-group"; entry: string; embedding: number[] }[]> {
-                yield [entry("group/a")];
+            async function* earlier(): AsyncGenerator<NoteWrite[]> {
+                yield [groupNote("group/a")];
                 reached();
                 await held;
-                yield [entry("group/b")];
+                yield [groupNote("group/b")];
             }
-            const replace = replaceFileIndexProfile(pool, { kind: "index_root", indexRootId: "s1" }, earlier());
+            const replace = replaceProfileNotes(pool, { kind: "index_root", indexRootId: "s1" }, earlier());
             await atFirstPage;
             // The row of the earlier attempt settles with a failure, then the index root has no file and completes empty.
             (await failIndexRootProfile(pool, "s1", "wf-1", "orphan"))._unsafeUnwrap();
@@ -373,7 +376,7 @@ describe("the ledger of the index root profiles", () => {
             release();
             (await replace)._unsafeUnwrap();
 
-            const { rows } = await pool.query<{ entry: string }>("SELECT entry FROM cortex_file_index WHERE index_root_id = 's1'");
+            const { rows } = await pool.query<{ key: string }>("SELECT key FROM cortex_file_notes WHERE owner_id = 's1'");
             expect(rows).toEqual([]);
         });
 
@@ -387,8 +390,8 @@ describe("the ledger of the index root profiles", () => {
                 await page.query("BEGIN");
                 await page.query("SELECT 1 FROM cortex_index_root_profiles WHERE index_root_id = 's1' FOR SHARE");
                 await page.query(
-                    `INSERT INTO cortex_file_index (index_root_id, type, entry, embedding, generation)
-                     VALUES ('s1', 'input-group', 'group/g', '[1,0,0]', nextval('cortex_file_index_generation'))`,
+                    `INSERT INTO cortex_file_notes (owner_kind, owner_id, target, key, name, pattern, files, embedding, generation)
+                     VALUES ('index_root', 's1', 'group', 'group/g', 'g', 'g', 1, '[1,0,0]', nextval('cortex_notes_generation'))`,
                 );
 
                 const completion = completeEmptyIndexRootProfile(pool, "s1");
@@ -407,7 +410,7 @@ describe("the ledger of the index root profiles", () => {
                 page.release();
             }
 
-            expect((await pool.query("SELECT 1 FROM cortex_file_index WHERE index_root_id = 's1'")).rowCount).toBe(0);
+            expect((await pool.query("SELECT 1 FROM cortex_file_notes WHERE owner_id = 's1'")).rowCount).toBe(0);
         });
 
         it("leaves a running row to its attempt", async () => {
@@ -467,11 +470,11 @@ describe("the ledger of the index root profiles", () => {
             expect(await read(pool, "s1")).toMatchObject({ status: "completed", result: FACTS });
         });
 
-        it("writes over the revision that the caller saw, also one with microseconds, and keeps its attempt, its start, and its index rows", async () => {
+        it("writes over the revision that the caller saw, also one with microseconds, and keeps its attempt, its start, and its notes", async () => {
             (await claimIndexRootProfile(pool, "s1", "wf-1"))._unsafeUnwrap();
             (await requestIndexRootProfile(pool, "s1"))._unsafeUnwrap();
-            const row = { type: "input-group", entry: "group/g", embedding: [1, 0, 0] } as const;
-            (await replaceFileIndexProfile(pool, { kind: "index_root", indexRootId: "s1" }, [[row]]))._unsafeUnwrap();
+            const row = groupNote("group/g");
+            (await replaceProfileNotes(pool, { kind: "index_root", indexRootId: "s1" }, [[row]]))._unsafeUnwrap();
             const first = (await completeIndexRootProfile(pool, "s1", "wf-1", RESULT))._unsafeUnwrap();
             await pool.query("UPDATE cortex_index_root_profiles SET completed_at = '2026-01-02 03:04:05.678999+00' WHERE index_root_id = 's1'");
             const seen = await read(pool, "s1");
@@ -484,7 +487,7 @@ describe("the ledger of the index root profiles", () => {
             const after = await read(pool, "s1");
             expect(after).toMatchObject({ status: "completed", result: FACTS, workflowId: "wf-1", startedAt: seen?.startedAt });
             expect(after?.completedAt).not.toBe(seen?.completedAt);
-            expect((await pool.query("SELECT 1 FROM cortex_file_index WHERE index_root_id = 's1'")).rowCount).toBe(1);
+            expect((await pool.query("SELECT 1 FROM cortex_file_notes WHERE owner_id = 's1'")).rowCount).toBe(1);
             expect(first).toMatchObject({ stamped: true, requested: true });
             const replayed = (await completeIndexRootProfile(pool, "s1", "wf-1", RESULT))._unsafeUnwrap();
             expect(replayed).toMatchObject({ stamped: true, requested: true, startedAt: seen?.startedAt, completedAt: after?.completedAt });
@@ -614,6 +617,43 @@ describe("the ledger of the index root profiles", () => {
             expect((await deleteIndexRootProfiles(pool, ["s1"]))._unsafeUnwrap()).toBe(0);
             expect((await deleteIndexRootProfiles(pool, []))._unsafeUnwrap()).toBe(0);
             expect((await readIndexRootProfiles(pool, ["s1", "s2", "s3"]))._unsafeUnwrap().map((row) => row.indexRootId)).toEqual(["s2"]);
+        });
+    });
+
+    describe("the page of the ids", () => {
+        it("gives the ids after a cursor in the order of the key, in one statement for each page, for a row of each status", async () => {
+            (await ensureIndexRootRow(pool, "s3"))._unsafeUnwrap();
+            (await claimIndexRootProfile(pool, "s1", "wf-1"))._unsafeUnwrap();
+            (await completeEmptyIndexRootProfile(pool, "s2"))._unsafeUnwrap();
+            (await ensureIndexRootRow(pool, "S4"))._unsafeUnwrap();
+            const all = (await readIndexRootProfiles(pool, ["s1", "s2", "s3", "S4"]))._unsafeUnwrap().map((row) => row.indexRootId);
+            const { querier, calls } = countingQuerier(pool);
+
+            const first = (await listIndexRootProfileIds(querier, null, 3))._unsafeUnwrap();
+            const second = (await listIndexRootProfileIds(querier, first.at(-1) ?? null, 3))._unsafeUnwrap();
+
+            expect([...first, ...second]).toEqual(all);
+            expect([first.length, second.length]).toEqual([3, 1]);
+            expect(calls()).toBe(2);
+        });
+
+        it("clamps the limit to 1 to INDEX_ROOT_ID_PAGE_MAX", async () => {
+            await pool.query(
+                `INSERT INTO cortex_index_root_profiles (index_root_id, status)
+                 SELECT 'r' || lpad(n::text, 5, '0'), 'pending' FROM generate_series(1, $1::int) AS n`,
+                [INDEX_ROOT_ID_PAGE_MAX + 1],
+            );
+
+            expect((await listIndexRootProfileIds(pool, null, 0))._unsafeUnwrap()).toEqual(["r00001"]);
+            expect((await listIndexRootProfileIds(pool, null, -5))._unsafeUnwrap()).toEqual(["r00001"]);
+            expect((await listIndexRootProfileIds(pool, null, 2.9))._unsafeUnwrap()).toEqual(["r00001", "r00002"]);
+            const page = (await listIndexRootProfileIds(pool, null, INDEX_ROOT_ID_PAGE_MAX * 10))._unsafeUnwrap();
+            expect(page).toHaveLength(INDEX_ROOT_ID_PAGE_MAX);
+            expect((await listIndexRootProfileIds(pool, page.at(-1) ?? null, INDEX_ROOT_ID_PAGE_MAX))._unsafeUnwrap()).toEqual(["r01001"]);
+        });
+
+        it("gives an empty page for a table with no row", async () => {
+            expect((await listIndexRootProfileIds(pool, null, 10))._unsafeUnwrap()).toEqual([]);
         });
     });
 });

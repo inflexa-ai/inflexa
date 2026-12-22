@@ -53,7 +53,7 @@ import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.j
 import { runSeedOf, withSummaryReads, type EvalRun } from "./runner.js";
 import { generateStepSummary } from "@inflexa-ai/harness/execution/step-summary.js";
 import { generateFileMetadata } from "@inflexa-ai/harness/execution/artifact-metadata.js";
-import { noteText } from "@inflexa-ai/harness/workspace/file-index-writes.js";
+import { noteText } from "@inflexa-ai/harness/notes/embed-notes.js";
 import { openSandboxTrial, type ExecMode, type SandboxTrial } from "./sandbox.js";
 import {
     assistantText,

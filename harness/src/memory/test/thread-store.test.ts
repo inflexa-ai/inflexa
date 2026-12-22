@@ -12,7 +12,7 @@ import { createThreadStore, type ThreadStore, type ThreadType } from "../thread-
 import { createThreadHistory } from "../thread-history.js";
 import { presentAt, presentFind } from "../../lib/present.js";
 import { upsertAnalysis } from "../../state/analyses.js";
-import { upsertArtifacts, upsertSessionArtifact } from "../../state/artifacts.js";
+import { seedSessionItem, seedStepItem } from "../../state/__fixtures__/items.js";
 import { createReportSessionStateStore } from "../../state/report-session-state.js";
 import { createReportVersionStore } from "../../state/report-versions.js";
 import { citedSnapshot, validDocument, validDraftDocument } from "../../state/test/__fixtures__/report-docs.js";
@@ -1532,15 +1532,14 @@ describe("listThreads gives the page state of each report", () => {
     });
 });
 
-describe("purgeThread gives the analysis each ledger row that the subtree owns", () => {
-    type OwnedRow = { path: string; role: string; owner_kind: string; owner_id: string | null; source_run: string | null };
-
-    async function sessionRows(): Promise<OwnedRow[]> {
-        const { rows } = await pool.query<OwnedRow>(
-            "SELECT path, role, owner_kind, owner_id, source_run FROM cortex_artifacts WHERE analysis_id = $1 ORDER BY path",
+describe("purgeThread gives the analysis each item that the subtree owns", () => {
+    /** The path, the origin, and the thread of each item of the analysis. */
+    async function sessionRows(): Promise<[string, string, string | null][]> {
+        const { rows } = await pool.query<{ path: string; origin: string; thread_id: string | null }>(
+            "SELECT path, origin, thread_id FROM cortex_items WHERE owner_id = $1 ORDER BY path",
             [ANALYSIS_A],
         );
-        return rows;
+        return rows.map((row) => [row.path, row.origin, row.thread_id]);
     }
 
     async function seedSubtree(): Promise<void> {
@@ -1556,58 +1555,22 @@ describe("purgeThread gives the analysis each ledger row that the subtree owns",
             ["r-1", "report-sessions/r-1/derived/by_group.csv"],
             ["c-2", "conversation-sessions/c-2/scripts/b.js"],
         ] as const) {
-            (
-                await upsertSessionArtifact(pool, { analysisId: ANALYSIS_A, path, hash: `sha256:${threadId}`, size: 1, owner: { kind: "thread", threadId } })
-            )._unsafeUnwrap();
+            await seedSessionItem(pool, ANALYSIS_A, path, threadId);
         }
-        (
-            await upsertSessionArtifact(pool, { analysisId: ANALYSIS_A, path: "notes/shared.md", hash: "sha256:a", size: 1, owner: { kind: "analysis" } })
-        )._unsafeUnwrap();
-        (
-            await upsertArtifacts(pool, [
-                {
-                    resourceId: ANALYSIS_A,
-                    path: "runs/r/s/output/x.csv",
-                    hash: "sha256:x",
-                    size: 1,
-                    role: "step_output",
-                    sourceStep: "s",
-                    sourceRun: "r",
-                    fileType: null,
-                    template: null,
-                },
-            ])
-        )._unsafeUnwrap();
+        await seedStepItem(pool, ANALYSIS_A, "runs/r/s/output/x.csv");
     }
 
-    it("keeps each row of an erased thread with the analysis as its owner, and keeps the others", async () => {
+    it("keeps each item of an erased thread with the analysis as its origin, and keeps the others", async () => {
         await seedSubtree();
 
         (await store.purgeThread("c-1"))._unsafeUnwrap();
 
         expect(await sessionRows()).toEqual([
-            { path: "conversation-sessions/c-1/scripts/a.js", role: "step_output", owner_kind: "analysis", owner_id: null, source_run: null },
-            { path: "conversation-sessions/c-2/scripts/b.js", role: "step_output", owner_kind: "thread", owner_id: "c-2", source_run: null },
-            { path: "notes/shared.md", role: "step_output", owner_kind: "analysis", owner_id: null, source_run: null },
-            { path: "notes/summary.md", role: "step_output", owner_kind: "analysis", owner_id: null, source_run: null },
-            { path: "report-sessions/r-1/derived/by_group.csv", role: "step_output", owner_kind: "analysis", owner_id: null, source_run: null },
-            { path: "runs/r/s/output/x.csv", role: "step_output", owner_kind: "run", owner_id: null, source_run: "r" },
-        ]);
-    });
-
-    it("gives the analysis a thread row that a replica of a release with no owner column gave a run", async () => {
-        await seedSubtree();
-        const path = "report-sessions/r-1/derived/taken.csv";
-        await pool.query(
-            `INSERT INTO cortex_artifacts (analysis_id, path, hash, size, role, source_step, source_run, owner_kind, owner_id, created_at)
-             VALUES ($1, $2, 'sha256:old', 3, 'step_output', 's', 'r', 'thread', 'r-1', '2026-10-01T00:00:00.000Z')`,
-            [ANALYSIS_A, path],
-        );
-
-        (await store.purgeThread("c-1"))._unsafeUnwrap();
-
-        expect((await sessionRows()).filter((row) => row.path === path)).toEqual([
-            { path, role: "step_output", owner_kind: "analysis", owner_id: null, source_run: "r" },
+            ["conversation-sessions/c-1/scripts/a.js", "analysis", null],
+            ["conversation-sessions/c-2/scripts/b.js", "thread", "c-2"],
+            ["notes/summary.md", "analysis", null],
+            ["report-sessions/r-1/derived/by_group.csv", "analysis", null],
+            ["runs/r/s/output/x.csv", "step", null],
         ]);
     });
 

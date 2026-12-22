@@ -7,11 +7,11 @@ tables, DBOS workflow state, and pgvector embeddings for workspace search. There
 is no LibSQL, SQLite, or separate vector database.
 
 The application tables are **thin ledgers**, not document stores — `cortex_runs`,
-`cortex_step_executions`, `cortex_artifacts`, `messages`,
+`cortex_step_executions`, `cortex_items`, `messages`,
 `cortex_working_memory`, and the plan/state tables hold identifiers,
-status, and lineage. The rich payloads (step summaries, run synthesis, file
-descriptions) live in the session filesystem and the pgvector index, keeping
-rows small and the schema stable.
+status, and lineage. The rich payloads (step summaries, run synthesis) live in the
+session filesystem, and the words of an agent about a file live in
+`cortex_file_notes`, keeping rows small and the schema stable.
 
 **Two isolated pools per process.** A single pod runs two distinct Postgres
 workloads: long application queries (table reads, pgvector search) and DBOS

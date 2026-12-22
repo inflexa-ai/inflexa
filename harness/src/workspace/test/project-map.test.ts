@@ -6,12 +6,12 @@ import { readProjectMap, renderProjectMap } from "../project-map.js";
 import { EMPTY_PROJECT_VIEW } from "../project-view.js";
 
 const indexRoot = (indexRootId: string, name = indexRootId) => ({ indexRootId, name, root: { hostPath: `/index-roots/${indexRootId}` } });
-const sibling = (analysisId: string, name = analysisId) => ({ analysisId, name });
+const sibling = (analysisId: string, name = analysisId) => ({ analysisId, name, output: null });
 const MORE = "More analyses of the project are readable";
 
 describe("renderProjectMap", () => {
     it("names each index root under /project and each other analysis at its root, by its quoted name", () => {
-        const map = renderProjectMap({ project: { indexRoots: [indexRoot("ir1", "Raw reads")] }, siblings: [sibling("B", "Cohort B")] });
+        const map = renderProjectMap({ project: { indexRoots: [indexRoot("ir1", "Raw reads")] }, output: null, siblings: [sibling("B", "Cohort B")] });
         expect(map).toContain('- /project/ir1 "Raw reads"');
         expect(map).toContain('- /B "Cohort B"');
         expect(map).toContain("the work of another analysis");
@@ -20,14 +20,14 @@ describe("renderProjectMap", () => {
 
     it("cleans a name of bidi and control characters, and cuts it to 128 characters", () => {
         const name = `Cohort‮ B\n${"x".repeat(300)}`;
-        const map = renderProjectMap({ project: { indexRoots: [] }, siblings: [sibling("B", name)] });
+        const map = renderProjectMap({ project: { indexRoots: [] }, output: null, siblings: [sibling("B", name)] });
         expect(map).toContain(`- /B ${JSON.stringify(`Cohort B${"x".repeat(120)}`)}`);
         expect(map).not.toContain("‮");
     });
 
     it("names the first 64 index roots and the count of the others", () => {
         const indexRoots = Array.from({ length: 70 }, (_, index) => indexRoot(`ir${index}`));
-        const map = renderProjectMap({ project: { indexRoots }, siblings: [] });
+        const map = renderProjectMap({ project: { indexRoots }, output: null, siblings: [] });
         expect(map).toContain("- /project/ir63 ");
         expect(map).not.toContain("- /project/ir64 ");
         expect(map).toContain("6 more index roots of the project are not mounted in a sandbox");
@@ -35,7 +35,7 @@ describe("renderProjectMap", () => {
 
     it("states that more analyses are readable when the list is full", () => {
         const siblings = Array.from({ length: 50 }, (_, index) => sibling(`b${index}`));
-        expect(renderProjectMap({ project: { indexRoots: [] }, siblings })).toContain(MORE);
+        expect(renderProjectMap({ project: { indexRoots: [] }, output: null, siblings })).toContain(MORE);
     });
 
     it("states that the analysis reads nothing beyond its tree when the view gives nothing", () => {

@@ -1,19 +1,13 @@
-import type { IndexRootFileRecord, StagedFile } from "@inflexa-ai/harness/state/index-root-files.js";
 import type { IndexRootProfileLifecycleStatus } from "@inflexa-ai/harness/state/index-root-profiles.js";
 import { okAsync } from "neverthrow";
 
-import { getSourceState } from "../db/primary_query.ts";
-import type { SourceStore } from "../server/source_queue.ts";
+import type { StagedFile } from "../db/primary_mutation.ts";
+import { getSourceState, listStagedFiles, STAGED_FILE_PAGE, type StagedFileRecord } from "../db/primary_query.ts";
+import { SOURCE_RECORDS, type SourceRecords } from "../modules/staging/pass.ts";
+import type { SourceProfileRows } from "../server/source_queue.ts";
 
-/**
- * The records of the staged files of the sources in memory, in the order of `COLLATE "C"`, in place of the Postgres
- * of the server. It counts its page reads, and it keeps each write and each clear of hashes.
- */
-export type MemorySourceStore = SourceStore & {
-    /** The records, by `{sourceId}\0{path}`. */
-    readonly rows: Map<string, IndexRootFileRecord>;
-    /** The state of the profile of each source that the harness holds. */
-    readonly profiles: Map<string, IndexRootProfileLifecycleStatus>;
+/** The real records of the staged files, with a count of the page reads and a copy of each write and each clear. */
+export type WatchedRecords = SourceRecords & {
     pageReads: number;
     writes: StagedFile[][];
     clears: string[][];
@@ -21,75 +15,61 @@ export type MemorySourceStore = SourceStore & {
     markedAtWrite: boolean[];
 };
 
-function byBytes(a: string, b: string): number {
-    return Buffer.compare(Buffer.from(a), Buffer.from(b));
-}
-
-/** A {@link MemorySourceStore}. */
-export function memorySourceStore(): MemorySourceStore {
-    const rows = new Map<string, IndexRootFileRecord>();
-    const key = (sourceId: string, path: string): string => `${sourceId}\0${path}`;
-    const pathsOf = (sourceId: string): string[] =>
-        [...rows.keys()]
-            .filter((k) => k.startsWith(`${sourceId}\0`))
-            .map((k) => k.slice(sourceId.length + 1))
-            .sort(byBytes);
-    const sourceIds = (): string[] => [...new Set([...rows.keys()].map((k) => k.slice(0, k.indexOf("\0"))))];
-    const store: MemorySourceStore = {
-        rows,
-        profiles: new Map(),
+/** A {@link WatchedRecords}. */
+export function watchedRecords(): WatchedRecords {
+    const records: WatchedRecords = {
         pageReads: 0,
         writes: [],
         clears: [],
         markedAtWrite: [],
         page: (sourceId, after) => {
-            store.pageReads += 1;
-            const paths = pathsOf(sourceId)
-                .filter((path) => after === null || byBytes(path, after) > 0)
-                .slice(0, 1000);
-            return okAsync(paths.flatMap((path) => rows.get(key(sourceId, path)) ?? []));
+            records.pageReads += 1;
+            return SOURCE_RECORDS.page(sourceId, after);
         },
         clearHashes: (sourceId, paths) => {
-            store.clears.push([...paths]);
-            for (const path of paths) {
-                const row = rows.get(key(sourceId, path));
-                if (row !== undefined) rows.set(key(sourceId, path), { ...row, sha256: null, stagedAt: null });
-            }
-            return okAsync(undefined);
+            records.clears.push([...paths]);
+            return SOURCE_RECORDS.clearHashes(sourceId, paths);
         },
-        remove: (sourceId, paths) => {
-            for (const path of paths) rows.delete(key(sourceId, path));
-            return okAsync(undefined);
-        },
+        remove: SOURCE_RECORDS.remove,
         write: (sourceId, files) => {
-            store.writes.push([...files]);
-            store.markedAtWrite.push(getSourceState(sourceId)._unsafeUnwrap()?.state.profilePending ?? false);
-            for (const file of files) rows.set(key(sourceId, file.path), { ...file, stagedAt: new Date().toISOString() });
-            return okAsync(undefined);
+            records.writes.push([...files]);
+            records.markedAtWrite.push(getSourceState(sourceId)._unsafeUnwrap()?.state.profilePending ?? false);
+            return SOURCE_RECORDS.write(sourceId, files);
         },
-        profileStatus: (sourceId) => okAsync(store.profiles.get(sourceId) ?? null),
-        removeAll: (sourceId) => {
-            const paths = pathsOf(sourceId);
-            for (const path of paths) rows.delete(key(sourceId, path));
-            return okAsync(paths.length);
-        },
-        storedIds: (after, limit) =>
+    };
+    return records;
+}
+
+/** Each record of a source, in the byte order of the paths. */
+export function recordsOf(sourceId: string): StagedFileRecord[] {
+    const records: StagedFileRecord[] = [];
+    for (;;) {
+        const page = listStagedFiles(sourceId, records.at(-1)?.path ?? null)._unsafeUnwrap();
+        records.push(...page);
+        if (page.length < STAGED_FILE_PAGE) return records;
+    }
+}
+
+/** The record of one file of a source. */
+export function recordOf(sourceId: string, path: string): StagedFileRecord | undefined {
+    return recordsOf(sourceId).find((record) => record.path === path);
+}
+
+/** The rows of the profiles in memory, in place of the Postgres of the server. */
+export type MemoryProfileRows = SourceProfileRows & { readonly states: Map<string, IndexRootProfileLifecycleStatus> };
+
+/** A {@link MemoryProfileRows}. */
+export function memoryProfileRows(): MemoryProfileRows {
+    const states = new Map<string, IndexRootProfileLifecycleStatus>();
+    return {
+        states,
+        status: (sourceId) => okAsync(states.get(sourceId) ?? null),
+        ids: (after, limit) =>
             okAsync(
-                [...new Set([...sourceIds(), ...store.profiles.keys()])]
+                [...states.keys()]
                     .sort()
                     .filter((id) => after === null || id > after)
                     .slice(0, limit),
             ),
-        removeOfSources: (ids) => {
-            let removed = 0;
-            for (const sourceId of ids) {
-                for (const path of pathsOf(sourceId)) {
-                    rows.delete(key(sourceId, path));
-                    removed += 1;
-                }
-            }
-            return okAsync(removed);
-        },
     };
-    return store;
 }

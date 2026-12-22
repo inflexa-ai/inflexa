@@ -302,7 +302,7 @@ function recordingSeams(calls: string[]): BootSeams {
                     removeIndexRootProfiles: () => okAsync(undefined),
                     reconcileIndexRootProfiles: () => okAsync([]),
                     // The offline boot indexes no file, thus no row moves.
-                    moveFileIndexToProject: () => okAsync(false),
+                    moveAnalysisToProject: () => okAsync(false),
                     // The offline boot opens no MCP connection, thus there is nothing to close.
                     closeMcpConnections: () => Promise.resolve(),
                     closeSignals: () => Promise.resolve(),

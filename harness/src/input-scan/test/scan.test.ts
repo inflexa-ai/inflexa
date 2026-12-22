@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
 
 import type { AgentSession } from "../../auth/types.js";
+import { detectSets } from "../detect-sets.js";
+import { buildSetMenu, renderSetMenu } from "../menu.js";
 import { MAX_SCANNED_FILES, renderInputScanManifest, scanInputTree } from "../scan.js";
 import { presentFind } from "../../lib/present.js";
 import { memoryWorkspace } from "../../workspace/__fixtures__/read-access.js";
@@ -52,6 +54,21 @@ describe("scanInputTree", () => {
         const inSet = scan.files.filter((f) => f.path.includes("/vcf/"));
         expect(inSet).toHaveLength(3000);
         expect(new Set(inSet.map((f) => [f.format, f.wrapper].join(" ")))).toEqual(new Set(["vcf bgzip"]));
+    });
+
+    it("gives a store of 500 chunks as one dataset, in the manifest and in the menu of a profile", async () => {
+        const chunks = Array.from({ length: 500 }, (_, i) => `data/inputs/cells/c/${i}`);
+        const { fs } = workspaceOf([...chunks, "data/inputs/cells/zarr.json", "data/inputs/samples.csv"], (path) =>
+            path.endsWith("zarr.json") ? '{"zarr_format":3}' : "id\n1\n",
+        );
+        const scan = await scanInputTree({ session: SESSION, fs, root: "data/inputs" });
+
+        const texts = [renderInputScanManifest(scan.manifest), renderSetMenu(buildSetMenu(detectSets(scan.files)), "data/inputs")];
+        for (const text of texts) {
+            expect(text).toContain("- data/inputs/cells (one zarr dataset of 501 files, ");
+            expect(text).not.toContain("cells/c");
+        }
+        expect(scan.manifest.fileCount).toBe(502);
     });
 
     it("finds what files with no extension are from one file of their set", async () => {

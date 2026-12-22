@@ -191,16 +191,16 @@ describe("inspectRun (dependency-bearing factory)", () => {
     function poolForRunDetail(
         run: Record<string, unknown>,
         steps: Array<Record<string, unknown>>,
-        summaries: Array<{ source_step: string; path: string; source_run?: string }> = [],
+        summaries: Array<{ step_id: string; path: string; run_id?: string }> = [],
     ): InspectRunQuerier {
         return {
             query: (queryOrConfig) => {
                 const text = typeof queryOrConfig === "string" ? queryOrConfig : queryOrConfig.text;
                 if (text.includes("cortex_step_executions")) return Promise.resolve({ rows: steps, rowCount: steps.length });
-                if (text.includes("cortex_artifacts")) {
+                if (text.includes("cortex_items")) {
                     // A summary with no run answers the query of each run.
                     const runId: unknown = typeof queryOrConfig === "string" ? undefined : queryOrConfig.values?.[1];
-                    const rows = summaries.filter((row) => row.source_run === undefined || row.source_run === runId);
+                    const rows = summaries.filter((row) => row.run_id === undefined || row.run_id === runId);
                     return Promise.resolve({ rows, rowCount: rows.length });
                 }
                 return Promise.resolve({ rows: [run], rowCount: 1 });
@@ -212,7 +212,7 @@ describe("inspectRun (dependency-bearing factory)", () => {
         const pool = poolForRunDetail(
             runRow({ run_id: "run-1", synthesis_status: "produced" }),
             [stepRow({ step_id: "T1S1" }), stepRow({ step_id: "T1S2" }), stepRow({ step_id: "synthesis", agent_id: "runner", wave: 1, status: "completed" })],
-            [{ source_step: "T1S2", path: "runs/run-1/T1S2/summary.md" }],
+            [{ step_id: "T1S2", path: "runs/run-1/T1S2/summary.md" }],
         );
         const { ctx } = makeToolContext();
 
@@ -231,8 +231,8 @@ describe("inspectRun (dependency-bearing factory)", () => {
             runRow({ run_id: "run-2" }),
             [stepRow({ run_id: "run-2", step_id: "T1S1", reused_from_run_id: "run-1" }), stepRow({ run_id: "run-2", step_id: "T1S2" })],
             [
-                { source_step: "T1S1", path: "runs/run-1/T1S1/summary.md", source_run: "run-1" },
-                { source_step: "T1S2", path: "runs/run-2/T1S2/summary.md", source_run: "run-2" },
+                { step_id: "T1S1", path: "runs/run-1/T1S1/summary.md", run_id: "run-1" },
+                { step_id: "T1S2", path: "runs/run-2/T1S2/summary.md", run_id: "run-2" },
             ],
         );
         const { ctx } = makeToolContext();

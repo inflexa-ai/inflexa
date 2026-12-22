@@ -1,5 +1,5 @@
 /**
- * The free facts of an index root (index-root-data-profile spec): the scan of its staged files, their groups, and the
+ * The free facts of an index root (index-root-data-profile spec): the scan of its files, their groups, and the
  * headers that the host reads, written as the profile of the index root with no model and no sandbox.
  *
  * Each item of the earlier profile that has a note and that still matches keeps its note. Each other item has no note, and
@@ -15,7 +15,7 @@ import { detectSets } from "../input-scan/detect-sets.js";
 import { readHeaders } from "../input-scan/enrich.js";
 import { buildSetMenu, type SetMenu } from "../input-scan/menu.js";
 import { MAX_LEFTOVER_READOUTS } from "../input-scan/readout-budget.js";
-import { scanInputTree } from "../input-scan/scan.js";
+import { scanListing, type TreeListing } from "../input-scan/scan.js";
 import type { DetectedSets } from "../input-scan/set-types.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Connectable, DbError } from "../lib/db-result.js";
@@ -23,14 +23,19 @@ import type { GateRefusal } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import { MAX_STORED_PATHS, scanMembers, UNCLASSIFIED_ID, type NotedTarget } from "../notes/note-targets.js";
 import type { Querier } from "../state/db.js";
-import { summarizeIndexRootFiles } from "../state/index-root-files.js";
-import { completeEmptyIndexRootProfile, readIndexRootProfiles, updateIndexRootFacts, type IndexRootProfile } from "../state/index-root-profiles.js";
+import {
+    completeEmptyIndexRootProfile,
+    ensureIndexRootRow,
+    readIndexRootProfiles,
+    updateIndexRootFacts,
+    type IndexRootProfile,
+} from "../state/index-root-profiles.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import type { ResolveProjectView } from "../workspace/project-view.js";
-import { PROJECT_ROOT } from "../workspace/read-access.js";
 import { absorbDescribed, replayReadoutTargets, type DescribedPart } from "./data-profile-absorb.js";
 import { resolveProfile } from "./data-profile-resolve.js";
 import { DATA_PROFILE_AGENT_ID } from "./data-profile.js";
+import { canonicalRootOf, syncIndexRootItems, type IndexRootSyncFailure } from "./index-root-items.js";
 import { heldIndexRoot } from "./index-root-profile.js";
 import { namedColumns, readColumns, type ColumnReads } from "./profile-columns.js";
 
@@ -52,15 +57,11 @@ export type IndexRootFactsParams = {
  * What a refresh did:
  * - `updated`: the profile holds the facts of the files, and `undescribed` of its items wait for a model.
  * - `running`: a profile runs or ended during the refresh, and the refresh changed nothing. The embedder refreshes again after it.
- * - `empty`: the index root has no staged file.
+ * - `empty`: the index root has no file to describe.
  */
 export type IndexRootFacts = { readonly kind: "updated"; readonly undescribed: number } | { readonly kind: "running" } | { readonly kind: "empty" };
 
-export type IndexRootFactsRefusal =
-    | GateRefusal
-    | { readonly kind: "store_failed"; readonly cause: DbError }
-    /** The staged files did not read. */
-    | { readonly kind: "scan_failed"; readonly cause: unknown };
+export type IndexRootFactsRefusal = GateRefusal | IndexRootSyncFailure;
 
 /**
  * True when a profile with a model gives this index root more than its row holds: it has no row, its last profile
@@ -136,7 +137,7 @@ export function factsProfile(args: {
     return { overview: resolution.overview, items, partition: resolution.partition, inputSignature, profiledAt };
 }
 
-/** Write the facts of the staged files of an index root as its profile. The embedder calls it after each stage that changed a file. */
+/** Write the items of an index root, and the facts of its files as its profile. The embedder calls it after each change of a file. */
 export function refreshIndexRootFacts(deps: IndexRootFactsDeps, params: IndexRootFactsParams): ResultAsync<IndexRootFacts, IndexRootFactsRefusal> {
     return new ResultAsync(refresh(deps, params));
 }
@@ -158,25 +159,28 @@ async function refresh(deps: IndexRootFactsDeps, params: IndexRootFactsParams): 
     if (rows.isErr()) return storeFailed(rows.error);
     const row = rows.value[0];
     if (row?.status === "running") return ok({ kind: "running" });
-    const summary = await summarizeIndexRootFiles(deps.pool, indexRootId);
-    if (summary.isErr()) return storeFailed(summary.error);
-    if (summary.value.count === 0) {
+    const ensured = await ensureIndexRootRow(deps.pool, indexRootId);
+    if (ensured.isErr()) return storeFailed(ensured.error);
+    const synced = await syncIndexRootItems({ pool: deps.pool, workspaceFs: deps.workspaceFs, logger }, session, indexRootId);
+    if (synced.isErr()) return err(synced.error);
+    const { described, summary } = synced.value;
+    if (summary.count === 0) {
         const completed = await completeEmptyIndexRootProfile(deps.pool, indexRootId);
         if (completed.isErr()) return storeFailed(completed.error);
         return ok({ kind: completed.value ? "empty" : "running" });
     }
 
-    const root = `${PROJECT_ROOT}/${indexRootId}`;
-    const read = await ResultAsync.fromPromise(readFacts(deps.workspaceFs, session, root, row?.result ?? null), (cause) => cause);
+    const root = canonicalRootOf(indexRootId);
+    const read = await ResultAsync.fromPromise(readFacts(deps.workspaceFs, session, root, described, row?.result ?? null), (cause) => cause);
     if (read.isErr()) {
-        logger.warn("the staged files did not read for their facts", logger.errorFields(read.error));
+        logger.warn("the files did not read for their facts", logger.errorFields(read.error));
         return err({ kind: "scan_failed", cause: read.error });
     }
     const facts = factsProfile({
         prior: row?.result ?? null,
         scanned: read.value,
         root,
-        inputSignature: { count: summary.value.count, digest: summary.value.digest },
+        inputSignature: summary.signature,
         profiledAt: new Date().toISOString(),
     });
     const written = await updateIndexRootFacts(deps.pool, indexRootId, row, facts);
@@ -184,9 +188,15 @@ async function refresh(deps: IndexRootFactsDeps, params: IndexRootFactsParams): 
     return ok(written.value ? { kind: "updated", undescribed: undescribedItems(facts) } : { kind: "running" });
 }
 
-/** Scan the staged files, and read their headers and the columns that the stored overview names. */
-async function readFacts(fs: WorkspaceFilesystem, session: AgentSession, root: string, prior: DataProfileResult | null): Promise<Scanned> {
-    const scan = await scanInputTree({ session, fs, root });
+/** Scan the listed files, and read their headers and the columns that the stored overview names. */
+async function readFacts(
+    fs: WorkspaceFilesystem,
+    session: AgentSession,
+    root: string,
+    listing: TreeListing,
+    prior: DataProfileResult | null,
+): Promise<Scanned> {
+    const scan = await scanListing({ session, fs, root }, listing);
     const detected = detectSets(scan.files);
     const menu = buildSetMenu(detected, { truncated: scan.manifest.truncated });
     const columns = await readColumns({ fs, session, detected }, namedColumns(prior?.overview?.varies ?? []));

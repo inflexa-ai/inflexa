@@ -397,7 +397,8 @@ describe("a lease", () => {
                     { indexRootId, name: indexRootId, root: { hostPath: join(root, "sources", indexRootId) } },
                 ],
             },
-            siblings: [{ analysisId: "B", name: "Cohort B" }],
+            output: null,
+            siblings: [{ analysisId: "B", name: "Cohort B", output: null }],
         };
         // The root that the analysis resolver would give for the id: the lease of a source never uses it.
         const decoy = tailWritePrefix({ workspaceRoot: join(root, indexRootId), tail: leaseRecordTail("decoy") });
@@ -659,6 +660,7 @@ describe("the label gate", () => {
         await mkdir(join(root, "sources", indexRootId, "files"), { recursive: true });
         projectView = {
             project: { indexRoots: [{ indexRootId, name: indexRootId, root: { hostPath: join(root, "sources", indexRootId) } }] },
+            output: null,
             siblings: [],
         };
         backend.refusals.push({ reason: "account_frozen", suspend: true });
@@ -1279,7 +1281,8 @@ describe("the read volume of the host", () => {
         await mkdir(join(root, "an-sibling"), { recursive: true });
         projectView = {
             project: { indexRoots: [{ indexRootId: "ir-1", name: "ir-1", root: { hostPath: join(root, "sources", "ir-1") } }] },
-            siblings: [{ analysisId: "an-sibling", name: "sibling" }],
+            output: null,
+            siblings: [{ analysisId: "an-sibling", name: "sibling", output: null }],
         };
         resolveReadVolume = () => okAsync(READ_VOLUME);
         const run = start(analysisId, (lease) => lease.acquire(SMALL));

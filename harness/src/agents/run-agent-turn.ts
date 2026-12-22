@@ -31,6 +31,7 @@ import { loadStepSummariesFromDisk, persistSynthesis, formatSynthesisEmbeddingTe
 import { putItem } from "../inbox/items.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
+import { describeDbError } from "../lib/db-result.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import { errorMessageOf } from "../lib/thrown.js";
 import { maskExcept } from "../loop/call-policy.js";
@@ -53,7 +54,11 @@ import type { ScriptRuntime } from "../tools/script/run-script.js";
 import type { AgentRole } from "../tools/agents.js";
 import { blockerOf, REPORT_TOOL_ID } from "../tools/sandbox/report-blocker.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
-import { analysisIndexOwner, fileFormatOf, writeFileIndexRows } from "../workspace/file-index-writes.js";
+import { embeddedText, embedNotes } from "../notes/embed-notes.js";
+import { upsertNotes } from "../state/file-notes.js";
+import { pathsOfRuns, upsertSynthesisItem } from "../state/items.js";
+import { analysisOwnerOf } from "../workspace/item-owner.js";
+import { fileFormatOf } from "../workspace/table-columns.js";
 import { runDir, type ResolveWorkspaceRoot } from "../workspace/paths.js";
 import { beginInstanceTurn, MAX_LATE_ROUNDS } from "./instances.js";
 import {
@@ -185,30 +190,14 @@ async function snapshotRoleSetup(services: CatalogServices, owned: OwnedCatalog,
     return need === undefined ? { agent: { agent, equipment } } : { need };
 }
 
-/** The summaries of the completed steps and the indexed artifacts of the run, read at the call. */
+/** The summaries of the completed steps, and the files of the run and of each step that it reused, read at the call. */
 async function synthesisInputsOf(deps: RunAgentDeps, run: RunAgentRun): Promise<SynthesisInputs> {
     const workspaceRoot = await deps.resolveWorkspaceRoot(run.analysisId);
     const stepIds = run.steps.map((step) => step.id);
     const summaries = await loadStepSummariesFromDisk({ workspaceRoot, runId: run.runId, completedSteps: stepIds, reusedStepRunById: run.reusedStepRunById });
-    const rows = await knownFileRows(deps.pool, run);
-    // File indexing is best-effort (embedding can fail): enforce membership only when each source of files indexed
-    // some. The indexed files of a reused step must not refuse the files of a fresh step whose indexing failed.
-    const ranFresh = stepIds.some((stepId) => !Object.hasOwn(run.reusedStepRunById, stepId));
-    const freshIndexed = rows.some((row) => row.run_id === run.runId);
-    const enforced = rows.length > 0 && (freshIndexed || !ranFresh);
-    return { summaries, knownFiles: enforced ? new Set(rows.map((row) => row.entry)) : undefined };
-}
-
-/** The indexed files of the run, and of each exact step that the run reused from an earlier run. */
-async function knownFileRows(pool: RunAgentDeps["pool"], run: RunAgentRun): Promise<{ entry: string; run_id: string }[]> {
-    const reused = Object.entries(run.reusedStepRunById);
-    const { rows } = await pool.query<{ entry: string; run_id: string }>(
-        `SELECT entry, run_id FROM cortex_file_index
-          WHERE analysis_id = $1
-            AND (run_id = $2 OR (run_id, step_id) IN (SELECT * FROM unnest($3::text[], $4::text[])))`,
-        [run.analysisId, run.runId, reused.map(([, runId]) => runId), reused.map(([stepId]) => stepId)],
-    );
-    return rows;
+    const reused = Object.entries(run.reusedStepRunById).map(([stepId, runId]) => ({ runId, stepId }));
+    const knownFiles = unwrapOrThrow(await pathsOfRuns(deps.pool, run.analysisId, [{ runId: run.runId, stepId: null }, ...reused]));
+    return { summaries, knownFiles: new Set(knownFiles) };
 }
 
 /** Mark the outcome on the thread of the run agent. The first mark wins, thus a later turn cannot give a second outcome. */
@@ -227,22 +216,28 @@ async function sendOutcome(deps: RunAgentDeps, runThreadId: string, runId: strin
     await deliverOutcome(runId, outcome);
 }
 
-/** Keep an accepted synthesis: `synthesis.json` in the run directory, and its row in the file index of the project. */
+/** Keep an accepted synthesis: `synthesis.json` in the run directory with its item, and its text as a note that a search finds. */
 async function keepSynthesis(deps: RunAgentDeps, run: RunAgentRun, synthesis: RunSynthesis, session: AgentSession): Promise<string> {
     const workspaceRoot = await deps.resolveWorkspaceRoot(run.analysisId);
-    await persistSynthesis({ workspaceRoot, runId: run.runId, synthesis });
+    const { sizeBytes } = await persistSynthesis({ workspaceRoot, runId: run.runId, synthesis });
     const path = `${runDir(run.runId)}/synthesis.json`;
-    const logger = (deps.logger ?? createNoopLogger()).named("run-agent").named("file-index").with({ runId: run.runId });
-    await writeFileIndexRows({ pool: deps.pool, embedding: deps.embedding, logger }, analysisIndexOwner(session.scope), session, [
-        {
-            type: "synthesis",
-            entry: path,
-            ownerKind: "run",
-            runId: run.runId,
-            description: formatSynthesisEmbeddingText(synthesis),
+    const owner = analysisOwnerOf(session.scope);
+    unwrapOrThrow(
+        await upsertSynthesisItem(deps.pool, owner, {
+            path,
+            sizeBytes,
             format: fileFormatOf(path),
-        },
-    ]);
+            columns: null,
+            origin: { by: "run", runId: run.runId, role: "synthesis" },
+        }),
+    );
+    const logger = (deps.logger ?? createNoopLogger()).named("run-agent").named("notes").with({ runId: run.runId });
+    const words = formatSynthesisEmbeddingText(synthesis);
+    const note = { note: { target: "text", path, words }, text: embeddedText([path, fileFormatOf(path), words]) } as const;
+    for await (const page of embedNotes({ embedding: deps.embedding, logger }, session, [note])) {
+        const written = await upsertNotes(deps.pool, owner, page);
+        if (written.isErr()) logger.warn("the note of the synthesis did not land", { reason: describeDbError(written.error) });
+    }
     return path;
 }
 

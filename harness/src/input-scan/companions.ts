@@ -11,11 +11,13 @@
 import type { CompanionFile, MemberFile, SetCompleteness, SetMember } from "./set-types.js";
 import type { ScannedFile } from "./types.js";
 import { basenameOf } from "./tokens.js";
-import { presentGet } from "../lib/present.js";
 import { EXPECTED_COMPANION_SHARE, MAX_INCOMPLETE_SAMPLE } from "./tuning.js";
 
-/** Suffixes that name a helper file. The list is a floor; growth is additive. */
-const COMPANION_SUFFIXES: readonly string[] = [".bai", ".crai", ".tbi", ".csi", ".idx", ".fai", ".gzi", ".dict", ".md5", ".sha1", ".sha256"];
+/** Suffixes that name an index of a data file. The list is a floor; growth is additive. */
+const INDEX_SUFFIXES: readonly string[] = [".bai", ".crai", ".tbi", ".csi", ".idx", ".fai", ".gzi", ".dict"];
+
+/** Suffixes that name a helper file. */
+const COMPANION_SUFFIXES: readonly string[] = [...INDEX_SUFFIXES, ".md5", ".sha1", ".sha256"];
 
 /**
  * Companions whose data file conventionally replaces the extension rather than
@@ -28,23 +30,69 @@ const REPLACED_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
     ".fai": ["fa", "fasta", "fna"],
 };
 
-function companionSuffixOf(path: string): string | undefined {
+function companionSuffixOf(path: string, known: readonly string[]): string | undefined {
     const name = basenameOf(path).toLowerCase();
-    for (const suffix of COMPANION_SUFFIXES) {
+    for (const suffix of known) {
         // A file that is nothing but the suffix is a name, not a companion.
         if (name.length > suffix.length && name.endsWith(suffix)) return suffix;
     }
     return undefined;
 }
 
-function attachmentTarget(path: string, suffix: string, present: ReadonlySet<string>): string | undefined {
+/** The paths that the data file of a helper can have. */
+function dataPathsOf(path: string, suffix: string): string[] {
     const stripped = path.slice(0, path.length - suffix.length);
-    if (present.has(stripped)) return stripped;
-    for (const extension of REPLACED_EXTENSIONS[suffix] ?? []) {
-        const candidate = `${stripped}.${extension}`;
-        if (present.has(candidate)) return candidate;
+    return [stripped, ...(REPLACED_EXTENSIONS[suffix] ?? []).map((extension) => `${stripped}.${extension}`)];
+}
+
+/** The paths that the data file of an index can have, and none for a path that names no index. */
+export function indexedPathsOf(path: string): string[] {
+    const suffix = companionSuffixOf(path, INDEX_SUFFIXES);
+    return suffix === undefined ? [] : dataPathsOf(path, suffix);
+}
+
+type Attachment = { readonly suffix: string; /** The path of the data file. */ readonly root: string };
+
+/** The data file of each helper whose suffix is in `known` and whose data file is present, by the path of the helper. */
+function attachmentsOf(files: readonly { readonly path: string }[], known: readonly string[]): Map<string, Attachment> {
+    const present = new Set(files.map((file) => file.path));
+    const suffixes = new Map<string, string>();
+    const targets = new Map<string, string>();
+    for (const file of files) {
+        const suffix = companionSuffixOf(file.path, known);
+        if (!suffix) continue;
+        const target = dataPathsOf(file.path, suffix).find((candidate) => present.has(candidate));
+        if (target === undefined) continue;
+        suffixes.set(file.path, suffix);
+        targets.set(file.path, target);
     }
-    return undefined;
+
+    // `data.csv.md5` may itself be indexed; follow the chain to the file that is data.
+    const attachments = new Map<string, Attachment>();
+    for (const [path, suffix] of suffixes) {
+        let current = path;
+        for (let hops = 0; hops < targets.size + 1; hops++) {
+            const next = targets.get(current);
+            if (next === undefined) break;
+            current = next;
+        }
+        if (current !== path) attachments.set(path, { suffix, root: current });
+    }
+    return attachments;
+}
+
+/** The index files of each data file that has one, by the path of the data file. A checksum is no index. */
+export function indexFilesOf<F extends { readonly path: string }>(files: readonly F[]): Map<string, F[]> {
+    const attachments = attachmentsOf(files, INDEX_SUFFIXES);
+    const indexes = new Map<string, F[]>();
+    for (const file of files) {
+        const root = attachments.get(file.path)?.root;
+        if (root === undefined) continue;
+        const held = indexes.get(root);
+        if (held === undefined) indexes.set(root, [file]);
+        else held.push(file);
+    }
+    return indexes;
 }
 
 /**
@@ -54,43 +102,22 @@ function attachmentTarget(path: string, suffix: string, present: ReadonlySet<str
  * evidence, and without the data file there is nothing to attach to.
  */
 export function attachCompanions(files: readonly ScannedFile[]): MemberFile[] {
-    const present = new Set(files.map((file) => file.path));
-    const suffixes = new Map<string, string>();
-    const targets = new Map<string, string>();
-    for (const file of files) {
-        const suffix = companionSuffixOf(file.path);
-        if (!suffix) continue;
-        const target = attachmentTarget(file.path, suffix, present);
-        if (target === undefined || target === file.path) continue;
-        suffixes.set(file.path, suffix);
-        targets.set(file.path, target);
-    }
-
-    // `data.csv.md5` may itself be indexed; follow the chain to the file that is data.
-    const roots = new Map<string, string>();
-    for (const path of targets.keys()) {
-        let current = path;
-        for (let hops = 0; hops < targets.size + 1; hops++) {
-            const next = targets.get(current);
-            if (next === undefined) break;
-            current = next;
-        }
-        if (current !== path) roots.set(path, current);
-    }
+    const attachments = attachmentsOf(files, COMPANION_SUFFIXES);
 
     const attached = new Map<string, CompanionFile[]>();
     for (const file of files) {
-        const root = roots.get(file.path);
-        if (root === undefined) continue;
+        const attachment = attachments.get(file.path);
+        if (attachment === undefined) continue;
+        const { root, suffix } = attachment;
         const bucket = attached.get(root);
-        const companion: CompanionFile = { path: file.path, suffix: presentGet(suffixes, file.path, "companion suffixes"), size: file.size };
+        const companion: CompanionFile = { path: file.path, suffix, size: file.size };
         if (bucket) bucket.push(companion);
         else attached.set(root, [companion]);
     }
 
     const members: MemberFile[] = [];
     for (const file of files) {
-        if (roots.has(file.path)) continue;
+        if (attachments.has(file.path)) continue;
         const companions = (attached.get(file.path) ?? []).sort((a, b) => a.path.localeCompare(b.path, "en"));
         members.push({
             path: file.path,

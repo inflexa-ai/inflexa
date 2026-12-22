@@ -8,18 +8,18 @@
  * the same file.
  */
 
-import { okAsync, ResultAsync } from "neverthrow";
+import { okAsync, type ResultAsync } from "neverthrow";
 
 import { analysisScopeOf, type AgentSession } from "../auth/types.js";
-import { inferArtifactType } from "../schemas/artifact-manifest.js";
 import { deliverNotice, type NoticeFailure } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
-import type { EmbeddingProvider } from "../providers/types.js";
-import { upsertSessionArtifact, type SessionFileOwner } from "../state/artifacts.js";
 import type { Querier } from "../state/db.js";
-import { analysisIndexOwner, fileFormatOf, fileIndexTier, tableColumnsOf, writeFileIndexRows, type FileIndexFacts } from "./file-index-writes.js";
+import { upsertSessionItem, type ItemOf } from "../state/items.js";
+import { analysisOwnerOf } from "./item-owner.js";
+import { fileFormatOf, tableColumnsOf } from "./table-columns.js";
 
-export type { SessionFileOwner } from "../state/artifacts.js";
+/** The thread that wrote a file outside a run. The file can be anywhere in the tree of its analysis. */
+export type SessionFileOwner = { readonly kind: "thread"; readonly threadId: string };
 
 export type SessionFileWrite = {
     /** The session of the tool call that wrote the file. */
@@ -36,62 +36,33 @@ export type SessionFileWrite = {
 /** A notice: a failure is logged, and the write stays done. */
 export type SyncSessionFile = (write: SessionFileWrite) => ResultAsync<void, NoticeFailure>;
 
-export type SessionLedgerDeps = {
-    readonly pool: Querier;
-    /** The embedder of the row of each session file in the file index of the project. */
-    readonly embedding: EmbeddingProvider;
-    readonly logger: Logger;
-};
+export type SessionItemDeps = { readonly pool: Querier; readonly logger: Logger };
 
-/** The row of a session file in the file index: the deterministic facts of its name and its bytes, and no description. */
-function sessionFileRow(write: SessionFileWrite): FileIndexFacts {
+function sessionItem({ path, size, hash, owner, content }: SessionFileWrite): ItemOf<"thread"> {
     return {
-        type: "output",
-        entry: write.path,
-        ownerKind: write.owner.kind,
-        tier: fileIndexTier(write.path),
-        dataType: inferArtifactType(write.path),
-        format: fileFormatOf(write.path),
-        sizeBytes: write.size,
-        columns: tableColumnsOf(write.path, write.content, false),
+        path,
+        sizeBytes: size,
+        format: fileFormatOf(path),
+        columns: tableColumnsOf(path, content, false),
+        origin: { by: "thread", threadId: owner.threadId, hash },
     };
 }
 
 /**
- * The notice that each session write reaches: it upserts the row of the file in the artifact ledger, with the owner of
- * the write, then the row of the file in the file index of the project, then it calls the notice of the host when one
- * is bound. A failed upsert or index write goes to the log and the next record still lands, because the ledger, the
- * index, and the copy of the host are independent records of one write. A write never changes the ledger row or the
- * index row of a file of a run.
+ * The notice that each session write reaches: it writes the item of the file, then it calls the notice of the host when
+ * one is bound. A failed item goes to the log, and the host still gets the file. A write never changes the item of a file
+ * of a run.
  */
-export function withSessionLedger(deps: SessionLedgerDeps, host: SyncSessionFile | undefined): SyncSessionFile {
-    const log = deps.logger.named("session-ledger");
-    const notifyHost = (write: SessionFileWrite): ResultAsync<void, NoticeFailure> => (host === undefined ? okAsync(undefined) : host(write));
-    const index = (write: SessionFileWrite): ResultAsync<void, never> =>
-        ResultAsync.fromSafePromise(
-            writeFileIndexRows({ ...deps, logger: log }, analysisIndexOwner(write.session.scope), write.session, [sessionFileRow(write)], {
-                keepRunRows: true,
-            }),
-        ).map(() => undefined);
+export function withSessionItems({ pool, logger }: SessionItemDeps, host: SyncSessionFile | undefined): SyncSessionFile {
+    const log = logger.named("session-files");
     return (write) => {
-        const { analysisId } = analysisScopeOf(write.session.scope);
-        return upsertSessionArtifact(deps.pool, {
-            analysisId,
-            path: write.path,
-            hash: write.hash,
-            size: write.size,
-            owner: write.owner,
-        })
+        const owner = analysisOwnerOf(write.session.scope);
+        return upsertSessionItem(pool, owner, sessionItem(write))
             .orElse((error) => {
-                log.error("the ledger row of a session file did not land", {
-                    analysisId,
-                    path: write.path,
-                    ...log.errorFields(error.cause),
-                });
+                log.error("the item of a session file did not land", { analysisId: owner.analysisId, path: write.path, ...log.errorFields(error.cause) });
                 return okAsync(undefined);
             })
-            .andThen(() => index(write))
-            .andThen(() => notifyHost(write));
+            .andThen((): ResultAsync<void, NoticeFailure> => (host === undefined ? okAsync(undefined) : host(write)));
     };
 }
 

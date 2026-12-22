@@ -328,6 +328,7 @@ function usageStepInput(): SandboxStepInput {
         analysisId: ANALYSIS_ID,
         runId: USAGE_RUN_ID,
         stepId: USAGE_STEP_ID,
+        title: "The step",
         agentId: USAGE_AGENT_ID,
         dependsOn: [],
         level: 0,

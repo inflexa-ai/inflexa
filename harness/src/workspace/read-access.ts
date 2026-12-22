@@ -47,6 +47,7 @@ import {
     cleanDisplayName,
     MAX_ASKED_ANALYSES,
     resolveProjectViewOf,
+    type OutputFolder,
     type ProjectView,
     type ProjectViewFailure,
     type ResolveProjectView,
@@ -66,6 +67,8 @@ export type ReadTarget = {
     readonly canonical: string;
     /** Present for a path under the root of another analysis. */
     readonly fromAnalysis?: FromAnalysis;
+    /** The place of the outputs of that other analysis. Absent when no index root holds them. */
+    readonly output?: OutputFolder;
 };
 
 /** Only this module can make a value with this key, thus each readable file went through a decision. */
@@ -341,7 +344,8 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
                 }
                 if (sibling === undefined) return ok(refuse(session, path, parsed.id, "not_in_view"));
                 const marker = { analysisId: sibling.analysisId, name: cleanDisplayName(sibling.name) };
-                return ok(targetOf(session, path, { kind: "sibling", analysisId: sibling.analysisId }, relative, `/${sibling.analysisId}`, marker));
+                const target = targetOf(session, path, { kind: "sibling", analysisId: sibling.analysisId }, relative, `/${sibling.analysisId}`);
+                return ok(target.kind === "ok" ? { ...target, fromAnalysis: marker, output: sibling.output ?? undefined } : target);
             }
             default: {
                 const exhaustive: never = parsed;
@@ -350,18 +354,10 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
         }
     }
 
-    function targetOf(
-        session: AgentSession,
-        path: string,
-        root: ReadRoot,
-        relative: string,
-        canonicalRoot: string,
-        fromAnalysis?: FromAnalysis,
-    ): ReadTarget | typeof OUT_OF_SCOPE {
+    function targetOf(session: AgentSession, path: string, root: ReadRoot, relative: string, canonicalRoot: string): ReadTarget | typeof OUT_OF_SCOPE {
         if (isPrivate(relative)) return refuse(session, path, canonicalRoot, "private");
         const canonical = relative === "" ? canonicalRoot : `${canonicalRoot}/${relative}`;
-        const target: ReadTarget = { kind: "ok", root, relative, canonical };
-        return fromAnalysis === undefined ? target : { ...target, fromAnalysis };
+        return { kind: "ok", root, relative, canonical };
     }
 
     /** Decide some paths with one view for each page of the analyses that they name. */

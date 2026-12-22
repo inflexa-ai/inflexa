@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { errAsync } from "neverthrow";
 import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
@@ -19,12 +20,14 @@ import { textOf } from "../../lib/unknown-text.js";
 import { ProvenanceCollector } from "../../provenance/collector.js";
 import { feedExecFrame } from "../../provenance/exec-frame.js";
 import { writeDownloads, type DownloadRow } from "../../state/downloads.js";
-import { clearIndexRootFileHashes, writeIndexRootFiles } from "../../state/index-root-files.js";
+import { ensureIndexRootRow } from "../../state/index-root-profiles.js";
+import { upsertListedItems, type ListedItem } from "../../state/items.js";
 import { insertStepExecution } from "../../state/step-executions.js";
 import type { ProjectView } from "../../workspace/project-view.js";
-import { createReadAccess } from "../../workspace/read-access.js";
+import type { HostFiles } from "../../workspace/host-files.js";
+import { createReadAccess, type ReadAccess } from "../../workspace/read-access.js";
 import { reconcileManifestWithDisk } from "../reconcile-manifest.js";
-import { diskReads } from "../../workspace/__fixtures__/read-access.js";
+import { memoryHost, type HostCalls } from "../../workspace/__fixtures__/read-access.js";
 
 const RUN = "run-001";
 const STEP = "de";
@@ -44,27 +47,53 @@ const rootOf = (id: string): string => join(base, "analyses", id);
 
 const view: ProjectView = {
     project: { indexRoots: [{ indexRootId: "s1", name: "Raw", root: { hostPath: "/unused" } }] },
-    siblings: [{ analysisId: "B", name: "Cohort B" }],
+    output: null,
+    siblings: [{ analysisId: "B", name: "Cohort B", output: null }],
 };
 
 /** The calls of the view port since the last reconcile started. */
 let portCalls = 0;
 
-/** The view of the step at its start, from the port of a read access, the same as the step body. */
-async function startView(portView: ProjectView): Promise<ProjectView> {
-    const access = createReadAccess(
-        diskReads({
-            resolveWorkspaceRoot: (id) => Promise.resolve(rootOf(id)),
-            resolveProjectView: () => {
-                portCalls++;
-                return Promise.resolve(portView);
-            },
-        }),
-    );
-    return (await access.view(session))._unsafeUnwrap();
+/** The project files that the host holds, by path, each with its version. No byte of them is read. */
+type Held = Readonly<Record<string, string>>;
+
+function accessOver(held: Held, portView: ProjectView, host: Partial<HostFiles> = {}): { readonly access: ReadAccess; readonly calls: HostCalls } {
+    const memory = memoryHost(Object.fromEntries(Object.keys(held).map((path) => [path, ""])), held);
+    const resolveProjectView = (): Promise<ProjectView> => {
+        portCalls++;
+        return Promise.resolve(portView);
+    };
+    return { access: createReadAccess({ files: { ...memory.host, ...host }, resolveProjectView }), calls: memory.calls };
 }
 
-const hex = (n: number): string => n.toString(16).padStart(64, "0");
+const file = (path: string, version: string, sizeBytes: number): ListedItem => ({
+    kind: "file",
+    path,
+    version,
+    sizeBytes,
+    format: null,
+    columns: null,
+    modifiedAt: "2026-01-01T00:00:00.000Z",
+});
+
+const dataset = (kind: "zarr" | "10x" | "indexed", path: string, version: string, sizeBytes: number, members: number): ListedItem => ({
+    ...file(path, version, sizeBytes),
+    kind: "dataset",
+    dataset: kind,
+    members,
+});
+
+async function listed(indexRootId: string, items: readonly ListedItem[]): Promise<void> {
+    (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
+    (await upsertListedItems(pool, { kind: "index_root", indexRootId }, items))._unsafeUnwrap();
+}
+
+/** Start a step. Its start has the resolution of a millisecond, thus the writes around it wait for the next one. */
+async function startStep(stepId: string): Promise<void> {
+    await Bun.sleep(5);
+    (await insertStepExecution(pool, { runId: RUN, stepId, analysisId: "A", wave: 0, agentId: "step-agent" }))._unsafeUnwrap();
+    await Bun.sleep(5);
+}
 
 beforeAll(async () => {
     ({ pool, drop } = await withSchema("reconcile_beyond"));
@@ -77,10 +106,24 @@ afterAll(async () => {
     await rm(base, { recursive: true, force: true });
 });
 
-/** Feed one exec that read `reads`, and reconcile the step with `startedAtFsMs`. */
-async function reconcileReads(reads: readonly string[], startedAtFsMs: number, stepId = STEP, portView: ProjectView = view) {
+type Reads = {
+    readonly startedAtFsMs?: number;
+    readonly stepId?: string;
+    readonly portView?: ProjectView;
+    readonly held?: Held;
+    readonly host?: Partial<HostFiles>;
+    /** The project files that a read tool read whole, with the hash of their bytes. */
+    readonly toolReads?: readonly string[];
+};
+
+/** Feed one exec that read `reads`, and reconcile the step. */
+async function reconcileReads(
+    reads: readonly string[],
+    { startedAtFsMs = Date.now(), stepId = STEP, portView = view, held = {}, host, toolReads = [] }: Reads = {},
+) {
     const logger = createCapturingLogger();
     const collector = new ProvenanceCollector({ stepId, runId: RUN });
+    for (const path of toolReads) collector.trackInputAccess("/A", path, { hash: `sha256:${"a".repeat(64)}`, size: 1 });
     feedExecFrame({
         collector,
         mountRoot: "/A",
@@ -89,7 +132,8 @@ async function reconcileReads(reads: readonly string[], startedAtFsMs: number, s
         durationMs: 1,
         provenance: { disabled: false, reads: reads.map((path) => ({ path, layers: ["python"] })), writes: [], deletes: [] },
     });
-    const resolved = await startView(portView);
+    const { access, calls } = accessOver(held, portView, host);
+    const resolved = (await access.view(session))._unsafeUnwrap();
     portCalls = 0;
     await reconcileManifestWithDisk({
         workspaceRoot: rootOf("A"),
@@ -99,38 +143,26 @@ async function reconcileReads(reads: readonly string[], startedAtFsMs: number, s
         agentId: "step-agent",
         manifest: [],
         collector,
-        beyond: { pool, view: resolved, resolveWorkspaceRoot: (id) => Promise.resolve(rootOf(id)), startedAtFsMs },
+        beyond: { pool, view: resolved, readAccess: access, session, resolveWorkspaceRoot: (id) => Promise.resolve(rootOf(id)), startedAtFsMs },
         logger,
     });
-    return { inputs: collector.getTrackedInputs(), logger };
+    const dropped = logger.records
+        .filter((record) => record.fields.dropSite !== undefined)
+        .map((record) => `${textOf(record.fields.dropSite)} ${textOf(record.fields.path)}`);
+    return { inputs: collector.getTrackedInputs(), dropped, calls };
 }
 
 describe("the reconcile of a project read", () => {
-    it("takes the hash and the size of the staging record from before the start, reads no byte, and drops each other read", async () => {
-        // No file exists at any of the paths: a hash can come only from the records.
-        (
-            await writeIndexRootFiles(pool, "s1", [
-                { path: "raw/a.fastq", versionTag: "v1", sizeBytes: 10_000_000_000, sha256: hex(1) },
-                { path: "raw/in-flight.fastq", versionTag: "v1", sizeBytes: 5, sha256: hex(2) },
-                { path: "raw/again.fastq", versionTag: "v1", sizeBytes: 5, sha256: hex(3) },
-            ])
-        )._unsafeUnwrap();
-        (await clearIndexRootFileHashes(pool, "s1", ["raw/in-flight.fastq"]))._unsafeUnwrap();
-        // The start of the step has the resolution of a millisecond, thus the writes around it wait for the next one.
-        await Bun.sleep(5);
-        (await insertStepExecution(pool, { runId: RUN, stepId: STEP, analysisId: "A", wave: 0, agentId: "step-agent" }))._unsafeUnwrap();
-        await Bun.sleep(5);
-        (await writeIndexRootFiles(pool, "s1", [{ path: "raw/again.fastq", versionTag: "v2", sizeBytes: 6, sha256: hex(4) }]))._unsafeUnwrap();
+    it("names the version and the size of the item, and reads no byte of the file", async () => {
+        await listed("s1", [file("raw/a.fastq", "v7", 10_000_000_000)]);
+        await startStep(STEP);
 
-        const { inputs, logger } = await reconcileReads(
-            ["/project/s1/raw/a.fastq", "/project/s1/raw/in-flight.fastq", "/project/s1/raw/again.fastq", "/project/s1/raw/none.fastq"],
-            Date.now(),
-        );
+        const { inputs, calls } = await reconcileReads(["/project/s1/raw/a.fastq"], { held: { "raw/a.fastq": "v7" } });
 
         expect(inputs).toEqual([
             {
                 path: "/project/s1/raw/a.fastq",
-                hash: `sha256:${hex(1)}`,
+                hash: "version:v7",
                 size: 10_000_000_000,
                 source: "project",
                 stepId: undefined,
@@ -138,61 +170,122 @@ describe("the reconcile of a project read", () => {
                 fileId: undefined,
             },
         ]);
-        const dropped = logger.records.filter((record) => record.fields.dropSite === "project-record").map((record) => textOf(record.fields.path));
-        expect(dropped.sort()).toEqual(["/project/s1/raw/again.fastq", "/project/s1/raw/in-flight.fastq", "/project/s1/raw/none.fastq"]);
+        expect(calls).toEqual({ lists: ["raw"], ranges: [] });
     });
 
-    it("gives no edge for a read of a source that the view does not hold, also when the source has a staging record", async () => {
-        (await writeIndexRootFiles(pool, "s2", [{ path: "raw/b.fastq", versionTag: "v1", sizeBytes: 7, sha256: hex(5) }]))._unsafeUnwrap();
-        await Bun.sleep(5);
-        (await insertStepExecution(pool, { runId: RUN, stepId: "qc", analysisId: "A", wave: 0, agentId: "step-agent" }))._unsafeUnwrap();
+    it("names the same version for a file that a read tool read whole", async () => {
+        await listed("s1", [file("raw/tool.csv", "v1", 4)]);
+        await startStep("tool");
 
-        const { inputs, logger } = await reconcileReads(["/project/s2/raw/b.fastq"], Date.now(), "qc");
+        const { inputs } = await reconcileReads([], { stepId: "tool", held: { "raw/tool.csv": "v1" }, toolReads: ["/project/s1/raw/tool.csv"] });
+
+        expect(inputs.map(({ hash, size }) => ({ hash, size }))).toEqual([{ hash: "version:v1", size: 4 }]);
+    });
+
+    it("drops a file that changed during the step, a file that changed with no trigger, a file that is gone, and a file with no item", async () => {
+        await listed("s1", [file("raw/during.csv", "v1", 5), file("raw/quiet.csv", "v1", 5), file("raw/gone.csv", "v1", 5)]);
+        await startStep("changes");
+        await listed("s1", [file("raw/during.csv", "v2", 6)]);
+        const names = ["during", "quiet", "gone", "none"].map((name) => `/project/s1/raw/${name}.csv`);
+
+        const { inputs, dropped } = await reconcileReads(names, {
+            stepId: "changes",
+            held: { "raw/during.csv": "v2", "raw/quiet.csv": "v2", "raw/none.csv": "v1" },
+        });
 
         expect(inputs).toEqual([]);
-        expect(logger.records.filter((record) => record.fields.dropSite === "project-out-of-view").map((record) => textOf(record.fields.path))).toEqual([
-            "/project/s2/raw/b.fastq",
+        expect(dropped).toEqual(names.map((path) => `project-version ${path}`));
+    });
+
+    it("names the version of the dataset for each of its members, and lists no folder", async () => {
+        await listed("s1", [dataset("zarr", "cells", "digest-cells", 900, 4), dataset("indexed", "bam/s.bam", "digest-bam", 70, 2)]);
+        await startStep("datasets");
+        const reads = ["cells/c/0/0", "cells/zarr.json", "bam/s.bam", "bam/s.bam.bai", "bam/s.bai"].map((path) => `/project/s1/${path}`);
+
+        const { inputs, calls } = await reconcileReads(reads, { stepId: "datasets" });
+
+        expect(inputs.map(({ path, hash, size }) => [path, hash, size])).toEqual([
+            [reads[0], "version:digest-cells", 900],
+            [reads[1], "version:digest-cells", 900],
+            [reads[2], "version:digest-bam", 70],
+            [reads[3], "version:digest-bam", 70],
+            [reads[4], "version:digest-bam", 70],
         ]);
+        expect(calls.lists).toEqual([]);
+    });
+
+    it("gives no version of a data file to an index with no item", async () => {
+        await listed("s1", [file("lone/s.bam", "v1", 60)]);
+        await startStep("lone");
+
+        const { dropped } = await reconcileReads(["/project/s1/lone/s.bam.bai"], { stepId: "lone", held: { "lone/s.bam": "v1", "lone/s.bam.bai": "v1" } });
+
+        expect(dropped).toEqual(["project-version /project/s1/lone/s.bam.bai"]);
+    });
+
+    it("gives no edge for a read of a source that the view does not hold, also when the source has an item", async () => {
+        await listed("s2", [file("raw/b.fastq", "v1", 7)]);
+        await startStep("qc");
+
+        const { inputs, dropped } = await reconcileReads(["/project/s2/raw/b.fastq"], { stepId: "qc", held: { "raw/b.fastq": "v1" } });
+
+        expect(inputs).toEqual([]);
+        expect(dropped).toEqual(["project-out-of-view /project/s2/raw/b.fastq"]);
+    });
+
+    it("drops the edges and ends the step when the host gives no listing", async () => {
+        await listed("s1", [file("raw/down.csv", "v1", 5)]);
+        await startStep("down");
+        const list: HostFiles["list"] = () => errAsync({ type: "read_failed", op: "hostFiles.list", cause: new Error("the host is down") });
+
+        const { inputs, dropped } = await reconcileReads(["/project/s1/raw/down.csv"], { stepId: "down", host: { list } });
+
+        expect(inputs).toEqual([]);
+        expect(dropped).toEqual(["project-version /project/s1/raw/down.csv"]);
     });
 });
 
 describe("the reconcile of a read of a downloaded file", () => {
-    const row = (path: string, sha256: string, url: string): DownloadRow => ({
+    const row = (path: string, version: string, sizeBytes: number): DownloadRow => ({
         indexRootId: "s1",
         path,
-        sha256,
-        requestKey: url,
+        version,
+        sizeBytes,
+        requestKey: path,
         requestPath: path,
         requestFiles: 1,
-        source: { kind: "url", url },
+        source: { kind: "url", url: `https://example.org/${path}` },
         analysisId: "B",
     });
 
     it("names the source, also for a file that the step downloaded, and no source for a file that changed after its download", async () => {
-        (
-            await writeIndexRootFiles(pool, "s1", [
-                { path: "web/before.fa", versionTag: "v1", sizeBytes: 11, sha256: hex(11) },
-                { path: "web/edited.fa", versionTag: "v2", sizeBytes: 13, sha256: hex(13) },
-            ])
-        )._unsafeUnwrap();
-        await Bun.sleep(5);
-        (await insertStepExecution(pool, { runId: RUN, stepId: "fetch", analysisId: "A", wave: 0, agentId: "step-agent" }))._unsafeUnwrap();
-        await Bun.sleep(5);
-        (await writeIndexRootFiles(pool, "s1", [{ path: "web/during.fa", versionTag: "v1", sizeBytes: 12, sha256: hex(12) }]))._unsafeUnwrap();
+        await listed("s1", [file("web/before.fa", "v1", 11), file("web/edited.fa", "v2", 13), dataset("10x", "web/tenx", "digest-tenx", 90, 3)]);
+        await startStep("fetch");
         (
             await writeDownloads(pool, [
-                row("web/before.fa", hex(11), "https://example.org/before.fa"),
-                row("web/during.fa", hex(12), "https://example.org/during.fa"),
-                row("web/edited.fa", hex(99), "https://example.org/edited.fa"),
+                row("web/before.fa", "v1", 11),
+                row("web/during.fa", "v1", 12),
+                row("web/edited.fa", "v1", 9),
+                row("web/tenx/matrix.mtx", "v1", 80),
             ])
         )._unsafeUnwrap();
+        const held = { "web/before.fa": "v1", "web/during.fa": "v1", "web/edited.fa": "v2", "web/tenx/matrix.mtx": "v1" };
 
-        const { inputs } = await reconcileReads(["/project/s1/web/before.fa", "/project/s1/web/during.fa", "/project/s1/web/edited.fa"], Date.now(), "fetch");
+        const { inputs } = await reconcileReads(
+            Object.keys(held).map((path) => `/project/s1/${path}`),
+            { stepId: "fetch", held },
+        );
 
         expect(inputs.map(({ path, hash, size, download }) => ({ path, hash, size, download }))).toEqual([
-            { path: "/project/s1/web/before.fa", hash: `sha256:${hex(11)}`, size: 11, download: { kind: "url", url: "https://example.org/before.fa" } },
-            { path: "/project/s1/web/during.fa", hash: `sha256:${hex(12)}`, size: 12, download: { kind: "url", url: "https://example.org/during.fa" } },
-            { path: "/project/s1/web/edited.fa", hash: `sha256:${hex(13)}`, size: 13, download: undefined },
+            { path: "/project/s1/web/before.fa", hash: "version:v1", size: 11, download: { kind: "url", url: "https://example.org/web/before.fa" } },
+            { path: "/project/s1/web/during.fa", hash: "version:v1", size: 12, download: { kind: "url", url: "https://example.org/web/during.fa" } },
+            { path: "/project/s1/web/edited.fa", hash: "version:v2", size: 13, download: undefined },
+            {
+                path: "/project/s1/web/tenx/matrix.mtx",
+                hash: "version:digest-tenx",
+                size: 90,
+                download: { kind: "url", url: "https://example.org/web/tenx/matrix.mtx" },
+            },
         ]);
     });
 });
@@ -205,7 +298,7 @@ describe("the reconcile of a read of another analysis", () => {
         await Bun.sleep(20);
         const start = await fileSystemNowMs(join(rootOf("A"), ".sandbox"));
 
-        const { inputs } = await reconcileReads(["/B/runs/r1/qc/work/output/qc.csv"], start);
+        const { inputs } = await reconcileReads(["/B/runs/r1/qc/work/output/qc.csv"], { startedAtFsMs: start });
 
         expect(inputs).toEqual([
             {
@@ -235,62 +328,47 @@ describe("the reconcile of a read of another analysis", () => {
         await utimes(join(dir, "set-back.csv"), new Date(start - 60_000), new Date(start - 60_000));
 
         const reads = ["gone.csv", "changed.csv", "set-back.csv", "pipe"].map((name) => `/B/conversation-sessions/t1/${name}`);
-        const { inputs, logger } = await reconcileReads(reads, start);
+        const { inputs, dropped } = await reconcileReads(reads, { startedAtFsMs: start });
 
         expect(inputs).toEqual([]);
-        const sites = Object.fromEntries(
-            logger.records
-                .filter((record) => record.fields.dropSite !== undefined)
-                .map((record) => [textOf(record.fields.path), textOf(record.fields.dropSite)]),
-        );
-        expect(sites).toEqual({
-            [reads[0] ?? ""]: "other-analysis-unread",
-            [reads[1] ?? ""]: "other-analysis-changed",
-            [reads[2] ?? ""]: "other-analysis-changed",
-            [reads[3] ?? ""]: "other-analysis-unread",
-        });
+        const sites = ["other-analysis-unread", "other-analysis-changed", "other-analysis-changed", "other-analysis-unread"];
+        expect(dropped).toEqual(reads.map((path, index) => `${sites[index] ?? ""} ${path}`));
     });
 
-    it("attests the reads of other analyses and of the project with no call of the view port", async () => {
+    it("attests the reads of other analyses and of the project with one call of the view port", async () => {
         const dir = join(rootOf("B"), "runs", "r2", "qc", "work", "output");
         await mkdir(dir, { recursive: true });
         const names = ["a.csv", "b.csv", "c.csv"];
         for (const name of names) await writeFile(join(dir, name), `${name}\n`);
         await Bun.sleep(20);
-        (await writeIndexRootFiles(pool, "s1", [{ path: "raw/view.fastq", versionTag: "v1", sizeBytes: 3, sha256: hex(6) }]))._unsafeUnwrap();
-        await Bun.sleep(5);
-        (await insertStepExecution(pool, { runId: RUN, stepId: "view", analysisId: "A", wave: 0, agentId: "step-agent" }))._unsafeUnwrap();
+        await listed("s1", [file("raw/view.fastq", "v1", 3)]);
+        await startStep("view");
         const start = await fileSystemNowMs(join(rootOf("A"), ".sandbox"));
         const reads = [...names.map((name) => `/B/runs/r2/qc/work/output/${name}`), "/project/s1/raw/view.fastq"];
 
-        const { inputs } = await reconcileReads(reads, start, "view");
+        const { inputs } = await reconcileReads(reads, { startedAtFsMs: start, stepId: "view", held: { "raw/view.fastq": "v1" } });
 
         expect(inputs.map((input) => input.path).sort()).toEqual([...reads].sort());
-        expect(portCalls).toBe(0);
+        expect(portCalls).toBe(1);
     });
 
-    it("gives no edge for a read of an analysis that the start view does not list, also when the readable set is `all`", async () => {
+    it("gives no edge for a read of an analysis that the start view does not list", async () => {
         const file = join(rootOf("D"), "runs", "r1", "qc", "work", "output", "qc.csv");
         await mkdir(join(file, ".."), { recursive: true });
         await writeFile(file, "gene,count\nTP53,1\n");
         await Bun.sleep(20);
         const start = await fileSystemNowMs(join(rootOf("A"), ".sandbox"));
 
-        const { inputs, logger } = await reconcileReads(["/D/runs/r1/qc/work/output/qc.csv"], start, STEP, { ...view });
+        const { inputs, dropped } = await reconcileReads(["/D/runs/r1/qc/work/output/qc.csv"], { startedAtFsMs: start });
 
         expect(inputs).toEqual([]);
-        expect(logger.records.filter((record) => record.fields.dropSite === "other-analysis-unread").map((record) => textOf(record.fields.path))).toEqual([
-            "/D/runs/r1/qc/work/output/qc.csv",
-        ]);
+        expect(dropped).toEqual(["other-analysis-unread /D/runs/r1/qc/work/output/qc.csv"]);
     });
 
     it("gives no edge for a read under a root that the view does not hold", async () => {
-        const { inputs, logger } = await reconcileReads(["/tmp/scratch.csv", "/C/runs/r1/qc/work/output/qc.csv"], Date.now());
+        const { inputs, dropped } = await reconcileReads(["/tmp/scratch.csv", "/C/runs/r1/qc/work/output/qc.csv"]);
 
         expect(inputs).toEqual([]);
-        expect(logger.records.filter((record) => record.fields.dropSite === "other-analysis-unread").map((record) => textOf(record.fields.path))).toEqual([
-            "/tmp/scratch.csv",
-            "/C/runs/r1/qc/work/output/qc.csv",
-        ]);
+        expect(dropped).toEqual(["other-analysis-unread /tmp/scratch.csv", "other-analysis-unread /C/runs/r1/qc/work/output/qc.csv"]);
     });
 });

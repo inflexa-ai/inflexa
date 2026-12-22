@@ -21,7 +21,7 @@ import type { ReportSnapshot } from "../../../report-model/reference-resolver.js
 import { createCapturingLogger } from "../../../__tests__/setup/logger.js";
 import { withSchema } from "../../../__tests__/setup/postgres.js";
 import { upsertAnalysis } from "../../../state/analyses.js";
-import { upsertSessionArtifact } from "../../../state/artifacts.js";
+import { seedSessionItem } from "../../../state/__fixtures__/items.js";
 import type { DerivationRecord } from "../../../state/report-session-state.js";
 import { createReportVersionStore, type ReportVersionStore } from "../../../state/report-versions.js";
 import { reportSessionDerivedDir } from "../../../workspace/paths.js";
@@ -137,16 +137,14 @@ async function stageFile(root: string, path: string): Promise<string> {
     return absolute;
 }
 
-/** Register a file of the session in the ledger, the same as a write of the session does. */
+/** Write the item of a file of the session, the same as a write of the session does. */
 async function registerSessionFile(pool: Pool, threadId: string, path: string): Promise<void> {
-    (await upsertSessionArtifact(pool, { analysisId: ANALYSIS_ID, path, hash: DERIVED_HASH, size: 1, owner: { kind: "thread", threadId } }))._unsafeUnwrap();
+    await seedSessionItem(pool, ANALYSIS_ID, path, threadId, DERIVED_HASH);
 }
 
-/** The paths of the session rows of a thread, in path order. */
-async function sessionLedgerPaths(pool: Pool, threadId: string): Promise<string[]> {
-    const { rows } = await pool.query<{ path: string }>("SELECT path FROM cortex_artifacts WHERE owner_kind = 'thread' AND owner_id = $1 ORDER BY path", [
-        threadId,
-    ]);
+/** The paths of the items of a thread, in path order. */
+async function sessionItemPaths(pool: Pool, threadId: string): Promise<string[]> {
+    const { rows } = await pool.query<{ path: string }>("SELECT path FROM cortex_items WHERE thread_id = $1 ORDER BY path", [threadId]);
     return rows.map((row) => row.path);
 }
 
@@ -464,7 +462,7 @@ describe("createRecordVersionTool", () => {
             expect(existsSync(usedFile)).toBe(true);
             expect(existsSync(unusedFile)).toBe(false);
             // The ledger row goes with the file, also for a file that a prune before already removed.
-            expect(await sessionLedgerPaths(pool, threadId)).toEqual([used]);
+            expect(await sessionItemPaths(pool, threadId)).toEqual([used]);
             // The records are append-only. The bytes are reproducible from the script and the sources, thus
             // the prune touches no record.
             expect(records.map((record) => record.outputPath)).toEqual([used, unused, absent]);
@@ -512,7 +510,7 @@ describe("createRecordVersionTool", () => {
             expect((await store.getThreadVersion(threadId))._unsafeUnwrap()).not.toBeNull();
             expect(warns).toContain("an unused derivation did not go");
             // The file stays on disk, thus its ledger row stays too.
-            expect(await sessionLedgerPaths(pool, threadId)).toEqual([unused]);
+            expect(await sessionItemPaths(pool, threadId)).toEqual([unused]);
         });
 
         it("keeps the version and logs when the delete of the ledger rows fails", async () => {
@@ -523,9 +521,9 @@ describe("createRecordVersionTool", () => {
             const unusedFile = await stageFile(root, unused);
             await registerSessionFile(pool, threadId, unused);
             await pool.query(
-                `CREATE FUNCTION refuse_ledger_delete() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'simulated ledger failure'; END; $$ LANGUAGE plpgsql`,
+                `CREATE FUNCTION refuse_item_delete() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'simulated ledger failure'; END; $$ LANGUAGE plpgsql`,
             );
-            await pool.query("CREATE TRIGGER refuse_ledger_delete_trg BEFORE DELETE ON cortex_artifacts FOR EACH ROW EXECUTE FUNCTION refuse_ledger_delete()");
+            await pool.query("CREATE TRIGGER refuse_item_delete_trg BEFORE DELETE ON cortex_items FOR EACH ROW EXECUTE FUNCTION refuse_item_delete()");
 
             try {
                 const doc = metricDoc();
@@ -537,10 +535,10 @@ describe("createRecordVersionTool", () => {
                 expect(result.outcome).toBe("recorded");
                 expect((await store.getThreadVersion(threadId))._unsafeUnwrap()).not.toBeNull();
                 expect(existsSync(unusedFile)).toBe(false);
-                expect(warns).toContain("the ledger rows of the pruned derivations did not go");
+                expect(warns).toContain("the items of the pruned derivations did not go");
             } finally {
-                await pool.query("DROP TRIGGER refuse_ledger_delete_trg ON cortex_artifacts");
-                await pool.query("DROP FUNCTION refuse_ledger_delete()");
+                await pool.query("DROP TRIGGER refuse_item_delete_trg ON cortex_items");
+                await pool.query("DROP FUNCTION refuse_item_delete()");
             }
         });
 

@@ -136,7 +136,7 @@ export function classifyReadPath(relativePath: string, ownStepId: string, ownRun
 }
 
 /**
- * A read under another root keeps its canonical path. A path under `/project` names a staged file of the project. A
+ * A read under another root keeps its canonical path. A path under `/project` names a file of the project. A
  * path under another safe id names a file of another analysis, with its run and its step under `runs/`. The reconcile
  * (`fillInputHashesFromDisk`) owns the outcome of each of them.
  */

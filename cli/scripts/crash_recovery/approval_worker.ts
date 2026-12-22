@@ -2,7 +2,6 @@ import "../../src/extensions/json.ext.ts";
 import {
     createAskGateway,
     createConfiguredAiSdkProvider,
-    createLocalRunAuthorizer,
     createPool,
     fixedTurnAgent,
     initCortexState,
@@ -13,7 +12,6 @@ import {
 } from "@inflexa-ai/harness";
 import { registerChatTurns } from "@inflexa-ai/harness/app/chat-turn-workflow.js";
 import { createNoopLogger } from "@inflexa-ai/harness/lib/console-logger.js";
-import { fileIndexScopeMove } from "@inflexa-ai/harness/tasks/file-index-move.js";
 import { defineTool } from "@inflexa-ai/harness/tools/define-tool.js";
 import { EMPTY_PROJECT_VIEW } from "@inflexa-ai/harness/workspace/project-view.js";
 import { err, ok, okAsync } from "neverthrow";
@@ -112,11 +110,6 @@ const turns = registerChatTurns({
     askGateway,
     askWaitSeconds: args.askWaitSeconds,
     credentialFor: () => Promise.resolve(makeLocalAuth()),
-    moveFileIndexToScope: fileIndexScopeMove({
-        pool,
-        runAuthorizer: createLocalRunAuthorizer(),
-        workflow: () => Promise.reject(new Error("no old file index in approval verification")),
-    }),
 });
 
 await launchDbos({

@@ -51,7 +51,6 @@ export const ArtifactRowSchema = z.object({
     sourceStep: z.string().nullable(),
     sourceRun: z.string().nullable(),
     createdAt: z.string(),
-    unrecoverableAt: z.string().nullable(),
     fileType: z.string().nullable(),
     template: ArtifactTemplateSchema.nullable(),
 });

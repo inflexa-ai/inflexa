@@ -131,7 +131,7 @@ export type RunEngineComposition = {
  * The injected registry emits `prov.command_executed` / `prov.file_written` /
  * `prov.input_used` events, each stamped with the composed `{provider}/{model}` name (never
  * `prov.step_completed` — that comes from the scheduler settlement via the
- * emitter half of the holder — and never a `cortex_artifacts` write: the harness
+ * emitter half of the holder — and never a write of the items: the harness
  * owns that ledger AROUND the seam, and writes the returned external id back onto
  * its own row), so a registered step's outputs land in the analysis's signed
  * tsprov document. It is the SAME stable object the switch re-points on a live

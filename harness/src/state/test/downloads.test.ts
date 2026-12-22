@@ -1,6 +1,6 @@
 /**
- * The download ledger (`cortex_downloads`): the writes, the lookup of a complete request, and the read of the sources,
- * all against the records of the staged files that the rows hang off.
+ * The download ledger (`cortex_downloads`): the writes, the newest complete request of each index root, the rows of a
+ * set of files with their versions, and the life of a row.
  */
 
 import { setTimeout as sleep } from "node:timers/promises";
@@ -12,15 +12,10 @@ import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import type { DownloadSource } from "../../downloads/source.js";
 import { upsertAnalysis } from "../analyses.js";
-import { findDownload, readDownloadSources, writeDownloads, type DownloadRow } from "../downloads.js";
-import {
-    clearIndexRootFileHashes,
-    deleteIndexRootFiles,
-    deleteIndexRootFilesOfIndexRoot,
-    deleteIndexRootFilesOfIndexRoots,
-    INDEX_ROOT_FILE_PAGE_PATHS,
-    writeIndexRootFiles,
-} from "../index-root-files.js";
+import type { Querier } from "../db.js";
+import { deleteDownloads, findDownloads, readDownloadPage, readDownloadSources, writeDownloads, type DownloadRow } from "../downloads.js";
+import { deleteIndexRootProfiles } from "../index-root-profiles.js";
+import { upsertListedItems } from "../items.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -33,32 +28,15 @@ afterEach(async () => {
     await drop();
 });
 
-function hashOf(n: number): string {
-    return n.toString(16).padStart(64, "0");
-}
-
 const URL_SOURCE: DownloadSource = { kind: "url", url: "https://ftp.ensembl.org/pub/x.fa.gz" };
 
-/** Stage each file in its index root, with the hash of the row and a size of 10 bytes. */
-async function stage(rows: readonly DownloadRow[]): Promise<void> {
-    for (const indexRootId of new Set(rows.map((row) => row.indexRootId))) {
-        const files = rows.filter((row) => row.indexRootId === indexRootId);
-        (
-            await writeIndexRootFiles(
-                pool,
-                indexRootId,
-                files.map((row) => ({ path: row.path, versionTag: "v1", sizeBytes: 10, sha256: row.sha256 })),
-            )
-        )._unsafeUnwrap();
-    }
-}
-
-/** The rows of one request in `s1`, one for each path. */
+/** The rows of one request in `s1`, one for each path, at the version `v1`. */
 function request(paths: readonly string[], over: Partial<DownloadRow> = {}): DownloadRow[] {
-    return paths.map((path, i) => ({
+    return paths.map((path) => ({
         indexRootId: "s1",
         path,
-        sha256: hashOf(i + 1),
+        version: "v1",
+        sizeBytes: 10,
         requestKey: "url:x",
         requestPath: "downloads/x",
         requestFiles: paths.length,
@@ -68,8 +46,7 @@ function request(paths: readonly string[], over: Partial<DownloadRow> = {}): Dow
     }));
 }
 
-async function download(rows: readonly DownloadRow[]): Promise<void> {
-    await stage(rows);
+async function write(rows: readonly DownloadRow[]): Promise<void> {
     (await writeDownloads(pool, rows))._unsafeUnwrap();
 }
 
@@ -78,15 +55,12 @@ async function ledgerPaths(): Promise<string[]> {
     return rows.map((row) => row.path);
 }
 
-async function write(rows: readonly DownloadRow[]): Promise<void> {
-    (await writeDownloads(pool, rows))._unsafeUnwrap();
-}
-
-async function removeRecord(path: string): Promise<void> {
-    (await deleteIndexRootFiles(pool, "s1", [path]))._unsafeUnwrap();
-}
-
 const PATHS = ["downloads/x/a.csv", "downloads/x/b.csv", "downloads/x/c.csv"] as const;
+
+/** The newest complete request of `s1` for the key of {@link request}. */
+async function found(indexRootIds: readonly string[] = ["s1"]): Promise<Awaited<ReturnType<typeof findDownloads>>> {
+    return findDownloads(pool, indexRootIds, "url:x");
+}
 
 const GATE_KEY = 918_273;
 
@@ -139,14 +113,6 @@ async function gateDeletes(): Promise<{ blocked: (count: number) => Promise<void
     };
 }
 
-/**
- * Stage the files one at a time, in the reverse of the path order, thus a scan of the table gives them in the other
- * order than the key does.
- */
-async function stageReversed(rows: readonly DownloadRow[]): Promise<void> {
-    for (const row of [...rows].reverse()) await stage([row]);
-}
-
 describe("the round trip of a source", () => {
     it.each<[string, DownloadSource]>([
         ["a URL", URL_SOURCE],
@@ -154,185 +120,234 @@ describe("the round trip of a source", () => {
         ["a repository", { kind: "repository", host: "github.com", repository: "acme/tools", commit: "0".repeat(40), path: "rnaseq/a.R" }],
         ["a dataset", { kind: "dataset", name: "msigdb-hallmark-human", version: "2026.1", url: "https://example.org/h.gmt" }],
     ])("gives %s as it was written", async (_name, source) => {
-        await download(request(["downloads/x/a.csv"], { source }));
+        await write(request(["downloads/x/a.csv"], { source }));
 
         const read = (await readDownloadSources(pool, [{ indexRootId: "s1", path: "downloads/x/a.csv" }]))._unsafeUnwrap();
 
         const downloadedAt = read[0]?.downloadedAt ?? "";
-        expect(read).toEqual([{ indexRootId: "s1", path: "downloads/x/a.csv", sha256: hashOf(1), sizeBytes: 10, source, downloadedAt }]);
+        expect(read).toEqual([{ indexRootId: "s1", path: "downloads/x/a.csv", version: "v1", sizeBytes: 10, source, downloadedAt }]);
         expect(Date.parse(downloadedAt)).not.toBeNaN();
     });
 
-    it("reads the files of different index roots, and leaves out a file with no row", async () => {
-        await download(request(["a.csv"]));
-        await download(request(["a.csv"], { indexRootId: "s2", requestKey: "url:y" }));
+    it("gives no row for a file that the ledger does not have, also for the path of a row in another index root", async () => {
+        await write(request(["a.csv"]));
 
-        const read = (
-            await readDownloadSources(pool, [
-                { indexRootId: "s1", path: "a.csv" },
-                { indexRootId: "s2", path: "a.csv" },
-                { indexRootId: "s2", path: "a.csv" },
-                { indexRootId: "s1", path: "mine.csv" },
-            ])
-        )._unsafeUnwrap();
+        const read = await readDownloadSources(pool, [
+            { indexRootId: "s1", path: "a.csv" },
+            { indexRootId: "s1", path: "mine.csv" },
+            { indexRootId: "s2", path: "a.csv" },
+        ]);
 
-        expect(read.map((file) => `${file.indexRootId}/${file.path}`).sort()).toEqual(["s1/a.csv", "s2/a.csv"]);
+        expect(read._unsafeUnwrap().map((file) => `${file.indexRootId}/${file.path}`)).toEqual(["s1/a.csv"]);
     });
 
-    it("reads in one statement for each page", async () => {
-        const counted = countingQuerier(pool);
-        const keys = Array.from({ length: INDEX_ROOT_FILE_PAGE_PATHS + 1 }, (_, i) => ({ indexRootId: "s1", path: `f${i}` }));
+    it("gives the row with its own version and size when the file has another version now", async () => {
+        await write(request(["a.csv"]));
+        // The file has the version `v2` now. The read takes no version, thus the caller sees that the two differ.
+        const now = { indexRootId: "s1", path: "a.csv", version: "v2" };
 
-        (await readDownloadSources(counted.querier, keys))._unsafeUnwrap();
+        const read = (await readDownloadSources(pool, [now]))._unsafeUnwrap();
+
+        expect(read.map((file) => [file.path, file.version, file.sizeBytes])).toEqual([["a.csv", "v1", 10]]);
+    });
+
+    it("gives one row for a file that the list names two times", async () => {
+        await write(request(["a.csv"]));
+
+        const read = await readDownloadSources(pool, [
+            { indexRootId: "s1", path: "a.csv" },
+            { indexRootId: "s1", path: "a.csv" },
+        ]);
+
+        expect(read._unsafeUnwrap()).toHaveLength(1);
+    });
+
+    it("reads in one statement for each page of files", async () => {
+        const counted = countingQuerier(pool);
+        const files = Array.from({ length: 1001 }, (_, i) => ({ indexRootId: "s1", path: `f${i}` }));
+
+        (await readDownloadSources(counted.querier, [...files, ...files]))._unsafeUnwrap();
 
         expect(counted.calls()).toBe(2);
     });
 });
 
 describe("a complete request", () => {
-    it("gives its count, its bytes, and its first paths in the order of the key", async () => {
-        await download(request([...PATHS].reverse()));
+    it("gives each file with its version and its size, in the order of the paths", async () => {
+        await write(request([...PATHS].reverse()));
 
-        const found = (await findDownload(pool, ["s1"], "url:x", 2))._unsafeUnwrap();
-
-        expect(found).toEqual({ indexRootId: "s1", requestPath: "downloads/x", files: 3, bytes: 30, paths: PATHS.slice(0, 2) });
+        expect((await found())._unsafeUnwrap()).toEqual([
+            { indexRootId: "s1", requestPath: "downloads/x", files: PATHS.map((path) => ({ path, version: "v1", sizeBytes: 10 })) },
+        ]);
     });
 
     it("is not found for another key, or in an index root outside the list", async () => {
-        await download(request(PATHS));
+        await write(request(PATHS));
 
-        expect((await findDownload(pool, ["s1"], "url:other", 10))._unsafeUnwrap()).toBeNull();
-        expect((await findDownload(pool, ["s2"], "url:x", 10))._unsafeUnwrap()).toBeNull();
-        expect((await findDownload(pool, [], "url:x", 10))._unsafeUnwrap()).toBeNull();
+        expect((await findDownloads(pool, ["s1"], "url:other"))._unsafeUnwrap()).toEqual([]);
+        expect((await found(["s2"]))._unsafeUnwrap()).toEqual([]);
+        expect((await found([]))._unsafeUnwrap()).toEqual([]);
     });
 
-    it("is not complete when a file of it was deleted", async () => {
-        await download(request(PATHS));
-        (await deleteIndexRootFiles(pool, "s1", [PATHS[1]]))._unsafeUnwrap();
+    it("is not complete when a row of it went", async () => {
+        await write(request(PATHS));
 
-        expect((await findDownload(pool, ["s1"], "url:x", 10))._unsafeUnwrap()).toBeNull();
+        expect((await deleteDownloads(pool, "s1", [PATHS[1]], "infinity"))._unsafeUnwrap()).toBe(1);
+
+        expect((await found())._unsafeUnwrap()).toEqual([]);
     });
 
-    it("is not complete when the hash of a file changed or went, and that file has no source", async () => {
-        await download(request(PATHS));
-        const [first, second] = PATHS;
-        (await writeIndexRootFiles(pool, "s1", [{ path: first, versionTag: "v2", sizeBytes: 10, sha256: hashOf(99) }]))._unsafeUnwrap();
+    it("is not given in part when a row of it goes between the choice and the read of its files", async () => {
+        await write(request(PATHS));
+        let calls = 0;
+        // Each statement goes to the pool. After the first one, a row of the chosen request goes.
+        const deleting: Querier = {
+            query: async (...args) => {
+                const answer = await pool.query(...args);
+                calls += 1;
+                if (calls === 1) await pool.query("DELETE FROM cortex_downloads WHERE path = $1", [PATHS[1]]);
+                return answer;
+            },
+        };
 
-        expect((await findDownload(pool, ["s1"], "url:x", 10))._unsafeUnwrap()).toBeNull();
-        expect((await readDownloadSources(pool, [{ indexRootId: "s1", path: first }]))._unsafeUnwrap()).toEqual([]);
-
-        (await writeIndexRootFiles(pool, "s1", [{ path: first, versionTag: "v1", sizeBytes: 10, sha256: hashOf(1) }]))._unsafeUnwrap();
-        (await clearIndexRootFileHashes(pool, "s1", [second]))._unsafeUnwrap();
-
-        expect((await findDownload(pool, ["s1"], "url:x", 10))._unsafeUnwrap()).toBeNull();
+        expect((await findDownloads(deleting, ["s1"], "url:x"))._unsafeUnwrap()).toEqual([]);
     });
 
-    it("is the one of the first index root of the list", async () => {
-        await download(request(PATHS));
-        await download(request(PATHS, { indexRootId: "s2" }));
+    it("is one of each index root, in the order of the list", async () => {
+        await write(request(PATHS));
+        await write(request(PATHS, { indexRootId: "s2" }));
 
-        expect((await findDownload(pool, ["s2", "s1"], "url:x", 1))._unsafeUnwrap()?.indexRootId).toBe("s2");
-        expect((await findDownload(pool, ["s1", "s2"], "url:x", 1))._unsafeUnwrap()?.indexRootId).toBe("s1");
+        expect((await found(["s2", "s1"]))._unsafeUnwrap().map((download) => download.indexRootId)).toEqual(["s2", "s1"]);
+        expect((await found(["s1", "s2"]))._unsafeUnwrap().map((download) => download.indexRootId)).toEqual(["s1", "s2"]);
     });
 
-    it("is found beside an earlier download of the same request to another folder", async () => {
-        await download(request(["old/a.csv", "old/b.csv"], { requestPath: "old" }));
-        await download(request(["new/a.csv", "new/b.csv"], { requestPath: "new" }));
+    it("is the newest complete one of an index root", async () => {
+        await write(request(["old/a.csv", "old/b.csv"], { requestPath: "old" }));
+        await write(request(["new/a.csv", "new/b.csv"], { requestPath: "new" }));
 
-        const found = (await findDownload(pool, ["s1"], "url:x", 10))._unsafeUnwrap();
-
-        expect(found).toMatchObject({ requestPath: "new", files: 2 });
+        expect((await found())._unsafeUnwrap().map((download) => download.requestPath)).toEqual(["new"]);
     });
 
-    it("takes a request key that is longer than a btree entry", async () => {
+    it("pages the files of a large request, and takes a request key that is longer than a btree entry", async () => {
         // Random text, because a btree compresses a repeated one and then takes it.
         const requestKey = Array.from({ length: 400 }, () => crypto.randomUUID()).join(" ");
-        await download(request(["a.csv"], { requestKey }));
+        const paths = Array.from({ length: 2500 }, (_, i) => `g/f${String(i).padStart(4, "0")}`);
+        await write(request(paths, { requestKey, requestPath: "g" }));
+        const counted = countingQuerier(pool);
 
-        expect((await findDownload(pool, ["s1"], requestKey, 10))._unsafeUnwrap()?.files).toBe(1);
+        const [download] = (await findDownloads(counted.querier, ["s1"], requestKey))._unsafeUnwrap();
+
+        expect(download?.files.length).toBe(2500);
+        expect(download?.files.map((file) => file.path)).toEqual(paths);
+        expect(counted.calls()).toBe(4);
+    });
+
+    it("reads the ledger in pages by the path, for a sync", async () => {
+        const paths = Array.from({ length: 1001 }, (_, i) => `f${String(i).padStart(4, "0")}`);
+        await write(request(paths));
+
+        const first = (await readDownloadPage(pool, "s1", null))._unsafeUnwrap();
+        const second = (await readDownloadPage(pool, "s1", first.at(-1)?.path ?? null))._unsafeUnwrap();
+
+        expect(first.length).toBe(1000);
+        expect(first[0]).toEqual({ path: "f0000", version: "v1" });
+        expect(second).toEqual([{ path: "f1000", version: "v1" }]);
     });
 });
 
 describe("the life of a row", () => {
-    it("goes with the record of its file", async () => {
-        await download(request(PATHS));
-        (await deleteIndexRootFiles(pool, "s1", [PATHS[0]]))._unsafeUnwrap();
+    it("makes the profile row of an index root that has none", async () => {
+        await write(request(PATHS));
 
-        expect(await ledgerPaths()).toEqual(PATHS.slice(1));
+        expect((await pool.query("SELECT index_root_id, status FROM cortex_index_root_profiles")).rows).toEqual([{ index_root_id: "s1", status: "pending" }]);
+    });
 
-        (await deleteIndexRootFilesOfIndexRoot(pool, "s1"))._unsafeUnwrap();
+    it("goes with the profile of its index root", async () => {
+        await write(request(PATHS));
+        await write(request(PATHS, { indexRootId: "s2" }));
 
-        expect(await ledgerPaths()).toEqual([]);
+        (await deleteIndexRootProfiles(pool, ["s1"]))._unsafeUnwrap();
+
+        expect((await pool.query("SELECT DISTINCT index_root_id FROM cortex_downloads")).rows).toEqual([{ index_root_id: "s2" }]);
+    });
+
+    it("has no item as its parent: it stays when a sync records its folder as one dataset", async () => {
+        await write(request(PATHS));
+
+        (
+            await upsertListedItems(pool, { kind: "index_root", indexRootId: "s1" }, [
+                {
+                    path: "downloads/x",
+                    sizeBytes: 30,
+                    format: null,
+                    columns: null,
+                    version: "d",
+                    modifiedAt: "2026-12-01T00:00:00.000Z",
+                    kind: "dataset",
+                    dataset: "10x",
+                    members: 3,
+                },
+            ])
+        )._unsafeUnwrap();
+
+        expect(await ledgerPaths()).toEqual([...PATHS]);
+        expect((await found())._unsafeUnwrap()).toHaveLength(1);
     });
 
     it("stays when the row of the analysis goes", async () => {
         (await upsertAnalysis(pool, "a1", null))._unsafeUnwrap();
-        await download(request(PATHS));
+        await write(request(PATHS));
 
-        const { rowCount } = await pool.query("DELETE FROM cortex_analysis_state WHERE analysis_id = 'a1'");
+        await pool.query("DELETE FROM cortex_analysis_state WHERE analysis_id = 'a1'");
 
-        expect(rowCount).toBe(1);
         expect(await ledgerPaths()).toEqual([...PATHS]);
     });
 
-    it("is not written for a file with no record, and the other rows of the batch go in", async () => {
-        const rows = request(PATHS);
-        await stage(rows.slice(0, 2));
+    it("is not written for a path that breaks the rule, and the other rows of the batch go in", async () => {
+        await write(request([PATHS[0], "../escape"]));
 
-        (await writeDownloads(pool, rows))._unsafeUnwrap();
-
-        expect(await ledgerPaths()).toEqual(PATHS.slice(0, 2));
-        expect((await findDownload(pool, ["s1"], "url:x", 10))._unsafeUnwrap()).toBeNull();
+        expect(await ledgerPaths()).toEqual([PATHS[0]]);
+        expect((await found())._unsafeUnwrap()).toEqual([]);
     });
 
     it("goes when a later download of its request does not name its file", async () => {
         const [first, second, third] = PATHS;
-        await download(request([first, second]));
-        await download(request([first, third]));
+        await write(request([first, second]));
+        await write(request([first, third]));
 
         expect(await ledgerPaths()).toEqual([first, third]);
-        expect((await findDownload(pool, ["s1"], "url:x", 10))._unsafeUnwrap()).toMatchObject({ files: 2, paths: [first, third] });
-
-        (await deleteIndexRootFiles(pool, "s1", [third]))._unsafeUnwrap();
-
-        expect((await findDownload(pool, ["s1"], "url:x", 10))._unsafeUnwrap()).toBeNull();
     });
 
     it("is replaced by a later write of its file, and a batch keeps the last entry of a file", async () => {
-        await download(request(["a.csv"]));
+        await write(request(["a.csv"]));
         const later: DownloadSource = { kind: "url", url: "https://zenodo.org/a.csv" };
-        const [row] = request(["a.csv"], { source: later, requestKey: "url:y", analysisId: "a2" });
+        const [row] = request(["a.csv"], { source: later, requestKey: "url:y", analysisId: "a2", version: "v2" });
         if (row === undefined) throw new Error("the request has one row");
 
-        (await writeDownloads(pool, [{ ...row, requestKey: "url:lost" }, row]))._unsafeUnwrap();
+        await write([{ ...row, requestKey: "url:lost" }, row]);
 
-        const { rows } = await pool.query<{ request_key: string; analysis_id: string; source: DownloadSource }>(
-            "SELECT request_key, analysis_id, source FROM cortex_downloads",
-        );
-        expect(rows).toEqual([{ request_key: "url:y", analysis_id: "a2", source: later }]);
+        const { rows } = await pool.query("SELECT request_key, analysis_id, version, source FROM cortex_downloads");
+        expect(rows).toEqual([{ request_key: "url:y", analysis_id: "a2", version: "v2", source: later }]);
     });
 
     it("keeps the old rows of its request when the insert of a later write fails", async () => {
-        await download(request(PATHS));
+        await write(request(PATHS));
 
         const written = await writeDownloads(
             pool,
-            request(PATHS).map((row) => ({ ...row, sha256: "A".repeat(64) })),
+            request(PATHS).map((row) => ({ ...row, version: "" })),
         );
 
-        expect(written._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", constraint: "cortex_downloads_sha256_check" });
+        expect(written._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", constraint: "cortex_downloads_version_check" });
         expect(await ledgerPaths()).toEqual([...PATHS]);
-        expect((await findDownload(pool, ["s1"], "url:x", 10))._unsafeUnwrap()?.files).toBe(3);
     });
 
     it("holds the rows of exactly one of two writes of a request that overlap", async () => {
         const [first, second, third] = PATHS;
-        const pair = request([first, second]);
-        const single = request([third]);
-        await stage([...pair, ...single]);
+        await write(request([first]));
         const gate = await gateDeletes();
 
-        const writes = Promise.all([write(pair), write(single)]);
+        const writes = Promise.all([write(request([first, second])), write(request([third]))]);
         try {
             await gate.blocked(2);
         } finally {
@@ -342,126 +357,44 @@ describe("the life of a row", () => {
 
         const either: string[][] = [[first, second], [third]];
         expect(either).toContainEqual(await ledgerPaths());
-        expect((await findDownload(pool, ["s1"], "url:x", 10))._unsafeUnwrap()).not.toBeNull();
     });
 
-    it("takes two writes that overlap, each of a file of the request of the other", async () => {
-        const [first, second] = PATHS;
-        await download(request([first], { requestKey: "url:left" }));
-        await download(request([second], { requestKey: "url:right" }));
-        await stage(request([first, second]));
-        const gate = await gateDeletes();
-
-        const writes = Promise.all([
-            write(request([second], { requestKey: "url:left", sha256: hashOf(2) })),
-            write(request([first], { requestKey: "url:right" })),
-        ]);
-        try {
-            await gate.blocked(2);
-        } finally {
-            await gate.open();
-        }
-
-        await writes;
-        expect(await ledgerPaths()).toEqual([first, second]);
-    });
-
-    it("does not deadlock with a delete of the record of a file of its batch", async () => {
-        await download(request(PATHS));
+    it("does not deadlock with a removal of its index root", async () => {
+        await write(request(PATHS));
         const gate = await gateDeletes();
 
         const written = write(request(PATHS));
-        let removal: Promise<void> | undefined;
+        let removal: Promise<unknown> | undefined;
         try {
             await gate.blocked(1);
-            removal = removeRecord(PATHS[0]);
+            removal = (async () => (await deleteIndexRootProfiles(pool, ["s1"]))._unsafeUnwrap())();
             await gate.blocked(2);
         } finally {
             await gate.open();
-        }
-
-        await Promise.all([written, removal]);
-        expect(await ledgerPaths()).toEqual(PATHS.slice(1));
-    });
-
-    it("does not deadlock with a delete of the records of files that only the old request has", async () => {
-        const [first, second, third] = PATHS;
-        await download(request(PATHS));
-        // The row of the first path goes to the end of the ledger, thus the ledger and the key of the records differ in order.
-        await pool.query("WITH gone AS (DELETE FROM cortex_downloads WHERE path = $1 RETURNING *) INSERT INTO cortex_downloads SELECT * FROM gone", [first]);
-        const holder = await begin();
-        await holder.client.query("SELECT 1 FROM cortex_downloads WHERE path = $1 FOR UPDATE", [second]);
-
-        const written = write(request([third], { sha256: hashOf(3) }));
-        let removal: Promise<unknown> | undefined;
-        try {
-            await blockedBehind(holder.pid, 1);
-            removal = (async () => (await deleteIndexRootFiles(pool, "s1", [first, second]))._unsafeUnwrap())();
-            await blockedBehind(holder.pid, 2);
-        } finally {
-            await holder.client.query("ROLLBACK");
-            holder.client.release();
-        }
-
-        await Promise.all([written, removal]);
-        expect(await ledgerPaths()).toEqual([third]);
-    });
-
-    it("does not deadlock with a transaction that deletes such records in more than one statement", async () => {
-        const [first, second, third] = PATHS;
-        await download(request(PATHS));
-        const remover = await begin();
-        let written: Promise<void> | undefined;
-        try {
-            (await deleteIndexRootFiles(remover.client, "s1", [second]))._unsafeUnwrap();
-            written = write(request([third], { sha256: hashOf(3) }));
-            // The handler is set before the await below, or a deadlock that ends the write is an unhandled rejection.
-            written.catch(() => {});
-            await blockedBehind(remover.pid, 1);
-            (await deleteIndexRootFiles(remover.client, "s1", [first]))._unsafeUnwrap();
-            await remover.client.query("COMMIT");
-        } finally {
-            await remover.client.query("ROLLBACK");
-            remover.client.release();
-        }
-
-        await written;
-        expect(await ledgerPaths()).toEqual([third]);
-    });
-
-    it.each<[string, () => PromiseLike<unknown>]>([
-        ["one index root", async () => (await deleteIndexRootFilesOfIndexRoot(pool, "s1"))._unsafeUnwrap()],
-        ["a set of index roots", async () => (await deleteIndexRootFilesOfIndexRoots(pool, ["s1"]))._unsafeUnwrap()],
-    ])("does not deadlock with a delete of each record of %s", async (_name, remove) => {
-        const rows = request(PATHS.slice(0, 2));
-        await stageReversed(rows);
-        const holder = await begin();
-        await holder.client.query("SELECT 1 FROM cortex_index_root_files WHERE path = $1 FOR UPDATE", [PATHS[0]]);
-
-        const written = write(rows);
-        let removal: PromiseLike<unknown> | undefined;
-        try {
-            await blockedBehind(holder.pid, 1);
-            removal = remove();
-            await blockedBehind(holder.pid, 2);
-        } finally {
-            await holder.client.query("ROLLBACK");
-            holder.client.release();
         }
 
         await Promise.all([written, removal]);
         expect(await ledgerPaths()).toEqual([]);
     });
 
-    it("refuses a hash that is not 64 lowercase hex digits", async () => {
-        const rows = request(["a.csv"]);
-        await stage(rows);
+    it("does not deadlock with a delete of a sync of files of its request", async () => {
+        const [first, second, third] = PATHS;
+        await write(request(PATHS));
+        const holder = await begin();
+        await holder.client.query("SELECT 1 FROM cortex_downloads WHERE path = $1 FOR UPDATE", [second]);
 
-        const written = await writeDownloads(
-            pool,
-            rows.map((row) => ({ ...row, sha256: "A".repeat(64) })),
-        );
+        const written = write(request([third]));
+        let removal: Promise<unknown> | undefined;
+        try {
+            await blockedBehind(holder.pid, 1);
+            removal = (async () => (await deleteDownloads(pool, "s1", [first, second], "infinity"))._unsafeUnwrap())();
+            await blockedBehind(holder.pid, 2);
+        } finally {
+            await holder.client.query("COMMIT");
+            holder.client.release();
+        }
 
-        expect(written._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", constraint: "cortex_downloads_sha256_check" });
+        await Promise.all([written, removal]);
+        expect(await ledgerPaths()).toEqual([third]);
     });
 });

@@ -56,7 +56,7 @@ export type RefreshOptions = {
  *
  * Returns `null` when `apiKey` is missing — callers MUST treat that as
  * "auto-refresh disabled" rather than falling back to the workspace
- * embedder (`workspace/search-config.ts`), which routes through the billing gateway
+ * embedder, which routes through the billing gateway
  * via `OPENAI_BASE_URL` and would generate unbilled calls outside an ALS
  * billing scope.
  *

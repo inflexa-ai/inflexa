@@ -8,15 +8,16 @@ import type { IndexRootFacts, IndexRootProfileTrigger } from "@inflexa-ai/harnes
 import { err, errAsync, ok, okAsync, ResultAsync } from "neverthrow";
 import { z } from "zod";
 
-import { addItems, createProject, deleteProject, removeItem } from "../../db/primary_mutation.ts";
+import { addItems, createProject, deleteProject, removeItem, writeStagedFiles } from "../../db/primary_mutation.ts";
 import { getItemOverPath, getSource, getSourceState, type HoldingItem } from "../../db/primary_query.ts";
 import { asStr256 } from "../../lib/types.ts";
 import type { ProjectId } from "../../types/project.ts";
 import type { ListModelsError } from "../../modules/harness/model_listing.ts";
-import { DEFAULT_LINK } from "../../modules/staging/link.ts";
-import { readProtectedFolders } from "../../modules/staging/rules.ts";
+import { DEFAULT_LINK, type LinkCall } from "../../modules/staging/link.ts";
+import type { SourceRecords } from "../../modules/staging/pass.ts";
+import { readProtectedFolders, type ProtectedFolders } from "../../modules/staging/rules.ts";
 import { freshDb } from "../../test_support/db.ts";
-import { memorySourceStore, type MemorySourceStore } from "../../test_support/source_store.ts";
+import { memoryProfileRows, recordOf, recordsOf, watchedRecords, type MemoryProfileRows, type WatchedRecords } from "../../test_support/source_store.ts";
 import { until } from "../../test_support/until.ts";
 import {
     createSourceWork,
@@ -24,18 +25,20 @@ import {
     trashTombstonesAtStart,
     type ModelConnectionOpts,
     type SourceProfilePorts,
+    type SourceProfileRows,
     type SourceWork,
     type SourceWorkOpts,
 } from "../source_queue.ts";
 
-// The queues of the sources over real folders, a real SQLite, the records in memory, and the profile ports of the
-// harness as a recorder. The timers are a list that a test fires, thus no test waits for a debounce.
+// The queues of the sources over real folders, a real SQLite, the rows of the profiles in memory, and the profile ports
+// of the harness as a recorder. The timers are a list that a test fires, thus no test waits for a debounce.
 
 type Timer = { fn: () => void; ms: number; cancelled: boolean };
 
 const created: string[] = [];
 let sourcesDir = "";
-let store: MemorySourceStore;
+let records: WatchedRecords;
+let rows: MemoryProfileRows;
 let timers: Timer[] = [];
 let triggers: string[] = [];
 /** The sources whose facts the server refreshed. */
@@ -59,7 +62,8 @@ function tmp(prefix: string): string {
 beforeEach(() => {
     freshDb();
     sourcesDir = join(tmp("inflexa-queue-"), "sources");
-    store = memorySourceStore();
+    records = watchedRecords();
+    rows = memoryProfileRows();
     timers = [];
     triggers = [];
     facts = [];
@@ -90,7 +94,7 @@ const profiles: SourceProfilePorts = {
         profileCalls.push(indexRootIds.length);
         for (const sourceId of indexRootIds) {
             removedProfiles.push(sourceId);
-            store.profiles.delete(sourceId);
+            rows.states.delete(sourceId);
         }
         return okAsync(undefined);
     },
@@ -100,6 +104,7 @@ const profiles: SourceProfilePorts = {
 function optsWith(over: Partial<SourceWorkOpts> = {}): SourceWorkOpts {
     return {
         sourcesDir,
+        records,
         link: DEFAULT_LINK,
         protectedFolders: () => readProtectedFolders(),
         sandboxRefusal: (sourceId, byPerson) => {
@@ -132,7 +137,7 @@ async function fireTimers(): Promise<void> {
 
 async function started(opts: SourceWorkOpts = optsWith()): Promise<SourceWork> {
     const work = createSourceWork(opts);
-    await work.start({ store, profiles });
+    await work.start({ rows, profiles });
     return work;
 }
 
@@ -157,7 +162,7 @@ describe("the profile trigger of a source", () => {
         const order: string[] = [];
         const work = createSourceWork(optsWith());
         await work.start({
-            store,
+            rows,
             profiles: {
                 ...profiles,
                 refreshIndexRootFacts: (params) => {
@@ -199,7 +204,7 @@ describe("the profile trigger of a source", () => {
         const { id, projectId, dir } = folderSource();
         (await work.pass(id, "chat_open"))._unsafeUnwrap();
         await fireTimers();
-        store.profiles.set(id, "completed");
+        rows.states.set(id, "completed");
         triggers = [];
 
         const added = join(tmp("inflexa-queue-more-"), "more");
@@ -322,16 +327,16 @@ describe("the profile trigger of a source", () => {
             release = resolve;
         });
         let holds = false;
-        const holding: MemorySourceStore = {
-            ...store,
-            page: (sourceId, after) => (holds ? ResultAsync.fromSafePromise(held).andThen(() => store.page(sourceId, after)) : store.page(sourceId, after)),
+        const protectedFolders = async (): Promise<ProtectedFolders> => {
+            if (holds) await held;
+            return readProtectedFolders();
         };
-        const work = createSourceWork(optsWith());
+        const work = createSourceWork(optsWith({ protectedFolders }));
         const { id, projectId } = folderSource();
-        await work.start({ store: holding, profiles });
+        await work.start({ rows, profiles });
         (await work.pass(id, "chat_open"))._unsafeUnwrap();
         await fireTimers();
-        store.profiles.set(id, "completed");
+        rows.states.set(id, "completed");
         triggers = [];
 
         holds = true;
@@ -444,7 +449,7 @@ describe("the profile trigger of a source", () => {
         const { id } = folderSource();
         (await work.pass(id, "refresh"))._unsafeUnwrap();
         await fireTimers();
-        store.profiles.set(id, "completed");
+        rows.states.set(id, "completed");
         triggers = [];
 
         (await work.pass(id, "chat_open"))._unsafeUnwrap();
@@ -474,9 +479,9 @@ describe("the profile trigger of a source", () => {
     test("scenario: a stop during a pass keeps the mark for the next message", async () => {
         const { id, projectId } = folderSource();
         // The write of the records fails after the mark, as a stop in the middle of a pass leaves it.
-        const stopping: MemorySourceStore = { ...store, write: () => errAsync({ type: "mutation_failed", op: "sourceFiles.write", cause: new Error("stop") }) };
-        const before = createSourceWork(optsWith());
-        await before.start({ store: stopping, profiles });
+        const stopping: SourceRecords = { ...records, write: () => err({ type: "mutation_failed", op: "writeStagedFiles", cause: new Error("stop") }) };
+        const before = createSourceWork(optsWith({ records: stopping }));
+        await before.start({ rows, profiles });
         expect((await before.pass(id, "add")).isErr()).toBe(true);
         expect(pending(id)).toBe(true);
 
@@ -494,7 +499,7 @@ describe("the profile trigger of a source", () => {
         const { id } = folderSource();
         (await work.pass(id, "refresh"))._unsafeUnwrap();
         await fireTimers();
-        store.profiles.set(id, "failed");
+        rows.states.set(id, "failed");
         triggers = [];
 
         (await work.pass(id, "chat_open"))._unsafeUnwrap();
@@ -547,7 +552,7 @@ describe("the profile trigger of a source", () => {
             triggerIndexRootProfile: () => errAsync({ kind: "store_failed", cause: { type: "query_failed", op: "x", cause: new Error("down") } }),
         };
         const work = createSourceWork(optsWith());
-        await work.start({ store, profiles: failing });
+        await work.start({ rows, profiles: failing });
         const { id } = folderSource();
 
         (await work.pass(id, "refresh"))._unsafeUnwrap();
@@ -614,23 +619,25 @@ describe("a download that arrives", () => {
             release = resolve;
         });
         let reached = (): void => {};
-        const atPage = new Promise<void>((resolve) => {
+        const atLink = new Promise<void>((resolve) => {
             reached = resolve;
         });
-        // The record read of the pass waits after the pass listed the folder, thus the listing is older than the download.
-        const held: MemorySourceStore = {
-            ...store,
-            page: (sourceId, after) => {
+        // The first link of the pass waits after the pass listed the folder, thus the listing is older than the download.
+        let first = true;
+        const link: LinkCall = async (from, to) => {
+            if (first) {
+                first = false;
                 reached();
-                return ResultAsync.fromSafePromise(gate).andThen(() => store.page(sourceId, after));
-            },
+                await gate;
+            }
+            return DEFAULT_LINK(from, to);
         };
-        const work = createSourceWork(optsWith());
-        await work.start({ store: held, profiles });
+        const work = createSourceWork(optsWith({ link }));
+        await work.start({ rows, profiles });
         const { id, projectId, dir } = folderSource();
 
         const passed = work.pass(id, "chat_open");
-        await atPage;
+        await atLink;
         mkdirSync(join(dir, "downloads"));
         writeFileSync(join(dir, "downloads", "z.csv"), "gene");
         const outcome = await work.arrive(id, itemOver(projectId, dir), [{ below: "downloads/z.csv", sizeBytes: 4, sha256: sha256("gene") }]);
@@ -643,7 +650,7 @@ describe("a download that arrives", () => {
 
         expect(report).toMatchObject({ kind: "passed", report: { counts: { removed: 0 } } });
         expect(readFileSync(staged, "utf8")).toBe("gene");
-        expect(store.rows.get(`${id}\0trial/downloads/z.csv`)?.sha256).toBe(sha256("gene"));
+        expect(recordOf(id, "trial/downloads/z.csv")?.sha256).toBe(sha256("gene"));
         expect(existsSync(join(sourcesDir, id, ".arrived"))).toBe(true);
 
         // No pass and no stage runs now, thus a pass removes the file when the person deletes it.
@@ -681,15 +688,15 @@ describe("a download that arrives", () => {
             },
         };
         work = createSourceWork(optsWith());
-        await work.start({ store, profiles: arriving });
+        await work.start({ rows, profiles: arriving });
         (await work.pass(id, "chat_open"))._unsafeUnwrap();
         // A pass marks a source whose profile is absent, thus the profile must be there.
-        store.profiles.set(id, "completed");
+        rows.states.set(id, "completed");
         work.message(projectId);
         await fireTimers();
         while (work.pending(id)) await Promise.sleep(1);
 
-        expect(store.rows.has(`${id}\0trial/a.csv`)).toBe(true);
+        expect(recordOf(id, "trial/a.csv")).toBeDefined();
         expect(pending(id)).toBe(true);
     });
 
@@ -700,7 +707,7 @@ describe("a download that arrives", () => {
         // The first pass holds the queue, thus the pass of the download waits when the open comes.
         const first = work.pass(id, "add");
         const arrived = work.arrive(id, itemOver(projectId, dir), [{ below: "a.csv", sizeBytes: 4, sha256: sha256("gene") }]);
-        await work.start({ store, profiles });
+        await work.start({ rows, profiles });
         (await arrived)._unsafeUnwrap();
         const opened = work.pass(id, "chat_open");
         (await first)._unsafeUnwrap();
@@ -732,46 +739,45 @@ describe("the passes of a chat open", () => {
         });
         let first = true;
         let reached = (): void => {};
-        const atPage = new Promise<void>((resolve) => {
+        const atStart = new Promise<void>((resolve) => {
             reached = resolve;
         });
-        // The first pass holds at its first page read, thus each later pass of the source waits behind it.
-        const held: MemorySourceStore = {
-            ...store,
-            page: (sourceId, after) => {
-                if (!first) return store.page(sourceId, after);
+        // The first pass holds before its walk, thus each later pass of the source waits behind it.
+        const protectedFolders = async (): Promise<ProtectedFolders> => {
+            if (first) {
                 first = false;
                 reached();
-                return ResultAsync.fromSafePromise(gate).andThen(() => store.page(sourceId, after));
-            },
+                await gate;
+            }
+            return readProtectedFolders();
         };
-        const work = createSourceWork(optsWith());
-        await work.start({ store: held, profiles });
+        const work = createSourceWork(optsWith({ protectedFolders }));
+        await work.start({ rows, profiles });
         const { id } = folderSource();
 
         const added = work.pass(id, "add");
-        await atPage;
+        await atStart;
         const opens = [work.pass(id, "chat_open"), work.pass(id, "chat_open"), work.pass(id, "chat_open")];
         release();
         (await added)._unsafeUnwrap();
         for (const open of opens) (await open)._unsafeUnwrap();
-        expect(store.pageReads).toBe(2);
+        expect(records.pageReads).toBe(2);
 
         (await work.pass(id, "refresh"))._unsafeUnwrap();
-        expect(store.pageReads).toBe(3);
+        expect(records.pageReads).toBe(3);
     });
 });
 
 describe("a throw in the work of a source", () => {
     test("a pass whose store throws gives an error, and the queue of the source runs its next pass", async () => {
-        const throwing: MemorySourceStore = {
-            ...store,
+        const throwing: SourceRecords = {
+            ...records,
             write: () => {
-                throw new Error("the pool is gone");
+                throw new Error("the disk is full");
             },
         };
-        const work = createSourceWork(optsWith());
-        await work.start({ store: throwing, profiles });
+        const work = createSourceWork(optsWith({ records: throwing }));
+        await work.start({ rows, profiles });
         const { id } = folderSource();
 
         const failed = await work.pass(id, "add");
@@ -789,7 +795,7 @@ describe("a throw in the work of a source", () => {
             },
         };
         const work = createSourceWork(optsWith());
-        await work.start({ store, profiles: failing });
+        await work.start({ rows, profiles: failing });
         const { id, projectId } = folderSource();
         deleteProject(projectId)._unsafeUnwrap();
 
@@ -820,7 +826,7 @@ describe("the delete of a source", () => {
     test("scenario: The delete of an empty project deletes its source: its profile, its records, its farm, and its root go after its queued pass", async () => {
         const work = await started();
         const { id, projectId } = folderSource();
-        store.profiles.set(id, "completed");
+        rows.states.set(id, "completed");
         const passed = work.pass(id, "add");
         expect(deleteProject(projectId)._unsafeUnwrap()).toEqual({ deleted: 1, deletedSourceIds: [id] });
         const removed = work.remove(id);
@@ -830,26 +836,25 @@ describe("the delete of a source", () => {
 
         expect(removedProfiles).toEqual([id]);
         expect(removedFarms).toEqual([id]);
-        expect([...store.rows.keys()]).toEqual([]);
+        expect(recordsOf(id)).toEqual([]);
         expect(existsSync(join(sourcesDir, id))).toBe(false);
     });
 
-    test("a failed removal of the profile keeps the records, the farm, and the root of the source", async () => {
+    test("a failed removal of the profile keeps the farm and the root of the source", async () => {
         const refusing: SourceProfilePorts = {
             ...profiles,
             removeIndexRootProfiles: () =>
                 errAsync({ kind: "store_failed", cause: { type: "query_failed", op: "sourceProfiles.remove", cause: new Error("down") } }),
         };
         const work = createSourceWork(optsWith());
-        await work.start({ store, profiles: refusing });
+        await work.start({ rows, profiles: refusing });
         const { id, projectId } = folderSource();
         (await work.pass(id, "add"))._unsafeUnwrap();
         deleteProject(projectId)._unsafeUnwrap();
 
         await work.remove(id);
 
-        // The profile workflow can still run, and it reads the records and the root: a later removal does the rest.
-        expect([...store.rows.keys()].length).toBeGreaterThan(0);
+        // The profile workflow can still run, and it reads the root: a later removal does the rest.
         expect(removedFarms).toEqual([]);
         expect(existsSync(join(sourcesDir, id))).toBe(true);
     });
@@ -868,90 +873,53 @@ describe("the delete of a source", () => {
 });
 
 describe("the start sweep", () => {
-    test("a failed removal of the profiles keeps the records of the ids that SQLite does not hold, and the next sweep removes them", async () => {
+    test("the next sweep removes a profile that SQLite does not hold and whose removal failed", async () => {
         const stray = randomUUIDv7();
-        store.profiles.set(stray, "completed");
-        store.rows.set(`${stray}\0a.csv`, { path: "a.csv", versionTag: "1:1:1", sizeBytes: 1, sha256: null, stagedAt: null });
+        rows.states.set(stray, "completed");
         const refusing: SourceProfilePorts = {
             ...profiles,
             removeIndexRootProfiles: () =>
                 errAsync({ kind: "store_failed", cause: { type: "query_failed", op: "sourceProfiles.remove", cause: new Error("down") } }),
         };
 
-        await createSourceWork(optsWith()).start({ store, profiles: refusing });
-        expect([...store.rows.keys()]).toEqual([`${stray}\0a.csv`]);
+        await createSourceWork(optsWith()).start({ rows, profiles: refusing });
+        expect([...rows.states.keys()]).toEqual([stray]);
 
         await started();
-        expect([...store.rows.keys()]).toEqual([]);
         expect(removedProfiles).toEqual([stray]);
     });
 
     test("removes the profiles of the ids that SQLite does not hold in calls of at most 500 ids", async () => {
         const strays = Array.from({ length: 1001 }, () => randomUUIDv7());
-        for (const stray of strays) store.profiles.set(stray, "completed");
+        for (const stray of strays) rows.states.set(stray, "completed");
 
         await started();
 
         expect(profileCalls).toEqual([500, 500, 1]);
         expect(removedProfiles.toSorted()).toEqual(strays.toSorted());
-        expect([...store.profiles.keys()]).toEqual([]);
+        expect([...rows.states.keys()]).toEqual([]);
     });
 
-    test("scenario: removes a root of the sources dir that names no source, with its profile, its records, and its farm", async () => {
+    test("scenario: removes a root of the sources dir that names no source, with its profile and its farm", async () => {
         const stray = randomUUIDv7();
         mkdirSync(join(sourcesDir, stray, "files"), { recursive: true });
         writeFileSync(join(sourcesDir, stray, "files", "a.csv"), "a");
-        store.rows.set(`${stray}\0a.csv`, { path: "a.csv", versionTag: "1:1:1", sizeBytes: 1, sha256: null, stagedAt: null });
 
         await started();
 
         expect(existsSync(join(sourcesDir, stray))).toBe(false);
         expect(removedProfiles).toContain(stray);
         expect(removedFarms).toEqual([stray]);
-        expect([...store.rows.keys()]).toEqual([]);
-    });
-
-    test("removes the records of each root with no row in one call for the chunk", async () => {
-        const strays = [randomUUIDv7(), randomUUIDv7()];
-        for (const stray of strays) {
-            mkdirSync(join(sourcesDir, stray), { recursive: true });
-            store.rows.set(`${stray}\0a.csv`, { path: "a.csv", versionTag: "1:1:1", sizeBytes: 1, sha256: null, stagedAt: null });
-        }
-        const calls: string[][] = [];
-        const counting: MemorySourceStore = {
-            ...store,
-            removeOfSources: (ids) => {
-                calls.push([...ids]);
-                return store.removeOfSources(ids);
-            },
-        };
-        const work = createSourceWork(optsWith());
-
-        await work.start({ store: counting, profiles });
-
-        expect(calls.map((ids) => [...ids].sort())).toEqual([[...strays].sort()]);
-        expect([...store.rows.keys()]).toEqual([]);
-    });
-
-    test("scenario: removes the records and the profile of a source id that SQLite does not hold, with no folder", async () => {
-        const stray = randomUUIDv7();
-        store.rows.set(`${stray}\0a.csv`, { path: "a.csv", versionTag: "1:1:1", sizeBytes: 1, sha256: null, stagedAt: null });
-        store.profiles.set(stray, "completed");
-
-        await started();
-
-        expect([...store.rows.keys()]).toEqual([]);
-        expect(removedProfiles).toEqual([stray]);
     });
 
     test("keeps a source row with no root folder, and its records", async () => {
         const { id } = folderSource();
-        store.rows.set(`${id}\0a.csv`, { path: "a.csv", versionTag: "1:1:1", sizeBytes: 1, sha256: null, stagedAt: null });
+        writeStagedFiles(id, [{ path: "a.csv", versionTag: "1:1:1", sizeBytes: 1, sha256: sha256("a") }])._unsafeUnwrap();
 
         await started();
 
         expect(getSource(id)._unsafeUnwrap()).not.toBeNull();
-        expect([...store.rows.keys()]).toEqual([`${id}\0a.csv`]);
+        expect(recordsOf(id).map((record) => record.path)).toEqual(["a.csv"]);
     });
 
     test("does not follow a symbolic link in the sources dir", async () => {
@@ -966,12 +934,12 @@ describe("the start sweep", () => {
     });
 
     test("scenario: a failed sweep logs its error, and the pass of an add runs", async () => {
-        const failing: MemorySourceStore = {
-            ...store,
-            storedIds: () => errAsync({ type: "query_failed", op: "sourceFiles.listStoredSourceIds", cause: new Error("down") }),
+        const failing: SourceProfileRows = {
+            ...rows,
+            ids: () => errAsync({ type: "query_failed", op: "indexRootProfiles.listIds", cause: new Error("down") }),
         };
         const work = createSourceWork(optsWith());
-        await work.start({ store: failing, profiles });
+        await work.start({ rows: failing, profiles });
         const { id } = folderSource();
 
         const outcome = (await work.pass(id, "add"))._unsafeUnwrap();
@@ -987,7 +955,7 @@ describe("the start sweep", () => {
         expect(work.progress(id)).toEqual({ done: 0, total: null });
         expect(existsSync(join(sourcesDir, id))).toBe(false);
 
-        await work.start({ store, profiles });
+        await work.start({ rows, profiles });
 
         expect((await passed)._unsafeUnwrap().kind).toBe("passed");
         expect(work.progress(id)).toBeNull();
@@ -1007,7 +975,7 @@ describe("the tombstones at the start", () => {
 
         expect(existsSync(join(sourcesDir, id, "files", "trial"))).toBe(false);
         (await work.pass(id, "refresh"))._unsafeUnwrap();
-        expect([...store.rows.keys()]).toEqual([]);
+        expect(recordsOf(id)).toEqual([]);
         expect(existsSync(join(sourcesDir, id, ".trash"))).toBe(false);
     });
 

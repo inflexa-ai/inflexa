@@ -9,6 +9,7 @@ import { withSchema } from "../../__tests__/setup/postgres.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import type { EmbeddingProvider } from "../../providers/types.js";
 import { insertRun, upsertAnalysis } from "../../state/index.js";
+import { upsertStepItems, type ItemOf } from "../../state/items.js";
 import { reply, scriptedModel, text } from "../../testing.js";
 import { syntheticUserMessage } from "../ai-sdk-message-storage.js";
 import { createAnalysisPurge } from "../../state/purge-analysis.js";
@@ -62,17 +63,20 @@ async function seedRun(analysisId: string, runId: string): Promise<void> {
     )._unsafeUnwrap();
 }
 
-async function seedIndexedFiles(analysisId: string, runId: string, entries: readonly string[]): Promise<void> {
-    await pool.query(`INSERT INTO cortex_file_index_projects (analysis_id, project_id) VALUES ($1, 'proj-test') ON CONFLICT (analysis_id) DO NOTHING`, [
-        analysisId,
-    ]);
-    for (const entry of entries) {
-        await pool.query(
-            `INSERT INTO cortex_file_index (analysis_id, type, entry, owner_kind, run_id, description, embedding)
-             VALUES ($1, 'output', $2, 'run', $3, 'test artifact', array_fill(0::real, ARRAY[1536])::vector)`,
-            [analysisId, entry, runId],
-        );
-    }
+function outputItem(path: string, runId: string): ItemOf<"step"> {
+    const origin = { by: "step", runId, stepId: "s1", stepTitle: "Step", role: "output", hash: "sha256:h", artifactType: "output", template: null } as const;
+    return { path, sizeBytes: 1, format: null, columns: null, origin };
+}
+
+async function seedFiles(analysisId: string, runId: string, paths: readonly string[]): Promise<void> {
+    const owner = { kind: "analysis", analysisId, projectId: "proj-test" } as const;
+    (
+        await upsertStepItems(
+            pool,
+            owner,
+            paths.map((path) => outputItem(path, runId)),
+        )
+    )._unsafeUnwrap();
 }
 
 describe("createPostgresMemory", () => {
@@ -531,8 +535,8 @@ describe("createPostgresMemory", () => {
         tempDirs.push(root);
         await seedRun(ANALYSIS_A, "run-fold-1");
         await seedRun(ANALYSIS_A, "run-fold-2");
-        await seedIndexedFiles(ANALYSIS_A, "run-fold-1", ["runs/run-fold-1/T1S1/output/gsea.tsv", "runs/run-fold-1/T1S1/output/kras_enrichment.png"]);
-        await seedIndexedFiles(ANALYSIS_A, "run-fold-2", ["runs/run-fold-2/T1S1/output/de_batch_adjusted.tsv", "runs/run-fold-2/T1S1/output/batch_pca.png"]);
+        await seedFiles(ANALYSIS_A, "run-fold-1", ["runs/run-fold-1/T1S1/output/gsea.tsv", "runs/run-fold-1/T1S1/output/kras_enrichment.png"]);
+        await seedFiles(ANALYSIS_A, "run-fold-2", ["runs/run-fold-2/T1S1/output/de_batch_adjusted.tsv", "runs/run-fold-2/T1S1/output/batch_pca.png"]);
 
         const synthesisDir1 = join(root, "runs", "run-fold-1");
         const synthesisDir2 = join(root, "runs", "run-fold-2");
@@ -692,7 +696,7 @@ describe("createPostgresMemory", () => {
 
     it("folds inline draft.synthesis without reading disk, batches writes atomically, and enforces blank viewer refusal", async () => {
         // Inline draft.synthesis works even when resolveWorkspaceRoot is omitted.
-        await seedIndexedFiles(ANALYSIS_A, "run-inline-1", ["runs/run-inline-1/T1S1/output/fgsea.tsv", "runs/run-inline-1/T1S1/output/myc_plot.png"]);
+        await seedFiles(ANALYSIS_A, "run-inline-1", ["runs/run-inline-1/T1S1/output/fgsea.tsv", "runs/run-inline-1/T1S1/output/myc_plot.png"]);
         const memory = createPostgresMemory({ pool });
         const inlineFold = (
             await memory.write({

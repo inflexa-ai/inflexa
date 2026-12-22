@@ -61,8 +61,8 @@ function statementPool(): { pool: Querier & Connectable; statements: Array<{ tex
             const text = typeof textOrConfig === "string" ? textOrConfig : textOrConfig.text;
             const configValues = typeof textOrConfig === "string" ? undefined : textOrConfig.values;
             statements.push({ text, values: configValues ?? values ?? [] });
-            // The replace of the profile rows reads only the fields `generation` and `records` of the one row of its start statement.
-            if (text.includes("nextval('cortex_file_index_generation')"))
+            // The replace of the notes reads only the fields `generation` and `records` of the one row of its start statement.
+            if (text.includes("nextval('cortex_notes_generation')"))
                 return Promise.resolve({
                     rows: z.array(z.custom<R>((row) => parseUnknownRecord(row) !== undefined)).parse([{ generation: "1", records: 1 }]),
                     rowCount: 1,
@@ -227,21 +227,7 @@ describe("the data profile — the submission that it records", () => {
         return { statements, revoked, calls: calls.length };
     }
 
-    it("writes the rows of the recorded profile into the file index under the analysis and its project", async () => {
-        const run = await profile([submit("s1", claimsTheFile("the accepted profile")), reply([text("done")])]);
-
-        // The start of the replace records the project of the analysis, and the one page writes the rows under the analysis.
-        const starts = run.statements.filter((q) => q.text.includes("nextval('cortex_file_index_generation')"));
-        expect(starts.map((q) => q.values)).toEqual([[ANALYSIS_ID, "p1"]]);
-        const writes = run.statements.filter((q) => q.text.includes("INSERT INTO cortex_file_index ("));
-        expect(writes).toHaveLength(1);
-        const [analysisId, rows] = presentAt(writes, 0).values;
-        expect(analysisId).toBe(ANALYSIS_ID);
-        if (typeof rows !== "string") throw new Error("the write holds no rows");
-        expect(parseJsonAs(rows, z.array(z.object({ type: z.string(), entry: z.string() })))).toMatchObject([{ type: "input-group", entry: "group/counts" }]);
-    });
-
-    it("completes the profile when its rows cannot be embedded, and writes and deletes no row", async () => {
+    it("completes the profile when its notes cannot be embedded", async () => {
         const refused = { type: "provider" as const, retryable: false, message: "the embedding backend is down" };
         const run = await profile([submit("s1", claimsTheFile("the accepted profile")), reply([text("done")])], {
             dimensions: 3,
@@ -250,8 +236,6 @@ describe("the data profile — the submission that it records", () => {
 
         expect(completedProfile(run.statements)).toMatchObject({ overview: { summary: "the accepted profile" } });
         expect(run.revoked).toEqual(["data-profile-completed"]);
-        expect(run.statements.some((q) => q.text.includes("INSERT INTO cortex_file_index ("))).toBe(false);
-        expect(run.statements.some((q) => q.text.includes("DELETE FROM cortex_file_index"))).toBe(false);
     });
 
     it("records the last accepted submission, not a later one that asks for a repair", async () => {

@@ -718,7 +718,7 @@ export type StepPackage = {
  * from. All reads live here, so `composeStepBriefing` stays a pure renderer.
  *
  * Everything read is durable state: written by an already-settled child
- * (`summary.md`, `cortex_artifacts`), by the profilers
+ * (`summary.md`, `cortex_items`), by the profilers
  * (`cortex_source_profiles`, `cortex_analysis_state`), or by the conversation agent
  * (`cortex_working_memory`). The working memory is the one read that can
  * change while the run is live — it is read per dispatch, not once per run,

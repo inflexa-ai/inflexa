@@ -24,7 +24,6 @@ import {
     recordDataProfileWorkflowId,
     tryStartDataProfile,
 } from "../data-profile.js";
-import { replaceFileIndexProfile, upsertFileIndexRows, type FileIndexOwner, type FileIndexProfileRow, type FileIndexRow } from "../file-index.js";
 import {
     claimIndexRootProfile,
     completeIndexRootProfile,
@@ -32,7 +31,6 @@ import {
     readIndexRootProfiles,
     requestIndexRootProfile,
 } from "../index-root-profiles.js";
-import { initCortexState } from "../init.js";
 import { forgetMigrationsFrom, migrateTo } from "./migration-replay.js";
 
 const PREVIOUS = "20261222130000_record_the_downloads";
@@ -180,47 +178,49 @@ async function needsProfile(pool: Pool, ids: readonly string[]): Promise<boolean
     return rows.map((row) => indexRootNeedsProfile(row));
 }
 
-const ANALYSIS_OWNER: FileIndexOwner = { kind: "analysis", analysisId: "an-completed", projectId: "p1" };
-const INDEX_ROOT_OWNER: FileIndexOwner = { kind: "index_root", indexRootId: "r-completed" };
+function writeOutputGroup(pool: Pool): Promise<number | null> {
+    return pool
+        .query(
+            `WITH project AS (
+             INSERT INTO cortex_file_index_projects (analysis_id, project_id)
+             VALUES ('an-completed', 'p1') ON CONFLICT DO NOTHING
+         )
+         INSERT INTO cortex_file_index (analysis_id, type, entry, owner_kind, run_id, step_id, step_title, description, data_type, details, embedding)
+         VALUES ('an-completed', 'output-group', 'runs/r1/de/group/plots', 'run', 'r1', 'de', 'Differential expression',
+                 'plots: One volcano plot for each contrast. (40 files, runs/r1/de/output/{contrast}.png)', 'figure',
+                 '{"name":"plots","pathPattern":"runs/r1/de/output/{contrast}.png","count":40}', '[1,0,0]')`,
+        )
+        .then(({ rowCount }) => rowCount);
+}
 
-const profileRow = (type: FileIndexProfileRow["type"], entry: string): FileIndexProfileRow => ({ type, entry, description: entry, embedding: [1, 0, 0] });
+function writeRootGroup(pool: Pool): Promise<number | null> {
+    return pool
+        .query(
+            `WITH profile AS (
+                 UPDATE cortex_index_root_profiles SET index_generation = nextval('cortex_file_index_generation')
+                 WHERE index_root_id = 'r-completed'
+                 RETURNING index_root_id, index_generation
+             )
+             INSERT INTO cortex_file_index (index_root_id, type, entry, description, embedding, generation)
+             SELECT index_root_id, 'input-group', 'group/reads', 'group/reads', '[1,0,0]', index_generation FROM profile`,
+        )
+        .then(({ rowCount }) => rowCount);
+}
 
-const PLOTS: FileIndexRow = {
-    type: "output-group",
-    entry: "runs/r1/de/group/plots",
-    ownerKind: "run",
-    runId: "r1",
-    stepId: "de",
-    stepTitle: "Differential expression",
-    description: "plots: One volcano plot for each contrast. (40 files, runs/r1/de/output/{contrast}.png)",
-    dataType: "figure",
-    details: { name: "plots", pathPattern: "runs/r1/de/output/{contrast}.png", count: 40 },
-    embedding: [1, 0, 0],
-};
-
-/** The rows of a profile for each owner, and the rows that a step and a run write. */
 async function seedFileIndex(pool: Pool): Promise<void> {
-    (
-        await replaceFileIndexProfile(pool, ANALYSIS_OWNER, [
-            [
-                profileRow("input", "data/inputs/f1/counts.tsv"),
-                profileRow("input-group", "group/samples"),
-                profileRow("input-dimension", "dimension/treatment"),
-            ],
-        ])
-    )._unsafeUnwrap();
-    // No writer of this release knows the type.
-    await pool.query(
-        "INSERT INTO cortex_file_index (analysis_id, type, entry, description, embedding) VALUES ('an-completed', 'input-kind', 'kind/counts', '', '[1,0,0]')",
-    );
-    (await replaceFileIndexProfile(pool, INDEX_ROOT_OWNER, [[profileRow("input-group", "group/reads")]]))._unsafeUnwrap();
-    (
-        await upsertFileIndexRows(pool, ANALYSIS_OWNER, [
-            { type: "output", entry: "runs/r1/de/output/de.csv", ownerKind: "run", runId: "r1", stepId: "de", embedding: [1, 0, 0] },
-            { type: "summary", entry: "runs/r1/de/output/summary.md", ownerKind: "run", runId: "r1", stepId: "de", embedding: [1, 0, 0] },
-            { type: "synthesis", entry: "runs/r1/synthesis.json", ownerKind: "run", runId: "r1", embedding: [1, 0, 0] },
-        ])
-    )._unsafeUnwrap();
+    await pool.query(`
+        INSERT INTO cortex_file_index_projects (analysis_id, project_id, index_generation) VALUES ('an-completed', 'p1', 1);
+        INSERT INTO cortex_file_index (analysis_id, type, entry, description, embedding, generation)
+        VALUES ('an-completed', 'input', 'data/inputs/f1/counts.tsv', 'data/inputs/f1/counts.tsv', '[1,0,0]', 1),
+               ('an-completed', 'input-group', 'group/samples', 'group/samples', '[1,0,0]', 1),
+               ('an-completed', 'input-dimension', 'dimension/treatment', 'dimension/treatment', '[1,0,0]', 1),
+               ('an-completed', 'input-kind', 'kind/counts', '', '[1,0,0]', NULL);
+        INSERT INTO cortex_file_index (analysis_id, type, entry, owner_kind, run_id, step_id, embedding)
+        VALUES ('an-completed', 'output', 'runs/r1/de/output/de.csv', 'run', 'r1', 'de', '[1,0,0]'),
+               ('an-completed', 'summary', 'runs/r1/de/output/summary.md', 'run', 'r1', 'de', '[1,0,0]'),
+               ('an-completed', 'synthesis', 'runs/r1/synthesis.json', 'run', 'r1', NULL, '[1,0,0]');
+    `);
+    await writeRootGroup(pool);
 }
 
 async function fileIndexEntries(pool: Pool): Promise<string[]> {
@@ -290,7 +290,7 @@ describe("the migration that clears the stored data profiles (scenario: a profil
         await seedEarlierRelease(pool);
         expect((await tryStartDataProfile(pool, "an-completed"))._unsafeUnwrap()).toBe(false);
 
-        await initCortexState(pool);
+        await migrateTo(pool, MIGRATION);
 
         expect(await analysisRows(pool)).toEqual(ANALYSES_AFTER);
         expect((await loadDataProfileStatus(pool, "an-empty"))._unsafeUnwrap()).toBeNull();
@@ -318,7 +318,7 @@ describe("the migration that clears the stored data profiles (scenario: a profil
         // The old result has no items, thus a completed row asks for no profile before the migration.
         expect(await needsProfile(pool, ["r-completed", "r-running"])).toEqual([false, false]);
 
-        await initCortexState(pool);
+        await migrateTo(pool, MIGRATION);
 
         const pending = { status: "pending", ...NO_ATTEMPT_OF_AN_INDEX_ROOT };
         const after: unknown = await indexRootRows(pool);
@@ -341,27 +341,26 @@ describe("the migration that clears the stored data profiles (scenario: a profil
         expect(await needsProfile(pool, ["r-completed", "r-running"])).toEqual([true, true]);
         expect((await claimIndexRootProfile(pool, "r-completed", "indexrootprofile:r-completed:n9"))._unsafeUnwrap()).toBe(true);
         expect((await claimIndexRootProfile(pool, "r-running", "indexrootprofile:r-running:n9"))._unsafeUnwrap()).toBe(true);
-        const replaced = await replaceFileIndexProfile(pool, INDEX_ROOT_OWNER, [[profileRow("input-group", "group/reads")]]);
-        expect(replaced._unsafeUnwrap()).toEqual({ written: 1, refused: 0, deleted: 0 });
+        expect(await writeRootGroup(pool)).toBe(1);
     });
 
     it("deletes the rows that a profile wrote into the file index, and takes the row of a group of outputs", async () => {
         const { pool } = database;
         await migrateTo(pool, PREVIOUS);
         await seedEarlierRelease(pool);
-        expect((await upsertFileIndexRows(pool, ANALYSIS_OWNER, [PLOTS]))._unsafeUnwrapErr()).toMatchObject({
-            type: "constraint_violation",
+        await expect(writeOutputGroup(pool)).rejects.toMatchObject({
+            code: "23514",
             constraint: "cortex_file_index_type_check",
         });
 
-        await initCortexState(pool);
+        await migrateTo(pool, MIGRATION);
 
         expect(await fileIndexEntries(pool)).toEqual([
             "output runs/r1/de/output/de.csv",
             "summary runs/r1/de/output/summary.md",
             "synthesis runs/r1/synthesis.json",
         ]);
-        expect((await upsertFileIndexRows(pool, ANALYSIS_OWNER, [PLOTS]))._unsafeUnwrap()).toEqual({ written: 1, refused: 0 });
+        expect(await writeOutputGroup(pool)).toBe(1);
         expect(await fileIndexEntries(pool)).toContain("output-group runs/r1/de/group/plots");
     });
 
@@ -370,7 +369,7 @@ describe("the migration that clears the stored data profiles (scenario: a profil
         await migrateTo(pool, PREVIOUS);
         await seedEarlierRelease(pool);
 
-        await initCortexState(pool);
+        await migrateTo(pool, MIGRATION);
 
         expect(await workflowStatuses(pool)).toEqual({
             "dataprofile:an-running:n1": "CANCELLED",
@@ -391,11 +390,11 @@ describe("the migration that clears the stored data profiles (scenario: a profil
         const { pool } = database;
         await migrateTo(pool, PREVIOUS);
         await seedEarlierRelease(pool);
-        await initCortexState(pool);
+        await migrateTo(pool, MIGRATION);
         const first = await snapshot(pool);
 
         await forgetMigrationsFrom(pool, MIGRATION);
-        await initCortexState(pool);
+        await migrateTo(pool, MIGRATION);
 
         expect(await snapshot(pool)).toEqual(first);
     });
@@ -406,10 +405,10 @@ describe("the migration that clears the stored data profiles (scenario: a profil
         await seedWorkflows(pool);
         const before = await workflowStatuses(pool);
 
-        await initCortexState(pool);
+        await migrateTo(pool, MIGRATION);
 
         expect(await workflowStatuses(pool)).toEqual(before);
         (await upsertAnalysis(pool, "an-completed", null, 1))._unsafeUnwrap();
-        expect((await upsertFileIndexRows(pool, ANALYSIS_OWNER, [PLOTS]))._unsafeUnwrap()).toEqual({ written: 1, refused: 0 });
+        expect(await writeOutputGroup(pool)).toBe(1);
     });
 });

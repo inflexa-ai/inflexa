@@ -10,6 +10,7 @@
 import type { StudyProfile } from "./project.js";
 import { posix } from "node:path";
 
+import { makeFakeWorkspaceFs } from "@inflexa-ai/harness/agents/sandbox/__fixtures__/deps.js";
 import { CURATED_DATASETS, unknownDatasetError } from "@inflexa-ai/harness/downloads/datasets.js";
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 import type { DownloadedItem, DownloadToolBase } from "@inflexa-ai/harness/tools/downloads/download.js";
@@ -227,6 +228,7 @@ export const evalDownloads: DownloadToolBase = {
     // The tool reads only the rows of its answer.
     pool: { query: () => Promise.resolve({ rows: [], rowCount: 0 }) } as unknown as DownloadToolBase["pool"],
     resolveProjectView: () => Promise.resolve(evalProjectView()),
+    readAccess: makeFakeWorkspaceFs().readAccess,
     // A host with no address fails a lookup as a dead network does. A throw ends the trial.
     network: { resolveHost: () => Promise.resolve([]), request: refuse, pause: refuse },
 };

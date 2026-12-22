@@ -113,7 +113,7 @@ export type StepNames = Record<string, Record<string, string>>;
 
 /**
  * The pinned evidence that a resolver reads. The `artifacts` map is keyed by the analysis-relative path,
- * the same path that an artifact reference names and the same key as `cortex_artifacts.path`. That path
+ * the same path that an artifact reference names and the same path as that of its item. That path
  * is unique across the analysis, thus one map holds the artifacts of every run without a collision.
  * `citations` holds each known external id as an `idKind:id` string, for example `pmid:12345`.
  *

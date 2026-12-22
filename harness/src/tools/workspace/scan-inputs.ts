@@ -18,6 +18,11 @@ import { z } from "zod";
 import { enrichShapes } from "../../input-scan/enrich.js";
 import { renderInputScanManifest, scanInputTree } from "../../input-scan/scan.js";
 
+import type { BoundLease } from "../../sandbox/leases.js";
+import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
+import { PROJECT_ROOT } from "../../workspace/read-access.js";
+import { defineTool, type Tool, type ToolError } from "../define-tool.js";
+
 /** The path without its leading and trailing slashes. */
 function stripEdgeSlashes(value: string): string {
     let start = 0;
@@ -26,10 +31,6 @@ function stripEdgeSlashes(value: string): string {
     while (end > start && value.charAt(end - 1) === "/") end--;
     return value.slice(start, end);
 }
-import type { BoundLease } from "../../sandbox/leases.js";
-import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
-import { PROJECT_ROOT } from "../../workspace/read-access.js";
-import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 
 /** The directory of a scan: a path of the project files stays absolute, and each other path is relative to the own tree. */
 function scanRootOf(path: string): string {
@@ -67,6 +68,7 @@ export function createScanInputsTool(deps: ScanInputsDeps): Tool<z.infer<typeof 
             "the shapes its filenames form (sets of files whose names differ only at marked positions), " +
             "the distinct values each varying position takes, how those positions co-occur, value overlap " +
             "between shapes, and the files that share structure with nothing else. " +
+            "A folder whose files are one dataset (a Zarr store, a 10x matrix, a DICOM series) counts as one entry with the path of the folder. " +
             "It also reads the header of one member file for each shape (magic bytes, a preamble, a header row, or a container index). " +
             "Each header reads on the host, except an HDF5-family container or a PDF, which needs a sandbox: with none held, its readout says so. " +
             "Deterministic — no model — and the manifest it returns is bounded, so it costs the same context on three files as on three thousand. " +

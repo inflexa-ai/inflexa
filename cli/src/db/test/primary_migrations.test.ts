@@ -99,7 +99,7 @@ describe("runMigrations", () => {
             .query<{ version: number }, []>("SELECT version FROM _migrations ORDER BY version")
             .all()
             .map((r) => r.version);
-        expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+        expect(versions).toEqual(migrations.map((m) => m.version));
     });
 
     test("is idempotent: re-running applies nothing new", () => {
@@ -217,7 +217,7 @@ describe("migration 2: dropping the chat tables", () => {
             .query<{ version: number }, []>("SELECT version FROM _migrations ORDER BY version")
             .all()
             .map((r) => r.version);
-        expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+        expect(versions).toEqual(migrations.map((m) => m.version));
 
         const tables = tableNames(db);
         for (const table of ["sessions", "messages", "parts"]) {

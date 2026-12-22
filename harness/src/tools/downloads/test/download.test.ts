@@ -16,7 +16,10 @@ import type { CuratedDataset } from "../../../downloads/datasets.js";
 import type { CompletedFile, CompletedPlace, ProjectDownloads } from "../../../downloads/port.js";
 import type { NetworkOpts, ResolvedAddress } from "../../../downloads/request.js";
 import type { SessionProvenanceEvent } from "../../../provenance/seam.js";
-import { clearIndexRootFileHashes, writeIndexRootFiles } from "../../../state/index-root-files.js";
+import type { HostFiles } from "../../../workspace/host-files.js";
+import type { ResolveProjectView } from "../../../workspace/project-view.js";
+import { createReadAccess } from "../../../workspace/read-access.js";
+import { memoryHost } from "../../../workspace/__fixtures__/read-access.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import type { AskRequest } from "../../approval/contract.js";
 import type { Tool, ToolContext, ToolError } from "../../define-tool.js";
@@ -39,6 +42,9 @@ let folder = "";
 let events: SessionProvenanceEvent[] = [];
 let completed: CompletedFile[] = [];
 let calls = 0;
+/** The project files of the host, and the versions of those that changed. */
+const hosted = new Map<string, Buffer>();
+const versions = new Map<string, string>();
 
 beforeAll(async () => {
     ({ pool, drop } = await withSchema("download_tool"));
@@ -69,7 +75,9 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-    await pool.query("DELETE FROM cortex_index_root_files");
+    hosted.clear();
+    versions.clear();
+    await pool.query("DELETE FROM cortex_downloads");
     await rm(folder, { recursive: true, force: true });
 });
 
@@ -98,16 +106,26 @@ function sha256(body: Buffer | string): string {
     return createHash("sha256").update(body).digest("hex");
 }
 
+const hostFiles: HostFiles = {
+    list: (session, query) => memoryHost(Object.fromEntries(hosted), Object.fromEntries(versions)).host.list(session, query),
+    read: () => errAsync({ type: "read_failed", op: "test", cause: new Error("the tool reads no byte") }),
+};
+
+const resolveProjectView: ResolveProjectView = () =>
+    Promise.resolve({ project: { indexRoots: [{ indexRootId: ROOT, name: "Local files", root: { hostPath: "/x" } }] }, output: null, siblings: [] });
+
 /** A host that stages each file under the entry `downloads` of one index root, as a real one does. */
 function portWith(over: Partial<ProjectDownloads> = {}, limits: { maxFileBytes?: number; maxCallBytes?: number } = {}): ProjectDownloads {
     return {
         folderOf: () => okAsync({ hostPath: folder, ...limits }),
         filesComplete: (_session, _folder, files) => {
             completed.push(...files);
-            const staged = files.map((file) => ({ path: `downloads/${file.path}`, versionTag: "v1", sizeBytes: file.sizeBytes, sha256: file.sha256 }));
-            return writeIndexRootFiles(pool, ROOT, staged)
-                .map(() => staged.map(({ path }): CompletedPlace => ({ kind: "placed", indexRootId: ROOT, path })))
-                .mapErr((cause) => ({ reason: cause.type, suspend: false }));
+            const placed = files.map((file): CompletedPlace => {
+                const path = `downloads/${file.path}`;
+                hosted.set(path, Buffer.alloc(file.sizeBytes));
+                return { kind: "placed", indexRootId: ROOT, path };
+            });
+            return okAsync(placed);
         },
         ...over,
     };
@@ -117,8 +135,8 @@ function toolWith(over: Partial<DownloadToolDeps> = {}): ReturnType<typeof creat
     return createDownloadTool({
         options: { port: portWith() },
         pool,
-        resolveProjectView: () =>
-            Promise.resolve({ project: { indexRoots: [{ indexRootId: ROOT, name: "Local files", root: { hostPath: "/x" } }] }, siblings: [] }),
+        resolveProjectView,
+        readAccess: createReadAccess({ files: hostFiles, resolveProjectView }),
         githubToken: () => Promise.resolve("secret"),
         provenance: { emitSessionEvent: (event) => events.push(event) },
         network: networkWith(),
@@ -227,10 +245,10 @@ describe("a file by URL", () => {
         expect(events).toEqual([]);
     });
 
-    test("a file whose staged bytes changed is not given as the download", async () => {
+    test("a file that changed after the download is not given as the download", async () => {
         serve("ftp.ensembl.org/pub/x.fa.gz", "ACGT");
         await itemOf(urls(url));
-        (await clearIndexRootFileHashes(pool, ROOT, ["downloads/ftp.ensembl.org/pub/x.fa.gz"]))._unsafeUnwrap();
+        versions.set("downloads/ftp.ensembl.org/pub/x.fa.gz", "2");
 
         expect((await itemOf(urls(url))).status).toBe("downloaded");
     });
@@ -291,7 +309,7 @@ describe("the approval", () => {
         const tool = toolWith();
         const { ctx } = contextOf();
         expect(await tool.approval?.({ source: urls("https://zenodo.org/a.csv") }, ctx)).toBeUndefined();
-        await pool.query("DELETE FROM cortex_index_root_files");
+        hosted.clear();
 
         const [item] = (await tool.execute({ source: urls("https://zenodo.org/a.csv") }, ctx))._unsafeUnwrap().downloads;
 
@@ -380,7 +398,7 @@ describe("the transfer", () => {
                 return res.writeHead(200, { "content-length": String(body.length) }).end(body);
             });
             completed = [];
-            await pool.query("DELETE FROM cortex_index_root_files");
+            hosted.clear();
             await rm(join(folder, "ftp.ensembl.org"), { recursive: true, force: true });
             expect((await itemOf(urls(url))).status).toBe("downloaded");
             expect(completed[0]?.sha256).toBe(sha256(body));

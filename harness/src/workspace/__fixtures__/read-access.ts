@@ -21,12 +21,20 @@ export function readAccessOver(root: string): ReadAccess {
 /** What a host was asked for: each listing by its folder, and each range. */
 export type HostCalls = { readonly lists: string[]; readonly ranges: { readonly path: string; readonly start: number; readonly length: number }[] };
 
-/** A host that holds files in memory, by their path below any root. The version of a file is its place in `files`, thus no file changes. */
-export function memoryHost(files: Readonly<Record<string, string | Uint8Array>>): { readonly host: HostFiles; readonly calls: HostCalls } {
+/** A host that holds files in memory, by their path below any root. A file has the version `1` when `versions` does not name it. */
+export function memoryHost(
+    files: Readonly<Record<string, string | Uint8Array>>,
+    versions: Readonly<Record<string, string>> = {},
+): { readonly host: HostFiles; readonly calls: HostCalls } {
     const calls: HostCalls = { lists: [], ranges: [] };
     const held = new Map(Object.entries(files).map(([path, content]) => [path, typeof content === "string" ? Buffer.from(content) : content]));
     const paths = [...held.keys()].sort((a, b) => (a < b ? -1 : 1));
-    const listed = (path: string): ListedFile => ({ path, version: "1", size: held.get(path)?.length ?? 0, modifiedAt: "2026-01-01T00:00:00.000Z" });
+    const listed = (path: string): ListedFile => ({
+        path,
+        version: versions[path] ?? "1",
+        size: held.get(path)?.length ?? 0,
+        modifiedAt: "2026-01-01T00:00:00.000Z",
+    });
     const entriesOf = ({ path: folder, recursive }: FolderQuery): Map<string, "file" | "folder"> => {
         const prefix = folder === "" ? "" : `${folder}/`;
         const entries = new Map<string, "file" | "folder">();

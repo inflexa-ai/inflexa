@@ -115,8 +115,8 @@ harness. The hard decisions and their reasons are in the OpenSpec specs under
   has no machine of it. A machine whose lease has no row goes away only when a
   liveness probe finds it dead
   ([sandbox-leases](openspec/specs/sandbox-leases/spec.md)).
-- **Workspace** — The analysis file tree and the vector index under one consistent
-  path model that each agent shares (refer to **Workspace path model** below). The
+- **Workspace** — The analysis file tree and the items of its files under one
+  consistent path model that each agent shares (refer to **Workspace path model** below). The
   host root of the tree comes from the `resolveWorkspaceRoot(resourceId)` seam of
   the embedder ([workspace-root-resolution](openspec/specs/workspace-root-resolution/spec.md)):
   the embedder has *where* the tree of each analysis lives, and the harness has the
@@ -319,8 +319,8 @@ fact after the operation. Its `err` goes to the log, and the operation continues
   step, and `sync` copies its bytes to permanent storage. The two are
   session-scoped, and the adapter authenticates for each run off the session. OSS
   realization: `createNoopArtifactRegistry` registers nothing outside and reports
-  zero failures, because the harness itself writes the local `cortex_artifacts`
-  ledger around the seam. Its `sync` does nothing, because the bytes are already
+  zero failures, because the harness itself writes the items of the files
+  (`cortex_items`) around the seam. Its `sync` does nothing, because the bytes are already
   in the local workspace tree. `register` is a gate, and `sync` is a notice.
 - **`RunCharge`** (`billing/run-charge.ts`) — the run-level billing bracket that
   `executeAnalysis` opens at the init and closes on the terminal path, for one of
@@ -435,8 +435,8 @@ After the sandbox-agent loop of a step returns, the child workflow body
 (`sandbox-step.ts`) runs a **typed post-step pipeline**. It walks the writable
 artifact tree of the step **one time** into a hashed manifest. Then it threads
 that manifest, and the typed output of each stage, explicitly through the body:
-`manifest → notes / step summary / reconciled manifest → vector index +
-step-detail emit`.
+`manifest → notes / step summary / reconciled manifest → items → notes of the
+items + step-detail emit`.
 
 A stage output is a value that the body holds and passes downstream
 (`PostStepArtifacts`), not shared mutable state. Thus there is no module-global
@@ -450,7 +450,7 @@ whole-activity rejection is terminal, and it fails the step loudly. The comment
 on `fillInputHashesFromDisk` (`src/execution/reconcile-manifest.ts`) gives the
 outcome of each input read. A transient registry error throws, and DBOS retries
 it. A registry that is not available is a skip. The **metadata, summary, and
-vector-index** stages stay best-effort (`safeRun` and `safeRunValue` log and
+notes** stages stay best-effort (`safeRun` and `safeRunValue` log and
 degrade), thus a flaky LLM describer never sinks a run of many hours.
 
 The two post-step **LLM producers** (`generateFileMetadata`,
@@ -480,8 +480,8 @@ column), and a note holds none of them.
 
 The request of a step lists the output files by their names, with equal files on
 one line. The agent describes what a later step or a person will open. A file
-with no note keeps its facts and its own row in the file index. A note on a group
-is one row, thus 40 equal plots give one hit.
+with no note keeps its item with its facts. A note on a group is one row, thus
+40 equal plots give one hit.
 
 ### Durable objects
 

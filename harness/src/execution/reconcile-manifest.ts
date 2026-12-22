@@ -26,15 +26,18 @@ import path from "node:path";
 import { ResultAsync } from "neverthrow";
 import PQueue from "p-queue";
 
+import type { AgentSession } from "../auth/types.js";
 import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 import type { ProvenanceCollector } from "../provenance/collector.js";
 import type { InputRef } from "../provenance/types.js";
+import { indexedPathsOf } from "../input-scan/companions.js";
 import type { Querier } from "../state/db.js";
-import { readDownloadSources } from "../state/downloads.js";
-import { readIndexRootFilesStagedBefore, type IndexRootFileKey } from "../state/index-root-files.js";
+import { readDownloadSources, type ProjectFile } from "../state/downloads.js";
+import { readItemsBefore } from "../state/items.js";
 import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
 import type { ProjectView } from "../workspace/project-view.js";
 import { openOtherAnalysisFile } from "../workspace/disk-roots.js";
+import { toIndexRootFilePath, type ReadAccess } from "../workspace/read-access.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 import { classifyWithinRoot, computeSha256File, computeSha256Handle, hasValidContentHash } from "../lib/fs-helpers.js";
@@ -57,7 +60,7 @@ export type ReconcileManifestInput = {
     manifest: ArtifactManifestEntry[];
     /** Collector backing the manifest; mutated to reflect drops/rehashes. */
     collector: ProvenanceCollector;
-    /** What attests a read beyond the own tree: a staged file of the project, or a file of another analysis. */
+    /** What attests a read beyond the own tree: a file of the project, or a file of another analysis. */
     beyond: BeyondReads;
     /**
      * Operational logging seam; omitted falls back to no-op. What this records
@@ -68,13 +71,13 @@ export type ReconcileManifestInput = {
 };
 
 export type BeyondReads = {
-    /** The pool of the staging records of the project files. */
+    /** The pool of the items and the downloads of the project files. */
     readonly pool: Querier;
-    /**
-     * The read view of the step, resolved at its start. Each read that the reconcile attests passed the access of the
-     * step already, thus the reconcile asks the port for no view, and this view bounds the reads that keep their edge.
-     */
+    /** The read view of the step, resolved at its start. It bounds the reads that keep their edge. */
     readonly view: ProjectView;
+    /** Gives the version that a project file has now, under `session`. */
+    readonly readAccess: ReadAccess;
+    readonly session: AgentSession;
     /** Gives the tree of another analysis, which the attestation opens a file below. */
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
     /** The start of the step on the clock of the file system of the analysis trees, in epoch milliseconds. */
@@ -170,7 +173,8 @@ export async function reconcileManifestWithDisk(input: ReconcileManifestInput): 
  *
  * | Read | Outcome |
  * | --- | --- |
- * | `own` source, or a ref that has a hash and a size | skip |
+ * | `own` source | skip |
+ * | Own tree or other analysis: a ref that has a hash and a size | skip |
  * | Own tree: outside the tree, by its path or through a symlink | drop |
  * | Own tree: `ENOENT` at the stat | drop |
  * | Own tree: not a regular file, for example a directory | drop |
@@ -178,9 +182,10 @@ export async function reconcileManifestWithDisk(input: ReconcileManifestInput): 
  * | Own tree: a fault of `realpath` that {@link classifyWithinRoot} rethrows | throw, with no log record here |
  * | Own tree: each other | the size of the stat, and the hash of the disk when the ref has none |
  * | Project: an index root outside the read view of the start of the step | drop |
- * | Project: no hash staged before the start of the step, and no download of the staged bytes | drop |
- * | Project: a failed query of the records or the downloads | throw, with a log record |
- * | Project: each other | the hash and the size of the record |
+ * | Project: a member of a dataset whose item is older than the start of the step | the version and the size of the dataset |
+ * | Project: a file whose version now is that of its item from before the start, or that of its download | that version, and its size |
+ * | Project: a failed query of the items or the downloads | throw, with a log record |
+ * | Project: each other, also when the host gives no version | drop |
  * | Other analysis: {@link openOtherAnalysisFile} gives no file, or a fault of the read | drop |
  * | Other analysis: a change time at or after the start of the step | drop |
  * | Other analysis: each other | the hash and the size of the disk |
@@ -220,7 +225,6 @@ async function fillInputHashesFromDisk(
 
     for (const ref of collector.getTrackedInputs()) {
         if (ref.source === "own") continue;
-        if (hasValidContentHash(ref.hash) && ref.size !== undefined) continue;
 
         // The thrown message reaches `failStep` as one opaque string and
         // everything downstream of that is scrubbed, so a log record that names
@@ -233,6 +237,7 @@ async function fillInputHashesFromDisk(
             projectReads.push({ ref, attestation });
             continue;
         }
+        if (hasValidContentHash(ref.hash) && ref.size !== undefined) continue;
         if (ref.analysisId !== undefined && ref.analysisId !== resourceId) {
             otherAnalysisReads.push({ ref, attestation });
             continue;
@@ -299,14 +304,7 @@ async function fillInputHashesFromDisk(
         toHash.push({ ref, hostPath, info, attestation });
     }
 
-    await attestProjectReads(
-        projectReadsInView(projectReads, beyond.view, collector, agentId, logger),
-        beyond.pool,
-        { runId, stepId },
-        collector,
-        agentId,
-        logger,
-    );
+    await attestProjectReads(projectReadsInView(projectReads, beyond.view, collector, agentId, logger), beyond, { runId, stepId }, collector, agentId, logger);
     await attestOtherAnalysisReads(otherAnalysisReads, beyond, collector, agentId, logger);
 
     const queue = new PQueue({ concurrency: INPUT_HASH_WIDTH });
@@ -347,8 +345,8 @@ async function fillInputHashesFromDisk(
 type BeyondRead = { readonly ref: InputRef; readonly attestation: Record<string, unknown> };
 
 /**
- * The project reads whose source the read view of the start of the step holds. A record of a source outside the view
- * must not give its hash to the step. {@link fillInputHashesFromDisk} owns the outcome of each other read.
+ * The project reads whose index root the read view of the start of the step holds. An item outside the view must not
+ * give its version to the step. {@link fillInputHashesFromDisk} owns the outcome of each other read.
  */
 function projectReadsInView(reads: readonly BeyondRead[], view: ProjectView, collector: ProvenanceCollector, agentId: string, logger: Logger): BeyondRead[] {
     const held = new Set(view.project.indexRoots.map((indexRoot) => indexRoot.indexRootId));
@@ -363,15 +361,17 @@ function projectReadsInView(reads: readonly BeyondRead[], view: ProjectView, col
 }
 
 /**
- * Attest each read of a project file with the staging record of its path, and read no byte of the file. A record
- * names the bytes at its path only when it has a hash and it was staged before the start of the step, on the clock of
- * the database. A file that the download ledger names with the hash of its record also has an edge when it was staged
- * during the step, because a download never replaces a file, thus the step read no other bytes at that path.
- * {@link fillInputHashesFromDisk} owns the outcome of each other read.
+ * Name each read of a project file by a version, and read no byte of the file. An item names the version from before the
+ * start of the step, on the clock of the database, and the host names the version now. A version never comes back, thus
+ * the step read no other bytes when the two are equal. A download never replaces a file, thus the version of its ledger
+ * row does the same for a file that arrived during the step.
+ *
+ * The item of a dataset stands for each of its members. The host is not asked about it, because a version of the dataset
+ * needs a listing of all its members. {@link fillInputHashesFromDisk} owns the outcome of each other read.
  */
 async function attestProjectReads(
     reads: readonly BeyondRead[],
-    pool: Querier,
+    beyond: BeyondReads,
     step: { readonly runId: string; readonly stepId: string },
     collector: ProvenanceCollector,
     agentId: string,
@@ -380,30 +380,58 @@ async function attestProjectReads(
     const entries = reads.map((read) => {
         // The canonical path is `/project/{indexRootId}/{path in index root}`.
         const [, , indexRootId = "", ...rest] = read.ref.path.split("/");
-        return { read, file: { indexRootId, path: rest.join("/") } };
+        const file: ProjectFile = { indexRootId, path: rest.join("/") };
+        return { read, file, indexed: indexedPathsOf(file.path).map((path): ProjectFile => ({ indexRootId, path })) };
     });
-    const files = entries.map((entry) => entry.file);
-    const facts = await ResultAsync.combine([readIndexRootFilesStagedBefore(pool, files, step), readDownloadSources(pool, files)]);
+    const facts = await ResultAsync.combine([
+        readItemsBefore(
+            beyond.pool,
+            entries.flatMap(({ file, indexed }) => [file, ...indexed]),
+            step,
+        ),
+        readDownloadSources(
+            beyond.pool,
+            entries.map(({ file }) => file),
+        ),
+    ]);
     if (facts.isErr()) {
-        logger.error("cannot attest project inputs — the read of the staging records failed", { throwSite: "project-records", op: facts.error.op });
-        throw new Error("the staging records of the project inputs could not be read", { cause: facts.error });
+        logger.error("cannot attest project inputs — the read of the items failed", { throwSite: "project-items", op: facts.error.op });
+        throw new Error("the items of the project inputs could not be read", { cause: facts.error });
     }
-    const [records, downloads] = facts.value;
-    const keyOf = (file: IndexRootFileKey): string => `${file.indexRootId}/${file.path}`;
-    const recordOf = new Map(records.map((record) => [keyOf(record), record]));
+    const [items, downloads] = facts.value;
+    const keyOf = (file: ProjectFile): string => `${file.indexRootId}/${file.path}`;
+    const itemOf = new Map(items.map((item) => [keyOf(item), item]));
     const downloadOf = new Map(downloads.map((download) => [keyOf(download), download]));
-    for (const { read, file } of entries) {
-        const download = downloadOf.get(keyOf(file));
-        const record = recordOf.get(keyOf(file)) ?? download;
-        if (record === undefined) {
-            logger.warn("dropping a project input with no staging record from before the step", { ...read.attestation, dropSite: "project-record" });
-            recordLineageInputDropped({ agentId, reason: "project-record" });
+    const known = entries.map(({ read, file, indexed }) => {
+        // An index has no item of its own when its data file is there: the two are one dataset.
+        const dataset = indexed.map((path) => itemOf.get(keyOf(path))).find((item) => item?.shape === "dataset");
+        return { read, file, item: itemOf.get(keyOf(file)) ?? dataset, download: downloadOf.get(keyOf(file)) };
+    });
+
+    const asked = known.filter(({ item, download }) => item?.shape === "file" || download !== undefined);
+    const found = await beyond.readAccess.findEach(
+        beyond.session,
+        asked.map(({ file }) => toIndexRootFilePath(file.indexRootId, file.path)),
+    );
+    if (found.isErr()) logger.warn("the host gave no version of the project inputs", { op: found.error.op, ...logger.errorFields(found.error.cause) });
+    const versionNow = new Map<string, string>();
+    for (const [index, outcome] of (found.isOk() ? found.value : []).entries()) {
+        if (outcome.kind === "file") versionNow.set(keyOf(presentAt(asked, index, "the project input of the version").file), outcome.file.version);
+    }
+
+    for (const { read, file, item, download } of known) {
+        const now = versionNow.get(keyOf(file));
+        const placed = download !== undefined && download.version === now ? download : undefined;
+        const named = item !== undefined && (item.shape === "dataset" || item.version === now) ? item : placed;
+        if (named === undefined) {
+            logger.warn("dropping a project input whose bytes no version names", { ...read.attestation, dropSite: "project-version" });
+            recordLineageInputDropped({ agentId, reason: "project-version" });
             collector.dropInput(read.ref);
             continue;
         }
-        read.ref.hash = `sha256:${record.sha256}`;
-        read.ref.size = record.sizeBytes;
-        if (download?.sha256 === record.sha256) read.ref.download = download.source;
+        read.ref.hash = `version:${named.version}`;
+        read.ref.size = named.sizeBytes;
+        if (placed !== undefined) read.ref.download = placed.source;
     }
 }
 

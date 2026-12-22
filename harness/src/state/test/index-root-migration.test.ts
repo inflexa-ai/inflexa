@@ -9,13 +9,10 @@ import { Kysely, PostgresDialect } from "kysely";
 import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
-import { searchFileIndex } from "../file-index.js";
-import { readIndexRootFiles, writeIndexRootFiles } from "../index-root-files.js";
 import { readIndexRootProfiles } from "../index-root-profiles.js";
-import { initCortexState } from "../init.js";
 import { renameSourcesToIndexRoots } from "../migrations/20261217130000_rename_sources_to_index_roots.js";
 import { queryPausesOfWork } from "../paused-work.js";
-import { forgetMigrationsForReplay, renameIndexRootsBack, restoreTheLeaseColumns } from "./migration-replay.js";
+import { BEFORE_THE_LEASE_OBJECT, forgetMigrationsForReplay, migrateTo, renameIndexRootsBack, restoreTheOldLedgers } from "./migration-replay.js";
 
 const MIGRATION_NAME = "20261217130000_rename_sources_to_index_roots";
 
@@ -37,6 +34,7 @@ let drop: () => Promise<void>;
 
 beforeEach(async () => {
     ({ pool, schemaName, drop } = await withSchema("index-root-migration"));
+    await restoreTheOldLedgers(pool);
 });
 
 afterEach(async () => {
@@ -49,18 +47,17 @@ async function runUp(): Promise<void> {
         dialect: new PostgresDialect({ pool: { connect: () => pool.connect(), end: () => Promise.resolve(), options: pool.options } }),
     });
     try {
-        await renameSourcesToIndexRoots.up(db);
+        await db.transaction().execute((tx) => renameSourcesToIndexRoots.up(tx));
     } finally {
         await db.destroy();
     }
 }
 
-/** Run the migration as a host start runs it: through `initCortexState`, in the migrator transaction. */
+/** Run the migration as a host start runs it, in the migrator transaction. */
 async function migrate(): Promise<void> {
-    await restoreTheLeaseColumns(pool);
     // The migrator refuses a history in which a recorded migration sorts after an unrecorded one, thus each later record goes too.
     await pool.query("DELETE FROM cortex_migration WHERE name >= $1", [MIGRATION_NAME]);
-    await initCortexState(pool);
+    await migrateTo(pool, BEFORE_THE_LEASE_OBJECT);
 }
 
 type Catalog = {
@@ -138,16 +135,16 @@ async function expectTheRowsOfTheIndexRoots(): Promise<void> {
         { index_root_id: "s2", index_generation: "0" },
         { index_root_id: "s3", index_generation: "0" },
     ]);
-    expect((await readIndexRootFiles(pool, "s1", ["raw/a.csv"]))._unsafeUnwrap()).toEqual([
-        { path: "raw/a.csv", versionTag: "v1", sizeBytes: 10, sha256: HASH, stagedAt: "2026-12-16T09:00:00.000Z" },
-    ]);
+    const files = await pool.query(
+        `SELECT path, version_tag, size_bytes::int, sha256, staged_at
+         FROM cortex_index_root_files WHERE index_root_id = 's1'`,
+    );
+    expect(files.rows).toEqual([{ path: "raw/a.csv", version_tag: "v1", size_bytes: 10, sha256: HASH, staged_at: new Date("2026-12-16T09:00:00.000Z") }]);
     const leases = await pool.query("SELECT index_root_id, root_path, work_kind FROM cortex_sandbox_leases WHERE lease_workflow_id = 'lw-1'");
     expect(leases.rows).toEqual([{ index_root_id: "s1", root_path: "/r/s1/profile", work_kind: "profile" }]);
     expect((await queryPausesOfWork(pool, { indexRootId: "s1" }, "profile-s1"))._unsafeUnwrap()).toEqual([]);
-    const searched = (
-        await searchFileIndex(pool, { reach: { kind: "index_root", indexRootId: "s1" }, vector: [1, 0, 0], text: "", limit: 10 })
-    )._unsafeUnwrap();
-    expect(searched.hits.map((hit) => [hit.owner, hit.entry])).toEqual([[{ kind: "index_root", indexRootId: "s1" }, "group/g"]]);
+    const notes = await pool.query("SELECT type, entry, embedding::text, generation FROM cortex_file_index WHERE index_root_id = 's1'");
+    expect(notes.rows).toEqual([{ type: "input-group", entry: "group/g", embedding: "[1,0,0]", generation: "3" }]);
 }
 
 describe("the rename of the sources to index roots", () => {
@@ -194,8 +191,12 @@ describe("the rename of the sources to index roots", () => {
         await writeRowsOfTheSources();
         await runUp();
 
-        const written = await writeIndexRootFiles(pool, "project", [{ path: "a.csv", versionTag: "v1", sizeBytes: 1, sha256: HASH }]);
-        expect(written._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", constraint: "cortex_index_root_files_index_root_id_check" });
+        await expect(
+            pool.query(
+                `INSERT INTO cortex_index_root_files (index_root_id, path, version_tag, size_bytes)
+             VALUES ('project', 'a.csv', 'v1', 1)`,
+            ),
+        ).rejects.toMatchObject({ constraint: "cortex_index_root_files_index_root_id_check" });
         await expect(pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('s1', 'pending')")).rejects.toMatchObject({
             constraint: "cortex_index_root_profiles_pkey",
         });
@@ -255,14 +256,18 @@ describe("a second run of the migration", () => {
     it("changes nothing when its up runs again on a database that has its result", async () => {
         const before = await catalog();
         await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('s1', 'pending')");
-        (await writeIndexRootFiles(pool, "s1", [{ path: "a.csv", versionTag: "v1", sizeBytes: 1, sha256: HASH }]))._unsafeUnwrap();
+        await pool.query(
+            `INSERT INTO cortex_index_root_files (index_root_id, path, version_tag, size_bytes, sha256, staged_at)
+             VALUES ('s1', 'a.csv', 'v1', 1, $1, now())`,
+            [HASH],
+        );
 
         await runUp();
         await runUp();
         await migrate();
 
         expect(await catalog()).toEqual(before);
-        expect((await readIndexRootFiles(pool, "s1", ["a.csv"]))._unsafeUnwrap().map((record) => record.path)).toEqual(["a.csv"]);
+        expect((await pool.query("SELECT path FROM cortex_index_root_files WHERE index_root_id = 's1'")).rows).toEqual([{ path: "a.csv" }]);
     });
 
     it("changes nothing when its down runs again on a database that has the names of the sources", async () => {
@@ -277,13 +282,17 @@ describe("a second run of the migration", () => {
     it("keeps the catalog and the rows when each migration runs again", async () => {
         const before = await catalog();
         await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('s1', 'pending')");
-        (await writeIndexRootFiles(pool, "s1", [{ path: "a.csv", versionTag: "v1", sizeBytes: 1, sha256: HASH }]))._unsafeUnwrap();
+        await pool.query(
+            `INSERT INTO cortex_index_root_files (index_root_id, path, version_tag, size_bytes, sha256, staged_at)
+             VALUES ('s1', 'a.csv', 'v1', 1, $1, now())`,
+            [HASH],
+        );
 
         await forgetMigrationsForReplay(pool);
-        await initCortexState(pool);
+        await migrateTo(pool, BEFORE_THE_LEASE_OBJECT);
 
         expect(await catalog()).toEqual(before);
         expect((await readIndexRootProfiles(pool, ["s1"]))._unsafeUnwrap().map((profile) => profile.indexRootId)).toEqual(["s1"]);
-        expect((await readIndexRootFiles(pool, "s1", ["a.csv"]))._unsafeUnwrap().map((record) => record.path)).toEqual(["a.csv"]);
+        expect((await pool.query("SELECT path FROM cortex_index_root_files WHERE index_root_id = 's1'")).rows).toEqual([{ path: "a.csv" }]);
     });
 });

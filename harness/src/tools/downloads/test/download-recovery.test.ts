@@ -10,6 +10,7 @@ import { errAsync, okAsync } from "neverthrow";
 import { crashPoint, recoverAtCrashPoint } from "../../../__tests__/setup/dbos-crash.js";
 import { setupDbosForTests, type DbosTestRig } from "../../../__tests__/setup/dbos.js";
 import type { NetworkOpts } from "../../../downloads/request.js";
+import { refusingReadAccess } from "../../../workspace/__fixtures__/read-access.js";
 import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { createDownloadTool } from "../download.js";
@@ -48,6 +49,7 @@ const callInWorkflow = DBOS.registerWorkflow(
             options: { port: { folderOf: () => okAsync({ hostPath: folder }), filesComplete: () => errAsync({ reason: "no file", suspend: false }) } },
             pool: rig.pool,
             resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+            readAccess: refusingReadAccess,
             githubToken: () => Promise.resolve(undefined),
             network,
         });

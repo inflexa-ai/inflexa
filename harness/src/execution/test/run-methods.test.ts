@@ -3,7 +3,7 @@ import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { upsertAnalysis } from "../../state/analyses.js";
-import { upsertArtifacts } from "../../state/artifacts.js";
+import { seedStepItem } from "../../state/__fixtures__/items.js";
 import { insertPlan } from "../../state/plans.js";
 import { insertRun, updateRunStatus } from "../../state/runs.js";
 import { seedStepExecutions } from "../../state/step-executions.js";
@@ -49,35 +49,16 @@ const PLAN = {
 
 /** Register one rendered script of step T1S1, and one plain output beside it. */
 async function registerRenderedScript(): Promise<void> {
-    (
-        await upsertArtifacts(pool, [
-            {
-                resourceId: "an-1",
-                path: `runs/${RUN_ID}/T1S1/work/qc.R`,
-                hash: "sha256:aa",
-                size: 10,
-                role: "step_output",
-                sourceStep: "T1S1",
-                sourceRun: RUN_ID,
-                template: {
-                    template: "tpl-qc-eda@1.4.0",
-                    label: "QC",
-                    method: { id: "M-0001", label: "VST and PCA" },
-                    snapshot: "sha256:71ac",
-                    environmentMatch: "exact",
-                },
-            },
-            {
-                resourceId: "an-1",
-                path: `runs/${RUN_ID}/T1S1/work/pca.csv`,
-                hash: "sha256:bb",
-                size: 10,
-                role: "step_output",
-                sourceStep: "T1S1",
-                sourceRun: RUN_ID,
-            },
-        ])
-    )._unsafeUnwrap();
+    await seedStepItem(pool, "an-1", `runs/${RUN_ID}/T1S1/work/qc.R`, {
+        template: {
+            template: "tpl-qc-eda@1.4.0",
+            label: "QC",
+            method: { id: "M-0001", label: "VST and PCA" },
+            snapshot: "sha256:71ac",
+            environmentMatch: "exact",
+        },
+    });
+    await seedStepItem(pool, "an-1", `runs/${RUN_ID}/T1S1/work/pca.csv`);
 }
 
 describe("readRunMethods", () => {

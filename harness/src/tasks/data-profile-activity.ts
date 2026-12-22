@@ -45,7 +45,7 @@ export type ActivityWrite = (part: unknown) => Promise<void>;
  * `generating-summary` describe the sandbox-step's post-agent pipeline, which a
  * profile does not run (its agent delivers everything through `submit_profile`);
  * `persisting` is defined as step bytes uploading to an artifact store, and a
- * profile's durable products are the vector index and the ledger row, so it would
+ * profile's durable products are the notes and the profile record, so it would
  * describe nothing; `retrying` needs a retry loop, and a profile failure is
  * terminal with recovery being a fresh attempt; `warning` needs a non-fatal
  * user-facing warning channel, and the body's two soft conditions (an empty
@@ -71,7 +71,7 @@ export type ProfileActivityEmitter = {
      * composed its own is a call site that can drift from it.
      */
     forTool(toolUseId: string, name: string, detail?: string): Promise<void>;
-    /** Reported for the vector-store pass that indexes per-file descriptions. */
+    /** Reported while the notes of the files land. */
     indexing(): Promise<void>;
     /** The success terminal. Emitted only after the terminal ledger write has landed. */
     complete(): Promise<void>;

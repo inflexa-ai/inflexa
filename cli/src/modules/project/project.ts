@@ -240,7 +240,7 @@ export function projectViewOf(
             return getViewSource(scope.indexRootId).andThen((source): Result<ProjectView, ViewRefusal | DbError> =>
                 source === null
                     ? err({ type: "source_not_viewable", sourceId: scope.indexRootId })
-                    : ok({ project: { indexRoots: [viewSourceOf(source, opts.sourcesDir)] }, siblings: [] }),
+                    : ok({ project: { indexRoots: [viewSourceOf(source, opts.sourcesDir)] }, output: null, siblings: [] }),
             );
         default: {
             const exhaustive: never = scope;
@@ -258,8 +258,12 @@ function analysisView(scope: AnalysisScope, asked: readonly string[], opts: Proj
             listProjectSiblings(projectId, id, MAX_LISTED_SIBLINGS).andThen((listed) =>
                 (asked.length === 0 ? ok([]) : listAskedSiblings(projectId, id, asked)).map((askedSiblings): ProjectView => ({
                     project: { indexRoots: sources.map((source) => viewSourceOf(source, opts.sourcesDir)) },
+                    // The outputs of an analysis stay in its own tree, and no source holds a copy of them.
+                    output: null,
                     siblings: [
-                        ...new Map([...listed, ...askedSiblings].map((sibling) => [sibling.id, { analysisId: sibling.id, name: sibling.name }])).values(),
+                        ...new Map(
+                            [...listed, ...askedSiblings].map((sibling) => [sibling.id, { analysisId: sibling.id, name: sibling.name, output: null }]),
+                        ).values(),
                     ],
                 })),
             ),

@@ -72,7 +72,7 @@ const unusedRead = { type: "query_failed", op: "test.unused", cause: "the test d
 const IDLE: AnalysisRouteOpts<PoolRuntime> = {
     ...DEFAULT_ANALYSIS_ROUTE_OPTS,
     busyReasons: () => Promise.resolve([]),
-    moveFileIndex: () => okAsync(false),
+    moveAnalysis: () => okAsync(false),
     purgeAnalysis: () => errAsync(unusedRead),
 };
 
@@ -888,13 +888,13 @@ describe("PATCH {A}", () => {
         expect(getAnalysis(x.id)._unsafeUnwrap()?.projectId).toBe("p-x");
     });
 
-    test("a move gives the file index of the analysis its new project, after the write and under the locks of both projects (scenario: A move takes the file index along)", async () => {
+    test("a move gives the files of the analysis its new project, after the write and under the locks of both projects (scenario: A move takes the files along)", async () => {
         const target = createProject({ name: asStr256("Liver"), description: null, tags: [] })._unsafeUnwrap();
         const a = await seedAnalysis(tmp());
         const moves: { analysisId: string; projectId: string; projectInSqlite: string | undefined; aLockFree: boolean }[] = [];
         const opts: AnalysisRouteOpts<PoolRuntime> = {
             ...IDLE,
-            moveFileIndex: (_runtime, move) =>
+            moveAnalysis: (_runtime, move) =>
                 ResultAsync.fromSafePromise(
                     Promise.all([lockIsFree(a.projectId), lockIsFree(move.projectId)]).then(([oldFree, newFree]) => {
                         moves.push({ ...move, projectInSqlite: getAnalysis(move.analysisId)._unsafeUnwrap()?.projectId, aLockFree: oldFree || newFree });
@@ -908,13 +908,13 @@ describe("PATCH {A}", () => {
         expect(moves).toEqual([{ analysisId: a.id, projectId: target.id, projectInSqlite: target.id, aLockFree: false }]);
     });
 
-    test("a failed move of the index keeps the move, and a move into its own project moves the index again (scenario: A failed move of the index keeps the move) (scenario: A move into its own project moves the index again)", async () => {
+    test("a failed move of the files keeps the move, and a move into its own project moves the files again (scenario: A failed move of the files keeps the move) (scenario: A move into its own project moves the files again)", async () => {
         const target = createProject({ name: asStr256("Liver"), description: null, tags: [] })._unsafeUnwrap();
         const a = await seedAnalysis(tmp());
         const moves: string[] = [];
         const opts: AnalysisRouteOpts<PoolRuntime> = {
             ...IDLE,
-            moveFileIndex: (_runtime, move) => {
+            moveAnalysis: (_runtime, move) => {
                 moves.push(move.projectId);
                 return moves.length === 1 ? errAsync({ kind: "store_failed", cause: unusedRead }) : okAsync(true);
             },
@@ -927,13 +927,13 @@ describe("PATCH {A}", () => {
         expect(moves).toEqual([target.id, target.id]);
     });
 
-    test("a move into its own project while the analysis has work moves no index (scenario: A move into its own project during work moves no index)", async () => {
+    test("a move into its own project while the analysis has work moves no files (scenario: A move into its own project during work moves no files)", async () => {
         const a = await seedAnalysis(tmp());
         const moves: string[] = [];
         const opts: AnalysisRouteOpts<PoolRuntime> = {
             ...IDLE,
             busyReasons: () => Promise.resolve(["chat_turn"]),
-            moveFileIndex: (_runtime, move) => {
+            moveAnalysis: (_runtime, move) => {
                 moves.push(move.projectId);
                 return okAsync(false);
             },
@@ -944,13 +944,13 @@ describe("PATCH {A}", () => {
         expect(moves).toEqual([]);
     });
 
-    test("a server with no runtime moves the analysis and no index (scenario: A server with no runtime moves no index)", async () => {
+    test("a server with no runtime moves the analysis and no files (scenario: A server with no runtime moves no files)", async () => {
         const target = createProject({ name: asStr256("Liver"), description: null, tags: [] })._unsafeUnwrap();
         const a = await seedAnalysis(tmp());
         let calls = 0;
         const opts: AnalysisRouteOpts<PoolRuntime> = {
             ...IDLE,
-            moveFileIndex: () => {
+            moveAnalysis: () => {
                 calls += 1;
                 return okAsync(false);
             },
@@ -976,7 +976,7 @@ describe("PATCH {A}", () => {
 });
 
 describe("DELETE {A} — the ordered delete", () => {
-    const PURGED: AnalysisPurgeOutcome = { threads: 1, messages: 2, workflows: 0, vectorIndexDropped: true };
+    const PURGED: AnalysisPurgeOutcome = { threads: 1, messages: 2, workflows: 0 };
     const ARCHIVE = "/work/.inflexa/analyses_archived/alpha";
 
     /** The steps of the delete as fakes that record their order. */
@@ -997,7 +997,7 @@ describe("DELETE {A} — the ordered delete", () => {
         const opts: AnalysisRouteOpts<PoolRuntime> = {
             busyReasons: (analysisIds) => Promise.resolve(out.busy?.(analysisIds) ?? []),
             joinCheck: DEFAULT_ANALYSIS_ROUTE_OPTS.joinCheck,
-            moveFileIndex: () => okAsync(false),
+            moveAnalysis: () => okAsync(false),
             hasWorkspaceOnDisk: () => Promise.resolve(out.onDisk ?? true),
             flushProvenance: () => {
                 steps.push("flush");
@@ -1240,7 +1240,7 @@ describe("DELETE {A} waits for the work of its project", () => {
                 steps.push("dispose");
                 return okAsync<WorkspaceDisposal, WorkspaceError>({ kind: "absent" });
             },
-            purgeAnalysis: () => okAsync({ threads: 0, messages: 0, workflows: 0, vectorIndexDropped: false }),
+            purgeAnalysis: () => okAsync({ threads: 0, messages: 0, workflows: 0 }),
         };
         const response = Promise.resolve(appWith(readyBoot, opts).request(`/api/v1/analyses/${a.id}`, { method: "DELETE" }));
         for (let turn = 0; turn < 20; turn += 1) await Bun.sleep(1);

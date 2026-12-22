@@ -437,7 +437,7 @@ export type SessionWorkspaceMutatorDeps = {
      * proceeds unchanged.
      */
     readonly provenance?: ProvenanceSeam;
-    /** The notice of each file that lands, owned by the analysis: the path is anywhere in its tree. See `withSessionLedger`. */
+    /** The notice of each file that lands, owned by the thread of the session. See `withSessionItems`. */
     readonly syncSessionFile?: SyncSessionFile;
     readonly logger?: Logger;
 };
@@ -462,6 +462,9 @@ export function createSessionWorkspaceMutator(deps: SessionWorkspaceMutatorDeps)
     return {
         async writeFile({ path, content, toolName, invocationId, session, beforeLand }) {
             const scope = analysisScopeOf(session.scope);
+            const { threadId } = scope;
+            // A host stores a file outside a run for its thread, thus a write with no thread must not land.
+            if (threadId === undefined) throw new Error("a session write needs the thread of its session");
             const landedWrite = (landed: ConfinedWriteOk): LandedWrite => {
                 const record: WriteRecord = {
                     analysisId: scope.analysisId,
@@ -470,8 +473,8 @@ export function createSessionWorkspaceMutator(deps: SessionWorkspaceMutatorDeps)
                     size: landed.bytes.length,
                     toolName,
                     invocationId,
+                    threadId,
                 };
-                if (scope.threadId !== undefined) record.threadId = scope.threadId;
                 return { status: "ok", path: landed.agentPath, bytesWritten: landed.bytes.length, record };
             };
 
@@ -492,7 +495,7 @@ export function createSessionWorkspaceMutator(deps: SessionWorkspaceMutatorDeps)
             const write = landedWrite(landed);
             await syncWrittenFile(deps.syncSessionFile, logger, {
                 session,
-                owner: { kind: "analysis" },
+                owner: { kind: "thread", threadId },
                 path: write.record.path,
                 hash: write.record.hash,
                 size: write.record.size,

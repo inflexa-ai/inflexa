@@ -25,7 +25,7 @@ import { bootHarnessRuntime, describeBootError, type HarnessBootError, type Harn
 import { ensureProxyReady } from "../modules/infra/setup.ts";
 import { collectStoreDebris } from "../modules/libs/store.ts";
 import type { SourceStage } from "../modules/project/folders.ts";
-import { sourceStoreOf, sourceWork } from "./source_queue.ts";
+import { sourceProfileRowsOf, sourceWork } from "./source_queue.ts";
 
 /**
  * The boot of the harness runtime inside the server, as the routes see it. `R` is the handle that a route gets
@@ -84,7 +84,7 @@ export const DEFAULT_SERVER_BOOT_OPTS: Omit<ServerBootOpts, "missingSetup" | "po
     onReady: (runtime) => {
         collectDebrisAtReady();
         // In the background: each route serves during the start sweep, and the queues of the sources start after it.
-        void sourceWork.start({ store: sourceStoreOf(runtime.pool), profiles: runtime.sourceProfiles });
+        void sourceWork.start({ rows: sourceProfileRowsOf(runtime.pool), profiles: runtime.sourceProfiles });
     },
     onSettle: () => undefined,
 };

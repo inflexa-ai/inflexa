@@ -48,7 +48,7 @@ export function createFileStatTool(fs: WorkspaceFilesystem, pool: Querier, worki
             const result = unwrapOrThrow(await fs.stat({ session: ctx.session, path, workingDir }));
             switch (result.kind) {
                 case "ok": {
-                    const [source] = await downloadSourcesOf(pool, [result.type === "file" ? projectFileOf(result.target) : undefined]);
+                    const [source] = await downloadSourcesOf(pool, [result.type === "file" ? projectFileOf(result.target, result.version) : undefined]);
                     return ok({ status: "ok" as const, path, type: result.type, size: result.size, source, fromAnalysis: result.target?.fromAnalysis });
                 }
                 case "not_found":

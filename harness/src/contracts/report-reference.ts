@@ -26,13 +26,13 @@ const HASH_PATTERN = /^[a-z0-9]+:[0-9a-f]+$/;
  * the content hash, and it can name the run that made the file. The optional `snapshot` names a
  * point-in-time copy when a host keeps one.
  *
- * `path` is the key of `cortex_artifacts`, whose primary key is `(analysis_id, path)`. Thus the path
+ * `path` is the path of an item of the analysis (`cortex_items`), and it is unique in the analysis. Thus the path
  * spans the whole analysis and it already holds the run segment for a run output, for example
  * `runs/{runId}/{stepId}/output/de.csv`.
  */
 const artifactPinShape = {
     run: z.string().min(1).optional().describe("The analysis run id that produced the artifact. It is absent for a staged input file, which no run produced."),
-    path: z.string().min(1).describe("The analysis-relative path of the artifact, the key of `cortex_artifacts.path`."),
+    path: z.string().min(1).describe("The analysis-relative path of the artifact, the path of its item."),
     hash: z.string().regex(HASH_PATTERN).describe("The content hash as `algorithm:hex`, for example `sha256:...`."),
     snapshot: z.string().optional().describe("An optional point-in-time snapshot id."),
 };

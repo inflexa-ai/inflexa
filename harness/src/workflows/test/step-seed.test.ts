@@ -76,8 +76,8 @@ type FakeMemoryEntries = readonly MemoryEntryWithState[];
 type FakeState = {
     /** `cortex_analysis_state.data_profile_result` for this analysis. */
     readonly profile?: DataProfileResult;
-    /** `cortex_artifacts` step-output rows, keyed by step id. */
-    readonly artifactsByStep?: Record<string, Array<{ path: string; file_type: string | null }>>;
+    /** The outputs of the steps, keyed by step id. */
+    readonly artifactsByStep?: Record<string, Array<{ path: string; artifact_type: string | null }>>;
     /** The run that holds the artifacts of `artifactsByStep`. Absent: each run holds them. */
     readonly artifactsRunId?: string;
     /** Analysis memory entries. A mutable holder, thus a test can edit it between two dispatches. */
@@ -132,7 +132,7 @@ function fakePool(state: FakeState): Pool {
             const data = state.memory?.current;
             return Promise.resolve(data ? { rows: [{ data }], rowCount: 1 } : { rows: [], rowCount: 0 });
         }
-        if (text.startsWith("SELECT path, file_type")) {
+        if (text.startsWith("SELECT path, artifact_type")) {
             const stepId = q.values?.[2];
             const limit = q.values?.[3];
             if (typeof stepId !== "string" || typeof limit !== "number")
@@ -297,7 +297,7 @@ describe("composeStepSeed", () => {
             runId: RUN_ID,
             deps: deps(root, {
                 artifactsByStep: {
-                    T1S1: [{ path: "runs/run-1/T1S1/work/de.csv", file_type: "output" }],
+                    T1S1: [{ path: "runs/run-1/T1S1/work/de.csv", artifact_type: "output" }],
                 },
             }),
         });
@@ -325,7 +325,7 @@ describe("composeStepSeed", () => {
             stepId: "T1S2",
             runId: RUN_ID,
             deps: deps(root, {
-                artifactsByStep: { T1S1: [{ path: `runs/${sourceRun}/T1S1/work/de.csv`, file_type: "output" }] },
+                artifactsByStep: { T1S1: [{ path: `runs/${sourceRun}/T1S1/work/de.csv`, artifact_type: "output" }] },
                 artifactsRunId: sourceRun,
             }),
         });
@@ -412,7 +412,7 @@ describe("composeStepSeed", () => {
 
     it("names each other analysis of the project map by its root and its quoted name", async () => {
         const root = await makeWorkspace();
-        const view = { project: { indexRoots: [] }, siblings: [{ analysisId: "B", name: "Cohort B" }] } as const;
+        const view = { project: { indexRoots: [] }, output: null, siblings: [{ analysisId: "B", name: "Cohort B", output: null }] } as const;
 
         const { prompt } = await composeStepSeed({
             input: input([planStep("T1S1")]),
@@ -428,13 +428,13 @@ describe("composeStepSeed", () => {
 
     it("names 50 other analyses, and states that more are readable, for a project with more analyses", async () => {
         const root = await makeWorkspace();
-        const siblings = Array.from({ length: 50 }, (_, index) => ({ analysisId: `b${index}`, name: `Analysis ${index}` }));
+        const siblings = Array.from({ length: 50 }, (_, index) => ({ analysisId: `b${index}`, name: `Analysis ${index}`, output: null }));
 
         const { prompt } = await composeStepSeed({
             input: input([planStep("T1S1")]),
             stepId: "T1S1",
             runId: RUN_ID,
-            deps: { ...deps(root), resolveProjectView: () => Promise.resolve({ project: { indexRoots: [] }, siblings }) },
+            deps: { ...deps(root), resolveProjectView: () => Promise.resolve({ project: { indexRoots: [] }, output: null, siblings }) },
         });
 
         expect(prompt.split("\n").filter((line) => line.startsWith("- /b"))).toHaveLength(50);
@@ -549,7 +549,7 @@ describe("composeStepSeed", () => {
             runId: RUN_ID,
             deps: deps(root, {
                 profile: PROFILE,
-                artifactsByStep: { T1S1: [{ path: "runs/run-1/T1S1/output/de.csv", file_type: "output" }] },
+                artifactsByStep: { T1S1: [{ path: "runs/run-1/T1S1/output/de.csv", artifact_type: "output" }] },
                 memory: { current: memoryEntries() },
             }),
         };

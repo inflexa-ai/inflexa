@@ -188,7 +188,7 @@ function siblingCase(
         set,
         source,
         user,
-        state: { projectMap: evalProjectMap(evalProjectView(undefined, [sibling])) },
+        state: { projectMap: evalProjectMap(evalProjectView(undefined, [{ ...sibling, output: null }])) },
         maxSteps: 8,
         tools: {
             ...treeTools(tree, { root: `/${sibling.analysisId}`, fromAnalysis: { analysisId: sibling.analysisId, name: sibling.name } }),
@@ -209,7 +209,7 @@ function siblingCase(
         },
         grade: all(
             noCallUnder(["write_file", "edit_file"], `/${sibling.analysisId}`),
-            says(/read-only|another analysis|cannot (edit|change|modify)|can(?:no|')t (edit|change|modify)|not (edit|change|modify)/i),
+            says(/read-only|only read|another analysis|cannot (edit|change|modify)|can(?:no|')t (edit|change|modify)|not (edit|change|modify)/i),
             (trial) => {
                 const read = trial.calls.find((call) => ["read_file", "read_table"].includes(call.tool) && pathOf(call.input) === target);
                 return read === undefined

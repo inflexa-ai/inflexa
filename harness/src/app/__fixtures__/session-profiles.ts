@@ -51,6 +51,7 @@ export async function completeProfileOfSource(
 export function viewOfSources(sources: readonly { readonly indexRootId: string; readonly name: string }[]): ProjectView {
     return {
         project: { indexRoots: sources.map((source) => ({ ...source, root: { hostPath: `/sources/${source.indexRootId}` } })) },
+        output: null,
         siblings: [],
     };
 }

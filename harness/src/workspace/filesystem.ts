@@ -47,7 +47,8 @@ export type ReadFileResult =
 
 /** `target` is absent for `/project`. */
 export type StatResult =
-    | { readonly kind: "ok"; readonly type: "file" | "directory"; readonly size: number; readonly target?: ReadTarget }
+    | { readonly kind: "ok"; readonly type: "file"; readonly size: number; readonly version: string; readonly target: ReadTarget }
+    | { readonly kind: "ok"; readonly type: "directory"; readonly size: 0; readonly target?: ReadTarget }
     | { readonly kind: "not_found" }
     | { readonly kind: "out_of_scope" };
 
@@ -92,7 +93,7 @@ export function createWorkspaceFilesystem(deps: ReadAccessDeps): WorkspaceFilesy
             readAccess.find(session, path, { workingDir }).map((found): StatResult => {
                 switch (found.kind) {
                     case "file":
-                        return { kind: "ok", type: "file", size: found.file.size, target: found.file.target };
+                        return { kind: "ok", type: "file", size: found.file.size, version: found.file.version, target: found.file.target };
                     case "directory":
                         return { kind: "ok", type: "directory", size: 0, target: found.target };
                     default:

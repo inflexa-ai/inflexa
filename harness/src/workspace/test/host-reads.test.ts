@@ -33,7 +33,7 @@ function over(files: HostFiles): WorkspaceFilesystem {
     return createWorkspaceFilesystem({
         files,
         resolveProjectView: () =>
-            Promise.resolve({ project: { indexRoots: [{ indexRootId: "d1", name: "Drive", root: { hostPath: "/unused" } }] }, siblings: [] }),
+            Promise.resolve({ project: { indexRoots: [{ indexRootId: "d1", name: "Drive", root: { hostPath: "/unused" } }] }, output: null, siblings: [] }),
     });
 }
 
@@ -302,6 +302,7 @@ describe("a search of a folder", () => {
             resolveProjectView: () =>
                 Promise.resolve({
                     project: { indexRoots: ["d1", "d2", "d3"].map((id) => ({ indexRootId: id, name: id, root: { hostPath: "/unused" } })) },
+                    output: null,
                     siblings: [],
                 }),
         });

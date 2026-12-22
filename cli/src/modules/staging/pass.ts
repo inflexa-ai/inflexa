@@ -8,15 +8,6 @@ import { quarantineReason } from "@inflexa-ai/harness/input-scan/quarantine.js";
 import type { DbError as HarnessDbError } from "@inflexa-ai/harness/lib/db-result.js";
 import type { FsError } from "@inflexa-ai/harness/lib/fs-result.js";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
-import {
-    clearIndexRootFileHashes,
-    deleteIndexRootFiles,
-    readIndexRootFilePage,
-    INDEX_ROOT_FILE_PAGE_PATHS,
-    writeIndexRootFiles,
-    type IndexRootFileRecord,
-    type StagedFile,
-} from "@inflexa-ai/harness/state/index-root-files.js";
 import { readIndexRootProfiles, type IndexRootProfileLifecycleStatus } from "@inflexa-ai/harness/state/index-root-profiles.js";
 import { CONFINEMENT_RULE, openBelow, type ConfinedOutcome, type OpenedBelow } from "@inflexa-ai/harness/workspace/confined-open.js";
 import { err, ok, type Result } from "neverthrow";
@@ -26,45 +17,61 @@ import { z } from "zod";
 
 import { SIZE_ALERT_BYTES, type PassCause, type PassCounts, type PassReason, type PassReport, type UnreachableReason } from "../../api/sources.ts";
 import type { DbError } from "../../db/errors.ts";
-import { deleteTombstones, markProfilePending, markSourceBlocked, writeSourceState, type ItemPassOutcome } from "../../db/primary_mutation.ts";
+import {
+    clearStagedFileHashes,
+    deleteStagedFiles,
+    deleteTombstones,
+    markProfilePending,
+    markSourceBlocked,
+    writeSourceState,
+    writeStagedFiles,
+    type ItemPassOutcome,
+    type StagedFile,
+} from "../../db/primary_mutation.ts";
 import {
     getSource,
     getSourceState,
     listItemsOfSource,
     listLiveItemIds,
+    listStagedFiles,
     listTombstones,
     PASS_PAGE_SIZE,
+    STAGED_FILE_PAGE,
     TOMBSTONES_FROM_START,
+    type StagedFileRecord,
     type WalkItem,
 } from "../../db/primary_query.ts";
 import { errnoCode } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
 import { foldEntry } from "../../lib/source_entry.ts";
 import { ITEM_STATES, SOURCE_RULES, type SourceRule } from "../../types/source.ts";
-import { COPY_ON_LINK_ERRORS, copyFromDescriptor, DEFAULT_LINK, hashDescriptor, type LinkCall } from "./link.ts";
-import { breaksPathRule, checkSourcePath, readProtectedFolders, type ProtectedFolders } from "./rules.ts";
+import { COPY_ON_LINK_ERRORS, copyFromDescriptor, hashDescriptor, type LinkCall } from "./link.ts";
+import { breaksPathRule, checkSourcePath, type ProtectedFolders } from "./rules.ts";
 import { fileIdentityOf, isIgnoredWalkDir } from "./staging.ts";
 
-/** The records of the staged files of the sources in the Postgres of the server (contract H6 of the harness). */
+/** The records of the staged files, in the database of the server. */
 export type SourceRecords = {
     /** The next page of the records of a source, after `after`, in the byte order of the paths. */
-    readonly page: (sourceId: string, after: string | null) => ResultAsync<IndexRootFileRecord[], HarnessDbError>;
-    readonly clearHashes: (sourceId: string, paths: readonly string[]) => ResultAsync<void, HarnessDbError>;
-    readonly remove: (sourceId: string, paths: readonly string[]) => ResultAsync<void, HarnessDbError>;
-    readonly write: (sourceId: string, files: readonly StagedFile[]) => ResultAsync<void, HarnessDbError>;
-    /** The state of the profile of a source, or `null` when the harness holds no profile of it. */
-    readonly profileStatus: (sourceId: string) => ResultAsync<IndexRootProfileLifecycleStatus | null, HarnessDbError>;
+    readonly page: (sourceId: string, after: string | null) => Result<StagedFileRecord[], DbError>;
+    readonly clearHashes: (sourceId: string, paths: readonly string[]) => Result<void, DbError>;
+    readonly remove: (sourceId: string, paths: readonly string[]) => Result<void, DbError>;
+    readonly write: (sourceId: string, files: readonly StagedFile[]) => Result<void, DbError>;
 };
 
-/** The {@link SourceRecords} of the accessors of the harness over the pool of the runtime. */
-export function sourceRecordsOf(pool: Querier): SourceRecords {
-    return {
-        page: (sourceId, after) => readIndexRootFilePage(pool, sourceId, after),
-        clearHashes: (sourceId, paths) => clearIndexRootFileHashes(pool, sourceId, paths),
-        remove: (sourceId, paths) => deleteIndexRootFiles(pool, sourceId, paths),
-        write: (sourceId, files) => writeIndexRootFiles(pool, sourceId, files),
-        profileStatus: (sourceId) => readIndexRootProfiles(pool, [sourceId]).map((rows) => rows[0]?.status ?? null),
-    };
+/** The production {@link SourceRecords}. */
+export const SOURCE_RECORDS: SourceRecords = {
+    page: listStagedFiles,
+    clearHashes: clearStagedFileHashes,
+    remove: deleteStagedFiles,
+    write: writeStagedFiles,
+};
+
+/** The state of the profile of a source, or `null` when the harness holds no profile of it. */
+export type ProfileStatusOf = (sourceId: string) => ResultAsync<IndexRootProfileLifecycleStatus | null, HarnessDbError>;
+
+/** The {@link ProfileStatusOf} over the pool of the runtime. */
+export function profileStatusOf(pool: Querier): ProfileStatusOf {
+    return (sourceId) => readIndexRootProfiles(pool, [sourceId]).map((rows) => rows[0]?.status ?? null);
 }
 
 /**
@@ -74,22 +81,18 @@ export function sourceRecordsOf(pool: Querier): SourceRecords {
  */
 export type PublishLock = <T>(sourceId: string, fn: () => Promise<T>) => Promise<T>;
 
-/** What a pass reads and writes beyond SQLite. Tests replace each one. */
+/** What a pass reads and writes. Tests replace each one. */
 export type PassOpts = {
     /** The sources dir of the server. The root of a source is `{sourcesDir}/{sourceId}`. */
     readonly sourcesDir: string;
     readonly records: SourceRecords;
+    readonly profileStatus: ProfileStatusOf;
     readonly link: LinkCall;
     readonly protectedFolders: () => Promise<ProtectedFolders>;
     readonly publish: PublishLock;
     /** True for the record path of a download that arrived while the pass runs. The listing of the pass can be older than the file, thus the pass does not remove it. */
     readonly arrived: (rel: string) => boolean;
 };
-
-/** The production {@link PassOpts} over the pool of the runtime. */
-export function passOptsOf(pool: Querier, place: { sourcesDir: string; publish: PublishLock }): PassOpts {
-    return { arrived: () => false, ...place, records: sourceRecordsOf(pool), link: DEFAULT_LINK, protectedFolders: () => readProtectedFolders() };
-}
 
 /** The progress of a pass, which the source view shows while the pass runs. */
 export type PassProgress = { done: number; total: number | null };
@@ -114,6 +117,9 @@ const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
 
 /** The reasons of a file that the walk left out by a rule of the walk. The other reasons are files that the pass could not stage. */
 const SKIP_REASONS: ReadonlySet<PassReason> = new Set(["dot", "link", "noise", "quarantined", "protected", "special", "name", "case_clash", "uncopied"]);
+
+/** The metadata files of a Zarr store of version 2. No reader can open the store without them, thus the rule for hidden entries does not leave them out. */
+const ZARR_METADATA: ReadonlySet<string> = new Set([".zgroup", ".zarray", ".zattrs", ".zmetadata"]);
 
 /** Platforms where `openBelow` has no `O_NOFOLLOW` and would follow an internal junction or symlink without an `lstat` check first. */
 const NO_O_NOFOLLOW = CONFINEMENT_RULE === "win32" || CONFINEMENT_RULE === "realpath";
@@ -190,7 +196,7 @@ function sameFile(a: BigIntStats, b: BigIntStats): boolean {
     return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
 }
 
-// UTF-8 byte order matches Postgres `COLLATE "C"`.
+// The byte order of UTF-8 is the order of the records.
 function compareBytes(a: string, b: string): number {
     return Buffer.compare(Buffer.from(a), Buffer.from(b));
 }
@@ -355,7 +361,8 @@ async function childOf(ctx: WalkContext, rel: string, name: Buffer, listedAt: st
     const childRel = below(text);
     const record = recordRel(ctx, childRel);
     const skip = (reason: PassReason, path: string): Skip => ({ kind: "skip", key: name, name: text, reason, path });
-    if (text.startsWith(".")) return skip("dot", record);
+    const hidden = text.startsWith(".");
+    if (hidden && !ZARR_METADATA.has(text)) return skip("dot", record);
     if (breaksPathRule(record)) return skip("path_rule", record);
     if (NO_O_NOFOLLOW) {
         // Node has no `O_NOFOLLOW` on win32, thus `openBelow` follows an internal junction or symlink without this check.
@@ -379,6 +386,7 @@ async function childOf(ctx: WalkContext, rel: string, name: Buffer, listedAt: st
         case "ok": {
             const facts = opened.value.value;
             if (facts === null) {
+                if (hidden) return skip("dot", record);
                 if (isIgnoredWalkDir(text, process.platform)) return skip("noise", record);
                 return { key: Buffer.concat([name, SLASH]), name: text, kind: "folder", rel: childRel };
             }
@@ -485,7 +493,7 @@ async function* walkChildren(ctx: WalkContext, children: readonly Child[]): Asyn
 }
 
 class RecordCursor {
-    private page: IndexRootFileRecord[] = [];
+    private page: StagedFileRecord[] = [];
     private index = 0;
     private after: string | null = null;
     private last = false;
@@ -495,15 +503,15 @@ class RecordCursor {
         private readonly sourceId: string,
     ) {}
 
-    async peek(): Promise<Result<IndexRootFileRecord | null, HarnessDbError>> {
+    peek(): Result<StagedFileRecord | null, DbError> {
         const current = this.page[this.index];
         if (current !== undefined) return ok(current);
         if (this.last) return ok(null);
-        const next = await this.records.page(this.sourceId, this.after);
+        const next = this.records.page(this.sourceId, this.after);
         if (next.isErr()) return err(next.error);
         this.page = next.value;
         this.index = 0;
-        this.last = next.value.length < INDEX_ROOT_FILE_PAGE_PATHS;
+        this.last = next.value.length < STAGED_FILE_PAGE;
         this.after = next.value.at(-1)?.path ?? this.after;
         return ok(this.page[0] ?? null);
     }
@@ -817,7 +825,7 @@ function hashPublishedLink(p: Extract<PreparedFile, { kind: "link" }>): Promise<
 async function applyBatch(run: PassRun, batch: Batch, last: boolean): Promise<Result<StageEntry[] | null, PassError>> {
     if (batch.stage.length === 0 && batch.remove.length === 0) return ok([]);
     const { records } = run.opts;
-    const storeFailed = (cause: HarnessDbError): Result<never, PassError> => err({ type: "store_failed", cause });
+    const storeFailed = (cause: DbError): Result<never, PassError> => err({ type: "store_failed", cause });
     const copies = new PQueue({ concurrency: COPY_WIDTH });
 
     const inPlace = batch.stage.filter((entry) => entry.oldHash !== null);
@@ -839,7 +847,7 @@ async function applyBatch(run: PassRun, batch: Batch, last: boolean): Promise<Re
     }
     // An equal hash: only the tag changed (a link, an unlink of another name), thus no profile is marked.
     if (unchangedBytes.length > 0) {
-        const written = await records.write(run.sourceId, unchangedBytes);
+        const written = records.write(run.sourceId, unchangedBytes);
         if (written.isErr()) return storeFailed(written.error);
         for (const file of unchangedBytes) {
             run.report.counts.unchanged += 1;
@@ -862,7 +870,7 @@ async function applyBatch(run: PassRun, batch: Batch, last: boolean): Promise<Re
     );
     const clear = [...replace.filter((entry) => entry.oldHash !== null).map((entry) => entry.rel), ...unproven.map(({ entry }) => entry.rel), ...clearOnly];
     if (clear.length > 0) {
-        const cleared = await records.clearHashes(run.sourceId, clear);
+        const cleared = records.clearHashes(run.sourceId, clear);
         if (cleared.isErr()) return storeFailed(cleared.error);
     }
     for (const rel of clearOnly) {
@@ -871,14 +879,14 @@ async function applyBatch(run: PassRun, batch: Batch, last: boolean): Promise<Re
     }
     if (batch.remove.length > 0) {
         // The lock holds back the publish of a download. Thus a removed path is not one that a download gave after the listing.
-        const removed = await run.opts.publish(run.sourceId, async (): Promise<Result<number, HarnessDbError>> => {
+        const removed = await run.opts.publish(run.sourceId, async (): Promise<Result<number, DbError>> => {
             const went = batch.remove.filter((entry) => !run.opts.arrived(entry.path));
             const hashed = went.filter((entry) => entry.hadHash).map((entry) => entry.path);
-            const cleared = hashed.length === 0 ? ok(undefined) : await records.clearHashes(run.sourceId, hashed);
+            const cleared = hashed.length === 0 ? ok(undefined) : records.clearHashes(run.sourceId, hashed);
             if (cleared.isErr()) return err(cleared.error);
             for (const entry of went) await removeStaged(run.filesDir, entry.path);
             const paths = went.map((entry) => entry.path);
-            return paths.length === 0 ? ok(0) : (await records.remove(run.sourceId, paths)).map(() => went.length);
+            return paths.length === 0 ? ok(0) : records.remove(run.sourceId, paths).map(() => went.length);
         });
         if (removed.isErr()) return storeFailed(removed.error);
         run.report.counts.removed += removed.value;
@@ -961,7 +969,7 @@ async function applyBatch(run: PassRun, batch: Batch, last: boolean): Promise<Re
         }
     }
     if (staged.length > 0) {
-        const written = await records.write(run.sourceId, staged);
+        const written = records.write(run.sourceId, staged);
         if (written.isErr()) return storeFailed(written.error);
         run.report.counts.staged += staged.length;
         for (const file of staged) {
@@ -971,7 +979,7 @@ async function applyBatch(run: PassRun, batch: Batch, last: boolean): Promise<Re
     }
     if (went.length > 0) {
         for (const rel of went) await removeStaged(run.filesDir, rel);
-        const removed = await records.remove(run.sourceId, went);
+        const removed = records.remove(run.sourceId, went);
         if (removed.isErr()) return storeFailed(removed.error);
     }
     return ok(again);
@@ -1206,7 +1214,7 @@ export async function runPass(
     };
 
     try {
-        const profile = await opts.records.profileStatus(sourceId);
+        const profile = await opts.profileStatus(sourceId);
         if (profile.isErr()) return storeFailed(profile.error);
         // An upgrade of the harness can clear a profile, and then its row is `pending` while no file of the source changed.
         const wanted = profile.value === null || profile.value === "pending" || (profile.value === "failed" && cause !== "chat_open");
@@ -1273,7 +1281,7 @@ function blockSourceForRefusal(run: PassRun): Result<boolean, PassError> {
 type RefusedBatch = { entries: string[]; withRecords: Set<string>; records: { path: string; hadHash: boolean }[]; spooled: boolean };
 
 /** Clear hashes of a full refused page and spool its paths so a single large refused folder never exceeds one page in RAM. */
-async function spoolRefusedPage(run: PassRun, refused: RefusedBatch): Promise<Result<true | null, PassError>> {
+function spoolRefusedPage(run: PassRun, refused: RefusedBatch): Result<true | null, PassError> {
     const blocked = blockSourceForRefusal(run);
     if (blocked.isErr()) return err(blocked.error);
     if (!blocked.value) return ok(null);
@@ -1282,7 +1290,7 @@ async function spoolRefusedPage(run: PassRun, refused: RefusedBatch): Promise<Re
     if (!marked.value) return ok(null);
     const toClear = refused.records.filter((r) => r.hadHash).map((r) => r.path);
     if (toClear.length > 0) {
-        const cleared = await run.opts.records.clearHashes(run.sourceId, toClear);
+        const cleared = run.opts.records.clearHashes(run.sourceId, toClear);
         if (cleared.isErr()) return err({ type: "store_failed", cause: cleared.error });
     }
     appendFileSync(run.refusedSpool, `${refused.records.map((r) => r.path).join("\n")}\n`);
@@ -1292,7 +1300,7 @@ async function spoolRefusedPage(run: PassRun, refused: RefusedBatch): Promise<Re
 }
 
 /**
- * Flush pending refused items in crash-safe order with O(1) Postgres statements per page: block the source and mark
+ * Flush pending refused items in crash-safe order with O(1) statements per page: block the source and mark
  * profile pending, clear hashes, rename each present entry to `.trash/` under the publish lock (failing closed with
  * `io_failed` and keeping `blocked = 1` on any rename error), then delete their records in bounded pages.
  */
@@ -1328,7 +1336,7 @@ async function flushRefused(run: PassRun, refused: RefusedBatch): Promise<Result
 
     const toClear = records.filter((r) => r.hadHash).map((r) => r.path);
     if (toClear.length > 0) {
-        const cleared = await run.opts.records.clearHashes(run.sourceId, toClear);
+        const cleared = run.opts.records.clearHashes(run.sourceId, toClear);
         if (cleared.isErr()) return err({ type: "store_failed", cause: cleared.error });
     }
     for (const entry of toTrash) {
@@ -1336,18 +1344,18 @@ async function flushRefused(run: PassRun, refused: RefusedBatch): Promise<Result
             return err({ type: "io_failed", op: "trash the files of a refused item", cause: entry });
         }
     }
-    const removeChunk = async (paths: readonly string[]): Promise<Result<true, PassError>> => {
+    const removeChunk = (paths: readonly string[]): Result<true, PassError> => {
         if (paths.length === 0) return ok(true);
-        const removed = await run.opts.records.remove(run.sourceId, paths);
+        const removed = run.opts.records.remove(run.sourceId, paths);
         if (removed.isErr()) return err({ type: "store_failed", cause: removed.error });
         run.report.counts.removed += paths.length;
         return ok(true);
     };
-    const remMem = await removeChunk(records.map((r) => r.path));
+    const remMem = removeChunk(records.map((r) => r.path));
     if (remMem.isErr()) return remMem;
     if (spooled) {
-        for (const page of spooledPages(run.refusedSpool, INDEX_ROOT_FILE_PAGE_PATHS)) {
-            const rem = await removeChunk(page);
+        for (const page of spooledPages(run.refusedSpool, STAGED_FILE_PAGE)) {
+            const rem = removeChunk(page);
             if (rem.isErr()) return rem;
         }
         await rm(run.refusedSpool, { force: true });
@@ -1368,7 +1376,7 @@ async function mergeWalk(
     let batch: Batch = { stage: [], remove: [] };
     let again: StageEntry[] = [];
     const refused: RefusedBatch = { entries: [], withRecords: new Set(), records: [], spooled: false };
-    const storeFailed = (cause: HarnessDbError): Result<never, PassError> => err({ type: "store_failed", cause });
+    const storeFailed = (cause: DbError): Result<never, PassError> => err({ type: "store_failed", cause });
 
     const evictCompletedItems = (): void => {
         if (run.report.items.size < PASS_PAGE_SIZE) return;
@@ -1383,19 +1391,19 @@ async function mergeWalk(
     const pushAgain = (entries: readonly StageEntry[]): void => {
         for (const entry of entries) {
             // Keep pending retries bounded to one page; overflow reports as unstable instead of growing memory without limit.
-            if (again.length < INDEX_ROOT_FILE_PAGE_PATHS) again.push(entry);
+            if (again.length < STAGED_FILE_PAGE) again.push(entry);
             else run.report.add("unstable", entry.rel);
         }
     };
 
-    const keepRecord = (record: IndexRootFileRecord): void => {
+    const keepRecord = (record: StagedFileRecord): void => {
         run.report.counts.kept += 1;
         if (record.sha256 === null) return;
         run.stagedBytes += record.sizeBytes;
         run.report.staged(record.path, record.sizeBytes);
     };
     const flushIfFull = async (): Promise<Result<true | null, PassError>> => {
-        if (batch.stage.length + batch.remove.length < INDEX_ROOT_FILE_PAGE_PATHS) return ok(true);
+        if (batch.stage.length + batch.remove.length < STAGED_FILE_PAGE) return ok(true);
         const applied = await applyBatch(run, batch, false);
         batch = { stage: [], remove: [] };
         if (applied.isErr()) return err(applied.error);
@@ -1406,7 +1414,7 @@ async function mergeWalk(
     };
     const settleBefore = async (path: string | null): Promise<Result<true | null, PassError>> => {
         for (;;) {
-            const record = await cursor.peek();
+            const record = cursor.peek();
             if (record.isErr()) return storeFailed(record.error);
             if (record.value === null || (path !== null && compareBytes(record.value.path, path) >= 0)) return ok(true);
             cursor.advance();
@@ -1433,17 +1441,17 @@ async function mergeWalk(
             }
             refused.entries.push(event.entry);
             for (;;) {
-                const rec = await cursor.peek();
+                const rec = cursor.peek();
                 if (rec.isErr()) return storeFailed(rec.error);
                 if (rec.value === null || !isUnderEntry(rec.value.path, event.entry)) break;
                 cursor.advance();
                 refused.withRecords.add(event.entry);
                 refused.records.push({ path: rec.value.path, hadHash: rec.value.sha256 !== null });
-                if (refused.records.length >= INDEX_ROOT_FILE_PAGE_PATHS) {
-                    const nextRec = await cursor.peek();
+                if (refused.records.length >= STAGED_FILE_PAGE) {
+                    const nextRec = cursor.peek();
                     if (nextRec.isErr()) return storeFailed(nextRec.error);
                     if (nextRec.value !== null && isUnderEntry(nextRec.value.path, event.entry)) {
-                        const spooled = await spoolRefusedPage(run, refused);
+                        const spooled = spoolRefusedPage(run, refused);
                         if (spooled.isErr() || spooled.value === null) return spooled;
                     } else {
                         const flushedRefused = await flushRefused(run, refused);
@@ -1461,7 +1469,7 @@ async function mergeWalk(
             kept.add(event.rel, event.owner);
             continue;
         }
-        const next = await cursor.peek();
+        const next = cursor.peek();
         if (next.isErr()) return storeFailed(next.error);
         const record = next.value?.path === event.rel ? next.value : null;
         if (record !== null) cursor.advance();
@@ -1528,7 +1536,8 @@ export function arrivedDirOf(sourcesDir: string, sourceId: string): string {
 /** Why the walk leaves the file at `rel`, `below` the folder of its item, out of the project, or `null`. */
 function leftOutReason(rel: string, below: string): string | null {
     const segments = below.split("/");
-    if (segments.some((segment) => segment.startsWith("."))) return "a hidden file or folder is not a file of the project";
+    const isHidden = (segment: string, at: number): boolean => segment.startsWith(".") && !(at === segments.length - 1 && ZARR_METADATA.has(segment));
+    if (segments.some(isHidden)) return "a hidden file or folder is not a file of the project";
     const noise = segments.slice(0, -1).find((segment) => isIgnoredWalkDir(segment, process.platform));
     if (noise !== undefined) return `a folder with the name "${noise}" is not read as data of the project`;
     if (breaksPathRule(rel)) return "the path is too long, or a character of it is not permitted";
@@ -1592,8 +1601,8 @@ export async function stageArrived(
     };
     try {
         const outcomes: ArrivedOutcome[] = [];
-        for (let start = 0; start < files.length; start += INDEX_ROOT_FILE_PAGE_PATHS) {
-            const page = files.slice(start, start + INDEX_ROOT_FILE_PAGE_PATHS);
+        for (let start = 0; start < files.length; start += STAGED_FILE_PAGE) {
+            const page = files.slice(start, start + STAGED_FILE_PAGE);
             const staged = await stageArrivedPage(run, itemRun, page, opts.records);
             if (staged.isErr()) return err(staged.error);
             outcomes.push(...staged.value);
@@ -1649,7 +1658,7 @@ async function stageArrivedPage(
         settle(entry.rel, result.kind === "staged" && !same ? { kind: "unstable" } : result);
     }
     if (staged.length > 0) {
-        const written = await records.write(run.sourceId, staged);
+        const written = records.write(run.sourceId, staged);
         if (written.isErr()) return err({ type: "store_failed", cause: written.error });
     }
     return ok(files.map((file) => outcomes.get(relOf(file)) ?? arrivedFailure({ kind: "gone" })));

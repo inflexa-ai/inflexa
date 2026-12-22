@@ -5,7 +5,7 @@
 Define how a report block binds to the evidence that justifies it, and how that
 binding resolves to a concrete value. One canonical `Reference` object carries the
 binding. It reuses the coordinates that the harness already keys on, the run id
-`cortex_runs.run_id` and the file key `cortex_artifacts(path, hash)`.
+`cortex_runs.run_id` and the path and the hash of an item (`cortex_items`).
 
 Mechanical validation resolves each reference against a pinned snapshot and matches
 the authored assertion. It uses no model, and it gives a hard guarantee that a number

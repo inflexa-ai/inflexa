@@ -742,8 +742,8 @@ export type {
     IndexRootProfileTriggerRefusal,
     IndexRootProfileWorkflowInput,
 } from "./tasks/index-root-profile.js";
-// The move of the file index of an analysis to another project outside a turn: `CoreRuntime.moveFileIndexToProject`.
-export type { FileIndexProjectMove, FileIndexProjectMoveRefusal } from "./tasks/file-index-move.js";
+// The move of an analysis to another project outside a turn: `CoreRuntime.moveAnalysisToProject`.
+export type { AnalysisProjectMove, AnalysisProjectMoveRefusal } from "./app/analysis-project.js";
 /**
  * The synthetic run id the data-profile workflow stamps onto its own frame — the profile has no run
  * row, so this literal is the only thing that identifies its work as the profile's.
@@ -806,10 +806,11 @@ export {
 } from "./state/analyses-metrics.js";
 export type { DataProfileSummary, EndedRunSummary, LatestRunSummary, RunProgressSummary, RunsInFlightInput } from "./state/analyses-metrics.js";
 
-// The artifact ledger reads of one analysis: one page with an exact total, the origin of each path of a list, and the step-output count of each run of a list, each list in one statement.
-export { queryArtifactPage, queryArtifactOrigins, countArtifactsByRuns } from "./state/artifacts.js";
-// A host that removes the folders of a session deletes their ledger rows with the folders that it removed.
-export { deleteSessionArtifactsUnder } from "./state/artifacts.js";
+// The reads of the files of one analysis: one page with an exact total, the origin of each path of a list, and the step-output count of each run of a list, each list in one statement.
+export { queryArtifactPage, queryArtifactOrigins, countArtifactsByRuns } from "./state/items.js";
+// A host calls `recordStoredFiles` after it stored outputs of an analysis, with the version that its storage gave.
+export { recordStoredFiles } from "./state/items.js";
+export type { StoredFile } from "./state/items.js";
 export type {
     ArtifactExtensionCount,
     ArtifactOrigin,
@@ -818,7 +819,7 @@ export type {
     ArtifactPageQuery,
     ArtifactPageSort,
     RunArtifactCount,
-} from "./state/artifacts.js";
+} from "./state/items.js";
 
 // The validated synthesis record of a run as the flat `data-run-synthesis` part of the run stream, or null.
 export { readRunSynthesis } from "./execution/run-synthesis.js";
@@ -852,7 +853,7 @@ export type { SignableInput } from "./execution/input-signature.js";
 export type { ResolveWorkspaceRoot } from "./workspace/paths.js";
 // The read view of a session: the port of the embedder, its shape, and the checks of the harness.
 export { EMPTY_PROJECT_VIEW, MAX_ASKED_ANALYSES, MAX_LISTED_SIBLINGS } from "./workspace/project-view.js";
-export type { ProjectIndexRoot, ProjectSibling, ProjectView, ProjectViewAsk, ResolveProjectView } from "./workspace/project-view.js";
+export type { OutputFolder, ProjectIndexRoot, ProjectSibling, ProjectView, ProjectViewAsk, ResolveProjectView } from "./workspace/project-view.js";
 export { createSandboxClient } from "./sandbox/create-sandbox.js";
 export type { CreateSandboxClientConfig, SandboxBackendConfig } from "./sandbox/create-sandbox.js";
 export type { ExecutorUser, SandboxExecutor } from "./sandbox/workload-identity.js";

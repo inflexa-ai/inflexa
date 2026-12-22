@@ -31,7 +31,7 @@ import { citationKeyOfSource } from "../execution/step-methods.js";
 import { parseJsonAs } from "../lib/parse-json.js";
 import { parseUnknownRecord, UnknownRecordSchema } from "../lib/unknown-containers.js";
 import { nullProtoRecord } from "../lib/null-proto.js";
-import { queryAnalysisArtifacts } from "../state/artifacts.js";
+import { queryAnalysisArtifacts } from "../state/items.js";
 import type { Querier } from "../state/db.js";
 import { loadPlan } from "../state/plans.js";
 import { queryRunsByAnalysis } from "../state/runs.js";

@@ -6,7 +6,7 @@
 
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -38,6 +38,7 @@ import type { ChatProvider } from "../../../../providers/types.js";
 import type { RunnerBrief } from "../../../../schemas/workflow-state.js";
 import { insertRunAgent, readInstance, runAgentThreadIdOf, startStepInstance, stepThreadIdOf } from "../../../../state/agent-instances.js";
 import { insertRun, upsertAnalysis } from "../../../../state/index.js";
+import { seedStepItem } from "../../../../state/__fixtures__/items.js";
 import { decisionsOf } from "../../../../state/run-decisions.js";
 import { stepWatchersOf, subscribeThread } from "../../../../state/run-subscriptions.js";
 import { chatHandleOf } from "../../../../inbox/agent-kinds.js";
@@ -630,7 +631,7 @@ describe("the reply of a run agent to a chat", () => {
 });
 
 describe("the outcome of a run agent", () => {
-    it("persists an accepted synthesis with its row in the file index of the project, and sends produced", async () => {
+    it("persists an accepted synthesis with its item and its note, and sends produced", async () => {
         const run = await runOf(FIXED);
         const [relative] = stepSummaryPaths(run.runId, "T2S1");
         const summaryPath = join(workspaceRoot, relative);
@@ -647,13 +648,16 @@ describe("the outcome of a run agent", () => {
         const outcome = await outcomeOf(run);
         expect(outcome).toMatchObject({ status: "produced", synthesisPath: `runs/${run.runId}/synthesis.json`, findings: [] });
         expect(await runOutcomeColumn(run.runThreadId)).toBe("produced");
-        const { rows } = await rig.pool.query<{ type: string; entry: string; project_id: string; owner_kind: string; run_id: string; description: string }>(
-            `SELECT f.type, f.entry, p.project_id, f.owner_kind, f.run_id, f.description
-             FROM cortex_file_index f JOIN cortex_file_index_projects p ON p.analysis_id = f.analysis_id WHERE f.analysis_id = $1`,
-            [run.analysisId],
+        const { rows } = await rig.pool.query<{ origin: string; run_id: string; size: number; project_id: string; words: string }>(
+            `SELECT i.origin, i.run_id, i.size_bytes::int AS size, p.project_id, n.words
+             FROM cortex_items i JOIN cortex_analysis_projects p ON p.analysis_id = i.owner_id
+             JOIN cortex_file_notes n ON n.owner_id = i.owner_id AND n.key = i.path
+             WHERE i.owner_id = $1 AND i.path = $2`,
+            [run.analysisId, `runs/${run.runId}/synthesis.json`],
         );
-        expect(rows).toMatchObject([{ type: "synthesis", entry: `runs/${run.runId}/synthesis.json`, project_id: "p1", owner_kind: "run", run_id: run.runId }]);
-        expect(rows[0]?.description).toContain("One batch.");
+        const { size } = await stat(join(workspaceRoot, `runs/${run.runId}/synthesis.json`));
+        expect(rows).toMatchObject([{ origin: "run", run_id: run.runId, size, project_id: "p1" }]);
+        expect(rows[0]?.words).toContain("One batch.");
     });
 
     it("gives a turn with no outcome after the steps ended its salvage, then sends failed", async () => {
@@ -758,16 +762,7 @@ describe("the outcome of a run agent", () => {
         await putRunItem(run, "run.steps.ended", { completed: ["T2S1"], failed: [], synthesis: true, runMode: "adhoc", summaries: true, methods: "" });
         const dePath = `runs/${run.runId}/T2S1/output/de.tsv`;
         const plotPath = `runs/${run.runId}/T2S1/output/stat1.png`;
-        await rig.pool.query(`INSERT INTO cortex_file_index_projects (analysis_id, project_id) VALUES ($1, 'proj-test') ON CONFLICT (analysis_id) DO NOTHING`, [
-            run.analysisId,
-        ]);
-        for (const entry of [dePath, plotPath]) {
-            await rig.pool.query(
-                `INSERT INTO cortex_file_index (analysis_id, type, entry, owner_kind, run_id, description, embedding)
-                 VALUES ($1, 'output', $2, 'run', $3, 'ad hoc test artifact', array_fill(0::real, ARRAY[1536])::vector)`,
-                [run.analysisId, entry, run.runId],
-            );
-        }
+        for (const path of [dePath, plotPath]) await seedStepItem(rig.pool, run.analysisId, path);
         const synthesis = {
             findings: [
                 {
@@ -813,7 +808,7 @@ describe("the outcome of a run agent", () => {
 });
 
 describe("the synthesis of a run that a retry continued", () => {
-    it("reads the summary of a reused step from its run, and admits only the indexed files of the reused step", async () => {
+    it("reads the summary of a reused step from its run, and admits only the files of the reused step", async () => {
         const sourceRunId = randomUUID();
         const run = await runOf(FIXED, { reusedStepRunById: { T2S1: sourceRunId } });
         const [relative] = stepSummaryPaths(sourceRunId, "T2S1");
@@ -822,19 +817,7 @@ describe("the synthesis of a run that a retry continued", () => {
         await stepsEnded(run, ["T2S1"]);
         const reusedFile = `runs/${sourceRunId}/T2S1/output/de.tsv`;
         const otherFile = `runs/${sourceRunId}/T2S9/output/partial.tsv`;
-        await rig.pool.query(`INSERT INTO cortex_file_index_projects (analysis_id, project_id) VALUES ($1, 'proj-test') ON CONFLICT (analysis_id) DO NOTHING`, [
-            run.analysisId,
-        ]);
-        for (const [entry, stepId] of [
-            [reusedFile, "T2S1"],
-            [otherFile, "T2S9"],
-        ]) {
-            await rig.pool.query(
-                `INSERT INTO cortex_file_index (analysis_id, type, entry, owner_kind, run_id, step_id, description, embedding)
-                 VALUES ($1, 'output', $2, 'run', $3, $4, 'source run artifact', array_fill(0::real, ARRAY[1536])::vector)`,
-                [run.analysisId, entry, sourceRunId, stepId],
-            );
-        }
+        for (const path of [reusedFile, otherFile]) await seedStepItem(rig.pool, run.analysisId, path);
         const synthesisCiting = (file: string) => ({
             findings: [
                 {
@@ -859,13 +842,13 @@ describe("the synthesis of a run that a retry continued", () => {
             ]),
         ).getResult();
 
-        expect(toolResultsOf(current.calls[1]).s1).toContain(`files entry \\"${otherFile}\\" is not an indexed artifact of this run`);
+        expect(toolResultsOf(current.calls[1]).s1).toContain(`files entry \\"${otherFile}\\" is no file of this run`);
         expect(await outcomeOf(run)).toMatchObject({ status: "produced", synthesisPath: `runs/${run.runId}/synthesis.json` });
     });
 });
 
 describe("the known files of a run that a retry continued", () => {
-    it("checks no cited file when the fresh steps indexed none, also when a reused step indexed some", async () => {
+    it("refuses a file that the fresh step did not write, and admits the file that it wrote, with no embedding of either", async () => {
         const sourceRunId = randomUUID();
         const run = await runOf(FIXED, { reusedStepRunById: { T2S1: sourceRunId }, secondStep: "T2S2" });
         const summaries: ReadonlyArray<readonly [string, string]> = [
@@ -878,17 +861,10 @@ describe("the known files of a run that a retry continued", () => {
             await writeFile(join(workspaceRoot, relative), `# ${stepId}\n\n- STAT1 is elevated 2.4-fold (FDR 0.004) in responders.`);
         }
         await stepsEnded(run, ["T2S1", "T2S2"]);
-        await rig.pool.query(`INSERT INTO cortex_file_index_projects (analysis_id, project_id) VALUES ($1, 'proj-test') ON CONFLICT (analysis_id) DO NOTHING`, [
-            run.analysisId,
-        ]);
-        // Only the reused step indexed a file: the indexing of the fresh step failed.
-        await rig.pool.query(
-            `INSERT INTO cortex_file_index (analysis_id, type, entry, owner_kind, run_id, step_id, description, embedding)
-             VALUES ($1, 'output', $2, 'run', $3, 'T2S1', 'source run artifact', array_fill(0::real, ARRAY[1536])::vector)`,
-            [run.analysisId, `runs/${sourceRunId}/T2S1/output/de.tsv`, sourceRunId],
-        );
         const freshFile = `runs/${run.runId}/T2S2/output/de.tsv`;
-        const synthesis = {
+        await seedStepItem(rig.pool, run.analysisId, `runs/${sourceRunId}/T2S1/output/de.tsv`);
+        await seedStepItem(rig.pool, run.analysisId, freshFile);
+        const synthesisCiting = (file: string) => ({
             findings: [
                 {
                     title: "STAT1 elevated in responders",
@@ -898,14 +874,21 @@ describe("the known files of a run that a retry continued", () => {
                     confirmation: "DESeq2 FDR 0.004 in responder contrast",
                     stepId: "T2S2",
                     references: [],
-                    files: [freshFile],
+                    files: [file],
                     deliverables: [],
                 },
             ],
             limitations: ["One contrast."],
-        };
+        });
 
-        await DBOS.retrieveWorkflow(await wakeTurn(run, [callTools(toolCall("s1", "submit", { synthesis }))])).getResult();
+        await DBOS.retrieveWorkflow(
+            await wakeTurn(run, [
+                callTools(toolCall("s1", "submit", { synthesis: synthesisCiting(`runs/${run.runId}/T2S2/output/absent.tsv`) })),
+                callTools(toolCall("s2", "submit", { synthesis: synthesisCiting(freshFile) })),
+            ]),
+        ).getResult();
+
+        expect(toolResultsOf(current.calls[1]).s1).toContain("is no file of this run");
 
         expect(await outcomeOf(run)).toMatchObject({ status: "produced" });
     });

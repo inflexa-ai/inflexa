@@ -1,12 +1,12 @@
 /**
- * The ledger row and the file index row of each session file, through the real writers of a session: the scratch
- * directory of `run_script` and the session mutator of `write_file`. Each writer receives `withSessionLedger`, as in the
+ * The item of each session file (session-file-sync spec), through the real writers of a session: the scratch
+ * directory of `run_script` and the session mutator of `write_file`. Each writer receives `withSessionItems`, as in the
  * assembly. The test of the assembly (`runtime/test/assemble.test.ts`) drives one write through the assembled
  * conversation agent.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { okAsync } from "neverthrow";
@@ -16,31 +16,27 @@ import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { computeSha256 } from "../../lib/fs-helpers.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
-import type { EmbeddingProvider } from "../../providers/types.js";
-import { deleteSessionArtifacts, deleteSessionArtifactsUnder, upsertArtifacts } from "../../state/artifacts.js";
 import type { Querier } from "../../state/db.js";
-import { searchFileIndex, upsertFileIndexRows } from "../../state/file-index.js";
+import { searchFiles } from "../../state/file-search.js";
+import { upsertStepItems } from "../../state/items.js";
 import { createScriptScratch } from "../../tools/script/scratch.js";
 import { createSessionWorkspaceMutator } from "../../tools/workspace/mutator.js";
 import { conversationSessionDir } from "../paths.js";
-import { withSessionLedger, type SessionFileWrite, type SyncSessionFile } from "../session-files.js";
+import { withSessionItems, type SessionFileWrite, type SyncSessionFile } from "../session-files.js";
 
 const ANALYSIS = "analysis-001";
 const THREAD = "thread-1";
 
-/** Each text gets the same vector, thus a search ranks the rows by its exact match first. */
-const embedding: EmbeddingProvider = { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [1, 0, 0])) };
-
-type LedgerRow = {
+type ItemRow = {
     path: string;
+    origin: string;
+    thread_id: string | null;
+    run_id: string | null;
     hash: string;
     size: string;
-    role: string;
-    source_run: string | null;
-    source_step: string | null;
-    owner_kind: string;
-    owner_id: string | null;
-    created_at: string;
+    format: string | null;
+    columns: string[] | null;
+    created_at: Date;
 };
 
 let pool: Pool;
@@ -57,9 +53,10 @@ afterEach(async () => {
     await drop();
 });
 
-async function ledger(): Promise<LedgerRow[]> {
-    const { rows } = await pool.query<LedgerRow>(
-        "SELECT path, hash, size::text AS size, role, source_run, source_step, owner_kind, owner_id, created_at FROM cortex_artifacts WHERE analysis_id = $1 ORDER BY path",
+async function items(): Promise<ItemRow[]> {
+    const { rows } = await pool.query<ItemRow>(
+        `SELECT path, origin, thread_id, run_id, hash, size_bytes::text AS size, format, columns, created_at
+         FROM cortex_items WHERE owner_kind = 'analysis' AND owner_id = $1 ORDER BY path`,
         [ANALYSIS],
     );
     return rows;
@@ -73,51 +70,44 @@ function scratchWith(syncSessionFile: SyncSessionFile) {
     return createScriptScratch({ resolveWorkspaceRoot: () => Promise.resolve(root), sessionDir: conversationSessionDir, syncSessionFile });
 }
 
-async function writeFile(syncSessionFile: SyncSessionFile, path: string, content: string): Promise<void> {
-    const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId: THREAD } });
+async function writeFile(syncSessionFile: SyncSessionFile, path: string, content: string, threadId = THREAD): Promise<void> {
+    const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId } });
     const mutator = mutatorWith(syncSessionFile);
     const result = await mutator.writeFile({ path, content, toolName: "write_file", invocationId: "inv-1", session });
     expect(result.status).toBe("ok");
     if (result.status === "ok") mutator.recordWrite(result.record);
 }
 
-describe("each session file has a ledger row", () => {
+describe("each session file is one item", () => {
     it("records a script and its derived file with no bound notice, owned by the thread of the scratch directory", async () => {
-        const scratch = scratchWith(withSessionLedger({ pool, embedding, logger: createCapturingLogger() }, undefined));
+        const scratch = scratchWith(withSessionItems({ pool, logger: createCapturingLogger() }, undefined));
         const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId: THREAD } });
 
         await scratch.saveScript({ session, invocationId: "call-9", code: "return 1;" });
-        const written = await scratch.writeDerived({ session, invocationId: "call-9", name: "top.csv", content: "gene\nTP53\n" });
+        const written = await scratch.writeDerived({ session, invocationId: "call-9", name: "top.csv", content: "gene,padj\nTP53,1\n" });
 
         expect(written.status).toBe("written");
-        const rows = await ledger();
-        expect(
-            rows.map(({ path, role, source_run, source_step, owner_kind, owner_id }) => ({ path, role, source_run, source_step, owner_kind, owner_id })),
-        ).toEqual([
+        expect(await items()).toMatchObject([
             {
                 path: `${conversationSessionDir(THREAD)}/derived/top.csv`,
-                role: "step_output",
-                source_run: null,
-                source_step: null,
-                owner_kind: "thread",
-                owner_id: THREAD,
+                origin: "thread",
+                thread_id: THREAD,
+                run_id: null,
+                hash: computeSha256(Buffer.from("gene,padj\nTP53,1\n")),
+                size: "17",
+                format: "csv",
+                columns: ["gene", "padj"],
             },
-            {
-                path: `${conversationSessionDir(THREAD)}/scripts/call-9.js`,
-                role: "step_output",
-                source_run: null,
-                source_step: null,
-                owner_kind: "thread",
-                owner_id: THREAD,
-            },
+            { path: `${conversationSessionDir(THREAD)}/scripts/call-9.js`, origin: "thread", thread_id: THREAD, format: "js", columns: null },
         ]);
-        expect(rows[0]).toMatchObject({ hash: computeSha256(Buffer.from("gene\nTP53\n")), size: "10" });
+        const { rows } = await pool.query("SELECT project_id FROM cortex_analysis_projects WHERE analysis_id = $1", [ANALYSIS]);
+        expect(rows).toEqual([{ project_id: "p1" }]);
     });
 
-    it("gives a write_file write the owner that the notice of the host receives: the analysis", async () => {
+    it("gives a write_file write the owner that the notice of the host receives: the thread of the chat", async () => {
         const host: SessionFileWrite[] = [];
         await writeFile(
-            withSessionLedger({ pool, embedding, logger: createCapturingLogger() }, (write) => {
+            withSessionItems({ pool, logger: createCapturingLogger() }, (write) => {
                 host.push(write);
                 return okAsync(undefined);
             }),
@@ -125,78 +115,93 @@ describe("each session file has a ledger row", () => {
             "# notes\n",
         );
 
-        expect(host.map((write) => [write.owner, write.path])).toEqual([[{ kind: "analysis" }, "notes/summary.md"]]);
-        expect(await ledger()).toMatchObject([{ path: "notes/summary.md", role: "step_output", owner_kind: "analysis", owner_id: null, size: "8" }]);
+        expect(host.map((write) => [write.owner, write.path])).toEqual([[{ kind: "thread", threadId: THREAD }, "notes/summary.md"]]);
+        expect(await items()).toMatchObject([{ path: "notes/summary.md", origin: "thread", thread_id: THREAD, size: "8" }]);
     });
 
     it("updates the hash, the size, and the owner of a write again, and keeps the first time", async () => {
-        const sync = withSessionLedger({ pool, embedding, logger: createCapturingLogger() }, undefined);
+        const sync = withSessionItems({ pool, logger: createCapturingLogger() }, undefined);
         const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId: THREAD } });
         expect((await scratchWith(sync).writeDerived({ session, invocationId: "call-1", name: "top.csv", content: "a" })).status).toBe("written");
-        const [first] = await ledger();
+        const [first] = await items();
         const path = `${conversationSessionDir(THREAD)}/derived/top.csv`;
 
-        await writeFile(sync, path, "abc");
+        await writeFile(sync, path, "abc", "thread-2");
 
-        expect(await ledger()).toEqual([
+        expect(await items()).toEqual([
             {
                 path,
+                origin: "thread",
+                thread_id: "thread-2",
+                run_id: null,
                 hash: computeSha256(Buffer.from("abc")),
                 size: "3",
-                role: "step_output",
-                source_run: null,
-                source_step: null,
-                owner_kind: "analysis",
-                owner_id: null,
-                created_at: first?.created_at ?? "",
+                format: "csv",
+                columns: ["abc"],
+                created_at: first?.created_at ?? new Date(0),
             },
         ]);
     });
 
     it("records a derived file again when the same bytes are already on disk", async () => {
-        const sync = withSessionLedger({ pool, embedding, logger: createCapturingLogger() }, undefined);
+        const sync = withSessionItems({ pool, logger: createCapturingLogger() }, undefined);
         const scratch = scratchWith(sync);
         const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId: THREAD } });
         expect((await scratch.writeDerived({ session, invocationId: "call-1", name: "top.csv", content: "a" })).status).toBe("written");
-        // The state after a crash between the landed file and its ledger write.
-        await pool.query("DELETE FROM cortex_artifacts WHERE analysis_id = $1", [ANALYSIS]);
+        // The state after a crash between the landed file and its item.
+        await pool.query("DELETE FROM cortex_items WHERE owner_id = $1", [ANALYSIS]);
 
         expect((await scratch.writeDerived({ session, invocationId: "call-1", name: "top.csv", content: "a" })).status).toBe("written");
 
-        expect(await ledger()).toMatchObject([{ path: `${conversationSessionDir(THREAD)}/derived/top.csv`, owner_kind: "thread", owner_id: THREAD }]);
+        expect(await items()).toMatchObject([{ path: `${conversationSessionDir(THREAD)}/derived/top.csv`, origin: "thread", thread_id: THREAD }]);
     });
 
-    it("leaves a run row of the same path as it is", async () => {
-        (
-            await upsertArtifacts(pool, [
-                {
-                    resourceId: ANALYSIS,
-                    path: "runs/r1/s1/output/a.csv",
-                    hash: "sha256:step",
-                    size: 4,
-                    role: "step_output",
-                    sourceStep: "s1",
-                    sourceRun: "r1",
-                    fileType: null,
-                    template: null,
-                },
-            ])
-        )._unsafeUnwrap();
-        const before = await ledger();
+    it("is found by a search of another chat of the analysis", async () => {
+        await writeFile(withSessionItems({ pool, logger: createCapturingLogger() }, undefined), "notes/top.csv", "gene,padj\nTP53,1\n", "thread-2");
 
-        await writeFile(withSessionLedger({ pool, embedding, logger: createCapturingLogger() }, undefined), "runs/r1/s1/output/a.csv", "changed");
+        // The reach of a search names the analysis and no thread, thus it is the same for each chat.
+        const reach = { kind: "analysis", projectId: "p1", analysisId: ANALYSIS, indexRootIds: [], outputs: [] } as const;
+        const { hits } = (await searchFiles(pool, { reach, vector: null, text: "padj", limit: 5 }))._unsafeUnwrap();
 
-        expect(await ledger()).toEqual(before);
-        expect(before).toMatchObject([{ role: "step_output", source_run: "r1", source_step: "s1", owner_kind: "run", hash: "sha256:step", size: "4" }]);
+        expect(hits.map((hit) => [hit.entry, hit.match, hit.origin.threadId])).toEqual([["notes/top.csv", "column", "thread-2"]]);
     });
 
-    it("still gives the file to the host when the ledger write and the index write fail, and logs each failure", async () => {
+    it("refuses a write_file write of a session with no thread, and lands no byte", async () => {
+        const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1" } });
+        const mutator = mutatorWith(withSessionItems({ pool, logger: createCapturingLogger() }, undefined));
+        const write = mutator.writeFile({ path: "notes/a.md", content: "a", toolName: "write_file", invocationId: "i", session });
+        await expect(write).rejects.toThrow("needs the thread");
+        expect(existsSync(join(root, "notes/a.md"))).toBe(false);
+    });
+
+    it("leaves the item of a run at the same path as it is", async () => {
+        const origin = {
+            by: "step",
+            runId: "r1",
+            stepId: "s1",
+            stepTitle: "S",
+            role: "output",
+            hash: "sha256:step",
+            artifactType: "output",
+            template: null,
+        } as const;
+        const item = { path: "runs/r1/s1/output/a.csv", sizeBytes: 4, format: "csv", columns: null, origin };
+        (await upsertStepItems(pool, { kind: "analysis", analysisId: ANALYSIS, projectId: "p1" }, [item]))._unsafeUnwrap();
+        const before = await items();
+
+        await writeFile(withSessionItems({ pool, logger: createCapturingLogger() }, undefined), "runs/r1/s1/output/a.csv", "changed");
+
+        expect(await items()).toEqual(before);
+        expect(before).toMatchObject([{ origin: "step", run_id: "r1", hash: "sha256:step", size: "4" }]);
+    });
+
+    it("still gives the file to the host when the write of the item fails, and logs the failure", async () => {
         const down: Querier = { query: () => Promise.reject(new Error("the database is down")) };
         const logger = createCapturingLogger();
         const host: SessionFileWrite[] = [];
 
         await writeFile(
-            withSessionLedger({ pool: down, embedding, logger }, (write) => {
+            withSessionItems({ pool: down, logger }, (write) => {
                 host.push(write);
                 return okAsync(undefined);
             }),
@@ -207,164 +212,7 @@ describe("each session file has a ledger row", () => {
         expect(host.map((write) => write.path)).toEqual(["notes/a.md"]);
         expect(readFileSync(join(root, "notes/a.md"), "utf8")).toBe("a");
         expect(logger.records).toMatchObject([
-            { level: "error", msg: "[session-ledger] the ledger row of a session file did not land", fields: { path: "notes/a.md" } },
-            { level: "warn", msg: "[session-ledger] indexing failed", fields: { entry: "notes/a.md" } },
-            { level: "warn", msg: "[session-ledger] indexed with failures", fields: { indexed: 0, failed: 1 } },
+            { level: "error", msg: "[session-files] the item of a session file did not land", fields: { path: "notes/a.md" } },
         ]);
-    });
-});
-
-type IndexRow = {
-    entry: string;
-    project_id: string;
-    owner_kind: string;
-    run_id: string | null;
-    tier: string | null;
-    data_type: string | null;
-    format: string | null;
-    columns: string[] | null;
-    description: string;
-};
-
-async function indexRows(): Promise<IndexRow[]> {
-    const { rows } = await pool.query<IndexRow>(
-        `SELECT f.entry, p.project_id, f.owner_kind, f.run_id, f.tier, f.data_type, f.format, f.columns, f.description
-         FROM cortex_file_index f JOIN cortex_file_index_projects p ON p.analysis_id = f.analysis_id
-         WHERE f.analysis_id = $1 ORDER BY f.entry`,
-        [ANALYSIS],
-    );
-    return rows;
-}
-
-describe("each session file has a row in the file index of the project of its session", () => {
-    it("indexes a derived table of a script under the thread with its column names, and a search finds it by a column name", async () => {
-        const scratch = scratchWith(withSessionLedger({ pool, embedding, logger: createCapturingLogger() }, undefined));
-        const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId: THREAD } });
-        const path = `${conversationSessionDir(THREAD)}/derived/top.csv`;
-
-        await scratch.saveScript({ session, invocationId: "call-1", code: "return 1;" });
-        const written = await scratch.writeDerived({ session, invocationId: "call-1", name: "top.csv", content: "gene,log2FoldChange,padj\nTP53,2.1,0.001\n" });
-
-        expect(written.status).toBe("written");
-        expect(await indexRows()).toEqual([
-            {
-                entry: path,
-                project_id: "p1",
-                owner_kind: "thread",
-                run_id: null,
-                tier: null,
-                data_type: "output",
-                format: "csv",
-                columns: ["gene", "log2FoldChange", "padj"],
-                description: "",
-            },
-            {
-                entry: `${conversationSessionDir(THREAD)}/scripts/call-1.js`,
-                project_id: "p1",
-                owner_kind: "thread",
-                run_id: null,
-                tier: "supporting",
-                data_type: "script",
-                format: "js",
-                columns: null,
-                description: "",
-            },
-        ]);
-        const hits = (
-            await searchFileIndex(pool, {
-                reach: { kind: "analysis", projectId: "p1", analysisId: ANALYSIS, indexRootIds: [] },
-                vector: [1, 0, 0],
-                text: "padj",
-                limit: 5,
-            })
-        )._unsafeUnwrap().hits;
-        expect(hits[0]).toMatchObject({ entry: path, match: "column", ownerKind: "thread", type: "output" });
-    });
-
-    it("indexes a write_file write under the analysis, and leaves the index row of a file of a run as it is", async () => {
-        const runFile = "runs/r1/s1/output/a.csv";
-        (
-            await upsertFileIndexRows(pool, { kind: "analysis", analysisId: ANALYSIS, projectId: "p1" }, [
-                { type: "output", entry: runFile, ownerKind: "run", runId: "r1", stepId: "s1", description: "The counts of the step.", embedding: [0, 1, 0] },
-            ])
-        )._unsafeUnwrap();
-        const sync = withSessionLedger({ pool, embedding, logger: createCapturingLogger() }, undefined);
-
-        await writeFile(sync, runFile, "gene,count\n");
-        await writeFile(sync, "notes/summary.md", "# notes\n");
-
-        expect(await indexRows()).toEqual([
-            {
-                entry: "notes/summary.md",
-                project_id: "p1",
-                owner_kind: "analysis",
-                run_id: null,
-                tier: null,
-                data_type: "output",
-                format: "md",
-                columns: null,
-                description: "",
-            },
-            {
-                entry: runFile,
-                project_id: "p1",
-                owner_kind: "run",
-                run_id: "r1",
-                tier: null,
-                data_type: null,
-                format: null,
-                columns: null,
-                description: "The counts of the step.",
-            },
-        ]);
-    });
-});
-
-describe("a delete of a session file deletes its row in the file index", () => {
-    function sessionOf(threadId: string) {
-        return makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId } });
-    }
-
-    async function hitEntries(): Promise<string[]> {
-        const hits = (
-            await searchFileIndex(pool, {
-                reach: { kind: "analysis", projectId: "p1", analysisId: ANALYSIS, indexRootIds: [] },
-                vector: [1, 0, 0],
-                text: "",
-                limit: 50,
-            })
-        )._unsafeUnwrap().hits;
-        return hits.map((hit) => hit.entry).sort();
-    }
-
-    it("gives no hit of a session file that the delete of its path removes", async () => {
-        const scratch = scratchWith(withSessionLedger({ pool, embedding, logger: createCapturingLogger() }, undefined));
-        const gone = `${conversationSessionDir(THREAD)}/derived/gone.csv`;
-        const kept = `${conversationSessionDir(THREAD)}/derived/kept.csv`;
-        for (const name of ["gone.csv", "kept.csv"]) {
-            expect((await scratch.writeDerived({ session: sessionOf(THREAD), invocationId: "call-1", name, content: "gene\nTP53\n" })).status).toBe("written");
-        }
-        expect(await hitEntries()).toEqual([gone, kept]);
-
-        (await deleteSessionArtifacts(pool, ANALYSIS, [gone]))._unsafeUnwrap();
-
-        expect(await hitEntries()).toEqual([kept]);
-        expect((await ledger()).map((row) => row.path)).toEqual([kept]);
-    });
-
-    it("gives no hit of a session file under a removed folder, and keeps the hit of each file outside the folder", async () => {
-        const sync = withSessionLedger({ pool, embedding, logger: createCapturingLogger() }, undefined);
-        const sibling = `${THREAD}0`;
-        for (const threadId of [THREAD, sibling]) {
-            const written = await scratchWith(sync).writeDerived({ session: sessionOf(threadId), invocationId: "call-1", name: "a.csv", content: "x" });
-            expect(written.status).toBe("written");
-        }
-        await writeFile(sync, "notes/summary.md", "# notes\n");
-        const outside = [`${conversationSessionDir(sibling)}/derived/a.csv`, "notes/summary.md"];
-
-        (await deleteSessionArtifactsUnder(pool, ANALYSIS, [conversationSessionDir(THREAD)]))._unsafeUnwrap();
-
-        expect(await hitEntries()).toEqual(outside);
-        expect((await ledger()).map((row) => row.path)).toEqual(outside);
     });
 });

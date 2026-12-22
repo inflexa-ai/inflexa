@@ -1,0 +1,105 @@
+/**
+ * The items of the files that a host lists (project-items spec): the files of an index root, and the input files of an
+ * analysis. A write compares the listing with the stored items by path and version, and writes only the difference.
+ */
+
+import { createHash } from "node:crypto";
+
+import { err, ok, type Result } from "neverthrow";
+
+import { indexFilesOf } from "../input-scan/companions.js";
+import { detectFormat, extensionChain } from "../input-scan/formats.js";
+import type { ListedInput, TreeListing } from "../input-scan/scan.js";
+import { basenameOf } from "../input-scan/tokens.js";
+import type { DbError } from "../lib/db-result.js";
+import type { Logger } from "../lib/logger.js";
+import type { Querier } from "../state/db.js";
+import { deleteListedItems, ITEM_PAGE_ROWS, readListedPage, upsertListedItems, type DatasetKind, type ListedItem, type WriteOwner } from "../state/items.js";
+
+/** The path of a listed file below the root of its owner. The root of an analysis is `""`, because its paths are relative. */
+export function belowRoot(root: string, path: string): string {
+    return root === "" ? path : path.slice(root.length + 1);
+}
+
+/** A digest over the path and the version of each file, whatever their order. */
+export function digestOf(files: readonly ListedInput[]): string {
+    const lines = files.map(({ path, file }) => JSON.stringify([path, file.version])).sort((a, b) => (a < b ? -1 : 1));
+    return createHash("sha256").update(lines.join("\n")).digest("hex");
+}
+
+export function bytesOf(files: readonly ListedInput[]): number {
+    return files.reduce((sum, { file }) => sum + file.size, 0);
+}
+
+function datasetItem(path: string, dataset: DatasetKind, format: string | null, members: readonly ListedInput[]): ListedItem {
+    const newest = members.reduce((latest, { file }) => Math.max(latest, Date.parse(file.modifiedAt)), 0);
+    return {
+        kind: "dataset",
+        dataset,
+        members: members.length,
+        path,
+        sizeBytes: bytesOf(members),
+        format,
+        columns: null,
+        version: digestOf(members),
+        modifiedAt: new Date(newest).toISOString(),
+    };
+}
+
+/** The items of a listing, by path below `root`. */
+function itemsOf(root: string, { files, datasets }: Pick<TreeListing, "files" | "datasets">): Map<string, ListedItem> {
+    const items = new Map<string, ListedItem>();
+    const indexes = indexFilesOf(files);
+    const indexFiles = new Set([...indexes.values()].flat());
+    for (const input of files) {
+        if (indexFiles.has(input)) continue;
+        const path = belowRoot(root, input.path);
+        const { format: named } = detectFormat({ extensions: extensionChain(basenameOf(path)), prefix: null });
+        const format = named === "unknown" ? null : named;
+        const own = indexes.get(input.path);
+        const { size, version, modifiedAt } = input.file;
+        items.set(
+            path,
+            own === undefined
+                ? { kind: "file", path, sizeBytes: size, format, columns: null, version, modifiedAt }
+                : datasetItem(path, "indexed", format, [input, ...own]),
+        );
+    }
+    for (const { kind, path: folder, members } of datasets) {
+        const path = belowRoot(root, folder);
+        items.set(path, datasetItem(path, kind, kind, members));
+    }
+    return items;
+}
+
+/**
+ * Make the listed items of an owner the same as a listing. `root` is the root that each listed path starts with. A cut
+ * listing deletes nothing. The caller gives no refused listing, because an empty listing deletes each item.
+ */
+export async function writeListedItems(
+    { pool, logger }: { readonly pool: Querier; readonly logger: Logger },
+    owner: WriteOwner,
+    root: string,
+    listing: TreeListing,
+): Promise<Result<void, DbError>> {
+    const listed = itemsOf(root, listing);
+    const changed = new Map(listed);
+    let deleted = 0;
+    let after: string | null = null;
+    do {
+        const page: Result<{ path: string; version: string }[], DbError> = await readListedPage(pool, owner, after);
+        if (page.isErr()) return err(page.error);
+        for (const { path, version } of page.value) if (listed.get(path)?.version === version) changed.delete(path);
+        const gone = listing.truncated ? [] : page.value.filter(({ path }) => !listed.has(path)).map(({ path }) => path);
+        const removed = await deleteListedItems(pool, owner, gone);
+        if (removed.isErr()) return err(removed.error);
+        deleted += removed.value;
+        after = page.value.length < ITEM_PAGE_ROWS ? null : (page.value.at(-1)?.path ?? null);
+    } while (after !== null);
+    const upserted = await upsertListedItems(pool, owner, [...changed.values()]);
+    if (upserted.isErr()) return err(upserted.error);
+    const { written, refused } = upserted.value;
+    logger.info("the items follow the listing", { listed: listed.size, written, deleted });
+    if (refused > 0) logger.warn("files with a path that no item can hold have no item", { refused });
+    return ok(undefined);
+}
