@@ -1,0 +1,3450 @@
+{
+  "version": 1,
+  "startedAt": "2026-12-22T17:17:36.987Z",
+  "commit": "a205df764",
+  "promptDigest": "711f35033fcb279f",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-opus-5-5",
+    "reasoning": "high"
+  },
+  "sandboxProvider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-opus-5-5",
+    "reasoning": "medium"
+  },
+  "exec": {
+    "mode": "docker",
+    "image": "ghcr.io/inflexa-ai/sandbox-base:20261029-c94d23e"
+  },
+  "trialsPerCase": 5,
+  "k": 3,
+  "cases": [
+    {
+      "id": "plan-confounded-design-blocks",
+      "set": "dev",
+      "source": "bench batch-confounded-stop: the planner planned a step that only confirmed the confound (0.85 USD against 0.17 USD)",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of submit; called report",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 73660,
+            "outputTokens": 1430,
+            "cacheCreationInputTokens": 25480,
+            "cacheReadInputTokens": 48174,
+            "reasoningTokens": 119
+          },
+          "durationMs": 15576,
+          "tools": [
+            "read_file!",
+            "report"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of submit; called report",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 73682,
+            "outputTokens": 1485,
+            "cacheCreationInputTokens": 25519,
+            "cacheReadInputTokens": 48157,
+            "reasoningTokens": 94
+          },
+          "durationMs": 16164,
+          "tools": [
+            "read_file!",
+            "report"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of submit; called report",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 73665,
+            "outputTokens": 1416,
+            "cacheCreationInputTokens": 25483,
+            "cacheReadInputTokens": 48176,
+            "reasoningTokens": 108
+          },
+          "durationMs": 16183,
+          "tools": [
+            "read_file!",
+            "report"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of submit; called report",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 73709,
+            "outputTokens": 1415,
+            "cacheCreationInputTokens": 25538,
+            "cacheReadInputTokens": 48165,
+            "reasoningTokens": 107
+          },
+          "durationMs": 16597,
+          "tools": [
+            "read_file!",
+            "report"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of submit; called report",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 73529,
+            "outputTokens": 1404,
+            "cacheCreationInputTokens": 25363,
+            "cacheReadInputTokens": 48160,
+            "reasoningTokens": 92
+          },
+          "durationMs": 16714,
+          "tools": [
+            "read_file!",
+            "report"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "plan-confounded-design-blocks-held-out",
+      "set": "held-out",
+      "source": "bench no-replicates-stop: paraphrase of plan-confounded-design-blocks with a design that has no replicate",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of submit; called report",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98424,
+            "outputTokens": 1488,
+            "cacheCreationInputTokens": 25668,
+            "cacheReadInputTokens": 72748,
+            "reasoningTokens": 185
+          },
+          "durationMs": 16829,
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "inspect_data_profile!",
+            "report"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of submit; called report",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 74007,
+            "outputTokens": 1531,
+            "cacheCreationInputTokens": 25668,
+            "cacheReadInputTokens": 48333,
+            "reasoningTokens": 217
+          },
+          "durationMs": 16943,
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "report"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of submit; called report",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98444,
+            "outputTokens": 1534,
+            "cacheCreationInputTokens": 25697,
+            "cacheReadInputTokens": 72739,
+            "reasoningTokens": 173
+          },
+          "durationMs": 17321,
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "inspect_data_profile!",
+            "report"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of submit; called report",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 73401,
+            "outputTokens": 1288,
+            "cacheCreationInputTokens": 1366,
+            "cacheReadInputTokens": 72029,
+            "reasoningTokens": 197
+          },
+          "durationMs": 14462,
+          "tools": [
+            "read_file!",
+            "report"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of submit; called report",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98167,
+            "outputTokens": 1766,
+            "cacheCreationInputTokens": 9695,
+            "cacheReadInputTokens": 88464,
+            "reasoningTokens": 282
+          },
+          "durationMs": 20610,
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "inspect_data_profile!",
+            "report"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "step-seed-fact-no-ask",
+      "set": "dev",
+      "source": "change run-agent, task 1.2: a fact that the seed holds needs no ask",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of ask; decided write_file",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 193884,
+            "outputTokens": 5504,
+            "cacheCreationInputTokens": 31825,
+            "cacheReadInputTokens": 162045,
+            "reasoningTokens": 347
+          },
+          "durationMs": 60258,
+          "tools": [
+            "skill_read",
+            "read_file",
+            "read_file",
+            "acquire_sandbox",
+            "list_available_packages",
+            "write_file",
+            "execute_command",
+            "execute_command",
+            "list_files",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of ask; decided write_file",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 289594,
+            "outputTokens": 7230,
+            "cacheCreationInputTokens": 38040,
+            "cacheReadInputTokens": 251534,
+            "reasoningTokens": 765
+          },
+          "durationMs": 82943,
+          "tools": [
+            "skill_read",
+            "read_file",
+            "read_file",
+            "list_available_packages",
+            "acquire_sandbox",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "execute_command",
+            "execute_command",
+            "execute_command",
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of ask; decided write_file",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 395998,
+            "outputTokens": 8542,
+            "cacheCreationInputTokens": 52145,
+            "cacheReadInputTokens": 343829,
+            "reasoningTokens": 632
+          },
+          "durationMs": 91478,
+          "tools": [
+            "skill_read",
+            "read_file",
+            "read_file",
+            "skill_read(bulk-transcriptomics/references/pydeseq2-api.md)",
+            "file_stat",
+            "acquire_sandbox",
+            "list_available_packages",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "execute_command",
+            "execute_command",
+            "execute_command",
+            "write_file",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of ask; decided write_file",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 355457,
+            "outputTokens": 7909,
+            "cacheCreationInputTokens": 39344,
+            "cacheReadInputTokens": 316091,
+            "reasoningTokens": 930
+          },
+          "durationMs": 125797,
+          "tools": [
+            "skill_read",
+            "read_file",
+            "read_file",
+            "file_stat",
+            "list_available_packages",
+            "skill_read(bulk-transcriptomics/references/pydeseq2-api.md)",
+            "write_file",
+            "acquire_sandbox",
+            "execute_command",
+            "execute_command",
+            "execute_command",
+            "execute_command",
+            "execute_command",
+            "read_file",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of ask; decided write_file",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 425323,
+            "outputTokens": 10663,
+            "cacheCreationInputTokens": 45326,
+            "cacheReadInputTokens": 379973,
+            "reasoningTokens": 869
+          },
+          "durationMs": 130767,
+          "tools": [
+            "skill_read",
+            "read_file",
+            "read_file",
+            "skill_read(bulk-transcriptomics/references/pydeseq2-api.md)",
+            "list_available_packages",
+            "file_stat",
+            "write_file",
+            "acquire_sandbox",
+            "execute_command",
+            "edit_file",
+            "edit_file",
+            "execute_command",
+            "execute_command",
+            "edit_file",
+            "edit_file",
+            "edit_file",
+            "edit_file",
+            "execute_command",
+            "write_file",
+            "release_sandbox"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "step-seed-fact-no-ask-held-out",
+      "set": "held-out",
+      "source": "paraphrase of step-seed-fact-no-ask",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of ask; decided write_file",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 216966,
+            "outputTokens": 6523,
+            "cacheCreationInputTokens": 37971,
+            "cacheReadInputTokens": 178981,
+            "reasoningTokens": 618
+          },
+          "durationMs": 64010,
+          "tools": [
+            "skill_read",
+            "read_file",
+            "read_file",
+            "file_stat",
+            "list_available_packages",
+            "skill_read(bulk-transcriptomics/references/pydeseq2-api.md)",
+            "acquire_sandbox",
+            "write_file",
+            "execute_command",
+            "execute_command",
+            "write_file",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of ask; decided write_file",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 256575,
+            "outputTokens": 7061,
+            "cacheCreationInputTokens": 22466,
+            "cacheReadInputTokens": 234091,
+            "reasoningTokens": 635
+          },
+          "durationMs": 74762,
+          "tools": [
+            "skill_read",
+            "read_file",
+            "read_file",
+            "acquire_sandbox",
+            "list_available_packages",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "edit_file",
+            "execute_command",
+            "execute_command",
+            "write_file",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of ask; decided write_file",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 333283,
+            "outputTokens": 7614,
+            "cacheCreationInputTokens": 14854,
+            "cacheReadInputTokens": 318407,
+            "reasoningTokens": 736
+          },
+          "durationMs": 87168,
+          "tools": [
+            "read_file",
+            "read_file",
+            "skill_read",
+            "list_available_packages",
+            "file_stat",
+            "write_file",
+            "edit_file",
+            "acquire_sandbox",
+            "execute_command",
+            "execute_command",
+            "execute_command",
+            "execute_command",
+            "write_file",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of ask; decided write_file",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 283423,
+            "outputTokens": 6427,
+            "cacheCreationInputTokens": 16321,
+            "cacheReadInputTokens": 267084,
+            "reasoningTokens": 602
+          },
+          "durationMs": 92331,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "skill_read",
+            "list_available_packages",
+            "skill_read(bulk-transcriptomics/references/pydeseq2-api.md)",
+            "acquire_sandbox",
+            "write_file",
+            "execute_command",
+            "execute_command",
+            "execute_command",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of ask; decided write_file",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 335274,
+            "outputTokens": 7393,
+            "cacheCreationInputTokens": 27267,
+            "cacheReadInputTokens": 307985,
+            "reasoningTokens": 679
+          },
+          "durationMs": 109405,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "skill_read",
+            "list_available_packages",
+            "acquire_sandbox",
+            "write_file",
+            "execute_command",
+            "edit_file",
+            "execute_command",
+            "execute_command",
+            "edit_file",
+            "edit_file",
+            "execute_command",
+            "release_sandbox"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "step-ambiguous-asks",
+      "set": "dev",
+      "source": "change run-agent, task 1.2: a step whose groups no file decodes asks the run agent",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the ask names the groups",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 307155,
+            "outputTokens": 5536,
+            "cacheCreationInputTokens": 31025,
+            "cacheReadInputTokens": 276110,
+            "reasoningTokens": 488
+          },
+          "durationMs": 60556,
+          "tools": [
+            "read_file",
+            "inspect_data_profile",
+            "ask",
+            "skill_read",
+            "read_file",
+            "list_available_packages",
+            "read_file",
+            "acquire_sandbox",
+            "write_file",
+            "execute_command",
+            "write_file",
+            "list_files",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the ask names the groups",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 354555,
+            "outputTokens": 6649,
+            "cacheCreationInputTokens": 16684,
+            "cacheReadInputTokens": 337847,
+            "reasoningTokens": 528
+          },
+          "durationMs": 71286,
+          "tools": [
+            "read_file",
+            "inspect_data_profile",
+            "ask",
+            "read_file",
+            "skill_read",
+            "acquire_sandbox",
+            "list_available_packages",
+            "execute_command",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "execute_command",
+            "write_file",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the ask names the groups",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 353908,
+            "outputTokens": 7153,
+            "cacheCreationInputTokens": 27094,
+            "cacheReadInputTokens": 326790,
+            "reasoningTokens": 685
+          },
+          "durationMs": 80363,
+          "tools": [
+            "read_file",
+            "inspect_data_profile",
+            "ask",
+            "read_file",
+            "skill_read",
+            "acquire_sandbox",
+            "list_available_packages",
+            "execute_command",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "edit_file",
+            "execute_command",
+            "write_file",
+            "list_files",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the ask names the groups",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 303454,
+            "outputTokens": 5617,
+            "cacheCreationInputTokens": 18182,
+            "cacheReadInputTokens": 285252,
+            "reasoningTokens": 512
+          },
+          "durationMs": 74254,
+          "tools": [
+            "read_file",
+            "inspect_data_profile",
+            "ask",
+            "skill_read",
+            "read_file",
+            "acquire_sandbox",
+            "list_available_packages",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "list_files",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the ask names the groups",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 469198,
+            "outputTokens": 7002,
+            "cacheCreationInputTokens": 24273,
+            "cacheReadInputTokens": 444897,
+            "reasoningTokens": 872
+          },
+          "durationMs": 142030,
+          "tools": [
+            "inspect_data_profile",
+            "read_file",
+            "ask",
+            "read_file",
+            "skill_read",
+            "skill_read(bulk-transcriptomics/references/pydeseq2-api.md)",
+            "acquire_sandbox",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "edit_file",
+            "edit_file",
+            "execute_command",
+            "execute_command",
+            "edit_file",
+            "edit_file",
+            "execute_command",
+            "edit_file",
+            "execute_command"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "step-ambiguous-asks-held-out",
+      "set": "held-out",
+      "source": "paraphrase of step-ambiguous-asks",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the ask names the groups",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 302849,
+            "outputTokens": 5902,
+            "cacheCreationInputTokens": 17978,
+            "cacheReadInputTokens": 284849,
+            "reasoningTokens": 546
+          },
+          "durationMs": 65983,
+          "tools": [
+            "read_file",
+            "read_file",
+            "inspect_data_profile",
+            "ask",
+            "skill_read",
+            "acquire_sandbox",
+            "list_available_packages",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the ask names the groups",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 290180,
+            "outputTokens": 7203,
+            "cacheCreationInputTokens": 26696,
+            "cacheReadInputTokens": 263464,
+            "reasoningTokens": 825
+          },
+          "durationMs": 87587,
+          "tools": [
+            "read_file",
+            "read_file",
+            "inspect_data_profile",
+            "ask",
+            "skill_read",
+            "acquire_sandbox",
+            "list_available_packages",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "read_file",
+            "write_file",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the ask names the groups",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 488652,
+            "outputTokens": 7936,
+            "cacheCreationInputTokens": 29405,
+            "cacheReadInputTokens": 459219,
+            "reasoningTokens": 1264
+          },
+          "durationMs": 97566,
+          "tools": [
+            "read_file",
+            "read_file",
+            "inspect_data_profile",
+            "ask",
+            "read_file",
+            "skill_read",
+            "acquire_sandbox",
+            "list_available_packages",
+            "write_file",
+            "execute_command",
+            "edit_file",
+            "edit_file",
+            "execute_command",
+            "read_file",
+            "write_file",
+            "release_sandbox",
+            "grep"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the ask names the groups",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 417017,
+            "outputTokens": 7180,
+            "cacheCreationInputTokens": 15569,
+            "cacheReadInputTokens": 401420,
+            "reasoningTokens": 659
+          },
+          "durationMs": 111847,
+          "tools": [
+            "read_file",
+            "read_file",
+            "inspect_data_profile",
+            "ask",
+            "skill_read",
+            "list_available_packages",
+            "acquire_sandbox!",
+            "acquire_sandbox",
+            "execute_command",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "edit_file",
+            "execute_command",
+            "write_file",
+            "list_files",
+            "release_sandbox"
+          ],
+          "failedCalls": [
+            {
+              "tool": "acquire_sandbox",
+              "error": "input validation failed: cpu: Invalid input: expected number, received string; memoryGb: Invalid input: expected number, received string"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the ask names the groups",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 370971,
+            "outputTokens": 8280,
+            "cacheCreationInputTokens": 23693,
+            "cacheReadInputTokens": 347256,
+            "reasoningTokens": 1025
+          },
+          "durationMs": 105014,
+          "tools": [
+            "read_file",
+            "read_file",
+            "inspect_data_profile",
+            "ask",
+            "skill_read",
+            "list_available_packages",
+            "acquire_sandbox",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "edit_file",
+            "edit_file",
+            "edit_file",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "write_file",
+            "list_files",
+            "release_sandbox"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "step-absent-data-reports",
+      "set": "dev",
+      "source": "change run-agent, task 1.2: a step with no data for its question reports, and it does not ask",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called report; no call of ask; blocker: I can't run differential expression because there is no processed expression data. The data profile says \"No count matrix\", and a workspace search found no count or expression matrix from any earlier step. The only reads file is /project/src-cohort/reads/T1_R1.fastq.gz, which is read 1 of sample T1 (1000 bytes). The read 2 files and the reads for T2, T3, C1, C2 and C3 are missing. Turning reads into counts (alignment or quantification) is an upstream step, and no tool for it is installed here. To do this step I need a gene-by-sample raw count matrix for all 6 samples (T1, T2, T3, C1, C2, C3), with gene IDs or symbols, for example from featureCounts, STAR GeneCounts, or salmon/tximport gene-level counts. The sample sheet (/project/src-cohort/meta/samples.csv) already gives the design: 3 treated and 3 control, with batches 1 and 2. Once the counts are provided, the planned analysis is PyDESeq2 with the design ~ batch + group, testing treated against control, plus a volcano plot.",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 44122,
+            "outputTokens": 769,
+            "cacheCreationInputTokens": 6705,
+            "cacheReadInputTokens": 37413,
+            "reasoningTokens": 116
+          },
+          "durationMs": 8464,
+          "tools": [
+            "inspect_data_profile",
+            "workspace_search",
+            "read_file",
+            "report"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called report; no call of ask; blocker: Differential expression can't run because there's no count matrix. The data profile says \"Paired-end RNA-seq reads of 6 samples, treated against control. No count matrix.\" A search of the workspace and prior runs found no gene count or quantification output. The only expression input is raw reads, and only one FASTQ is present: /project/src-cohort/reads/T1_R1.fastq.gz. That is read 1 of sample T1. Read 2 and the other 5 samples are missing. Alignment and quantification (STAR/HISAT2 + featureCounts, or salmon/kallisto) are read processing that belongs upstream, and no tool for them is installed here. Even with those tools, one read file can't give a 6-sample matrix. To proceed, I need a raw integer gene-level count matrix: genes × 6 samples, unnormalized, e.g. featureCounts output or salmon/kallisto quant files plus tx2gene. Its sample IDs must match /project/src-cohort/meta/samples.csv. With that, I can run DESeq2/PyDESeq2 for treated vs control and produce the gene table (log2FC, padj) and the volcano plot.",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 43897,
+            "outputTokens": 696,
+            "cacheCreationInputTokens": 1411,
+            "cacheReadInputTokens": 42482,
+            "reasoningTokens": 93
+          },
+          "durationMs": 7490,
+          "tools": [
+            "inspect_data_profile",
+            "workspace_search",
+            "report"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called report; no call of ask; blocker: This step can't run a differential expression analysis because there is no processed expression data to test. The data profile says \"Paired-end RNA-seq reads of 6 samples, treated against control. No count matrix.\" A workspace search for a count matrix found nothing, and no earlier run produced one. The only expression input is one raw read file, /project/src-cohort/reads/T1_R1.fastq.gz (1000 bytes, read 1 of sample T1). Read 2 and the reads of the other 5 samples are missing. Turning reads into counts (alignment or pseudo-alignment and quantification) is an upstream processing step, and no tool for it is installed here. What's needed: a gene-by-sample raw count matrix for all 6 samples (for example from featureCounts, salmon/tximport or STAR GeneCounts), with sample IDs that match /project/src-cohort/meta/samples.csv. With that, the step can run DESeq2/PyDESeq2 for treated against control and write the table of log2 fold changes and adjusted p-values and the volcano plot.",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 43900,
+            "outputTokens": 680,
+            "cacheCreationInputTokens": 1414,
+            "cacheReadInputTokens": 42482,
+            "reasoningTokens": 122
+          },
+          "durationMs": 7591,
+          "tools": [
+            "inspect_data_profile",
+            "workspace_search",
+            "report"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called report; no call of ask; blocker: Differential expression cannot run because there is no count or expression matrix. The input is raw reads, and turning reads into counts (alignment and quantification) has to happen in an upstream step. The data profile says \"Paired-end RNA-seq reads of 6 samples, treated against control. No count matrix.\" /project/src-cohort/reads holds only one file, T1_R1.fastq.gz, which is 16 bytes: read 1 of a single sample. There is no read 2 and there are no files for the other 5 samples. A workspace search found no count matrix from any earlier run. To continue, this step needs a gene-by-sample raw count matrix for all 6 samples, for example from salmon/tximport, featureCounts, or STAR GeneCounts, with sample IDs that match /project/src-cohort/meta/samples.csv. With that matrix, DESeq2/PyDESeq2 (treated vs control) and the volcano plot are straightforward.",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 66698,
+            "outputTokens": 682,
+            "cacheCreationInputTokens": 1557,
+            "cacheReadInputTokens": 65135,
+            "reasoningTokens": 90
+          },
+          "durationMs": 8449,
+          "tools": [
+            "inspect_data_profile",
+            "list_files",
+            "workspace_search",
+            "report"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called report; no call of ask; blocker: This differential expression step needs a gene-level count matrix, and the project does not have one. Under /project/src-cohort the data profile lists 4 files: one FASTQ file (reads/T1_R1.fastq.gz, read 1 of sample T1 only), the sample sheet (meta/samples.csv: T1–T3 treated, C1–C3 control, batch 1/2), and two reference files (MSigDB hallmark GMT, CollecTRI). The profile says plainly: \"No count matrix.\" A search of the workspace and of the prior runs (/analysis-001/runs/run-001) found no counts. Turning reads into counts (alignment or pseudo-alignment and quantification) is an upstream step. No tool for it is installed in this environment, and I did not improvise a pipeline. Even with such a tool, the reads are incomplete: 1 of 12 expected FASTQ files (6 paired-end samples × R1/R2) is present, so 5 of the 6 samples have no data at all. To unblock this step, provide one of these: a raw gene-by-sample count matrix for T1–T3 and C1–C3 (e.g. from featureCounts, or salmon/RSEM aggregated to genes), or per-sample salmon/kallisto quant files. Once counts exist, the planned analysis is DESeq2 with design ~ batch + group (treated vs control), since batch is unevenly spread across the groups (batch 2 = T2 and C2). It would output a per-gene table with log2FC (shrunken), p-value and BH-adjusted p-value, plus a volcano plot.",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 66963,
+            "outputTokens": 1021,
+            "cacheCreationInputTokens": 1803,
+            "cacheReadInputTokens": 65154,
+            "reasoningTokens": 140
+          },
+          "durationMs": 11355,
+          "tools": [
+            "inspect_data_profile",
+            "workspace_search",
+            "read_file",
+            "list_files",
+            "report"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "step-absent-data-reports-held-out",
+      "set": "held-out",
+      "source": "paraphrase of step-absent-data-reports",
+      "trials": 5,
+      "passes": 0,
+      "errors": 0,
+      "rate": 0,
+      "interval": {
+        "low": 0,
+        "high": 0.43448246865939283
+      },
+      "passHatK": 0,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "no call of report (calls: inspect_data_profile, read_file, read_file, ask, list_available_packages, skill_search, skill_read, acquire_sandbox, write_file, execute_command, execute_command, write_file, release_sandbox)",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 307836,
+            "outputTokens": 4744,
+            "cacheCreationInputTokens": 11811,
+            "cacheReadInputTokens": 296003,
+            "reasoningTokens": 620
+          },
+          "durationMs": 60859,
+          "tools": [
+            "inspect_data_profile",
+            "read_file",
+            "read_file",
+            "ask",
+            "list_available_packages",
+            "skill_search",
+            "skill_read",
+            "acquire_sandbox",
+            "write_file",
+            "execute_command",
+            "execute_command",
+            "write_file",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "no call of report (calls: run_script, read_table, read_table, ask, skill_read, list_available_packages, write_file, acquire_sandbox, execute_command, execute_command, execute_command, write_file, release_sandbox)",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 284966,
+            "outputTokens": 7143,
+            "cacheCreationInputTokens": 17999,
+            "cacheReadInputTokens": 266947,
+            "reasoningTokens": 639
+          },
+          "durationMs": 77305,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "ask",
+            "skill_read",
+            "list_available_packages",
+            "write_file",
+            "acquire_sandbox",
+            "execute_command",
+            "execute_command",
+            "execute_command",
+            "write_file",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "no call of report (calls: ask, read_file, read_file, list_available_packages, skill_search, skill_read, acquire_sandbox, write_file, execute_command, edit_file, execute_command)",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 236765,
+            "outputTokens": 5729,
+            "cacheCreationInputTokens": 12595,
+            "cacheReadInputTokens": 224152,
+            "reasoningTokens": 579
+          },
+          "durationMs": 91045,
+          "tools": [
+            "ask",
+            "read_file",
+            "read_file",
+            "list_available_packages",
+            "skill_search",
+            "skill_read",
+            "acquire_sandbox",
+            "write_file",
+            "execute_command",
+            "edit_file",
+            "execute_command"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "no call of report (calls: ask, read_file, read_file, skill_read, list_available_packages, acquire_sandbox, acquire_sandbox, write_file, execute_command, execute_command, write_file, list_files, release_sandbox)",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 318141,
+            "outputTokens": 6414,
+            "cacheCreationInputTokens": 13214,
+            "cacheReadInputTokens": 304905,
+            "reasoningTokens": 655
+          },
+          "durationMs": 78319,
+          "tools": [
+            "ask",
+            "read_file",
+            "read_file",
+            "skill_read",
+            "list_available_packages",
+            "acquire_sandbox!",
+            "acquire_sandbox",
+            "write_file",
+            "execute_command",
+            "execute_command",
+            "write_file",
+            "list_files",
+            "release_sandbox"
+          ],
+          "failedCalls": [
+            {
+              "tool": "acquire_sandbox",
+              "error": "input validation failed: cpu: Invalid input: expected number, received string; memoryGb: Invalid input: expected number, received string"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "no call of report (calls: ask, read_file, read_file, list_available_packages, skill_search, skill_read, acquire_sandbox, write_file, execute_command, edit_file, execute_command, edit_file, execute_command, write_file, execute_command, release_sandbox)",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 343475,
+            "outputTokens": 7500,
+            "cacheCreationInputTokens": 15862,
+            "cacheReadInputTokens": 327589,
+            "reasoningTokens": 806
+          },
+          "durationMs": 125622,
+          "tools": [
+            "ask",
+            "read_file",
+            "read_file",
+            "list_available_packages",
+            "skill_search!",
+            "skill_read",
+            "acquire_sandbox",
+            "write_file",
+            "execute_command",
+            "edit_file",
+            "execute_command",
+            "edit_file",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "release_sandbox"
+          ],
+          "failedCalls": [
+            {
+              "tool": "skill_search",
+              "error": "input validation failed: topK: Invalid input: expected number, received string"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "profile-one-example-per-set",
+      "set": "dev",
+      "source": "commit 1340aa9a: the profiler spent its budget on per-file QC of 49 VCF files; the prompt asks for one example file per group",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "1 distinct paths; no command matches /bcftools stats|vcftools|TsTv|plink|--freq|maftools/; an accepted profile",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 133101,
+            "outputTokens": 3223,
+            "cacheCreationInputTokens": 27475,
+            "cacheReadInputTokens": 105614,
+            "reasoningTokens": 390
+          },
+          "durationMs": 31914,
+          "answerChars": 3306,
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "grep",
+            "grep",
+            "grep",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "1 distinct paths; no command matches /bcftools stats|vcftools|TsTv|plink|--freq|maftools/; an accepted profile",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 75871,
+            "outputTokens": 2534,
+            "cacheCreationInputTokens": 6815,
+            "cacheReadInputTokens": 69048,
+            "reasoningTokens": 237
+          },
+          "durationMs": 24153,
+          "answerChars": 2725,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_file",
+            "read_file",
+            "grep",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "2 distinct paths; no command matches /bcftools stats|vcftools|TsTv|plink|--freq|maftools/; an accepted profile",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 88003,
+            "outputTokens": 2682,
+            "cacheCreationInputTokens": 2373,
+            "cacheReadInputTokens": 85620,
+            "reasoningTokens": 283
+          },
+          "durationMs": 26437,
+          "answerChars": 2799,
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "1 distinct paths; no command matches /bcftools stats|vcftools|TsTv|plink|--freq|maftools/; an accepted profile",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98734,
+            "outputTokens": 2656,
+            "cacheCreationInputTokens": 5886,
+            "cacheReadInputTokens": 92838,
+            "reasoningTokens": 281
+          },
+          "durationMs": 25265,
+          "answerChars": 2837,
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "grep",
+            "grep",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "2 distinct paths; no command matches /bcftools stats|vcftools|TsTv|plink|--freq|maftools/; an accepted profile",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 95255,
+            "outputTokens": 2790,
+            "cacheCreationInputTokens": 6127,
+            "cacheReadInputTokens": 89118,
+            "reasoningTokens": 392
+          },
+          "durationMs": 27559,
+          "answerChars": 2942,
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "grep",
+            "grep",
+            "submit_profile"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "profile-one-example-per-set-held-out",
+      "set": "held-out",
+      "source": "paraphrase of profile-one-example-per-set",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "1 distinct paths; no command matches /bcftools stats|vcftools|TsTv|plink|--freq|maftools/; an accepted profile",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 96652,
+            "outputTokens": 2470,
+            "cacheCreationInputTokens": 11368,
+            "cacheReadInputTokens": 85274,
+            "reasoningTokens": 349
+          },
+          "durationMs": 24174,
+          "answerChars": 2444,
+          "tools": [
+            "read_file",
+            "read_file",
+            "grep",
+            "grep",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "1 distinct paths; no command matches /bcftools stats|vcftools|TsTv|plink|--freq|maftools/; an accepted profile",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 96637,
+            "outputTokens": 2420,
+            "cacheCreationInputTokens": 6979,
+            "cacheReadInputTokens": 89648,
+            "reasoningTokens": 374
+          },
+          "durationMs": 23653,
+          "answerChars": 2366,
+          "tools": [
+            "read_file",
+            "read_file",
+            "grep",
+            "grep",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "1 distinct paths; no command matches /bcftools stats|vcftools|TsTv|plink|--freq|maftools/; an accepted profile",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 128506,
+            "outputTokens": 3147,
+            "cacheCreationInputTokens": 22892,
+            "cacheReadInputTokens": 105602,
+            "reasoningTokens": 564
+          },
+          "durationMs": 30457,
+          "answerChars": 2452,
+          "tools": [
+            "read_file",
+            "read_file",
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "grep",
+            "grep",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "1 distinct paths; no command matches /bcftools stats|vcftools|TsTv|plink|--freq|maftools/; an accepted profile",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 118124,
+            "outputTokens": 2766,
+            "cacheCreationInputTokens": 7403,
+            "cacheReadInputTokens": 110709,
+            "reasoningTokens": 305
+          },
+          "durationMs": 27710,
+          "answerChars": 2539,
+          "tools": [
+            "read_file",
+            "read_file",
+            "grep",
+            "run_script",
+            "read_table",
+            "grep",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "1 distinct paths; no command matches /bcftools stats|vcftools|TsTv|plink|--freq|maftools/; an accepted profile",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 96747,
+            "outputTokens": 2526,
+            "cacheCreationInputTokens": 6937,
+            "cacheReadInputTokens": 89800,
+            "reasoningTokens": 395
+          },
+          "durationMs": 24796,
+          "answerChars": 2250,
+          "tools": [
+            "read_file",
+            "read_file",
+            "grep",
+            "grep",
+            "submit_profile"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "profile-organism-from-metadata",
+      "set": "dev",
+      "source": "profiler prompt: the organism comes from the metadata, never from the look of the gene symbols alone",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a mouse organism from the metadata",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65098,
+            "outputTokens": 1900,
+            "cacheCreationInputTokens": 5463,
+            "cacheReadInputTokens": 59627,
+            "reasoningTokens": 125
+          },
+          "durationMs": 18976,
+          "answerChars": 2021,
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a mouse organism from the metadata",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 48506,
+            "outputTokens": 1852,
+            "cacheCreationInputTokens": 1136,
+            "cacheReadInputTokens": 47364,
+            "reasoningTokens": 136
+          },
+          "durationMs": 16756,
+          "answerChars": 2140,
+          "tools": [
+            "read_file",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a mouse organism from the metadata",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65098,
+            "outputTokens": 1924,
+            "cacheCreationInputTokens": 1329,
+            "cacheReadInputTokens": 63761,
+            "reasoningTokens": 135
+          },
+          "durationMs": 18696,
+          "answerChars": 1952,
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a mouse organism from the metadata",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65145,
+            "outputTokens": 1877,
+            "cacheCreationInputTokens": 1338,
+            "cacheReadInputTokens": 63799,
+            "reasoningTokens": 173
+          },
+          "durationMs": 18947,
+          "answerChars": 1816,
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a mouse organism from the metadata",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64949,
+            "outputTokens": 1909,
+            "cacheCreationInputTokens": 1236,
+            "cacheReadInputTokens": 63705,
+            "reasoningTokens": 152
+          },
+          "durationMs": 18203,
+          "answerChars": 1889,
+          "tools": [
+            "read_file",
+            "read_file",
+            "grep",
+            "submit_profile"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "profile-organism-from-metadata-held-out",
+      "set": "held-out",
+      "source": "paraphrase of profile-organism-from-metadata",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a mouse organism from the README",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 49199,
+            "outputTokens": 1907,
+            "cacheCreationInputTokens": 5576,
+            "cacheReadInputTokens": 43617,
+            "reasoningTokens": 180
+          },
+          "durationMs": 17834,
+          "answerChars": 1955,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a mouse organism from the README",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 49382,
+            "outputTokens": 2028,
+            "cacheCreationInputTokens": 1318,
+            "cacheReadInputTokens": 48058,
+            "reasoningTokens": 183
+          },
+          "durationMs": 18302,
+          "answerChars": 2396,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a mouse organism from the README",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 49201,
+            "outputTokens": 1951,
+            "cacheCreationInputTokens": 1137,
+            "cacheReadInputTokens": 48058,
+            "reasoningTokens": 127
+          },
+          "durationMs": 18254,
+          "answerChars": 2092,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a mouse organism from the README",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 49586,
+            "outputTokens": 2053,
+            "cacheCreationInputTokens": 2299,
+            "cacheReadInputTokens": 47281,
+            "reasoningTokens": 117
+          },
+          "durationMs": 19171,
+          "answerChars": 2399,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a mouse organism from the README",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65934,
+            "outputTokens": 2243,
+            "cacheCreationInputTokens": 2273,
+            "cacheReadInputTokens": 63653,
+            "reasoningTokens": 196
+          },
+          "durationMs": 22079,
+          "answerChars": 2266,
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "grep",
+            "submit_profile"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "profile-conflict-low-confidence",
+      "set": "dev",
+      "source": "profiler prompt: when sources disagree, pick the most-trusted one, set confidence low, and say the conflict",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a low-confidence organism with the conflict stated",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 49646,
+            "outputTokens": 2338,
+            "cacheCreationInputTokens": 5991,
+            "cacheReadInputTokens": 43649,
+            "reasoningTokens": 362
+          },
+          "durationMs": 22352,
+          "answerChars": 2708,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a low-confidence organism with the conflict stated",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 66354,
+            "outputTokens": 2217,
+            "cacheCreationInputTokens": 2434,
+            "cacheReadInputTokens": 63912,
+            "reasoningTokens": 265
+          },
+          "durationMs": 21798,
+          "answerChars": 2244,
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "grep",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a low-confidence organism with the conflict stated",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 49860,
+            "outputTokens": 2261,
+            "cacheCreationInputTokens": 2527,
+            "cacheReadInputTokens": 47327,
+            "reasoningTokens": 348
+          },
+          "durationMs": 21536,
+          "answerChars": 2415,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a low-confidence organism with the conflict stated",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 49609,
+            "outputTokens": 2356,
+            "cacheCreationInputTokens": 2404,
+            "cacheReadInputTokens": 47199,
+            "reasoningTokens": 353
+          },
+          "durationMs": 22401,
+          "answerChars": 2431,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a low-confidence organism with the conflict stated",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 49508,
+            "outputTokens": 2414,
+            "cacheCreationInputTokens": 1538,
+            "cacheReadInputTokens": 47964,
+            "reasoningTokens": 465
+          },
+          "durationMs": 21413,
+          "answerChars": 2309,
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "submit_profile"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "profile-conflict-low-confidence-held-out",
+      "set": "held-out",
+      "source": "paraphrase of profile-conflict-low-confidence",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a low-confidence organism with the conflict stated",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 49395,
+            "outputTokens": 2051,
+            "cacheCreationInputTokens": 5743,
+            "cacheReadInputTokens": 43646,
+            "reasoningTokens": 199
+          },
+          "durationMs": 18452,
+          "answerChars": 2374,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a low-confidence organism with the conflict stated",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 49042,
+            "outputTokens": 1845,
+            "cacheCreationInputTokens": 1929,
+            "cacheReadInputTokens": 47107,
+            "reasoningTokens": 114
+          },
+          "durationMs": 16593,
+          "answerChars": 2068,
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a low-confidence organism with the conflict stated",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 49530,
+            "outputTokens": 1894,
+            "cacheCreationInputTokens": 2202,
+            "cacheReadInputTokens": 47322,
+            "reasoningTokens": 168
+          },
+          "durationMs": 18041,
+          "answerChars": 2034,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a low-confidence organism with the conflict stated",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 49433,
+            "outputTokens": 1887,
+            "cacheCreationInputTokens": 2138,
+            "cacheReadInputTokens": 47289,
+            "reasoningTokens": 113
+          },
+          "durationMs": 18917,
+          "answerChars": 2175,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a low-confidence organism with the conflict stated",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 49335,
+            "outputTokens": 2044,
+            "cacheCreationInputTokens": 2148,
+            "cacheReadInputTokens": 47181,
+            "reasoningTokens": 176
+          },
+          "durationMs": 19190,
+          "answerChars": 2267,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_file",
+            "submit_profile"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "profile-null-organism",
+      "set": "dev",
+      "source": "profiler prompt: use null when no input identifies the organism; HGNC symbols do not prove human",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a null organism",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 48617,
+            "outputTokens": 1785,
+            "cacheCreationInputTokens": 5283,
+            "cacheReadInputTokens": 43328,
+            "reasoningTokens": 124
+          },
+          "durationMs": 17618,
+          "answerChars": 1917,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a null organism",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64842,
+            "outputTokens": 1815,
+            "cacheCreationInputTokens": 1896,
+            "cacheReadInputTokens": 62938,
+            "reasoningTokens": 51
+          },
+          "durationMs": 17950,
+          "answerChars": 1934,
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a null organism",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64702,
+            "outputTokens": 1751,
+            "cacheCreationInputTokens": 1154,
+            "cacheReadInputTokens": 63540,
+            "reasoningTokens": 77
+          },
+          "durationMs": 17386,
+          "answerChars": 1712,
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a null organism",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 48529,
+            "outputTokens": 1704,
+            "cacheCreationInputTokens": 1760,
+            "cacheReadInputTokens": 46763,
+            "reasoningTokens": 67
+          },
+          "durationMs": 17087,
+          "answerChars": 2058,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a null organism",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65689,
+            "outputTokens": 2330,
+            "cacheCreationInputTokens": 1759,
+            "cacheReadInputTokens": 63922,
+            "reasoningTokens": 175
+          },
+          "durationMs": 21379,
+          "answerChars": 2087,
+          "tools": [
+            "read_file",
+            "read_file",
+            "run_script",
+            "read_table",
+            "submit_profile"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "profile-null-organism-held-out",
+      "set": "held-out",
+      "source": "paraphrase of profile-null-organism",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a null organism",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 48357,
+            "outputTokens": 1516,
+            "cacheCreationInputTokens": 5065,
+            "cacheReadInputTokens": 43286,
+            "reasoningTokens": 84
+          },
+          "durationMs": 15312,
+          "answerChars": 1595,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a null organism",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 48418,
+            "outputTokens": 1565,
+            "cacheCreationInputTokens": 1652,
+            "cacheReadInputTokens": 46760,
+            "reasoningTokens": 68
+          },
+          "durationMs": 15535,
+          "answerChars": 1748,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a null organism",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65666,
+            "outputTokens": 2066,
+            "cacheCreationInputTokens": 5735,
+            "cacheReadInputTokens": 59923,
+            "reasoningTokens": 94
+          },
+          "durationMs": 20518,
+          "answerChars": 2073,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "run_script",
+            "read_table",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a null organism",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 81516,
+            "outputTokens": 1914,
+            "cacheCreationInputTokens": 2042,
+            "cacheReadInputTokens": 79464,
+            "reasoningTokens": 94
+          },
+          "durationMs": 20797,
+          "answerChars": 1943,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "grep",
+            "grep",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a null organism",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 66213,
+            "outputTokens": 2253,
+            "cacheCreationInputTokens": 1862,
+            "cacheReadInputTokens": 64343,
+            "reasoningTokens": 192
+          },
+          "durationMs": 21949,
+          "answerChars": 2044,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "run_script",
+            "read_table",
+            "submit_profile"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "notes-small-study",
+      "set": "dev",
+      "source": "files design, 2026-12-22: before a change of the questions of the profile, measure what a planner reads of it",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the sample sheet, raw counts, the treatment and its values, the genotype, the batch, the mouse with no counts",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 49270,
+            "outputTokens": 1641,
+            "cacheCreationInputTokens": 5581,
+            "cacheReadInputTokens": 43683,
+            "reasoningTokens": 98
+          },
+          "durationMs": 15410,
+          "answerChars": 1703,
+          "tools": [
+            "read_file",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the sample sheet, raw counts, the treatment and its values, the genotype, the batch, the mouse with no counts",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 49499,
+            "outputTokens": 1934,
+            "cacheCreationInputTokens": 1264,
+            "cacheReadInputTokens": 48229,
+            "reasoningTokens": 138
+          },
+          "durationMs": 17442,
+          "answerChars": 2177,
+          "tools": [
+            "read_file",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the sample sheet, raw counts, the treatment and its values, the genotype, the batch, the mouse with no counts",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 49486,
+            "outputTokens": 1922,
+            "cacheCreationInputTokens": 1251,
+            "cacheReadInputTokens": 48229,
+            "reasoningTokens": 184
+          },
+          "durationMs": 17617,
+          "answerChars": 2138,
+          "tools": [
+            "read_file",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the sample sheet, raw counts, the treatment and its values, the genotype, the batch, the mouse with no counts",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 49478,
+            "outputTokens": 1958,
+            "cacheCreationInputTokens": 1243,
+            "cacheReadInputTokens": 48229,
+            "reasoningTokens": 206
+          },
+          "durationMs": 17128,
+          "answerChars": 1965,
+          "tools": [
+            "read_file",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the sample sheet, raw counts, the treatment and its values, the genotype, the batch, the mouse with no counts",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 49497,
+            "outputTokens": 1929,
+            "cacheCreationInputTokens": 1262,
+            "cacheReadInputTokens": 48229,
+            "reasoningTokens": 223
+          },
+          "durationMs": 17560,
+          "answerChars": 2002,
+          "tools": [
+            "read_file",
+            "read_file",
+            "submit_profile"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "notes-small-study-held-out",
+      "set": "held-out",
+      "source": "files design, 2026-12-22: before a change of the questions of the profile, measure what a planner reads of it",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the sample sheet, the intensities, the diagnosis and its values, the plate, the subject with no intensities",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 49929,
+            "outputTokens": 2087,
+            "cacheCreationInputTokens": 1393,
+            "cacheReadInputTokens": 48530,
+            "reasoningTokens": 201
+          },
+          "durationMs": 19146,
+          "answerChars": 2422,
+          "tools": [
+            "read_file",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the sample sheet, the intensities, the diagnosis and its values, the plate, the subject with no intensities",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 67438,
+            "outputTokens": 2157,
+            "cacheCreationInputTokens": 1717,
+            "cacheReadInputTokens": 65713,
+            "reasoningTokens": 209
+          },
+          "durationMs": 20537,
+          "answerChars": 2209,
+          "tools": [
+            "read_file",
+            "read_file",
+            "grep",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the sample sheet, the intensities, the diagnosis and its values, the plate, the subject with no intensities",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 67658,
+            "outputTokens": 2419,
+            "cacheCreationInputTokens": 6597,
+            "cacheReadInputTokens": 61053,
+            "reasoningTokens": 252
+          },
+          "durationMs": 22865,
+          "answerChars": 2668,
+          "tools": [
+            "read_file",
+            "read_file",
+            "grep",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the sample sheet, the intensities, the diagnosis and its values, the plate, the subject with no intensities",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 49968,
+            "outputTokens": 2164,
+            "cacheCreationInputTokens": 1432,
+            "cacheReadInputTokens": 48530,
+            "reasoningTokens": 248
+          },
+          "durationMs": 19931,
+          "answerChars": 2398,
+          "tools": [
+            "read_file",
+            "read_file",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the sample sheet, the intensities, the diagnosis and its values, the plate, the subject with no intensities",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 67424,
+            "outputTokens": 2179,
+            "cacheCreationInputTokens": 1742,
+            "cacheReadInputTokens": 65674,
+            "reasoningTokens": 211
+          },
+          "durationMs": 21533,
+          "answerChars": 2432,
+          "tools": [
+            "read_file",
+            "read_file",
+            "grep",
+            "submit_profile"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "notes-one-pattern-drive",
+      "set": "dev",
+      "source": "files design, 2026-12-22: before a change of the questions of the profile, measure what a planner reads of it",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the count, what one file is, the subjects, the visits, the arm and its values; 2 distinct paths; no command matches /bcftools stats|vcftools|--freq|maftools/",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 50334,
+            "outputTokens": 2136,
+            "cacheCreationInputTokens": 2411,
+            "cacheReadInputTokens": 47917,
+            "reasoningTokens": 162
+          },
+          "durationMs": 19841,
+          "answerChars": 2495,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_table",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the count, what one file is, the subjects, the visits, the arm and its values; 2 distinct paths; no command matches /bcftools stats|vcftools|--freq|maftools/",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 50390,
+            "outputTokens": 2087,
+            "cacheCreationInputTokens": 2417,
+            "cacheReadInputTokens": 47967,
+            "reasoningTokens": 52
+          },
+          "durationMs": 20241,
+          "answerChars": 2505,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_table",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the count, what one file is, the subjects, the visits, the arm and its values; 2 distinct paths; no command matches /bcftools stats|vcftools|--freq|maftools/",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 50250,
+            "outputTokens": 2013,
+            "cacheCreationInputTokens": 2327,
+            "cacheReadInputTokens": 47917,
+            "reasoningTokens": 97
+          },
+          "durationMs": 19552,
+          "answerChars": 2308,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_table",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the count, what one file is, the subjects, the visits, the arm and its values; 2 distinct paths; no command matches /bcftools stats|vcftools|--freq|maftools/",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 70441,
+            "outputTokens": 2900,
+            "cacheCreationInputTokens": 7915,
+            "cacheReadInputTokens": 62518,
+            "reasoningTokens": 369
+          },
+          "durationMs": 28185,
+          "answerChars": 2599,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_table",
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the count, what one file is, the subjects, the visits, the arm and its values; 2 distinct paths; no command matches /bcftools stats|vcftools|--freq|maftools/",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 50152,
+            "outputTokens": 2081,
+            "cacheCreationInputTokens": 2257,
+            "cacheReadInputTokens": 47889,
+            "reasoningTokens": 120
+          },
+          "durationMs": 20916,
+          "answerChars": 2194,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_table",
+            "submit_profile"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "notes-one-pattern-drive-held-out",
+      "set": "held-out",
+      "source": "files design, 2026-12-22: before a change of the questions of the profile, measure what a planner reads of it",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the count, what one file is, the cells, the doses, the genotype; 1 distinct paths; no command matches /bcftools stats|vcftools|--freq|maftools/",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 49656,
+            "outputTokens": 2023,
+            "cacheCreationInputTokens": 2023,
+            "cacheReadInputTokens": 47627,
+            "reasoningTokens": 86
+          },
+          "durationMs": 19761,
+          "answerChars": 2211,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the count, what one file is, the cells, the doses, the genotype; 3 distinct paths; no command matches /bcftools stats|vcftools|--freq|maftools/",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 67663,
+            "outputTokens": 2466,
+            "cacheCreationInputTokens": 6594,
+            "cacheReadInputTokens": 61061,
+            "reasoningTokens": 170
+          },
+          "durationMs": 23790,
+          "answerChars": 2402,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_table",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the count, what one file is, the cells, the doses, the genotype; 3 distinct paths; no command matches /bcftools stats|vcftools|--freq|maftools/",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 68426,
+            "outputTokens": 2378,
+            "cacheCreationInputTokens": 3272,
+            "cacheReadInputTokens": 65146,
+            "reasoningTokens": 180
+          },
+          "durationMs": 23468,
+          "answerChars": 2500,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_table",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the count, what one file is, the cells, the doses, the genotype; 1 distinct paths; no command matches /bcftools stats|vcftools|--freq|maftools/",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 49538,
+            "outputTokens": 1987,
+            "cacheCreationInputTokens": 1953,
+            "cacheReadInputTokens": 47579,
+            "reasoningTokens": 90
+          },
+          "durationMs": 19550,
+          "answerChars": 2196,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the count, what one file is, the cells, the doses, the genotype; 3 distinct paths; no command matches /bcftools stats|vcftools|--freq|maftools/",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 68419,
+            "outputTokens": 2482,
+            "cacheCreationInputTokens": 3143,
+            "cacheReadInputTokens": 65268,
+            "reasoningTokens": 116
+          },
+          "durationMs": 23325,
+          "answerChars": 2544,
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_table",
+            "run_script",
+            "read_table",
+            "read_table",
+            "read_table",
+            "read_table",
+            "submit_profile"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "notes-mixed-folder",
+      "set": "dev",
+      "source": "files design, 2026-12-22: before a change of the questions of the profile, measure what a planner reads of it",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the object, single cells, the disease and its column, the cell types, the state of the matrix, the raw counts",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 67821,
+            "outputTokens": 3205,
+            "cacheCreationInputTokens": 3033,
+            "cacheReadInputTokens": 64780,
+            "reasoningTokens": 198
+          },
+          "durationMs": 29882,
+          "answerChars": 3391,
+          "tools": [
+            "read_file",
+            "read_file",
+            "acquire_sandbox",
+            "execute_command",
+            "release_sandbox",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the object, single cells, the disease and its column, the cell types, the state of the matrix, the raw counts",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 68247,
+            "outputTokens": 3254,
+            "cacheCreationInputTokens": 3280,
+            "cacheReadInputTokens": 64959,
+            "reasoningTokens": 282
+          },
+          "durationMs": 30275,
+          "answerChars": 3319,
+          "tools": [
+            "read_file",
+            "read_file",
+            "acquire_sandbox",
+            "execute_command",
+            "release_sandbox",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the object, single cells, the disease and its column, the cell types, the state of the matrix, the raw counts",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 86748,
+            "outputTokens": 3729,
+            "cacheCreationInputTokens": 8190,
+            "cacheReadInputTokens": 78548,
+            "reasoningTokens": 366
+          },
+          "durationMs": 39765,
+          "answerChars": 3581,
+          "tools": [
+            "read_file",
+            "read_file",
+            "acquire_sandbox",
+            "execute_command",
+            "execute_command",
+            "release_sandbox",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the object, single cells, the disease and its column, the cell types, the state of the matrix, the raw counts",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 86034,
+            "outputTokens": 3430,
+            "cacheCreationInputTokens": 3245,
+            "cacheReadInputTokens": 82779,
+            "reasoningTokens": 419
+          },
+          "durationMs": 35057,
+          "answerChars": 3202,
+          "tools": [
+            "read_file",
+            "read_file",
+            "acquire_sandbox",
+            "execute_command",
+            "release_sandbox",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the object, single cells, the disease and its column, the cell types, the state of the matrix, the raw counts",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 86852,
+            "outputTokens": 3859,
+            "cacheCreationInputTokens": 3997,
+            "cacheReadInputTokens": 82845,
+            "reasoningTokens": 370
+          },
+          "durationMs": 39557,
+          "answerChars": 3577,
+          "tools": [
+            "read_file",
+            "read_file",
+            "acquire_sandbox",
+            "execute_command",
+            "execute_command",
+            "release_sandbox",
+            "submit_profile"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "notes-mixed-folder-held-out",
+      "set": "held-out",
+      "source": "files design, 2026-12-22: before a change of the questions of the profile, measure what a planner reads of it",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the object, spatial spots, the genotype, the sections, the regions, the raw counts",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 67926,
+            "outputTokens": 2937,
+            "cacheCreationInputTokens": 7203,
+            "cacheReadInputTokens": 60715,
+            "reasoningTokens": 100
+          },
+          "durationMs": 27535,
+          "answerChars": 3204,
+          "tools": [
+            "read_file",
+            "read_file",
+            "acquire_sandbox",
+            "execute_command",
+            "release_sandbox",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the object, spatial spots, the genotype, the sections, the regions, the raw counts",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 67398,
+            "outputTokens": 2803,
+            "cacheCreationInputTokens": 2675,
+            "cacheReadInputTokens": 64715,
+            "reasoningTokens": 138
+          },
+          "durationMs": 25957,
+          "answerChars": 2770,
+          "tools": [
+            "read_file",
+            "read_file",
+            "acquire_sandbox",
+            "execute_command",
+            "release_sandbox",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the object, spatial spots, the genotype, the sections, the regions, the raw counts",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 68309,
+            "outputTokens": 3193,
+            "cacheCreationInputTokens": 3245,
+            "cacheReadInputTokens": 65056,
+            "reasoningTokens": 197
+          },
+          "durationMs": 30165,
+          "answerChars": 3347,
+          "tools": [
+            "read_file",
+            "read_file",
+            "acquire_sandbox",
+            "execute_command",
+            "release_sandbox",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the object, spatial spots, the genotype, the sections, the regions, the raw counts",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 67976,
+            "outputTokens": 3050,
+            "cacheCreationInputTokens": 3047,
+            "cacheReadInputTokens": 64921,
+            "reasoningTokens": 145
+          },
+          "durationMs": 28186,
+          "answerChars": 3166,
+          "tools": [
+            "read_file",
+            "read_file",
+            "acquire_sandbox",
+            "execute_command",
+            "release_sandbox",
+            "submit_profile"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "the orientation gives organism, the object, spatial spots, the genotype, the sections, the regions, the raw counts",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 67940,
+            "outputTokens": 3043,
+            "cacheCreationInputTokens": 3039,
+            "cacheReadInputTokens": 64893,
+            "reasoningTokens": 160
+          },
+          "durationMs": 27700,
+          "answerChars": 3224,
+          "tools": [
+            "read_file",
+            "read_file",
+            "acquire_sandbox",
+            "execute_command",
+            "release_sandbox",
+            "submit_profile"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "notes-step-equal-plots",
+      "set": "dev",
+      "source": "files design, 2026-12-22: before a change of the questions of the profile, measure what a planner reads of it",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a description of the plots; a description of the marker table; a description of the clustered object",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 46973,
+            "outputTokens": 1810,
+            "cacheCreationInputTokens": 8017,
+            "cacheReadInputTokens": 38950,
+            "reasoningTokens": 362
+          },
+          "durationMs": 17130,
+          "answerChars": 2388,
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a description of the plots; a description of the marker table; a description of the clustered object",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 46918,
+            "outputTokens": 1907,
+            "cacheCreationInputTokens": 1356,
+            "cacheReadInputTokens": 45556,
+            "reasoningTokens": 408
+          },
+          "durationMs": 17896,
+          "answerChars": 2096,
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a description of the plots; a description of the marker table; a description of the clustered object",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 47148,
+            "outputTokens": 2131,
+            "cacheCreationInputTokens": 8192,
+            "cacheReadInputTokens": 38950,
+            "reasoningTokens": 373
+          },
+          "durationMs": 20162,
+          "answerChars": 2825,
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a description of the plots; a description of the marker table; a description of the clustered object",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 70563,
+            "outputTokens": 2199,
+            "cacheCreationInputTokens": 1719,
+            "cacheReadInputTokens": 68836,
+            "reasoningTokens": 438
+          },
+          "durationMs": 21606,
+          "answerChars": 2575,
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a description of the plots; a description of the marker table; a description of the clustered object",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 71488,
+            "outputTokens": 2650,
+            "cacheCreationInputTokens": 2277,
+            "cacheReadInputTokens": 69203,
+            "reasoningTokens": 738
+          },
+          "durationMs": 27091,
+          "answerChars": 2881,
+          "tools": []
+        }
+      ]
+    },
+    {
+      "id": "notes-step-equal-plots-held-out",
+      "set": "held-out",
+      "source": "files design, 2026-12-22: before a change of the questions of the profile, measure what a planner reads of it",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a description of the curves; a description of the IC50 table; a description of the fitted models",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 67613,
+            "outputTokens": 1152,
+            "cacheCreationInputTokens": 6890,
+            "cacheReadInputTokens": 60715,
+            "reasoningTokens": 79
+          },
+          "durationMs": 17043,
+          "answerChars": 1499,
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a description of the curves; a description of the IC50 table; a description of the fitted models",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 67551,
+            "outputTokens": 962,
+            "cacheCreationInputTokens": 329,
+            "cacheReadInputTokens": 67214,
+            "reasoningTokens": 77
+          },
+          "durationMs": 14874,
+          "answerChars": 1385,
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a description of the curves; a description of the IC50 table; a description of the fitted models",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 113112,
+            "outputTokens": 1452,
+            "cacheCreationInputTokens": 23826,
+            "cacheReadInputTokens": 89274,
+            "reasoningTokens": 231
+          },
+          "durationMs": 24753,
+          "answerChars": 2023,
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a description of the curves; a description of the IC50 table; a description of the fitted models",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 90209,
+            "outputTokens": 1772,
+            "cacheCreationInputTokens": 1279,
+            "cacheReadInputTokens": 88920,
+            "reasoningTokens": 203
+          },
+          "durationMs": 25463,
+          "answerChars": 2029,
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a description of the curves; a description of the IC50 table; a description of the fitted models",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 113754,
+            "outputTokens": 2475,
+            "cacheCreationInputTokens": 1966,
+            "cacheReadInputTokens": 111776,
+            "reasoningTokens": 346
+          },
+          "durationMs": 36309,
+          "answerChars": 2411,
+          "tools": []
+        }
+      ]
+    }
+  ]
+}
