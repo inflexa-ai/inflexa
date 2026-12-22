@@ -307,7 +307,9 @@ fact after the operation. Its `err` goes to the log, and the operation continues
   `auth/local-run-authorizer.ts` issues a `RunSession` with no remote mint, no
   reference, and no revoke, thus the authorization is purely structural. The
   `RunSession` holds a durable reference to the run credential, not a time-bound
-  secret, because the work has no time limit. `authorize` and `renew` are gates.
+  secret, because the work has no time limit. `authorize` also gives the id of the
+  mandate, and the launch writes the id to the row of the run. `authorize` and
+  `renew` are gates.
   `revoke`, `revokeByMandateId`, and `suspend` are notices. A pause for a person
   calls `suspend`, and a resume calls `renew` with the `auth` of the person before
   the work goes on.
@@ -331,9 +333,10 @@ fact after the operation. Its `err` goes to the log, and the operation continues
   Local realization: `createNoopUsageRecorder`
   (`billing/noop-usage-recorder.ts`) drops each record.
 - **`RunLauncher`** (`execution/run-launcher.ts`) — it starts a registered
-  workflow under an id that the caller chooses. `launch` is the one method, and
-  it is fire-and-forget. It is the DBOS quarantine seam, and it is the reason
-  that `execute_analysis` does not import the durability engine. One
+  workflow under an id that the caller chooses. `launchWith` commits the rows of
+  the caller and the start of the workflow in one transaction, thus a run and its
+  workflow exist together or not at all. `launch` starts a data profile, and it has
+  no rows. A tool uses this interface, and never the durability engine. One
   host-neutral realization, `createDbosRunLauncher`
   (`execution/dbos-run-launcher.ts`), is shared by each embedder.
 
@@ -484,6 +487,12 @@ An entity of the harness has one of three shapes
 | Durable object | An entity whose changes must occur one at a time | A sandbox lease |
 | Workflow | A process with a start and an end | A run, a chat turn, a data profile |
 | SQL table | Data that a query compares, lists, joins, or deletes together | Transcripts, runs, files, the rows of the leases |
+
+Before you make an object, ask if one transaction can hold the change. DBOS can
+enqueue a workflow in a transaction of the caller, thus a row and the start of its
+work commit together, and a unique index refuses a second one. The launch of a run
+works this way (`RunLauncher.launchWith`). Make an object only for a change that one
+transaction cannot hold, for example the start of a machine.
 
 DBOS puts no lock on an object. Thus each call goes through the **mailbox** of the
 object (`runtime/mailbox.ts`): a queue with one partition for each object id, which

@@ -28,7 +28,7 @@ export function refuseEmbedding(): EmbeddingProvider {
 }
 
 export function refuseRunLauncher(): RunLauncher {
-    return { launch: () => refuse("runLauncher") };
+    return { launch: () => refuse("runLauncher"), launchWith: () => refuse("runLauncher") };
 }
 
 export function constructionSandboxStepDeps(): CoreWorkflowDeps["sandboxStep"] {

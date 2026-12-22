@@ -190,7 +190,8 @@ const resolveProjectView: ResolveProjectView = (session) => {
 
 /** The run authorizer of the background work of the embedder: the run session names that work, not a person. */
 const runAuthorizer: RunAuthorizer = {
-    authorize: ({ auth, scope, provenance, frame }) => okAsync({ identity: { user: BACKGROUND_USER, org: "org-1" }, scope, provenance, runFrame: frame, auth }),
+    authorize: ({ auth, scope, provenance, frame }) =>
+        okAsync({ runSession: { identity: { user: BACKGROUND_USER, org: "org-1" }, scope, provenance, runFrame: frame, auth }, mandateId: null }),
     revoke: () => okAsync(undefined),
     revokeByMandateId: () => okAsync(undefined),
     suspend: () => okAsync(undefined),

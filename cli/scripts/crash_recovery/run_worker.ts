@@ -2,8 +2,6 @@ import "../../src/extensions/index.ts";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
-    insertRun,
-    makeLocalAuth,
     queryRun,
     upsertAnalysis,
     upsertPlan,
@@ -13,8 +11,6 @@ import {
     type SandboxError,
 } from "@inflexa-ai/harness";
 import type { ExecResult, SandboxRef } from "@inflexa-ai/harness/sandbox/types.js";
-import { withTransaction } from "@inflexa-ai/harness/lib/db-result.js";
-import { insertRunAgent } from "@inflexa-ai/harness/state/agent-instances.js";
 import { ok, okAsync, type ResultAsync } from "neverthrow";
 import { z } from "zod";
 
@@ -26,7 +22,7 @@ import { runtimes } from "../../src/lib/container.ts";
 import { asStr256 } from "../../src/lib/types.ts";
 import { getOrCreateAnchorForCwd } from "../../src/modules/anchor/anchor.ts";
 import { resolveHarnessConfig } from "../../src/modules/harness/config.ts";
-import { defaultRunTriggerSeams, runSetupOf, triggerAnalysisRun } from "../../src/modules/harness/dev/run.ts";
+import { replaySession } from "../../src/modules/harness/dev/run.ts";
 import { bootHarnessRuntime, type BootSeams, type ResolvedSandboxEngine } from "../../src/modules/harness/runtime.ts";
 import { currentUserActor, flushProvenanceAsync, initProvenanceRecording } from "../../src/modules/prov/prov.ts";
 import { verifyAnalysisIntegrity } from "../../src/modules/prov/verify.ts";
@@ -45,7 +41,6 @@ const WorkerArgsSchema = z.object({
     runId: z.string().min(1),
     skillsDir: z.string().min(1),
     waitMs: z.number().int().positive(),
-    launchDelayMs: z.number().int().nonnegative(),
     holdAfterSuccessMs: z.number().int().nonnegative().default(0),
 });
 
@@ -231,33 +226,8 @@ const booted = (
 if (parsedArgs.mode === "launch") {
     (await upsertAnalysis(booted.pool, parsedArgs.analysisId, null))._unsafeUnwrap();
     (await upsertPlan(booted.pool, { planId: "pln-00000001", analysisId: parsedArgs.analysisId, plan }))._unsafeUnwrap();
-    const setup = await runSetupOf(booted.runTriggerDeps, parsedArgs.analysisId, plan);
-    const baseTriggerOpts = defaultRunTriggerSeams(booted.runTriggerDeps);
-    const triggerOpts = {
-        ...baseTriggerOpts,
-        newRunId: () => parsedArgs.runId,
-        insertRun: (input: Parameters<typeof baseTriggerOpts.insertRun>[0]) =>
-            withTransaction(booted.pool, "crashRecovery.reserveRun", (client) =>
-                insertRun(client, input).andThen(() =>
-                    insertRunAgent(client, { runId: input.runId, analysisId: input.analysisId, userId: "local" }).map(() => undefined),
-                ),
-            ),
-        launch: async (...args: Parameters<typeof baseTriggerOpts.launch>) => {
-            if (parsedArgs.launchDelayMs > 0) await Bun.sleep(parsedArgs.launchDelayMs);
-            return baseTriggerOpts.launch(...args);
-        },
-    };
-    const triggered = (
-        await triggerAnalysisRun(triggerOpts, {
-            auth: makeLocalAuth(),
-            analysisId: parsedArgs.analysisId,
-            projectId: PROJECT_ID,
-            planId: "pln-00000001",
-            planSummary: "Two-step SIGKILL recovery verification",
-            plan,
-            setup,
-        })
-    )._unsafeUnwrap();
+    const session = replaySession(parsedArgs.analysisId, PROJECT_ID);
+    const triggered = (await booted.launchPlanRun({ session, planId: "pln-00000001", runId: parsedArgs.runId }))._unsafeUnwrap();
     console.log(JSON.stringify({ event: "triggered", triggered }));
 }
 

@@ -4,7 +4,7 @@
 
 The deliberate `inflexa run` action. It launches a full `executeAnalysis` run from a validated plan file, then blocks to a terminal run status with live progress. It also gives a read-only status view.
 
-This is the model-free replay path. It replicates the harness's own `executePlan` trigger flow, because a file-driven launch has no chat turn that supplies a live tool context. The conversation-agent path is `inflexa chat`. The daemon trigger endpoint at #33 M2 absorbs the internals of the replica.
+This is the model-free replay path. It starts the run through the launch of the harness that `execute_analysis` and the approval of a plan use. The conversation-agent path is `inflexa chat`.
 
 Lives in `src/modules/harness/dev/run.ts`. The shared wait and status-pool readers are in `src/modules/harness/dev/status.ts`.
 

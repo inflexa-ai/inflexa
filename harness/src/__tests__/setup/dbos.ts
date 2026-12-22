@@ -115,7 +115,7 @@ function parseConnectionStringToEnv(url: string): {
 }
 
 /** Pull connection settings off a Pool's internal options. */
-function poolConnectionEnv(pool: Pool): {
+export function poolConnectionEnv(pool: Pool): {
     host: string;
     port: string;
     user: string;

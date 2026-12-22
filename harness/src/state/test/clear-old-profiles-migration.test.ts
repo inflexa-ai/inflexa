@@ -8,12 +8,9 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
-import { Kysely, PostgresDialect } from "kysely";
-import { Migrator } from "kysely/migration";
 import type { Pool } from "pg";
 
 import { makeWorkflowTable, newDatabase, workflowStatuses, type OwnDatabase } from "../../__tests__/setup/own-database.js";
-import { createNoopLogger } from "../../lib/console-logger.js";
 import { createThreadStore } from "../../memory/thread-store.js";
 import { indexRootNeedsProfile } from "../../tasks/index-root-facts.js";
 import { upsertAnalysis } from "../analyses.js";
@@ -36,32 +33,12 @@ import {
     requestIndexRootProfile,
 } from "../index-root-profiles.js";
 import { initCortexState } from "../init.js";
-import { cortexMigrations } from "../migrations/index.js";
-import { forgetMigrationsFrom } from "./migration-replay.js";
+import { forgetMigrationsFrom, migrateTo } from "./migration-replay.js";
 
 const PREVIOUS = "20261222130000_record_the_downloads";
 const MIGRATION = "20261222140000_clear_the_old_data_profiles";
 
 const OLD_RESULT = JSON.stringify({ summary: "A study of two groups.", files: [{ path: "data/inputs/f1/counts.tsv", role: "counts" }] });
-
-async function migrateToTheEarlierRelease(pool: Pool): Promise<void> {
-    const db = new Kysely<unknown>({
-        dialect: new PostgresDialect({ pool: { connect: () => pool.connect(), end: () => Promise.resolve(), options: pool.options } }),
-    });
-    try {
-        const migrator = new Migrator({
-            db,
-            provider: { getMigrations: () => Promise.resolve(cortexMigrations(createNoopLogger())) },
-            migrationTableName: "cortex_migration",
-            migrationLockTableName: "cortex_migration_lock",
-            migrationTableSchema: "public",
-        });
-        const { error } = await migrator.migrateTo(PREVIOUS);
-        if (error !== undefined) throw new Error("the migrations before this one did not apply", { cause: error });
-    } finally {
-        await db.destroy();
-    }
-}
 
 const WORKFLOWS: readonly (readonly [id: string, name: string, status: string])[] = [
     ["dataprofile:an-running:n1", "data-profile", "PENDING"],
@@ -309,7 +286,7 @@ describe("the migration that clears the stored data profiles (scenario: a profil
 
     it("removes each result of an analysis, and the next trigger claims each analysis whose profile completed or ran", async () => {
         const { pool } = database;
-        await migrateToTheEarlierRelease(pool);
+        await migrateTo(pool, PREVIOUS);
         await seedEarlierRelease(pool);
         expect((await tryStartDataProfile(pool, "an-completed"))._unsafeUnwrap()).toBe(false);
 
@@ -333,7 +310,7 @@ describe("the migration that clears the stored data profiles (scenario: a profil
 
     it("gives each completed or running index root a profile to claim, and keeps the generation that a later replace needs", async () => {
         const { pool } = database;
-        await migrateToTheEarlierRelease(pool);
+        await migrateTo(pool, PREVIOUS);
         await seedEarlierRelease(pool);
         const before = await indexRootRows(pool);
         const generationOf = Object.fromEntries(before.map((row) => [row.id, row.generation]));
@@ -370,7 +347,7 @@ describe("the migration that clears the stored data profiles (scenario: a profil
 
     it("deletes the rows that a profile wrote into the file index, and takes the row of a group of outputs", async () => {
         const { pool } = database;
-        await migrateToTheEarlierRelease(pool);
+        await migrateTo(pool, PREVIOUS);
         await seedEarlierRelease(pool);
         expect((await upsertFileIndexRows(pool, ANALYSIS_OWNER, [PLOTS]))._unsafeUnwrapErr()).toMatchObject({
             type: "constraint_violation",
@@ -390,7 +367,7 @@ describe("the migration that clears the stored data profiles (scenario: a profil
 
     it("cancels each profile workflow of its schema that did not end, deletes the pauses of the profiles, and touches no other work", async () => {
         const { pool } = database;
-        await migrateToTheEarlierRelease(pool);
+        await migrateTo(pool, PREVIOUS);
         await seedEarlierRelease(pool);
 
         await initCortexState(pool);
@@ -412,7 +389,7 @@ describe("the migration that clears the stored data profiles (scenario: a profil
 
     it("changes nothing when it runs again on a database that has its result", async () => {
         const { pool } = database;
-        await migrateToTheEarlierRelease(pool);
+        await migrateTo(pool, PREVIOUS);
         await seedEarlierRelease(pool);
         await initCortexState(pool);
         const first = await snapshot(pool);

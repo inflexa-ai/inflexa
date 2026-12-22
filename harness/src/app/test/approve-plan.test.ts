@@ -4,6 +4,7 @@ const DATE_OR_CLOCK_TEXT = /\d{4}-\d{2}-\d{2}|\d{2}:\d{2}/;
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { errAsync, okAsync } from "neverthrow";
 import type { Pool } from "pg";
+import { z } from "zod";
 
 import { type Connectable } from "../../lib/db-result.js";
 import { presentFirst } from "../../lib/present.js";
@@ -11,17 +12,17 @@ import type { Querier } from "../../state/db.js";
 
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { recordingRunLauncher, START_REFUSED } from "../../__tests__/setup/run-launcher.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import { createInMemoryCatalog, testCatalogServices, TEST_RUN_MODELS } from "../../catalog/memory.js";
 import type { AuthorizeRunInput, RunAuthorizer } from "../../execution/run-authorizer.js";
-import type { RunLauncher } from "../../execution/run-launcher.js";
 import { storedMessagesToChat } from "../../memory/conversation-display-replay.js";
 import { createThreadHistory } from "../../memory/thread-history.js";
 import { createThreadStore } from "../../memory/thread-store.js";
-import type { ProvenanceSeam, SessionProvenanceEvent } from "../../provenance/seam.js";
 import { upsertFileIndexRows } from "../../state/file-index.js";
 import { insertRun, updateRunStatus, upsertAnalysis, upsertPlan } from "../../state/index.js";
 import { fileIndexScopeMove } from "../../tasks/file-index-move.js";
+import type { ProvenanceSeam } from "../../provenance/seam.js";
 import { approvePlan, type ApprovePlanDeps } from "../approve-plan.js";
 
 const ANALYSIS_ID = "analysis-approve-1";
@@ -62,27 +63,22 @@ afterEach(async () => {
     await drop();
 });
 
-/** The doubles of the approval: a launcher that notes when it was called, an authorizer that notes its input, and a provenance sink that notes its events. */
-function doubles(over: { launchFails?: boolean } = {}) {
-    const launches: Array<{ workflowId: string; atMs: number }> = [];
+/** The doubles of the approval: a launcher that records each launch, and an authorizer that notes its input. */
+function doubles(over: { failsToStart?: boolean; losesTheAnswer?: boolean } = {}) {
+    const { runLauncher, launches } = recordingRunLauncher(pool, over);
     const authorizations: AuthorizeRunInput[] = [];
-    const events: SessionProvenanceEvent[] = [];
-    const runLauncher: RunLauncher = {
-        launch: (_workflow, options) => {
-            if (over.launchFails) return Promise.reject(new Error("launch boom"));
-            launches.push({ workflowId: options.workflowId, atMs: Date.now() });
-            return Promise.resolve();
-        },
-    };
     const runAuthorizer: RunAuthorizer = {
         authorize: (input) => {
             authorizations.push(input);
             return okAsync({
-                identity: { user: "u-1", org: "org-1" },
-                scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1" },
-                provenance: { agentId: "approvePlan", callPath: ["approvePlan"] },
-                runFrame: { runId: "run-approve" },
-                auth: makeLocalAuth(),
+                runSession: {
+                    identity: { user: "u-1", org: "org-1" },
+                    scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1" },
+                    provenance: { agentId: "approvePlan", callPath: ["approvePlan"] },
+                    runFrame: input.frame,
+                    auth: makeLocalAuth(),
+                },
+                mandateId: null,
             });
         },
         revoke: () => okAsync(undefined),
@@ -90,8 +86,7 @@ function doubles(over: { launchFails?: boolean } = {}) {
         suspend: () => okAsync(undefined),
         renew: () => okAsync(undefined),
     };
-    const provenance: ProvenanceSeam = { emitSessionEvent: (event) => events.push(event) };
-    return { launches, authorizations, events, runLauncher, runAuthorizer, provenance };
+    return { launches, authorizations, runLauncher, runAuthorizer };
 }
 
 function depsOf(d: ReturnType<typeof doubles>, over: Partial<ApprovePlanDeps> = {}): ApprovePlanDeps {
@@ -102,7 +97,6 @@ function depsOf(d: ReturnType<typeof doubles>, over: Partial<ApprovePlanDeps> = 
         },
         runAuthorizer: d.runAuthorizer,
         runLauncher: d.runLauncher,
-        provenance: d.provenance,
         runModels: TEST_RUN_MODELS,
         services: testCatalogServices(createInMemoryCatalog()),
         moveFileIndexToScope: fileIndexScopeMove({
@@ -172,24 +166,18 @@ describe("approvePlan", () => {
         expect(presentFirst(d.authorizations).provenance).toEqual({ agentId: "plan-approval", callPath: ["plan-approval"] });
     });
 
-    it("emits one approve-plan event whose time is not later than the launch, and the part carries the same instant and approver", async () => {
+    it("puts the approval into the input of the run, and the part carries the same instant and approver", async () => {
         const d = doubles();
 
         const approval = (await approvePlan(depsOf(d), input()))._unsafeUnwrap();
 
-        expect(d.events).toHaveLength(1);
-        const event = presentFirst(d.events);
-        expect(event).toMatchObject({
-            type: "approve-plan",
-            analysisId: ANALYSIS_ID,
-            threadId: THREAD_ID,
-            planId: PLAN_ID,
-            runId: approval.runId,
-            approvedBy: IDENTITY.user,
-        });
-        if (event.type !== "approve-plan") throw new Error("expected the approve-plan event");
-        const atMs = event.atMs;
-        expect(atMs).toBeLessThanOrEqual(presentFirst(d.launches).atMs);
+        const launch = presentFirst(d.launches);
+        const { approval: approved } = z
+            .object({ approval: z.strictObject({ threadId: z.string(), atMs: z.number(), approvedBy: z.string() }) })
+            .parse(launch.input);
+        const { atMs } = approved;
+        expect(approved).toEqual({ threadId: THREAD_ID, atMs, approvedBy: IDENTITY.user });
+        expect(atMs).toBeLessThanOrEqual(launch.atMs);
         const approvalMessage = approval.message;
         if (approvalMessage === null) throw new Error("the approval carries no message");
         const part = approvalMessage.parts[0];
@@ -200,6 +188,25 @@ describe("approvePlan", () => {
             approvedAt: new Date(atMs).toISOString(),
             approvedBy: IDENTITY.user,
         });
+    });
+
+    it.each([
+        ["at the commit", false],
+        ["when the answer of the commit is lost", true],
+    ])("emits the approval with the session of the run %s, thus a cancel before the body starts keeps it", async (_name, losesTheAnswer) => {
+        const d = doubles({ losesTheAnswer });
+        const emitted: Parameters<NonNullable<ProvenanceSeam["emitSessionEvent"]>>[] = [];
+
+        const approval = (
+            await approvePlan(depsOf(d, { provenance: { emitSessionEvent: (event, session) => emitted.push([event, session]) } }), input())
+        )._unsafeUnwrap();
+
+        expect(emitted).toEqual([
+            [
+                expect.objectContaining({ type: "approve-plan", threadId: THREAD_ID, planId: PLAN_ID, runId: approval.runId, approvedBy: IDENTITY.user }),
+                expect.objectContaining({ runFrame: { runId: approval.runId } }),
+            ],
+        ]);
     });
 
     it("tells the next turn the record text with the ids and no time", async () => {
@@ -239,7 +246,7 @@ describe("approvePlan", () => {
         expect(refusal).toEqual({ type: "superseded", supersededBy: NEWER_PLAN_ID });
         expect(await runRows()).toEqual([]);
         expect(await threadRowCount()).toBe(0);
-        expect(d.events).toEqual([]);
+        expect(d.launches).toEqual([]);
     });
 
     it("refuses a plan of another analysis and an unknown plan with plan_not_found", async () => {
@@ -265,7 +272,7 @@ describe("approvePlan", () => {
             expect((await approvePlan(depsOf(d), input({ threadId })))._unsafeUnwrapErr()).toEqual({ type: "thread_not_found" });
         }
         expect(await runRows()).toEqual([]);
-        expect(d.events).toEqual([]);
+        expect(d.launches).toEqual([]);
     });
 
     it("records nothing for a plan with an active run, and gives that run with started false", async () => {
@@ -278,7 +285,6 @@ describe("approvePlan", () => {
 
         expect(approval).toEqual({ planId: PLAN_ID, runId: "r-active", started: false, message: null });
         expect(await threadRowCount()).toBe(0);
-        expect(d.events).toEqual([]);
         expect(d.launches).toEqual([]);
     });
 
@@ -294,7 +300,6 @@ describe("approvePlan", () => {
         expect(approval).toEqual({ planId: PLAN_ID, runId: "r-ended", started: false, message: null });
         expect((await runRows()).map((row) => row.run_id)).toEqual(["r-ended"]);
         expect(await threadRowCount()).toBe(0);
-        expect(d.events).toEqual([]);
         expect(d.launches).toEqual([]);
     });
 
@@ -320,45 +325,43 @@ describe("approvePlan", () => {
 
         expect(refusal).toEqual({ type: "run_not_found", runId: "r-missing" });
         expect(await runRows()).toEqual([]);
-        expect(d.events).toEqual([]);
+        expect(d.launches).toEqual([]);
     });
 
-    it("passes a refusal of the launch through, and emits and appends nothing", async () => {
+    it("passes a refusal of the launch through, and starts and appends nothing", async () => {
         const d = doubles();
         const refusing: RunAuthorizer = { ...d.runAuthorizer, authorize: () => errAsync({ reason: "mint refused", suspend: false }) };
 
         const refusal = (await approvePlan(depsOf(d, { runAuthorizer: refusing }), input()))._unsafeUnwrapErr();
 
         expect(refusal).toEqual({ type: "not_authorized", kind: "failed", transient: false, reason: "mint refused" });
-        expect(d.events).toEqual([]);
+        expect(d.launches).toEqual([]);
         expect(await threadRowCount()).toBe(0);
     });
 
     it("passes a failed start through as launch_failed", async () => {
-        const d = doubles({ launchFails: true });
+        const d = doubles({ failsToStart: true });
 
         const refusal = (await approvePlan(depsOf(d), input()))._unsafeUnwrapErr();
 
-        expect(refusal).toMatchObject({ type: "launch_failed", cause: { message: "launch boom" } });
-        expect(d.events).toEqual([]);
+        expect(refusal).toEqual({ type: "launch_failed", cause: START_REFUSED });
+        expect(d.launches).toEqual([]);
         expect(await threadRowCount()).toBe(0);
     });
 
     it("gives the run with message null, and logs the failure, when the append of the record fails", async () => {
         const d = doubles();
         const logger = createCapturingLogger();
-        // The reservation of the run takes the first connection and the record append takes the second, thus refusing the second connection fails the append alone.
-        let connections = 0;
+        // The launcher holds the pool of the test, thus only the append of the record takes a connection of this one.
         const flaky: Querier & Connectable = {
             query: (textOrConfig, values) => pool.query(textOrConfig, values),
-            connect: () => (++connections === 1 ? pool.connect() : Promise.reject(new Error("append boom"))),
+            connect: () => Promise.reject(new Error("append boom")),
         };
 
         const approval = (await approvePlan(depsOf(d, { pool: flaky, logger }), input()))._unsafeUnwrap();
 
         expect(approval).toMatchObject({ planId: PLAN_ID, started: true, message: null });
         expect(await runRows()).toEqual([{ run_id: approval.runId, thread_id: THREAD_ID, status: "running" }]);
-        expect(d.events).toHaveLength(1);
         expect(logger.records.filter((record) => record.level === "error").map((record) => record.msg)).toEqual([
             "[approve-plan] the approval record could not be appended",
         ]);

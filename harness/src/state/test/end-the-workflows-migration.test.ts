@@ -108,7 +108,7 @@ async function expectWorkEnded(pool: Pool): Promise<void> {
     );
     expect(runs.rows.map((row) => [row.run_id, row.status, row.error])).toEqual([
         ["run-done", "completed", null],
-        ["run-old", "failed", RELEASE_END_REASON],
+        ["run-old", "canceled", RELEASE_END_REASON],
     ]);
     const ended = runs.rows.find((row) => row.run_id === "run-old")?.completed_at ?? "";
     expect(new Date(ended).toISOString()).toBe(ended);
@@ -494,7 +494,7 @@ describe("the end of the workflows of the earlier release", () => {
             await migrateAgain(second);
 
             expect(await workflowStatuses(pool)).toEqual({ "run-a": "PENDING", "derive-a": "PENDING", "run-b": "CANCELLED", "derive-b": "CANCELLED" });
-            expect((await second.query("SELECT run_id, status FROM cortex_runs")).rows).toEqual([{ run_id: "run-b", status: "failed" }]);
+            expect((await second.query("SELECT run_id, status FROM cortex_runs")).rows).toEqual([{ run_id: "run-b", status: "canceled" }]);
             expect((await pool.query("SELECT run_id, status FROM cortex_runs")).rows).toEqual([{ run_id: "run-a", status: "running" }]);
 
             await migrateAgain(pool);

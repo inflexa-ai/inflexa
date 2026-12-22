@@ -49,6 +49,9 @@ const refuseRunLauncher: RunLauncher = {
     launch() {
         throw new Error("not used at composition time");
     },
+    launchWith() {
+        throw new Error("not used at composition time");
+    },
 };
 const unusedEmbedding: EmbeddingProvider = {
     dimensions: 1536,

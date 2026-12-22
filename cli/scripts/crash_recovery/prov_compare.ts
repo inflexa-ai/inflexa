@@ -470,22 +470,6 @@ export function compareProvDocuments(baselineRaw: string, candidateRaw: string):
 }
 
 /**
- * Compute the exact sorted list of QNames missing when a run dies in the uncheckpointed launch window
- * (after `analysis_created` flushed, before `executeAnalysis` wrote any run/step/command/file records).
- */
-export function computeExpectedLaunchWindowMissingQNames(baselineQNames: readonly string[], analysisId: string): readonly string[] {
-    const analysisEntity = `entity:inflexa:analysis-${analysisId}`;
-    const keepInAnalysisCreated = (q: string): boolean =>
-        q === analysisEntity ||
-        q === "agent:inflexa:agent-anonymous" ||
-        q === "activity:inflexa:action-<N1>" ||
-        q.startsWith("wasAssociatedWith:_:") ||
-        q.startsWith("wasGeneratedBy:_:") ||
-        q.startsWith("wasAttributedTo:_:");
-    return baselineQNames.filter((q) => !keepInAnalysisCreated(q)).sort(compareAscii);
-}
-
-/**
  * Verify that an uninterrupted baseline PROV document satisfies `prov-kernel/SPEC.md` and
  * captures the full multi-step lineage (`analysis`, `run`, `step-a`, `step-b`, file-tool calls,
  * sandbox commands, `a.csv`/`b.csv` outputs, and a cross-step `used` edge from `step-b` to `a.csv`).

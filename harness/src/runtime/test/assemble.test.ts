@@ -13,8 +13,8 @@ import type { ThreadAgentResolver, UnregisteredThreadType } from "@inflexa-ai/ha
 import { makeFakeWorkspaceFs } from "../../agents/sandbox/__fixtures__/deps.js";
 import { createReportSessionRuntime } from "../../app/report-session-runtime.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { recordingRunLauncher } from "../../__tests__/setup/run-launcher.js";
 import type { RunAuthorizer } from "../../execution/run-authorizer.js";
-import type { RunLauncher } from "../../execution/run-launcher.js";
 import { conversationDeps, constructionSandbox, constructionWorkflows, refuseEmbedding } from "../__fixtures__/construction-core.js";
 import { createThreadStore } from "../../memory/thread-store.js";
 import { unusedChatProvider } from "../../providers/__fixtures__/chat-provider.js";
@@ -283,22 +283,18 @@ describe("the approval of the composition", () => {
     });
 
     it("starts the run through the run launcher of the conversation deps", async () => {
-        const launched: string[] = [];
-        const runLauncher: RunLauncher = {
-            launch: (_workflow, options) => {
-                launched.push(options.workflowId);
-
-                return Promise.resolve();
-            },
-        };
+        const { runLauncher, launches } = recordingRunLauncher(pool);
         const runAuthorizer: RunAuthorizer = {
             authorize: () =>
                 okAsync({
-                    identity: { user: "u-1", org: "org-1" },
-                    scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1" },
-                    provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
-                    runFrame: { runId: "run-assemble" },
-                    auth: makeLocalAuth(),
+                    runSession: {
+                        identity: { user: "u-1", org: "org-1" },
+                        scope: { kind: "analysis", analysisId: ANALYSIS_ID, projectId: "p1" },
+                        provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
+                        runFrame: { runId: "run-assemble" },
+                        auth: makeLocalAuth(),
+                    },
+                    mandateId: null,
                 }),
             revoke: () => okAsync(undefined),
             revokeByMandateId: () => okAsync(undefined),
@@ -340,7 +336,7 @@ describe("the approval of the composition", () => {
             )._unsafeUnwrap();
 
             expect(approval.started).toBe(true);
-            expect(launched).toEqual([approval.runId]);
+            expect(launches.map((launch) => launch.workflowId)).toEqual([approval.runId]);
         } finally {
             registrations.restore();
         }

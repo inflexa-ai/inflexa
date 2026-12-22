@@ -9,13 +9,39 @@
  */
 
 import { Kysely, PostgresDialect } from "kysely";
+import { Migrator } from "kysely/migration";
 import type { Pool } from "pg";
 
 import { forgetMigrations } from "../../__tests__/setup/postgres.js";
+import { createNoopLogger } from "../../lib/console-logger.js";
+import { cortexMigrations } from "../migrations/index.js";
 import { renameSourcesToIndexRoots } from "../migrations/20261217130000_rename_sources_to_index_roots.js";
 
 const RENAME_OF_THE_SOURCES = "20261217130000_rename_sources_to_index_roots";
 const LEASE_OBJECT = "20261222150000_guard_the_leases_with_an_object";
+
+/** Apply the migrations up to `name` and no later one. The schema then has the shape of the release that ends at `name`. */
+export async function migrateTo(pool: Pool, name: string): Promise<void> {
+    const { rows } = await pool.query<{ schema: string }>("SELECT current_schema() AS schema");
+    const [current] = rows;
+    if (current === undefined) throw new Error("the database names no current schema");
+    const db = new Kysely<unknown>({
+        dialect: new PostgresDialect({ pool: { connect: () => pool.connect(), end: () => Promise.resolve(), options: pool.options } }),
+    });
+    try {
+        const migrator = new Migrator({
+            db,
+            provider: { getMigrations: () => Promise.resolve(cortexMigrations(createNoopLogger())) },
+            migrationTableName: "cortex_migration",
+            migrationLockTableName: "cortex_migration_lock",
+            migrationTableSchema: current.schema,
+        });
+        const { error } = await migrator.migrateTo(name);
+        if (error !== undefined) throw new Error("the migrations did not apply", { cause: error });
+    } finally {
+        await db.destroy();
+    }
+}
 
 /** Give the lease table the shape that it had before `20261222150000_guard_the_leases_with_an_object`. */
 export async function restoreTheLeaseColumns(pool: Pool): Promise<void> {

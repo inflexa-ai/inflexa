@@ -41,7 +41,6 @@ const APPROVAL_ANALYSIS_ID = "analysis-approval-recovery-fixed";
 
 const CHILD_WATCHDOG_MS = 120_000;
 const WORKER_WAIT_MS = 90_000;
-const LAUNCH_WINDOW_RECOVER_WAIT_MS = 5_000;
 const KILL_POLL_INTERVAL_MS = 5;
 
 const RunDoneEventSchema = z.object({
@@ -132,7 +131,7 @@ function printUsage(): void {
 type TrialPool = Awaited<ReturnType<SuitePostgres["createTrialDatabase"]>>["pool"];
 
 type KillTrigger =
-    | { readonly kind: "launch-window" }
+    | { readonly kind: "launch-commit" }
     | { readonly kind: "mid-llm"; readonly role: string; readonly callNumber: number }
     | { readonly kind: "op"; readonly wfSuffix: string; readonly fnName: string }
     | { readonly kind: "wf-success" };
@@ -214,14 +213,15 @@ const STEP_B_WF = `${RUN_ID}-1`;
 
 const BOUNDARY_SPECS: readonly BoundarySpec[] = [
     {
-        id: "launch-window",
-        boundary: "after cortex_runs insert, before DBOS workflow launch",
-        trigger: { kind: "launch-window" },
+        id: "launch-commit",
+        boundary: "directly after the commit of the run row and its workflow",
+        trigger: { kind: "launch-commit" },
         async verifyWindow(pool) {
             const runExists = await hasRunRowStrict(pool, RUN_ID);
             const wfStatus = await workflowStatusStrict(pool, RUN_ID);
-            const ok = runExists && wfStatus === null;
-            return { ok, detail: `runRow=${String(runExists)} wf=${String(wfStatus)}` };
+            const stepAStarted = (await workflowStatusStrict(pool, STEP_A_WF)) !== null;
+            const ok = runExists && (wfStatus === "ENQUEUED" || wfStatus === "PENDING") && !stepAStarted;
+            return { ok, detail: `runRow=${String(runExists)} wf=${String(wfStatus)} stepAStarted=${String(stepAStarted)}` };
         },
     },
     {
@@ -396,7 +396,6 @@ function spawnRunWorker(
     llmUrl: string,
     mode: "launch" | "recover",
     waitMs: number,
-    launchDelayMs: number,
     holdAfterSuccessMs = 0,
 ): SpawnedWorker {
     const payload = JSON.stringify({
@@ -412,7 +411,6 @@ function spawnRunWorker(
         runId: RUN_ID,
         skillsDir: SKILLS_DIR,
         waitMs,
-        launchDelayMs,
         holdAfterSuccessMs,
     });
     return spawnWorkerProcess(registry, RUN_WORKER_PATH, home, logPrefix, payload, { INFLEXA_MODEL_API_KEY: MOCK_LLM_API_KEY });
@@ -433,7 +431,7 @@ async function runBaseline(
     mockLlm.beginTrial();
     const startedAt = performance.now();
     try {
-        const worker = spawnRunWorker(registry, home, "baseline", pg.adminConfig, dbName, mockLlm.baseURL, "launch", WORKER_WAIT_MS, 0);
+        const worker = spawnRunWorker(registry, home, "baseline", pg.adminConfig, dbName, mockLlm.baseURL, "launch", WORKER_WAIT_MS);
         const waited = await worker.watchdog.awaitExit();
         const wallClockMs = performance.now() - startedAt;
         const stats = mockLlm.readTrialStats();
@@ -487,7 +485,6 @@ async function runBaseline(
                 llmCalls: stats.calls,
                 llmTokens: stats.tokens,
                 qnameCount: validated.value.qnames.length,
-                baselineQNames: validated.value.qnames,
                 integrityValid: done.integrityValid,
                 integrityStatus: done.integrityStatus,
                 integrityDetail: done.integrityDetail,
@@ -510,7 +507,6 @@ async function runBoundaryTrial(
     const home = registry.createTempHome(spec.id);
 
     let killed = false;
-    const launchDelayMs = spec.trigger.kind === "launch-window" ? 1_000 : 0;
     const holdAfterSuccessMs = spec.trigger.kind === "wf-success" ? 2_000 : 0;
     const startedAt = performance.now();
 
@@ -539,7 +535,6 @@ async function runBoundaryTrial(
             mockLlm.baseURL,
             "launch",
             WORKER_WAIT_MS,
-            launchDelayMs,
             holdAfterSuccessMs,
         );
         p1Handle = p1.child;
@@ -550,7 +545,7 @@ async function runBoundaryTrial(
             while (Date.now() < pollDeadline && p1.child.exitCode === null && !registry.isTornDown()) {
                 try {
                     let hit = false;
-                    if (spec.trigger.kind === "launch-window") {
+                    if (spec.trigger.kind === "launch-commit") {
                         hit = await hasRunRowPoll(pool, RUN_ID);
                     } else if (spec.trigger.kind === "op") {
                         hit = await hasOpPoll(pool, `${RUN_ID}${spec.trigger.wfSuffix}`, spec.trigger.fnName);
@@ -590,7 +585,6 @@ async function runBoundaryTrial(
                 killSignal: waited1.signalCode,
                 windowVerified: false,
                 windowDetail: launchDiag,
-                inLaunchWindow: false,
                 finalStatus: "not-recovered",
                 resumedToTerminal: false,
                 wallClockMs,
@@ -610,22 +604,16 @@ async function runBoundaryTrial(
             };
         }
 
-        let inLaunchWindow = false;
         let windowCheck = { ok: false, detail: "post-kill inspection did not run" };
         let inspectionError: string | null = null;
         try {
-            // Classify uncheckpointed launch window strictly from post-kill Postgres truth (rule R7).
-            const runExistsAfterKill = await hasRunRowStrict(pool, RUN_ID);
-            const wfStatusAfterKill = await workflowStatusStrict(pool, RUN_ID);
-            inLaunchWindow = runExistsAfterKill && wfStatusAfterKill === null;
             windowCheck = await spec.verifyWindow(pool, statsAfterKill);
         } catch (cause) {
             inspectionError = describeCause(cause);
             windowCheck = { ok: false, detail: `inspection query failed: ${inspectionError}` };
         }
 
-        const recoverWaitMs = inLaunchWindow ? LAUNCH_WINDOW_RECOVER_WAIT_MS : WORKER_WAIT_MS;
-        const p2 = spawnRunWorker(registry, home, "p2", pg.adminConfig, dbName, mockLlm.baseURL, "recover", recoverWaitMs, 0);
+        const p2 = spawnRunWorker(registry, home, "p2", pg.adminConfig, dbName, mockLlm.baseURL, "recover", WORKER_WAIT_MS);
         const waited2 = await p2.watchdog.awaitExit();
         const wallClockMs = performance.now() - startedAt;
         const statsFinal = mockLlm.readTrialStats();
@@ -646,7 +634,6 @@ async function runBoundaryTrial(
                 killSignal: waited1.signalCode,
                 windowVerified: windowCheck.ok,
                 windowDetail: windowCheck.detail,
-                inLaunchWindow,
                 finalStatus: waited2.timedOut ? "timeout" : "crash",
                 resumedToTerminal: false,
                 wallClockMs,
@@ -685,7 +672,6 @@ async function runBoundaryTrial(
             killSignal: waited1.signalCode,
             windowVerified: windowCheck.ok,
             windowDetail: windowCheck.detail,
-            inLaunchWindow,
             finalStatus: done.finalStatus,
             resumedToTerminal,
             wallClockMs,
@@ -898,7 +884,6 @@ async function main(): Promise<void> {
                 [],
                 null,
                 undefined,
-                undefined,
                 registry.getCleanupFailures(),
                 baseline.errors,
             );
@@ -936,7 +921,7 @@ async function main(): Promise<void> {
         await pgHandle.close();
         pgHandle = null;
 
-        const report = buildSuiteReport(baseline.result, trials, approvalArm, undefined, undefined, registry.getCleanupFailures());
+        const report = buildSuiteReport(baseline.result, trials, approvalArm, undefined, registry.getCleanupFailures());
         const markdown = renderMarkdownReport(report);
 
         process.stdout.write(markdown);

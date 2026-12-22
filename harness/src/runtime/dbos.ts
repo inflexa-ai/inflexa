@@ -7,6 +7,7 @@ import { z } from "zod";
 
 import { textOf } from "../lib/unknown-text.js";
 import { DBOS, Error as DBOSErrors, type DBOSConfig, type DLogger } from "@dbos-inc/dbos-sdk";
+import { Client } from "pg";
 import type { Querier } from "../state/db.js";
 
 import type { LogFields, Logger } from "../lib/logger.js";
@@ -102,6 +103,39 @@ function systemDatabaseUrl(config: DbosConfig): string {
     const port = config.dbPort;
     const database = encodeURIComponent(config.dbName);
     return `postgresql://${user}:${password}@${host}:${port}/${database}?sslmode=${dbosSslMode(config.dbSslMode)}`;
+}
+
+/** The start of the server and the oid of the database: two servers can each hold a database of the same name. */
+const DATABASE_IDENTITY = `SELECT current_database() AS name, extract(epoch FROM pg_postmaster_start_time()) || '/' || oid AS identity
+    FROM pg_database WHERE datname = current_database()`;
+
+/** A server that takes the connection and never answers must not block the boot. */
+const PROBE_TIMEOUT_MS = 10_000;
+
+type DatabaseIdentity = { readonly name: string; readonly identity: string };
+
+/**
+ * Refuse a pool that is not on the system database of DBOS. A launch commits the row of a run and its workflow in one
+ * transaction of the pool, and the purge and the cancel read `dbos.workflow_status` through it.
+ */
+export async function assertPoolOnDbosDatabase({ pool, config }: { pool: Querier; config: DbosConfig }): Promise<void> {
+    const rule = "The pool of the harness must connect to the system database of DBOS.";
+    const app = (await pool.query<DatabaseIdentity>(DATABASE_IDENTITY)).rows[0];
+    const client = new Client({ connectionString: systemDatabaseUrl(config), connectionTimeoutMillis: PROBE_TIMEOUT_MS, query_timeout: PROBE_TIMEOUT_MS });
+    let dbos: DatabaseIdentity | undefined;
+    try {
+        await client.connect();
+        dbos = (await client.query<DatabaseIdentity>(DATABASE_IDENTITY)).rows[0];
+    } catch (cause) {
+        throw new Error(`${rule} The system database "${config.dbName}" on ${config.dbHost}:${config.dbPort} does not answer.`, { cause });
+    } finally {
+        await client.end().catch(() => undefined);
+    }
+    if (app?.identity === dbos?.identity) return;
+    throw new Error(
+        `${rule} The pool is on the database "${app?.name ?? "unknown"}", and DBOS uses "${config.dbName}" on ${config.dbHost}:${config.dbPort}. ` +
+            "Give the two the same host, port, and database.",
+    );
 }
 
 /** Winston severity ranks, ascending verbosity — the scale `DbosConfig.logLevel` names. */

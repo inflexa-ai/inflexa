@@ -24,7 +24,7 @@
 
 import { z } from "zod";
 
-import { ResultAsync, err, ok } from "neverthrow";
+import { ResultAsync, err, ok, type Result } from "neverthrow";
 import type { Pool, PoolClient, QueryConfig, QueryResultRow } from "pg";
 
 import type { DomainError } from "./result.js";
@@ -204,6 +204,16 @@ async function rollbackQuietly(client: TransactionQuerier): Promise<void> {
     }
 }
 
+const COMMIT_OP = ":commit";
+
+/**
+ * True for a failed `COMMIT` of {@link withTransaction}. The server can complete such a commit later. Each other failure
+ * of `withTransaction` leaves nothing.
+ */
+export function isUncertainCommit(error: DbError): boolean {
+    return error.op.endsWith(COMMIT_OP);
+}
+
 /**
  * Run `fn`'s statements in one transaction against a dedicated `PoolClient`:
  * `BEGIN`, run `fn(client)`, `COMMIT` on `ok`, `ROLLBACK` on `err`. `fn`
@@ -224,9 +234,13 @@ async function rollbackQuietly(client: TransactionQuerier): Promise<void> {
  * transaction and releases the connection so a cancelled tx never poisons the
  * pool.
  */
-export function withTransaction<T>(pool: Connectable, op: string, fn: (client: TransactionQuerier) => ResultAsync<T, DbError>): ResultAsync<T, DbError> {
+export function withTransaction<T, E = DbError>(
+    pool: Connectable,
+    op: string,
+    fn: (client: TransactionQuerier) => ResultAsync<T, E>,
+): ResultAsync<T, E | DbError> {
     return new ResultAsync(
-        (async () => {
+        (async (): Promise<Result<T, E | DbError>> => {
             let client: TransactionQuerier & { release(): void };
             try {
                 client = await pool.connect();
@@ -241,7 +255,7 @@ export function withTransaction<T>(pool: Connectable, op: string, fn: (client: T
                 const inner = await fn(client);
                 if (inner.isErr()) return err(inner.error);
 
-                const done = await tryMutation(`${op}:commit`, () => client.query("COMMIT"));
+                const done = await tryMutation(`${op}${COMMIT_OP}`, () => client.query("COMMIT"));
                 if (done.isErr()) return err(done.error);
 
                 committed = true;

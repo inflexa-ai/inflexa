@@ -22,7 +22,7 @@ The launch of a run MUST insert the run row, the row of its run agent, and the s
 
 ### Requirement: One plan has one active run
 
-The unique index on the active run of a plan MUST decide between concurrent launches. A launch that loses MUST give the active run, and it MUST revoke its own authorization.
+The transaction of a launch MUST lock the row of the plan before it reads the newest run, thus the launches of one plan are serial. The unique index on the active run of a plan MUST refuse a second active run. A launch that loses MUST give the active run, and it MUST revoke its own authorization.
 
 #### Scenario: Concurrent launches of one plan
 
@@ -30,9 +30,25 @@ The unique index on the active run of a plan MUST decide between concurrent laun
 - **THEN** one run row and one workflow exist, one result has `started: true`, and each other result names that run with `started: false`
 - **AND** each authorization but the one of the run is revoked
 
+#### Scenario: A rival run starts and ends during a launch
+
+- **GIVEN** a launch whose caller saw no run of the plan
+- **WHEN** a different run of the plan starts and ends before the transaction of the launch commits
+- **THEN** the launch starts nothing, and its result names that run with `started: false`
+
+### Requirement: A lost answer of a commit does not stop a run
+
+When the commit of a launch gives no answer, the launch MUST wait for the end of that transaction before it reads the run. It MUST revoke its authorization only when the run does not hold it. Each other failure of the transaction leaves no run, and the launch MUST revoke its authorization then.
+
+#### Scenario: A commit lands after its answer is lost
+
+- **GIVEN** a launch whose connection fails during the commit
+- **WHEN** the server completes the commit later
+- **THEN** the result names the run with `started: true`, and its authorization stays
+
 ### Requirement: A launch is idempotent by its run id
 
-A caller can give the run id of a launch: a tool call derives it from the call, and a retry uses its attempt id. When a run with that id exists, the launch MUST give it, and it MUST authorize and write nothing. The analysis, the plan, and the person of that run MUST match the launch. Otherwise the launch MUST be refused, with no information about the run.
+A caller can give the run id of a launch: a tool call derives it from the call, and a retry uses its attempt id. When a run with that id exists, the launch MUST give it, and it MUST authorize and write nothing. The analysis, the plan, the person, the source run, and the thread of that run MUST match the launch. An existing workflow under the id with no run MUST refuse the launch. Otherwise the launch MUST give `run_not_found` with the given id, and a retry MUST give `retry_attempt_conflict`.
 
 #### Scenario: A tool call runs again
 
@@ -44,11 +60,11 @@ A caller can give the run id of a launch: a tool call derives it from the call, 
 
 - **GIVEN** a run of a different analysis under the given run id
 - **WHEN** a caller launches with that id
-- **THEN** the launch is refused, and the refusal does not describe the run
+- **THEN** the result is the refusal `run_not_found` with that id, and nothing starts
 
 ### Requirement: The pool of the harness is on the system database of DBOS
 
-The pool that a host gives to the harness MUST connect to the database that DBOS uses as its system database. `bootHarness` MUST compare the two before it registers a workflow. When they differ, the boot MUST fail with an error that names the two databases and the rule. The error MUST hold no password.
+The pool that a host gives to the harness MUST connect to the database that DBOS uses as its system database. `bootHarness` MUST compare the two before it applies a migration. When they differ, the boot MUST fail with an error that names the two databases and the rule. The error MUST hold no password.
 
 #### Scenario: A pool on a different database
 
@@ -64,3 +80,13 @@ The queue of the runs MUST poll at an interval that keeps the delay from the com
 
 - **WHEN** a person approves a plan on an idle host
 - **THEN** the body of the run starts in less than 1 s after the commit
+
+### Requirement: The runtime binds the launch of a stored plan
+
+`CoreRuntime` MUST give `launchPlanRun`, bound over the deps of the approval of a plan and of the `execute_analysis` tool. A host that replays a plan with no chat turn and no person on a thread MUST use it. Such a run MUST emit no approval event.
+
+#### Scenario: A replay of a plan file
+
+- **GIVEN** a stored plan, and a session with no thread
+- **WHEN** a host calls `launchPlanRun`
+- **THEN** the run starts with its run agent, and its provenance holds no `approve-plan` event

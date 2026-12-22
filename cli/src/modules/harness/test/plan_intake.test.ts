@@ -104,7 +104,7 @@ async function intakeErr(analysisId: string, path: string, deps: PlanIntakeDeps)
 }
 
 describe("intakePlan — valid plans", () => {
-    test("persists once under the derived id and returns planId/plan/planSummary", async () => {
+    test("persists once under the derived id and returns planId/plan", async () => {
         const { deps, calls } = recordingSeam();
         const content = JSON.stringify(validPlan(), null, 2);
         const path = writePlan("plan.json", content);
@@ -122,19 +122,6 @@ describe("intakePlan — valid plans", () => {
         expect(out.planId.startsWith("pln-")).toBe(true);
         expect(isLowerHex(out.planId.slice(4), 8)).toBe(true);
         expect(out.plan.steps[0]?.agent).toBe("analyst");
-        expect(out.planSummary).toBe("Differential expression");
-    });
-
-    test("planSummary falls back to the narrative slice (first 280 chars) when title is absent", async () => {
-        const { deps } = recordingSeam();
-        const narrative = "N".repeat(400);
-        // `title: undefined` → JSON.stringify omits the key → schema parses title as absent.
-        const path = writePlanJson("plan.json", validPlan({ title: undefined, analytical_narrative: narrative }));
-
-        const out = (await intakePlan("a1", path, deps))._unsafeUnwrap();
-
-        expect(out.planSummary).toBe(narrative.slice(0, 280));
-        expect(out.planSummary.length).toBe(280);
     });
 
     test("repeat intake of the same file reports success both times with one stable id", async () => {

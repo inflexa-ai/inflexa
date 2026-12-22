@@ -12,8 +12,7 @@
  *     Inputs are NOT materialized here: the workspace tree's `data/` inputs must
  *     already be populated by the embedder before the run is triggered — the
  *     workflow neither downloads nor stages input data.
- *     The run authorization is minted at the async edge (`executePlan` / TA
- *     trigger / `runDataProfile`) and rides in `input.runSession` — the
+ *     The launch authorized the run, and the session rides in `input.runSession` — the
  *     workflow body never mints, never reads the JWT back from `cortex_runs`.
  *  2. Scheduler loop
  *     - maintain `completedSet` + `inFlightHandles`
@@ -107,9 +106,6 @@ import { RunSynthesisSchema } from "../schemas/run-synthesis.js";
 import {
     countArtifactsByRuns,
     insertStepExecution,
-    queryActiveRun,
-    queryRun,
-    claimRun,
     queryStepArtifactPaths,
     queryStepsByRun,
     seedStepExecutions,
@@ -118,7 +114,7 @@ import {
     updateRunStatus,
     updateStepExecution,
 } from "../state/index.js";
-import type { RunClaim, SynthesisStatus, UpdateStepExecutionInput } from "../state/index.js";
+import type { SynthesisStatus, UpdateStepExecutionInput } from "../state/index.js";
 import { addChatUsage, hasReportedUsage, type AgentRunUsage } from "../loop/metrics.js";
 import type { PauseWaiter, RunCompletedPart } from "../contracts/chat-parts.js";
 import type { TokenUsageRollup } from "../contracts/usage.js";
@@ -133,7 +129,7 @@ import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
 import type { TemplateSource } from "../tools/knowledge/client.js";
 import type { StepTemplate } from "../tools/knowledge/run-template.js";
 import { resolveTemplateContract } from "../tools/knowledge/template-binding.js";
-import type { ProvenanceSeam, RunProvenanceEvent } from "../provenance/seam.js";
+import { emitApproval, type ProvenanceSeam, type RunProvenanceEvent } from "../provenance/seam.js";
 import type { RunCharge, RunChargeOutcome } from "../billing/run-charge.js";
 import {
     SYNTHESIS_STEP_ID,
@@ -218,25 +214,18 @@ export type ExecuteAnalysisInput = {
      */
     readonly reusedStepRunById?: Readonly<Record<string, string>>;
     /**
-     * Durable `RunSession` minted at the async edge by `executePlan`.
+     * Durable `RunSession` that the launch authorized.
      * Carries the run-authorization credential, identity, scope, and `runFrame.runId`.
      * DBOS replay reconstructs it from the serialized workflow input on
      * resume — no DB read, no in-process cache.
      */
     readonly runSession: RunSession;
-    /**
-     * The token of the dispatch that started the workflow. The first step of the body ends the run with no work when the
-     * run row holds a different token or is no longer `running`. Absent on a workflow that started before the field existed.
-     */
-    readonly dispatchToken?: string;
+    /** The approval of the plan by a person. Absent when a tool call or a retry started the run. */
+    readonly approval?: { readonly threadId: string; readonly atMs: number; readonly approvedBy: string };
 };
 
-/**
- * Outcome of the trigger. `running` is what the dedup-collision recovery
- * path returns — the caller joined an in-flight run, no new workflow was
- * started. Every other variant is a terminal status the parent reached.
- */
-export type ExecuteAnalysisFinalStatus = "running" | "completed" | "partial" | "failed" | "canceled";
+/** The terminal status that the run reached. */
+export type ExecuteAnalysisFinalStatus = "completed" | "partial" | "failed" | "canceled";
 
 export type ExecuteAnalysisResult = {
     readonly runId: string;
@@ -288,7 +277,7 @@ export type RunObservation = {
     readonly runId: string;
     readonly analysisId: string;
     /** `running` for every mid-flight snapshot; the derived terminal status on the last one. */
-    readonly status: ExecuteAnalysisFinalStatus;
+    readonly status: "running" | ExecuteAnalysisFinalStatus;
     /** Every plan step, including ones that have not started — never a delta. */
     readonly steps: readonly RunStepObservation[];
 };
@@ -344,8 +333,7 @@ export type ExecuteAnalysisDeps = {
     readonly catalogs: AgentCatalogs;
 
     /**
-     * The provenance seam of the composition. The body reads its run emit member,
-     * and it reads no other member.
+     * The provenance seam of the composition. The body emits the events of the run, and the approval of its plan.
      *
      * `run_started` and `step_completed` are emitted directly in the workflow body
      * (NOT wrapped in `DBOS.runStep`) so that body re-execution on DBOS recovery
@@ -449,9 +437,6 @@ const RUN_AGENT_PATCH = "run-agent";
 
 /** The patch of the watches of the steps: the end of a step puts an item into each thread that watches the step. */
 const STEP_WATCH_PATCH = "step-watch";
-
-/** The patch of the dispatch fence: the first step reads the run row and compares the dispatch token of the input. */
-const DISPATCH_FENCE_PATCH = "dispatch-fence";
 
 export type RunItemsDeps = { readonly kinds: KindRegistry; readonly wake: (threadId: string) => Promise<void> };
 
@@ -610,7 +595,7 @@ function buildDagStatePart(args: {
 function buildRunObservation(args: {
     input: ExecuteAnalysisInput;
     runId: string;
-    status: ExecuteAnalysisFinalStatus;
+    status: RunObservation["status"];
     stepStates: StepRuntimeMap;
 }): RunObservation {
     const { input, runId, status, stepStates } = args;
@@ -1149,8 +1134,8 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
     // (1) validateAndInit — create the run dir + open the charge. Inputs are
     // NOT materialized here: the embedder must have populated the workspace tree's
     // `data/` before triggering (the workflow neither downloads nor stages). The
-    // `cortex_runs` row was inserted by `executePlan` at the async edge;
-    // the run authorization is already minted and rides in `input.runSession`.
+    // launch committed the `cortex_runs` row together with this workflow, and
+    // the run authorization rides in `input.runSession`.
     const runId = input.runSession.runFrame.runId;
     const workflowId = runId;
     const pauseAs = (waiter: PauseWaiter): WorkPause =>
@@ -1166,43 +1151,9 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
             run: { session: input.runSession, authorizer: deps.runAuthorizer },
             logger,
         });
-    const fence = await claimDispatch(input, runId, deps, logger);
-    if (fence.kind === "ended") {
-        await DBOS.runStep(() => deliverNotice(logger, "RunAuthorizer.revoke", deps.runAuthorizer.revoke(input.runSession, "dispatch-ended")), {
-            name: "revoke-ended-dispatch",
-        });
-        return { runId, workflowId, status: fence.status, completedSteps: [], failedSteps: [], canceledSteps: [] };
-    }
-    if (fence.kind === "superseded" || fence.kind === "unclaimed") {
-        const ended = await collectAndComplete({
-            input,
-            runId,
-            workflowId,
-            startedAtMs: await DBOS.now(),
-            completed: new Set(),
-            failed: new Set(),
-            canceled: new Set(),
-            failureReason: fence.kind === "superseded" ? SUPERSEDED_DISPATCH_REASON : UNCLAIMED_DISPATCH_REASON,
-            forceFailed: true,
-            findings: [],
-            synthesisOutcome: null,
-            deps,
-            itemsOn,
-        });
-        await revokeRowMandate(input, runId, deps, logger);
-        return ended;
-    }
+    // In the body and not in a step, as each emit of the run: a recovery emits again, and the consumer drops the copy.
+    emitApproval(deps.provenance, logger, input);
     const init = await validateAndInit(input, runId, deps, pauseAs({ kind: "run" }));
-    if (init.kind === "joined-existing") {
-        return {
-            runId: init.runId,
-            workflowId: init.runId,
-            status: "running",
-            completedSteps: [],
-            failedSteps: [],
-            canceledSteps: [],
-        };
-    }
     if (init.kind === "charge-refused") {
         const refusedAtMs = await DBOS.now();
         const refused = await collectAndComplete({
@@ -1476,77 +1427,14 @@ type ValidateAndInitFresh = {
     readonly kind: "fresh";
 };
 
-type ValidateAndInitJoinedExisting = {
-    readonly kind: "joined-existing";
-    readonly runId: string;
-};
-
 type ValidateAndInitChargeRefused = {
     readonly kind: "charge-refused";
     readonly refusal: GateRefusal;
 };
 
-type ValidateAndInitResult = ValidateAndInitFresh | ValidateAndInitJoinedExisting | ValidateAndInitChargeRefused;
-
-const SUPERSEDED_DISPATCH_REASON = "A newer start of the run replaced this start. Start the run again.";
-const UNCLAIMED_DISPATCH_REASON = "The run could not start, because its row did not answer. Start the run again.";
-
-type DispatchFence = RunClaim | { readonly kind: "unclaimed" };
-
-/**
- * The workflow id is the run id, thus a dispatch that a newer dispatch replaced can still start the one workflow of the
- * run. The first step claims the run row in one statement under the token of its dispatch. A dispatch write that is in
- * flight holds the row lock, thus the claim waits for its commit and reads the token and the status that it wrote. After
- * the claim, no dispatch write and no boot repair changes the run. A run that ended before the start (a failed start that
- * DBOS committed late, a cancel) gets no work. A run of a newer dispatch gets no work either: the newer dispatch cannot
- * start a second workflow under the same id, thus this workflow ends the run. A claim that fails each attempt also ends
- * the run, because no other workflow can start it.
- */
-async function claimDispatch(input: ExecuteAnalysisInput, runId: string, deps: ExecuteAnalysisDeps, logger: Logger): Promise<DispatchFence> {
-    const { dispatchToken } = input;
-    if (dispatchToken === undefined || (DBOS.isInWorkflow() && !(await DBOS.patch(DISPATCH_FENCE_PATCH)))) return { kind: "held" };
-    try {
-        return await DBOS.runStep(async () => unwrapOrThrow(await claimRun(deps.pool, { runId, dispatchToken })), {
-            name: "dispatch-fence",
-            ...FINAL_STATUS_WRITE_RETRY,
-        });
-    } catch (cause) {
-        if (isWorkflowCancellation(cause)) throw cause;
-        logger.error("the claim of the run failed", { runId, ...logger.errorFields(cause) });
-        return { kind: "unclaimed" };
-    }
-}
-
-/**
- * A run that this workflow ended with no work can hold the mandate of a newer dispatch on its row. The read comes after
- * the terminal write, because the host writes a mandate only on a `running` run: a later authorization of the newer
- * dispatch fails, and its host revokes it.
- */
-async function revokeRowMandate(input: ExecuteAnalysisInput, runId: string, deps: ExecuteAnalysisDeps, logger: Logger): Promise<void> {
-    await DBOS.runStep(
-        async () => {
-            const row = unwrapOrThrow(await queryRun(deps.pool, runId));
-            if (row?.mandateId == null) return;
-            await deliverNotice(
-                logger,
-                "RunAuthorizer.revokeByMandateId",
-                deps.runAuthorizer.revokeByMandateId({ mandateId: row.mandateId, auth: input.runSession.auth }, "dispatch-superseded"),
-            );
-        },
-        { name: "revoke-row-mandate" },
-    );
-}
+type ValidateAndInitResult = ValidateAndInitFresh | ValidateAndInitChargeRefused;
 
 async function validateAndInit(input: ExecuteAnalysisInput, runId: string, deps: ExecuteAnalysisDeps, pause: WorkPause): Promise<ValidateAndInitResult> {
-    // The cortex_runs row already exists (inserted by `executePlan`). Sanity-
-    // check that no other active run for the same plan won the race — the
-    // partial-unique index would have rejected the insert if so, so this is
-    // defense-in-depth only.
-    const existing = unwrapOrThrow(await queryActiveRun(deps.pool, input.analysisId, input.planId));
-    if (existing && existing.runId !== runId) {
-        return { kind: "joined-existing", runId: existing.runId };
-    }
-
     await DBOS.runStep(
         async () => {
             // A resolver rejection here (unknown analysis, unresolvable root) fails the
@@ -2199,18 +2087,12 @@ async function collectAndComplete(args: CollectAndCompleteArgs): Promise<Execute
     };
 }
 
-/**
- * `"running"` is excluded from the return: it is only the joined-existing
- * trigger outcome, never a settled terminal status. Narrowing it away here lets
- * the terminal `run_completed` provenance emission carry the terminal-only
- * status vocabulary without a cast.
- */
 function deriveFinalStatus(args: {
     totalSteps: number;
     completed: ReadonlySet<string>;
     failed: ReadonlySet<string>;
     canceled: ReadonlySet<string>;
-}): Exclude<ExecuteAnalysisFinalStatus, "running"> {
+}): ExecuteAnalysisFinalStatus {
     const { totalSteps, completed, failed, canceled } = args;
     if (failed.size > 0) {
         return completed.size > 0 ? "partial" : "failed";

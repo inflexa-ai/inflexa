@@ -10,8 +10,8 @@ first, in this order:
 
 1. injected telemetry init (default no-op, so a library host acquires no
    process-wide telemetry it did not ask for),
-2. `initCortexState(pool)`,
-3. `assertConnectionBudget(...)`, and the check that the pool is on the system database of DBOS,
+2. the check that the pool is on the system database of DBOS, then `initCortexState(pool)`,
+3. `assertConnectionBudget(...)`,
 4. `assembleCoreRuntime(core)`,
 5. an optional embedder `beforeLaunch()` hook (host-specific pre-launch work —
    scheduled sweeps, an ephemeral reap, an agent-switch install — that must

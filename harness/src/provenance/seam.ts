@@ -18,10 +18,10 @@
  */
 
 import type { DownloadSource } from "../downloads/source.js";
-import type { AgentSession } from "../auth/types.js";
+import type { AgentSession, RunSession } from "../auth/types.js";
 import type { Logger } from "../lib/logger.js";
 import type { AuthoringBlock } from "../report-model/authoring-grammar.js";
-import type { ExecuteAnalysisFinalStatus } from "../workflows/execute-analysis.js";
+import type { ExecuteAnalysisFinalStatus, ExecuteAnalysisInput } from "../workflows/execute-analysis.js";
 
 /**
  * A run-lifecycle provenance observation handed to an optional host observer.
@@ -73,7 +73,7 @@ export type RunProvenanceEvent =
           analysisId: string;
           runId: string;
           /** The body's terminal status, resolved through `deriveFinalStatus`. */
-          status: Exclude<ExecuteAnalysisFinalStatus, "running">;
+          status: ExecuteAnalysisFinalStatus;
           atMs: number;
           /** `atMs − run_started.atMs`: the workflow-observed run span in ms. */
           durationMs: number;
@@ -139,8 +139,8 @@ export type SessionProvenanceEvent =
     | {
           /**
            * A host approved a plan and the approval started its run. This is the one session event that
-           * carries a time: the approval is read before the launch, and the run emits `run_started` from
-           * its workflow body, thus a record orders the approval before the start only through `atMs`.
+           * carries a time: the time is from the request of the approval, and the body of the run emits the event
+           * before its first work. A recovery of the run emits it again with the same values.
            */
           type: "approve-plan";
           analysisId: string;
@@ -231,10 +231,11 @@ export type ProvenanceSeam = {
      */
     readonly emitRunEvent?: (event: RunProvenanceEvent, session: AgentSession) => void;
     /**
-     * A session emits one act here. A session act runs under no authorized run, thus this member takes
-     * the event alone. It is synchronous by signature for the same reason as the run emit.
+     * A session emits one act here. It is synchronous by signature for the same reason as the run emit.
+     * `session` comes with `approve-plan` only: the body of the run emits it, which can be in a different
+     * process than the request of the approval. Each other act runs under no authorized run.
      */
-    readonly emitSessionEvent?: (event: SessionProvenanceEvent) => void;
+    readonly emitSessionEvent?: (event: SessionProvenanceEvent, session?: RunSession) => void;
 };
 
 /**
@@ -247,14 +248,14 @@ export type ProvenanceSeam = {
  * realization reaches the log and stops there: an observation is a record of an act, and a defect in it
  * must never undo the act that already landed.
  */
-export function bindSessionEmit(seam: ProvenanceSeam | undefined, logger: Logger): (event: SessionProvenanceEvent) => void {
+export function bindSessionEmit(seam: ProvenanceSeam | undefined, logger: Logger): (event: SessionProvenanceEvent, session?: RunSession) => void {
     const emit = seam?.emitSessionEvent;
     if (emit === undefined) {
         return () => undefined;
     }
-    return (event: SessionProvenanceEvent): void => {
+    return (event: SessionProvenanceEvent, session?: RunSession): void => {
         try {
-            emit(event);
+            emit(event, session);
         } catch (cause) {
             logger.error("the session emit of the provenance seam threw", {
                 analysisId: event.analysisId,
@@ -264,4 +265,16 @@ export function bindSessionEmit(seam: ProvenanceSeam | undefined, logger: Logger
             });
         }
     };
+}
+
+/** Emit the approval of the plan of a run, when a person approved it. Each emit of one run holds the same values. */
+export function emitApproval(
+    seam: ProvenanceSeam | undefined,
+    logger: Logger,
+    run: Pick<ExecuteAnalysisInput, "analysisId" | "planId" | "approval" | "runSession">,
+): void {
+    if (run.approval === undefined) return;
+    const { threadId, atMs, approvedBy } = run.approval;
+    const { runId } = run.runSession.runFrame;
+    bindSessionEmit(seam, logger)({ type: "approve-plan", analysisId: run.analysisId, threadId, planId: run.planId, runId, atMs, approvedBy }, run.runSession);
 }

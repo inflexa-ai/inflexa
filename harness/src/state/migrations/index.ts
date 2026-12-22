@@ -69,6 +69,7 @@ import { reportView } from "./20261222120000_report_view.js";
 import { recordTheDownloads } from "./20261222130000_record_the_downloads.js";
 import { clearTheOldDataProfiles } from "./20261222140000_clear_the_old_data_profiles.js";
 import { guardTheLeasesWithAnObject } from "./20261222150000_guard_the_leases_with_an_object.js";
+import { startARunWithItsRow } from "./20261222160000_start_a_run_with_its_row.js";
 
 /** What a host gives the migrations of the state tables. */
 export type CortexStateOpts = {
@@ -144,5 +145,6 @@ export function cortexMigrations(logger: Logger, opts: CortexStateOpts = {}): Re
         "20261222130000_record_the_downloads": recordTheDownloads,
         "20261222140000_clear_the_old_data_profiles": clearTheOldDataProfiles,
         "20261222150000_guard_the_leases_with_an_object": guardTheLeasesWithAnObject,
+        "20261222160000_start_a_run_with_its_row": startARunWithItsRow,
     };
 }

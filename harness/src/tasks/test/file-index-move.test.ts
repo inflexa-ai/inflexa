@@ -67,7 +67,7 @@ const revoked: string[] = [];
 const runAuthorizer: RunAuthorizer = {
     authorize: ({ auth, scope, provenance, frame }) => {
         authorized.push(scope.kind === "analysis" ? scope.analysisId : scope.indexRootId);
-        return okAsync({ identity: { user: "u-1", org: "org-1" }, scope, provenance, runFrame: frame, auth });
+        return okAsync({ runSession: { identity: { user: "u-1", org: "org-1" }, scope, provenance, runFrame: frame, auth }, mandateId: null });
     },
     revoke: (_session, reason) => {
         revoked.push(reason);
@@ -419,7 +419,7 @@ describe("the move of the file index to a project that an embedder names", () =>
         const [before, after] = [rig.nextWorkflowId("p-"), rig.nextWorkflowId("p-")];
         await oldTable(a, [{ id: `/${a}/runs/r1/de/output/de.csv`, metadata: { text: DE_TEXT, type: "output", path: "runs/r1/de/output/de.csv" } }]);
         const scope = { kind: "analysis" as const, analysisId: a, projectId: before };
-        const runSession = (
+        const { runSession } = (
             await runAuthorizer.authorize({ auth: makeLocalAuth(), scope, provenance: { agentId: "test", callPath: ["test"] }, frame: { runId: "test" } })
         )._unsafeUnwrap();
         (await moveFileIndexToProject(pool, { analysisId: a, projectId: after }))._unsafeUnwrap();

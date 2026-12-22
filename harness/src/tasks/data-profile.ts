@@ -1050,7 +1050,7 @@ export function authorizeDataProfile(deps: DataProfileTriggerDeps, params: DataP
             provenance: { agentId: DATA_PROFILE_AGENT_ID, callPath: [DATA_PROFILE_AGENT_ID] },
             frame: { runId: DATA_PROFILE_RUN_LITERAL, stepId: DATA_PROFILE_STEP_LITERAL },
         }),
-    );
+    ).map(({ runSession }) => runSession);
 }
 
 /**

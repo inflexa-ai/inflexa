@@ -293,6 +293,7 @@ function recordingSeams(calls: string[]): BootSeams {
                     citationResolver: createCitationResolver(),
                     memory: createPostgresMemory({ pool: conversation.pool }),
                     // The offline boot approves no plan, thus the stand-in refuses every thread.
+                    launchPlanRun: () => errAsync({ type: "plan_not_found", planId: "pln-1" }),
                     approvePlan: () => errAsync({ type: "thread_not_found" }),
                     retryRun: () => errAsync({ type: "run_not_found", runId: "" }),
                     // The offline boot profiles no source.
@@ -399,17 +400,7 @@ describe("bootHarnessRuntime", () => {
         expect(runtime.conversation.provider).toBeDefined();
         // The approval of a plan is the function that the core runtime bound, not a second binding.
         expect(runtime.approvePlan).toBeInstanceOf(Function);
-    });
-
-    test("exposes run-trigger deps: the parent callable, a run launcher, and the run authorizer", async () => {
-        const calls: string[] = [];
-        const runtime = (await bootHarnessRuntime({ seams: recordingSeams(calls), config: testConfig() }))._unsafeUnwrap();
-
-        expect(runtime.runTriggerDeps.executeAnalysis).toBeInstanceOf(Function);
-        expect(typeof runtime.runTriggerDeps.runLauncher.launch).toBe("function");
-        expect(typeof runtime.runTriggerDeps.runAuthorizer.authorize).toBe("function");
-        // Same pool the ledger queries run against — mirrors triggerDeps.
-        expect(runtime.runTriggerDeps.pool).toBe(runtime.pool);
+        expect(runtime.launchPlanRun).toBeInstanceOf(Function);
     });
 
     test("delegates the boot tail to bootHarness once, and its beforeLaunch hook runs the legacy sweep before registering crons", async () => {
@@ -1491,10 +1482,10 @@ describe("the source scope of the run authorizer and of the farm", () => {
     test("a source scope runs as the user of the source profile, and an analysis scope as the local user", async () => {
         const authorizer = cliRunAuthorizer();
 
-        const source = (
+        const { runSession: source } = (
             await authorizer.authorize({ auth: makeLocalAuth(), scope: { kind: "index_root", indexRootId: "s1" }, provenance, frame })
         )._unsafeUnwrap();
-        const analysis = (
+        const { runSession: analysis } = (
             await authorizer.authorize({ auth: makeLocalAuth(), scope: { kind: "analysis", analysisId: "a1", projectId: "p1" }, provenance, frame })
         )._unsafeUnwrap();
 

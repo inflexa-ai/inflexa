@@ -15,7 +15,6 @@ import {
     queryRunsByAnalysis,
     queryRunsByThread,
     queryRunsForInspection,
-    reserveRunById,
     updateRunStatus,
 } from "../runs.js";
 
@@ -120,31 +119,6 @@ describe("the write of the link of a retry run", () => {
         expect((await queryRun(pool, "r-null"))._unsafeUnwrap()?.retriedFromRunId).toBeNull();
     });
 
-    it("persists the failed run that reserveRunById receives, on the reservation and on its redelivery", async () => {
-        await failedRun("r-failed");
-
-        const first = (
-            await reserveRunById(pool, { runId: "r-retry", analysisId: "a1", workflowName: "executeAnalysis", retriedFromRunId: "r-failed" })
-        )._unsafeUnwrap();
-        expect(first.inserted).toBe(true);
-        expect(first.row.retriedFromRunId).toBe("r-failed");
-
-        const replay = (await reserveRunById(pool, { runId: "r-retry", analysisId: "a1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
-        expect(replay.inserted).toBe(false);
-        expect(replay.row.retriedFromRunId).toBe("r-failed");
-        expect((await queryRun(pool, "r-retry"))._unsafeUnwrap()?.retriedFromRunId).toBe("r-failed");
-    });
-
-    it("gives null for a reserved run that is no retry, and for one that receives an explicit null", async () => {
-        const absent = (await reserveRunById(pool, { runId: "r-absent", analysisId: "a1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
-        const explicit = (
-            await reserveRunById(pool, { runId: "r-explicit", analysisId: "a1", workflowName: "executeAnalysis", retriedFromRunId: null })
-        )._unsafeUnwrap();
-
-        expect(absent.row.retriedFromRunId).toBeNull();
-        expect(explicit.row.retriedFromRunId).toBeNull();
-    });
-
     it("refuses a link to a run that does not exist as a constraint violation, and writes no row", async () => {
         const inserted = await insertRun(pool, { runId: "r-orphan", analysisId: "a1", workflowName: "executeAnalysis", retriedFromRunId: "r-missing" });
         expect(inserted._unsafeUnwrapErr()).toMatchObject({
@@ -153,20 +127,7 @@ describe("the write of the link of a retry run", () => {
             constraint: "cortex_runs_retried_from_run_id_fkey",
         });
 
-        const reserved = await reserveRunById(pool, {
-            runId: "r-orphan-reserved",
-            analysisId: "a1",
-            workflowName: "executeAnalysis",
-            retriedFromRunId: "r-missing",
-        });
-        expect(reserved._unsafeUnwrapErr()).toMatchObject({
-            type: "constraint_violation",
-            op: "runs.reserveRunById",
-            constraint: "cortex_runs_retried_from_run_id_fkey",
-        });
-
         expect((await queryRun(pool, "r-orphan"))._unsafeUnwrap()).toBeNull();
-        expect((await queryRun(pool, "r-orphan-reserved"))._unsafeUnwrap()).toBeNull();
     });
 
     it("sets the link to null when the failed run is deleted, and keeps the retry run", async () => {
@@ -233,11 +194,5 @@ describe("the read of the link on each query that gives run rows", () => {
 
     it("gives the link from queryRunsByThread", async () => {
         expect(links((await queryRunsByThread(pool, "a1", "t1"))._unsafeUnwrap())).toEqual({ "r-retry": "r-failed", "r-failed": null });
-    });
-
-    it("gives the link from the reload of reserveRunById", async () => {
-        const replay = (await reserveRunById(pool, { runId: "r-retry", analysisId: "a1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
-        expect(replay.inserted).toBe(false);
-        expect(replay.row.retriedFromRunId).toBe("r-failed");
     });
 });

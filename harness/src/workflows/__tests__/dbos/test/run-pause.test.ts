@@ -40,7 +40,6 @@ import { createAgentInstances, type AgentInstances } from "../../../../agents/in
 import { createThreadWatches, readThread, type ThreadEvent } from "../../../../app/thread-stream.js";
 import { createRunCanceler } from "../../../../execution/run-canceler.js";
 import { createDbosRunLauncher } from "../../../../execution/dbos-run-launcher.js";
-import type { RunLauncher } from "../../../../execution/run-launcher.js";
 import { RUN_AGENT_OUTCOME_TOPIC } from "../../../../agents/run-agent-turn.js";
 import { defaultKindRegistry } from "../../../../inbox/kinds.js";
 import { withTransaction } from "../../../../lib/db-result.js";
@@ -53,17 +52,7 @@ import type { SandboxClient } from "../../../../sandbox/client.js";
 import { fakeLeases, leaseOverClient } from "../../../../sandbox/__fixtures__/leases.js";
 import type { SandboxRef } from "../../../../sandbox/types.js";
 import type { AnalysisStep } from "../../../../schemas/workflow-state.js";
-import {
-    insertRun,
-    ORPHANED_RUN_GRACE_MS,
-    queryRun,
-    queryRunsByAnalysis,
-    queryStepsByRun,
-    reconcileOrphanedRuns,
-    updateRunStatus,
-    upsertAnalysis,
-    upsertPlan,
-} from "../../../../state/index.js";
+import { insertRun, queryRun, queryRunsByAnalysis, queryStepsByRun, updateRunStatus, upsertAnalysis, upsertPlan } from "../../../../state/index.js";
 import { queryPausesOfWork, type PauseRecord } from "../../../../state/paused-work.js";
 import { reply, scriptedModel, text, type ScriptStep } from "../../../../testing.js";
 import { runExecuteAnalysisBody, type ExecuteAnalysisDeps, type ExecuteAnalysisResult } from "../../../execute-analysis.js";
@@ -598,106 +587,55 @@ describe("the pause of a run", () => {
     }, 60_000);
 });
 
-describe("direct retry dispatch", () => {
-    it.each(["uninterrupted", "start fails", "host stops before start", "host stops after start"] as const)(
-        "opens one charge for one attempt when the dispatch is %s",
-        async (dispatch) => {
-            const chargeOpens: string[] = [];
-            const {
-                runId: sourceRunId,
-                planId,
-                current,
-            } = await prepareRun("direct-retry", {
-                scripts: { S1: completesStep() },
-                runCharge: {
-                    open: ({ runId }) => {
-                        chargeOpens.push(runId);
-                        return okAsync(undefined);
-                    },
-                    close: () => okAsync(undefined),
+describe("a direct retry", () => {
+    it("opens one charge for one attempt, also when the request arrives again", async () => {
+        const chargeOpens: string[] = [];
+        const {
+            runId: sourceRunId,
+            planId,
+            current,
+        } = await prepareRun("direct-retry", {
+            scripts: { S1: completesStep() },
+            runCharge: {
+                open: ({ runId }) => {
+                    chargeOpens.push(runId);
+                    return okAsync(undefined);
                 },
-            });
-            (await updateRunStatus(rig.pool, sourceRunId, "failed"))._unsafeUnwrap();
+                close: () => okAsync(undefined),
+            },
+        });
+        (await updateRunStatus(rig.pool, sourceRunId, "failed"))._unsafeUnwrap();
 
-            const launcher = createDbosRunLauncher({ pool: rig.pool });
-            const reserved = Promise.withResolvers<string>();
-            const release = Promise.withResolvers<undefined>();
-            let first = true;
-            const runLauncher: RunLauncher = {
-                async launch(workflow, options, workflowInput) {
-                    cases.set(options.workflowId, current);
-                    if (!first) return launcher.launch(workflow, options, workflowInput);
-                    first = false;
-                    if (dispatch === "host stops after start") await launcher.launch(workflow, options, workflowInput);
-                    reserved.resolve(options.workflowId);
-                    // A host that stops never answers.
-                    if (dispatch.startsWith("host stops")) await new Promise(() => {});
-                    await release.promise;
-                    if (dispatch === "start fails") throw new Error("the workflow did not start");
-                    await launcher.launch(workflow, options, workflowInput);
-                },
-            };
-            const deps = {
-                pool: rig.pool,
-                runLauncher,
-                runAuthorizer: createLocalRunAuthorizer(),
-                executeAnalysisWorkflow: parent,
-                runModels: TEST_RUN_MODELS,
-                services: testCatalogServices(createInMemoryCatalog()),
-                moveFileIndexToScope: async () => {},
-            };
-            const session = sessionOf(current.analysisId);
-            const input: RetryRunInput = {
-                attemptId: crypto.randomUUID(),
-                analysisId: current.analysisId,
-                projectId: "p1",
-                runId: sourceRunId,
-                identity: session.identity,
-                auth: session.auth,
-            };
+        const deps = {
+            pool: rig.pool,
+            runLauncher: createDbosRunLauncher({ pool: rig.pool }),
+            runAuthorizer: createLocalRunAuthorizer(),
+            executeAnalysisWorkflow: parent,
+            runModels: TEST_RUN_MODELS,
+            services: testCatalogServices(createInMemoryCatalog()),
+            moveFileIndexToScope: async () => {},
+        };
+        const session = sessionOf(current.analysisId);
+        const runId = crypto.randomUUID();
+        cases.set(runId, current);
+        const input: RetryRunInput = {
+            attemptId: runId,
+            analysisId: current.analysisId,
+            projectId: "p1",
+            runId: sourceRunId,
+            identity: session.identity,
+            auth: session.auth,
+        };
+        const accepted = { runId, retriedFromRunId: sourceRunId, planId };
 
-            const initial = retryRun(deps, input);
-            const runId = await Promise.race<string>([
-                reserved.promise,
-                (async (): Promise<never> => {
-                    const outcome = await initial;
-                    throw new Error("retry did not reach dispatch", {
-                        cause: outcome.match(
-                            (accepted) => accepted,
-                            (refusal) => refusal,
-                        ),
-                    });
-                })(),
-            ]);
-            const accepted = { runId, retriedFromRunId: sourceRunId, planId };
+        const together = await Promise.all([1, 2].map(() => retryRun(deps, input)));
+        expect(together.map((outcome) => outcome._unsafeUnwrap())).toEqual([accepted, accepted]);
+        const outcome = await DBOS.retrieveWorkflow<ExecuteAnalysisResult>(runId).getResult();
+        expect(outcome).toMatchObject({ runId, status: "completed" });
+        expect((await retryRun(deps, input))._unsafeUnwrap()).toEqual(accepted);
 
-            const concurrent = await retryRun(deps, input);
-            if (dispatch === "host stops after start") expect(concurrent._unsafeUnwrap()).toEqual(accepted);
-            else expect(concurrent._unsafeUnwrapErr()).toEqual({ type: "retry_attempt_pending" });
-            expect((await reconcileOrphanedRuns(rig.pool))._unsafeUnwrap()).not.toContain(runId);
-
-            if (dispatch === "uninterrupted" || dispatch === "start fails") {
-                release.resolve(undefined);
-                const response = await initial;
-                if (dispatch === "uninterrupted") expect(response._unsafeUnwrap()).toEqual(accepted);
-                else expect(response._unsafeUnwrapErr()).toEqual({ type: "retry_attempt_pending" });
-            }
-            if (dispatch === "host stops before start") {
-                expect((await retryRun(deps, input))._unsafeUnwrapErr()).toEqual({ type: "retry_attempt_pending" });
-                const stale = new Date(Date.now() - ORPHANED_RUN_GRACE_MS - 1_000).toISOString();
-                await rig.pool.query("UPDATE cortex_runs SET started_at = $2 WHERE run_id = $1", [runId, stale]);
-                expect((await reconcileOrphanedRuns(rig.pool))._unsafeUnwrap()).toContain(runId);
-            }
-            // A start that fails with no workflow fails its run at once, thus the next replay starts it with no repair.
-            if (dispatch === "start fails") expect((await queryRun(rig.pool, runId))._unsafeUnwrap()?.status).toBe("failed");
-
-            expect((await retryRun(deps, input))._unsafeUnwrap()).toEqual(accepted);
-            const outcome = await DBOS.retrieveWorkflow<ExecuteAnalysisResult>(runId).getResult();
-            expect(outcome).toMatchObject({ runId, status: "completed" });
-            expect((await retryRun(deps, input))._unsafeUnwrap()).toEqual(accepted);
-            expect(chargeOpens).toEqual([runId]);
-            const rows = (await queryRunsByAnalysis(rig.pool, current.analysisId))._unsafeUnwrap();
-            expect(rows.map((run) => run.runId)).toEqual([runId, sourceRunId]);
-        },
-    );
+        expect(chargeOpens).toEqual([runId]);
+        const rows = (await queryRunsByAnalysis(rig.pool, current.analysisId))._unsafeUnwrap();
+        expect(rows.map((run) => run.runId)).toEqual([runId, sourceRunId]);
+    });
 });

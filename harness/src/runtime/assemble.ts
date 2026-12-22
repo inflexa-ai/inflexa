@@ -45,6 +45,7 @@ import { registerSubAgent, type SubAgentPauses, type SubAgentRegistrar } from ".
 import { workPause } from "../workflows/pause.js";
 import { unwrapOrThrow, type DomainError } from "../lib/result.js";
 import type { ThreadType } from "../memory/thread-store.js";
+import { launchPlanRun, type LaunchPlanRunDeps, type LaunchPlanRunInput, type LaunchPlanRunRefusal, type PlanLaunch } from "../tools/execute-analysis.js";
 import { registerExecuteAnalysis, type ExecuteAnalysisDeps, type ExecuteAnalysisInput, type ExecuteAnalysisResult } from "../workflows/execute-analysis.js";
 import type { SandboxClient } from "../sandbox/client.js";
 import { createSandboxLeases, type SandboxLeases } from "../sandbox/leases.js";
@@ -456,6 +457,11 @@ export type CoreRuntime = {
      */
     readonly moveFileIndexToProject: (move: FileIndexProjectMove) => ResultAsync<boolean, FileIndexProjectMoveRefusal>;
     /**
+     * Start the run of a stored plan for a caller that is not a person on a thread, for example a replay of a plan
+     * file. The plan needs no approval, and the run writes no approval event.
+     */
+    readonly launchPlanRun: (input: LaunchPlanRunInput) => ResultAsync<PlanLaunch, LaunchPlanRunRefusal>;
+    /**
      * Approve a stored plan by its id and start its run with no model call. It runs over the deps that
      * reach the `execute_analysis` tool of the conversation agent, thus the approval and the tool launch
      * a plan the same way.
@@ -776,6 +782,18 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         runItems: { kinds: inboxKinds, wake },
     });
 
+    const launchDeps: LaunchPlanRunDeps = {
+        pool: conversation.pool,
+        services,
+        executeAnalysisWorkflow: executeAnalysis,
+        runAuthorizer: conversation.runAuthorizer,
+        runLauncher: conversation.runLauncher,
+        extendAnalysisFarm: conversation.extendAnalysisFarm,
+        logger: conversation.logger,
+        runModels,
+        provenance: executeAnalysisDeps.provenance,
+    };
+
     return {
         agents: agentResolver,
         runCanceler,
@@ -860,36 +878,8 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
             openAsksOfRuns: async (runIds) => unwrapOrThrow(await openRunAsksOfRuns(conversation.pool, runIds)),
             answerAsk: async (input) => unwrapOrThrow(await answerRunAsk(conversation.pool, inboxKinds, input)),
         },
-        approvePlan: (input) =>
-            approvePlan(
-                {
-                    pool: conversation.pool,
-                    services,
-                    executeAnalysisWorkflow: executeAnalysis,
-                    runAuthorizer: conversation.runAuthorizer,
-                    runLauncher: conversation.runLauncher,
-                    extendAnalysisFarm: conversation.extendAnalysisFarm,
-                    logger: conversation.logger,
-                    provenance: deps.provenance,
-                    runModels,
-                    moveFileIndexToScope: fileIndexMove.moveToScope,
-                },
-                input,
-            ),
-        retryRun: (input) =>
-            retryRun(
-                {
-                    pool: conversation.pool,
-                    services,
-                    executeAnalysisWorkflow: executeAnalysis,
-                    runAuthorizer: conversation.runAuthorizer,
-                    runLauncher: conversation.runLauncher,
-                    extendAnalysisFarm: conversation.extendAnalysisFarm,
-                    logger: conversation.logger,
-                    runModels,
-                    moveFileIndexToScope: fileIndexMove.moveToScope,
-                },
-                input,
-            ),
+        launchPlanRun: (input) => launchPlanRun(launchDeps, input),
+        approvePlan: (input) => approvePlan({ ...launchDeps, moveFileIndexToScope: fileIndexMove.moveToScope }, input),
+        retryRun: (input) => retryRun({ ...launchDeps, moveFileIndexToScope: fileIndexMove.moveToScope }, input),
     };
 }

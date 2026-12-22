@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPool } from "@inflexa-ai/harness";
 import { err, ok, Result } from "neverthrow";
-import type { z } from "zod";
+import { z } from "zod";
 
 import { describeCause } from "../../src/lib/cause.ts";
 import { ASCII_DIGITS, ASCII_LOWERCASE, consistsOf } from "../../src/lib/text.ts";
@@ -480,15 +480,18 @@ async function startEphemeralDockerPostgres(registry: CleanupRegistry): Promise<
     return ok({ host: "127.0.0.1", port, database: "postgres", user: "cortex", password: "cortex", sslMode: "disable" });
 }
 
+const BackendCountSchema = z.object({ count: z.number().int() });
+
 /** Connect to an external Postgres URL or boot an ephemeral `pgvector` Docker container. */
 export async function openSuitePostgres(
     externalPgUrl: string | undefined,
     registry: CleanupRegistry,
 ): Promise<Result<SuitePostgres, PgUrlError | PgBootError>> {
-    const configResult: Result<PgConnectionConfig, PgUrlError | PgBootError> =
-        externalPgUrl !== undefined && externalPgUrl.trim() !== ""
-            ? parsePgUrl(externalPgUrl.trim())
-            : await startEphemeralDockerPostgres(registry);
+    const pgUrl = externalPgUrl?.trim() ?? "";
+    const ephemeral = pgUrl === "";
+    const configResult: Result<PgConnectionConfig, PgUrlError | PgBootError> = ephemeral
+        ? await startEphemeralDockerPostgres(registry)
+        : parsePgUrl(pgUrl);
     if (configResult.isErr()) return err(configResult.error);
 
     const adminConfig = configResult.value;
@@ -528,6 +531,15 @@ export async function openSuitePostgres(
     const dropTrialDatabase = async (dbName: string): Promise<void> => {
         if (!isSuiteManagedDbName(dbName)) return;
         try {
+            // The server closes the backend of an ended client a little after the end. A forced drop before that kills
+            // the backend under a client of this process that still reads it, and the client throws with no handler.
+            for (let wait = 0; wait < 200; wait++) {
+                const { rows } = await queryBounded(adminPool, "SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = $1", BackendCountSchema, [
+                    dbName,
+                ]);
+                if ((rows[0]?.count ?? 0) === 0) break;
+                await Bun.sleep(25);
+            }
             await execBounded(adminPool, `DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`, 15_000);
             registry.untrackDatabase(dbName);
         } catch (cause) {
@@ -582,10 +594,15 @@ export async function openSuitePostgres(
                 if (inFlightCreations.size > 0) {
                     await Promise.allSettled([...inFlightCreations]);
                 }
+                const endAdminPool = (): Promise<void> =>
+                    adminPool.end().catch((cause: unknown) => {
+                        registry.recordCleanupFailure(`close admin pool: ${describeCause(cause)}`);
+                    });
+                // The removal of the container cuts each open connection, and the pool then throws. An external
+                // server needs the pool until the last trial database is gone.
+                if (ephemeral) await endAdminPool();
                 await registry.teardown(dropTrialDatabase);
-                await adminPool.end().catch((cause: unknown) => {
-                    registry.recordCleanupFailure(`close admin pool: ${describeCause(cause)}`);
-                });
+                if (!ephemeral) await endAdminPool();
             })();
             return closePromise;
         },
