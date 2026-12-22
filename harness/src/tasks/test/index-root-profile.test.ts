@@ -418,7 +418,10 @@ describe("the profile of a source", () => {
         const next = await nextSettled(indexRootId, first);
         expect(next).toMatchObject({ status: "completed", requested: false });
         expect(presentFind(next.result?.items ?? [], (item) => item.id === "group/reads").facts.members).toBe(3);
-        expect((await DBOS.getWorkflowStatus(next.workflowId ?? ""))?.input?.[0]).toMatchObject({ inputSummary: { count: 4 } });
+        const status = await DBOS.getWorkflowStatus(next.workflowId ?? "");
+        expect(status?.input?.[0]).toMatchObject({ inputSummary: { count: 4 } });
+        // A cancel or a delete of the ended attempt with its children must not reach the next attempt.
+        expect(status?.parentWorkflowID).toBeUndefined();
     }, 40_000);
 
     it("writes the rows of the profile under the source with no project, and a second profile replaces them", async () => {

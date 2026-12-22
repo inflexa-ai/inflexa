@@ -123,10 +123,10 @@ describe("dbosSdkConfig", () => {
         expect(sdk.otlpTracesEndpoints).toBeUndefined();
     });
 
-    it("enables patching, thus a host that gives no version keeps one version across upgrades", () => {
-        const sdk = dbosSdkConfig(fullConfig, silentLogger);
-        expect(sdk.enablePatching).toBe(true);
-        expect(sdk.applicationVersion).toBeUndefined();
+    it("gives one version across upgrades to a host that gives none, and keeps the version of a host", () => {
+        expect(dbosSdkConfig(fullConfig, silentLogger).applicationVersion).toBe("PATCHING_ENABLED");
+        expect(dbosSdkConfig({ ...fullConfig, applicationVersion: "" }, silentLogger).applicationVersion).toBe("PATCHING_ENABLED");
+        expect(dbosSdkConfig({ ...fullConfig, applicationVersion: "v7" }, silentLogger).applicationVersion).toBe("v7");
     });
 
     it("passes tracingEnabled through", () => {

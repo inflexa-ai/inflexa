@@ -195,9 +195,9 @@ because DBOS stores a schedule only after its launch. `launchDbos` SHALL then de
 each stored schedule of the application that no code registers, because DBOS only
 upserts a schedule and a schedule of a removed workflow finds no function.
 Configuration SHALL set `executorID` from the host's stable process identity,
-and an optional `applicationVersion`. `launchDbos` SHALL set `enablePatching`. Thus,
-when the host gives no `applicationVersion`, DBOS keeps one version across upgrades,
-and a paused workflow recovers after an upgrade. A change of the operations of a
+and an optional `applicationVersion`. When the host gives no `applicationVersion`,
+`launchDbos` SHALL give DBOS one constant version, which stays the same across upgrades.
+Thus a paused workflow recovers after an upgrade. A change of the operations of a
 workflow body SHALL use `DBOS.patch`, thus a recorded execution replays the old path. When the same process slot
 relaunches under the same `executorID`, DBOS SHALL be able to reclaim the pending
 workflows its predecessor left behind. Core SHALL NOT ship an HTTP recovery route
