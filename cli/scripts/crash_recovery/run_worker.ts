@@ -45,7 +45,7 @@ const WorkerArgsSchema = z.object({
     runId: z.string().min(1),
     skillsDir: z.string().min(1),
     waitMs: z.number().int().positive(),
-    launchDelayMs: z.number().int().nonnegative(),
+    awaitStartBlock: z.boolean(),
     holdAfterSuccessMs: z.number().int().nonnegative().default(0),
 });
 
@@ -227,6 +227,14 @@ const booted = (
     })
 )._unsafeUnwrap();
 
+/** Whether the parent holds its `SHARE` lock on the workflow table, thus no workflow of this process can start. */
+async function workflowStartsBlocked(): Promise<boolean> {
+    const { rows } = await booted.pool.query(
+        "SELECT 1 FROM pg_locks WHERE relation = 'dbos.workflow_status'::regclass AND mode = 'ShareLock' AND granted",
+    );
+    return rows.length > 0;
+}
+
 if (parsedArgs.mode === "launch") {
     (await upsertAnalysis(booted.pool, parsedArgs.analysisId, null))._unsafeUnwrap();
     (await upsertPlan(booted.pool, { planId: "pln-00000001", analysisId: parsedArgs.analysisId, plan }))._unsafeUnwrap();
@@ -242,7 +250,7 @@ if (parsedArgs.mode === "launch") {
                 ),
             ),
         launch: async (...args: Parameters<typeof baseTriggerOpts.launch>) => {
-            if (parsedArgs.launchDelayMs > 0) await Bun.sleep(parsedArgs.launchDelayMs);
+            while (parsedArgs.awaitStartBlock && !(await workflowStartsBlocked())) await Bun.sleep(10);
             return baseTriggerOpts.launch(...args);
         },
     };

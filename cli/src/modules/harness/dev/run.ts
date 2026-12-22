@@ -24,7 +24,9 @@ import { snapshotOfRun, type RunSetupSnapshot } from "@inflexa-ai/harness/catalo
 import { MAX_MOUNTED_INDEX_ROOTS } from "@inflexa-ai/harness/sandbox/mount-plan.js";
 import { readBoundedIndexRootProfiles } from "@inflexa-ai/harness/state/index-root-profiles.js";
 import {
+    failRunDispatch,
     insertRun,
+    LaunchRefusedError,
     makeLocalAuth,
     parseQuery,
     queryActiveRun,
@@ -32,7 +34,6 @@ import {
     queryStepsByRun,
     RunDedupCollisionError,
     StatusString,
-    updateRunStatus,
     upsertAnalysis,
     upsertPlan,
     type AnalysisPlan,
@@ -82,8 +83,8 @@ export type RunTriggerSeams = {
     readonly queryActiveRun: (analysisId: string, planId: string) => ReturnType<typeof queryActiveRun>;
     /** Reserve the run row; throws `RunDedupCollisionError` on the partial-unique race. */
     readonly insertRun: (input: InsertRunInput) => ReturnType<typeof insertRun>;
-    /** Mark the reserved row on the authorize/launch failure paths (releases the dedup slot). */
-    readonly updateRunStatus: (runId: string, status: RunStatus, error: string) => ReturnType<typeof updateRunStatus>;
+    /** Fail the reserved row on the authorize/launch failure paths (releases the dedup slot), while its dispatch still holds it and no workflow exists. */
+    readonly failRunDispatch: (args: { runId: string; dispatchToken: string; reason: string }) => ReturnType<typeof failRunDispatch>;
     /** Authorize the run at the async edge; `revoke` ends the mandate of the run on launch failure. */
     readonly runAuthorizer: RunAuthorizer;
     /** Launch `executeAnalysis` under `workflowId = runId` — fire-and-forget. */
@@ -104,9 +105,9 @@ export function defaultRunTriggerSeams(deps: RunTriggerDeps): RunTriggerSeams {
     return {
         queryActiveRun: (analysisId, planId) => queryActiveRun(deps.pool, analysisId, planId),
         insertRun: (input) => insertRun(deps.pool, input),
-        updateRunStatus: (runId, status, error) => updateRunStatus(deps.pool, runId, status, error),
+        failRunDispatch: (args) => failRunDispatch(deps.pool, args),
         runAuthorizer: deps.runAuthorizer,
-        launch: (input, runId) => deps.runLauncher.launch(deps.executeAnalysis, { workflowId: runId }, input),
+        launch: (input, runId) => deps.runLauncher.launch(deps.executeAnalysis, { workflowId: runId, dispatchToken: input.dispatchToken }, input),
         newRunId: () => randomUUIDv7(),
     };
 }
@@ -186,7 +187,7 @@ function isDedupCollision(cause: unknown): boolean {
  * embedder supplies values (the plan and the seams), it does not render
  * the core's prompts.
  */
-function buildExecuteAnalysisInput(params: TriggerAnalysisRunParams, runSession: RunSession): ExecuteAnalysisInput {
+function buildExecuteAnalysisInput(params: TriggerAnalysisRunParams, runSession: RunSession, dispatchToken: string): ExecuteAnalysisInput {
     const { analysisId, planId, planSummary, plan } = params;
     return {
         analysisId,
@@ -202,6 +203,7 @@ function buildExecuteAnalysisInput(params: TriggerAnalysisRunParams, runSession:
         agentByStepId: Object.fromEntries(plan.steps.map((s) => [s.id, s.agent ?? "unknown"])),
         setup: params.setup,
         runSession,
+        dispatchToken,
     };
 }
 
@@ -228,18 +230,13 @@ export async function triggerAnalysisRun(
     // caller won, and we recover its runId via `queryActiveRun` (nothing to revoke
     // — we never authorized).
     //
-    // A HARD kill (SIGKILL/OOM/power-loss) in the window between
-    // this reserve and `seams.launch` persisting the DBOS workflow leaves the row
-    // wedged at `running` with no `dbos.workflow_status` row, so recovery has
-    // nothing to reclaim. Every later re-run of the byte-identical plan then dedups
-    // onto the orphan (`already_active`) and `waitForRunTerminal` polls a row that
-    // will never transition. An ordinary throw on either post-reserve path IS
-    // compensated below (the row is marked `failed`); only the hard-kill window is
-    // exposed until the next harness boot: `bootHarness` then fails each
-    // `running` run with no workflow row (`reconcileOrphanedRuns`), which frees the slot.
+    // The dispatch token makes the launch durable: the launcher keeps a launch intent for it, and the next boot
+    // starts the run when a hard kill stops this process before the workflow exists. A kill before the intent leaves
+    // a run that the orphan repair of `bootHarness` fails, which frees the slot.
     const runId = seams.newRunId();
+    const dispatchToken = randomUUIDv7();
     try {
-        const inserted = await seams.insertRun({ runId, analysisId, threadId: null, workflowName: "executeAnalysis", planId, userId: "local" });
+        const inserted = await seams.insertRun({ runId, analysisId, threadId: null, workflowName: "executeAnalysis", planId, userId: "local", dispatchToken });
         if (inserted.isErr()) return err({ type: "reserve_failed", cause: inserted.error });
     } catch (cause) {
         if (isDedupCollision(cause)) {
@@ -258,9 +255,10 @@ export async function triggerAnalysisRun(
         scope: { kind: "analysis", analysisId, projectId },
         provenance: RUN_LAUNCH_PROVENANCE,
         frame: { runId },
+        dispatchToken,
     });
     if (authorized.isErr()) {
-        await seams.updateRunStatus(runId, "failed", "run authorization failed").match(
+        await seams.failRunDispatch({ runId, dispatchToken, reason: "run authorization failed" }).match(
             () => {},
             () => {},
         );
@@ -270,23 +268,23 @@ export async function triggerAnalysisRun(
 
     // (4)+(5) Build the workflow input and launch under `workflowId = runId`. Any
     // throw here — the defensive resources guard or the launcher — compensates:
-    // revoke the just-issued authorization and mark the row failed so a retry can
-    // re-run.
+    // mark the row failed so a retry can re-run, then revoke the just-issued
+    // authorization. The revoke is last, because a stop between the two would else leave a
+    // launch intent whose session is revoked, and the next boot would start it. A run that this
+    // dispatch did not fail keeps its session, because its workflow can exist.
     try {
-        const input = buildExecuteAnalysisInput(params, runSession);
+        const input = buildExecuteAnalysisInput(params, runSession, dispatchToken);
         await seams.launch(input, runId);
     } catch (cause) {
-        // Best-effort revoke on the failure path; the local authorizer's revoke
-        // is a no-op anyway, and a revoke that itself fails must not mask the
-        // launch failure we are about to report.
-        await seams.runAuthorizer.revoke(runSession, "workflow-start-failed").match(
-            () => {},
-            () => {},
-        );
-        await seams.updateRunStatus(runId, "failed", "workflow start failed").match(
-            () => {},
-            () => {},
-        );
+        const startedNothing =
+            cause instanceof LaunchRefusedError || (await seams.failRunDispatch({ runId, dispatchToken, reason: "workflow start failed" }).unwrapOr(false));
+        // A revoke that itself fails must not mask the launch failure we are about to report.
+        if (startedNothing) {
+            await seams.runAuthorizer.revoke(runSession, "workflow-start-failed").match(
+                () => {},
+                () => {},
+            );
+        }
         return err({ type: "launch_failed", runId, cause });
     }
 

@@ -407,7 +407,7 @@ export function startChildWatchdog(
 export type SuitePostgres = {
     /** Connection settings for the admin database. */
     readonly adminConfig: PgConnectionConfig;
-    /** Create an isolated trial database with `vector` extension and bounded single-connection pool. */
+    /** Create an isolated trial database with `vector` extension and bounded pool. */
     createTrialDatabase(trialId: string): Promise<{ dbName: string; pool: ReturnType<typeof createPool> }>;
     /** Drop one suite-managed trial database using `WITH (FORCE)` and report any failure. */
     dropTrialDatabase(dbName: string): Promise<void>;
@@ -553,7 +553,8 @@ export async function openSuitePostgres(
                 user: adminConfig.user,
                 password: adminConfig.password,
                 sslMode: adminConfig.sslMode,
-                poolMax: "1",
+                // The launch-window trial holds one connection for its table lock while it polls on the other.
+                poolMax: "2",
             });
             try {
                 await execBounded(pool, "CREATE EXTENSION IF NOT EXISTS vector SCHEMA public", 15_000);

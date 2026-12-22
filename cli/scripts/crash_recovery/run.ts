@@ -41,7 +41,6 @@ const APPROVAL_ANALYSIS_ID = "analysis-approval-recovery-fixed";
 
 const CHILD_WATCHDOG_MS = 120_000;
 const WORKER_WAIT_MS = 90_000;
-const LAUNCH_WINDOW_RECOVER_WAIT_MS = 5_000;
 const KILL_POLL_INTERVAL_MS = 5;
 
 const RunDoneEventSchema = z.object({
@@ -204,6 +203,33 @@ async function hasRunRowPoll(pool: TrialPool, runId: string): Promise<boolean> {
     }
 }
 
+async function hasLaunchIntentStrict(pool: TrialPool, runId: string): Promise<boolean> {
+    const res = await queryBounded(pool, "SELECT run_id FROM cortex_launch_intents WHERE run_id = $1", RunIdRowSchema, [runId]);
+    return res.rows.length > 0;
+}
+
+/** A `SHARE` lock on the workflow table: the engine can read it and cannot insert, thus no workflow starts while the lock is held. */
+type StartBlock = {
+    /** End each backend that waits on the lock, then release it. A backend of a killed child would else run its insert after the release. */
+    release(): Promise<void>;
+};
+
+async function blockWorkflowStarts(pool: TrialPool): Promise<StartBlock> {
+    const client = await pool.connect();
+    await client.query("BEGIN");
+    await client.query("LOCK TABLE dbos.workflow_status IN SHARE MODE");
+    return {
+        async release() {
+            try {
+                await client.query("SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))");
+                await client.query("ROLLBACK");
+            } finally {
+                client.release();
+            }
+        },
+    };
+}
+
 async function countRunRowsStrict(pool: TrialPool): Promise<number> {
     const res = await queryBounded(pool, "SELECT COUNT(*)::int AS count FROM cortex_runs", CountRowSchema);
     return res.rows[0]?.count ?? 0;
@@ -215,13 +241,13 @@ const STEP_B_WF = `${RUN_ID}-1`;
 const BOUNDARY_SPECS: readonly BoundarySpec[] = [
     {
         id: "launch-window",
-        boundary: "after cortex_runs insert, before DBOS workflow launch",
+        boundary: "after the launch intent, before the DBOS workflow row",
         trigger: { kind: "launch-window" },
         async verifyWindow(pool) {
-            const runExists = await hasRunRowStrict(pool, RUN_ID);
+            const intentExists = await hasLaunchIntentStrict(pool, RUN_ID);
             const wfStatus = await workflowStatusStrict(pool, RUN_ID);
-            const ok = runExists && wfStatus === null;
-            return { ok, detail: `runRow=${String(runExists)} wf=${String(wfStatus)}` };
+            const ok = intentExists && wfStatus === null;
+            return { ok, detail: `intent=${String(intentExists)} wf=${String(wfStatus)}` };
         },
     },
     {
@@ -396,7 +422,7 @@ function spawnRunWorker(
     llmUrl: string,
     mode: "launch" | "recover",
     waitMs: number,
-    launchDelayMs: number,
+    awaitStartBlock: boolean,
     holdAfterSuccessMs = 0,
 ): SpawnedWorker {
     const payload = JSON.stringify({
@@ -412,7 +438,7 @@ function spawnRunWorker(
         runId: RUN_ID,
         skillsDir: SKILLS_DIR,
         waitMs,
-        launchDelayMs,
+        awaitStartBlock,
         holdAfterSuccessMs,
     });
     return spawnWorkerProcess(registry, RUN_WORKER_PATH, home, logPrefix, payload, { INFLEXA_MODEL_API_KEY: MOCK_LLM_API_KEY });
@@ -433,7 +459,7 @@ async function runBaseline(
     mockLlm.beginTrial();
     const startedAt = performance.now();
     try {
-        const worker = spawnRunWorker(registry, home, "baseline", pg.adminConfig, dbName, mockLlm.baseURL, "launch", WORKER_WAIT_MS, 0);
+        const worker = spawnRunWorker(registry, home, "baseline", pg.adminConfig, dbName, mockLlm.baseURL, "launch", WORKER_WAIT_MS, false);
         const waited = await worker.watchdog.awaitExit();
         const wallClockMs = performance.now() - startedAt;
         const stats = mockLlm.readTrialStats();
@@ -487,7 +513,6 @@ async function runBaseline(
                 llmCalls: stats.calls,
                 llmTokens: stats.tokens,
                 qnameCount: validated.value.qnames.length,
-                baselineQNames: validated.value.qnames,
                 integrityValid: done.integrityValid,
                 integrityStatus: done.integrityStatus,
                 integrityDetail: done.integrityDetail,
@@ -510,7 +535,7 @@ async function runBoundaryTrial(
     const home = registry.createTempHome(spec.id);
 
     let killed = false;
-    const launchDelayMs = spec.trigger.kind === "launch-window" ? 1_000 : 0;
+    let startBlock: StartBlock | null = null;
     const holdAfterSuccessMs = spec.trigger.kind === "wf-success" ? 2_000 : 0;
     const startedAt = performance.now();
 
@@ -539,7 +564,7 @@ async function runBoundaryTrial(
             mockLlm.baseURL,
             "launch",
             WORKER_WAIT_MS,
-            launchDelayMs,
+            spec.trigger.kind === "launch-window",
             holdAfterSuccessMs,
         );
         p1Handle = p1.child;
@@ -551,7 +576,8 @@ async function runBoundaryTrial(
                 try {
                     let hit = false;
                     if (spec.trigger.kind === "launch-window") {
-                        hit = await hasRunRowPoll(pool, RUN_ID);
+                        if (startBlock === null && (await hasRunRowPoll(pool, RUN_ID))) startBlock = await blockWorkflowStarts(pool);
+                        hit = startBlock !== null && (await hasLaunchIntentStrict(pool, RUN_ID));
                     } else if (spec.trigger.kind === "op") {
                         hit = await hasOpPoll(pool, `${RUN_ID}${spec.trigger.wfSuffix}`, spec.trigger.fnName);
                     } else {
@@ -574,6 +600,11 @@ async function runBoundaryTrial(
         }
         const waited1 = await p1.watchdog.awaitExit();
         const statsAfterKill = mockLlm.readTrialStats();
+        if (startBlock !== null) {
+            const block: StartBlock = startBlock;
+            startBlock = null;
+            await block.release();
+        }
 
         // If p1 crashed or timed out before hitting the kill boundary, report p1 diagnostics directly
         // without running post-kill Postgres inspection against potentially uninitialized tables.
@@ -624,8 +655,7 @@ async function runBoundaryTrial(
             windowCheck = { ok: false, detail: `inspection query failed: ${inspectionError}` };
         }
 
-        const recoverWaitMs = inLaunchWindow ? LAUNCH_WINDOW_RECOVER_WAIT_MS : WORKER_WAIT_MS;
-        const p2 = spawnRunWorker(registry, home, "p2", pg.adminConfig, dbName, mockLlm.baseURL, "recover", recoverWaitMs, 0);
+        const p2 = spawnRunWorker(registry, home, "p2", pg.adminConfig, dbName, mockLlm.baseURL, "recover", WORKER_WAIT_MS, false);
         const waited2 = await p2.watchdog.awaitExit();
         const wallClockMs = performance.now() - startedAt;
         const statsFinal = mockLlm.readTrialStats();
@@ -704,6 +734,7 @@ async function runBoundaryTrial(
             provError,
         };
     } finally {
+        if (startBlock !== null) await startBlock.release().catch(() => undefined);
         await pool.end().catch(() => undefined);
         await pg.dropTrialDatabase(dbName);
         registry.removeTempHome(home);

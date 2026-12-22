@@ -1,5 +1,4 @@
 import {
-    computeExpectedLaunchWindowMissingQNames,
     PERMITTED_PROV_DIFFERENCES,
     type PermittedProvDifference,
     type ProvComparison,
@@ -21,8 +20,6 @@ export type BaselineResult = {
     readonly llmTokens: number;
     /** Number of normalized PROV QNames in the stored SQLite document. */
     readonly qnameCount: number;
-    /** Sorted normalized QNames in the baseline PROV document (for exact known-divergence verification). */
-    readonly baselineQNames?: readonly string[];
     /** Whether `verifyAnalysisIntegrity` returned `valid`. */
     readonly integrityValid: boolean;
     /** Raw `verifyAnalysisIntegrity` status text. */
@@ -93,71 +90,11 @@ export type KnownDivergenceSpec = {
     readonly matches: (baseline: BaselineResult, trial: TrialResult) => boolean;
 };
 
-const ANALYSIS_CREATED_QNAME_COUNT = 6;
-
-function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) {
-        if (a[i] !== b[i]) return false;
-    }
-    return true;
-}
-
 /**
  * Explicit known-divergence registry. Remove an entry when its tracking issue lands so
  * the suite becomes strict for that boundary with no CLI flag.
  */
-export const KNOWN_DIVERGENCES: readonly KnownDivergenceSpec[] = [
-    {
-        trialId: "launch-window",
-        issue: "inflexa#623",
-        label: "known (#623)",
-        matches: (baseline, trial) => {
-            if (
-                !trial.killed ||
-                trial.killSignal !== "SIGKILL" ||
-                !trial.windowVerified ||
-                !trial.inLaunchWindow ||
-                trial.finalStatus !== "running" ||
-                trial.resumedToTerminal ||
-                !trial.integrityValid ||
-                trial.llmCalls !== 0 ||
-                trial.llmTokens !== 0 ||
-                (trial.dbosError !== undefined && trial.dbosError !== null) ||
-                (trial.inspectionError !== undefined && trial.inspectionError !== null) ||
-                (trial.runRowCount !== undefined && trial.runRowCount !== null && trial.runRowCount !== 1) ||
-                trial.recoveredRunIdMatches === false ||
-                trial.provError !== null ||
-                trial.prov === null
-            ) {
-                return false;
-            }
-            const prov = trial.prov;
-            if (
-                prov.specViolations.length !== 0 ||
-                prov.extraQNames.length !== 0 ||
-                prov.recordDiffs.length !== 0 ||
-                prov.candidateQNameCount !== ANALYSIS_CREATED_QNAME_COUNT
-            ) {
-                return false;
-            }
-            // Compare the complete expected missing QName set whenever baseline QNames are known.
-            if (baseline.baselineQNames !== undefined) {
-                const expectedMissing = computeExpectedLaunchWindowMissingQNames(baseline.baselineQNames, baseline.analysisId);
-                return expectedMissing.length > 0 && arraysEqual(prov.missingQNames, expectedMissing);
-            }
-            const expectedMissingCount = baseline.qnameCount - ANALYSIS_CREATED_QNAME_COUNT;
-            return (
-                expectedMissingCount > 0 &&
-                prov.missingQNames.length === expectedMissingCount &&
-                prov.missingQNames.includes(`activity:inflexa:run-${baseline.runId}`) &&
-                prov.missingQNames.includes(`activity:inflexa:step-${baseline.runId}-step-a`) &&
-                prov.missingQNames.includes(`activity:inflexa:step-${baseline.runId}-step-b`) &&
-                prov.missingQNames.every((q) => !q.startsWith(`entity:inflexa:analysis-${baseline.analysisId}`))
-            );
-        },
-    },
-];
+export const KNOWN_DIVERGENCES: readonly KnownDivergenceSpec[] = [];
 
 /** Verdict of one boundary trial after applying {@link KNOWN_DIVERGENCES}. */
 export type TrialEvaluation = {

@@ -5,34 +5,15 @@ import {
     buildSuiteReport,
     evaluateApprovalArm,
     evaluateTrial,
+    KNOWN_DIVERGENCES,
     renderMarkdownReport,
     type ApprovalArmResult,
     type BaselineResult,
+    type KnownDivergenceSpec,
     type TrialResult,
 } from "../report.ts";
 
-function makeLaunchWindowMissingQNames(): string[] {
-    const core = [
-        "activity:inflexa:run-01950000-0000-7000-8000-000000000001",
-        "activity:inflexa:step-01950000-0000-7000-8000-000000000001-step-a",
-        "activity:inflexa:step-01950000-0000-7000-8000-000000000001-step-b",
-    ];
-    while (core.length < 58) {
-        core.push(`entity:inflexa:file-missing-${String(core.length).padStart(2, "0")}`);
-    }
-    return core.sort();
-}
-
-const ANALYSIS_CREATED_QNAMES = [
-    "activity:inflexa:action-<N1>",
-    "agent:inflexa:agent-anonymous",
-    "entity:inflexa:analysis-analysis-fixed",
-    "wasAssociatedWith:_:{a}",
-    "wasAttributedTo:_:{b}",
-    "wasGeneratedBy:_:{c}",
-];
-
-const BASELINE_QNAMES = [...ANALYSIS_CREATED_QNAMES, ...makeLaunchWindowMissingQNames()].sort();
+const LOST_RUN_QNAMES = Array.from({ length: 58 }, (_, i) => `entity:inflexa:file-missing-${String(i).padStart(2, "0")}`);
 
 const BASELINE: BaselineResult = {
     analysisId: "analysis-fixed",
@@ -41,8 +22,7 @@ const BASELINE: BaselineResult = {
     wallClockMs: 5000,
     llmCalls: 15,
     llmTokens: 1875,
-    qnameCount: BASELINE_QNAMES.length,
-    baselineQNames: BASELINE_QNAMES,
+    qnameCount: 64,
     integrityValid: true,
     integrityStatus: "valid",
     integrityDetail: null,
@@ -60,20 +40,32 @@ const MATCHING_PROV: ProvComparison = {
     specViolations: [],
 };
 
-function makeLaunchWindowProv(overrides?: Partial<ProvComparison>): ProvComparison {
-    return {
-        qnameEqual: false,
-        canonicalBytesEqual: false,
-        rawOrderBytesEqual: false,
-        baselineQNameCount: 64,
-        candidateQNameCount: 6,
-        missingQNames: makeLaunchWindowMissingQNames(),
-        extraQNames: [],
-        recordDiffs: [],
-        specViolations: [],
-        ...overrides,
-    };
-}
+const LOST_RUN_PROV: ProvComparison = {
+    ...MATCHING_PROV,
+    qnameEqual: false,
+    canonicalBytesEqual: false,
+    rawOrderBytesEqual: false,
+    candidateQNameCount: 6,
+    missingQNames: LOST_RUN_QNAMES,
+};
+
+/** A launch-window trial whose run stays `running` with no workflow. */
+const LOST_RUN: Partial<TrialResult> = {
+    id: "launch-window",
+    inLaunchWindow: true,
+    finalStatus: "running",
+    resumedToTerminal: false,
+    llmCalls: 0,
+    llmTokens: 0,
+    prov: LOST_RUN_PROV,
+};
+
+const LOST_RUN_KNOWN: KnownDivergenceSpec = {
+    trialId: "launch-window",
+    issue: "inflexa#1",
+    label: "known (#1)",
+    matches: (_baseline, trial) => trial.finalStatus === "running",
+};
 
 function makeTrial(overrides?: Partial<TrialResult>): TrialResult {
     return {
@@ -178,45 +170,21 @@ describe("evaluateTrial and known-divergence signature matching (rules R1, R6, R
         expect(specViol.reasons).toEqual(["spec violations (1): candidate: forbidden formal time"]);
     });
 
-    test("annotates launch-window as known (#623) only when the complete expected missing QName set and runtime signature match", () => {
-        const expected = evaluateTrial(
-            BASELINE,
-            makeTrial({
-                id: "launch-window",
-                inLaunchWindow: true,
-                finalStatus: "running",
-                resumedToTerminal: false,
-                llmCalls: 0,
-                llmTokens: 0,
-                prov: makeLaunchWindowProv(),
-            }),
-        );
-        expect(expected.outcome).toBe("known-divergence");
-        expect(expected.verdictLabel).toBe("known (#623)");
-        expect(expected.knownIssue).toBe("inflexa#623");
+    test("no divergence is known, thus a run that the launch window loses fails the suite", () => {
+        expect(KNOWN_DIVERGENCES).toEqual([]);
+        const lost = evaluateTrial(BASELINE, makeTrial(LOST_RUN));
+        expect(lost.outcome).toBe("fail");
+        expect(lost.verdictLabel).toBe("DIVERGED");
+    });
 
-        // Swapping one missing QName (same cardinality 58, different set) MUST NOT match known (#623).
-        const swappedMissing = [...makeLaunchWindowMissingQNames().slice(0, 57), "entity:inflexa:unexpected-other"].sort();
-        const cases: Partial<TrialResult>[] = [
-            { integrityValid: false, integrityStatus: "tampered" },
-            { prov: makeLaunchWindowProv({ recordDiffs: [{ key: "prefix", baseline: "{}", candidate: "{}" }] }) },
-            { prov: makeLaunchWindowProv({ missingQNames: swappedMissing }) },
-            { prov: makeLaunchWindowProv({ candidateQNameCount: 0, missingQNames: [`entity:inflexa:analysis-${BASELINE.analysisId}`] }) },
-        ];
-        for (const mutation of cases) {
-            const mutated = evaluateTrial(
-                BASELINE,
-                makeTrial({
-                    id: "launch-window",
-                    inLaunchWindow: true,
-                    finalStatus: "running",
-                    resumedToTerminal: false,
-                    llmCalls: 0,
-                    llmTokens: 0,
-                    prov: makeLaunchWindowProv(),
-                    ...mutation,
-                }),
-            );
+    test("annotates a listed divergence only for its trial and its signature", () => {
+        const known = evaluateTrial(BASELINE, makeTrial(LOST_RUN), [LOST_RUN_KNOWN]);
+        expect(known.outcome).toBe("known-divergence");
+        expect(known.verdictLabel).toBe("known (#1)");
+        expect(known.knownIssue).toBe("inflexa#1");
+
+        for (const mutation of [{ id: "step-a:exec" }, { finalStatus: "failed" }]) {
+            const mutated = evaluateTrial(BASELINE, makeTrial({ ...LOST_RUN, ...mutation }), [LOST_RUN_KNOWN]);
             expect(mutated.outcome).toBe("fail");
             expect(mutated.verdictLabel).toBe("DIVERGED");
         }
@@ -278,24 +246,15 @@ describe("evaluateApprovalArm (rule R9)", () => {
 });
 
 describe("buildSuiteReport and renderMarkdownReport (rules R1, R7, R8, R10)", () => {
-    test("exits 0 when only the known launch-window divergence occurs and renders Turn 2 status and every missing QName without truncation", () => {
-        const launchMissing = makeLaunchWindowMissingQNames();
+    test("exits 0 when only a listed divergence occurs and renders Turn 2 status and every missing QName without truncation", () => {
         const report = buildSuiteReport(
             BASELINE,
             [
-                makeTrial({
-                    id: "launch-window",
-                    boundary: "after insertRun, before DBOS launch",
-                    inLaunchWindow: true,
-                    finalStatus: "running",
-                    resumedToTerminal: false,
-                    llmCalls: 0,
-                    llmTokens: 0,
-                    prov: makeLaunchWindowProv({ missingQNames: launchMissing }),
-                }),
+                makeTrial(LOST_RUN),
                 makeTrial({ id: "step-a:mid-llm", llmCalls: 16, llmTokens: 2000, repeatedLlmCalls: 1, repeatedLlmTokens: 125, wallClockMs: 7000 }),
             ],
             makeApproval(),
+            [LOST_RUN_KNOWN],
         );
 
         expect(report.exitCode).toBe(0);
@@ -312,13 +271,13 @@ describe("buildSuiteReport and renderMarkdownReport (rules R1, R7, R8, R10)", ()
 
         const md = renderMarkdownReport(report);
         expect(md).toContain("## Step-Boundary SIGKILL Battery");
-        expect(md).toContain("known (#623)");
+        expect(md).toContain("known (#1)");
         expect(md).toContain("## Aggregate Metrics");
         expect(md).toContain("Kills in uncheckpointed launch window | 1/2 (50.0%)");
         expect(md).toContain("## Approval-Pause SIGKILL Arm");
         expect(md).toContain("| Turn 2 workflow after expiry | `SUCCESS` | `SUCCESS` |");
         expect(md).toContain("## Divergence Details");
-        const lastMissing = launchMissing.at(-1) ?? "";
+        const lastMissing = LOST_RUN_QNAMES.at(-1) ?? "";
         expect(lastMissing.length).toBeGreaterThan(0);
         expect(md).toContain(lastMissing);
         expect(md).not.toContain("more)");

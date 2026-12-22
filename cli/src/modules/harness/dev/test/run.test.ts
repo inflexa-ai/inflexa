@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { okAsync, errAsync } from "neverthrow";
-import { AnalysisPlanSchema, makeLocalAuth, RunDedupCollisionError, type CortexRunRow, type ExecuteAnalysisInput, type RunStatus } from "@inflexa-ai/harness";
+import { AnalysisPlanSchema, LaunchRefusedError, makeLocalAuth, RunDedupCollisionError, type CortexRunRow, type ExecuteAnalysisInput } from "@inflexa-ai/harness";
 
 import { buildRunSession } from "../../../../test_support/builders.ts";
 import { renderRunProgress, triggerAnalysisRun, type RunTriggerSeams, type TriggerAnalysisRunParams } from "../run.ts";
@@ -82,7 +82,7 @@ type Recorder = {
     authorize: number;
     revoke: number;
     launch: number;
-    updateRunStatus: Array<{ runId: string; status: RunStatus; error: string }>;
+    failed: Array<{ runId: string; dispatchToken: string; reason: string }>;
     launched: { input: ExecuteAnalysisInput; runId: string } | null;
 };
 
@@ -101,9 +101,10 @@ function makeSeams(
         insertErr?: boolean;
         authorizeRefusal?: string;
         launchThrows?: Error;
+        workflowExists?: boolean;
     } = {},
 ): { seams: RunTriggerSeams; rec: Recorder } {
-    const rec: Recorder = { queryActiveRun: 0, insertRun: 0, authorize: 0, revoke: 0, launch: 0, updateRunStatus: [], launched: null };
+    const rec: Recorder = { queryActiveRun: 0, insertRun: 0, authorize: 0, revoke: 0, launch: 0, failed: [], launched: null };
     const activeQueue = [...(behavior.activeRuns ?? [])];
     const seams: RunTriggerSeams = {
         queryActiveRun: () => {
@@ -116,9 +117,9 @@ function makeSeams(
             if (behavior.insertErr) return errAsync(DB_ERROR);
             return okAsync(undefined);
         },
-        updateRunStatus: (runId, status, error) => {
-            rec.updateRunStatus.push({ runId, status, error });
-            return okAsync(true);
+        failRunDispatch: (args) => {
+            rec.failed.push(args);
+            return okAsync(behavior.workflowExists !== true);
         },
         runAuthorizer: {
             authorize: () => {
@@ -167,9 +168,9 @@ describe("triggerAnalysisRun — dedup pre-check", () => {
 });
 
 describe("triggerAnalysisRun — reservation", () => {
-    test("the reserved row names the local user", async () => {
+    test("the reserved row names the local user and the dispatch token of the launch", async () => {
         const inserted: Parameters<RunTriggerSeams["insertRun"]>[0][] = [];
-        const base = makeSeams().seams;
+        const { seams: base, rec } = makeSeams();
         const seams: RunTriggerSeams = {
             ...base,
             insertRun: (input) => {
@@ -181,6 +182,8 @@ describe("triggerAnalysisRun — reservation", () => {
         (await triggerAnalysisRun(seams, PARAMS))._unsafeUnwrap();
 
         expect(inserted.map((input) => input.userId)).toEqual(["local"]);
+        expect(inserted[0]?.dispatchToken).toBeString();
+        expect(rec.launched?.input.dispatchToken).toBe(inserted[0]?.dispatchToken ?? "");
     });
 
     test("a partial-unique collision resolves to the winner's run", async () => {
@@ -217,7 +220,7 @@ describe("triggerAnalysisRun — post-reserve failures release the slot", () => 
 
         expect(e.type).toBe("authorize_failed");
         if (e.type === "authorize_failed") expect(e.runId).toBe("run-fixed");
-        expect(rec.updateRunStatus).toEqual([{ runId: "run-fixed", status: "failed", error: "run authorization failed" }]);
+        expect(rec.failed).toMatchObject([{ runId: "run-fixed", reason: "run authorization failed" }]);
         expect(rec.launch).toBe(0);
     });
 
@@ -229,7 +232,25 @@ describe("triggerAnalysisRun — post-reserve failures release the slot", () => 
         expect(e.type).toBe("launch_failed");
         if (e.type === "launch_failed") expect(e.runId).toBe("run-fixed");
         expect(rec.revoke).toBe(1);
-        expect(rec.updateRunStatus).toEqual([{ runId: "run-fixed", status: "failed", error: "workflow start failed" }]);
+        expect(rec.failed).toMatchObject([{ runId: "run-fixed", reason: "workflow start failed" }]);
+    });
+
+    test("a launch failure of a run whose workflow can exist keeps the authorization", async () => {
+        const { seams, rec } = makeSeams({ launchThrows: new Error("connection reset"), workflowExists: true });
+
+        const e = (await triggerAnalysisRun(seams, PARAMS))._unsafeUnwrapErr();
+
+        expect(e.type).toBe("launch_failed");
+        expect(rec.revoke).toBe(0);
+    });
+
+    test("a refused launch revokes the authorization of a run that is no longer its own", async () => {
+        const { seams, rec } = makeSeams({ launchThrows: new LaunchRefusedError("run-fixed"), workflowExists: true });
+
+        const e = (await triggerAnalysisRun(seams, PARAMS))._unsafeUnwrapErr();
+
+        expect(e.type).toBe("launch_failed");
+        expect(rec.revoke).toBe(1);
     });
 });
 
