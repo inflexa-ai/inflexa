@@ -31,7 +31,7 @@ const HASH_PATTERN = /^[a-z0-9]+:[0-9a-f]+$/;
  * `runs/{runId}/{stepId}/output/de.csv`.
  */
 const artifactPinShape = {
-    run: z.string().min(1).optional().describe("The analysis run id that produced the artifact. It is absent for a staged input file, which no run produced."),
+    run: z.string().min(1).optional().describe("The analysis run id that produced the artifact. It is absent for a file that no run produced."),
     path: z.string().min(1).describe("The analysis-relative path of the artifact, the path of its item."),
     hash: z.string().regex(HASH_PATTERN).describe("The content hash as `algorithm:hex`, for example `sha256:...`."),
     snapshot: z.string().optional().describe("An optional point-in-time snapshot id."),
