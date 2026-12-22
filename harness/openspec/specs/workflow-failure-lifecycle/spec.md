@@ -335,12 +335,12 @@ of the host as its error. No work exists yet, thus the refusal does not pause
 (see the `work-pause` capability). `execute_analysis` MUST NOT mark the
 analysis. The tool result MUST carry the reason of the host.
 
-#### Scenario: Plan mode reserves the row before launch
+#### Scenario: Plan mode commits the row with the workflow
 
 - **WHEN** `execute_analysis` plan mode is invoked for a validated plan with no active run
 - **THEN** it inserts the `cortex_runs` row with `status = "running"` and a bare-UUID `runId`, authorizes the run, and only then starts `executeAnalysis` under that same `runId`
 
-#### Scenario: Ad hoc mode reserves by invocation identity
+#### Scenario: Ad hoc mode launches by invocation identity
 
 - **WHEN** `execute_analysis` ad hoc mode has persisted its internal plan
 - **THEN** it idempotently reserves the invocation-derived `runId`, authorizes a newly reserved run, and only then starts `executeAnalysis` under that same id
@@ -351,7 +351,7 @@ analysis. The tool result MUST carry the reason of the host.
 - **THEN** `execute_analysis` updates that row to `status = "failed"` with the reason of the host as its error, and the tool result carries that reason
 - **AND** no `executeAnalysis` workflow is started, so `collectAndComplete` never runs for it
 
-#### Scenario: A run authorization refused with a suspension fails the row
+#### Scenario: A run authorization refused with a suspension leaves no run
 
 - **WHEN** `runAuthorizer.authorize` gives an `err` with `suspend: true` after `execute_analysis` reserved a new run row
 - **THEN** `execute_analysis` sets that row to `"failed"` with the reason of the host as its error and `completed_at` set
