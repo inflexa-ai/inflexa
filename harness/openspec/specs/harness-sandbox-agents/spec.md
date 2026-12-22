@@ -389,15 +389,15 @@ Both masks MUST let the read-only tools `read_file`, `grep`, and `read_tool_outp
 
 Each continuation MUST run with the tool output store of the task. Thus the loop of a continuation keeps the text of a long result, and a reference of the task stays readable.
 
-The file-metadata continuation MUST use the accounting agent id `file-metadata-describer` and a cap of 8 requests. Its mask MUST let `submit_file_metadata`, `read_file`, `grep`, and `read_tool_output` run. Its request is the text of the describer instructions and the list of the files.
+The file-metadata continuation MUST use the accounting agent id `file-metadata-describer` and a cap of 8 requests. Its mask MUST let `submit_file_metadata`, `read_file`, `grep`, and `read_tool_output` run. Its request is the text of the describer instructions, the kinds, and the output files of the step: each set of equal files on one line, and each other file by its path.
 
-`submit_file_metadata` MUST validate the `path` of each entry against the known artifact set. It MUST match a description to a file by path, never by array index. The result MUST be lossless: each input artifact appears exactly once, and a file with no description gets a deterministic fallback description.
+`submit_file_metadata` MUST take the notes of the file-notes capability, and it MUST resolve each target against the output files of the step. The request MUST ask for a note on each deliverable and on the data that a later step or a person will open, and for one note on equal files. The tool MUST NOT ask for a note on each file. No format is out. The last accepted submission is the result, a submission that was not accepted gives no note, and a file with no note keeps its facts only.
 
 The step-summary continuation MUST run after the file-metadata exchange, over the transcript and the messages of that exchange. Thus it reads the cache that the exchange wrote. It MUST use the accounting agent id `step-summary-writer` and a cap of 12 requests. Its mask MUST let `submit`, `read_file`, `grep`, and `read_tool_output` run. When the file-metadata stage gives no exchange, the summary MUST continue the transcript directly.
 
 The summary continuation MUST return `{ stepId, agentId, markdown }` from the last accepted `submit` of the continuation, validated by `StepSummarySchema`. With no accepted `submit`, or a throw, it MUST return `undefined`, and a summary failure MUST NOT fail the step. The accepted summary is the `step.submitted` item of the run agent.
 
-Each producer MUST stay inside its `DBOS.runStep` wrapper. The file-metadata step MUST return the messages of its exchange with its entries. Thus a replay gives the summary the same prefix. A step agent can lack `submit_file_metadata`. Then the body MUST log one warn and give the fallback description to each file, with no model call.
+Each producer MUST stay inside its `DBOS.runStep` wrapper. The file-metadata step MUST return the messages of its exchange with its notes. Thus a replay gives the summary the same prefix. A step agent can lack `submit_file_metadata`. Then the body MUST log one warn and give no note, with no model call.
 
 #### Scenario: The metadata continuation extends the prefix of the task
 
@@ -407,9 +407,15 @@ Each producer MUST stay inside its `DBOS.runStep` wrapper. The file-metadata ste
 
 #### Scenario: Metadata describer is lossless
 
-- **GIVEN** a step whose output artifacts the continuation never fully covers within its cap
-- **WHEN** `generateFileMetadata` returns
-- **THEN** each input artifact MUST appear exactly once, and each file with no description gets a deterministic fallback description
+- **GIVEN** a step whose continuation gives a note for one of its three outputs
+- **WHEN** the step completes
+- **THEN** each of the three outputs is registered and indexed with its facts, and one of them has a note
+
+#### Scenario: Equal plots get one note
+
+- **GIVEN** a step that wrote 40 plots of one name pattern, a table, and an `.h5ad` object
+- **WHEN** the step agent submits a note on the set of the plots, on the table, and on the object
+- **THEN** the submission is accepted, and the note of the set speaks for each of the 40 plots
 
 #### Scenario: The summary continues after the metadata exchange
 
@@ -421,7 +427,7 @@ Each producer MUST stay inside its `DBOS.runStep` wrapper. The file-metadata ste
 
 - **GIVEN** a file-metadata continuation whose model reads a file with `read_file`, then calls `submit_file_metadata`
 - **WHEN** the continuation returns
-- **THEN** the read ran, and the description of that file is in the result
+- **THEN** the read ran, and the note of that file is in the result
 
 #### Scenario: The summary continuation runs only the read tools
 
@@ -452,4 +458,4 @@ Each producer MUST stay inside its `DBOS.runStep` wrapper. The file-metadata ste
 
 - **GIVEN** an embedder whose `buildAgent` does not give the file-metadata cell to the agent
 - **WHEN** the post-step pipeline runs
-- **THEN** the body logs one warn, and each file gets the deterministic fallback description with no model call
+- **THEN** the body logs one warn, and no file gets a note, with no model call

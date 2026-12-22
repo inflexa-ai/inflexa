@@ -95,7 +95,7 @@ A reconcile SHALL NOT fail a `running` row whose workflow does not exist yet whi
 
 ### Requirement: An incremental profile reuses the absorb of the analysis profile
 
-The profile of an index root SHALL run the absorb of the analysis profile over the staged files of that index root: it SHALL scan the files again, absorb each file that a template of the prior result matches without a model, and start the profiler agent only for the files that no template absorbs. It SHALL count the files of a group with no description as files that no template absorbs. The profile SHALL acquire a sandbox only for a header that the host cannot read, or when the profiler agent runs a command.
+The profile of an index root SHALL run the absorb of the analysis profile over the staged files of that index root: it SHALL scan the files again, absorb each file that a template of the prior result matches without a model, and start the profiler agent only for the files that no template absorbs. It SHALL count the files of an item with no note as files that no template absorbs. The profile SHALL acquire a sandbox only when the profiler agent asks for one.
 
 #### Scenario: A new sample of a known set needs no agent
 
@@ -105,9 +105,9 @@ The profile of an index root SHALL run the absorb of the analysis profile over t
 
 #### Scenario: The model describes the new group only
 
-- **GIVEN** a profile of `src1` with one described group and one group with `described: false`
+- **GIVEN** a profile of `src1` with one item that has a note and one item with no note
 - **WHEN** the profile runs
-- **THEN** the seed of the profiler agent carries the described group forward, and names the files of the other group as new
+- **THEN** the seed of the profiler agent carries the note forward, and names the files of the other item as new
 
 ### Requirement: An index root with no staged files has an empty profile
 
@@ -132,7 +132,7 @@ The planner, the step seed, the run agent, and `inspect_data_profile` SHALL read
 #### Scenario: An index root of another project does not reach the agent through the profile
 
 - **GIVEN** completed profiles of `src1` of project `P` and `src2` of project `Q`, and a view of analysis `A` of `P` that names only `src1`
-- **WHEN** an agent of `A` calls `inspect_data_profile`, also with `scope: "groups"` and `indexRootId: "src2"`
+- **WHEN** an agent of `A` calls `inspect_data_profile`, also with `scope: "items"` and `indexRootId: "src2"`
 - **THEN** the result holds nothing of `src2`
 
 #### Scenario: A person without project read gets no index root profile
@@ -194,25 +194,31 @@ The embedder SHALL pass to the trigger the credential of its own background work
 
 ### Requirement: The facts of an index root need no model and no sandbox
 
-The harness SHALL give `refreshIndexRootFacts` for an index root. It SHALL scan the staged files in the host, detect their groups, and read the headers that the host can read, each within a fixed bound. It SHALL NOT call a model, compute an embedding, or start a sandbox. It SHALL write the result as the profile of the index root: each group that the prior profile described and that still matches SHALL keep its description, and each other group SHALL have its path pattern, count, bytes, format, and header, with `described: false`. It SHALL NOT change a row that is `running`. A reader SHALL show an undescribed group with its facts and SHALL say that it has no description yet.
+The harness SHALL give `refreshIndexRootFacts` for an index root. It SHALL scan the staged files in the host, detect their groups, and read the headers that the host can read, each within a fixed bound. It SHALL NOT call a model, compute an embedding, or start a sandbox. It SHALL write the result as the profile of the index root: each item of the prior profile that has a note and that still matches SHALL keep its note, and each other item SHALL have its facts and no note. A profile that no model wrote yet SHALL have no overview. It SHALL read the header of a described file again, because a file can change in place. It SHALL write only when the row is still the one that it read before the scan: it SHALL NOT change a row that is `running`, or a row that another write changed during the refresh, also when that write gave no result or a failure. A reader SHALL show an item with no note with its facts and SHALL say that it has no description yet.
 
 #### Scenario: The first facts of a folder
 
 - **GIVEN** an index root with `counts.csv` and no profile
 - **WHEN** the embedder calls `refreshIndexRootFacts`
-- **THEN** `inspect_data_profile` gives a group with the path, the size, the format, and the columns of `counts.csv`, marked as not described, and no model call and no sandbox ran
+- **THEN** `inspect_data_profile` gives an item with the path, the size, the format, and the columns of `counts.csv`, with no note, and no model call and no sandbox ran
 
 #### Scenario: A new file updates the facts at once
 
 - **GIVEN** a described profile with the group `raw/{sample}.fastq`, and a new file `meta.csv`
 - **WHEN** the embedder stages `meta.csv` and calls `refreshIndexRootFacts`
-- **THEN** the group `raw/{sample}.fastq` keeps its description, and `meta.csv` is in a group with `described: false`
+- **THEN** the group `raw/{sample}.fastq` keeps its description, and `meta.csv` is an item with no note
 
 #### Scenario: A profile that runs keeps its row
 
 - **GIVEN** a `running` profile
 - **WHEN** the embedder calls `refreshIndexRootFacts`
 - **THEN** the call changes nothing
+
+#### Scenario: A profile that ends during the refresh keeps its row
+
+- **GIVEN** a refresh that read the row of an index root and scans its files
+- **WHEN** a profile of that index root ends before the refresh writes, with a result, with no file, or with a failure
+- **THEN** the refresh changes nothing
 
 ### Requirement: The embedder selects the moment of the profile
 

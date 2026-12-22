@@ -11,7 +11,7 @@ The scan SHALL report **what is observable** about the staged input tree and SHA
 how the tree is grouped. The scan reports `sets` — files matching one mined name template —
 and, per set, its `slots`: the template positions whose token varies, each with a
 distinct-value count and a bounded sample of observed values. Deciding which files
-constitute a *group*, which slots evidence a *dimension*, and what any of them mean is the
+constitute a *group*, which slots show a *variation*, and what any of them mean is the
 profiler agent's responsibility (see the data-profile-init spec). This is the governing
 constraint of this capability, and every requirement below is subordinate to it.
 
@@ -22,9 +22,8 @@ claim about meaning: these files are the same sort of thing. The scan can establ
 first and cannot establish the second.
 
 The agent's groups SHALL NOT be required to correspond one-to-one with detected sets. The
-authoring operations exist precisely because they do not: the agent MAY split one set into
-several groups, merge several sets into one group, or gather explicit paths the scan left
-ungrouped.
+targets of a note (see the file-notes spec) exist precisely because they do not: the agent MAY
+make several groups of one set, one group of several sets, or a group of explicit paths.
 
 #### Scenario: The manifest carries no groups or dimensions
 
@@ -279,8 +278,8 @@ file count.
 The manifest SHALL report slot correspondence across sets with its evidence and SHALL NOT
 assume it. Where two sets' slots draw on overlapping value sets, the manifest SHALL report
 each set's observed values and the overlap between them, and SHALL NOT present the sets as
-sharing one dimension — whether they do is the agent's determination, recorded as a slot
-observation (see the data-profile-init spec).
+sharing one variation — whether they do is the agent's determination, recorded as the
+places of a variation (see the data-profile-init spec).
 
 Where the same token appears in both a directory segment and the stem of one path, the
 scan SHALL cross-check the two positions and report them as one identity slot rather than
@@ -298,11 +297,11 @@ two independent slots.
 - **WHEN** the scan runs
 - **THEN** the manifest SHALL report one identity slot spanning both positions
 
-#### Scenario: Non-overlapping value sets are not presented as one dimension
+#### Scenario: Non-overlapping value sets are not presented as one variation
 
 - **GIVEN** two sets whose slot values do not overlap
 - **WHEN** the scan runs
-- **THEN** the manifest SHALL report them as unrelated value sets rather than asserting a shared dimension
+- **THEN** the manifest SHALL report them as unrelated value sets rather than asserting a shared variation
 
 ### Requirement: The menu is both injected and callable
 
@@ -320,17 +319,17 @@ stopped at its own file ceiling SHALL be stated on the menu prominently: every c
 is then a count over part of the tree, and a grouping authored as though it were complete
 is wrong in a way nothing later reveals.
 
-A set small enough to annotate member by member SHALL be listed member by member. Member
-annotations are keyed by path, so an agent shown one example of five cannot write prose for
+A set small enough to describe member by member SHALL be listed member by member. A note on
+a file is keyed by path, so an agent shown one example of five cannot write a note on
 the other four — the bound is on the listing, not on the set.
 
-The menu SHALL nudge toward a split on any set that is residue rather than structure: one
+The menu SHALL nudge toward several groups on any set that is residue rather than structure: one
 no sharper template explained, or one whose format census says its members are not a single
 substrate.
 
 The harness SHALL additionally expose the scan as a `scan_inputs` tool accepting a path,
 so the agent can re-scan a subtree. A re-scan is informational: it refines what the agent
-knows, and the authoring operations still address the menu the body rendered (see the
+knows, and the targets of the notes still address the menu the body rendered (see the
 data-profile-init spec).
 
 #### Scenario: The briefing carries the menu, not an enumeration

@@ -193,79 +193,55 @@ re-profile them on every parity check.
 
 ### Requirement: Structurally familiar new files are absorbed without a model
 
-The persisted operations recipe SHALL be keyed to scanner templates, never to menu
-identifiers — menu identifiers are per-scan ephemera, and a recipe addressing them could
-not be replayed against a fresh scan. A dimension's slot observation SHALL be keyed the
-same way, as the addressed set's template plus the slot's position within it: the scan's
-own slot identifier is display-only past the scan that minted it, because a re-scan that
-reorders the sets makes the same identifier name a different slot.
+The stored items SHALL name their members by scanner template, by the position and the values of a slot, or by path, never by an id of one scan. A variation that shows in a file name SHALL be stored the same way.
 
-Absorption SHALL run as a pre-step of the existing profile workflow, introducing no new
-lifecycle: the body claims the row, re-scans, and re-resolves the recipe against the
-fresh scan. Files matching existing templates are absorbed deterministically — membership,
-derived counts, and the input signature are re-stamped with no sandbox and no LLM call —
-and a full absorb completes the profile there. Each dimension's slot observations SHALL be
-re-resolved through their bindings and their cardinality and values RECOMPUTED against the
-fresh scan; the labels, descriptions, reconciliations, and non-slot observations are the
-profile's existing finding and are carried verbatim. Files matching no template proceed to
-the agent as a repair-style round over the **delta only**, with the resolved recipe carried
-forward; a drift event SHALL NOT cost a blank-page re-profile when the tree's structure
-is already described.
+The profile workflow SHALL replay the stored items against a fresh scan before it starts an agent. A file that fits a stored template joins its group, and the facts are computed again, with no sandbox and no model. When the replay covers each kept file, the profile completes there. The notes and the overview stay as they are, and the values of each variation are computed again. When files remain, the agent gets the stored items and only the new files.
 
-The recipe SHALL also record the paths the previous resolution swept into `unclassified`.
-A file that profile already declined to classify is NOT structurally new: on replay it
-re-sweeps deterministically, a swept file that has since been deleted simply drops, and
-only a file that is new to the tree and matched by no template is delta. Without that
-record an unchanged tree re-absorbs as a partial and wakes the agent to re-judge what it
-already judged. The record is bounded; a sweep past the bound records a prefix and says
-so, and its replays wake the agent.
+The rest of an earlier profile SHALL be stored by path up to a bound. A stored file of the rest is not new: it goes into the rest again. A file of the rest past the bound counts as new, thus the agent gets it again.
 
-A recipe that no longer resolves SHALL fall back to a full re-profile, never to a silent
-partial absorb. It no longer resolves when a scanner change or a reshaped tree strands its
-templates, when a dimension's slot binding does not re-resolve, or when any step of it
-produces no group — a step that resolved to nothing has deleted a group, renumbered its
-siblings, and left every reference to it dangling.
+When a template, a slot, or a stored path no longer resolves, the profile SHALL run again in full. It SHALL NOT complete with a part of the earlier items.
 
 #### Scenario: Template-matching files absorb deterministically
 
-- **GIVEN** a completed profile whose recipe covers a per-sample template
-- **WHEN** files for additional samples matching that template are staged
-- **THEN** the pre-step SHALL absorb them into the existing groups, re-derive counts, re-stamp the signature, and complete without a model call
+- **GIVEN** a completed profile whose group covers a per-sample template
+- **WHEN** files for additional samples that match that template are staged
+- **THEN** the replay adds them to the group, computes the counts and the signature again, and completes without a model call
+
+#### Scenario: A new member keeps the notes of its group
+
+- **GIVEN** a group with a note, and one of its files with its own note
+- **WHEN** a new file joins the group
+- **THEN** the note of the group and the note of the file stay
 
 #### Scenario: An unchanged tree costs no model call, residue included
 
-- **GIVEN** a completed profile that swept some files into `unclassified`
-- **WHEN** the profile re-runs against a byte-identical tree
-- **THEN** the pre-step SHALL report a full absorb and complete without a model call
-- **AND** the previously swept files SHALL re-form the `unclassified` group rather than counting as delta
+- **GIVEN** a completed profile that left some files in the rest, within its bound
+- **WHEN** the profile runs again over the same tree
+- **THEN** it completes without a model call, and the same files are in the rest
 
-#### Scenario: A dimension's slot binding survives a re-scan that reorders the sets
+#### Scenario: A variation keeps its slot after a scan that reorders the sets
 
-- **GIVEN** a completed profile whose dimension binds a slot of one set
-- **WHEN** files are staged that make another set outrank it, so the scan's slot identifiers name different slots
-- **THEN** the absorbed profile's observation SHALL bind the same template slot
-- **AND** its cardinality and values SHALL be recomputed from the fresh scan
+- **GIVEN** a completed profile whose variation shows in a slot of one set
+- **WHEN** files are staged that make another set come first
+- **THEN** the variation names the same slot of the same template, with values of the new scan
 
 #### Scenario: Novel structure wakes the agent over the delta
 
-- **GIVEN** a completed profile and newly staged files matching no recipe template
-- **WHEN** the profile re-runs
-- **THEN** the agent SHALL be presented the unresolved delta alongside the carried-forward resolution
-- **AND** SHALL NOT be asked to re-author groups the recipe already resolves
+- **GIVEN** a completed profile and new files that match no stored item
+- **WHEN** the profile runs again
+- **THEN** the agent gets the stored notes and the new files, and it does not write the stored notes again from nothing
 
 #### Scenario: A stranded recipe falls back loudly
 
-- **GIVEN** a recipe whose templates no longer resolve against the fresh scan
-- **WHEN** the pre-step runs
-- **THEN** it SHALL proceed as a full re-profile
-- **AND** SHALL NOT complete an absorb that silently dropped part of the recipe
+- **GIVEN** stored items whose templates no longer resolve against the fresh scan
+- **WHEN** the profile runs
+- **THEN** it profiles the tree in full, and the log names what did not resolve
 
 #### Scenario: A step that resolves to no group strands rather than deleting it
 
-- **GIVEN** a recipe whose explicit path grouping names files that have all been deleted
-- **WHEN** the pre-step runs
-- **THEN** it SHALL report the recipe stranded, naming the step
-- **AND** SHALL NOT report a full absorb over a profile that lost a group
+- **GIVEN** a stored item whose files are all deleted
+- **WHEN** the profile runs
+- **THEN** it does not complete by the replay alone
 
 ### Requirement: Re-profiling is invoked by the embedder, never derived on read
 

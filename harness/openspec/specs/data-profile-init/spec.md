@@ -79,632 +79,20 @@ never interprets, compares, or validates it, and it never reads the source files
 - **THEN** it SHALL persist its `signature` verbatim as the input signature of the completed result
 - **AND** it SHALL NOT stat the source file, compare mtimes, or reject a summary on the basis of them
 
-### Requirement: The profiler sandbox has a fixed size
-
-The body MUST acquire the lease of the profile only when a header readout needs a sandbox, that is, when an unwrapped readout target is an HDF5-family container (HDF5, h5ad, loom) or a PDF. A profile workflow that started before this requirement MUST replay the acquire and the readouts of its first run. Then the body MUST acquire the lease before the readouts. The size of the request MUST be `DATA_PROFILE_RESOURCES`, `{ cpu: 2, memoryGb: 4 }`, and it MUST NOT depend on the input bytes. The profiler reads headers and container footers, and it inspects one example file for each group. It never reads a whole file, thus a size from the input bytes asked for memory that the profile does not use.
-
-When no readout needs a sandbox, the body MUST NOT acquire a lease, and the profiler agent MUST start with no sandbox. The agent acquires the lease with `acquire_sandbox` when it needs a command that the host tools cannot do. The lease key is the id of the profile workflow, thus the body and the agent use one lease. The first message of the agent MUST say whether a sandbox is held, and its size when one is held. The body MUST release the lease at the end of the profile, also after a failure.
-
-The header readouts run in the body, not in a step. A recovery of the profile workflow after a stop during or after its readouts MUST NOT run the Parquet readout in the host again, and the header of the Parquet file then carries the reason `readout skipped after a restart: acquire a sandbox to read this file`. A step MUST record the result of the readouts, thus a recovery after their end gives the agent the same first message.
-
-#### Scenario: A profile of host-readable inputs leases no sandbox
-
-- **GIVEN** a staged tree of a CSV table, a text file, a VCF file, a BAM file, and a Parquet file
-- **WHEN** the body profiles the tree
-- **THEN** the body acquires no lease
-- **AND** the header of each of these files carries the fields that the host read
-- **AND** the first message of the profiler says that no sandbox is held
-
-#### Scenario: A profile with an HDF5 input leases one sandbox
-
-- **GIVEN** a staged tree that holds an h5ad file and a CSV table
-- **WHEN** the body profiles the tree
-- **THEN** the body acquires one lease of `{ cpu: 2, memoryGb: 4 }` before the header readouts
-- **AND** the readout of the h5ad file runs in the sandbox of that lease
-- **AND** the first message of the profiler names the size of the lease
-
-#### Scenario: A profile with a PDF input leases one sandbox
-
-- **GIVEN** a staged tree that holds a PDF file
-- **WHEN** the body profiles the tree
-- **THEN** the body acquires one lease of `{ cpu: 2, memoryGb: 4 }`, and the readout of the file runs in the sandbox of that lease
-
-#### Scenario: The replay of a profile that started before the change
-
-- **GIVEN** a profile workflow that started before this requirement, with a DOCX input and no other container input
-- **WHEN** the workflow replays
-- **THEN** the body acquires the lease before the readouts, and the DOCX readout runs in the sandbox, as in its first run
-
-#### Scenario: A recovery skips the Parquet readout in the host
-
-- **GIVEN** a profile workflow with a Parquet input and a CSV table that stopped after it reached its header readouts
-- **WHEN** the workflow recovers
-- **THEN** the body does not read the Parquet file in the host, and its header carries the reason `readout skipped after a restart: acquire a sandbox to read this file`
-- **AND** the header of the CSV table carries the fields that the host read
-
-#### Scenario: A recovery after the readouts keeps the first message
-
-- **GIVEN** a profile workflow with a Parquet input that stopped after its header readouts ended
-- **WHEN** the workflow recovers
-- **THEN** the first message of the profiler is the same as in the first run, with the Parquet header that the first run read
-
-#### Scenario: A large input does not raise the size
-
-- **WHEN** the staged tree holds a 100 GB BAM file and an HDF5 file
-- **THEN** the body acquires `{ cpu: 2, memoryGb: 4 }`
-
-#### Scenario: The profiler agent uses the lease of the body
-
-- **GIVEN** a profile body that acquired its lease with the fixed size for an HDF5 readout
-- **WHEN** the profiler agent calls `execute_command`
-- **THEN** the command runs on the machine of that lease, and the agent did not call `acquire_sandbox`
-
-#### Scenario: The profiler agent acquires a sandbox for a command
-
-- **GIVEN** a profile body that acquired no lease
-- **WHEN** the profiler agent calls `execute_command`
-- **THEN** the call gives an error that tells the agent to call `acquire_sandbox`
-- **AND** after `acquire_sandbox`, the command runs on the lease of the profile
-
-#### Scenario: A failed profile releases its lease
-
-- **WHEN** the profile reaches `failed` after the body acquired its lease
-- **THEN** the body releases the lease, and the machine goes away
-
-### Requirement: Dataset domain and subtype are free-form classifications
-
-`ProfilerOutputSchema` SHALL classify the dataset with a free-form `domain`
-string and an optional free-form `subtype` string — not a fixed enum and not a
-separate omics-classification schema. The profiler SHALL set `domain` to the
-scientific domain appropriate to the data it profiled (e.g. `"transcriptomics"`,
-`"cheminformatics"`).
-
-#### Scenario: Chemical data is classified as cheminformatics
-
-- **WHEN** the profiler processes an SDF file of molecular structures
-- **THEN** it sets `domain: "cheminformatics"` and the file's `dataType` to `"molecular-structures"`
-
-#### Scenario: Any domain string validates
-
-- **WHEN** a profile sets `domain` to an arbitrary scientific-domain string
-- **THEN** `ProfilerOutputSchema` validation passes
-
-### Requirement: Profile outputs are indexed and snapshotted
-
-On success the body SHALL index the profile into the analysis vector store, and store a
-result snapshot in the `data_profile_status` ledger via `completeDataProfile`. The
-profiler's scratch scripts SHALL be confined to `runs/data-profile/profile`.
-
-The body MUST revoke the run authorization on each terminal path: success, no-op,
-failure, and a cancel. A pause is not a terminal path (see "The profile pauses in place").
-On a cancel, the body revokes and then passes the cancel through (see "A host stops the profile").
-`RunAuthorizer.revoke` is a notice (see the `host-hooks`
-capability). If `revoke` gives an `err`, the body MUST log the reason at the error
-level. The terminal outcome of the profile MUST NOT change.
-
-Indexing SHALL be tiered three ways. The body SHALL index one entry per group under
-`type: "input-group"`, one entry per dimension under `type: "input-dimension"`, and one
-entry per **annotated member** under the existing `type: "input"` — a member the agent
-wrote an individual annotation for is searchable by it; members without annotations are
-reachable through their group and the filesystem. The body SHALL NOT index every member:
-thousands of near-duplicate entries composed from the same group text add recall noise,
-not recall.
-
-Index entry text SHALL be composed deterministically from the group's submitted meaning
-and description, the dimension's observations, and the member's annotation. No index entry
-requires a model call. The index SHALL remain a pure projection, rebuildable from the tree
-and the persisted profile — so indexing SHALL REPLACE rather than merge: the entries the
-profile's own tiers hold are cleared before the rebuild, because an upsert keyed by entry
-id leaves a renamed group, a dropped dimension, and a de-annotated member searchable
-forever. The clearing SHALL be scoped to the tiers a profile writes; step outputs,
-summaries, and syntheses SHALL be untouched.
-
-Embedding and upsert SHALL be batched. The embedding and vector-store interfaces accept
-arrays, and issuing one request per entry makes indexing cost scale as a network round
-trip per entry.
-
-#### Scenario: Three tiers are written
-
-- **WHEN** the body indexes a resolved profile with groups, dimensions, and member annotations
-- **THEN** it SHALL write group entries, dimension entries, and one entry per annotated member
-- **AND** SHALL NOT write entries for unannotated members
-
-#### Scenario: A renamed group leaves no stale entry
-
-- **GIVEN** an indexed profile
-- **WHEN** the analysis is re-profiled and a group's name changes
-- **THEN** the index SHALL hold the new group's entry and not the old one
-- **AND** the step-output, summary, and synthesis entries SHALL remain
-
-#### Scenario: Existing input searches keep working
-
-- **WHEN** a consumer searches the vector store filtered to `type: "input"`
-- **THEN** it SHALL match the annotated members of a profile written under this requirement
-
-#### Scenario: Indexing does not scale as a round trip per entry
-
-- **WHEN** the body indexes the profile
-- **THEN** it SHALL issue batched embedding requests rather than one request per entry
-
-#### Scenario: Authorization revoked on failure
-
-- **WHEN** the body throws after the run is authorized
-- **THEN** it marks the profile failed and revokes the run authorization
-
-#### Scenario: A revoke failure does not change a completed profile
-
-- **GIVEN** a `RunAuthorizer` whose `revoke` gives an `err`
-- **WHEN** the body completes a profile
-- **THEN** the profile row stays `completed`, and the body emits `Profile complete` and no `failed` activity
-- **AND** the body logs the reason of the `err` at the error level
-
-### Requirement: The snapshot is the profiler's full output, not a summary of it
-
-`buildDataProfileResult` SHALL project the resolved profile into the persisted
-`DataProfileResult` **totally** — every field the agent reported and every fact resolution
-computed is carried through, not condensed. Concretely the snapshot SHALL carry:
-
-- the dataset-level classification (`summary`, `domain`, `subtype`, `organism` with
-  source and confidence, `tissue`, `cellType`, `condition`, `accessions`,
-  `experimentalDesign`);
-- the resolved `groups`: per group its meaning, role, category, description, derived
-  count, display pattern, slots (token class, cardinality, bounded value sample — never
-  full value enumerations), member annotations, and computed per-member companion
-  completeness;
-- the `dimensions` with their observations, reconciliation notes, and nesting relations;
-- the partition accounting (kept, per-group, `unclassified`, quarantined with reasons);
-- the operations recipe, keyed to scanner templates (see the data-profile-rerun spec);
-- the input signature and `profiledAt`.
-
-Computed facts and agent-authored caveats SHALL NOT mix: companion gaps, incomplete slot
-crossings, and reconciliation deltas live in structured fields the resolution writes;
-`caveats` is agent-authored only. `qualityAssessment.strengths` SHALL NOT be declared by
-the record type — nothing ever consumed it — and a legacy row carrying the key SHALL
-still render, the key ignored on read.
-
-The writer SHALL emit `groups` and `dimensions` only; it SHALL NOT write `kinds` or
-`axes`. Readers SHALL keep accepting legacy snapshots carrying `kinds`/`axes` — every
-legacy field a reader still renders remains optional on read, a snapshot carries the
-fields of its era, and a reader renders it rather than rejects it. A legacy field
-nothing reads any more is retired from the record type outright, its key ignored on
-rows that carry it. There SHALL be no schema version field: optionality is the
-compatibility mechanism, and a discriminator would be a second mechanism answering the
-same question.
-
-The snapshot SHALL NOT carry a record per input file. The workspace filesystem is the
-authoritative list of what exists; the snapshot carries structure and judgement.
-
-#### Scenario: The persisted record carries the resolved structure
-
-- **WHEN** the agent's operations resolve to groups over a tree with dimensions observed
-- **THEN** `data_profile_result` SHALL carry the groups with derived counts and slots, the dimensions with observations, the partition accounting, and the operations recipe
-
-#### Scenario: A legacy kinds-and-axes snapshot still reads
-
-- **WHEN** a consumer reads a snapshot written under the previous model, carrying `kinds` and `axes`
-- **THEN** it SHALL render the record, treating the absent new fields as not reported
-- **AND** no version field SHALL be consulted, because none exists
-
-#### Scenario: Strengths are gone from new rows and harmless in old ones
-
-- **WHEN** a new profile is persisted
-- **THEN** it SHALL NOT carry `qualityAssessment.strengths`, which the record type does not declare
-- **AND** a legacy row carrying the key SHALL still render, the key ignored on read
-
-#### Scenario: Computed facts are not caveats
-
-- **GIVEN** a group where resolution found members missing an expected companion
-- **WHEN** the snapshot is written
-- **THEN** the gap SHALL appear in the structured completeness field, not appended to the agent's caveats
-
-### Requirement: The profile is readable only through inspect_data_profile
-
-There SHALL be no data-profile file anywhere in the workspace — the profiler's scratch
-tree is deleted on completion, so the `cortex_analysis_state` row is the sole durable home
-of an analysis profile, and the `cortex_index_root_profiles` rows are the sole durable home of
-a source profile, one row for each source. The harness SHALL therefore expose an
-`inspect_data_profile` tool that reads the source rows of the sources of the view of the
-session when the view holds its project part and a row of those sources holds a
-completed result, and that reads the analysis row otherwise (a session of a source scope reads
-the row of its own source only), wired to the conversation agent and to **every** sandbox agent as
-always-on substrate (see the harness-sandbox-agents spec), and its description SHALL tell
-the agent that no profile file exists. With the source rows, the overview SHALL give one
-entry for each profiled source of the view, with its source id and its name, and the
-`groups` and `files` scopes SHALL take the `indexRootId` of one index root.
-
-The tool SHALL be bounded by construction: `scope: "overview"` (the default) returns the
-dataset-level facts and the partition accounting, `scope: "groups"` returns the groups
-with their slots and the dimensions with their observations, and `scope: "files"` pages
-the individually annotated member records (`page`, `pageSize`, default 20, max 100),
-always reporting the true `total` and `hasMore`.
-
-The tool SHALL distinguish the number of members annotated individually from the number
-of files in the dataset, and SHALL report both, directing the agent to `scope: "groups"`
-for structure and to the workspace listing tools for paths.
-
-For a legacy snapshot the `groups` scope SHALL serve the stored `kinds` and `axes`,
-labelled as authored under the previous model, rather than reporting the scope
-unavailable — the structure exists and an agent SHALL NOT be told the dataset has none.
-
-Every lifecycle state SHALL remain a data variant in the ok channel — `ready`, `stale`,
-`pending`, `failed`, `absent` — with the failed-state semantics unchanged: a failure is a
-past attempt, `failedAt` carries the recorded time or null, no underivable staleness
-verdict is exposed, and a surviving prior profile is served as `stale` rather than
-`failed`.
-
-Every `staleReason` SHALL be a fact the ledger row states outright — an attempt is in
-flight over a preserved prior result, or the most recent attempt failed over one.
-`tryRerun` / `tryRetry` preserve `data_profile_result` precisely so a prior profile
-stays servable, and reporting that is reporting the row.
-
-A changed input set SHALL NOT be among the reasons. The tool reads the ledger rows and holds
-no current input set, and re-profiling is invoked by the embedder that owns the input
-mutation (see the data-profile-rerun spec) — so a row still reading `completed` is a row
-nothing has superseded. Deriving a verdict here would re-decide, from strictly less
-information, a question already answered by the party that watched the change happen.
-
-#### Scenario: The groups scope returns the resolved structure
-
-- **GIVEN** a completed profile over a tree resolved into groups with dimensions
-- **WHEN** an agent calls `inspect_data_profile` with `scope: "groups"`
-- **THEN** it receives the groups with derived counts, display patterns, and slots, and the dimensions with their observations
-
-#### Scenario: A legacy snapshot's structure is served, labelled
-
-- **GIVEN** a snapshot written under the previous model
-- **WHEN** an agent calls `inspect_data_profile` with `scope: "groups"`
-- **THEN** it receives the stored kinds and axes, labelled as authored under the previous model
-
-#### Scenario: The overview carries the accounting
-
-- **WHEN** an agent calls `inspect_data_profile` on a completed profile
-- **THEN** the overview SHALL report the kept, unclassified, and quarantined counts alongside the classification
-
-#### Scenario: An annotated-member count does not masquerade as the dataset size
-
-- **GIVEN** a profile annotating 8 members out of thousands of files
-- **WHEN** an agent calls `inspect_data_profile`
-- **THEN** the result SHALL report both figures distinctly
-
-#### Scenario: A changed input set is not reported as stale
-
-- **GIVEN** a `completed` row whose seeded input set names files the stored profile never covered
-- **WHEN** an agent calls `inspect_data_profile`
-- **THEN** it receives `state: "ready"` and no `staleReason`
-
-#### Scenario: A re-profile in flight is reported as stale
-
-- **GIVEN** a row whose status moved to `running` while an earlier result is still stored on it
-- **WHEN** an agent calls `inspect_data_profile`
-- **THEN** it receives `state: "stale"` carrying the previous profile AND a `staleReason` naming the re-profile in flight
-
-#### Scenario: A surviving prior profile is served as stale, not failed
-
-- **GIVEN** a profile row whose latest attempt failed but which still carries an earlier result
-- **WHEN** an agent calls `inspect_data_profile`
-- **THEN** it receives `state: "stale"` with a `staleReason` naming the failed re-profile
-
-#### Scenario: The source rows win over the analysis row
-
-- **GIVEN** an analysis with a completed analysis profile, in a project with a completed profile of a source of the view
-- **WHEN** an agent calls `inspect_data_profile`
-- **THEN** it receives the source profiles of the sources of the view
-
-#### Scenario: Each source has its own overview
-
-- **GIVEN** a view with the completed profiles of `src1` and `src2`
-- **WHEN** an agent calls `inspect_data_profile` with `scope: "overview"`
-- **THEN** it receives one entry for `src1` and one for `src2`, each with its source id and its name
-
-#### Scenario: The groups of one source
-
-- **GIVEN** the same view
-- **WHEN** an agent calls `inspect_data_profile` with `scope: "groups"` and `indexRootId: "src2"`
-- **THEN** it receives the groups of `src2` only
-
-### Requirement: Grouping the dataset is the agent's judgement, not the scan's
-
-The groups and dimensions a profile carries SHALL be the agent's determination. The scan
-supplies observations — detected sets, slots with value samples, formats, headers,
-cross-set slot overlap (see the input-scan-manifest spec) — and the agent decides what
-constitutes a group, which slots evidence a dimension, and what each represents.
-
-The judgement SHALL be expressed exclusively through operations on the menu: `use` a
-detected set as a group, `split` a set by a slot or by an explicit value mapping, `merge`
-sets into one group, or `group` an explicit path list the scan left ungrouped. The agent
-SHALL NOT author path patterns; pattern text in the stored profile is display-only,
-derived from the scanner's templates.
-
-Each group SHALL state **what one member of the group represents** as a distinct field
-from the group's description — the grouping decision made explicit, unanswerable by
-restating an observation. Each group SHALL carry a role and a category drawn from the
-shipped vocabulary (see "The vocabulary ships as data"); the scanner MAY pre-suggest a
-category only where near-certain, and the agent confirms or overrides.
-
-The agent's groups SHALL NOT be constrained to correspond to detected sets: split, merge,
-and explicit path grouping exist because they do not.
-
-#### Scenario: Each group states what a member represents
-
-- **WHEN** the agent submits its operations
-- **THEN** every resulting group SHALL carry what one member represents, distinct from the group's description
-
-#### Scenario: A categorical slot is split by value mapping
-
-- **GIVEN** a detected set whose slot takes values the agent recognises as two different substrates
-- **WHEN** the agent submits a split of that set by a value mapping
-- **THEN** the body SHALL resolve two groups whose memberships are computed from the mapping
-
-#### Scenario: A pre-suggested category is the agent's to override
-
-- **GIVEN** a set the scanner pre-suggested as variant calls
-- **WHEN** the agent determines the files are something else
-- **THEN** it SHALL be able to submit the group under a different category
-
-### Requirement: The persisted profile's shape is a published contract
-
-The stored `data_profile_result` record's type SHALL be declared in the package's
-contracts surface, alongside the profile's run literal, and SHALL be importable without
-importing the ledger module. It covers the dataset classification, the groups with their
-slots and annotations, the dimensions with their observations, the partition accounting,
-the operations recipe, the input signature, and the coverage-era legacy fields.
-
-The contract SHALL state that compatibility is optionality: there is no parse at the read
-boundary, so a field added later is absent from older rows and a consumer SHALL render
-such a row rather than reject it. The contract SHALL carry the legacy `kinds`/`axes`
-fields as optional-on-read for the same reason.
-
-#### Scenario: A consumer interprets a stored profile without the ledger
-
-- **WHEN** a consumer imports the persisted profile's type
-- **THEN** it SHALL obtain it from the contracts surface
-- **AND** SHALL NOT need the module that reads or writes the ledger row
-
-#### Scenario: The ledger and the contract do not diverge
-
-- **WHEN** the ledger module names the persisted profile's type
-- **THEN** it SHALL be the same declaration the contracts surface publishes
-
 ### Requirement: The profiler's output is bounded by the menu, not by file count
 
-The submission schema SHALL bound every array the agent authors: the operation list is
-bounded by the menu's own bound, and member annotations carry a maximum length. The
-governing invariant SHALL be that no field an agent authors grows with the number of input
-files or entities — enumeration is the scan's job, membership is resolution's job, and the
-agent authors judgement.
-
-The bound is the enforcement, not the prompt: an over-long submission SHALL be a schema
-error the agent corrects, never a silent truncation.
+The submission schema SHALL bound each list that the agent writes: the notes, the members of a group, the paths, the values of a slot, and the variations. No field that an agent writes SHALL grow with the count of the input files. A submission past a bound SHALL be an error that the agent corrects, never a silent cut.
 
 #### Scenario: An over-long output is refused, not truncated
 
-- **WHEN** the agent submits more operations or annotations than the schema permits
-- **THEN** `submit_profile` SHALL reject the input as schema-invalid
-- **AND** the agent SHALL be able to retry within the bound
+- **WHEN** the agent submits more notes than the schema permits
+- **THEN** `submit_profile` rejects the input as invalid, and the agent can submit again
 
 #### Scenario: A large tree yields a small submission
 
-- **GIVEN** an analysis of thousands of input files forming a handful of detected sets
+- **GIVEN** a drive of thousands of files that form a handful of sets
 - **WHEN** the agent submits its profile
-- **THEN** the submission SHALL carry a handful of operations rather than per-file records
-
-### Requirement: Every kept file belongs to exactly one group
-
-Resolution SHALL enforce a partition over the kept files: every file the scan did not
-quarantine lands in exactly one group. Operations whose memberships overlap SHALL be a
-resolution error returned for repair, not resolved by precedence. Files no operation
-claims survive the repair round SHALL be swept into a visible `unclassified` group —
-membership is exhaustive by construction, and the sweep is reported, never silent.
-
-Past the last repair round there is no agent left to return an overlap to. A file still
-claimed by more than one operation SHALL then be removed from EVERY claimant and swept
-into `unclassified`, and the count and a bounded sample of such files SHALL be recorded in
-the accounting and in the monitoring event. It SHALL NOT be awarded to one claimant by
-precedence, and SHALL NOT be counted twice. The partition therefore holds at every round,
-whatever the submission: no kept file is claimed by two groups, and none is left out.
-
-The accounting SHALL be derived, never declared: kept equals the sum over groups
-including `unclassified`; quarantined files are accounted separately with their reasons.
-When the scan's walk stopped at its file ceiling, the accounting SHALL say so — every
-figure it carries is then a figure over part of the tree.
-
-The partition is what makes downstream consumption sound: a planner reading groups can
-trust that the groups are the dataset, an index built from groups reaches every kept
-file's group, and "how much did the profile cover" stops being a question — it is a
-census.
-
-#### Scenario: Overlapping operations are a repair, not a precedence
-
-- **WHEN** two submitted operations claim the same file
-- **THEN** resolution SHALL fail with an error naming the overlap
-- **AND** the body SHALL return it to the agent for the repair round
-
-#### Scenario: A still-contested file on the last round is swept, not awarded
-
-- **GIVEN** a repaired submission whose operations still claim the same file twice
-- **WHEN** resolution completes
-- **THEN** that file SHALL belong to `unclassified` and to neither claimant
-- **AND** the accounting SHALL report how many files were contested, with example paths
-
-#### Scenario: Unclaimed residue sweeps visibly
-
-- **GIVEN** a repaired submission that still claims none of a handful of files
-- **WHEN** resolution completes
-- **THEN** those files SHALL form the `unclassified` group, visible in the profile and its accounting
-
-#### Scenario: The accounting sums
-
-- **WHEN** a profile completes
-- **THEN** the kept-file count SHALL equal the sum of all group counts including `unclassified`
-- **AND** the quarantined count SHALL be reported separately
-
-### Requirement: Dimensions carry corroborating observations, never bare claims
-
-A dimension SHALL NOT exist without at least one observation, and an observation SHALL
-NOT exist without evidence. Observation kinds:
-
-- **Slot observation** — bound to a scanner slot; cardinality and values are computed,
-  not asserted. Slot bindings SHALL be the **only** way a group links to a dimension:
-  there is no freehand "group varies by X" field, so a per-subject dimension attached to
-  a group whose template has no such slot is unwritable. The binding SHALL be persisted
-  in terms that outlive the scan that made it — the addressed set's template plus the
-  slot's position within it — so it can be re-resolved and its numbers recomputed against
-  a later scan (see the data-profile-rerun spec).
-- **Column observation** — names the file and column the agent read; dataset-scoped by
-  construction.
-- **Document observation** — cites the metadata document or mapping file.
-
-Cross-source identity overlap SHALL be recorded only as a performed measurement —
-`checked: { matched, of }` — and the field SHALL be absent when no check was performed. A
-boolean claim of no-overlap is unrepresentable, because it asserts an exhaustive check
-that never happened. Two slots the SCAN itself linked as one identity SHALL NOT be
-compared this way: the scan already matched them member by member and counted the
-disagreements, while their recorded values differ textually wherever affix recovery
-stripped literal text from one side. Comparing them would persist a claim of total
-disjointness over a one-to-one correspondence. The scan's own link and its mismatch count
-SHALL be carried on the observation instead, and `checked` SHALL stay absent.
-
-There SHALL be no single canonical cardinality. Observations that disagree — metadata
-describing one count, files existing for another — both stand, and the reconciliation
-note carries the delta; renderers show the numbers side by side.
-
-Naming a slot SHALL NOT itself promote a dimension: technical single-set slots stay on
-the set, and the dataset-level dimension list is reserved for biological or cross-set
-variation. A value constant across the dataset is not a dimension; it belongs in the
-identity fields. Dimensions MAY declare a `nests under` relation, evidenced by path
-structure or a mapping file.
-
-#### Scenario: A dimension without evidence is unsubmittable
-
-- **WHEN** the agent submits a dimension carrying no observation
-- **THEN** `submit_profile` SHALL reject the submission as schema-invalid
-
-#### Scenario: Disagreement is carried, not resolved
-
-- **GIVEN** a metadata sheet describing more subjects than files exist for
-- **WHEN** the agent records both observations
-- **THEN** the profile SHALL carry both numbers and a reconciliation note with the delta
-- **AND** SHALL NOT carry a single resolved subject count
-
-#### Scenario: A scanner-linked pair is not measured as if it were two sources
-
-- **GIVEN** a set whose directory slot and stem slot the scan linked as one identity
-- **WHEN** a dimension observes both
-- **THEN** the profile SHALL carry the scan's link and its mismatch count
-- **AND** SHALL NOT carry a `checked` measurement over their recorded value sets
-
-#### Scenario: An unchecked overlap is absent, not false
-
-- **GIVEN** two observations of the same dimension whose value overlap was never measured
-- **WHEN** the profile is persisted
-- **THEN** the `checked` field SHALL be absent
-- **AND** SHALL NOT read as a claim that the sources disagree or agree
-
-#### Scenario: A group links to a dimension only through a slot
-
-- **WHEN** the agent attributes per-subject variation to a group
-- **THEN** the link SHALL be a binding to one of that group's slots
-- **AND** a group with no such slot SHALL be unlinkable to that dimension
-
-### Requirement: The vocabulary ships as data with the package
-
-The vocabulary SHALL ship as data in the package, versioned with the harness: the group
-roles and categories, the dimension categories with their anti-overlap notes and
-per-category default treatment (split-worthy vs dimension-only, governed by the substrate
-test), and the probe list. Prompt assembly and submit validation SHALL consume the same shipped data, so
-the vocabulary the agent is shown and the vocabulary the validator enforces cannot
-diverge. Hosts SHALL NOT extend the vocabulary.
-
-Category enums SHALL be closed with an `other` escape carrying a free label, so a dataset
-outside the catalogue is representable without diluting the catalogue. A dimension's scope
-is derived from its category and is never the agent's to assert — except under `other`,
-which is by definition outside the catalogue and has nothing to derive from: there the
-agent MAY declare the scope, defaulting to technical. Each completed profile SHALL emit one
-structured log event carrying the monitoring counters — `other` usage, unclassified size,
-contested files, probe not-founds, repair rounds — because those counters are how the
-catalogue's fit is measured against real use. **Every** completed profile emits one,
-including a profile that completed over an empty manifest or a wholly quarantined tree: a
-completion nobody counted is a completion the monitoring cannot see.
-
-#### Scenario: An unknown category is refused
-
-- **WHEN** the agent submits a group whose category is not in the shipped vocabulary and not `other`
-- **THEN** `submit_profile` SHALL reject the submission as schema-invalid
-
-#### Scenario: Prompt and validator read one source
-
-- **WHEN** the profiler prompt renders the category catalogue
-- **THEN** it SHALL render from the same shipped data the submit validation enforces
-
-#### Scenario: A profile emits its monitoring event
-
-- **WHEN** a profile completes
-- **THEN** one structured log event SHALL carry the `other`-usage, unclassified, contested, probe-not-found, and repair-round counters
-- **AND** it SHALL be emitted for a profile that completed with nothing to group as well
-
-### Requirement: The rendered orientation leads with structure, not prose
-
-The orientation rendered from the profile SHALL put the file census in its header —
-kept-file count, group count, unclassified count, quarantined count, and whether the scan
-covered the whole tree — where no clamp can remove it. Section order SHALL be identity,
-census, groups, dimensions, the individually annotated members, experimental design, then
-caveats.
-
-**Every** group SHALL render, one line each: its name, its member count, its format
-census, its category, and what one member represents. A group SHALL be elided only when
-one line apiece already exceeds the whole budget, and the count of groups that did not fit
-SHALL then be stated outright. The rendering SHALL NOT carry a fixed cap on how many groups
-it will show: the submission schema already bounds what an agent may author, so a cap here
-would discard resolved structure to make room for prose about it.
-
-Each group whose members vary SHALL be followed by a compact line naming its slots — where
-each slot sits, its token class, how many distinct values it takes, and those values inline
-while the slot is categorical enough for them to mean something. Slots are how an execution
-agent addresses an individual file, so they ride with the group rather than being left to a
-follow-up tool call.
-
-Dimensions SHALL render one line each with their observation cardinalities side by side and
-any nesting relation. The individually annotated members SHALL render as notable files —
-path and annotation — on a bounded count that states the true total.
-
-Prose SHALL render last and SHALL be the only thing a clamp may cut. Caveats SHALL be
-capped per item and as a share of the whole rendering. Structured lines are reserved
-first — header, groups with their slots, dimensions, notable files — and the design note
-and caveats take whatever budget remains.
-
-The section budgets SHALL compose rather than stack: sections are fitted in order against
-the budget that remains, a structured entry is dropped whole rather than cut mid-line, and
-whatever the budget removed SHALL be marked. A rendering that silently lost a section reads
-as a profile that never had one.
-
-#### Scenario: The census survives the clamp
-
-- **GIVEN** an orientation rendering clamped to its budget
-- **WHEN** a consumer reads it
-- **THEN** the census line SHALL be present regardless of what the clamp removed
-
-#### Scenario: Prose cannot crowd out structure
-
-- **GIVEN** a profile with many groups, a long design note, and long caveats
-- **WHEN** the orientation renders
-- **THEN** every group SHALL render on its own line, each followed by its slots
-- **AND** the caveats SHALL be capped per item and in total share
-- **AND** the design note and the caveats SHALL be the only sections a clamp cut
-
-#### Scenario: Slots ride with the group they belong to
-
-- **GIVEN** a group whose members vary at a directory slot and a filename slot
-- **WHEN** the orientation renders
-- **THEN** the line after that group SHALL name both slots with their token classes and distinct counts
-- **AND** a categorical slot's values SHALL appear inline
-
-#### Scenario: What the budget removed is marked
-
-- **GIVEN** a profile with more structure and prose than the budget holds
-- **WHEN** the orientation renders
-- **THEN** no rendered line SHALL be cut mid-word by the budget
-- **AND** the rendering SHALL carry a marker saying something was removed
-- **AND** an elided group tail SHALL state how many groups did not fit
+- **THEN** the submission carries a handful of notes
 
 ### Requirement: The profile run carries the farm-extension seam
 
@@ -776,14 +164,14 @@ settles its own row. Thus a refusal or a failed start after a claim shows on the
 
 ### Requirement: The data profiler delivers its result through submit_profile
 
-The body MUST run the `data-profiler` sandbox agent with a `submit_profile` tool. The agent's profiling result MUST arrive only through that tool. The body MUST NOT parse result JSON from the message text of the agent.
+The body MUST run the `data-profiler` agent with a `submit_profile` tool. The result of the agent MUST arrive only through that tool. The body MUST NOT read a result from the message text of the agent.
 
-The submission MUST carry menu operations, group annotations, and dimensions with their observations. Operations MUST address top-level menu identifiers only. Declared counts MUST NOT exist, because the resolution computes each count.
+The submission MUST carry the notes, the summary, the organism or null, and what varies. The profile takes no context of a user: a source of the organism MUST be a part of the data.
 
 #### Scenario: Membership is computed, not declared
 
-- **WHEN** the agent submits a `use` of a detected set
-- **THEN** the resolution computes the membership and the count of the group
+- **WHEN** the agent submits a group of a detected set
+- **THEN** the resolution computes the members and the count of the group
 - **AND** the submission schema carries no count field
 
 ### Requirement: submit_profile checks one submission and does not end the run
@@ -868,7 +256,7 @@ exists yet, thus the refusal does not pause (see the `work-pause` capability).
 
 The data-profile body MUST pause for each cause of the `work-pause` capability that a model request of the profiler gives. During the pause, the profile row MUST stay `running`, and after the resume, the body MUST send the request again.
 
-A refused spawn with the suspend flag MUST pause the lease workflow of the profile, under the work of the profile. The `acquire` of the body MUST continue to wait, and the profile row MUST stay `running`.
+A refused spawn with the suspend flag MUST pause the lease workflow of the profile, under the work of the profile. The `acquire_sandbox` call of the agent MUST continue to wait, and the profile row MUST stay `running`. A refused spawn with no suspend flag MUST reach the agent as the error of its call with the reason of the host, and it MUST NOT end the profile.
 
 The body MUST NOT mark the analysis for a pause, and it MUST NOT revoke the run authorization for a pause. A failure
 with no cause of a pause takes the failure path of the profile.
@@ -883,16 +271,21 @@ with no cause of a pause takes the failure path of the profile.
 #### Scenario: A refused spawn with a suspension pauses the profile
 
 - **GIVEN** a `resolveSandboxLabels` hook that gives an `err` with `suspend: true`
-- **WHEN** the body acquires the lease of the profile
+- **WHEN** the profiler agent calls `acquire_sandbox`
 - **THEN** no sandbox starts, and the lease workflow waits in `paused` under the profile with the reason of the host
-- **AND** the `acquire` of the body waits, and the profile row stays `running`
+- **AND** the call waits, and the profile row stays `running`
 
 #### Scenario: A failure without a suspension fails the profile
 
+- **GIVEN** a model request of the profiler agent that fails with an error that is no cause of a pause
+- **WHEN** the body gets the error
+- **THEN** the profile row reaches `failed`, and no pause starts
+
+#### Scenario: A refused sandbox does not end the profile
+
 - **GIVEN** a `resolveSandboxLabels` hook that gives an `err` with `suspend: false`
-- **WHEN** the body acquires the lease of the profile
-- **THEN** no sandbox starts, `acquire` gives `refused`, and the profile row reaches `failed` with the reason of the host
-- **AND** no pause starts
+- **WHEN** the profiler agent calls `acquire_sandbox`, and then submits a profile from the files that the host read
+- **THEN** the call gives the reason of the host, no sandbox and no pause starts, and the profile completes
 
 ### Requirement: A host stops the profile
 
@@ -946,3 +339,286 @@ The write MUST change only a row that is `running`. A clear of the profile MUST 
 - **GIVEN** a completed profile of `u1`
 - **WHEN** a rerun claims the profile, and the authorization refuses it
 - **THEN** the profile row holds a null `data_profile_user_id`
+
+### Requirement: A variation names where it shows
+
+A variation SHALL have a name and at least one place where it shows: a column of a file, or a varying position of a set. The harness SHALL compute the values and their count for each place. It SHALL read a column from one bounded prefix of the file, and it SHALL say when the values cover only that prefix. The header of a file, the values of its column, and the column names in the file index SHALL come from one reader of the table. A record that the prefix cuts SHALL give no value. A table with a record of another width than its header SHALL keep its column names and SHALL give no values.
+
+#### Scenario: A column of a sample sheet
+
+- **GIVEN** a CSV sheet with a column `treatment` that holds `LPS` and `vehicle`
+- **WHEN** the agent submits the variation `treatment` with that column
+- **THEN** the stored variation carries the two values, which the host read
+
+#### Scenario: A table with a record of another width
+
+- **GIVEN** a CSV file whose header has two names and one of whose records has three cells
+- **WHEN** the agent names a column of it
+- **THEN** the tool says that the host cannot read the file as a table, and the header of the file still gives the two names
+
+#### Scenario: A column that is not there
+
+- **WHEN** the agent names a column that the header of the table does not hold
+- **THEN** the tool gives an error that names the columns of the table, and it accepts nothing
+
+#### Scenario: A column in a file that the host cannot read
+
+- **WHEN** the agent names a column of an h5ad file
+- **THEN** the submission is accepted, and the stored place says that the host has no values
+
+#### Scenario: A position of a file name
+
+- **GIVEN** a set of 3,000 files over 1,000 subjects and 3 visits
+- **WHEN** the agent submits the variation `visit` with that slot
+- **THEN** the stored variation carries the count 3 and the values
+
+### Requirement: Each completed profile gives its counters
+
+Each completed profile SHALL emit one structured log event with the unclassified files, the contested files, the items of the kind `other`, and the repair rounds, also when it had nothing to group.
+
+#### Scenario: An empty input set
+
+- **WHEN** a profile completes with no input file
+- **THEN** one event with its counters goes to the log
+
+### Requirement: Only the agent of a profile starts a sandbox
+
+The body of a profile MUST NOT acquire a lease. The profiler agent starts with no sandbox, and it acquires the lease with `acquire_sandbox` when it needs a command that the host tools cannot do. The first message of the agent MUST say that no sandbox is held, and the size that the agent can acquire. The size of a profile MUST be `DATA_PROFILE_RESOURCES`, `{ cpu: 2, memoryGb: 4 }`, and it MUST NOT depend on the input bytes or on the size that the agent asks for. The lease key is the id of the profile workflow. The body MUST release the lease at the end of the profile, also after a failure.
+
+The body reads the header of one file of each set, of each single file up to a bound, and of each file that gave a header to the earlier profile, in the host. It reads them before a replay, because a file can change in place. A header that the host cannot read (an HDF5-family container, a PDF) MUST carry the reason, and it MUST tell the agent to acquire a sandbox for that file.
+
+The header readouts run in the body, not in a step. One step MUST record that they start, and one step MUST record their result. A recovery that finds the recorded result MUST use it. A recovery that finds only the recorded start MUST NOT run the Parquet readout in the host again, and the header of the Parquet file then carries the reason `readout skipped after a restart: acquire a sandbox to read this file`.
+
+#### Scenario: A profile of host-readable inputs leases no sandbox
+
+- **GIVEN** a staged tree of a CSV table, a text file, a VCF file, a BAM file, and a Parquet file
+- **WHEN** the body profiles the tree
+- **THEN** the body acquires no lease
+- **AND** the header of each of these files carries the fields that the host read
+- **AND** the first message of the profiler says that no sandbox is held
+
+#### Scenario: A profile with an HDF5 input leases no sandbox by itself
+
+- **GIVEN** a staged tree that holds an h5ad file and a CSV table
+- **WHEN** the body profiles the tree, and the agent submits with no command
+- **THEN** no lease was acquired
+- **AND** the header of the h5ad file says that the host cannot read it, and that a sandbox can
+
+#### Scenario: A recovery skips the Parquet readout in the host
+
+- **GIVEN** a profile workflow with a Parquet input and a CSV table that stopped during its header readouts, before their result was recorded
+- **WHEN** the workflow recovers
+- **THEN** the body does not read the Parquet file in the host, and its header carries the reason `readout skipped after a restart: acquire a sandbox to read this file`
+- **AND** the header of the CSV table carries the fields that the host read
+
+#### Scenario: A recovery after the readouts keeps the first message
+
+- **GIVEN** a profile workflow with a Parquet input that stopped after the result of its header readouts was recorded
+- **WHEN** the workflow recovers
+- **THEN** the first message of the profiler is the same as in the first run, with the Parquet header that the first run read
+
+#### Scenario: The profiler agent acquires a sandbox for a command
+
+- **WHEN** the profiler agent calls `execute_command` with no sandbox
+- **THEN** the call gives an error that tells the agent to call `acquire_sandbox`
+- **AND** after `acquire_sandbox`, the command runs on the lease of the profile
+
+#### Scenario: A failed profile releases its lease
+
+- **WHEN** the profile reaches `failed` after the agent acquired its lease
+- **THEN** the body releases the lease, and the machine goes away
+
+### Requirement: A completed profile is stored and indexed
+
+On success the body SHALL write the rows of the profile into the file index of the project, and store the result in the ledger of the profile. A text that the store refuses (a NUL, or a half of a surrogate pair after a cut) SHALL go from the stored text, and it SHALL NOT fail the write. The scratch of the profiler SHALL be confined to `runs/data-profile/profile`.
+
+The body MUST revoke the run authorization on each terminal path: success, no-op, failure, and a cancel. A pause is not a terminal path (see "The profile pauses in place"). On a cancel, the body revokes and then passes the cancel through (see "A host stops the profile"). `RunAuthorizer.revoke` is a notice (see the `host-hooks` capability). If `revoke` gives an `err`, the body MUST log the reason at the error level. The terminal outcome of the profile MUST NOT change.
+
+The body SHALL write one row for each group (`input-group`), one for each variation (`input-dimension`), and one for each file or dataset with a note (`input`). It SHALL NOT write a row for a member that has no note of its own. The text of a row SHALL come from the note and the facts, with no model call. The row of a variation SHALL name a column with the count of its values, and it SHALL NOT hold a cell of the file. Two rows SHALL NOT share a key. A write SHALL replace the rows that the earlier profile of the same owner wrote, and it SHALL touch no row of another writer. The embedding and the write SHALL go in batches.
+
+#### Scenario: One hit for many equal files
+
+- **GIVEN** a drive with 3,000 files of one pattern, and a table with a note
+- **WHEN** the body writes the rows of the profile
+- **THEN** the index holds one row for the group and one row for the table, and no row for a member of the group
+
+#### Scenario: A renamed group leaves no stale entry
+
+- **GIVEN** an indexed profile
+- **WHEN** the next profile gives a group another name
+- **THEN** the index holds the row of the new name and not the old one
+- **AND** the rows of step outputs, summaries, and syntheses remain
+
+#### Scenario: Authorization revoked on failure
+
+- **WHEN** the body throws after the run is authorized
+- **THEN** it marks the profile failed and revokes the run authorization
+
+#### Scenario: A revoke failure does not change a completed profile
+
+- **GIVEN** a `RunAuthorizer` whose `revoke` gives an `err`
+- **WHEN** the body completes a profile
+- **THEN** the profile row stays `completed`, and the body emits `Profile complete` and no `failed` activity
+- **AND** the body logs the reason of the `err` at the error level
+
+### Requirement: The stored profile keeps facts and notes apart
+
+The stored result SHALL carry each note and each fact, with no loss:
+
+- the items: each group, each file, and each dataset, with the facts of the host (the members, the files, the bytes, the formats, the varying positions, the missing companions, the header of one file) and the note of the agent, or none
+- the overview of the agent, or none: the summary, the organism with its source and confidence, and what varies with where it shows
+- the accounting of the files, the input signature, and the time
+
+A fact SHALL NOT be a part of a note, and a note SHALL NOT be a part of the facts. The members of a group SHALL be stored by template, by the position and the values of a slot, or by path, thus a later scan can find them again. The result SHALL carry no record for each input file.
+
+#### Scenario: The persisted record keeps facts and notes apart
+
+- **WHEN** a submission resolves to groups and files
+- **THEN** each stored item carries its computed facts and the submitted note
+- **AND** no count, size, or format in the record came from the agent
+
+#### Scenario: A companion gap is a fact
+
+- **GIVEN** a group where some members lack an expected index file
+- **WHEN** the record is written
+- **THEN** the gap is in the facts of the item, and in no note
+
+### Requirement: inspect_data_profile gives the profile in two scopes
+
+No data-profile file SHALL exist in the workspace. The harness SHALL expose `inspect_data_profile`, which reads the rows of the index roots of the view when one of them holds a completed result, and the row of the analysis otherwise. A session of an index root scope reads its own index root only. The conversation agent and each sandbox agent SHALL hold the tool, and its description SHALL say that no profile file exists.
+
+The tool SHALL be bounded. `scope: "overview"` (the default) gives the overview, the accounting, and the count of the items. `scope: "items"` gives a page of the items (`page`, `pageSize`, default 20, at most 100) with their facts and notes, and it states `total` and `hasMore`. Each path and each pattern SHALL be a path that the read tools take. With the index roots, the overview SHALL give one entry for each, with its id and its name, and `items` SHALL take the `indexRootId` of one.
+
+Each lifecycle state SHALL be a result and not an error: `ready`, `stale`, `pending`, `failed`, `absent`. A `failed` state SHALL carry the recorded time or null, and an earlier result SHALL be served as `stale`. A stale reason SHALL be a fact of the ledger row: an attempt that runs, or an attempt that failed, over an earlier result. A changed input set SHALL NOT be a reason, because the tool holds no current input set.
+
+#### Scenario: The items carry facts and notes
+
+- **GIVEN** a completed profile
+- **WHEN** an agent calls the tool with `scope: "items"`
+- **THEN** it gets each item with its path or pattern, its counts, its header, and its note
+
+#### Scenario: The count of items is not the size of the dataset
+
+- **GIVEN** a profile with 2 items over 3,001 files
+- **WHEN** an agent calls the tool
+- **THEN** the result gives both numbers
+
+#### Scenario: A changed input set is not reported as stale
+
+- **GIVEN** a `completed` row whose seeded input set names files that the stored profile never covered
+- **WHEN** an agent calls `inspect_data_profile`
+- **THEN** it receives `state: "ready"` and no `staleReason`
+
+#### Scenario: A re-profile in flight is reported as stale
+
+- **GIVEN** a row whose status moved to `running` while an earlier result is still stored on it
+- **WHEN** an agent calls `inspect_data_profile`
+- **THEN** it receives `state: "stale"` with the earlier profile and a `staleReason` that names the attempt
+
+#### Scenario: A surviving prior profile is served as stale, not failed
+
+- **GIVEN** a profile row whose latest attempt failed but which still carries an earlier result
+- **WHEN** an agent calls `inspect_data_profile`
+- **THEN** it receives `state: "stale"` with a `staleReason` that names the failed attempt
+
+#### Scenario: The source rows win over the analysis row
+
+- **GIVEN** an analysis with a completed analysis profile, in a project with a completed profile of an index root of the view
+- **WHEN** an agent calls `inspect_data_profile`
+- **THEN** it receives the profiles of the index roots of the view
+
+#### Scenario: The items of one index root
+
+- **GIVEN** a view with the completed profiles of `src1` and `src2`
+- **WHEN** an agent calls the tool with `scope: "items"` and `indexRootId: "src2"`
+- **THEN** it receives the items of `src2` only
+
+### Requirement: The agent decides the groups through the targets of its notes
+
+The scan SHALL give observations: the sets, the slots with values, the formats, the headers, and the overlap between sets. The agent SHALL decide what is one group, and it SHALL express the decision only through the targets of its notes (see the file-notes spec). Its groups SHALL NOT have to match the sets of the scan: a group can hold several sets, or a part of one set.
+
+#### Scenario: A set with two substrates becomes two groups
+
+- **GIVEN** a set whose slot takes values that the agent sees as two kinds of data
+- **WHEN** the agent submits a group for each value
+- **THEN** the profile holds two items, and the harness computed the members of each
+
+### Requirement: The shape of the stored profile is a strict contract
+
+The type of the stored result SHALL be declared in the contracts of the package, beside the run literal of the profile, and a consumer SHALL import it without the ledger module. A field that each writer sets SHALL be required in the type, and an absent value SHALL be `null` or an empty list. The type SHALL declare no field of an earlier shape. A change of the shape SHALL clear the stored results in the same release, thus each stored result has the shape of its release.
+
+#### Scenario: A consumer interprets a stored profile without the ledger
+
+- **WHEN** a consumer imports the type of the stored profile
+- **THEN** it gets it from the contracts, and it needs no module that reads the ledger row
+
+#### Scenario: A profile of the earlier shape
+
+- **GIVEN** a stored profile of the earlier shape
+- **WHEN** the harness of this release migrates the state
+- **THEN** the row holds no result, and the next trigger of the embedder profiles the files again
+
+### Requirement: Each kept file is covered one time
+
+The resolution SHALL cover each kept file one time: with a group, with a dataset, or with a note on the file itself. Two groups that hold one file SHALL be an error that goes back to the agent. A file that no note covers SHALL be an error too, except a file that the earlier profile left out when the agent describes only the new files. Such a file SHALL stay in the rest, also when the pattern of a kept group matches it, until a note on the file itself names it, and it SHALL NOT count as a file in two groups. The cost of a submission SHALL stay in proportion to the count of the files: a target that selects the same files again and again SHALL be an error. When the run ends with no accepted submission, the last submission with a valid form SHALL count, without its faults: a target that resolves to no file SHALL give no item, a variation with no place that resolves SHALL go, a file that is still in two groups SHALL leave both, and each file with no cover SHALL go into a visible rest with no note. A submission with an invalid form is no submission.
+
+The accounting SHALL be computed: the kept files are the sum of the files of the items that no group holds, with the rest. The quarantined files SHALL have their own count with reasons. When the scan stopped at its limit of files, the accounting SHALL say so.
+
+#### Scenario: An overlap goes back to the agent
+
+- **WHEN** two submitted groups hold the same file
+- **THEN** the tool gives an error that names the file, and it accepts nothing
+
+#### Scenario: A still-contested file on the last round is swept, not awarded
+
+- **GIVEN** a last submission whose groups still hold the same file twice
+- **WHEN** the resolution completes
+- **THEN** that file is in the rest and in neither group
+- **AND** the accounting gives how many files were contested, with example paths
+
+#### Scenario: A last submission with a wrong path
+
+- **GIVEN** a last submission with a good note and a note on a path that does not exist
+- **WHEN** the resolution completes
+- **THEN** the profile holds the item of the good note and no item of the other one, and it completes
+
+#### Scenario: Unclaimed files are visible
+
+- **GIVEN** a last submission that covers none of a handful of files
+- **WHEN** the resolution completes
+- **THEN** those files are in the rest, and the accounting counts them
+
+#### Scenario: The accounting sums
+
+- **WHEN** a profile completes
+- **THEN** the count of the kept files is the sum over the groups, the datasets, the files that no group holds, and the rest
+
+### Requirement: The orientation gives each item with its path and its note
+
+The orientation SHALL start with the summary, the organism, and the accounting: the kept files, the unclassified files, the quarantined files, and whether the scan covered the whole tree. No cut SHALL remove the accounting. Then it SHALL give each item, one line each: its path or its pattern, its count when it is more than one, its format, its kind, and its description. The columns of a table, the varying positions of a group, and the warning of a note SHALL follow the line of their item. Then it SHALL give what varies, with the values that the host found.
+
+The rendering SHALL stay in one bound. When the bound is short, the descriptions SHALL be cut before an item goes, an item SHALL go whole, and the text SHALL say how many items it left out.
+
+#### Scenario: Each item has a path that a step can open
+
+- **GIVEN** a profile of a count table, a sample sheet, and a group of files
+- **WHEN** the orientation renders
+- **THEN** it gives the full path of the table and of the sheet, and the pattern of the group
+
+#### Scenario: The accounting survives the cut
+
+- **GIVEN** an orientation that is cut to its bound
+- **WHEN** a consumer reads it
+- **THEN** the accounting is present
+
+#### Scenario: A warning rides with its item
+
+- **GIVEN** a note with a warning
+- **WHEN** the orientation renders
+- **THEN** the warning stands below the line of its item
+
+#### Scenario: What the bound removed is marked
+
+- **GIVEN** a profile with more items than the bound holds
+- **WHEN** the orientation renders
+- **THEN** the text states how many items it does not show
