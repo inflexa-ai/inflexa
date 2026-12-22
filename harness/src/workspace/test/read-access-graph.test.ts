@@ -22,7 +22,7 @@ const DIRECT_READERS: Readonly<Record<string, string>> = {
     "input-scan/enrich.ts": "the decoder script of the harness",
     "lib/host-workers.ts": "the entry of the heavy workers inside the executable of the host, which a child process needs as a file",
     "lib/svg-png.ts": "the picture library and its fonts, at the paths of the report assets",
-    "report-render/export-files.ts": "the fonts of the HTML file, at the paths of the report assets",
+    "report-render/export-files.ts": "the fonts and the scripts of the HTML file, at the paths of the report assets",
     "report-render/gallery/gallery.ts": "the fixed tables of the design gallery",
     "sandbox/cpu-files.ts": "the cgroup files of the host",
     "sandbox/farm.ts": "the lock file of a farm, at the path that the embedder gives",

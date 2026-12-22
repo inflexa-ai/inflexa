@@ -1,6 +1,6 @@
 import type { ReportView } from "@inflexa-ai/harness/contracts/report-view.js";
 
-/** The file formats of a report: one HTML file with no script, or one Word file. */
+/** The file formats of a report: one HTML file, or one Word file. */
 export type ReportFormat = "html" | "docx";
 
 /**

@@ -1,4 +1,4 @@
-/** The two files of a report, from its view alone: one HTML file with no script, and one Word file. Nothing stores a file. */
+/** The two files of a report, from its view alone: one HTML file and one Word file. Nothing stores a file. */
 
 import { readFile } from "node:fs/promises";
 
@@ -7,7 +7,7 @@ import { err, ok, type Result } from "neverthrow";
 import type { ReportView, ReportViewChart } from "../contracts/report-view.js";
 import { allWithConcurrency } from "../lib/async-utils.js";
 import { resolveReportAssetFromInstallation } from "./asset-lookup.js";
-import type { ResolveReportAsset } from "./assets.js";
+import { CHART_RUNTIME_ASSET, PAGE_SCRIPT_ASSET, type ResolveReportAsset } from "./assets.js";
 import { chartPng, chartSvg, PICTURE_SCALE } from "./block-picture.js";
 import { plottedPoints } from "./chart-export.js";
 import { CHART_EXPORT_SIZES, chartPageSize, exportSizeFor, SCATTER_CROWD_ROWS } from "./design.js";
@@ -30,13 +30,15 @@ const DRAWS_AT_ONCE = 2;
 
 export function createReportFiles(resolveAsset: ResolveReportAsset = resolveReportAssetFromInstallation): ReportFiles {
     const draw = createDrawSvg(resolveAsset);
-    let fontFaces: Promise<string> | undefined;
+    const fontFaces = once(() => pageFontFaces(resolveAsset));
+    const chartRuntime = once(() => readFile(resolveAsset(CHART_RUNTIME_ASSET.specifier), "utf8"));
+    const pageScript = once(() => readFile(resolveAsset(PAGE_SCRIPT_ASSET.specifier), "utf8"));
     return {
         async html(view) {
             const charts = await drawn(chartsOf(view), (chart) => pageImage(draw, chart));
             if (charts.isErr()) return err(charts.error);
-            fontFaces ??= pageFontFaces(resolveAsset);
-            return ok(renderReportPage(view, { charts: charts.value, fontFaces: await fontFaces }));
+            const scripts = await Promise.all(charts.value.size > 0 ? [chartRuntime(), pageScript()] : [pageScript()]);
+            return ok(renderReportPage(view, { charts: charts.value, fontFaces: await fontFaces(), scripts }));
         },
         async docx(view) {
             const charts = await drawn(chartsOf(view), (chart) => wordChart(draw, chart));
@@ -45,6 +47,18 @@ export function createReportFiles(resolveAsset: ResolveReportAsset = resolveRepo
             if (figures.isErr()) return err(figures.error);
             return ok(writeDocx(view, new Map([...charts.value, ...figures.value])));
         },
+    };
+}
+
+/** The value of the first load that succeeds. A failed load runs again at the next call. */
+function once<T>(load: () => Promise<T>): () => Promise<T> {
+    let loaded: Promise<T> | undefined;
+    return () => {
+        loaded ??= load().catch((cause: unknown) => {
+            loaded = undefined;
+            throw cause;
+        });
+        return loaded;
     };
 }
 

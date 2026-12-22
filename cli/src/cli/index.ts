@@ -1246,7 +1246,7 @@ export function buildProgram(): Command {
             .description("Write a report as one HTML file or one Word file (into its workspace folder by default)")
             .argument("<analysis>", "Analysis that holds the report, by id or name")
             .option("--report <id>", "The report session, when the analysis has more than one")
-            .option("--format <format>", "html (a page with no script) or docx (Word)", "html")
+            .option("--format <format>", "html (one page with live charts) or docx (Word)", "html")
             .option("--draft", "Export the last finished draft instead of the recorded version")
             .option("--output <file>", "Write to this file instead of the folder of the report session"),
         "instance",

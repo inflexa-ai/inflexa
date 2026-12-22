@@ -421,7 +421,7 @@ function boundForm(bound: number): string {
 }
 
 /** The finite number of one cell, or `null` when the cell is absent or holds no finite number. */
-function finiteValue(cell: string | number | undefined): number | null {
+export function finiteValue(cell: string | number | undefined): number | null {
     if (typeof cell === "number") {
         return Number.isFinite(cell) ? cell : null;
     }

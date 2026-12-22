@@ -441,6 +441,25 @@ img {
   font-family: var(--font-mono);
   text-align: right;
 }
+.report-sort {
+  padding: 0;
+  border: 0;
+  font: inherit;
+  text-align: inherit;
+  color: inherit;
+  background: none;
+  cursor: pointer;
+}
+.report-sort:hover,
+[aria-sort] .report-sort {
+  color: var(--color-primary-500);
+}
+[aria-sort="ascending"] .report-sort::after {
+  content: " ↑";
+}
+[aria-sort="descending"] .report-sort::after {
+  content: " ↓";
+}
 
 /* ── Figure and citation cards ────────────────────────── */
 .report-figure {
@@ -495,6 +514,16 @@ a.report-citation-source:hover {
 .report-chart-image {
   display: block;
   margin-inline: auto;
+}
+/* The live chart takes the place of the picture after it drew. A hidden tooltip keeps its last place, thus the clip
+   keeps it from the width of the page after the window narrows. */
+.report-chart-live {
+  width: 100%;
+  overflow: hidden;
+  margin-inline: auto;
+}
+.report-chart-drawn .report-chart-image {
+  display: none;
 }
 
 /* ── References appendix ──────────────────────────────── */
@@ -642,6 +671,13 @@ a.report-citation-source:hover {
 
 /* ── Print ────────────────────────────────────────────── */
 @media print {
+  /* The print shows the picture, at the full range of the chart and with no control. */
+  .report-chart-live {
+    display: none;
+  }
+  .report-chart-drawn .report-chart-image {
+    display: block;
+  }
   .report-table-scroll {
     max-height: none;
     overflow: visible;

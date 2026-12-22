@@ -26,6 +26,7 @@ const BROWSER_MODULES = [
     "report-render/chart-draw",
     "report-render/chart-export",
     "report-render/chart-renderers",
+    "report-render/chart-zoom",
     "report-render/design",
     "report-render/number-format",
     "report-render/references",
