@@ -4,6 +4,7 @@ import type { ContentSimilarity, DirectoryEntry } from "../clustering.js";
 import { buildTree, clusterChildren, computeSignatures } from "../clustering.js";
 import type { MemberFile } from "../set-types.js";
 import { basenameOf } from "../tokens.js";
+import { MAX_COMPARED_CLUSTERS } from "../tuning.js";
 import { presentAt, presentGet } from "../../lib/present.js";
 
 function member(path: string): MemberFile {
@@ -43,6 +44,16 @@ describe("clusterChildren", () => {
         expect(clusters).toHaveLength(2);
         expect(presentAt(clusters, 0).names).toHaveLength(8);
         expect(presentAt(clusters, 1).names).toEqual(["paperwork"]);
+    });
+
+    it("keeps each directory past the limit of the comparison, and still gathers the largest cluster", () => {
+        const word = (n: number): string => Array.from(n.toString(26), (digit) => String.fromCharCode(97 + parseInt(digit, 26))).join("");
+        const unlike = Array.from({ length: MAX_COMPARED_CLUSTERS + 50 }, (_, i) => `inputs/z${word(i)}z/q${word(i)}q.txt`);
+
+        const clusters = clusterChildren(childrenOf([...perSpecimenTree(8), ...unlike], "inputs"));
+
+        expect(clusters.reduce((sum, cluster) => sum + cluster.entries.length, 0)).toBe(8 + unlike.length);
+        expect(Math.max(...clusters.map((cluster) => cluster.names.length))).toBe(8);
     });
 
     it("keeps directories apart when neither their names nor their contents agree", () => {
