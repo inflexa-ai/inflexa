@@ -54,7 +54,7 @@ type ScanInputsOutput = {
 };
 
 const ScanInputsInputSchema = z.object({
-    path: z.string().min(1).describe("Directory to scan, relative to the analysis root (e.g. 'data/inputs' or 'data/inputs/vcf')."),
+    path: z.string().min(1).describe("Directory to scan: the `/project/...` path of a folder of the project, or a path relative to the analysis root."),
 });
 
 export function createScanInputsTool(deps: ScanInputsDeps): Tool<z.infer<typeof ScanInputsInputSchema>, ScanInputsOutput> {

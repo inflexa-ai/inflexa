@@ -490,7 +490,7 @@ export function buildAdHocPlan(
                 step_type: "analysis",
                 question: request,
                 constraints: [
-                    "Use the staged analysis inputs and persisted data profile; do not invent missing data.",
+                    "Use the files of the project and the persisted data profile; do not invent missing data.",
                     "Complete only this targeted request; do not expand it into a multi-step plan.",
                 ],
                 acceptance_criteria: [

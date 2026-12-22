@@ -479,7 +479,7 @@ export function renderWorkspace(frame: WorkspaceFrame): string {
         "Workspace",
         bullets([
             `Working directory (writable, your cwd): \`${frame.workingDir}\``,
-            `Analysis root (read-only): \`${analysisRoot}\` — inputs at \`${analysisRoot}/data/inputs/\`, prior runs at \`${analysisRoot}/runs/\`.`,
+            `Analysis root (read-only): \`${analysisRoot}\` — prior runs at \`${analysisRoot}/runs/\`.`,
         ]),
     );
 }

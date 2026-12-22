@@ -300,7 +300,7 @@ const readTableInput = z.object({
         .string()
         .min(1)
         .describe(
-            "Analysis-rooted path of the table, for example 'runs/<runId>/<stepId>/output/de_results.csv', or the `/project/...` path of a file of the project.",
+            "Analysis-rooted path of the table, for example 'runs/<runId>/<stepId>/work/de_results.csv', or the `/project/...` path of a file of the project.",
         ),
     entry: entryInput,
     columns: z.array(z.string()).min(1).optional().describe("Keep only these columns. Absent: each column."),
@@ -441,7 +441,9 @@ const readPdfInput = z.object({
     path: z
         .string()
         .min(1)
-        .describe("Analysis-rooted path of the PDF, for example 'data/inputs/<fileId>/paper.pdf', or the `/project/...` path of a file of the project."),
+        .describe(
+            "Path of the PDF: the `/project/...` path of a file of the project, or an analysis-rooted path, for example 'runs/<runId>/<stepId>/work/report.pdf'.",
+        ),
     entry: entryInput,
     firstPage: z.number().int().min(1).optional().describe("The first page to read, 1-based. Absent: 1."),
     lastPage: z
