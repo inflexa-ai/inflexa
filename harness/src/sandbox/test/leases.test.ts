@@ -1111,24 +1111,33 @@ describe("a crash in a method", () => {
 
     it("continues a release, and does not end the lease that the consumer requested in the meantime", async () => {
         const analysisId = rig.nextWorkflowId("an-");
-        const run = start(analysisId, (lease) => lease.acquire(SMALL));
-        await run.result;
-        const ended = presentAt(
-            [await leaseOf(run.caseId)].flatMap((lease) => lease ?? []),
-            0,
-        );
+        // The scheduled sweep releases each lease of an ended owner, thus the consumer stays until the last assertion.
+        const done = gate();
+        const run = start(analysisId, async (lease) => {
+            await lease.acquire(SMALL);
+            await done.opened;
+        });
+        try {
+            const first = await until(async () => {
+                const lease = await leaseOf(run.caseId);
+                return lease?.machine === undefined ? undefined : lease;
+            }, "the machine");
 
-        await crashIn(
-            "teardown",
-            "release",
-            ended.leaseId,
-            () => leases.releaseOwnedBy([run.caseId]),
-            () => requestAgain(ended),
-        );
+            await crashIn(
+                "teardown",
+                "release",
+                first.leaseId,
+                () => leases.releaseOwnedBy([run.caseId]),
+                () => requestAgain(first),
+            );
 
-        expect((await leaseOf(run.caseId))?.state).toBe("requested");
-        expect(backend.machines.size).toBe(0);
-        await leases.release(run.caseId);
+            expect((await leaseOf(run.caseId))?.state).toBe("requested");
+            expect(backend.machines.size).toBe(0);
+        } finally {
+            done.open();
+            await run.result;
+            await leases.release(run.caseId);
+        }
     }, 60_000);
 
     it("continues a tick, and the idle machine goes", async () => {
