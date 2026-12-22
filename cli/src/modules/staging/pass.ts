@@ -1208,7 +1208,9 @@ export async function runPass(
     try {
         const profile = await opts.records.profileStatus(sourceId);
         if (profile.isErr()) return storeFailed(profile.error);
-        if (prior.value === null || profile.value === null || (profile.value === "failed" && cause !== "chat_open")) {
+        // An upgrade of the harness can clear a profile, and then its row is `pending` while no file of the source changed.
+        const wanted = profile.value === null || profile.value === "pending" || (profile.value === "failed" && cause !== "chat_open");
+        if (prior.value === null || wanted) {
             const marked = ensureMarked(run);
             if (marked.isErr()) return err(marked.error);
             if (!marked.value) return ok({ kind: "gone" });

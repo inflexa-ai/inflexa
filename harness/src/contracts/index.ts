@@ -77,55 +77,27 @@ export type {
 export type { TokenUsageRollup } from "./usage.js";
 export { DATA_PROFILE_RUN_LITERAL } from "./data-profile.js";
 export type {
-    DataProfileAxis,
-    DataProfileChecked,
-    DataProfileCompanionCompleteness,
-    DataProfileCoverage,
-    DataProfileDimension,
-    DataProfileFile,
-    DataProfileGroup,
-    DataProfileGroupSlot,
+    DataProfileCompanions,
+    DataProfileFacts,
+    DataProfileHeader,
     DataProfileInputSignature,
-    DataProfileKind,
+    DataProfileItem,
     DataProfileLifecycleStatus,
-    DataProfileMemberAnnotation,
-    DataProfileObservation,
+    DataProfileMembers,
     DataProfileOrganism,
+    DataProfileOverview,
     DataProfilePartition,
-    DataProfileProbeReport,
-    DataProfileQualityAssessment,
     DataProfileQuarantine,
-    DataProfileRecipeStep,
     DataProfileResult,
+    DataProfileSlot,
     DataProfileSubjectSource,
+    DataProfileTarget,
+    DataProfileValues,
+    DataProfileVariation,
+    DataProfileVariationPlace,
 } from "./data-profile.js";
-export {
-    DIMENSION_CATEGORIES,
-    DIMENSION_CATEGORY_IDS,
-    DIMENSION_PROBE_IDS,
-    DIMENSION_PROBES,
-    GROUP_CATEGORIES,
-    GROUP_CATEGORY_IDS,
-    GROUP_ROLE_IDS,
-    GROUP_ROLES,
-    PROBE_OUTCOME_IDS,
-    dimensionCategoryEntry,
-    dimensionScope,
-    groupCategoryEntry,
-} from "./profile-vocabulary.js";
-export type {
-    DimensionCategory,
-    DimensionCategoryEntry,
-    DimensionProbe,
-    DimensionProbeEntry,
-    DimensionScope,
-    DimensionTreatment,
-    GroupCategory,
-    GroupCategoryEntry,
-    GroupRole,
-    GroupRoleEntry,
-    ProbeOutcome,
-} from "./profile-vocabulary.js";
+export { FILE_KINDS, FILE_KIND_IDS } from "./file-notes.js";
+export type { FileKind, FileNote, GroupMembers, NoteTarget } from "./file-notes.js";
 export type { TextPart, ToolCallPart, MessagePart, ChatMessage } from "./message.js";
 export { toChatFrame, applyChatFrame, checkChatPart, isKnownPartFrame } from "./chat-frame.js";
 export type { TurnTerminal, ApplyFrameResult, ChatPartCheck } from "./chat-frame.js";

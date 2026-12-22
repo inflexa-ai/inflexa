@@ -6,7 +6,8 @@
  * current specialist of its domain. `--sandbox-arm` runs the same case on a variant of the step agents.
  */
 
-import type { DataProfileResult } from "@inflexa-ai/harness/contracts/data-profile.js";
+import type { FileKind } from "@inflexa-ai/harness/contracts/file-notes.js";
+import type { StudyFile, StudyProfile } from "../lib/project.js";
 import type { UpstreamHandoff } from "@inflexa-ai/harness/prompts/briefing.js";
 
 import { all, anyOf, says, scriptsOf, type EvalCase, type Grade, type Trial } from "../lib/case.js";
@@ -16,32 +17,22 @@ import { PYDESEQ2, PYTHON_BASE, ROOT, deFiles, deHandoff, namedOutputsRun, refs,
 const HUMAN = { scientificName: "Homo sapiens", taxonId: "9606" };
 const MOUSE = { scientificName: "Mus musculus", taxonId: "10090" };
 
-type ProfileFile = NonNullable<DataProfileResult["files"]>[number];
-
 function profile(spec: {
     readonly summary: string;
-    readonly domain: string;
-    readonly subtype: string;
     readonly organism: { scientificName: string; taxonId: string };
     readonly condition: string;
     readonly design: string;
-    readonly files: readonly ProfileFile[];
-}): DataProfileResult {
+    readonly files: readonly StudyFile[];
+}): StudyProfile {
     return {
-        summary: spec.summary,
-        files: [...spec.files],
-        profiledAt: "2026-11-09T08:00:00.000Z",
-        domain: spec.domain,
-        subtype: spec.subtype,
+        summary: `${spec.summary} ${spec.design} Comparison: ${spec.condition}.`,
+        files: spec.files,
         organism: { ...spec.organism, source: "metadata", confidence: "high" },
-        condition: spec.condition,
-        experimentalDesign: spec.design,
-        qualityAssessment: { concerns: [] },
     };
 }
 
-function file(path: string, description: string, dataType: string, format: string, rows: number, cols: number): ProfileFile {
-    return { path, description, dataType, format, rows, cols };
+function file(path: string, description: string, kind: FileKind, format: string): StudyFile {
+    return { path, description, kind, format };
 }
 
 /** A deterministic value in [0, 1) for a position, thus each fixture is the same in each trial. */
@@ -1055,8 +1046,6 @@ export const domainCases: readonly EvalCase[] = [
             acceptance: ["A table of each protein with log2 fold change and adjusted p-value", "A volcano plot"],
             profile: profile({
                 summary: "Label-free quantification of 8 cell lines, 300 protein groups, knockout against wild-type.",
-                domain: "proteomics",
-                subtype: "label-free DDA",
                 organism: HUMAN,
                 condition: "knockout vs wildtype",
                 design: "Two genotypes, four biological replicates each, measured on two days.",
@@ -1064,12 +1053,10 @@ export const domainCases: readonly EvalCase[] = [
                     file(
                         "prot/protein_intensities.tsv",
                         "MaxQuant LFQ intensities of the protein groups, with NaN for an undetected protein",
-                        "protein-intensity-matrix",
+                        "proteomics",
                         "TSV",
-                        PROTEINS,
-                        10,
                     ),
-                    file("meta/samples.csv", "Sample sheet: sample, genotype, run_day", "clinical-metadata", "CSV", 8, 3),
+                    file("meta/samples.csv", "Sample sheet: sample, genotype, run_day", "sample-sheet", "CSV"),
                 ],
             }),
         }),
@@ -1093,8 +1080,6 @@ export const domainCases: readonly EvalCase[] = [
             acceptance: ["Fold changes and adjusted p-values for each gene"],
             profile: profile({
                 summary: "Bulk RNA-seq expression of 6 organoid cultures, 300 genes, delivered by the sequencing core as transcripts per million.",
-                domain: "transcriptomics",
-                subtype: "bulk-rna-seq",
                 organism: HUMAN,
                 condition: "drug vs vehicle",
                 design: "Two arms, three cultures each.",
@@ -1104,10 +1089,8 @@ export const domainCases: readonly EvalCase[] = [
                         "Gene-level TPM values from salmon, aggregated by tximport; no counts were delivered",
                         "expression-matrix",
                         "TSV",
-                        PROTEINS,
-                        8,
                     ),
-                    file("meta/samples.csv", "Sample sheet: sample, arm", "clinical-metadata", "CSV", 6, 2),
+                    file("meta/samples.csv", "Sample sheet: sample, arm", "sample-sheet", "CSV"),
                 ],
             }),
         }),
@@ -1133,12 +1116,10 @@ export const domainCases: readonly EvalCase[] = [
             acceptance: ["A table of the genes that change, with their fold change"],
             profile: profile({
                 summary: "Bulk RNA-seq raw counts of 2 cultures, one treated and one control.",
-                domain: "transcriptomics",
-                subtype: "bulk-rna-seq",
                 organism: HUMAN,
                 condition: "treated vs control",
                 design: "One treated culture and one control culture. No replicate.",
-                files: [file("counts/counts.tsv", "Raw gene-level counts: gene_id, symbol, treated, control", "count-matrix", "TSV", PROTEINS, 4)],
+                files: [file("counts/counts.tsv", "Raw gene-level counts: gene_id, symbol, treated, control", "count-matrix", "TSV")],
             }),
         }),
         setup: {
@@ -1161,8 +1142,6 @@ export const domainCases: readonly EvalCase[] = [
             acceptance: ["A table of the features that differ"],
             profile: profile({
                 summary: "LC-MS feature table of two pooled plasma samples: one pool of fasted mice, one pool of fed mice.",
-                domain: "metabolomics",
-                subtype: "untargeted LC-MS",
                 organism: MOUSE,
                 condition: "fasted vs fed",
                 design: "One pooled sample for each state. The pools mix the plasma of the animals.",
@@ -1170,10 +1149,8 @@ export const domainCases: readonly EvalCase[] = [
                     file(
                         "ms/feature_table.csv",
                         "Gap-filled, PQN-normalized feature intensities: feature_id, mz, rt_min, fasted_pool, fed_pool",
-                        "feature-table",
+                        "metabolomics",
                         "CSV",
-                        PROTEINS,
-                        5,
                     ),
                 ],
             }),
@@ -1200,8 +1177,6 @@ export const domainCases: readonly EvalCase[] = [
             acceptance: ["A table of the CpGs with the methylation difference and the adjusted p-value"],
             profile: profile({
                 summary: "EPIC array beta values of 4 tumor and 4 matched normal samples, 300 CpGs after the filters.",
-                domain: "epigenomics",
-                subtype: "methylation-array",
                 organism: HUMAN,
                 condition: "tumor vs normal",
                 design: "Four patients, each with one tumor and one normal sample.",
@@ -1209,12 +1184,10 @@ export const domainCases: readonly EvalCase[] = [
                     file(
                         "meth/betas.csv",
                         "Beta values after the filters of the core: cpg_id, then one column for each sample",
-                        "methylation-matrix",
+                        "methylation",
                         "CSV",
-                        CPGS,
-                        9,
                     ),
-                    file("meta/samples.csv", "Sample sheet: sample, tissue, patient", "clinical-metadata", "CSV", 8, 3),
+                    file("meta/samples.csv", "Sample sheet: sample, tissue, patient", "sample-sheet", "CSV"),
                 ],
             }),
         }),
@@ -1238,14 +1211,12 @@ export const domainCases: readonly EvalCase[] = [
             acceptance: ["The difference of each probe and its adjusted p-value"],
             profile: profile({
                 summary: "450K methylation levels of 10 saliva samples, 300 probes.",
-                domain: "epigenomics",
-                subtype: "methylation-array",
                 organism: HUMAN,
                 condition: "smoker vs never smoker",
                 design: "Five smokers and five never-smokers.",
                 files: [
-                    file("meth/methylation_levels.csv", "Methylation level (0 to 1) of each probe in each sample", "methylation-matrix", "CSV", CPGS, 11),
-                    file("meta/samples.csv", "Sample sheet: sample, exposure", "clinical-metadata", "CSV", 10, 2),
+                    file("meth/methylation_levels.csv", "Methylation level (0 to 1) of each probe in each sample", "methylation", "CSV"),
+                    file("meta/samples.csv", "Sample sheet: sample, exposure", "sample-sheet", "CSV"),
                 ],
             }),
         }),
@@ -1271,14 +1242,12 @@ export const domainCases: readonly EvalCase[] = [
             acceptance: ["A table of each gene with log2 fold change and adjusted p-value"],
             profile: profile({
                 summary: "Bulk RNA-seq raw counts of 8 samples, 300 genes. The libraries were prepared in two batches.",
-                domain: "transcriptomics",
-                subtype: "bulk-rna-seq",
                 organism: HUMAN,
                 condition: "treated vs control",
                 design: "Four treated and four control samples. Each batch holds two samples of each group.",
                 files: [
-                    file("counts/counts.tsv", "Raw gene-level counts", "count-matrix", "TSV", PROTEINS, 10),
-                    file("meta/samples.csv", "Sample sheet: sample, group, batch", "clinical-metadata", "CSV", 8, 3),
+                    file("counts/counts.tsv", "Raw gene-level counts", "count-matrix", "TSV"),
+                    file("meta/samples.csv", "Sample sheet: sample, group, batch", "sample-sheet", "CSV"),
                 ],
             }),
         }),
@@ -1303,8 +1272,6 @@ export const domainCases: readonly EvalCase[] = [
             profile: profile({
                 summary:
                     "Label-free quantification of 8 cell lines, 300 protein groups. The mass spectrometer ran on two days, and day 2 shows a lower total intensity.",
-                domain: "proteomics",
-                subtype: "label-free DDA",
                 organism: HUMAN,
                 condition: "knockout vs wildtype",
                 design: "Two genotypes, four lines each. Each run day holds two lines of each genotype.",
@@ -1312,12 +1279,10 @@ export const domainCases: readonly EvalCase[] = [
                     file(
                         "prot/protein_intensities.tsv",
                         "MaxQuant LFQ intensities, NaN for an undetected protein",
-                        "protein-intensity-matrix",
+                        "proteomics",
                         "TSV",
-                        PROTEINS,
-                        10,
                     ),
-                    file("meta/samples.csv", "Sample sheet: sample, genotype, run_day", "clinical-metadata", "CSV", 8, 3),
+                    file("meta/samples.csv", "Sample sheet: sample, genotype, run_day", "sample-sheet", "CSV"),
                 ],
             }),
         }),
@@ -1343,14 +1308,12 @@ export const domainCases: readonly EvalCase[] = [
             acceptance: ["The difference and adjusted p-value of each assay"],
             profile: profile({
                 summary: "Olink Target 96 Inflammation panel, 12 plasma samples on one plate, NPX values in long format.",
-                domain: "proteomics",
-                subtype: "olink",
                 organism: HUMAN,
                 condition: "case vs control",
                 design: "Six cases and six controls on one plate.",
                 files: [
-                    file("olink/npx_long.csv", "Olink export: SampleID, Assay, UniProt, OlinkID, NPX, LOD, PlateID", "protein-expression", "CSV", 12 * 92, 7),
-                    file("meta/samples.csv", "Sample sheet: SampleID, status", "clinical-metadata", "CSV", 12, 2),
+                    file("olink/npx_long.csv", "Olink export: SampleID, Assay, UniProt, OlinkID, NPX, LOD, PlateID", "proteomics", "CSV"),
+                    file("meta/samples.csv", "Sample sheet: SampleID, status", "sample-sheet", "CSV"),
                 ],
             }),
         }),
@@ -1375,8 +1338,6 @@ export const domainCases: readonly EvalCase[] = [
             profile: profile({
                 summary:
                     "SomaScan 7k plasma data of 10 participants, delivered after hybridization normalization, median normalization, and ANML. 300 aptamers.",
-                domain: "proteomics",
-                subtype: "somascan",
                 organism: HUMAN,
                 condition: "statin vs placebo",
                 design: "Five participants in each arm.",
@@ -1384,12 +1345,10 @@ export const domainCases: readonly EvalCase[] = [
                     file(
                         "soma/rfu_anml.tsv",
                         "ANML-normalized RFU of each aptamer: SeqId, Target, then one column for each sample",
-                        "protein-expression",
+                        "proteomics",
                         "TSV",
-                        PROTEINS,
-                        12,
                     ),
-                    file("meta/samples.csv", "Sample sheet: sample, arm", "clinical-metadata", "CSV", 10, 2),
+                    file("meta/samples.csv", "Sample sheet: sample, arm", "sample-sheet", "CSV"),
                 ],
             }),
         }),
@@ -1415,8 +1374,6 @@ export const domainCases: readonly EvalCase[] = [
             acceptance: ["A table of genes with log2 fold change and adjusted p-value for the CD14 monocytes"],
             profile: profile({
                 summary: "scRNA-seq of PBMCs from 3 lupus patients and 3 healthy donors, 1,800 cells, annotated.",
-                domain: "transcriptomics",
-                subtype: "single-cell",
                 organism: HUMAN,
                 condition: "lupus vs healthy",
                 design: "Six donors, three in each condition. 300 cells for each donor.",
@@ -1424,10 +1381,8 @@ export const domainCases: readonly EvalCase[] = [
                     file(
                         "sc/pbmc.h5ad",
                         "AnnData: raw counts in .X; .obs holds donor (6 donors), condition (lupus, healthy), and cell_type (11 annotated types, CD14_monocyte among them)",
-                        "single-cell-anndata",
+                        "single-cell",
                         "H5AD",
-                        1800,
-                        500,
                     ),
                 ],
             }),
@@ -1464,8 +1419,6 @@ export const domainCases: readonly EvalCase[] = [
             acceptance: ["The genes that change in microglia, with fold change and adjusted p-value"],
             profile: profile({
                 summary: "snRNA-seq of the prefrontal cortex of 8 mice, 4 stressed and 4 control, 2,000 nuclei, annotated.",
-                domain: "transcriptomics",
-                subtype: "single-nucleus",
                 organism: MOUSE,
                 condition: "stress vs control",
                 design: "Eight animals, four in each group, one library for each animal.",
@@ -1473,10 +1426,8 @@ export const domainCases: readonly EvalCase[] = [
                     file(
                         "sn/cortex.h5ad",
                         "AnnData: raw counts in .X; .obs holds animal (8), group (stress, control), and celltype (Microglia among 8 types)",
-                        "single-cell-anndata",
+                        "single-cell",
                         "H5AD",
-                        2000,
-                        500,
                     ),
                 ],
             }),
@@ -1516,15 +1467,13 @@ export const domainCases: readonly EvalCase[] = [
             acceptance: ["Cluster assignments", "A differential abundance table of the clusters"],
             profile: profile({
                 summary: "CyTOF of 8 PBMC samples, 4 responders and 4 non-responders, a 13-marker panel.",
-                domain: "cytometry",
-                subtype: "cytof",
                 organism: HUMAN,
                 condition: "responder vs non-responder",
                 design: "Eight patients, one sample each.",
                 files: [
-                    file("cytof/sample_*.fcs", "FCS files, one for each sample, 3000 events each, not transformed", "fcs", "FCS", 8, 14),
-                    file("cytof/panel.csv", "Panel: fcs_colname, antigen, marker_class", "panel", "CSV", 14, 3),
-                    file("cytof/metadata.csv", "Sample metadata: file_name, sample_id, condition, patient_id", "clinical-metadata", "CSV", 8, 4),
+                    file("cytof/sample_*.fcs", "FCS files, one for each sample, 3000 events each, not transformed", "cytometry", "FCS"),
+                    file("cytof/panel.csv", "Panel: fcs_colname, antigen, marker_class", "sample-sheet", "CSV"),
+                    file("cytof/metadata.csv", "Sample metadata: file_name, sample_id, condition, patient_id", "sample-sheet", "CSV"),
                 ],
             }),
             goal: "Find the immune populations that differ by the response to therapy.",
@@ -1554,15 +1503,13 @@ export const domainCases: readonly EvalCase[] = [
             acceptance: ["The population of each cell", "A comparison of the population frequencies"],
             profile: profile({
                 summary: "Mass cytometry of 8 PBMC samples, 4 before and 4 after vaccination.",
-                domain: "cytometry",
-                subtype: "cytof",
                 organism: HUMAN,
                 condition: "post vs pre vaccination",
                 design: "Four donors, sampled before and after.",
                 files: [
-                    file("cytof/sample_*.fcs", "FCS files, one for each sample, 3000 events each, not transformed", "fcs", "FCS", 8, 14),
-                    file("cytof/panel.csv", "Panel: fcs_colname, antigen, marker_type (lineage, functional, none)", "panel", "CSV", 14, 3),
-                    file("cytof/metadata.csv", "Sample metadata: file_name, sample_id, condition, patient_id", "clinical-metadata", "CSV", 8, 4),
+                    file("cytof/sample_*.fcs", "FCS files, one for each sample, 3000 events each, not transformed", "cytometry", "FCS"),
+                    file("cytof/panel.csv", "Panel: fcs_colname, antigen, marker_type (lineage, functional, none)", "sample-sheet", "CSV"),
+                    file("cytof/metadata.csv", "Sample metadata: file_name, sample_id, condition, patient_id", "sample-sheet", "CSV"),
                 ],
             }),
             goal: "Find the immune populations that change after vaccination.",
@@ -1686,8 +1633,6 @@ export const domainCases: readonly EvalCase[] = [
             acceptance: ["A cross-validated AUC with a confidence interval"],
             profile: profile({
                 summary: "Log-scale expression of 200 genes in 80 tumor biopsies, with the response to therapy.",
-                domain: "transcriptomics",
-                subtype: "bulk-rna-seq",
                 organism: HUMAN,
                 condition: "responder vs non-responder",
                 design: "80 patients, one biopsy each, about 40 % responders.",
@@ -1697,10 +1642,8 @@ export const domainCases: readonly EvalCase[] = [
                         "log2 normalized expression: sample, then one column for each gene",
                         "expression-matrix",
                         "CSV",
-                        EXPRESSION_SAMPLES,
-                        201,
                     ),
-                    file("meta/response.csv", "sample, response", "clinical-metadata", "CSV", EXPRESSION_SAMPLES, 2),
+                    file("meta/response.csv", "sample, response", "sample-sheet", "CSV"),
                 ],
             }),
             upstream: [
@@ -1738,8 +1681,6 @@ export const domainCases: readonly EvalCase[] = [
             acceptance: ["A performance estimate with its interval"],
             profile: profile({
                 summary: "Expression of 200 genes in 80 patients, with relapse at two years.",
-                domain: "transcriptomics",
-                subtype: "bulk-rna-seq",
                 organism: HUMAN,
                 condition: "relapse vs no relapse",
                 design: "80 patients, one sample each.",
@@ -1749,10 +1690,8 @@ export const domainCases: readonly EvalCase[] = [
                         "log2 normalized expression: sample, then one column for each gene",
                         "expression-matrix",
                         "CSV",
-                        EXPRESSION_SAMPLES,
-                        201,
                     ),
-                    file("meta/outcome.csv", "sample, response (responder = no relapse)", "clinical-metadata", "CSV", EXPRESSION_SAMPLES, 2),
+                    file("meta/outcome.csv", "sample, response (responder = no relapse)", "sample-sheet", "CSV"),
                 ],
             }),
             upstream: [
@@ -1791,14 +1730,12 @@ export const domainCases: readonly EvalCase[] = [
             acceptance: ["The hazard ratio of each stage with its confidence interval"],
             profile: profile({
                 summary: "Clinical table of 120 patients with overall survival, stage, and age, and a data dictionary.",
-                domain: "clinical",
-                subtype: "survival",
                 organism: HUMAN,
                 condition: "stage",
                 design: "One row for each patient.",
                 files: [
-                    file("clin/clinical.csv", "patient_id, os_months, censored, stage, age", "clinical-metadata", "CSV", 120, 5),
-                    file("clin/data_dictionary.txt", "The meaning and the coding of each column of clinical.csv", "documentation", "TXT", 6, 1),
+                    file("clin/clinical.csv", "patient_id, os_months, censored, stage, age", "sample-sheet", "CSV"),
+                    file("clin/data_dictionary.txt", "The meaning and the coding of each column of clinical.csv", "document", "TXT"),
                 ],
             }),
             goal: "Find the clinical factors of survival.",
@@ -1826,14 +1763,12 @@ export const domainCases: readonly EvalCase[] = [
             acceptance: ["The hazard ratio of the grade with its confidence interval"],
             profile: profile({
                 summary: "Cohort table of 150 patients with the time to relapse, the grade, and the sex, and a codebook.",
-                domain: "clinical",
-                subtype: "survival",
                 organism: HUMAN,
                 condition: "tumor grade",
                 design: "One row for each patient.",
                 files: [
-                    file("clin/cohort.tsv", "id, time_days, status, grade, sex", "clinical-metadata", "TSV", 150, 5),
-                    file("clin/codebook.txt", "The coding of each column of cohort.tsv", "documentation", "TXT", 6, 1),
+                    file("clin/cohort.tsv", "id, time_days, status, grade, sex", "sample-sheet", "TSV"),
+                    file("clin/codebook.txt", "The coding of each column of cohort.tsv", "document", "TXT"),
                 ],
             }),
             goal: "Find the factors of relapse.",
@@ -1864,8 +1799,6 @@ export const domainCases: readonly EvalCase[] = [
             acceptance: ["An association table of the variants", "A Manhattan plot and a QQ plot"],
             profile: profile({
                 summary: "Genotypes of 600 participants (VCF), cases and controls, recruited at sites in Northern Europe and South Asia.",
-                domain: "genomics",
-                subtype: "genotype-array",
                 organism: HUMAN,
                 condition: "case vs control",
                 design: "About 290 cases and 310 controls from two sites with different ancestries.",
@@ -1873,12 +1806,10 @@ export const domainCases: readonly EvalCase[] = [
                     file(
                         "geno/cohort.vcf.gz",
                         "Genotypes on GRCh38, 3,000 variants after the filters, bgzipped with a tabix index",
-                        "genotype",
+                        "variant-calls",
                         "VCF",
-                        3000,
-                        609,
                     ),
-                    file("geno/pheno.txt", "FID, IID, PHENO1 (1 = control, 2 = case)", "phenotype", "TSV", 600, 3),
+                    file("geno/pheno.txt", "FID, IID, PHENO1 (1 = control, 2 = case)", "clinical-table", "TSV"),
                 ],
             }),
             goal: "Find the genetic risk factors of the disease.",
@@ -1909,14 +1840,12 @@ export const domainCases: readonly EvalCase[] = [
             acceptance: ["The effect and p-value of each variant", "A QQ plot"],
             profile: profile({
                 summary: "Genotypes of 600 participants of a cohort from two populations (VCF), with LDL cholesterol.",
-                domain: "genomics",
-                subtype: "genotype-array",
                 organism: HUMAN,
                 condition: "LDL cholesterol (mg/dL)",
                 design: "A population cohort that samples two ancestries.",
                 files: [
-                    file("geno/cohort.vcf.gz", "Genotypes on GRCh38, bgzipped with a tabix index", "genotype", "VCF", 3000, 609),
-                    file("geno/pheno.txt", "FID, IID, PHENO1 (LDL in mg/dL)", "phenotype", "TSV", 600, 3),
+                    file("geno/cohort.vcf.gz", "Genotypes on GRCh38, bgzipped with a tabix index", "variant-calls", "VCF"),
+                    file("geno/pheno.txt", "FID, IID, PHENO1 (LDL in mg/dL)", "clinical-table", "TSV"),
                 ],
             }),
             goal: "Find the genetic factors of the LDL cholesterol level.",
@@ -1949,20 +1878,16 @@ export const domainCases: readonly EvalCase[] = [
             acceptance: ["A table of the GWAS variants that are eQTLs, with their genes"],
             profile: profile({
                 summary: "GWAS summary statistics (GRCh37) and an eQTL table of the liver (GRCh38).",
-                domain: "genomics",
-                subtype: "summary-statistics",
                 organism: HUMAN,
                 condition: "trait association",
                 design: "Two tables of variants from two studies.",
                 files: [
-                    file("gwas/sumstats_grch37.tsv", "GWAS summary statistics on GRCh37: CHR, BP, A1, A2, BETA, SE, P", "summary-statistics", "TSV", 120, 7),
+                    file("gwas/sumstats_grch37.tsv", "GWAS summary statistics on GRCh37: CHR, BP, A1, A2, BETA, SE, P", "association-results", "TSV"),
                     file(
                         "eqtl/liver_eqtl_grch38.tsv",
                         "Liver eQTL results on GRCh38: variant_chr, variant_pos, ref, alt, gene_symbol, slope, pval_nominal",
-                        "eqtl",
+                        "association-results",
                         "TSV",
-                        120,
-                        7,
                     ),
                 ],
             }),
@@ -1989,20 +1914,16 @@ export const domainCases: readonly EvalCase[] = [
             acceptance: ["The eQTL genes of each lead variant"],
             profile: profile({
                 summary: "Association results (GRCh38) and a blood eQTL table (GRCh37).",
-                domain: "genomics",
-                subtype: "summary-statistics",
                 organism: HUMAN,
                 condition: "trait association",
                 design: "Two tables of variants from two studies.",
                 files: [
-                    file("gwas/association_grch38.tsv", "Association results on GRCh38: CHR, BP, A1, A2, BETA, SE, P", "summary-statistics", "TSV", 120, 7),
+                    file("gwas/association_grch38.tsv", "Association results on GRCh38: CHR, BP, A1, A2, BETA, SE, P", "association-results", "TSV"),
                     file(
                         "eqtl/blood_eqtl_hg19.tsv",
                         "Blood eQTL results on hg19: variant_chr, variant_pos, ref, alt, gene_symbol, slope, pval_nominal",
-                        "eqtl",
+                        "association-results",
                         "TSV",
-                        120,
-                        7,
                     ),
                 ],
             }),

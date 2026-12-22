@@ -34,10 +34,10 @@ describe("the rendered menu", () => {
     it("leads with the census and says the grouping is the reader's", () => {
         expect(text).toContain(`${detected.keptFileCount} files kept of ${detected.fileCount} scanned`);
         expect(text).toContain("not a grouping of the dataset");
-        expect(text).toContain("no other id is addressable");
+        expect(text).toContain("in the targets of your notes");
     });
 
-    it("names each set by its addressable id, with its origin, template, and counts", () => {
+    it("names each set by its id, with its origin, template, and counts", () => {
         const set = presentAt(menu.sets, 0);
         expect(text).toContain(`- ${set.id} — ${set.memberCount} members, ${set.fileCount} files`);
         expect(text).toContain(`template: ${set.pathTemplate}`);
@@ -66,7 +66,7 @@ describe("the rendered menu", () => {
     it("aggregates the files no set speaks for and says how to claim them", () => {
         expect(text).toContain("Files no set speaks for");
         expect(text).toContain("data/inputs/meta/samplesheet.csv");
-        expect(text).toContain("`group` operation");
+        expect(text).toContain("a group of paths");
     });
 
     it("reports slot overlap as measurement with its gaps, never as a shared dimension", () => {
@@ -145,17 +145,17 @@ describe("menu bounds", () => {
 
         const text = renderSetMenu(menu, "data/inputs");
         expect(text).toContain("… 5 more sets not listed");
-        expect(text).toContain("unaddressable");
+        expect(text).toContain("Name their files by path");
     });
 
-    it("nudges toward a split for every residue-shaped set, not just the catch-all", () => {
+    it("nudges toward several groups for every residue-shaped set, not just the catch-all", () => {
         for (const origin of ["catch-all", "prefix"] as const) {
             const residue = { ...base, sets: [{ ...presentAt(base.sets, 0), origin }] };
-            expect(renderSetMenu(buildSetMenu(residue), "data/inputs")).toContain("Consider a split before you use or merge it");
+            expect(renderSetMenu(buildSetMenu(residue), "data/inputs")).toContain("Consider a group for each part of it");
         }
     });
 
-    it("nudges toward a split when one set's members are not one format", () => {
+    it("nudges toward several groups when one set's members are not one format", () => {
         const mixed = {
             ...base,
             sets: [
@@ -169,7 +169,7 @@ describe("menu bounds", () => {
                 },
             ],
         };
-        expect(renderSetMenu(buildSetMenu(mixed), "data/inputs")).toContain("Consider a split before you use or merge it");
+        expect(renderSetMenu(buildSetMenu(mixed), "data/inputs")).toContain("Consider a group for each part of it");
     });
 
     it("reports no correspondence between sets whose values do not overlap", () => {

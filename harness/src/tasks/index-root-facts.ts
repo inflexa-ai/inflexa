@@ -2,39 +2,37 @@
  * The free facts of an index root (index-root-data-profile spec): the scan of its staged files, their groups, and the
  * headers that the host reads, written as the profile of the index root with no model and no sandbox.
  *
- * Each described group of the earlier profile that still matches keeps its description. Each other group has
- * `described: false`. No recipe step names such a group, thus the absorb of the next profile gives its files as new,
- * and the model describes them.
+ * Each item of the earlier profile that has a note and that still matches keeps its note. Each other item has no note, and
+ * the replay of the next profile gives its files as new, thus the model describes them.
  */
 
 import { err, ok, ResultAsync, type Result } from "neverthrow";
 
 import type { AgentSession, AuthContext, Identity } from "../auth/types.js";
-import type { DataProfileGroup, DataProfileInputSignature, DataProfileRecipeStep, DataProfileResult } from "../contracts/data-profile.js";
+import type { DataProfileInputSignature, DataProfileItem, DataProfileResult } from "../contracts/data-profile.js";
+import type { GroupMembers } from "../contracts/file-notes.js";
 import { detectSets } from "../input-scan/detect-sets.js";
 import { readHeaders } from "../input-scan/enrich.js";
 import { buildSetMenu, type SetMenu } from "../input-scan/menu.js";
-import { MAX_LEFTOVER_READOUTS, readoutTargets } from "../input-scan/readout-budget.js";
+import { MAX_LEFTOVER_READOUTS } from "../input-scan/readout-budget.js";
 import { scanInputTree } from "../input-scan/scan.js";
 import type { DetectedSets } from "../input-scan/set-types.js";
-import type { HeaderReadout } from "../input-scan/types.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Connectable, DbError } from "../lib/db-result.js";
 import type { GateRefusal } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
-import type { GroupAnnotationInput, MenuOperationInput } from "../schemas/data-profile-schemas.js";
+import { MAX_STORED_PATHS, scanMembers, UNCLASSIFIED_ID, type NotedTarget } from "../notes/note-targets.js";
 import type { Querier } from "../state/db.js";
 import { summarizeIndexRootFiles } from "../state/index-root-files.js";
 import { completeEmptyIndexRootProfile, readIndexRootProfiles, updateIndexRootFacts, type IndexRootProfile } from "../state/index-root-profiles.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import type { ResolveProjectView } from "../workspace/project-view.js";
 import { PROJECT_ROOT } from "../workspace/read-access.js";
-import { absorbDescribed, type DescribedPart } from "./data-profile-absorb.js";
-import { resolveProfileSubmission } from "./data-profile-resolve.js";
+import { absorbDescribed, replayReadoutTargets, type DescribedPart } from "./data-profile-absorb.js";
+import { resolveProfile } from "./data-profile-resolve.js";
 import { DATA_PROFILE_AGENT_ID } from "./data-profile.js";
 import { heldIndexRoot } from "./index-root-profile.js";
-
-const NO_DESCRIPTION_SUMMARY = "The files of this folder have no description yet. The groups give their paths, sizes, formats, and headers.";
+import { namedColumns, readColumns, type ColumnReads } from "./profile-columns.js";
 
 export type IndexRootFactsDeps = {
     readonly logger?: Logger;
@@ -52,8 +50,8 @@ export type IndexRootFactsParams = {
 
 /**
  * What a refresh did:
- * - `updated`: the profile holds the facts of the files, and `undescribed` of its groups wait for a model.
- * - `running`: a profile runs, and the refresh changed nothing. The embedder refreshes again after it.
+ * - `updated`: the profile holds the facts of the files, and `undescribed` of its items wait for a model.
+ * - `running`: a profile runs or ended during the refresh, and the refresh changed nothing. The embedder refreshes again after it.
  * - `empty`: the index root has no staged file.
  */
 export type IndexRootFacts = { readonly kind: "updated"; readonly undescribed: number } | { readonly kind: "running" } | { readonly kind: "empty" };
@@ -66,100 +64,76 @@ export type IndexRootFactsRefusal =
 
 /**
  * True when a profile with a model gives this index root more than its row holds: it has no row, its last profile
- * failed, or a group has no description. A row that runs needs nothing.
+ * failed, or an item has no note. A row that runs needs nothing.
  */
 export function indexRootNeedsProfile(row: Pick<IndexRootProfile, "status" | "result"> | undefined): boolean {
     if (row === undefined || row.status === "pending" || row.status === "failed") return true;
-    return row.status === "completed" && undescribedGroups(row.result) > 0;
+    return row.status === "completed" && undescribedItems(row.result) > 0;
 }
 
-function undescribedGroups(result: DataProfileResult | null): number {
-    return (result?.groups ?? []).filter((group) => group.described === false).length;
+/** The items that no agent described. The rest of an earlier profile is not one of them: the agent left it out. */
+function undescribedItems(result: DataProfileResult | null): number {
+    return (result?.items ?? []).filter((item) => item.note === null && item.target.kind !== "unclassified").length;
 }
 
-type Scanned = { readonly detected: DetectedSets; readonly menu: SetMenu };
+type Scanned = { readonly detected: DetectedSets; readonly menu: SetMenu; readonly columns: ColumnReads };
 
-/** The kept files of the scan that no described group holds and no earlier profile left out on purpose. */
+/** The kept files of the scan that no stored note covers, and that no earlier profile left out. */
 function freshPaths({ detected }: Scanned, described: DescribedPart | null): Set<string> {
-    const fresh = new Set<string>();
-    for (const set of detected.sets) for (const member of set.members) fresh.add(member.path);
-    for (const member of detected.leftoverMembers) fresh.add(member.path);
-    for (const group of described?.resolution.groups ?? []) if (group.unclassified !== true) for (const path of group.memberPaths) fresh.delete(path);
-    for (const path of described?.swept ?? []) fresh.delete(path);
+    const fresh = new Set(scanMembers(detected).keys());
+    for (const path of described?.leftOut ?? []) fresh.delete(path);
+    for (const [id, paths] of described?.resolution.memberPaths ?? []) if (id !== UNCLASSIFIED_ID) for (const path of paths) fresh.delete(path);
     return fresh;
 }
 
-function undescribed(name: string): GroupAnnotationInput {
-    return {
-        name,
-        memberRepresents: "a file with no description yet",
-        description: "No description yet. The facts of this group come from a scan of its files.",
-        role: "data",
-        category: "other",
-        categoryLabel: "not described",
-    };
-}
-
-/** One operation for each listed set with a fresh member, and one for each of the first leftovers. The rest stays unclassified. */
-function factOperations({ detected, menu }: Scanned, fresh: ReadonlySet<string>, nameOf: (path: string) => string): MenuOperationInput[] {
-    const operations: MenuOperationInput[] = [];
-    for (const set of menu.sets) {
+/** One target with no note for each listed set with a fresh member, and one for each of the first leftovers. */
+function factTargets({ detected, menu }: Scanned, fresh: ReadonlySet<string>, nameOf: (path: string) => string): NotedTarget[] {
+    const sets = menu.sets.flatMap((set): NotedTarget[] => {
         const paths = set.members.map((member) => member.path).filter((path) => fresh.has(path));
-        if (paths.length === 0) continue;
-        const group = undescribed(nameOf(set.pathTemplate));
-        operations.push(paths.length === set.members.length ? { op: "use", setId: set.id, group } : { op: "group", paths, group });
-    }
+        if (paths.length === 0) return [];
+        const members: GroupMembers = paths.length === set.members.length ? { kind: "set", setId: set.id } : { kind: "paths", paths };
+        return [{ target: { kind: "group", name: nameOf(set.pathTemplate), members: [members] }, note: null }];
+    });
     const leftovers = detected.leftoverMembers
         .map((member) => member.path)
         .filter((path) => fresh.has(path))
-        .sort((a, b) => a.localeCompare(b, "en"));
-    for (const path of leftovers.slice(0, MAX_LEFTOVER_READOUTS)) operations.push({ op: "group", paths: [path], group: undescribed(nameOf(path)) });
-    return operations;
+        .sort((a, b) => a.localeCompare(b, "en"))
+        .slice(0, MAX_LEFTOVER_READOUTS);
+    return [...sets, ...leftovers.map((path): NotedTarget => ({ target: { kind: "file", path }, note: null }))];
 }
 
-/** The profile of a scan with no model: the described groups of `prior` that still match, and the facts of each other group. */
+/** A bounded form of an item with no note. Its paths serve a reader only, because no replay reads an item with no note. */
+function boundedItem(item: DataProfileItem): DataProfileItem {
+    if (item.note !== null || item.target.kind !== "group") return item;
+    const members = item.target.members.map((part) => (part.kind === "paths" ? { ...part, paths: part.paths.slice(0, MAX_STORED_PATHS) } : part));
+    return { ...item, target: { ...item.target, members } };
+}
+
+/** The profile of a scan with no model: the items of `prior` that still match keep their notes, and each other file has its facts. */
 export function factsProfile(args: {
     readonly prior: DataProfileResult | null;
     readonly scanned: Scanned;
     /** The canonical root of the index root, which each scanned path starts with. */
     readonly root: string;
-    readonly headers: ReadonlyMap<string, HeaderReadout>;
     readonly inputSignature: DataProfileInputSignature;
     readonly profiledAt: string;
 }): DataProfileResult {
-    const { prior, scanned, root, headers, inputSignature, profiledAt } = args;
-    const { detected, menu } = scanned;
-    const described = absorbDescribed(prior, detected, menu);
+    const { prior, scanned, root, inputSignature, profiledAt } = args;
+    const { detected, menu, columns } = scanned;
+    const described = absorbDescribed(prior, detected, menu, columns);
     const fresh = freshPaths(scanned, described);
     const nameOf = (path: string): string => (path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path);
-    const resolution = resolveProfileSubmission(
-        {
-            operations: [...(described?.operations ?? []), ...factOperations(scanned, fresh, nameOf)],
-            analysisSummary: "",
-            domain: "",
-            organism: null,
-        },
-        detected,
-        menu,
-        { finalRound: true },
+    const resolution = resolveProfile(
+        { entries: [...(described?.replayed.entries ?? []), ...factTargets(scanned, fresh, nameOf)], overview: described?.replayed.overview ?? null },
+        { detected, menu, columns, final: true, leftOut: described?.leftOut ?? new Set() },
     );
-    const groups = resolution.groups.map(({ memberPaths, ...group }): DataProfileGroup => {
-        if (!memberPaths.some((path) => fresh.has(path))) return group;
-        const header = memberPaths.map((path) => headers.get(path)).find((readout) => readout !== undefined && readout.unavailable === undefined);
-        return { ...group, described: false, header: header === undefined ? undefined : { path: header.path, fields: header.fields } };
-    });
-    const swept = (described?.swept ?? []).filter((path) => !fresh.has(path));
-    const sweep: DataProfileRecipeStep[] = swept.length === 0 ? [] : [{ op: "unclassified", templates: [], paths: swept, groupIds: ["unclassified"] }];
-    const earlier: Pick<DataProfileResult, "summary"> = described?.prior ?? { summary: NO_DESCRIPTION_SUMMARY };
-    return {
-        ...earlier,
-        groups,
-        dimensions: [...(described?.resolution.dimensions ?? [])],
-        partition: resolution.partition,
-        recipe: [...(described?.resolution.recipe ?? []).filter((step) => step.op !== "unclassified"), ...sweep],
-        inputSignature,
-        profiledAt,
-    };
+    // Only a file that an agent left out is in the stored rest. A fresh leftover past the bound of the facts must reach the agent as new.
+    const items = resolution.items.map((item) =>
+        item.target.kind === "unclassified"
+            ? { ...item, target: { ...item.target, paths: item.target.paths.filter((path) => !fresh.has(path)) } }
+            : boundedItem(item),
+    );
+    return { overview: resolution.overview, items, partition: resolution.partition, inputSignature, profiledAt };
 }
 
 /** Write the facts of the staged files of an index root as its profile. The embedder calls it after each stage that changed a file. */
@@ -198,38 +172,24 @@ async function refresh(deps: IndexRootFactsDeps, params: IndexRootFactsParams): 
         logger.warn("the staged files did not read for their facts", logger.errorFields(read.error));
         return err({ kind: "scan_failed", cause: read.error });
     }
-    const { scanned, headers } = read.value;
-    let undescribedCount = 0;
-    // The row can change during the scan, thus the write takes the earlier profile from the row that it locks.
-    const written = await updateIndexRootFacts(deps.pool, indexRootId, (prior) => {
-        const facts = factsProfile({
-            prior,
-            scanned,
-            root,
-            headers,
-            inputSignature: { count: summary.value.count, digest: summary.value.digest },
-            profiledAt: new Date().toISOString(),
-        });
-        undescribedCount = undescribedGroups(facts);
-        return facts;
+    const facts = factsProfile({
+        prior: row?.result ?? null,
+        scanned: read.value,
+        root,
+        inputSignature: { count: summary.value.count, digest: summary.value.digest },
+        profiledAt: new Date().toISOString(),
     });
+    const written = await updateIndexRootFacts(deps.pool, indexRootId, row, facts);
     if (written.isErr()) return storeFailed(written.error);
-    return ok(written.value ? { kind: "updated", undescribed: undescribedCount } : { kind: "running" });
+    return ok(written.value ? { kind: "updated", undescribed: undescribedItems(facts) } : { kind: "running" });
 }
 
-/** Scan the staged files, and read one header for each group that has no description. */
-async function readFacts(
-    fs: WorkspaceFilesystem,
-    session: AgentSession,
-    root: string,
-    prior: DataProfileResult | null,
-): Promise<{ readonly scanned: Scanned; readonly headers: ReadonlyMap<string, HeaderReadout> }> {
+/** Scan the staged files, and read their headers and the columns that the stored overview names. */
+async function readFacts(fs: WorkspaceFilesystem, session: AgentSession, root: string, prior: DataProfileResult | null): Promise<Scanned> {
     const scan = await scanInputTree({ session, fs, root });
     const detected = detectSets(scan.files);
-    const scanned = { detected, menu: buildSetMenu(detected, { truncated: scan.manifest.truncated }) };
-    const fresh = freshPaths(scanned, absorbDescribed(prior, detected, scanned.menu));
-    const targets = readoutTargets(detected).filter((target) => fresh.has(target.path));
-    // With no lease, a container that only the sandbox decodes gets no header.
-    const headers = await readHeaders({ targets, session, fs, mountRoot: root, emit: () => Promise.resolve() });
-    return { scanned, headers };
+    const menu = buildSetMenu(detected, { truncated: scan.manifest.truncated });
+    const columns = await readColumns({ fs, session, detected }, namedColumns(prior?.overview?.varies ?? []));
+    const headers = await readHeaders({ targets: replayReadoutTargets(detected, prior), session, fs, mountRoot: root, emit: () => Promise.resolve() });
+    return { detected, menu: { ...menu, headers }, columns };
 }

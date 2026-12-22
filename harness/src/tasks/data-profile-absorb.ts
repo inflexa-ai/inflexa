@@ -1,41 +1,26 @@
 /**
- * Incremental absorption — replaying a completed profile's recipe against a fresh scan.
+ * The replay of a stored profile against a fresh scan.
  *
- * The recipe is keyed to scanner TEMPLATES, so it survives the scan that produced it: a
- * tree that gained files for ten more subjects instantiates the same templates, and the
- * operations that grouped it still say what its files are. Replaying them re-derives
- * membership, counts, and the partition deterministically — no sandbox, no model — and the
- * profile completes on arithmetic alone.
+ * A stored item names its members by template, by the values of a slot, or by path, thus it still says what its files are
+ * after the tree gained files. A replay that covers each kept file completes a profile with no sandbox and no model. A
+ * replay that leaves files gives the agent the stored notes and only the new files.
  *
- * Three outcomes past "there was nothing to replay". A replay claiming every kept file is a
- * FULL absorb and completes the profile. A replay leaving files unclaimed is a PARTIAL
- * absorb: those files are the delta, and the agent sees them alongside the resolution that
- * already stands rather than an empty page. A recipe whose templates no longer resolve is
- * STRANDED and falls back to a full re-profile — loudly, because silently absorbing the
- * half that still resolves would persist a profile describing part of a tree while
- * claiming to describe all of it.
- *
- * Group ids survive a replay because the reconstructed annotation carries the PERSISTED
- * group name, which is what the original resolution derived the id from — including the
- * `name — value` a slot split minted. That is checked rather than trusted: every group id
- * the recipe named must be present in the replayed resolution, so a step that resolved to
- * nothing strands the recipe instead of quietly deleting a group and renumbering its
- * siblings out from under a dimension's `groupIds`.
- *
- * Dimensions are re-resolved, not copied. Their slot observations are persisted as
- * template + slot position, so a replay binds each to whatever the FRESH scan has there
- * and recomputes its cardinality and values — a scan-scoped slot id would name a
- * different slot after the set order changed, and the numbers riding on it would describe
- * some other slot entirely.
+ * A stored target that no longer resolves strands the replay, and the profile runs in full. To drop it in silence would
+ * store a profile that lost a part of its notes and claims to cover the tree. The ids of the groups come from their names,
+ * thus a replay gives each group the id that the file index and the variations know.
  */
 
-import type { DataProfileDimension, DataProfileGroup, DataProfileRecipeStep, DataProfileResult } from "../contracts/data-profile.js";
+import type { DataProfileItem, DataProfileMembers, DataProfileOverview, DataProfileResult } from "../contracts/data-profile.js";
+import type { GroupMembers, NoteTarget } from "../contracts/file-notes.js";
 import type { SetMenu } from "../input-scan/menu.js";
+import { readoutTargets, type ReadoutTarget } from "../input-scan/readout-budget.js";
 import type { DetectedSet, DetectedSets } from "../input-scan/set-types.js";
-import type { GroupAnnotationInput, MenuOperationInput, Observation, ProfileDimensionInput, ProfileSubmissionInput } from "../schemas/data-profile-schemas.js";
-import { resolveProfileSubmission, type ProfileResolution } from "./data-profile-resolve.js";
+import { scanMembers, type NotedTarget } from "../notes/note-targets.js";
+import type { SubmittedOverview } from "../schemas/data-profile-schemas.js";
+import { resolveProfile, type ProfileEntries, type ProfileResolution } from "./data-profile-resolve.js";
+import type { ColumnReads } from "./profile-columns.js";
 
-/** Delta paths named in the repair briefing before the tail folds into a count. */
+/** The new files that the seed names before the rest is a count. */
 export const MAX_DELTA_PATHS = 30;
 
 export type AbsorbKind = "none" | "full" | "partial" | "stranded";
@@ -43,317 +28,187 @@ export type AbsorbKind = "none" | "full" | "partial" | "stranded";
 export type AbsorbOutcome =
     | { readonly kind: "none" }
     | { readonly kind: "stranded"; readonly reason: string }
-    | { readonly kind: "full"; readonly operations: readonly MenuOperationInput[]; readonly resolution: ProfileResolution }
+    | { readonly kind: "full"; readonly resolution: ProfileResolution }
+    /** `delta` holds the kept files that no stored item covers and that the earlier profile did not leave out. */
     | {
           readonly kind: "partial";
-          readonly operations: readonly MenuOperationInput[];
+          readonly replayed: ProfileEntries;
           readonly resolution: ProfileResolution;
-          /** Kept files the replayed recipe does not account for — what the agent is woken for. */
           readonly delta: readonly string[];
+          /** The files that the earlier profile left out. They need no note now. */
+          readonly rest: ReadonlySet<string>;
       };
 
-/** Every kept path of a scan — members and leftovers alike. Companions ride on their member. */
-function keptPaths(detected: DetectedSets): Set<string> {
-    const paths = new Set<string>();
-    for (const set of detected.sets) for (const member of set.members) paths.add(member.path);
-    for (const member of detected.leftoverMembers) paths.add(member.path);
-    return paths;
-}
-
-/**
- * A persisted group read back as the annotation that produced it.
- *
- * `role` and `category` are widened to `string` on the contract, because a consumer
- * rendering an old row must not fail on a retired id. They are carried through as they
- * stand: a replay records what the profile already said, and re-adjudicating a category
- * against today's catalogue would be authoring, which is the one thing a replay must not do.
- */
-function annotationOf(group: DataProfileGroup, kept: ReadonlySet<string>): GroupAnnotationInput {
-    const annotations = (group.memberAnnotations ?? []).filter((entry) => kept.has(entry.path));
-    const annotation: GroupAnnotationInput = {
-        name: group.name,
-        memberRepresents: group.memberRepresents,
-        description: group.description,
-        role: group.role,
-        category: group.category,
-        categoryLabel: group.categoryLabel,
-        subtype: group.subtype,
-        categoryReason: group.categoryReason,
-    };
-    if (annotations.length > 0) annotation.memberAnnotations = annotations.map((entry) => ({ path: entry.path, note: entry.note }));
-    return annotation;
-}
-
 type ReplayContext = {
+    readonly menu: SetMenu;
     readonly setsByTemplate: ReadonlyMap<string, DetectedSet>;
-    readonly groupsById: ReadonlyMap<string, DataProfileGroup>;
     readonly kept: ReadonlySet<string>;
 };
 
-function replayContext(groups: readonly DataProfileGroup[], detected: DetectedSets, menu: SetMenu): ReplayContext {
-    return {
-        setsByTemplate: new Map(menu.sets.map((set) => [set.pathTemplate, set])),
-        groupsById: new Map(groups.map((group) => [group.id, group])),
-        kept: keptPaths(detected),
-    };
+function replayContext(detected: DetectedSets, menu: SetMenu): ReplayContext {
+    return { menu, setsByTemplate: new Map(menu.sets.map((set) => [set.pathTemplate, set])), kept: new Set(scanMembers(detected).keys()) };
 }
 
-class StrandedRecipe extends Error {}
+class Stranded extends Error {}
 
-function requireSet(ctx: ReplayContext, template: string, op: string): DetectedSet {
-    const set = ctx.setsByTemplate.get(template);
-    if (!set) throw new StrandedRecipe(`${op}: the template "${template}" is not on the fresh menu`);
-    return set;
-}
-
-function requireGroup(ctx: ReplayContext, groupId: string | undefined, op: string): DataProfileGroup {
-    const group = groupId ? ctx.groupsById.get(groupId) : undefined;
-    if (!group) throw new StrandedRecipe(`${op}: the recipe names group "${groupId ?? "(none)"}", which the profile does not carry`);
-    return group;
-}
-
-/**
- * Rebuild one recipe step as the operation that produced it.
- *
- * A split replays as a value mapping whatever it was authored as, and that is deliberate:
- * a slot value the mapping does not name is a value nobody has judged, so its members fall
- * out unclaimed and become the delta rather than landing in a group by default.
- * `undefined` means the step addressed only files that are gone.
- */
-function replayStep(ctx: ReplayContext, step: DataProfileRecipeStep): MenuOperationInput | undefined {
-    if (step.op === "use") {
-        const set = requireSet(ctx, step.templates[0] ?? "", "use");
-        return { op: "use", setId: set.id, group: annotationOf(requireGroup(ctx, step.groupIds[0], "use"), ctx.kept) };
+function replayMembers(ctx: ReplayContext, name: string, members: DataProfileMembers): GroupMembers {
+    if (members.kind === "paths") {
+        const paths = members.paths.filter((path) => ctx.kept.has(path));
+        if (paths.length === 0) throw new Stranded(`each path of the group "${name}" is gone`);
+        return { kind: "paths", paths };
     }
-
-    if (step.op === "merge") {
-        const sets = step.templates.map((template) => requireSet(ctx, template, "merge"));
-        const group = requireGroup(ctx, step.groupIds[0], "merge");
-        return { op: "merge", setIds: sets.map((set) => set.id), group: annotationOf(group, ctx.kept), reason: group.reason ?? "" };
-    }
-
-    if (step.op === "group") {
-        const paths = (step.paths ?? []).filter((path) => ctx.kept.has(path));
-        // Every path gone means the group is gone. Absorbing the rest would report a FULL
-        // absorb over a profile that silently lost a group, renumbered its siblings, and
-        // left every dimension bound to it pointing at nothing.
-        if (paths.length === 0) throw new StrandedRecipe(`group: every path the recipe grouped as "${step.groupIds[0] ?? "(none)"}" is gone from the tree`);
-        return { op: "group", paths, group: annotationOf(requireGroup(ctx, step.groupIds[0], "group"), ctx.kept) };
-    }
-
-    const set = requireSet(ctx, step.templates[0] ?? "", "split");
-    const slot = step.slotIndex !== undefined ? set.slots[step.slotIndex] : undefined;
-    if (!slot) throw new StrandedRecipe(`split: the template "${set.pathTemplate}" no longer carries a slot at position ${step.slotIndex ?? "(none)"}`);
-
-    const mapped = (step.valueMapping ?? [])
-        .filter((entry) => entry.values.length > 0)
-        .map((entry) => ({ values: [...entry.values], group: annotationOf(requireGroup(ctx, entry.groupId, "split"), ctx.kept) }));
-    if (mapped.length === 0) throw new StrandedRecipe(`split: the recipe for "${set.pathTemplate}" maps no slot value to a group`);
-
-    const reason = ctx.groupsById.get(step.groupIds[0] ?? "")?.reason ?? "";
-    return { op: "split", setId: set.id, by: { kind: "values", slotId: slot.id, groups: mapped }, reason };
+    const set = ctx.setsByTemplate.get(members.template);
+    if (set === undefined) throw new Stranded(`the template "${members.template}" of the group "${name}" is not on the fresh menu`);
+    if (members.kind === "template") return { kind: "set", setId: set.id };
+    const slot = set.slots[members.slotIndex];
+    if (slot === undefined) throw new Stranded(`the template "${members.template}" has no slot at position ${members.slotIndex}`);
+    return { kind: "slot", setId: set.id, slotId: slot.id, values: members.values };
 }
 
-/**
- * Rebind one persisted dimension to the fresh scan.
- *
- * A slot observation is re-addressed through its template binding and nothing else: its
- * cardinality and values are computed, not asserted, so carrying the persisted numbers
- * across a scan would restate an old measurement under a new one's name. A binding that
- * no longer resolves strands the recipe — rebinding to whatever now occupies that
- * position would silently reattach the dimension to a different slot.
- */
-function replayDimension(ctx: ReplayContext, dimension: DataProfileDimension): ProfileDimensionInput {
-    const observations: Observation[] = dimension.observations.map((observation) => {
-        if (observation.kind !== "slot") return { ...observation };
-        const binding = observation.binding;
-        if (!binding) {
-            throw new StrandedRecipe(`dimension "${dimension.label}": a slot observation carries no template binding, so it cannot be re-resolved`);
+/** The target of a stored item in the terms of the fresh scan, or `undefined` for an item that a replay leaves out. */
+function replayTarget(ctx: ReplayContext, item: DataProfileItem): NoteTarget | undefined {
+    const { target } = item;
+    switch (target.kind) {
+        case "file":
+            if (ctx.kept.has(target.path)) return target;
+            // The group still covers its files when one of them is gone, thus only the note on that file goes.
+            if (item.within !== null) return undefined;
+            throw new Stranded(`the file ${target.path} is gone`);
+        case "dataset":
+            return target;
+        case "group":
+            return { kind: "group", name: target.name, members: target.members.map((members) => replayMembers(ctx, target.name, members)) };
+        case "unclassified":
+            return undefined;
+        default: {
+            const unhandled: never = target;
+            throw new Error(`unhandled target: ${JSON.stringify(unhandled)}`);
         }
-        const set = ctx.setsByTemplate.get(binding.template);
-        if (!set) throw new StrandedRecipe(`dimension "${dimension.label}": the template "${binding.template}" is not on the fresh menu`);
-        const slot = set.slots[binding.slotIndex];
-        if (!slot) {
-            throw new StrandedRecipe(
-                `dimension "${dimension.label}": the template "${binding.template}" no longer carries a slot at position ${binding.slotIndex}`,
-            );
+    }
+}
+
+type SubmittedVariation = SubmittedOverview["varies"][number];
+
+function replayVariation(ctx: ReplayContext, variation: DataProfileOverview["varies"][number]): SubmittedVariation {
+    const seenIn = variation.seenIn.map((place): SubmittedVariation["seenIn"][number] => {
+        if (place.kind === "column") {
+            if (!ctx.kept.has(place.path)) throw new Stranded(`the file ${place.path} that shows "${variation.name}" is gone`);
+            return { kind: "column", path: place.path, column: place.column };
         }
-        return { kind: "slot", setId: set.id, slotId: slot.id, note: observation.note };
+        const set = ctx.setsByTemplate.get(place.template);
+        const slot = set?.slots[place.slotIndex];
+        if (set === undefined || slot === undefined)
+            throw new Stranded(`the slot of "${place.template}" that shows "${variation.name}" is not on the fresh menu`);
+        return { kind: "name", setId: set.id, slotId: slot.id };
     });
-
-    const reconciliations = dimension.reconciliations?.map((entry) => ({ ...entry }));
-    const replayed: ProfileDimensionInput = {
-        label: dimension.label,
-        category: dimension.category,
-        categoryLabel: dimension.categoryLabel,
-        scope: dimension.scope,
-        description: dimension.description,
-        observations,
-        reconciliations,
-        nestsUnder: dimension.nestsUnder === undefined ? undefined : { ...dimension.nestsUnder },
-        treatmentReason: dimension.treatmentReason,
-    };
-    if (reconciliations && reconciliations.length > 0) replayed.reconciliations = reconciliations;
-    return replayed;
+    return { name: variation.name, seenIn };
 }
 
-/** Every group id the authored steps named, including a value-mapped split's per-value groups. */
-function namedGroupIds(steps: readonly DataProfileRecipeStep[]): string[] {
-    const ids = new Set<string>();
-    for (const step of steps) {
-        for (const id of step.groupIds) ids.add(id);
-        for (const entry of step.valueMapping ?? []) ids.add(entry.groupId);
+/** The files whose headers a replay reads again: those of the scan, and each file that gave a header to a stored item. */
+export function replayReadoutTargets(detected: DetectedSets, prior: DataProfileResult | null): ReadoutTarget[] {
+    const members = scanMembers(detected);
+    const targets = new Map(readoutTargets(detected).map((target) => [target.path, target] as const));
+    for (const { facts } of prior?.items ?? []) {
+        const file = facts.header === null ? undefined : members.get(facts.header.path)?.file;
+        if (file !== undefined) targets.set(file.path, { path: file.path, format: file.format, wrapper: file.wrapper });
     }
-    return [...ids];
+    return [...targets.values()];
+}
+
+function storedRest(prior: DataProfileResult): readonly string[] {
+    return prior.items.flatMap(({ target }) => (target.kind === "unclassified" ? target.paths : []));
+}
+
+/** Resolve replayed entries, and strand when an item or a variation of them did not come back. */
+function resolveReplay(entries: ProfileEntries, detected: DetectedSets, menu: SetMenu, columns: ColumnReads, leftOut: ReadonlySet<string>): ProfileResolution {
+    const resolution = resolveProfile(entries, { detected, menu, columns, final: true, leftOut });
+    const covered = resolution.items.filter((item) => item.target.kind !== "unclassified").length;
+    if (covered !== entries.entries.length) throw new Stranded(resolution.errors[0] ?? "a stored item holds no file");
+    const places = (varies: readonly { readonly seenIn: readonly unknown[] }[]): number => varies.reduce((sum, { seenIn }) => sum + seenIn.length, 0);
+    if (places(resolution.overview?.varies ?? []) !== places(entries.overview?.varies ?? [])) {
+        throw new Stranded(resolution.errors[0] ?? "a place that shows a variation did not come back");
+    }
+    return resolution;
 }
 
 /**
- * Replay a completed profile's recipe against a fresh scan.
- *
- * Pure. Strandedness is decided both while rebuilding the operations — a template, slot,
- * group id, or dimension binding that no longer resolves — and after resolving them, by
- * checking that every group the recipe named came back. What remains is a fact about the
- * tree having moved: files the recipe does not account for.
- *
- * The residue is replayed too. The recipe carries the paths the last resolution swept, so
- * a file that profile already declined to classify re-sweeps deterministically and only a
- * file NEW to the tree is delta — without that an unchanged tree would re-absorb as
- * partial and wake the agent to re-judge what it already judged.
+ * Replay a stored profile against a fresh scan. Only an item with a note replays: the files of an item with no note are
+ * new to the agent, except the files of the rest, which the agent left out before.
  */
-export function absorbRecipe(prior: DataProfileResult | null | undefined, detected: DetectedSets, menu: SetMenu): AbsorbOutcome {
-    if (!prior?.recipe?.length || !prior.groups?.length) return { kind: "none" };
-
-    const ctx = replayContext(prior.groups, detected, menu);
-
-    const authored = prior.recipe.filter((step) => step.op !== "unclassified");
-    const sweep = prior.recipe.find((step) => step.op === "unclassified");
-    if (authored.length === 0) return { kind: "none" };
-
-    let operations: MenuOperationInput[];
-    let dimensions: ProfileDimensionInput[];
+export function absorbProfile(prior: DataProfileResult | null, detected: DetectedSets, menu: SetMenu, columns: ColumnReads): AbsorbOutcome {
+    if (prior === null || prior.overview === null) return { kind: "none" };
+    const noted = prior.items.filter((item) => item.note !== null);
+    if (noted.length === 0) return { kind: "none" };
+    const ctx = replayContext(detected, menu);
     try {
-        operations = authored.map((step) => replayStep(ctx, step)).filter((operation) => operation !== undefined);
-        dimensions = (prior.dimensions ?? []).map((dimension) => replayDimension(ctx, dimension));
+        const entries = noted.flatMap((item): NotedTarget[] => {
+            const target = replayTarget(ctx, item);
+            return target === undefined ? [] : [{ target, note: item.note }];
+        });
+        const { summary, organism, varies } = prior.overview;
+        const replayed: ProfileEntries = { entries, overview: { summary, organism, varies: varies.map((variation) => replayVariation(ctx, variation)) } };
+        const rest = new Set(storedRest(prior));
+        const resolution = resolveReplay(replayed, detected, menu, columns, rest);
+        const delta = resolution.unclaimed;
+        return delta.length === 0 ? { kind: "full", resolution } : { kind: "partial", replayed, resolution, delta, rest };
     } catch (err) {
-        if (err instanceof StrandedRecipe) return { kind: "stranded", reason: err.message };
+        if (err instanceof Stranded) return { kind: "stranded", reason: err.message };
         throw err;
     }
-    if (operations.length !== authored.length) {
-        return { kind: "stranded", reason: "a step of the recipe addressed files or templates that are gone" };
-    }
-
-    const submission: ProfileSubmissionInput = {
-        operations,
-        analysisSummary: prior.summary,
-        domain: prior.domain ?? "",
-        organism: prior.organism ?? null,
-    };
-    if (dimensions.length > 0) submission.dimensions = dimensions;
-    // Final round by construction: no agent is awake to repair anything this raises, so a
-    // contested file sweeps rather than being awarded to whichever step ran first.
-    const resolution = resolveProfileSubmission(submission, detected, menu, { finalRound: true });
-
-    const missing = namedGroupIds(authored).filter((id) => !resolution.groups.some((group) => group.id === id));
-    if (missing.length > 0) {
-        return { kind: "stranded", reason: `the replay produced no group for ${missing.join(", ")}, so the recipe no longer describes the tree` };
-    }
-    if (resolution.dimensions.length !== (prior.dimensions?.length ?? 0)) {
-        return { kind: "stranded", reason: "a dimension of the profile did not re-resolve against the fresh scan" };
-    }
-
-    const swept = new Set(sweep?.paths ?? []);
-    const delta = resolution.unclaimed.filter((path) => !swept.has(path));
-    if (delta.length === 0) return { kind: "full", operations, resolution };
-    return { kind: "partial", operations, resolution, delta };
 }
 
-/** What a fresh scan keeps of a described profile. */
+/** What a fresh scan keeps of a profile that an agent wrote. */
 export type DescribedPart = {
-    readonly prior: DataProfileResult;
-    readonly operations: readonly MenuOperationInput[];
+    readonly replayed: ProfileEntries;
     readonly resolution: ProfileResolution;
-    /** The files that the profile left unclassified on purpose. */
-    readonly swept: readonly string[];
+    /** The kept files that the earlier profile left out. */
+    readonly leftOut: ReadonlySet<string>;
 };
 
 /**
- * Replay each step of a recipe that still resolves, and leave out each step that does not. {@link absorbRecipe} strands
- * the whole recipe for one such step, because a profile then runs. A refresh of the facts runs no profile, thus one
- * deleted file must not take the description of each other group.
+ * Replay each stored item that still resolves, and leave out each one that does not. {@link absorbProfile} strands the
+ * whole replay for one such item, because a profile then runs. A refresh of the facts runs no profile, thus one deleted
+ * file must not take the note of each other item.
  */
-export function absorbDescribed(prior: DataProfileResult | null, detected: DetectedSets, menu: SetMenu): DescribedPart | null {
-    if (!prior?.recipe?.length || !prior.groups?.length) return null;
-    const ctx = replayContext(prior.groups, detected, menu);
+export function absorbDescribed(prior: DataProfileResult | null, detected: DetectedSets, menu: SetMenu, columns: ColumnReads): DescribedPart | null {
+    if (prior === null || prior.overview === null) return null;
+    const { overview, items } = prior;
+    const ctx = replayContext(detected, menu);
     const resolves = (replay: () => unknown): boolean => {
         try {
-            return replay() !== undefined;
+            replay();
+            return true;
         } catch (err) {
-            if (err instanceof StrandedRecipe) return false;
+            if (err instanceof Stranded) return false;
             throw err;
         }
     };
-    const recipe = prior.recipe.filter((step) => step.op === "unclassified" || resolves(() => replayStep(ctx, step)));
-    const dimensions = (prior.dimensions ?? []).filter((dimension) => resolves(() => replayDimension(ctx, dimension)));
-    // A dimension can still name a file that is gone, and only the resolution finds it.
-    for (const kept of [dimensions, []]) {
-        const absorb = absorbRecipe({ ...prior, recipe, dimensions: kept }, detected, menu);
-        if (absorb.kind === "full" || absorb.kind === "partial") {
-            const swept = prior.recipe.find((step) => step.op === "unclassified")?.paths ?? [];
-            return { prior, operations: absorb.operations, resolution: absorb.resolution, swept: swept.filter((path) => ctx.kept.has(path)) };
-        }
-    }
-    return null;
+    const entries = items.flatMap((item): NotedTarget[] => {
+        if (item.note === null || !resolves(() => replayTarget(ctx, item))) return [];
+        const target = replayTarget(ctx, item);
+        return target === undefined ? [] : [{ target, note: item.note }];
+    });
+    const varies = overview.varies.filter((variation) => resolves(() => replayVariation(ctx, variation))).map((variation) => replayVariation(ctx, variation));
+    const replayed: ProfileEntries = { entries, overview: { summary: overview.summary, organism: overview.organism, varies } };
+    const leftOut = new Set(storedRest(prior).filter((path) => ctx.kept.has(path)));
+    return { replayed, resolution: resolveProfile(replayed, { detected, menu, columns, final: true, leftOut }), leftOut };
 }
 
-/** A carried-forward group in full, so resubmitting it verbatim needs no recall. */
-function renderAnnotation(group: GroupAnnotationInput, indent = ""): string[] {
-    const lines = [
-        `${indent}  - name: ${group.name}`,
-        `${indent}  - role/category: ${group.role} / ${group.category}${group.subtype ? ` (${group.subtype})` : ""}`,
-        `${indent}  - memberRepresents: ${group.memberRepresents}`,
-        `${indent}  - description: ${group.description}`,
-    ];
-    for (const annotation of group.memberAnnotations ?? []) lines.push(`${indent}  - member ${annotation.path}: ${annotation.note}`);
-    return lines;
-}
-
-/**
- * The repair briefing for a partial absorb.
- *
- * It hands the agent the resolution that already stands, in fresh menu terms, plus the
- * files it does not cover. A drift event that added one directory should cost one
- * operation, not a re-authoring of a grouping nobody disputes.
- */
-export function renderAbsorbDelta(outcome: Extract<AbsorbOutcome, { kind: "partial" }>): string {
-    const lines: string[] = [];
-    lines.push("This analysis was profiled before, and the previous profile's operations still resolve");
-    lines.push("against the menu above. They are carried forward here, ready to resubmit as they stand:");
-    lines.push("");
-
-    for (const operation of outcome.operations) {
-        if (operation.op === "use") lines.push(`- \`use\` ${operation.setId}`, ...renderAnnotation(operation.group));
-        else if (operation.op === "merge")
-            lines.push(`- \`merge\` ${operation.setIds.join(" + ")} — ${operation.reason}`, ...renderAnnotation(operation.group));
-        else if (operation.op === "group") lines.push(`- \`group\` ${operation.paths.join(", ")}`, ...renderAnnotation(operation.group));
-        else {
-            lines.push(`- \`split\` ${operation.setId} by ${operation.by.slotId} — ${operation.reason}`);
-            if (operation.by.kind === "values") {
-                for (const mapped of operation.by.groups) lines.push(`  - values ${mapped.values.join(", ")}`, ...renderAnnotation(mapped.group, "  "));
-            }
-        }
-    }
-
-    lines.push("");
-    lines.push(`${outcome.delta.length} kept files are NEW to the tree and accounted for by nothing above:`);
-    for (const path of outcome.delta.slice(0, MAX_DELTA_PATHS)) lines.push(`- ${path}`);
-    if (outcome.delta.length > MAX_DELTA_PATHS) lines.push(`- … ${outcome.delta.length - MAX_DELTA_PATHS} more`);
-
-    lines.push("");
-    lines.push("This is a REPAIR ROUND OVER THE DELTA, not a re-profile. Work out what those files are");
-    lines.push("and add the operations that claim them. Then resubmit the WHOLE operation list — the");
-    lines.push("carried-forward ones unchanged unless the new files change what a group MEANS, plus");
-    lines.push("yours. Do not re-author what already resolves, and do not re-read files the carried");
-    lines.push("operations already describe. Anything you still leave unclaimed sweeps into `unclassified`,");
-    lines.push("as the previous profile's own residue already has.");
-    return lines.join("\n");
+/** The part of the seed for a partial replay: the stored submission in the terms of the fresh menu, and the new files. */
+export function renderAbsorbDelta({ replayed, delta }: Extract<AbsorbOutcome, { kind: "partial" }>): string {
+    const notes = replayed.entries.map(({ target, note }) => JSON.stringify({ target, ...note }));
+    return [
+        "These files were profiled before. The earlier submission still resolves, and here it is in the ids of the menu above:",
+        "",
+        "notes:",
+        ...notes,
+        `overview: ${JSON.stringify(replayed.overview)}`,
+        "",
+        `${delta.length} files are new, and no note covers them:`,
+        ...delta.slice(0, MAX_DELTA_PATHS).map((path) => `- ${path}`),
+        ...(delta.length > MAX_DELTA_PATHS ? [`- and ${delta.length - MAX_DELTA_PATHS} more`] : []),
+        "",
+        "Look only at the new files. Submit the earlier notes and the overview as they are, with your notes on the new files.",
+        "Change an earlier part only when the new files make it wrong.",
+    ].join("\n");
 }

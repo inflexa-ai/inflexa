@@ -342,7 +342,7 @@ describe("the wake turn of a run agent", () => {
 
         const prompt = promptTextOf(current.calls[0]);
         expect(prompt).toContain(`Index root /project/${indexRootId}`);
-        expect(prompt).toContain(`subtype-of-${indexRootId}`);
+        expect(prompt).toContain(`The study of ${indexRootId}.`);
         expect(prompt).not.toContain("The data profile is not ready.");
     });
 

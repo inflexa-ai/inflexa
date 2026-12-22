@@ -9,7 +9,9 @@
 import { errAsync, okAsync, type ResultAsync } from "neverthrow";
 
 import { analysisScopeOf, type AgentSession, type Scope } from "../auth/types.js";
-import { firstLineCells, READOUT_PREFIX_BYTES } from "../input-scan/readout.js";
+import type { FileNote } from "../contracts/file-notes.js";
+import { delimitedTable, isDelimitedFormat, textPrefix } from "../input-scan/delimited-table.js";
+import { READOUT_PREFIX_BYTES } from "../input-scan/readout.js";
 import { describeDbError } from "../lib/db-result.js";
 import type { FsError } from "../lib/fs-result.js";
 import type { Logger } from "../lib/logger.js";
@@ -18,6 +20,7 @@ import type { EmbeddingProvider } from "../providers/types.js";
 import { inferArtifactType } from "../schemas/artifact-manifest.js";
 import type { Querier } from "../state/db.js";
 import {
+    isPatternType,
     isStagedPath,
     upsertFileIndexRows,
     type FileIndexOwner,
@@ -33,14 +36,8 @@ import { openBelow, type OpenedBelow } from "./confined-open.js";
 export type FileIndexFacts = Omit<FileIndexRow, "embedding">;
 export type FileIndexProfileFacts = Omit<FileIndexProfileRow, "embedding">;
 
-/** The formats whose files are raw: indexed, out of the default search, and never described by a model. */
+/** The formats that stay out of the default search while no note speaks about the file. */
 const RAW_FORMATS: ReadonlySet<string> = new Set(["log", "h5ad", "rds", "pkl", "npz"]);
-
-/** The delimiter of each format whose header line gives the column names. */
-const TABLE_DELIMITERS: ReadonlyMap<string, string> = new Map([
-    ["csv", ","],
-    ["tsv", "\t"],
-]);
 
 /**
  * The most column names that a row keeps. A wide matrix names a sample or a cell in each column, thus the bound keeps
@@ -55,6 +52,11 @@ export const MAX_TABLE_COLUMNS = 200;
  */
 export const FILE_INDEX_WRITE_BATCH = 32;
 
+/** The words of a note as one text. The warning is a part of it, thus a hit shows the warning. */
+export function noteText({ description, watchOut }: FileNote): string {
+    return watchOut === undefined ? description : `${description} Watch out: ${watchOut}`;
+}
+
 /** The owner of the rows of the analysis of an analysis scope. */
 export function analysisIndexOwner(scope: Scope): FileIndexOwner {
     const { analysisId, projectId } = analysisScopeOf(scope);
@@ -68,21 +70,24 @@ export function fileFormatOf(path: string): string | undefined {
     return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toLowerCase() : undefined;
 }
 
-/** The deterministic tier of a file: `raw` by its format, `supporting` for a script or a notebook. No rule gives `headline`. */
-export function fileIndexTier(path: string): FileIndexTier | undefined {
+/**
+ * The deterministic tier of a file: `raw` by its format when no agent wrote a note about it, `supporting` for a script or
+ * a notebook. No rule gives `headline`.
+ */
+export function fileIndexTier(path: string, noted = false): FileIndexTier | undefined {
     const format = fileFormatOf(path);
-    if (format !== undefined && RAW_FORMATS.has(format)) return "raw";
+    if (!noted && format !== undefined && RAW_FORMATS.has(format)) return "raw";
     const type = inferArtifactType(path);
     return type === "script" || type === "notebook" ? "supporting" : undefined;
 }
 
 /**
- * The embedded text of a row. A pattern row (a row with details) embeds its description, which is the text of its
- * profile. A file row embeds each present fact, joined with ` | `: the path, the data type, the format, the bundle
- * title, the step title, the description, and the column names. A missing fact adds nothing.
+ * The embedded text of a row. A pattern row embeds its description only, because the description states its facts. A file
+ * row embeds each present fact, joined with ` | `: the path, the data type, the format, the bundle title, the step
+ * title, the description, and the column names. A missing fact adds nothing.
  */
 export function fileIndexText(facts: FileIndexFacts): string {
-    if (facts.details !== undefined) return facts.description ?? "";
+    if (isPatternType(facts.type)) return facts.description ?? "";
     const parts = [
         facts.entry,
         facts.dataType,
@@ -97,8 +102,7 @@ export function fileIndexText(facts: FileIndexFacts): string {
 
 /** Whether the format of a file gives its column names in a header line. */
 export function isTableFile(path: string): boolean {
-    const format = fileFormatOf(path);
-    return format !== undefined && TABLE_DELIMITERS.has(format);
+    return isDelimitedFormat(fileFormatOf(path));
 }
 
 /**
@@ -107,9 +111,9 @@ export function isTableFile(path: string): boolean {
  */
 export function tableColumnsOf(path: string, bytes: Uint8Array, more: boolean): string[] | undefined {
     const format = fileFormatOf(path);
-    const delimiter = format === undefined ? undefined : TABLE_DELIMITERS.get(format);
-    if (delimiter === undefined) return undefined;
-    const names = firstLineCells(bytes, delimiter, more).slice(0, MAX_TABLE_COLUMNS);
+    if (format === undefined || !isDelimitedFormat(format)) return undefined;
+    const prefix = textPrefix(bytes, more);
+    const names = prefix === undefined ? [] : (delimitedTable(prefix, format)?.header ?? []).filter((name) => name !== "").slice(0, MAX_TABLE_COLUMNS);
     return names.length > 0 ? names : undefined;
 }
 

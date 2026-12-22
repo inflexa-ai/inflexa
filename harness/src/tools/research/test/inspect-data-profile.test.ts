@@ -2,12 +2,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { Pool } from "pg";
 
 import { withSchema } from "../../../__tests__/setup/postgres.js";
-import { unclassifiedResidueGroup, resolvedProfilePartition, subjectDimension, subjectSlotObservation } from "../../../contracts/__fixtures__/data-profile.js";
+import { fileItem, groupItem, overview, partitionOf, profileResult } from "../../../contracts/__fixtures__/data-profile.js";
 import { parseUnknownRecord } from "../../../lib/unknown-containers.js";
 import { completeDataProfile, failDataProfile, tryRerunDataProfile, tryStartDataProfile, type DataProfileResult } from "../../../state/index.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { createInspectDataProfileTool, MAX_LISTED_INDEX_ROOTS, MAX_OVERVIEW_INDEX_ROOTS, type InspectDataProfileOutput } from "../inspect-data-profile.js";
-import { presentAt } from "../../../lib/present.js";
 import { completeProfileOfSource, sourceProfileResult, startSourceProfile, viewOfSources } from "../../../app/__fixtures__/session-profiles.js";
 import type { Scope } from "../../../auth/types.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
@@ -48,54 +47,50 @@ function wireOf(value: unknown): Record<string, unknown> {
     return wire;
 }
 
-async function run(input: { scope?: "overview" | "groups" | "files"; page?: number; pageSize?: number } = {}): Promise<InspectDataProfileOutput> {
+async function run(input: { scope?: "overview" | "items"; page?: number; pageSize?: number } = {}): Promise<InspectDataProfileOutput> {
     const { ctx } = makeToolContext();
     return (await tool.execute(input, ctx))._unsafeUnwrap();
 }
 
-function makeResult(overrides: Partial<DataProfileResult> = {}): DataProfileResult {
-    return {
-        summary: "Bulk RNA-seq of rectal biopsies, 24 samples.",
-        files: [
-            {
-                path: "data/inputs/f1/counts.csv",
-                description: "Raw count matrix",
-                dataType: "count-matrix",
-                format: "CSV",
-                rows: 20531,
-                cols: 24,
-                tags: ["counts"],
-                warnings: ["3 low-depth samples"],
-                metrics: { sparsity: 0.41 },
-            },
-            { path: "data/inputs/f2/metadata.csv", description: "Sample metadata", dataType: "clinical-metadata", format: "CSV", rows: 24, cols: 6 },
+const SUMMARY = "Bulk RNA-seq of rectal biopsies, 24 samples.";
+
+function makeResult(): DataProfileResult {
+    return profileResult(
+        [
+            groupItem("reads", "data/inputs/raw/<id>.fastq", { description: "The reads of one sample.", kind: "reads" }, { members: 3000, files: 3000 }),
+            fileItem(
+                "data/inputs/f2/metadata.csv",
+                { description: "Sample metadata", kind: "sample-sheet", watchOut: "Batch is confounded with the group." },
+                { header: { path: "data/inputs/f2/metadata.csv", fields: { columns: "sample, arm" } } },
+            ),
         ],
-        profiledAt: "2026-06-09T10:00:00.000Z",
-        domain: "transcriptomics",
-        subtype: "bulk-rna-seq",
-        organism: { scientificName: "Homo sapiens", taxonId: "9606", source: "metadata", confidence: "high" },
-        tissue: "rectal mucosal biopsy",
-        cellType: "bulk tissue",
-        condition: "Ulcerative Colitis vs healthy controls",
-        accessions: ["GSE123456"],
-        experimentalDesign: "12 UC vs 12 control, paired by batch.",
-        qualityAssessment: { concerns: ["batch confounded with group"] },
-        ...overrides,
-    };
+        {
+            overview: overview({
+                summary: SUMMARY,
+                varies: [
+                    {
+                        name: "arm",
+                        seenIn: [
+                            {
+                                kind: "column",
+                                path: "data/inputs/f2/metadata.csv",
+                                column: "arm",
+                                values: { distinct: 2, sample: ["UC", "healthy"], wholeFile: true },
+                            },
+                        ],
+                    },
+                ],
+            }),
+            profiledAt: "2026-06-09T10:00:00.000Z",
+        },
+    );
 }
 
-/** Files that page: N records, each distinguishable by path. */
+/** A profile of `count` files, each with its own note and path. */
 function filesResult(count: number): DataProfileResult {
-    return makeResult({
-        files: Array.from({ length: count }, (_, i) => ({
-            path: `data/inputs/f${i}/counts.csv`,
-            description: `Matrix ${i}`,
-            dataType: "count-matrix",
-            format: "CSV",
-            rows: 100 + i,
-            cols: 4,
-        })),
-    });
+    return profileResult(
+        Array.from({ length: count }, (_, i) => fileItem(`data/inputs/f${i}/counts.csv`, { description: `Matrix ${i}`, kind: "count-matrix" })),
+    );
 }
 
 beforeAll(async () => {
@@ -232,7 +227,7 @@ describe("lifecycle variants — every one is data, not an error", () => {
         const out = await run();
         expect(out.state).toBe("ready");
         expect(out).not.toHaveProperty("staleReason");
-        expect(out).toMatchObject({ domain: "transcriptomics", describedFileCount: 2 });
+        expect(out).toMatchObject({ itemCount: 2 });
     });
 
     it("stale: a re-profile is in flight over the prior result", async () => {
@@ -245,7 +240,7 @@ describe("lifecycle variants — every one is data, not an error", () => {
         const out = await run();
         if (out.state !== "stale") throw new Error("expected a stale result");
         expect(out.staleReason).toContain("re-profile is in progress");
-        expect(out).toMatchObject({ summary: "Bulk RNA-seq of rectal biopsies, 24 samples." });
+        expect(out).toMatchObject({ overview: { summary: SUMMARY } });
     });
 
     it("stale: the last attempt failed, but the prior profile survives and is served", async () => {
@@ -258,427 +253,89 @@ describe("lifecycle variants — every one is data, not an error", () => {
         const out = await run();
         if (out.state !== "stale") throw new Error("expected a stale result");
         expect(out.staleReason).toContain("timeout");
-        expect(out).toMatchObject({ describedFileCount: 2 });
+        expect(out).toMatchObject({ itemCount: 2 });
         // A surviving result is served as `stale`, never as `failed` — which is why
         // the `failed` variant never has an input set to compare against.
         expect(out).not.toHaveProperty("failedAt");
     });
 });
 
-describe("scope: overview", () => {
-    it("returns the orientation fields and the file count, not the file records", async () => {
+/** The absolute form of a stored path, which each agent can open. */
+const at = (path: string): string => `/${ANALYSIS}/${path}`;
+
+describe("inspect_data_profile gives the profile in two scopes", () => {
+    beforeEach(async () => {
         await resetLedger();
         await seedAnalysis();
+    });
+
+    it("the overview is the default, with the words of the profiler, what varies, and the accounting", async () => {
         await completeWith(makeResult());
 
         const out = await run();
+
         expect(out).toMatchObject({
             state: "ready",
             scope: "overview",
             profiledAt: "2026-06-09T10:00:00.000Z",
-            summary: "Bulk RNA-seq of rectal biopsies, 24 samples.",
-            domain: "transcriptomics",
-            subtype: "bulk-rna-seq",
-            organism: { scientificName: "Homo sapiens", taxonId: "9606", source: "metadata", confidence: "high" },
-            tissue: "rectal mucosal biopsy",
-            cellType: "bulk tissue",
-            condition: "Ulcerative Colitis vs healthy controls",
-            accessions: ["GSE123456"],
-            experimentalDesign: "12 UC vs 12 control, paired by batch.",
-            // A legacy row's `qualityAssessment.concerns` reads through as caveats, so a
-            // consumer sees one field whichever era wrote the row.
-            caveats: ["batch confounded with group"],
-            describedFileCount: 2,
-        });
-        // The overview is an orientation, not a dump: per-file records live behind scope:"files".
-        expect(out).not.toHaveProperty("files");
-    });
-
-    it("is the default scope", async () => {
-        await resetLedger();
-        await seedAnalysis();
-        await completeWith(makeResult());
-
-        expect(await run()).toMatchObject({ scope: "overview" });
-        expect(await run({ scope: "overview" })).toMatchObject({ scope: "overview" });
-    });
-
-    it("serves a legacy collapsed profile without inventing the fields it lacks", async () => {
-        await resetLedger();
-        await seedAnalysis(["file-aaa"]);
-        await completeWith({
-            summary: "Three count matrices.",
-            files: [{ path: "data/inputs/f1/counts.csv", description: "Raw counts" }],
-            profiledAt: "2026-01-02T03:04:05.000Z",
-        });
-
-        const out = await run();
-        expect(out).toMatchObject({ state: "ready", summary: "Three count matrices.", describedFileCount: 1, datasetFileCount: null, groupCount: null });
-        // The widened fields come back undefined and drop out at JSON serialization —
-        // the model is told nothing rather than told a default.
-        const wire = wireOf(out);
-        expect(wire.domain).toBeUndefined();
-        expect(wire.organism).toBeUndefined();
-        expect(wire.qualityAssessment).toBeUndefined();
-        expect(wire).not.toHaveProperty("domain");
-    });
-});
-
-describe("scope: files — paged, with truncation always visible", () => {
-    it("returns the full per-file record, every widened field included", async () => {
-        await resetLedger();
-        await seedAnalysis();
-        await completeWith(makeResult());
-
-        const out = await run({ scope: "files" });
-        expect(out).toMatchObject({ scope: "files", page: 1, pageSize: 20, total: 2, hasMore: false });
-        // The record stores a root-relative path; the tool serves the rooted form,
-        // which resolves to the same file from any agent's working directory.
-        expect(out).toMatchObject({
-            files: [
-                {
-                    path: `/${ANALYSIS}/data/inputs/f1/counts.csv`,
-                    description: "Raw count matrix",
-                    dataType: "count-matrix",
-                    format: "CSV",
-                    rows: 20531,
-                    cols: 24,
-                    tags: ["counts"],
-                    warnings: ["3 low-depth samples"],
-                    metrics: { sparsity: 0.41 },
-                },
-                {
-                    path: `/${ANALYSIS}/data/inputs/f2/metadata.csv`,
-                    description: "Sample metadata",
-                    dataType: "clinical-metadata",
-                    format: "CSV",
-                    rows: 24,
-                    cols: 6,
-                },
-            ],
-        });
-    });
-
-    it("reports total and hasMore truthfully across pages", async () => {
-        await resetLedger();
-        await seedAnalysis();
-        await completeWith(filesResult(25));
-
-        const first = await run({ scope: "files", page: 1, pageSize: 10 });
-        expect(first).toMatchObject({ page: 1, pageSize: 10, total: 25, hasMore: true });
-        if (!("files" in first)) throw new Error("the files scope carries files");
-        expect(first.files).toHaveLength(10);
-
-        const second = await run({ scope: "files", page: 2, pageSize: 10 });
-        expect(second).toMatchObject({ page: 2, total: 25, hasMore: true });
-        if (!("files" in second)) throw new Error("the files scope carries files");
-        expect(second.files[0]?.path).toBe(`/${ANALYSIS}/data/inputs/f10/counts.csv`);
-
-        // The last page holds the remainder and says so — no silent truncation anywhere.
-        const third = await run({ scope: "files", page: 3, pageSize: 10 });
-        expect(third).toMatchObject({ page: 3, total: 25, hasMore: false });
-        if (!("files" in third)) throw new Error("the files scope carries files");
-        expect(third.files).toHaveLength(5);
-    });
-
-    it("a page past the end is empty and honest, not an error", async () => {
-        await resetLedger();
-        await seedAnalysis();
-        await completeWith(filesResult(3));
-
-        const out = await run({ scope: "files", page: 9, pageSize: 10 });
-        expect(out).toMatchObject({ page: 9, total: 3, hasMore: false });
-        if (!("files" in out)) throw new Error("the files scope carries files");
-        expect(out.files).toHaveLength(0);
-    });
-
-    it("a profile that exactly fills one page reports hasMore: false", async () => {
-        await resetLedger();
-        await seedAnalysis();
-        await completeWith(filesResult(10));
-
-        expect(await run({ scope: "files", page: 1, pageSize: 10 })).toMatchObject({ total: 10, hasMore: false });
-    });
-
-    it("carries the staleness verdict onto the files scope too", async () => {
-        await resetLedger();
-        await seedAnalysis();
-        await completeWith(filesResult(3));
-        // The envelope is scope-independent, so any reason the row states outright will do;
-        // an in-flight re-profile over the preserved prior result is the cheapest one.
-        (await tryRerunDataProfile(pool, ANALYSIS))._unsafeUnwrap();
-
-        expect(await run({ scope: "files" })).toMatchObject({ state: "stale", scope: "files", total: 3 });
-    });
-});
-
-describe("scope: groups — a snapshot of the kinds era", () => {
-    /** A profile of 3200 files that describes one of them individually. */
-    function structuredResult(): DataProfileResult {
-        return makeResult({
-            files: [{ path: "data/inputs/meta/samplesheet.csv", description: "Clinical annotations for all 800 subjects." }],
-            kinds: [
-                {
-                    name: "per-patient variant calls",
-                    memberRepresents: "one patient's somatic variant calls",
-                    description: "HaplotypeCaller VCFs.",
-                    count: 800,
-                    pathPattern: "data/inputs/vcf/*.vcf.gz",
-                    format: "vcf",
-                    axisLabels: ["patient"],
-                },
-                {
-                    name: "variant indexes",
-                    memberRepresents: "the tabix index of one patient's calls",
-                    description: "Tabix indexes.",
-                    count: 800,
-                    pathPattern: "data/inputs/tbi/*.tbi",
-                    format: "tabix-index",
-                    axisLabels: ["patient"],
-                },
-            ],
-            axes: [{ label: "patient", cardinality: 800, exampleValues: ["PT0001", "PT0002"] }],
-            coverage: { matched: 3197, unmatched: 3, total: 3200 },
-        });
-    }
-
-    it("serves the stored kinds and axes, labelled as authored under the previous model", async () => {
-        await resetLedger();
-        await seedAnalysis();
-        await completeWith(structuredResult());
-
-        const out = await run({ scope: "groups" });
-        expect(out).toMatchObject({
-            state: "ready",
-            scope: "groups",
-            available: true,
-            legacy: true,
-            axes: [{ label: "patient", cardinality: 800 }],
-            coverage: { matched: 3197, unmatched: 3, total: 3200 },
-        });
-        if (!("kinds" in out) || out.kinds === undefined || !("message" in out)) throw new Error("the groups snapshot carries kinds and a message");
-        expect(out.kinds).toHaveLength(2);
-        // The structure exists; an agent must never be told the dataset has none.
-        expect(out.message).toContain("previous model");
-        // A glob takes the same rooting as a file path, and its wildcard survives it.
-        expect(out.kinds.map((k) => k.pathPattern)).toEqual([`/${ANALYSIS}/data/inputs/vcf/*.vcf.gz`, `/${ANALYSIS}/data/inputs/tbi/*.tbi`]);
-    });
-
-    it("reports the scope unavailable — not empty — for a snapshot that predates every structure record", async () => {
-        await resetLedger();
-        await seedAnalysis(["file-aaa"]);
-        await completeWith({
-            summary: "Three count matrices.",
-            files: [{ path: "data/inputs/f1/counts.csv", description: "Raw counts" }],
-            profiledAt: "2026-01-02T03:04:05.000Z",
-        });
-
-        const out = await run({ scope: "groups" });
-        expect(out).toMatchObject({ scope: "groups", available: false });
-        expect(out).not.toHaveProperty("kinds");
-        if (!("message" in out)) throw new Error("the unavailable scope carries a message");
-        expect(out.message).toContain("before the dataset-structure record existed");
-    });
-
-    it("does not let the described-file count masquerade as the dataset size", async () => {
-        await resetLedger();
-        await seedAnalysis();
-        await completeWith(structuredResult());
-
-        const out = await run();
-        expect(out).toMatchObject({ describedFileCount: 1, datasetFileCount: 3200, groupCount: 2 });
-        if (!("structureNote" in out)) throw new Error("the overview carries the structure note");
-        expect(out.structureNote).toContain("scope:'groups'");
-    });
-
-    it("states nothing about the dataset size a legacy row cannot support", async () => {
-        await resetLedger();
-        await seedAnalysis(["file-aaa"]);
-        await completeWith({
-            summary: "Legacy.",
-            files: [{ path: "data/inputs/f1/counts.csv", description: "Raw counts" }],
-            profiledAt: "2026-01-02T03:04:05.000Z",
-        });
-
-        const out = await run();
-        expect(out).toMatchObject({ datasetFileCount: null, groupCount: null });
-        if (!("structureNote" in out)) throw new Error("the overview carries the structure note");
-        expect(out.structureNote).toContain("predates");
-    });
-});
-
-describe("scope: groups — a snapshot resolved into groups", () => {
-    /** A resolved profile of 82 kept files, one of whose members carries an annotation. */
-    function resolvedResult(): DataProfileResult {
-        return makeResult({
-            files: undefined,
-            qualityAssessment: undefined,
-            caveats: ["batch is confounded with arm"],
-            groups: [
-                {
-                    id: "per-subject-calls",
-                    name: "per-subject calls",
-                    memberRepresents: "one subject's small-variant calls",
-                    description: "Small-variant calls, one member per subject.",
-                    role: "data",
-                    category: "variant-calls",
-                    count: 40,
-                    fileCount: 80,
-                    totalBytes: 4096,
-                    displayPattern: "data/inputs/vcf/<id>.vcf.gz",
-                    formats: [{ format: "vcf", count: 40 }],
-                    slots: [{ id: "set-1.slot-1", location: "name", index: 0, tokenClass: "digits-fixed", distinctValues: 40, sampleValues: ["001", "002"] }],
-                    memberAnnotations: [{ path: "data/inputs/vcf/S001.vcf.gz", note: "The only member carrying a contig header." }],
-                    completeness: { expectedCompanions: [".tbi"], completeMembers: 39, incompleteMembers: 1, incompleteSample: [] },
-                },
-                unclassifiedResidueGroup(),
-            ],
-            dimensions: [
-                subjectDimension(
-                    [
-                        subjectSlotObservation(),
-                        { kind: "document", path: "data/inputs/meta/README.md", citation: "42 subjects were enrolled.", statesCardinality: 42 },
-                    ],
-                    [{ note: "Two enrolled subjects have no files.", delta: 2 }],
-                ),
-            ],
-            probes: [{ probe: "timepoint", outcome: "not-found", searched: ["data/inputs/meta/README.md"], reason: "No column or path segment names a time." }],
-            partition: resolvedProfilePartition(),
-            recipe: [{ op: "use", templates: ["data/inputs/vcf/<id>.vcf.gz"], groupIds: ["per-subject-calls"] }],
-        });
-    }
-
-    it("returns the groups with derived counts, display patterns, and slots", async () => {
-        await resetLedger();
-        await seedAnalysis();
-        await completeWith(resolvedResult());
-
-        const out = await run({ scope: "groups" });
-        expect(out).toMatchObject({ state: "ready", scope: "groups", available: true });
-        expect(out).not.toHaveProperty("legacy");
-        expect(out).not.toHaveProperty("kinds");
-
-        if (!("groups" in out) || out.groups === undefined) throw new Error("the groups scope carries the groups");
-        const groups = out.groups;
-        expect(groups.map((g) => g.id)).toEqual(["per-subject-calls", "unclassified"]);
-        expect(groups[0]).toMatchObject({ count: 40, fileCount: 80, displayPattern: `/${ANALYSIS}/data/inputs/vcf/<id>.vcf.gz` });
-        expect(presentAt(groups, 0).slots).toHaveLength(1);
-    });
-
-    it("returns the dimensions with their observations, reconciliations, and probe outcomes", async () => {
-        await resetLedger();
-        await seedAnalysis();
-        await completeWith(resolvedResult());
-
-        const out = await run({ scope: "groups" });
-        expect(out).toMatchObject({
-            dimensions: [
-                {
-                    label: "subject",
-                    scope: "biological",
-                    reconciliations: [{ note: "Two enrolled subjects have no files.", delta: 2 }],
-                },
-            ],
-            probes: [{ probe: "timepoint", outcome: "not-found" }],
-            recipe: [{ op: "use", groupIds: ["per-subject-calls"] }],
-        });
-        // Both observations stand: nothing here resolves 40 against 42.
-        if (!("dimensions" in out) || out.dimensions === undefined) throw new Error("the overview carries the dimensions");
-        const dimensions = out.dimensions;
-        expect(presentAt(dimensions, 0).observations).toHaveLength(2);
-    });
-
-    it("carries the partition accounting on the overview, alongside the classification", async () => {
-        await resetLedger();
-        await seedAnalysis();
-        await completeWith(resolvedResult());
-
-        const out = await run();
-        expect(out).toMatchObject({
-            scope: "overview",
-            domain: "transcriptomics",
-            caveats: ["batch is confounded with arm"],
-            partition: { keptFiles: 82, unclassifiedFiles: 2, quarantine: { count: 1, reasons: [{ reason: "os-junk", count: 1 }] } },
-            datasetFileCount: 82,
-            groupCount: 2,
-            describedFileCount: 1,
-        });
-    });
-
-    it("pages the annotated members, and never lets their count read as the dataset's size", async () => {
-        await resetLedger();
-        await seedAnalysis();
-        await completeWith(resolvedResult());
-
-        const out = await run({ scope: "files" });
-        expect(out).toMatchObject({ scope: "files", page: 1, pageSize: 20, total: 1, hasMore: false, datasetFileCount: 82 });
-        expect(out).toMatchObject({
-            files: [{ path: `/${ANALYSIS}/data/inputs/vcf/S001.vcf.gz`, description: "The only member carrying a contig header.", format: "vcf" }],
-        });
-    });
-});
-
-describe("a completed profile with no groups at all", () => {
-    /** Every scanned file was quarantined: zero groups is the finding, not a missing record. */
-    function emptyPartitionResult(): DataProfileResult {
-        return makeResult({
-            files: undefined,
-            qualityAssessment: undefined,
-            summary: "The input scan kept no files.",
-            groups: [],
-            dimensions: [],
-            recipe: [],
-            partition: {
-                scannedFiles: 3,
-                keptFiles: 0,
-                keptMembers: 0,
-                groups: 0,
-                unclassifiedMembers: 0,
-                unclassifiedFiles: 0,
-                quarantine: { count: 3, totalBytes: 300, reasons: [{ reason: "partial-download", count: 3 }], sample: ["data/inputs/counts.csv.part"] },
+            overview: {
+                summary: SUMMARY,
+                organism: { taxonId: "9606" },
+                varies: [{ name: "arm", seenIn: [{ path: at("data/inputs/f2/metadata.csv"), values: { distinct: 2 } }] }],
             },
         });
-    }
-
-    it("serves the groups scope as available rather than reporting no structure record", async () => {
-        await resetLedger();
-        await seedAnalysis();
-        await completeWith(emptyPartitionResult());
-
-        const out = await run({ scope: "groups" });
-        expect(out).toMatchObject({ scope: "groups", available: true, groups: [], dimensions: [] });
-        expect(out).not.toHaveProperty("legacy");
-        expect(out).not.toHaveProperty("message");
+        expect(out).not.toHaveProperty("items");
+        expect(await run({ scope: "overview" })).toEqual(out);
     });
 
-    it("reports zero groups and the full quarantine accounting on the overview", async () => {
-        await resetLedger();
-        await seedAnalysis();
-        await completeWith(emptyPartitionResult());
+    it("gives the count of the items apart from the count of the files", async () => {
+        await completeWith(makeResult());
+        expect(await run()).toMatchObject({ itemCount: 2, partition: { keptFiles: 3001 } });
+    });
 
-        const out = await run();
-        expect(out).toMatchObject({
-            scope: "overview",
-            groupCount: 0,
-            datasetFileCount: 0,
-            describedFileCount: 0,
-            partition: { keptFiles: 0, quarantine: { count: 3, reasons: [{ reason: "partial-download", count: 3 }] } },
+    it("the items carry facts and notes, with each path in the absolute form", async () => {
+        await completeWith(makeResult());
+
+        const out = await run({ scope: "items" });
+
+        if (!("scope" in out) || out.scope !== "items" || !("items" in out)) throw new Error("expected the items");
+        const [reads, sheet] = out.items;
+        expect(reads).toMatchObject({ facts: { members: 3000, pattern: at("data/inputs/raw/<id>.fastq") }, note: { kind: "reads" } });
+        expect(sheet).toMatchObject({
+            target: { kind: "file", path: at("data/inputs/f2/metadata.csv") },
+            facts: { header: { path: at("data/inputs/f2/metadata.csv"), fields: { columns: "sample, arm" } } },
+            note: { description: "Sample metadata", watchOut: "Batch is confounded with the group." },
         });
     });
 
-    it("serves a kinds-era snapshot carrying no kinds as available too", async () => {
-        await resetLedger();
-        await seedAnalysis();
-        await completeWith(makeResult({ files: undefined, kinds: [], axes: [] }));
+    it("states the total and what remains on each page", async () => {
+        await completeWith(filesResult(45));
 
-        const out = await run({ scope: "groups" });
-        expect(out).toMatchObject({ scope: "groups", available: true, legacy: true, kinds: [], axes: [] });
+        const last = await run({ scope: "items", page: 3 });
+        expect(await run({ scope: "items" })).toMatchObject({ page: 1, pageSize: 20, total: 45, hasMore: true });
+        expect(last).toMatchObject({ page: 3, total: 45, hasMore: false });
+        expect("items" in last && last.items.map((item) => item.id)).toEqual([40, 41, 42, 43, 44].map((n) => `data/inputs/f${n}/counts.csv`));
+        expect(await run({ scope: "items", page: 9 })).toMatchObject({ total: 45, hasMore: false, items: [] });
+        expect(await run({ scope: "items", pageSize: 45 })).toMatchObject({ hasMore: false });
+    });
+
+    it("serves a tree that the scan kept nothing of as zero items with its quarantine", async () => {
+        const quarantine = { count: 2, totalBytes: 10, reasons: [{ reason: "os-junk", count: 2 }], sample: ["data/inputs/.DS_Store"] };
+        await completeWith(profileResult([], { overview: null, partition: partitionOf([], { scannedFiles: 2, quarantine }) }));
+
+        expect(await run()).toMatchObject({ state: "ready", overview: null, itemCount: 0, partition: { keptFiles: 0, quarantine } });
+        expect(await run({ scope: "items" })).toMatchObject({ state: "ready", total: 0, items: [] });
+    });
+
+    it("carries the staleness verdict onto the items", async () => {
+        await completeWith(makeResult());
+        (await tryRerunDataProfile(pool, ANALYSIS))._unsafeUnwrap();
+        expect(await run({ scope: "items" })).toMatchObject({ state: "stale", scope: "items", total: 2 });
     });
 });
 
 describe("the profiles of the sources of the view", () => {
     const ANALYSIS_OF_Q: Scope = { kind: "analysis", analysisId: "analysis-002", projectId: "Q" };
-    const ANALYSIS_SUMMARY = "Bulk RNA-seq of rectal biopsies, 24 samples.";
 
     beforeEach(async () => {
         await resetLedger();
@@ -691,7 +348,7 @@ describe("the profiles of the sources of the view", () => {
     });
 
     /** Call the tool in a session of `scope`. */
-    async function runAs(scope: Scope, input: { scope?: "overview" | "groups" | "files"; indexRootId?: string } = {}): Promise<InspectDataProfileOutput> {
+    async function runAs(scope: Scope, input: { scope?: "overview" | "items"; indexRootId?: string } = {}): Promise<InspectDataProfileOutput> {
         const { ctx } = makeToolContext();
         return (await tool.execute(input, { ...ctx, session: makeSession({ scope }) }))._unsafeUnwrap();
     }
@@ -708,7 +365,14 @@ describe("the profiles of the sources of the view", () => {
         expect(ofP).toMatchObject({
             state: "index_roots",
             scope: "overview",
-            indexRoots: [{ indexRoot: { indexRootId: "src1", name: "Counts" }, state: "ready", summary: "The reads of src1.", datasetFileCount: 3 }],
+            indexRoots: [
+                {
+                    indexRoot: { indexRootId: "src1", name: "Counts" },
+                    state: "ready",
+                    overview: { summary: "The study of src1." },
+                    partition: { keptFiles: 3 },
+                },
+            ],
         });
         expect(ofQ).toEqual(ofP);
     });
@@ -722,7 +386,7 @@ describe("the profiles of the sources of the view", () => {
         const out = await runAs(OWN);
 
         expect(out).toMatchObject({ state: "index_roots", indexRoots: [{ indexRoot: { indexRootId: "src1" } }] });
-        expect(JSON.stringify(out)).not.toContain(ANALYSIS_SUMMARY);
+        expect(JSON.stringify(out)).not.toContain(SUMMARY);
     });
 
     it("gives one overview entry for each source, in the order of the view, with its source id and its cleaned name", async () => {
@@ -742,7 +406,7 @@ describe("the profiles of the sources of the view", () => {
         ]);
     });
 
-    it("gives the groups of one index root, with its patterns under the path of the index root", async () => {
+    it("gives the items of one index root, with its patterns under the path of the index root", async () => {
         await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
         await completeProfileOfSource(pool, "src2", sourceProfileResult("src2", 5));
         view = viewOfSources([
@@ -750,30 +414,15 @@ describe("the profiles of the sources of the view", () => {
             { indexRootId: "src2", name: "Clinical" },
         ]);
 
-        const out = await runAs(OWN, { scope: "groups", indexRootId: "src2" });
+        const out = await runAs(OWN, { scope: "items", indexRootId: "src2" });
 
         expect(out).toMatchObject({
             state: "ready",
-            scope: "groups",
+            scope: "items",
             indexRoot: { indexRootId: "src2", name: "Clinical" },
-            groups: [{ id: "src2-reads", displayPattern: "/project/src2/raw/<id>.fastq" }],
+            items: [{ id: "group/reads of src2", facts: { pattern: "/project/src2/raw/<id>.fastq" } }, { target: { path: "/project/src2/raw/s1.fastq" } }],
         });
         expect(JSON.stringify(out)).not.toContain("src1");
-    });
-
-    it("pages the annotated members of one index root under the path of the index root", async () => {
-        await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
-        view = viewOfSources([{ indexRootId: "src1", name: "Counts" }]);
-
-        const out = await runAs(OWN, { scope: "files", indexRootId: "src1" });
-
-        expect(out).toMatchObject({
-            scope: "files",
-            indexRoot: { indexRootId: "src1" },
-            total: 1,
-            datasetFileCount: 3,
-            files: [{ path: "/project/src1/raw/s1.fastq" }],
-        });
     });
 
     it("gives nothing of an index root of another project, also when the agent names it", async () => {
@@ -784,7 +433,7 @@ describe("the profiles of the sources of the view", () => {
         const overview = await runAs(OWN);
         expect(JSON.stringify(overview)).not.toContain("src2");
 
-        for (const scope of ["overview", "groups", "files"] as const) {
+        for (const scope of ["overview", "items"] as const) {
             const named = await runAs(OWN, { scope, indexRootId: "src2" });
             expect(Object.keys(named).sort()).toEqual(["message", "state"]);
             expect(named.state).toBe("absent");
@@ -802,14 +451,14 @@ describe("the profiles of the sources of the view", () => {
         expect(JSON.stringify(unprofiled)).toContain("No data profile exists for this analysis");
         expect(JSON.stringify(unprofiled)).not.toContain("src1");
 
-        const named = await runAs(OWN, { scope: "groups", indexRootId: "src1" });
+        const named = await runAs(OWN, { scope: "items", indexRootId: "src1" });
         expect(named.state).toBe("absent");
         expect(JSON.stringify(named)).not.toContain("src1");
 
         await seedAnalysis();
         await completeWith(makeResult());
         const analysis = await runAs(OWN);
-        expect(analysis).toMatchObject({ state: "ready", scope: "overview", summary: ANALYSIS_SUMMARY });
+        expect(analysis).toMatchObject({ state: "ready", scope: "overview", overview: { summary: SUMMARY } });
         expect(analysis).not.toHaveProperty("indexRoot");
     });
 
@@ -821,7 +470,7 @@ describe("the profiles of the sources of the view", () => {
 
         const out = await runAs(OWN);
 
-        expect(out).toMatchObject({ state: "ready", scope: "overview", summary: ANALYSIS_SUMMARY });
+        expect(out).toMatchObject({ state: "ready", scope: "overview", overview: { summary: SUMMARY } });
         expect(out).not.toHaveProperty("indexRoot");
     });
 
@@ -840,10 +489,10 @@ describe("the profiles of the sources of the view", () => {
         expect(out.indexRoots).toHaveLength(1);
         expect(out.indexRoots[0]).toMatchObject({ indexRoot: { indexRootId: "src1", name: "src1" }, state: "pending", status: "running" });
         expect(JSON.stringify(out)).not.toContain("src2");
-        expect((await runAs({ kind: "index_root", indexRootId: "src1" }, { scope: "groups", indexRootId: "src2" })).state).toBe("absent");
+        expect((await runAs({ kind: "index_root", indexRootId: "src1" }, { scope: "items", indexRootId: "src2" })).state).toBe("absent");
     });
 
-    it("serves the groups of the one profiled index root, and asks for an index root id when two index roots hold a profile", async () => {
+    it("serves the items of the one profiled index root, and asks for an index root id when two index roots hold a profile", async () => {
         await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
         await startSourceProfile(pool, "src2");
         view = viewOfSources([
@@ -851,23 +500,24 @@ describe("the profiles of the sources of the view", () => {
             { indexRootId: "src2", name: "Clinical" },
         ]);
 
-        expect(await runAs(OWN, { scope: "groups" })).toMatchObject({
-            scope: "groups",
+        expect(await runAs(OWN, { scope: "items" })).toMatchObject({
+            scope: "items",
             indexRoot: { indexRootId: "src1" },
-            groups: [{ id: "src1-reads" }],
+            total: 2,
+            items: [{ id: "group/reads of src1" }, {}],
         });
 
         // The claim finds the row of src2 running, thus only the terminal write of its attempt settles it.
         await completeProfileOfSource(pool, "src2", sourceProfileResult("src2", 5));
-        const ask = await runAs(OWN, { scope: "files" });
+        const ask = await runAs(OWN, { scope: "items" });
         if (ask.state !== "index_roots") throw new Error("two profiled index roots give a list");
         expect(ask.message).toContain("indexRootId");
         expect(ask).toMatchObject({
             state: "index_roots",
-            scope: "files",
+            scope: "items",
             indexRoots: [
-                { indexRoot: { indexRootId: "src1" }, datasetFileCount: 3 },
-                { indexRoot: { indexRootId: "src2" }, datasetFileCount: 5 },
+                { indexRoot: { indexRootId: "src1" }, fileCount: 3 },
+                { indexRoot: { indexRootId: "src2" }, fileCount: 5 },
             ],
         });
         expect(JSON.stringify(ask)).not.toContain("raw/s1.fastq");
@@ -881,7 +531,7 @@ describe("the profiles of the sources of the view", () => {
         const out = await runAs(OWN);
 
         if (out.state !== "index_roots") throw new Error("the overview of the index roots is a list");
-        expect(out.indexRoots.filter((entry) => "summary" in entry).map((entry) => entry.indexRoot.indexRootId)).toEqual(
+        expect(out.indexRoots.filter((entry) => "overview" in entry).map((entry) => entry.indexRoot.indexRootId)).toEqual(
             ids.slice(0, MAX_OVERVIEW_INDEX_ROOTS),
         );
         const listed = out.indexRoots.slice(MAX_OVERVIEW_INDEX_ROOTS);
@@ -889,7 +539,7 @@ describe("the profiles of the sources of the view", () => {
             ids.slice(MAX_OVERVIEW_INDEX_ROOTS).map((indexRootId, index) => ({
                 indexRoot: { indexRootId, name: indexRootId },
                 state: "ready",
-                datasetFileCount: MAX_OVERVIEW_INDEX_ROOTS + index + 1,
+                fileCount: MAX_OVERVIEW_INDEX_ROOTS + index + 1,
                 message: undefined,
             })),
         );
@@ -908,10 +558,10 @@ describe("the profiles of the sources of the view", () => {
         expect(out.message).toContain("3 more index roots hold a profile");
     });
 
-    it("gives no group of a source emptied of its files", async () => {
+    it("gives no item of a source emptied of its files", async () => {
         await completeProfileOfSource(pool, "src1", null);
         view = viewOfSources([{ indexRootId: "src1", name: "Counts" }]);
 
-        expect(await runAs(OWN, { scope: "groups", indexRootId: "src1" })).toMatchObject({ state: "absent", indexRoot: { indexRootId: "src1" } });
+        expect(await runAs(OWN, { scope: "items", indexRootId: "src1" })).toMatchObject({ state: "absent", indexRoot: { indexRootId: "src1" } });
     });
 });

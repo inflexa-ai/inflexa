@@ -37,7 +37,7 @@ const MIN_CORRESPONDENCE_CARDINALITY = 2;
 /**
  * Members listed in full rather than by one example.
  *
- * A set this small is a handful of distinct artifacts, and `memberAnnotations` are keyed
+ * A set this small is a handful of distinct artifacts, and a note on a file is keyed
  * by path — an agent shown one example of five cannot write per-member prose for the
  * other four. Past the bound the example plus the template is the whole of what a listing
  * would add, at a cost that grows with the tree.
@@ -94,7 +94,7 @@ export type UnlistedSets = {
 export type SetMenu = {
     readonly fileCount: number;
     readonly keptFileCount: number;
-    /** The addressable entries. An operation may name one of these ids and no other. */
+    /** The listed sets. A target names a set by one of these ids and no other. */
     readonly sets: readonly DetectedSet[];
     readonly unlisted: UnlistedSets;
     readonly correspondences: readonly SlotCorrespondence[];
@@ -281,7 +281,7 @@ function renderSet(set: DetectedSet, headers: ReadonlyMap<string, HeaderReadout>
     // A residue set is what no other template explained and a mixed format census says its
     // members are not one substrate — both are the shape a lazy `use` covers over.
     if (set.origin === "catch-all" || set.origin === "prefix" || set.formats.length > 1) {
-        lines.push("  - residue: these members are what no sharper template explained. Consider a split before you use or merge it.");
+        lines.push("  - residue: these members are what no sharper template explained. Consider a group for each part of it.");
     }
     const header = renderHeader([...set.members].map((member) => headers.get(member.path)).find((readout) => readout !== undefined));
     if (header) lines.push(header);
@@ -313,7 +313,7 @@ export function renderSetMenu(menu: SetMenu, root: string): string {
     if (menu.truncated) {
         lines.push(
             "INCOMPLETE SCAN: the walk stopped at its file ceiling, so this menu describes PART of the tree. " +
-                "Every count below is a count over that part. Say so in your caveats.",
+                "Every count below is a count over that part. Say so in your summary.",
         );
     }
 
@@ -326,7 +326,7 @@ export function renderSetMenu(menu: SetMenu, root: string): string {
     lines.push("These are OBSERVATIONS of path structure, not a grouping of the dataset. A set is the");
     lines.push("files that instantiate one template; a slot is a position in that template whose token");
     lines.push("varies. What is one GROUP of data, and what a slot's variation MEANS, is your judgement,");
-    lines.push("and you record it as operations on the ids below — no other id is addressable.");
+    lines.push("and you record it in the targets of your notes, by the ids below and by paths.");
 
     if (menu.sets.length > 0) {
         const crossings = new Map(menu.crossings.map((crossing) => [crossing.setId, crossing]));
@@ -338,8 +338,7 @@ export function renderSetMenu(menu: SetMenu, root: string): string {
     if (menu.unlisted.sets > 0) {
         lines.push(
             `- … ${menu.unlisted.sets} more sets not listed (${menu.unlisted.members} members, ${menu.unlisted.files} files, ` +
-                `${formatBytes(menu.unlisted.totalBytes)}). Their members are unaddressable; anything you do not claim is swept into ` +
-                `an unclassified group.`,
+                `${formatBytes(menu.unlisted.totalBytes)}). Name their files by path, or by folder as a dataset.`,
         );
     }
 
@@ -373,7 +372,7 @@ export function renderSetMenu(menu: SetMenu, root: string): string {
         if (menu.readoutsElided > 0) {
             lines.push(`- ${menu.readoutsElided} leftovers past the readout budget were not opened, so they carry no header above.`);
         }
-        lines.push("Gather the ones that belong together with a `group` operation naming their paths.");
+        lines.push("A file that stands alone gets its own note. Files that belong together are a group of paths.");
     }
 
     return lines.join("\n");

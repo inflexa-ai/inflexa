@@ -11,9 +11,9 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
-import { Pool, type PoolConfig } from "pg";
+import { Pool } from "pg";
 
-import { getTestPool } from "../../__tests__/setup/postgres.js";
+import { makeWorkflowTable, newDatabase, workflowStatuses, type OwnDatabase } from "../../__tests__/setup/own-database.js";
 import { createInMemoryCatalog } from "../../catalog/memory.js";
 import { singleCatalog } from "../../catalog/owner.js";
 import { createThreadStore } from "../../memory/thread-store.js";
@@ -32,51 +32,6 @@ import { forgetMigrationsFrom } from "./migration-replay.js";
 
 const MIGRATION = "20261216120000_end_the_workflows_of_the_earlier_release";
 const SCRIPT = join(import.meta.dir, "../../../scripts/end-the-workflows-of-the-release.sql");
-
-type Database = { readonly pool: Pool; readonly drop: () => Promise<void> };
-
-let counter = 0;
-
-/** A new database on the server of the suite, dropped by `drop`. */
-async function newDatabase(): Promise<Database> {
-    const base = await getTestPool();
-    const name = `t_end_workflows_${Date.now().toString(36)}_${counter++}`;
-    await base.query(`CREATE DATABASE "${name}"`);
-    const options: PoolConfig = base.options;
-    const url = options.connectionString === undefined ? undefined : new URL(options.connectionString);
-    if (url !== undefined) url.pathname = `/${name}`;
-    const pool = new Pool(
-        url === undefined
-            ? { host: options.host, port: options.port, user: options.user, password: options.password, database: name }
-            : { connectionString: url.toString() },
-    );
-    return {
-        pool,
-        drop: async () => {
-            await pool.end();
-            // The server closes the backend of an ended client a little after the end. A forced drop before that kills
-            // the backend under a client that still reads it, and the client throws between two tests.
-            for (let wait = 0; wait < 200; wait++) {
-                const { rows } = await base.query<{ n: number }>("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1", [name]);
-                if ((rows[0]?.n ?? 0) === 0) break;
-                await Bun.sleep(25);
-            }
-            await base.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
-        },
-    };
-}
-
-/** The table of the DBOS engine, with the columns that the migration reads and writes. */
-async function makeWorkflowTable(pool: Pool): Promise<void> {
-    await pool.query(`CREATE SCHEMA dbos;
-        CREATE TABLE dbos.workflow_status (
-            workflow_uuid TEXT PRIMARY KEY,
-            status TEXT,
-            name TEXT,
-            parent_workflow_id TEXT,
-            updated_at BIGINT NOT NULL DEFAULT 0
-        )`);
-}
 
 const WORKFLOWS: readonly (readonly [id: string, name: string, status: string, parent?: string])[] = [
     ["turn-old", "chat-turn", "PENDING"],
@@ -101,11 +56,6 @@ async function seedWorkflows(pool: Pool): Promise<void> {
             parent ?? null,
         ]);
     }
-}
-
-async function statuses(pool: Pool): Promise<Record<string, string>> {
-    const { rows } = await pool.query<{ workflow_uuid: string; status: string }>("SELECT workflow_uuid, status FROM dbos.workflow_status");
-    return Object.fromEntries(rows.map((row) => [row.workflow_uuid, row.status]));
 }
 
 /** The rows of the work of an earlier release: a turn, a run with its steps, a profile, and a pause with no project. */
@@ -474,7 +424,7 @@ async function expectCoalescedItems(pool: Pool): Promise<void> {
 }
 
 describe("the end of the workflows of the earlier release", () => {
-    let database: Database;
+    let database: OwnDatabase;
 
     beforeEach(async () => {
         database = await newDatabase();
@@ -495,7 +445,7 @@ describe("the end of the workflows of the earlier release", () => {
 
         await migrateAgain(pool);
 
-        expect(await statuses(pool)).toEqual({
+        expect(await workflowStatuses(pool)).toEqual({
             "turn-old": "CANCELLED",
             "run-old": "CANCELLED",
             "profile-old": "CANCELLED",
@@ -543,13 +493,13 @@ describe("the end of the workflows of the earlier release", () => {
 
             await migrateAgain(second);
 
-            expect(await statuses(pool)).toEqual({ "run-a": "PENDING", "derive-a": "PENDING", "run-b": "CANCELLED", "derive-b": "CANCELLED" });
+            expect(await workflowStatuses(pool)).toEqual({ "run-a": "PENDING", "derive-a": "PENDING", "run-b": "CANCELLED", "derive-b": "CANCELLED" });
             expect((await second.query("SELECT run_id, status FROM cortex_runs")).rows).toEqual([{ run_id: "run-b", status: "failed" }]);
             expect((await pool.query("SELECT run_id, status FROM cortex_runs")).rows).toEqual([{ run_id: "run-a", status: "running" }]);
 
             await migrateAgain(pool);
 
-            expect(await statuses(pool)).toEqual({ "run-a": "CANCELLED", "derive-a": "CANCELLED", "run-b": "CANCELLED", "derive-b": "CANCELLED" });
+            expect(await workflowStatuses(pool)).toEqual({ "run-a": "CANCELLED", "derive-a": "CANCELLED", "run-b": "CANCELLED", "derive-b": "CANCELLED" });
         } finally {
             await second.end();
         }
@@ -588,7 +538,7 @@ describe("the end of the workflows of the earlier release", () => {
 
             await migrateAgain(second);
 
-            expect(await statuses(pool)).toEqual({
+            expect(await workflowStatuses(pool)).toEqual({
                 "run-b": "CANCELLED",
                 "reconciler-other": "CANCELLED",
                 "reaper-other": "CANCELLED",
@@ -620,7 +570,7 @@ describe("the end of the workflows of the earlier release", () => {
         const { pool } = database;
         await makeWorkflowTable(pool);
         await seedWorkflows(pool);
-        const before = await statuses(pool);
+        const before = await workflowStatuses(pool);
 
         await initCortexState(pool);
         await pool.query("CREATE SCHEMA second");
@@ -632,7 +582,7 @@ describe("the end of the workflows of the earlier release", () => {
             await second.end();
         }
 
-        expect(await statuses(pool)).toEqual(before);
+        expect(await workflowStatuses(pool)).toEqual(before);
     });
 
     it("keeps a new paused row and its project after the migration", async () => {
@@ -671,7 +621,7 @@ describe("the end of the workflows of the earlier release", () => {
 });
 
 describe("the script of a rollback", () => {
-    let database: Database;
+    let database: OwnDatabase;
 
     beforeEach(async () => {
         database = await newDatabase();
@@ -710,7 +660,7 @@ describe("the script of a rollback", () => {
 
         await pool.query(script);
 
-        expect(await statuses(pool)).toEqual({ "reconciler-unnamed": "CANCELLED", "reaper-unnamed": "PENDING" });
+        expect(await workflowStatuses(pool)).toEqual({ "reconciler-unnamed": "CANCELLED", "reaper-unnamed": "PENDING" });
     });
 
     it("ends the work of this release, deletes the rows that an earlier release refuses, and forgets the migrations of this release", async () => {
@@ -740,10 +690,10 @@ describe("the script of a rollback", () => {
 
         await pool.query(await readFile(SCRIPT, "utf8"));
 
-        expect((await statuses(pool))["other-app"]).toBe("PENDING");
-        expect((await statuses(pool))["turn-old"]).toBe("CANCELLED");
-        expect((await statuses(pool))["profile-src"]).toBe("CANCELLED");
-        expect((await statuses(pool))["lease-src"]).toBe("CANCELLED");
+        expect((await workflowStatuses(pool))["other-app"]).toBe("PENDING");
+        expect((await workflowStatuses(pool))["turn-old"]).toBe("CANCELLED");
+        expect((await workflowStatuses(pool))["profile-src"]).toBe("CANCELLED");
+        expect((await workflowStatuses(pool))["lease-src"]).toBe("CANCELLED");
         await expectWorkEnded(pool);
         expect((await pool.query("SELECT status FROM cortex_source_profiles")).rows).toEqual([{ status: "failed" }]);
         expect((await pool.query("SELECT count(*)::int AS n FROM cortex_sandbox_leases WHERE source_id IS NOT NULL")).rows).toEqual([{ n: 0 }]);

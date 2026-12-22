@@ -175,7 +175,7 @@ them. These two rules bind the code, and `CONTEXT.md` does not carry them:
    `no-console` in `oxlint.config.ts` enforces it. It exempts
    `lib/console-logger.ts` and its test by path, not by an inline disable.
 2. **Keep a step body self-contained.** Each child workflow runs the sandbox
-   agent, generates the file metadata, summarizes, registers the artifacts, and
+   agent, asks for the notes on its files, summarizes, registers the artifacts, and
    indexes. All of that stays inside the same DBOS workflow body. The synthesis,
    which is a cross-step literature-grounded aggregation, is the `submit` of the
    run agent. The parent body waits for its outcome, and it runs no model.
@@ -546,8 +546,8 @@ The thread history, the working memory, and the absence of semantic recall are i
 
 **File discovery**: an agent finds a file with the workspace vector semantic
 search. The file descriptions are embedded into pgvector at write time. A vector
-entry has consistent `type` metadata (`"input"`, `"output"`, `"summary"`,
-`"synthesis"`, `"profile"`) for a filtered search. The search gives the paths, the
+entry has a `type` for a filtered search (`FILE_INDEX_TYPES` in
+`state/file-index.ts`). The search gives the paths, the
 descriptions, and the metadata. An agent must then call `read_file` separately.
 
 ### Prompt Design Principles

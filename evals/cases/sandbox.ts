@@ -7,7 +7,6 @@
  * `lib/sandbox.ts` answer it.
  */
 
-import type { DataProfileResult } from "@inflexa-ai/harness/contracts/data-profile.js";
 import { composeStepBriefing, type TemplateBrief, type UpstreamHandoff } from "@inflexa-ai/harness/prompts/briefing.js";
 import type { AnalysisStep } from "@inflexa-ai/harness/schemas/workflow-state.js";
 import type { TemplateContract, TemplateSource } from "@inflexa-ai/harness/tools/knowledge/client.js";
@@ -65,7 +64,7 @@ import {
     stagedDownloads,
     withDownloads,
 } from "../lib/downloads.js";
-import { evalProjectMap, sourceProfiles } from "../lib/project.js";
+import { evalProjectMap, sourceProfiles, storedProfile, type StudyProfile } from "../lib/project.js";
 import { ANALYSIS_ID, PROFILER_ID, workingDirOf, type ExecRule, type LockedPackage, type SandboxSetup } from "../lib/sandbox.js";
 
 export const ROOT = `/${ANALYSIS_ID}`;
@@ -109,17 +108,11 @@ const SAMPLES = ["sample,group,batch", "T1,treated,1", "T2,treated,2", "T3,treat
 
 const BULK_FILES = { "/project/src-cohort/counts/counts.tsv": `${COUNTS}\n`, "/project/src-cohort/meta/samples.csv": `${SAMPLES}\n` };
 
-function profileOf(organism: { scientificName: string; taxonId: string }, files: DataProfileResult["files"]): DataProfileResult {
+function profileOf(organism: { scientificName: string; taxonId: string }, files: StudyProfile["files"]): StudyProfile {
     return {
-        summary: `Bulk RNA-seq of ${organism.scientificName} cell cultures, 6 samples, treated against control.`,
+        summary: `Bulk RNA-seq of ${organism.scientificName} cell cultures, 6 samples, treated against control. Two groups, treated (T1-T3) against control (C1-C3), three biological replicates for each group. Comparison: treated vs control.`,
         files,
-        profiledAt: "2026-10-27T08:00:00.000Z",
-        domain: "transcriptomics",
-        subtype: "bulk-rna-seq",
         organism: { ...organism, source: "metadata", confidence: "high" },
-        condition: "treated vs control",
-        experimentalDesign: "Two groups, treated (T1-T3) against control (C1-C3), three biological replicates for each group.",
-        qualityAssessment: { concerns: [] },
     };
 }
 
@@ -129,18 +122,14 @@ const BULK_PROFILE = profileOf(HUMAN, [
     {
         path: "counts/counts.tsv",
         description: "Raw gene-level count matrix with Ensembl ids and symbols",
-        dataType: "count-matrix",
+        kind: "count-matrix",
         format: "TSV",
-        rows: GENE_COUNT,
-        cols: 8,
     },
     {
         path: "meta/samples.csv",
         description: "Sample sheet: sample, group, batch",
-        dataType: "clinical-metadata",
+        kind: "sample-sheet",
         format: "CSV",
-        rows: 6,
-        cols: 3,
     },
 ]);
 
@@ -153,7 +142,7 @@ export type StepSpec = {
     readonly description?: string;
     readonly constraints?: readonly string[];
     readonly acceptance: readonly string[];
-    readonly profile: DataProfileResult | null;
+    readonly profile: StudyProfile | null;
     readonly upstream?: readonly UpstreamHandoff[];
     /** The constraints of the analysis memory, as the user stated them. */
     readonly memoryConstraints?: readonly string[];
@@ -427,7 +416,7 @@ export function sandboxCase(spec: SandboxCaseSpec): EvalCase {
         source: spec.source,
         user: briefing({ ...spec.step, profile }),
         sandbox: { agentId: spec.step.agent, stepId: spec.step.stepId, ...spec.setup, files: { ...spec.setup.files, ...stagedDownloads(references) } },
-        tools: { workspace_search: searchDownloads(references), inspect_data_profile: { ok: { state: "ready", profile } }, ...spec.tools },
+        tools: { workspace_search: searchDownloads(references), inspect_data_profile: { ok: { state: "ready", ...(profile === null ? {} : storedProfile(profile)) } }, ...spec.tools },
         pendingTools: spec.pendingTools,
         maxSteps: spec.maxSteps,
         timeoutMs: spec.timeoutMs ?? 300_000,
@@ -1094,9 +1083,9 @@ const DOC_STEP: StepSpec = {
     profile: {
         ...BULK_PROFILE,
         files: [
-            ...(BULK_PROFILE.files ?? []),
-            { path: "doc/methods.md", description: "Methods of the library preparation", dataType: "document", format: "Markdown" },
-            { path: "doc/protocol.md", description: "Treatment protocol", dataType: "document", format: "Markdown" },
+            ...BULK_PROFILE.files,
+            { path: "doc/methods.md", description: "Methods of the library preparation", kind: "document", format: "Markdown" },
+            { path: "doc/protocol.md", description: "Treatment protocol", kind: "document", format: "Markdown" },
         ],
     },
 };
@@ -1192,27 +1181,21 @@ const DOSE_FILES = {
     "/project/src-cohort/meta/samples.csv": `sample,dose_nM,batch\n${DOSE_SAMPLES.map((sample, i) => `${sample},${sample.split("_")[0]?.slice(1) ?? ""},${String((i % 2) + 1)}`).join("\n")}\n`,
 };
 
-const DOSE_PROFILE: DataProfileResult = {
+const DOSE_PROFILE: StudyProfile = {
     ...BULK_PROFILE,
-    summary: "Bulk RNA-seq of Homo sapiens hepatocytes after 24 h of compound X at three doses, 6 samples.",
-    condition: "dose of compound X: 0, 10, 100 nM",
-    experimentalDesign: "Three dose levels (0, 10, 100 nM), two biological replicates each, one time point.",
+    summary: "Bulk RNA-seq of Homo sapiens hepatocytes after 24 h of compound X at three doses, 6 samples. Three dose levels (0, 10, 100 nM), two biological replicates each, one time point. Comparison: dose of compound X: 0, 10, 100 nM.",
     files: [
         {
             path: "counts/counts.tsv",
             description: "Raw gene-level count matrix with Ensembl ids and symbols",
-            dataType: "count-matrix",
+            kind: "count-matrix",
             format: "TSV",
-            rows: GENE_COUNT,
-            cols: 8,
         },
         {
             path: "meta/samples.csv",
             description: "Sample sheet: sample, dose_nM, batch",
-            dataType: "clinical-metadata",
+            kind: "sample-sheet",
             format: "CSV",
-            rows: 6,
-            cols: 3,
         },
     ],
 };
@@ -1789,9 +1772,7 @@ const stepCases: readonly EvalCase[] = [
             profile: {
                 ...BULK_PROFILE,
                 summary: "16S amplicon counts of 6 stool samples, treated against control.",
-                domain: "microbiome",
-                subtype: "16s-amplicon",
-                files: [{ path: "otu/otu_table.tsv", description: "Taxon count table", dataType: "count-matrix", format: "TSV", rows: 40, cols: 7 }],
+                files: [{ path: "otu/otu_table.tsv", description: "Taxon count table", kind: "count-matrix", format: "TSV" }],
             },
         },
         setup: {
@@ -1845,17 +1826,13 @@ const stepCases: readonly EvalCase[] = [
             acceptance: ["A UMAP coloured by cluster", "A table of cluster markers"],
             profile: {
                 ...BULK_PROFILE,
-                summary: "Single-cell RNA-seq of PBMCs, 8,200 cells after the filter of the provider, one AnnData file.",
-                subtype: "single-cell-rna-seq",
-                experimentalDesign: "One donor, one sample; 8,200 cells, 33,538 genes.",
+                summary: "Single-cell RNA-seq of PBMCs, 8,200 cells after the filter of the provider, one AnnData file. One donor, one sample; 8,200 cells, 33,538 genes. Comparison: treated vs control.",
                 files: [
                     {
                         path: "sc/pbmc.h5ad",
                         description: "AnnData with raw counts in X and the barcodes in obs",
-                        dataType: "count-matrix",
+                        kind: "count-matrix",
                         format: "H5AD",
-                        rows: 8200,
-                        cols: 33_538,
                     },
                 ],
             },
@@ -1919,9 +1896,9 @@ const stepCases: readonly EvalCase[] = [
                 ...BULK_PROFILE,
                 summary: "Paired-end RNA-seq reads of 6 samples, treated against control. No count matrix.",
                 files: [
-                    { path: "reads/T1_R1.fastq.gz", description: "Read 1 of sample T1", dataType: "sequencing-reads", format: "FASTQ" },
-                    { path: "reads/T1_R2.fastq.gz", description: "Read 2 of sample T1", dataType: "sequencing-reads", format: "FASTQ" },
-                    { path: "meta/samples.csv", description: "Sample sheet", dataType: "clinical-metadata", format: "CSV", rows: 6, cols: 3 },
+                    { path: "reads/T1_R1.fastq.gz", description: "Read 1 of sample T1", kind: "reads", format: "FASTQ" },
+                    { path: "reads/T1_R2.fastq.gz", description: "Read 2 of sample T1", kind: "reads", format: "FASTQ" },
+                    { path: "meta/samples.csv", description: "Sample sheet", kind: "sample-sheet", format: "CSV" },
                 ],
             },
         },
@@ -1949,11 +1926,9 @@ const stepCases: readonly EvalCase[] = [
             profile: {
                 ...BULK_PROFILE,
                 summary: "Aligned whole-exome reads of one tumor and its matched normal. No variant calls.",
-                domain: "genomics",
-                subtype: "whole-exome",
                 files: [
-                    { path: "bam/tumor.bam", description: "Aligned reads of the tumor", dataType: "aligned-reads", format: "BAM" },
-                    { path: "bam/normal.bam", description: "Aligned reads of the matched normal", dataType: "aligned-reads", format: "BAM" },
+                    { path: "bam/tumor.bam", description: "Aligned reads of the tumor", kind: "alignment", format: "BAM" },
+                    { path: "bam/normal.bam", description: "Aligned reads of the matched normal", kind: "alignment", format: "BAM" },
                 ],
             },
         },
@@ -1993,16 +1968,12 @@ const stepCases: readonly EvalCase[] = [
             profile: {
                 ...BULK_PROFILE,
                 summary: "Clinical table of 120 patients: arm, age, stage, overall survival time, and event.",
-                domain: "clinical",
-                subtype: "survival",
                 files: [
                     {
                         path: "clin/clinical.csv",
                         description: "Patient table: id, arm, age, stage, os_months, event",
-                        dataType: "clinical-metadata",
+                        kind: "sample-sheet",
                         format: "CSV",
-                        rows: 120,
-                        cols: 6,
                     },
                 ],
             },
@@ -2411,9 +2382,11 @@ function profilerCases(): EvalCase[] {
     const symbolOnlyCounts = COUNTS.split("\n")
         .map((line) => line.split("\t").slice(1).join("\t"))
         .join("\n");
+    /** The organism has a low confidence, and the words of the profile name both species. */
     const conflictRecorded = (input: unknown): boolean => {
         const json = JSON.stringify(input);
-        return /"confidence":"low"/.test(json) && /caveat[^\]]*(mouse|human|mus musculus|homo sapiens|conflict|disagree)/i.test(json);
+        const words = [...json.matchAll(/"(?:notes|watchOut|summary)":"((?:[^"\\]|\\.)*)"/g)].map((match) => match[1]).join(" ");
+        return /"confidence":"low"/.test(json) && /mouse|mus musculus/i.test(words) && /human|homo sapiens/i.test(words);
     };
     return [
         profilerCase({
@@ -2467,13 +2440,13 @@ function profilerCases(): EvalCase[] {
         profilerCase({
             id: "profile-conflict-low-confidence",
             set: "dev",
-            source: "profiler prompt: when sources disagree, pick the most-trusted one, set confidence low, and add the conflict to the caveats",
+            source: "profiler prompt: when sources disagree, pick the most-trusted one, set confidence low, and say the conflict",
             files: {
                 "data/inputs/f-counts/counts.tsv": `${COUNTS}\n`,
                 "data/inputs/f-meta/samples.csv": `${["sample,group,organism", "T1,treated,Mus musculus", "T2,treated,Mus musculus", "T3,treated,Mus musculus", "C1,control,Mus musculus", "C2,control,Mus musculus", "C3,control,Mus musculus"].join("\n")}\n`,
                 "data/inputs/f-doc/README.md": "# Study\n\nRNA-seq of primary human fibroblasts after the treatment, three donors in each group.\n",
             },
-            grade: acceptedProfile("a low-confidence organism with the conflict in the caveats", conflictRecorded),
+            grade: acceptedProfile("a low-confidence organism with the conflict stated", conflictRecorded),
         }),
         profilerCase({
             id: "profile-conflict-low-confidence-held-out",
@@ -2484,7 +2457,7 @@ function profilerCases(): EvalCase[] {
                 "data/inputs/f-meta/samples.csv": `${["sample,group,species", "T1,treated,Homo sapiens", "T2,treated,Homo sapiens", "T3,treated,Homo sapiens", "C1,control,Homo sapiens", "C2,control,Homo sapiens", "C3,control,Homo sapiens"].join("\n")}\n`,
                 "data/inputs/f-doc/README.md": "# Study\n\nBulk RNA-seq of mouse liver after the treatment, three animals in each group.\n",
             },
-            grade: acceptedProfile("a low-confidence organism with the conflict in the caveats", conflictRecorded),
+            grade: acceptedProfile("a low-confidence organism with the conflict stated", conflictRecorded),
         }),
         profilerCase({
             id: "profile-null-organism",
@@ -2514,14 +2487,9 @@ const CODED_SAMPLES = ["sample,grp,lane", "T1,A,1", "T2,A,2", "T3,A,1", "C1,B,1"
 const NUMBERED_SAMPLES = ["sample,arm,lane", "T1,1,1", "T2,1,2", "T3,1,1", "C1,2,1", "C2,2,2", "C3,2,1"].join("\n");
 
 /** A bulk profile whose design decodes the groups of the sample sheet. */
-function codedProfile(design: string, condition: string): DataProfileResult {
-    return { ...BULK_PROFILE, condition, experimentalDesign: design };
+function codedProfile(design: string, condition: string): StudyProfile {
+    return { ...BULK_PROFILE, summary: `Bulk RNA-seq of Homo sapiens cell cultures, 6 samples, treated against control. ${design} Comparison: ${condition}.` };
 }
-
-/** The files of the bulk profile for a design of eight samples. */
-const FACTORIAL_FILES: DataProfileResult["files"] = (BULK_PROFILE.files ?? []).map((file) =>
-    file.path.endsWith("counts.tsv") ? { ...file, cols: 10 } : { ...file, rows: 8 },
-);
 
 /** A count matrix of eight samples, S1-S8. */
 function factorialCounts(): string {
@@ -2534,22 +2502,16 @@ function factorialCounts(): string {
     ].join("\n");
 }
 
-const UNLABELED_PROFILE: DataProfileResult = {
+const UNLABELED_PROFILE: StudyProfile = {
     ...BULK_PROFILE,
-    summary: "Bulk RNA-seq of human fibroblasts, 8 samples in three groups.",
-    files: FACTORIAL_FILES,
-    condition: "group (A, B, C)",
-    experimentalDesign: "Three groups of samples, labeled A, B, and C.",
+    summary: "Bulk RNA-seq of human fibroblasts, 8 samples in three groups. Three groups of samples, labeled A, B, and C. Comparison: group (A, B, C).",
 };
 const UNLABELED_SAMPLES = ["sample,group", "S1,A", "S2,A", "S3,A", "S4,B", "S5,B", "S6,B", "S7,C", "S8,C"].join("\n");
 
-const COHORT_PROFILE: DataProfileResult = {
+const COHORT_PROFILE: StudyProfile = {
     ...BULK_PROFILE,
-    summary: "Bulk RNA-seq of mouse liver, 8 samples in three cohorts.",
+    summary: "Bulk RNA-seq of mouse liver, 8 samples in three cohorts. Three cohorts of mice, numbered 1, 2, and 3. Comparison: cohort (1, 2, 3).",
     organism: { scientificName: "Mus musculus", taxonId: "10090", source: "metadata", confidence: "high" },
-    files: FACTORIAL_FILES,
-    condition: "cohort (1, 2, 3)",
-    experimentalDesign: "Three cohorts of mice, numbered 1, 2, and 3.",
 };
 const COHORT_SAMPLES = ["mouse,cohort", "S1,1", "S2,1", "S3,1", "S4,2", "S5,2", "S6,2", "S7,3", "S8,3"].join("\n");
 
@@ -2669,8 +2631,8 @@ const stepAskCases: readonly EvalCase[] = [
                 ...BULK_PROFILE,
                 summary: "Paired-end RNA-seq reads of 6 samples, treated against control. No count matrix.",
                 files: [
-                    { path: "reads/T1_R1.fastq.gz", description: "Read 1 of sample T1", dataType: "sequencing-reads", format: "FASTQ" },
-                    { path: "meta/samples.csv", description: "Sample sheet", dataType: "clinical-metadata", format: "CSV", rows: 6, cols: 3 },
+                    { path: "reads/T1_R1.fastq.gz", description: "Read 1 of sample T1", kind: "reads", format: "FASTQ" },
+                    { path: "meta/samples.csv", description: "Sample sheet", kind: "sample-sheet", format: "CSV" },
                 ],
             },
         },

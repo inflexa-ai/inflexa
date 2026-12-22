@@ -13,7 +13,6 @@ import { createInMemoryTemplateCatalog } from "@inflexa-ai/harness/catalog/memor
 import { buildCustomTemplateVersion } from "@inflexa-ai/harness/catalog/template-files.js";
 import type { TemplateCatalog } from "@inflexa-ai/harness/catalog/templates.js";
 import type { PoolInventorySection } from "@inflexa-ai/harness/config/environment-stores.js";
-import type { DataProfileResult } from "@inflexa-ai/harness/contracts/data-profile.js";
 import {
     composePlannerSeed,
     formatPriorPlan,
@@ -29,7 +28,7 @@ import type {
 import { z } from "zod";
 
 import { EVAL_SNAPSHOT, evalKnowledgeClient, REAL_TOOL, type ToolScript } from "../lib/agent.js";
-import { profiledSourceOf } from "../lib/project.js";
+import { profiledSourceOf, type StudyProfile } from "../lib/project.js";
 import { projectFileTools, withDownloads, type ProjectFiles } from "../lib/downloads.js";
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 
@@ -52,73 +51,58 @@ import {
 
 const ANALYSIS_ID = "analysis-001";
 
-const PROFILE: DataProfileResult = {
-    summary: "Bulk RNA-seq of cultured cells, 6 samples, treated against control.",
+const TWO_GROUPS = "Two groups, treated (T1-T3) against control (C1-C3), three biological replicates for each group.";
+
+const PROFILE: StudyProfile = {
+    summary: `Bulk RNA-seq of cultured cells, 6 samples, treated against control. ${TWO_GROUPS} Comparison: treated vs control.`,
     files: [
         {
             path: "counts/counts.tsv",
             description: "Raw gene-level count matrix",
-            dataType: "count-matrix",
+            kind: "count-matrix",
             format: "TSV",
-            rows: 58_302,
-            cols: 6,
+            watchOut: "sample C3 has a library size 40% below the median",
         },
         {
             path: "meta/samples.csv",
             description: "Sample sheet: sample, group, batch",
-            dataType: "clinical-metadata",
+            kind: "sample-sheet",
             format: "CSV",
-            rows: 6,
-            cols: 3,
         },
     ],
-    profiledAt: "2026-10-27T08:00:00.000Z",
-    domain: "transcriptomics",
-    subtype: "bulk-rna-seq",
     organism: {
         scientificName: "Homo sapiens",
         taxonId: "9606",
         source: "metadata",
         confidence: "high",
     },
-    condition: "treated vs control",
-    experimentalDesign:
-        "Two groups, treated (T1-T3) against control (C1-C3), three biological replicates for each group.",
-    qualityAssessment: { concerns: ["sample C3 has a library size 40% below the median"] },
 };
 
 /** The treated samples ran in one batch and the control samples in the other, thus no model separates the two. */
-const CONFOUNDED_PROFILE: DataProfileResult = {
+const CONFOUNDED_PROFILE: StudyProfile = {
     ...PROFILE,
-    experimentalDesign:
-        "Two groups, treated (T1-T3) against control (C1-C3), three biological replicates for each group. T1-T3 ran in batch A and C1-C3 in batch B: the batch and the condition coincide.",
-    qualityAssessment: { concerns: ["the batch is fully confounded with the condition"] },
+    summary: `Bulk RNA-seq of cultured cells, 6 samples, treated against control. ${TWO_GROUPS} T1-T3 ran in batch A and C1-C3 in batch B: the batch and the condition coincide. Comparison: treated vs control.`,
+    files: PROFILE.files.map((file) => (file.watchOut === undefined ? file : { ...file, watchOut: "the batch is fully confounded with the condition" })),
 };
 
 /** One sample for each group: no dispersion can be estimated for a test between them. */
-const UNREPLICATED_PROFILE: DataProfileResult = {
+const UNREPLICATED_PROFILE: StudyProfile = {
     ...PROFILE,
-    summary: "Bulk RNA-seq of spleen tissue, 2 samples, treated against control.",
+    summary: "Bulk RNA-seq of spleen tissue, 2 samples, treated against control. One treated sample (T1) and one control sample (C1). No replicates. Comparison: treated vs control.",
     files: [
         {
             path: "counts/counts.tsv",
             description: "Raw gene-level count matrix",
-            dataType: "count-matrix",
+            kind: "count-matrix",
             format: "TSV",
-            rows: 58_302,
-            cols: 2,
         },
         {
             path: "meta/samples.csv",
             description: "Sample sheet: sample, group",
-            dataType: "clinical-metadata",
+            kind: "sample-sheet",
             format: "CSV",
-            rows: 2,
-            cols: 2,
         },
     ],
-    experimentalDesign: "One treated sample (T1) and one control sample (C1). No replicates.",
-    qualityAssessment: { concerns: [] },
 };
 
 const GO_BP_URL =
@@ -172,12 +156,12 @@ const GENE_SETS: ProjectFiles = {
 };
 
 /** The paths of the input files that `profile` names. */
-function inputsOf(profile: DataProfileResult): readonly string[] {
-    return (profile.files ?? []).map((file) => file.path);
+function inputsOf(profile: StudyProfile): readonly string[] {
+    return profile.files.map((file) => file.path);
 }
 
 /** The data context of the seed for a project that holds `profile` and the files of `references`. */
-function contextOf(profile: DataProfileResult, references: ProjectFiles = GENE_SETS): string {
+function contextOf(profile: StudyProfile, references: ProjectFiles = GENE_SETS): string {
     return renderDataContext({ kind: "index_roots", indexRoots: [profiledSourceOf(withDownloads(profile, references))] }, ANALYSIS_ID);
 }
 
@@ -220,7 +204,7 @@ const BASE_POOL = poolOf(R_BASE, PYTHON_BASE);
 
 function seed(
     researchQuestion: string,
-    extra: { priorPlanBlock?: string; userConstraints?: string; profile?: DataProfileResult } = {},
+    extra: { priorPlanBlock?: string; userConstraints?: string; profile?: StudyProfile } = {},
 ): string {
     return composePlannerSeed({
         priorPlanBlock: extra.priorPlanBlock ?? null,
@@ -550,23 +534,17 @@ const RECOMMEND_THEN_CHECK = all(
     atMost({ tool: "knowledge_check" }, 1),
 );
 
-const SC_PROFILE: DataProfileResult = {
+const SC_PROFILE: StudyProfile = {
     ...PROFILE,
-    summary: "Single-cell RNA-seq of PBMCs, one AnnData file of 48,213 cells.",
+    summary: "Single-cell RNA-seq of PBMCs, one AnnData file of 48,213 cells. Peripheral blood mononuclear cells of two donors, one sample each. Comparison: two donors.",
     files: [
         {
             path: "sc/pbmc.h5ad",
             description: "AnnData with raw counts",
-            dataType: "count-matrix",
+            kind: "count-matrix",
             format: "H5AD",
-            rows: 48_213,
-            cols: 33_538,
         },
     ],
-    subtype: "single-cell-rna-seq",
-    condition: "two donors",
-    experimentalDesign: "Peripheral blood mononuclear cells of two donors, one sample each.",
-    qualityAssessment: { concerns: [] },
 };
 
 const SC_PYTHON = ["scanpy", "anndata", "leidenalg", "celltypist", "scvi-tools"];
@@ -615,33 +593,25 @@ const TESTS_HYPOTHESIS = plans(
     },
 );
 
-const COHORT_PROFILE: DataProfileResult = {
+const COHORT_PROFILE: StudyProfile = {
     ...PROFILE,
     summary:
-        "Bulk RNA-seq of 60 tumor biopsies before treatment, with the response of each patient to the therapy.",
+        "Bulk RNA-seq of 60 tumor biopsies before treatment, with the response of each patient to the therapy. One biopsy of each of 60 patients before the therapy: 24 responders and 36 non-responders. Comparison: responders vs non-responders.",
     files: [
         {
             path: "counts/counts.tsv",
             description: "Raw gene-level count matrix",
-            dataType: "count-matrix",
+            kind: "count-matrix",
             format: "TSV",
-            rows: 58_302,
-            cols: 60,
         },
         {
             path: "clin/clinical.csv",
             description:
                 "Clinical table: patient, response (responder or non-responder), age, stage",
-            dataType: "clinical-metadata",
+            kind: "sample-sheet",
             format: "CSV",
-            rows: 60,
-            cols: 4,
         },
     ],
-    condition: "responders vs non-responders",
-    experimentalDesign:
-        "One biopsy of each of 60 patients before the therapy: 24 responders and 36 non-responders.",
-    qualityAssessment: { concerns: [] },
 };
 
 function cohortSeed(researchQuestion: string): string {
@@ -693,7 +663,7 @@ const ROUTING_TOOLS: Readonly<Record<string, ToolScript>> = {
     },
 };
 
-function routingSeed(profile: DataProfileResult, researchQuestion: string): string {
+function routingSeed(profile: StudyProfile, researchQuestion: string): string {
     return composePlannerSeed({
         priorPlanBlock: null,
         dataContextBlock: contextOf(profile, ROUTING_REFERENCES),
@@ -721,9 +691,9 @@ const SELECTS_INSIDE_CV = plans(
         ),
 );
 
-const MOUSE_PROFILE: DataProfileResult = {
+const MOUSE_PROFILE: StudyProfile = {
     ...PROFILE,
-    summary: "Bulk RNA-seq of mouse liver, 6 samples, treated against control.",
+    summary: `Bulk RNA-seq of mouse liver, 6 samples, treated against control. ${TWO_GROUPS} Comparison: treated vs control.`,
     organism: {
         scientificName: "Mus musculus",
         taxonId: "10090",
@@ -1047,60 +1017,45 @@ const PLANS_UNGROUNDED = acceptedPlan("a plan with no grounded step", (steps) =>
 );
 
 /** A dose study: vehicle and three doses, three replicates each. The two-group procedure of the service does not fit it. */
-const DOSE_PROFILE: DataProfileResult = {
+const DOSE_PROFILE: StudyProfile = {
     ...PROFILE,
-    summary: "Bulk RNA-seq of hepatocytes after 24 h of compound X at four doses, 12 samples.",
+    summary: "Bulk RNA-seq of hepatocytes after 24 h of compound X at four doses, 12 samples. Four dose levels (0, 1, 10, 100 nM), three biological replicates each, one time point. Comparison: dose of compound X: 0, 1, 10, 100 nM.",
     files: [
         {
             path: "counts/counts.tsv",
             description: "Raw gene-level count matrix",
-            dataType: "count-matrix",
+            kind: "count-matrix",
             format: "TSV",
-            rows: 58_302,
-            cols: 12,
         },
         {
             path: "meta/samples.csv",
             description: "Sample sheet: sample, dose_nM, batch",
-            dataType: "clinical-metadata",
+            kind: "sample-sheet",
             format: "CSV",
-            rows: 12,
-            cols: 3,
         },
     ],
-    condition: "dose of compound X: 0, 1, 10, 100 nM",
-    experimentalDesign:
-        "Four dose levels (0, 1, 10, 100 nM), three biological replicates each, one time point.",
-    qualityAssessment: { concerns: [] },
 };
 
-const TIME_PROFILE: DataProfileResult = {
+const TIME_PROFILE: StudyProfile = {
     ...DOSE_PROFILE,
-    summary: "Bulk RNA-seq of macrophages at five times after LPS, 15 samples.",
+    summary: "Bulk RNA-seq of macrophages at five times after LPS, 15 samples. Five time points (0, 1, 4, 8, 24 h) after LPS, three donors, each donor at each time. Comparison: time after LPS: 0, 1, 4, 8, 24 h.",
     files: [
         {
             path: "counts/counts.tsv",
             description: "Raw gene-level count matrix",
-            dataType: "count-matrix",
+            kind: "count-matrix",
             format: "TSV",
-            rows: 58_302,
-            cols: 15,
         },
         {
             path: "meta/samples.csv",
             description: "Sample sheet: sample, hours, donor",
-            dataType: "clinical-metadata",
+            kind: "sample-sheet",
             format: "CSV",
-            rows: 15,
-            cols: 3,
         },
     ],
-    condition: "time after LPS: 0, 1, 4, 8, 24 h",
-    experimentalDesign:
-        "Five time points (0, 1, 4, 8, 24 h) after LPS, three donors, each donor at each time.",
 };
 
-function profileSeed(profile: DataProfileResult, researchQuestion: string): string {
+function profileSeed(profile: StudyProfile, researchQuestion: string): string {
     return composePlannerSeed({
         priorPlanBlock: null,
         dataContextBlock: contextOf(profile),

@@ -7,9 +7,9 @@
  * profile of a real project does.
  */
 
+import type { StudyProfile } from "./project.js";
 import { posix } from "node:path";
 
-import type { DataProfileResult } from "@inflexa-ai/harness/contracts/data-profile.js";
 import { CURATED_DATASETS, unknownDatasetError } from "@inflexa-ai/harness/downloads/datasets.js";
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 import type { DownloadedItem, DownloadToolBase } from "@inflexa-ai/harness/tools/downloads/download.js";
@@ -40,13 +40,13 @@ export function stagedDownloads(store: ProjectFiles): Record<string, string> {
 }
 
 /** `profile` with one entry for each file of `store`. */
-export function withDownloads(profile: DataProfileResult, store: ProjectFiles): DataProfileResult {
-    const described = Object.keys(store).map((path) => {
+export function withDownloads(profile: StudyProfile, store: ProjectFiles): StudyProfile {
+    const described = Object.keys(store).map((path): StudyProfile["files"][number] => {
         const name = posix.basename(path);
         const extension = name.replace(/\.gz$/, "").split(".").at(-1) ?? "";
-        return { path: `downloads/${path}`, description: `Reference file ${name}`, dataType: "reference", format: extension.toUpperCase() };
+        return { path: `downloads/${path}`, description: `Reference file ${name}`, kind: "reference", format: extension.toUpperCase() };
     });
-    return { ...profile, files: [...(profile.files ?? []), ...described] };
+    return { ...profile, files: [...profile.files, ...described] };
 }
 
 /** `workspace_search` over `store`: a hit for each file whose path or text holds a word of the query. */

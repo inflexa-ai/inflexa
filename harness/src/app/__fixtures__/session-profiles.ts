@@ -3,6 +3,7 @@
  * accessors, and a view that holds sources.
  */
 
+import { fileItem, groupItem, overview, profileResult } from "../../contracts/__fixtures__/data-profile.js";
 import type { DataProfileResult } from "../../contracts/data-profile.js";
 import { upsertAnalysis } from "../../state/analyses.js";
 import { completeDataProfile, tryStartDataProfile } from "../../state/data-profile.js";
@@ -10,39 +11,24 @@ import type { Querier } from "../../state/db.js";
 import { claimIndexRootProfile, completeIndexRootProfile } from "../../state/index-root-profiles.js";
 import type { ProjectView } from "../../workspace/project-view.js";
 
-/** A groups-era result of a source with `fileCount` files, whose words and paths name the source. */
+/** The result of a source with `fileCount` files, whose words and paths name the source. */
 export function sourceProfileResult(indexRootId: string, fileCount: number): DataProfileResult {
-    return {
-        summary: `The reads of ${indexRootId}.`,
-        profiledAt: "2026-12-16T10:00:00.000Z",
-        domain: "transcriptomics",
-        subtype: `subtype-of-${indexRootId}`,
-        groups: [
+    const root = `/project/${indexRootId}`;
+    return profileResult(
+        [
+            groupItem(
+                `reads of ${indexRootId}`,
+                `${root}/raw/<id>.fastq`,
+                { description: `The reads of ${indexRootId}, one file for each sample.`, kind: "reads" },
+                { members: fileCount, files: fileCount, formats: [{ format: "fastq", count: fileCount }] },
+            ),
             {
-                id: `${indexRootId}-reads`,
-                name: `reads of ${indexRootId}`,
-                memberRepresents: "one sample",
-                description: `The reads of ${indexRootId}, one member per sample.`,
-                role: "data",
-                category: "reads",
-                count: fileCount,
-                fileCount,
-                totalBytes: fileCount * 10,
-                displayPattern: `/project/${indexRootId}/raw/<id>.fastq`,
-                formats: [{ format: "fastq", count: fileCount }],
-                memberAnnotations: [{ path: "raw/s1.fastq", note: `The first sample of ${indexRootId}.` }],
+                ...fileItem(`${root}/raw/s1.fastq`, { description: `The first sample of ${indexRootId}.`, kind: "reads" }),
+                within: `group/reads of ${indexRootId}`,
             },
         ],
-        partition: {
-            scannedFiles: fileCount,
-            keptFiles: fileCount,
-            keptMembers: fileCount,
-            groups: 1,
-            unclassifiedMembers: 0,
-            unclassifiedFiles: 0,
-            quarantine: { count: 0, totalBytes: 0, reasons: [], sample: [] },
-        },
-    };
+        { overview: overview({ summary: `The study of ${indexRootId}.` }), profiledAt: "2026-12-16T10:00:00.000Z" },
+    );
 }
 
 /** Start the profile of a source: its row is `running`, with the result of an earlier attempt when it has one. */

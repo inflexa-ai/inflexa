@@ -53,8 +53,7 @@ import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.j
 import { runSeedOf, withSummaryReads, type EvalRun } from "./runner.js";
 import { generateStepSummary } from "@inflexa-ai/harness/execution/step-summary.js";
 import { generateFileMetadata } from "@inflexa-ai/harness/execution/artifact-metadata.js";
-import { fileIndexTier } from "@inflexa-ai/harness/workspace/file-index-writes.js";
-import { STEP_WORK_DIR } from "@inflexa-ai/harness/workspace/paths.js";
+import { noteText } from "@inflexa-ai/harness/workspace/file-index-writes.js";
 import { openSandboxTrial, type ExecMode, type SandboxTrial } from "./sandbox.js";
 import {
     assistantText,
@@ -408,7 +407,7 @@ function acceptedSubmission(steps: readonly LoopStep[]): unknown {
         )?.input;
 }
 
-function orientationOf(sandbox: SandboxTrial | undefined, steps: readonly LoopStep[]): string | undefined {
+async function orientationOf(sandbox: SandboxTrial | undefined, steps: readonly LoopStep[]): Promise<string | undefined> {
     const submission = acceptedSubmission(steps);
     return submission === undefined ? undefined : sandbox?.orientationOf?.(submission);
 }
@@ -416,6 +415,11 @@ function orientationOf(sandbox: SandboxTrial | undefined, steps: readonly LoopSt
 function profileAnswerChars(steps: readonly LoopStep[]): number | undefined {
     const submission = acceptedSubmission(steps);
     return submission === undefined ? undefined : JSON.stringify(submission).length;
+}
+
+/** Each file of the working directory with its size, as the step workflow walks them. */
+function outputFilesOf(sandbox: SandboxTrial): { path: string; size: number }[] {
+    return Object.entries(sandbox.files()).map(([path, text]) => ({ path, size: Buffer.byteLength(text) }));
 }
 
 /** The request of the step workflow that describes the output files, over the files that the setup left in the step. */
@@ -434,16 +438,13 @@ async function describeOutputs(
     },
 ): Promise<{ readonly described: DescribedFiles[]; readonly answerChars: number }> {
     if (sandbox.fileMetadata === undefined) throw new Error(`the agent of the case ${evalCase.id} describes no files`);
-    const prefix = `runs/run-001/${evalCase.sandbox?.stepId ?? "step"}/${STEP_WORK_DIR}/`;
     const result = await generateFileMetadata({
         provider: deps.provider,
         session: deps.session,
         agent,
         cell: sandbox.fileMetadata,
         transcript,
-        artifacts: Object.keys(sandbox.files())
-            .filter((path) => fileIndexTier(path) !== "raw")
-            .map((path) => ({ dbPath: `${prefix}${path}`, displayPath: path })),
+        files: outputFilesOf(sandbox),
         resourceId: ANALYSIS_ID,
         toolOutputStore: deps.store,
         usageRecorder: {
@@ -455,12 +456,10 @@ async function describeOutputs(
         logger: deps.logger,
         signal: deps.signal,
     });
-    const described = result.entries
-        .filter((entry) => entry.description !== "")
-        .map((entry) => ({
-            paths: [entry.dbPath.slice(prefix.length)],
-            text: `${String(entry.metadata["dataType"])}: ${entry.description}`,
-        }));
+    const described = result.notes.map(({ target, paths, note }) => ({
+        paths,
+        text: `${note.kind}: ${target.kind === "group" ? `${target.name}. ` : ""}${noteText(note)}`,
+    }));
     const inputs = result.messages.flatMap((message) =>
         message.role !== "assistant" || typeof message.content === "string"
             ? []
@@ -608,11 +607,7 @@ export async function runTrial(
                       agent,
                       cell: sandbox.fileMetadata,
                       transcript: result.messages,
-                      artifacts: artifacts.map(([path, text]) => ({
-                          dbPath: `runs/run-001/${evalCase.sandbox?.stepId ?? "step"}/${STEP_WORK_DIR}/${path}`,
-                          displayPath: path,
-                          sizeBytes: Buffer.byteLength(text),
-                      })),
+                      files: outputFilesOf(sandbox),
                       resourceId: ANALYSIS_ID,
                       toolOutputStore: store,
                       logger: summaryLogger,
@@ -668,7 +663,7 @@ export async function runTrial(
             files: sandbox?.files(),
             unscripted: sandbox?.unscripted,
             scriptCalls,
-            orientation: orientationOf(sandbox, result.steps),
+            orientation: await orientationOf(sandbox, result.steps),
             described: description?.described,
         });
         const grade = evalCase.grade(trial);

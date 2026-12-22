@@ -153,10 +153,8 @@ async function searchOf(analysisId: string, query: string): Promise<WorkspaceSea
 }
 
 const DE_TEXT = "Differential expression of treated against control";
-const ANNOTATION_TEXT = "data/inputs/vcf/s1.vcf.gz — the calls of subject 1. In Variant calls, where one member is a subject.";
-
 describe("the move of an old per-analysis table", () => {
-    it("moves an old output and an old profile annotation with their stored text as the description, and drops the old table", async () => {
+    it("moves the files of the runs with their stored text as the description, leaves out the rows of a profile, and drops the old table", async () => {
         const a = rig.nextWorkflowId("an-");
         await oldTable(a, [
             {
@@ -186,7 +184,7 @@ describe("the move of an old per-analysis table", () => {
             },
             {
                 id: `/${a}/data/inputs/vcf/s1.vcf.gz`,
-                metadata: { text: ANNOTATION_TEXT, type: "input", path: "data/inputs/vcf/s1.vcf.gz", group: "variant-calls", format: "vcf" },
+                metadata: { text: "The calls of subject 1.", type: "input", path: "data/inputs/vcf/s1.vcf.gz", group: "variant-calls", format: "vcf" },
             },
             { id: `/${a}/profile`, metadata: { text: "An early profile.", type: "profile" } },
             { id: `/${a}/entity/S1`, metadata: { text: "subject S1 — input data for this subject.", type: "input", entity: "S1", axis: "subject" } },
@@ -194,7 +192,7 @@ describe("the move of an old per-analysis table", () => {
 
         await moveToScope(sessionOf(a));
 
-        expect(await moved(a)).toEqual({ moved: 5, droppedType: 2, unembedded: 0, refused: 0, superseded: 0, unprefixed: 0, foreign: 0, tableDropped: true });
+        expect(await moved(a)).toEqual({ moved: 3, droppedType: 4, unembedded: 0, refused: 0, superseded: 0, unprefixed: 0, foreign: 0, tableDropped: true });
         expect((await oldSearchTableExists(pool, a))._unsafeUnwrap()).toBe(false);
         expect(revoked.filter((reason) => reason === "file-index-move-done")).not.toHaveLength(0);
 
@@ -207,13 +205,10 @@ describe("the move of an old per-analysis table", () => {
             dataType: "table",
             format: "csv",
         });
-        expect(hits.find((hit) => hit.path === `/${a}/data/inputs/vcf/s1.vcf.gz`)).toMatchObject({ type: "input", description: ANNOTATION_TEXT });
-        expect(hits.find((hit) => hit.pattern === "group/variant-calls")).toMatchObject({ type: "input-group", facts: { group: "variant-calls", count: 2 } });
-        expect(hits.map((hit) => hit.type).sort()).toEqual(["input", "input-group", "output", "summary", "synthesis"]);
+        expect(hits.map((hit) => hit.type).sort()).toEqual(["output", "summary", "synthesis"]);
 
         // The embedded text is composed from the columns: the path, the facts, and the stored text, with no stand-in.
         expect(embedded).toContain(`runs/r1/de/output/de.csv | table | csv | ${DE_TEXT}`);
-        expect(embedded).toContain("Variant calls — one member is a subject.");
     });
 
     it("moves nothing at a second start of the same analysis", async () => {

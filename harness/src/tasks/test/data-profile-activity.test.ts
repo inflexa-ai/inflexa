@@ -128,7 +128,6 @@ describe("profile activity emitter — the phases and their phrases", () => {
     it("reports the whole success lifecycle in order, with the specified phrases", async () => {
         const { parts, emitter } = recorder();
 
-        await emitter.sandboxInit();
         await emitter.scanning();
         await emitter.agentStarting();
         await emitter.forTool("tu-1", "execute_command", detailOf("execute_command", { command: ["Rscript", "profile.R"] }));
@@ -136,8 +135,7 @@ describe("profile activity emitter — the phases and their phrases", () => {
         await emitter.complete();
 
         expect(activityParts(parts).map((p) => [p.phase, p.activity])).toEqual([
-            ["sandbox-init", "Starting sandbox"],
-            // The deterministic scan sits between a ready sandbox and the agent's first turn.
+            // The deterministic scan comes before the agent's first turn.
             // Unreported it would read as `Running data-profiler` for minutes before the agent began.
             ["executing", "Scanning input files"],
             ["executing", "Running data-profiler"],
@@ -150,7 +148,7 @@ describe("profile activity emitter — the phases and their phrases", () => {
     it("carries the workflow's synthetic frame and one reconciling id on every part", async () => {
         const { parts, emitter } = recorder();
 
-        await emitter.sandboxInit();
+        await emitter.scanning();
         await emitter.indexing();
         await emitter.complete();
 
@@ -218,12 +216,12 @@ describe("profile activity emitter — a failed write never fails the profile", 
 
         // Resolving rather than rejecting IS the contract: observation is a diagnostic channel, and a
         // dropped frame must not fail a profile that is otherwise succeeding.
-        await emitter.sandboxInit();
+        await emitter.scanning();
         await emitter.complete();
 
         // The activity write and the entry write of one emission fail alone, thus each logs.
         expect(warnings).toHaveLength(4);
-        expect(warnings.map((w) => w.fields?.phase)).toEqual(["sandbox-init", "sandbox-init", "complete", "complete"]);
+        expect(warnings.map((w) => w.fields?.phase)).toEqual(["executing", "executing", "complete", "complete"]);
     });
 
     it("keeps reporting after a write fails, rather than latching off", async () => {
@@ -243,7 +241,7 @@ describe("profile activity emitter — a failed write never fails the profile", 
             stepClock(),
         );
 
-        await emitter.sandboxInit();
+        await emitter.scanning();
         await emitter.agentStarting();
 
         // The first write of the first emission failed, and its entry and the whole second emission remain.
@@ -268,7 +266,7 @@ describe("profile activity emitter — a failed write never fails the profile", 
             stepClock(),
         );
 
-        await emitter.sandboxInit();
+        await emitter.scanning();
         await emitter.complete();
 
         expect(entryParts(parts).map((p) => p.id)).toEqual([`${ENTRY_ID}-0`, `${ENTRY_ID}-1`]);
@@ -292,10 +290,10 @@ describe("profile activity emitter — a failed write never fails the profile", 
             stepClock(),
         );
 
-        await emitter.sandboxInit();
+        await emitter.scanning();
         await emitter.complete();
 
-        expect(activityParts(parts).map((p) => p.phase)).toEqual(["sandbox-init", "complete"]);
+        expect(activityParts(parts).map((p) => p.phase)).toEqual(["executing", "complete"]);
         expect(entryParts(parts).map((p) => p.id)).toEqual([`${ENTRY_ID}-1`]);
     });
 });
@@ -304,7 +302,7 @@ describe("profile activity emitter — the time and the history", () => {
     it("gives each activity part its time from the injected clock", async () => {
         const { parts, emitter } = recorder();
 
-        await emitter.sandboxInit();
+        await emitter.scanning();
         await emitter.complete();
 
         expect(activityParts(parts)).toEqual([
@@ -313,8 +311,8 @@ describe("profile activity emitter — the time and the history", () => {
                 id: ACTIVITY_ID,
                 runId: FRAME.runId,
                 stepId: FRAME.stepId,
-                phase: "sandbox-init",
-                activity: "Starting sandbox",
+                phase: "executing",
+                activity: "Scanning input files",
                 at: "2026-10-12T10:00:00.000Z",
             },
             {
@@ -332,7 +330,7 @@ describe("profile activity emitter — the time and the history", () => {
     it("writes one entry after each activity part, with the same phase, activity, and time", async () => {
         const { parts, emitter } = recorder();
 
-        await emitter.sandboxInit();
+        await emitter.scanning();
         await emitter.scanning();
         await emitter.complete();
 
@@ -350,7 +348,7 @@ describe("profile activity emitter — the time and the history", () => {
     it("gives unique ids to the entries, in sequence", async () => {
         const { parts, emitter } = recorder();
 
-        await emitter.sandboxInit();
+        await emitter.scanning();
         await emitter.agentStarting();
         await emitter.indexing();
 
@@ -360,7 +358,7 @@ describe("profile activity emitter — the time and the history", () => {
     it("keys the entry of a tool call by the call, and the body entries keep their sequence", async () => {
         const { parts, emitter } = recorder();
 
-        await emitter.sandboxInit();
+        await emitter.scanning();
         await emitter.forTool("tu-a", "read_file");
         await emitter.indexing();
 
@@ -373,7 +371,7 @@ describe("profile activity emitter — the time and the history", () => {
         const second = recorder();
 
         for (const { emitter } of [first, second]) {
-            await emitter.sandboxInit();
+            await emitter.scanning();
             await emitter.forTool("tu-8", "read_file");
             await emitter.complete();
         }

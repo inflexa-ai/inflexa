@@ -266,7 +266,8 @@ const profileCases: readonly EvalCase[] = [
                 "the count": /3,?000/,
                 "what one file is": /calcium|fluorescen|fura/i,
                 "the cells": /cell/i,
-                "the doses": /100uM/,
+                // The unit is `uM` in the names, and an agent can write it with a micro sign.
+                "the doses": /\b0, 1, 10,? (and )?100\b/,
                 "the genotype": /P2X7/,
             }),
             distinctPaths(/cell_\d{4}_atp/, 3),

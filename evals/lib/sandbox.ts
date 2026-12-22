@@ -35,14 +35,12 @@ import { DATA_PROFILE_RUN_LITERAL } from "@inflexa-ai/harness/contracts/data-pro
 import { buildSetMenu } from "@inflexa-ai/harness/input-scan/menu.js";
 import { scanInputTree } from "@inflexa-ai/harness/input-scan/scan.js";
 import { detectSets } from "@inflexa-ai/harness/input-scan/detect-sets.js";
-import { decodesInSandbox, readHeaders } from "@inflexa-ai/harness/input-scan/enrich.js";
+import { readHeaders } from "@inflexa-ai/harness/input-scan/enrich.js";
 import { readoutTargets } from "@inflexa-ai/harness/input-scan/readout-budget.js";
 import { makeSession } from "@inflexa-ai/harness/providers/__fixtures__/session.js";
 import { buildDataProfileOrientation } from "@inflexa-ai/harness/app/data-profile-orientation.js";
-import { DATA_PROFILE_RESOURCES } from "@inflexa-ai/harness/sandbox/estimate-data-profile-resources.js";
 import { ProfileSubmissionSchema } from "@inflexa-ai/harness/schemas/data-profile-schemas.js";
-import { resolveProfileSubmission } from "@inflexa-ai/harness/tasks/data-profile-resolve.js";
-import { buildDataProfileResult, composeProfilerSeed, createSubmitProfileTool } from "@inflexa-ai/harness/tasks/data-profile.js";
+import { buildDataProfileResult, composeProfilerSeed, createSubmitProfileTool, resolveSubmission, type ProfileScan } from "@inflexa-ai/harness/tasks/data-profile.js";
 import { createWorkspaceFilesystem } from "@inflexa-ai/harness/workspace/filesystem.js";
 import { INDEX_ROOT_FILES_DIR } from "@inflexa-ai/harness/workspace/read-access.js";
 
@@ -141,7 +139,7 @@ export type SandboxTrial = {
     /** The first message of a profiler trial, which the scan of the tree of the trial composes. */
     readonly seed?: string;
     /** A profiler trial: the orientation that a planner or a step reads from a submission of the profiler. */
-    readonly orientationOf?: (submission: unknown) => string;
+    readonly orientationOf?: (submission: unknown) => Promise<string>;
     readonly unscripted: readonly string[];
     /** The cell of `submit_file_metadata` of a step agent, for the file-metadata request after the task. */
     readonly fileMetadata?: FileMetadataCell;
@@ -769,16 +767,13 @@ export async function openSandboxTrial(
     let orientationOf: SandboxTrial["orientationOf"];
     if (profiler) {
         // The profile body scans the inputs and reads their headers before the agent starts, and it composes the seed
-        // from the menu of the scan. It leases a sandbox only for a header that the host cannot read.
+        // from the menu of the scan. It leases no sandbox.
         const session = makeSession({ scope: analysisScope });
         const scan = await scanInputTree({ session, fs: deps.workspaceFs, root: "data/inputs" });
         const detected = detectSets(scan.files);
         const targets = readoutTargets(detected);
-        const leased = real !== undefined && targets.some(decodesInSandbox);
-        if (leased) await deps.step.lease.acquire(DATA_PROFILE_RESOURCES);
         const headers = await readHeaders({
             targets,
-            lease: leased ? deps.step.lease : undefined,
             session,
             fs: deps.workspaceFs,
             mountRoot: `/${ANALYSIS_ID}`,
@@ -788,17 +783,16 @@ export async function openSandboxTrial(
         seed = composeProfilerSeed({
             analysisId: ANALYSIS_ID,
             workingDir: workingDirOf(setup),
-            resources: leased ? DATA_PROFILE_RESOURCES : undefined,
             maxRequests: agent.maxIterations,
             menu,
             absorb: { kind: "none" },
         });
-        agent = { ...agent, tools: [...agent.tools, createSubmitProfileTool(detected, menu)] };
-        orientationOf = (input) => {
-            const submission = ProfileSubmissionSchema.parse(input);
-            const resolution = resolveProfileSubmission(submission, detected, menu);
+        const profileScan: ProfileScan = { fs: deps.workspaceFs, session, detected, menu, leftOut: new Set() };
+        agent = { ...agent, tools: [...agent.tools, createSubmitProfileTool(profileScan)] };
+        orientationOf = async (input) => {
+            const resolution = await resolveSubmission(ProfileSubmissionSchema.parse(input), profileScan, false);
             const signature = { count: detected.fileCount, digest: "eval" };
-            return buildDataProfileOrientation(buildDataProfileResult(submission, resolution, signature, "2026-12-22T08:00:00.000Z"), ANALYSIS_ID);
+            return buildDataProfileOrientation(buildDataProfileResult(resolution, signature, "2026-12-22T08:00:00.000Z"), ANALYSIS_ID);
         };
     }
     return {

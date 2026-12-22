@@ -66,6 +66,11 @@ describe("the put of an item", () => {
         ]);
     });
 
+    it("keeps an item whose text holds a NUL, without the NUL", async () => {
+        expect(unwrapOrThrow(await putItem(pool, item("nul", { payload: { summary: "RNA\u0000-seq" } })))).toBe("new");
+        expect((await rowsOf()).map((row) => row.payload)).toEqual([{ summary: "RNA-seq" }]);
+    });
+
     it("makes no row for a duplicate id, also after a take", async () => {
         unwrapOrThrow(await putItem(pool, item("done:c1")));
         expect(unwrapOrThrow(await putItem(pool, item("done:c1")))).toBe("duplicate");

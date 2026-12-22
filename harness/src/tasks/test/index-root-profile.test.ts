@@ -265,30 +265,20 @@ async function setIdOf(indexRootId: string, fragment: string): Promise<string> {
     return presentFind(menu.sets, (set) => set.pathTemplate.includes(fragment), "the set of the fragment").id;
 }
 
-/** The accepted submission of a profiler that uses the set of the reads and groups the sample sheet. */
+/** The accepted submission of a profiler that groups the set of the reads and describes the sample sheet. */
 function submission(indexRootId: string, readsSetId: string): ScriptStep {
     return callTools(
         toolCall("s1", "submit_profile", {
-            operations: [
+            notes: [
                 {
-                    op: "use",
-                    setId: readsSetId,
-                    group: { name: "reads", memberRepresents: "one sequenced sample", description: "Raw reads.", role: "data", category: "sequencing-reads" },
+                    target: { kind: "group", name: "reads", members: [{ kind: "set", setId: readsSetId }] },
+                    description: "Raw reads of one sample.",
+                    kind: "reads",
                 },
-                {
-                    op: "group",
-                    paths: [`/project/${indexRootId}/meta/samples.csv`],
-                    group: {
-                        name: "sample sheet",
-                        memberRepresents: "the sample sheet",
-                        description: "The samples.",
-                        role: "metadata",
-                        category: "sample-annotation",
-                    },
-                },
+                { target: { kind: "file", path: `/project/${indexRootId}/meta/samples.csv` }, description: "The samples.", kind: "sample-sheet" },
             ],
-            analysisSummary: "Raw reads of the samples.",
-            domain: "genomics",
+            summary: "Raw reads of the samples.",
+            varies: [{ name: "condition", seenIn: [{ kind: "column", path: `/project/${indexRootId}/meta/samples.csv`, column: "condition" }] }],
             organism: null,
         }),
     );
@@ -379,15 +369,13 @@ describe("the profile of a source", () => {
         const row = await settled(indexRootId, workflowId);
 
         expect(row).toMatchObject({ status: "completed", workflowId, requested: false, error: null });
-        const groups = row.result?.groups ?? [];
-        expect(groups.map((group) => [group.name, group.count])).toEqual([
-            ["reads", 2],
-            ["sample sheet", 1],
+        const items = row.result?.items ?? [];
+        expect(items.map((item) => [item.id, item.facts.members, item.note?.kind])).toEqual([
+            ["group/reads", 2, "reads"],
+            [`/project/${indexRootId}/meta/samples.csv`, 1, "sample-sheet"],
         ]);
-        for (const group of groups) expect(group.displayPattern.startsWith(`/project/${indexRootId}/`)).toBe(true);
-        const recorded = (row.result?.recipe ?? []).flatMap((step) => [...step.templates, ...(step.paths ?? [])]);
-        expect(recorded.length).toBeGreaterThan(0);
-        for (const path of recorded) expect(path.startsWith(`/project/${indexRootId}/`)).toBe(true);
+        for (const item of items) expect(item.facts.pattern.startsWith(`/project/${indexRootId}/`)).toBe(true);
+        expect(row.result?.overview?.varies[0]?.seenIn[0]?.values).toEqual({ distinct: 2, sample: ["a", "b"], wholeFile: true });
 
         expect((await DBOS.getWorkflowStatus(workflowId))?.input?.[0]).toMatchObject({
             runSession: { scope: { kind: "index_root", indexRootId }, identity: { user: BACKGROUND_USER, org: "org-1" } },
@@ -407,8 +395,8 @@ describe("the profile of a source", () => {
 
         expect(second.status).toBe("completed");
         expect(second.workflowId).not.toBe(first.workflowId);
-        expect(presentFind(second.result?.groups ?? [], (group) => group.name === "reads").count).toBe(3);
-        expect(second.result?.summary).toBe(first.result?.summary);
+        expect(presentFind(second.result?.items ?? [], (item) => item.id === "group/reads").facts.members).toBe(3);
+        expect(second.result?.overview?.summary).toBe(first.result?.overview?.summary);
         expect(run.calls).toHaveLength(callsOfFirst);
         expect(run.leases.bindings).toHaveLength(1);
     }, 30_000);
@@ -429,7 +417,7 @@ describe("the profile of a source", () => {
         expect((await settled(indexRootId, first)).workflowId).not.toBe(first);
         const next = await nextSettled(indexRootId, first);
         expect(next).toMatchObject({ status: "completed", requested: false });
-        expect(presentFind(next.result?.groups ?? [], (group) => group.name === "reads").count).toBe(3);
+        expect(presentFind(next.result?.items ?? [], (item) => item.id === "group/reads").facts.members).toBe(3);
         expect((await DBOS.getWorkflowStatus(next.workflowId ?? ""))?.input?.[0]).toMatchObject({ inputSummary: { count: 4 } });
     }, 40_000);
 
@@ -440,9 +428,10 @@ describe("the profile of a source", () => {
         await settled(indexRootId, await runningWorkflowOf(indexRootId));
 
         const first = await indexRowsOf(indexRootId);
-        expect(first.map((row) => [row.type, row.name, row.owner_kind])).toEqual([
-            ["input-group", "reads", null],
-            ["input-group", "sample sheet", null],
+        expect(first.map((row) => [row.type, row.entry, row.owner_kind])).toEqual([
+            ["input", "meta/samples.csv", null],
+            ["input-dimension", "dimension/condition", null],
+            ["input-group", "group/reads", null],
         ]);
         (
             await upsertFileIndexRows(pool, { kind: "index_root", indexRootId }, [

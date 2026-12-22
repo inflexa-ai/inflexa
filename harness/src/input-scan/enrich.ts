@@ -67,17 +67,9 @@ function hostFormatOf(format: string): HostFormat | undefined {
 /** The bytes that a host readout reads at most: the table cap of `read_table` for Parquet, else the document cap. */
 const HOST_READ_CAP_BYTES: Record<HostFormat, number> = { parquet: TABLE_READ_CAP_BYTES, docx: DOCUMENT_READOUT_BYTES, excel: DOCUMENT_READOUT_BYTES };
 
-/** The formats that decoded in the sandbox before the host read containers. A replay of a profile of that time keeps them. */
-const FIRST_SANDBOX_CONTAINER_FORMATS: ReadonlySet<string> = new Set(["parquet", "hdf5", "h5ad", "loom", "pdf", "docx"]);
-
 /** Whether a target decodes in the sandbox. A wrapped container is no container that the decoder opens. */
-export function decodesInSandbox(target: ReadoutTargetSpec): boolean {
+function decodesInSandbox(target: ReadoutTargetSpec): boolean {
     return target.wrapper === undefined && SANDBOX_CONTAINER_FORMATS.has(target.format);
-}
-
-/** {@link decodesInSandbox} of a profile that started before the host read containers, as its first run routed it. */
-export function decodedInSandboxFirst(target: ReadoutTargetSpec): boolean {
-    return FIRST_SANDBOX_CONTAINER_FORMATS.has(target.format);
 }
 
 /**
@@ -96,6 +88,7 @@ export const CONTAINER_READOUT_BUDGET_MS = 30_000;
 const BUDGET_SPENT = "readout budget spent";
 const SKIPPED_AFTER_RESTART = "readout skipped after a restart: acquire a sandbox to read this file";
 const CANCELLED = "container decode was cancelled";
+const NEEDS_SANDBOX = "the host cannot read this format: acquire a sandbox to read this file";
 
 const CONTAINER_DECODER = new URL("./decoder/container_readout.py", import.meta.url);
 
@@ -118,8 +111,6 @@ export type ReadHeadersArgs = {
     readonly signal?: AbortSignal;
     /** The time of the container readouts in the host. Default {@link CONTAINER_READOUT_BUDGET_MS}. */
     readonly budgetMs?: number;
-    /** Which targets decode in the sandbox. Default {@link decodesInSandbox}. */
-    readonly inSandbox?: (target: ReadoutTargetSpec) => boolean;
     /**
      * Do not read a Parquet file in the host. A workflow that runs again after a stop during or after its readouts sets
      * it. A decode past its memory limit ends only its decode worker, but a kernel OOM of the container after an
@@ -149,14 +140,13 @@ export type EnrichShapesArgs = {
  */
 export async function readHeaders(args: ReadHeadersArgs): Promise<Map<string, HeaderReadout>> {
     const readouts = new Map<string, HeaderReadout>();
-    const inSandbox = args.inSandbox ?? decodesInSandbox;
     const containers: ReadoutTargetSpec[] = [];
     const inHost: { readonly path: string; readonly format: HostFormat }[] = [];
     const prefixed: ReadoutTargetSpec[] = [];
     for (const target of args.targets) {
         const { path } = target;
         const format = target.wrapper === undefined ? hostFormatOf(target.format) : undefined;
-        if (inSandbox(target)) containers.push(target);
+        if (decodesInSandbox(target)) containers.push(target);
         else if (format === "parquet" && args.skipHostParquet === true) readouts.set(path, { path, fields: {}, unavailable: SKIPPED_AFTER_RESTART });
         else if (format !== undefined) inHost.push({ path, format });
         else prefixed.push(target);
@@ -187,6 +177,8 @@ export async function readHeaders(args: ReadHeadersArgs): Promise<Map<string, He
     const { lease } = args;
     if (containers.length > 0 && lease) {
         for (const [path, readout] of await decodeContainers(args, lease, containers)) readouts.set(path, readout);
+    } else {
+        for (const { path } of containers) readouts.set(path, { path, fields: {}, unavailable: NEEDS_SANDBOX });
     }
     return readouts;
 }
@@ -229,7 +221,7 @@ async function readFromPrefix(args: ReadHeadersArgs, target: ReadoutTargetSpec):
         .unwrapOr<ReadBytesResult | { readonly kind: "read_failed" }>({ kind: "read_failed" });
     if (read.kind !== "ok") return { path, fields: {}, unavailable: `prefix unreadable (${read.kind})` };
 
-    const readout = await readPrefix({ prefix: read.bytes, format: target.format, wrapper: target.wrapper });
+    const readout = await readPrefix({ prefix: read.bytes, format: target.format, wrapper: target.wrapper, more: read.bytes.length === READOUT_PREFIX_BYTES });
     return { path, fields: readout.fields, unavailable: readout.unavailable };
 }
 

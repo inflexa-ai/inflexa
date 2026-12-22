@@ -567,25 +567,6 @@ describe("queryDataProfileStatusByAnalyses", () => {
         expect(entries).toEqual([{ analysisId: "done-a", status: "completed", startedAt: null, completedAt: "2026-10-05T10:00:00.000Z", profiledFiles: 12 }]);
     });
 
-    it("falls back to the coverage total and to the summed kind counts, as the profile view does", async () => {
-        await seedAnalysis(pool, "cov-a", "completed");
-        await seedAnalysis(pool, "kinds-a", "completed");
-        await pool.query({
-            text: "UPDATE cortex_analysis_state SET data_profile_result = $1::jsonb WHERE analysis_id = 'cov-a'",
-            values: [JSON.stringify({ coverage: { total: 9 } })],
-        });
-        await pool.query({
-            text: "UPDATE cortex_analysis_state SET data_profile_result = $1::jsonb WHERE analysis_id = 'kinds-a'",
-            values: [JSON.stringify({ kinds: [{ count: 3 }, { count: 4 }] })],
-        });
-
-        const entries = (await queryDataProfileStatusByAnalyses(pool, ["cov-a", "kinds-a"]))._unsafeUnwrap();
-
-        const countOf = (id: string) => entries.find((entry) => entry.analysisId === id)?.profiledFiles;
-        expect(countOf("cov-a")).toBe(9);
-        expect(countOf("kinds-a")).toBe(7);
-    });
-
     it("gives a null count for a running profile with no result", async () => {
         await seedAnalysis(pool, "run-a", "running");
 

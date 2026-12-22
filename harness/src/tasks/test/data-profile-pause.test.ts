@@ -118,17 +118,11 @@ function depsFor(provider: ChatProvider, revoked: string[]): DataProfileDeps {
     };
 }
 
-/** A submission whose one group claims the staged file, thus the submit accepts it. */
+/** A submission whose one note covers the staged file, thus the submit accepts it. */
 const ACCEPTED_SUBMISSION = {
-    operations: [
-        {
-            op: "group",
-            paths: [INPUT_PATH],
-            group: { name: "counts", memberRepresents: "one count table", description: "The count table.", role: "data", category: "expression-matrix" },
-        },
-    ],
-    analysisSummary: "the profile after the resume",
-    domain: "transcriptomics",
+    notes: [{ target: { kind: "file", path: INPUT_PATH }, description: "The count table.", kind: "count-matrix" }],
+    summary: "the profile after the resume",
+    varies: [],
     organism: null,
 };
 

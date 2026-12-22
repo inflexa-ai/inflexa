@@ -39,7 +39,6 @@ import { FILE_INDEX_WRITE_BATCH, fileIndexText, fileIndexTier, type FileIndexFac
 import {
     deleteOldSearchRows,
     dropOldSearchTable,
-    FILE_INDEX_TYPES,
     moveFileIndexOfAnalysis,
     oldSearchTableExists,
     readOldSearchRows,
@@ -72,9 +71,8 @@ const EMBED_WIDTH = 4;
 
 const PAGE_RETRY = { retriesAllowed: true, maxAttempts: 5, intervalSeconds: 2, backoffRate: 2 } as const;
 
-const PATTERN_TYPES: ReadonlySet<FileIndexType> = new Set(["input-group", "input-dimension", "input-kind"]);
-
-const RUN_FILE_TYPES: ReadonlySet<FileIndexType> = new Set(["output", "summary", "synthesis"]);
+/** The types of an old row that the index takes. The next profile of the analysis writes the rows of its inputs. */
+const RUN_FILE_TYPES = ["output", "summary", "synthesis"] as const satisfies readonly FileIndexType[];
 
 export type FileIndexMoveInput = {
     readonly analysisId: string;
@@ -86,7 +84,7 @@ export type FileIndexMoveInput = {
 /** What a move did, in counts of the rows of the old table. */
 export type FileIndexMoveOutcome = {
     readonly moved: number;
-    /** A row of a type that the index does not hold, for example the `profile` type of an early release. */
+    /** A row that is no file of a run, for example a row of a data profile. */
     readonly droppedType: number;
     /** A row whose embedding request the provider refused for its input. */
     readonly unembedded: number;
@@ -141,8 +139,8 @@ function belowAnalysis(analysisId: string, value: string): Below {
 
 /**
  * Map one row of the old table of an analysis to a row of the index. `metadata.text`, the text that the old row
- * embedded, becomes the description. The type, the path, the run, the step, the data type, the format, and the facts
- * of a pattern keep their fields.
+ * embedded, becomes the description. The type, the path, the run, the step, the data type, and the format keep their
+ * fields.
  */
 export function oldRowFate(analysisId: string, old: OldSearchRow): OldRowFate {
     const { metadata } = old;
@@ -151,27 +149,23 @@ export function oldRowFate(analysisId: string, old: OldSearchRow): OldRowFate {
     const byPath = path === undefined ? ({ kind: "relative" } as const) : belowAnalysis(analysisId, path);
     if (byId.kind === "other" || byPath.kind === "other") return { kind: "foreign" };
 
-    const type = FILE_INDEX_TYPES.find((known) => known === metadata.type);
-    // An entity of an older profile has the type of an input file, and it names no file.
-    if (type === undefined || (type === "input" && metadata.entity !== undefined)) return { kind: "drop" };
+    const type = RUN_FILE_TYPES.find((known) => known === metadata.type);
+    if (type === undefined) return { kind: "drop" };
 
     const idRest = byId.kind === "below" ? byId.rest : old.vectorId;
-    const pattern = PATTERN_TYPES.has(type);
-    const entry = pattern ? idRest : byPath.kind === "below" ? byPath.rest : (path ?? idRest);
+    const entry = byPath.kind === "below" ? byPath.rest : (path ?? idRest);
     const runId = textField(metadata, "runId") ?? textField(metadata, "producerRun");
     const stepId = textField(metadata, "stepId") ?? textField(metadata, "producerStep");
-    const { text: _text, type: _type, ...facts } = metadata;
     const row: FileIndexFacts = {
         type,
         entry,
-        ownerKind: RUN_FILE_TYPES.has(type) && runId !== undefined ? "run" : undefined,
+        ownerKind: runId === undefined ? undefined : "run",
         runId,
         stepId,
-        tier: pattern ? undefined : fileIndexTier(entry),
+        tier: fileIndexTier(entry),
         description: textField(metadata, "text") ?? "",
         dataType: textField(metadata, "dataType"),
         format: textField(metadata, "format"),
-        details: pattern ? facts : undefined,
     };
     return { kind: "move", row, text: fileIndexText(row), unprefixed: byId.kind !== "below" && byPath.kind !== "below" };
 }

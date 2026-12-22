@@ -10,8 +10,10 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
+import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { fileItem, profileResult } from "../../contracts/__fixtures__/data-profile.js";
 import type { DataProfileResult } from "../../contracts/data-profile.js";
 import { replaceFileIndexProfile } from "../file-index.js";
 import {
@@ -28,7 +30,7 @@ import {
     type IndexRootProfile,
 } from "../index-root-profiles.js";
 
-const RESULT: DataProfileResult = { summary: "two count tables", groups: [], caveats: ["one batch"], profiledAt: "2026-12-16T10:00:00.000Z" };
+const RESULT = profileResult([fileItem("counts.csv", null)]);
 
 async function read(pool: Pool, indexRootId: string): Promise<IndexRootProfile | undefined> {
     return (await readIndexRootProfiles(pool, [indexRootId]))._unsafeUnwrap()[0];
@@ -417,24 +419,26 @@ describe("the ledger of the index root profiles", () => {
     });
 
     describe("the facts write", () => {
-        const FACTS: DataProfileResult = { ...RESULT, summary: "facts only", caveats: [] };
+        const FACTS: DataProfileResult = { ...RESULT, overview: null, items: [] };
+        const NEWER: DataProfileResult = profileResult([fileItem("newer.csv", null)]);
 
-        /** Write `FACTS`, and give the earlier result that the write read. */
-        async function writeFacts(indexRootId: string): Promise<{ written: boolean; prior: DataProfileResult | null | undefined }> {
-            let prior: DataProfileResult | null | undefined;
-            const written = await updateIndexRootFacts(pool, indexRootId, (earlier) => {
-                prior = earlier;
-                return FACTS;
-            });
-            return { written: written._unsafeUnwrap(), prior };
+        /** Write `FACTS` over the row that the caller saw, and give whether the write changed the row. */
+        async function writeFacts(indexRootId: string, seen: IndexRootProfile | undefined, result: DataProfileResult = FACTS): Promise<boolean> {
+            return (await updateIndexRootFacts(pool, indexRootId, seen, result))._unsafeUnwrap();
         }
 
-        const refuse = (): DataProfileResult => {
-            throw new Error("no facts");
-        };
+        /** A completed profile of `s1`, as a caller reads it before it reads the files. */
+        async function completed(workflowId = "wf-1"): Promise<IndexRootProfile | undefined> {
+            (await claimIndexRootProfile(pool, "s1", workflowId))._unsafeUnwrap();
+            (await completeIndexRootProfile(pool, "s1", workflowId, RESULT))._unsafeUnwrap();
+            return read(pool, "s1");
+        }
+
+        /** The revision has milliseconds, thus a profile that ends after the read must end in a later millisecond. */
+        const nextMillisecond = (): Promise<unknown> => pool.query("SELECT pg_sleep(0.002)");
 
         it("makes a completed row with the result for an index root with no row", async () => {
-            expect(await writeFacts("s1")).toEqual({ written: true, prior: null });
+            expect(await writeFacts("s1", undefined)).toBe(true);
 
             const row = await read(pool, "s1");
             expect(row).toMatchObject({ status: "completed", error: null, result: FACTS, workflowId: null, requested: false });
@@ -442,83 +446,151 @@ describe("the ledger of the index root profiles", () => {
             expect(row?.completedAt).not.toBeNull();
         });
 
-        it("completes a pending row", async () => {
+        it("writes over a pending row that appeared after a read with no row", async () => {
             await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('s1', 'pending')");
 
-            expect(await writeFacts("s1")).toEqual({ written: true, prior: null });
+            expect(await writeFacts("s1", undefined)).toBe(true);
             expect(await read(pool, "s1")).toMatchObject({ status: "completed", result: FACTS });
         });
 
-        it("gives the earlier result to the facts of a completed row, and keeps its attempt, its start, and its index rows", async () => {
+        it("writes nothing over a row that was completed after a read with no row", async () => {
+            const after = await completed();
+
+            expect(await writeFacts("s1", undefined)).toBe(false);
+            expect(await read(pool, "s1")).toEqual(after);
+        });
+
+        it("writes over the pending row that the caller saw", async () => {
+            await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('s1', 'pending')");
+
+            expect(await writeFacts("s1", await read(pool, "s1"))).toBe(true);
+            expect(await read(pool, "s1")).toMatchObject({ status: "completed", result: FACTS });
+        });
+
+        it("writes over the revision that the caller saw, also one with microseconds, and keeps its attempt, its start, and its index rows", async () => {
             (await claimIndexRootProfile(pool, "s1", "wf-1"))._unsafeUnwrap();
             (await requestIndexRootProfile(pool, "s1"))._unsafeUnwrap();
             const row = { type: "input-group", entry: "group/g", embedding: [1, 0, 0] } as const;
             (await replaceFileIndexProfile(pool, { kind: "index_root", indexRootId: "s1" }, [[row]]))._unsafeUnwrap();
             const first = (await completeIndexRootProfile(pool, "s1", "wf-1", RESULT))._unsafeUnwrap();
-            const before = await read(pool, "s1");
+            await pool.query("UPDATE cortex_index_root_profiles SET completed_at = '2026-01-02 03:04:05.678999+00' WHERE index_root_id = 's1'");
+            const seen = await read(pool, "s1");
+            expect(seen?.completedAt).toBe("2026-01-02T03:04:05.678Z");
 
-            expect(await writeFacts("s1")).toEqual({ written: true, prior: RESULT });
+            const counted = countingQuerier(pool);
+            expect((await updateIndexRootFacts(counted.querier, "s1", seen, FACTS))._unsafeUnwrap()).toBe(true);
+            expect(counted.calls()).toBe(1);
 
             const after = await read(pool, "s1");
-            expect(after).toMatchObject({ status: "completed", result: FACTS, workflowId: "wf-1", startedAt: before?.startedAt });
-            expect(after?.completedAt).not.toBeNull();
+            expect(after).toMatchObject({ status: "completed", result: FACTS, workflowId: "wf-1", startedAt: seen?.startedAt });
+            expect(after?.completedAt).not.toBe(seen?.completedAt);
             expect((await pool.query("SELECT 1 FROM cortex_file_index WHERE index_root_id = 's1'")).rowCount).toBe(1);
             expect(first).toMatchObject({ stamped: true, requested: true });
             const replayed = (await completeIndexRootProfile(pool, "s1", "wf-1", RESULT))._unsafeUnwrap();
-            expect(replayed).toMatchObject({ stamped: true, requested: true, startedAt: before?.startedAt, completedAt: after?.completedAt });
+            expect(replayed).toMatchObject({ stamped: true, requested: true, startedAt: seen?.startedAt, completedAt: after?.completedAt });
             expect((await reclaimIndexRootProfile(pool, "s1", "wf-2", "wf-1"))._unsafeUnwrap()).toBe(true);
         });
 
-        it("leaves a running row as it is, and asks for no facts", async () => {
-            (await claimIndexRootProfile(pool, "s1", "wf-1"))._unsafeUnwrap();
+        it("writes nothing over a newer completion", async () => {
+            const seen = await completed();
+            await nextMillisecond();
+            (await claimIndexRootProfile(pool, "s1", "wf-2"))._unsafeUnwrap();
+            (await completeIndexRootProfile(pool, "s1", "wf-2", NEWER))._unsafeUnwrap();
+            const after = await read(pool, "s1");
+
+            expect(await writeFacts("s1", seen)).toBe(false);
+            expect(await read(pool, "s1")).toEqual(after);
+        });
+
+        it("writes nothing over a newer empty completion", async () => {
+            const seen = await completed();
+            await nextMillisecond();
+            (await completeEmptyIndexRootProfile(pool, "s1"))._unsafeUnwrap();
+            const after = await read(pool, "s1");
+
+            expect(await writeFacts("s1", seen)).toBe(false);
+            expect(await read(pool, "s1")).toEqual(after);
+            expect(after?.result).toBeNull();
+        });
+
+        it("writes nothing over a newer failed attempt that kept its result", async () => {
+            const seen = await completed();
+            await nextMillisecond();
+            (await claimIndexRootProfile(pool, "s1", "wf-2"))._unsafeUnwrap();
+            (await failIndexRootProfile(pool, "s1", "wf-2", "boom"))._unsafeUnwrap();
+            const after = await read(pool, "s1");
+            expect(after?.result).toEqual(seen?.result ?? null);
+
+            expect(await writeFacts("s1", seen)).toBe(false);
+            expect(await read(pool, "s1")).toEqual(after);
+        });
+
+        it("leaves a running row as it is, also for a caller that saw no row", async () => {
+            const seen = await completed();
+            (await claimIndexRootProfile(pool, "s1", "wf-2"))._unsafeUnwrap();
             const before = await read(pool, "s1");
 
-            expect((await updateIndexRootFacts(pool, "s1", refuse))._unsafeUnwrap()).toBe(false);
+            expect(await writeFacts("s1", seen)).toBe(false);
+            expect(await writeFacts("s1", before)).toBe(false);
+            expect(await writeFacts("s1", undefined)).toBe(false);
             expect(await read(pool, "s1")).toEqual(before);
         });
 
-        it("keeps the status, the error, and the times of a failed row, and gives it the new result", async () => {
+        it("makes no row for an index root whose row a removal deleted after the read", async () => {
+            const seen = await completed();
+            (await deleteIndexRootProfiles(pool, ["s1"]))._unsafeUnwrap();
+
+            expect(await writeFacts("s1", seen)).toBe(false);
+            expect(await read(pool, "s1")).toBeUndefined();
+        });
+
+        it("keeps the status and the error of a failed row that did not change, and gives it the new result and a new revision", async () => {
             (await claimIndexRootProfile(pool, "s1", "wf-1"))._unsafeUnwrap();
             (await failIndexRootProfile(pool, "s1", "wf-1", "boom"))._unsafeUnwrap();
-            const before = await read(pool, "s1");
+            const seen = await read(pool, "s1");
+            await nextMillisecond();
 
-            expect(await writeFacts("s1")).toEqual({ written: true, prior: null });
-            expect(await read(pool, "s1")).toMatchObject({
-                status: "failed",
-                error: "boom",
-                result: FACTS,
-                startedAt: before?.startedAt,
-                completedAt: before?.completedAt,
-            });
+            expect(await writeFacts("s1", seen)).toBe(true);
+            const after = await read(pool, "s1");
+            expect(after).toMatchObject({ status: "failed", error: "boom", result: FACTS, startedAt: seen?.startedAt });
+            expect(after?.completedAt).not.toBe(seen?.completedAt);
+            expect(await writeFacts("s1", seen, NEWER)).toBe(false);
         });
 
         it("lets a claim follow, and the attempt reads the facts as its earlier result", async () => {
-            await writeFacts("s1");
+            await writeFacts("s1", undefined);
 
             expect((await claimIndexRootProfile(pool, "s1", "wf-1"))._unsafeUnwrap()).toBe(true);
             expect(await read(pool, "s1")).toMatchObject({ status: "running", workflowId: "wf-1", result: FACTS });
         });
 
-        it("runs two first writes at the same time one after the other, on one row", async () => {
-            const append = (caveat: string) => (prior: DataProfileResult | null) => ({ ...FACTS, caveats: [...(prior?.caveats ?? []), caveat] });
+        it("lets one of two writes at the same time win, for no row and for one revision", async () => {
+            const first = await Promise.all([writeFacts("s1", undefined), writeFacts("s1", undefined, NEWER)]);
+            expect(first.filter(Boolean)).toHaveLength(1);
 
-            const write = async (caveat: string): Promise<boolean> => (await updateIndexRootFacts(pool, "s1", append(caveat)))._unsafeUnwrap();
-            expect(await Promise.all([write("a"), write("b")])).toEqual([true, true]);
-            expect((await read(pool, "s1"))?.result?.caveats?.slice().sort()).toEqual(["a", "b"]);
-            expect((await pool.query("SELECT 1 FROM cortex_index_root_profiles")).rowCount).toBe(1);
+            const seen = await read(pool, "s1");
+            await nextMillisecond();
+            const second = await Promise.all([writeFacts("s1", seen), writeFacts("s1", seen, NEWER)]);
+            expect(second.filter(Boolean)).toHaveLength(1);
+        });
+    });
+
+    describe("the text of a result", () => {
+        // A cut at a count of UTF-16 units splits a surrogate pair, and a text of a file can hold NUL.
+        const noted = (description: string): DataProfileResult => profileResult([fileItem("counts.csv", { description, kind: "result-table" })]);
+        const unstorable = noted(`a${String.fromCharCode(0)}b${String.fromCharCode(0xd800)}`);
+        const stored = noted("ab");
+
+        it("is stored by the terminal write without NUL and with no lone surrogate", async () => {
+            (await claimIndexRootProfile(pool, "s1", "wf-1"))._unsafeUnwrap();
+
+            expect((await completeIndexRootProfile(pool, "s1", "wf-1", unstorable))._unsafeUnwrap()).toMatchObject({ stamped: true });
+            expect((await read(pool, "s1"))?.result).toEqual(stored);
         });
 
-        it("rolls back when the facts throw, thus it leaves no row and changes no row", async () => {
-            const refused = async (): Promise<boolean> => (await updateIndexRootFacts(pool, "s1", refuse))._unsafeUnwrap();
-            await expect(refused()).rejects.toThrow("no facts");
-            expect(await read(pool, "s1")).toBeUndefined();
-
-            await writeFacts("s1");
-            const before = await read(pool, "s1");
-            await expect(refused()).rejects.toThrow("no facts");
-
-            expect(await read(pool, "s1")).toEqual(before);
-            expect((await claimIndexRootProfile(pool, "s1", "wf-1"))._unsafeUnwrap()).toBe(true);
+        it("is stored by the facts write without NUL and with no lone surrogate", async () => {
+            expect((await updateIndexRootFacts(pool, "s1", undefined, unstorable))._unsafeUnwrap()).toBe(true);
+            expect((await read(pool, "s1"))?.result).toEqual(stored);
         });
     });
 

@@ -7,9 +7,8 @@
 
 import { okAsync, type ResultAsync } from "neverthrow";
 
-import type { DataProfileCoverage, DataProfileKind, DataProfileLifecycleStatus, DataProfilePartition } from "../contracts/data-profile.js";
+import type { DataProfileLifecycleStatus } from "../contracts/data-profile.js";
 import { TOKEN_USAGE_FIELDS, type TokenUsageRollup } from "../contracts/usage.js";
-import { profileDatasetFileCount } from "../app/data-profile-view.js";
 import { tryQuery, type DbError } from "../lib/db-result.js";
 import type { Querier } from "./db.js";
 import type { RunStatus, TerminalRunStatus } from "./schema.js";
@@ -284,8 +283,7 @@ export function queryRunsEndedSince(pool: Querier, input: { since: string; limit
  * The profile state of each analysis of a list, in one statement. An analysis
  * with no ledger row, or with a cleared row whose status is null, has no entry:
  * the same collapsed absence as `loadDataProfileStatus`. The statement selects
- * only the three parts of the stored result that the file count reads, and the
- * count itself is `profileDatasetFileCount`.
+ * only the file count of the stored result.
  */
 export function queryDataProfileStatusByAnalyses(pool: Querier, analysisIds: string[]): ResultAsync<DataProfileSummary[], DbError> {
     if (analysisIds.length === 0) return okAsync([]);
@@ -295,14 +293,10 @@ export function queryDataProfileStatusByAnalyses(pool: Querier, analysisIds: str
             data_profile_status: DataProfileLifecycleStatus;
             data_profile_started_at: string | null;
             data_profile_completed_at: string | null;
-            partition: DataProfilePartition | null;
-            coverage: DataProfileCoverage | null;
-            kinds: DataProfileKind[] | null;
+            kept_files: number | null;
         }>({
             text: `SELECT analysis_id, data_profile_status, data_profile_started_at, data_profile_completed_at,
-                    data_profile_result->'partition' AS partition,
-                    data_profile_result->'coverage' AS coverage,
-                    data_profile_result->'kinds' AS kinds
+                    data_profile_result->'partition'->'keptFiles' AS kept_files
              FROM cortex_analysis_state
              WHERE analysis_id = ANY($1::text[]) AND data_profile_status IS NOT NULL`,
             values: [analysisIds],
@@ -312,11 +306,7 @@ export function queryDataProfileStatusByAnalyses(pool: Querier, analysisIds: str
             status: r.data_profile_status,
             startedAt: r.data_profile_started_at ?? null,
             completedAt: r.data_profile_completed_at ?? null,
-            profiledFiles: profileDatasetFileCount({
-                partition: r.partition ?? undefined,
-                coverage: r.coverage ?? undefined,
-                kinds: r.kinds ?? undefined,
-            }),
+            profiledFiles: r.kept_files,
         }));
     });
 }

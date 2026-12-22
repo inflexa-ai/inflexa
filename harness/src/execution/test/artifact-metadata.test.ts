@@ -13,7 +13,6 @@ import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import type { AgentSession } from "../../auth/types.js";
 import type { LlmUsageRecord } from "../../billing/usage-recorder.js";
 import { isSyntheticUserMessage } from "../../memory/ai-sdk-message-storage.js";
-import type { LoopStep, LoopToolCall } from "../../loop/run-loop.js";
 import type { AgentDefinition } from "../../loop/types.js";
 import type { ChatProvider } from "../../providers/types.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
@@ -23,13 +22,13 @@ import { createFileMetadataCell, createSubmitFileMetadataTool } from "../../tool
 import { createGrepTool, createReadFileTool } from "../../tools/workspace/index.js";
 import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
 
-import { generateFileMetadata, submittedDescriptions, type ArtifactForMetadata, type GenerateFileMetadataOptions } from "../artifact-metadata.js";
+import { generateFileMetadata, scanOutputs, type GenerateFileMetadataOptions, type OutputFile } from "../artifact-metadata.js";
 import { presentAt, presentFind } from "../../lib/present.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 
-/** A reply that calls `submit_file_metadata` with `files`. */
-function submitCall(id: string, files: unknown[]): ScriptedReply {
-    return callTools(toolCall(id, "submit_file_metadata", { files }));
+/** A reply that calls `submit_file_metadata` with `notes`. */
+function submitCall(id: string, notes: unknown[]): ScriptedReply {
+    return callTools(toolCall(id, "submit_file_metadata", { notes }));
 }
 
 /** A terminal text reply (the model stops calling tools). */
@@ -46,15 +45,19 @@ function toolResults(call: LanguageModelV4CallOptions): LanguageModelV4ToolResul
     return call.prompt.flatMap((message) => (message.role === "tool" ? message.content : [])).flatMap((part) => (part.type === "tool-result" ? [part] : []));
 }
 
-function desc(path: string, over: Record<string, unknown> = {}) {
-    return { path, description: `desc ${path}`, dataType: "csv", format: "csv", ...over };
+/** A note on one file. */
+function desc(path: string, description = `desc ${path}`) {
+    return { target: { kind: "file", path }, description, kind: "result-table" };
 }
 
-const ARTIFACTS_3: ArtifactForMetadata[] = [
-    { dbPath: "p/a.csv", displayPath: "a.csv" },
-    { dbPath: "p/b.csv", displayPath: "b.csv" },
-    { dbPath: "p/c.csv", displayPath: "c.csv" },
-];
+const files = (...paths: string[]): OutputFile[] => paths.map((path) => ({ path, size: 10 }));
+
+const FILES_3 = files("a.csv", "results/b.tsv", "c.json");
+const NOTES_3 = [desc("a.csv"), desc("results/b.tsv"), desc("c.json")];
+
+/** The outputs of a clustering step: 40 equal plots, a table, an object, and a log. */
+const PLOTS = Array.from({ length: 40 }, (_, i) => `figures/umap_g${String(i).padStart(2, "0")}.png`);
+const CLUSTER_FILES = files(...PLOTS, "output/markers.csv", "output/clustered.h5ad", "logs/run.log");
 
 const TRANSCRIPT: ModelMessage[] = [
     { role: "user", content: "Produce a count matrix under output/." },
@@ -74,16 +77,12 @@ function stepAgent(tools: readonly Tool[] = []): Pick<GenerateFileMetadataOption
     return { agent, cell };
 }
 
-/** The options of one run of the describer over `artifacts`, with the default step agent. */
-function options(
-    provider: ChatProvider,
-    artifacts: readonly ArtifactForMetadata[],
-    over: Partial<GenerateFileMetadataOptions> = {},
-): GenerateFileMetadataOptions {
+/** The options of one run of the describer over `outputs`, with the default step agent. */
+function options(provider: ChatProvider, outputs: readonly OutputFile[], over: Partial<GenerateFileMetadataOptions> = {}): GenerateFileMetadataOptions {
     return {
         provider,
         session: makeSession(),
-        artifacts,
+        files: outputs,
         resourceId: "r-1",
         transcript: TRANSCRIPT,
         ...stepAgent(),
@@ -91,32 +90,50 @@ function options(
     };
 }
 
-describe("generateFileMetadata", () => {
-    it("returns empty result for empty input without calling the provider", async () => {
+describe("the notes of a step on its output files", () => {
+    it("asks nothing for a step with no output", async () => {
         const { provider, calls } = scriptedModel([]);
-        const out = await generateFileMetadata(options(provider, []));
-        expect(out).toEqual({ indexed: 0, entries: [], messages: [] });
+        expect(await generateFileMetadata(options(provider, []))).toEqual({ notes: [], messages: [] });
         expect(calls).toHaveLength(0);
     });
 
-    it("describes every file in one submit call, keyed by path", async () => {
-        const { provider } = scriptedModel([submitCall("t1", [desc("a.csv"), desc("b.csv"), desc("c.csv")]), stopTurn()]);
-        const out = await generateFileMetadata(options(provider, ARTIFACTS_3));
-        expect(out.indexed).toBe(3);
-        expect(out.entries).toHaveLength(3);
-        expect(out.entries[0]).toMatchObject({
-            dbPath: "p/a.csv",
-            description: "desc a.csv",
-            metadata: { dataType: "csv", format: "csv" },
+    it("equal plots get one note, and an object gets one too", async () => {
+        const plots = presentFind(scanOutputs(CLUSTER_FILES).menu.sets, (set) => set.memberCount === 40);
+        const { provider, calls } = scriptedModel([
+            submitCall("t1", [
+                {
+                    target: { kind: "group", name: "UMAP of a gene", members: [{ kind: "set", setId: plots.id }] },
+                    description: "The UMAP colored by one gene.",
+                    kind: "figure",
+                },
+                desc("output/markers.csv", "The markers of each cluster."),
+                { ...desc("output/clustered.h5ad", "The cells with their clusters."), kind: "single-cell", watchOut: "X is log-normalized." },
+            ]),
+            stopTurn(),
+        ]);
+
+        const { notes } = await generateFileMetadata(options(provider, CLUSTER_FILES));
+
+        expect(notes).toHaveLength(3);
+        expect(notes[0]).toMatchObject({ target: { kind: "group", name: "UMAP of a gene", pattern: plots.pathTemplate }, note: { kind: "figure" } });
+        expect(notes[0]?.paths).toEqual(PLOTS);
+        expect(notes[2]).toEqual({
+            target: { kind: "file" },
+            paths: ["output/clustered.h5ad"],
+            note: { description: "The cells with their clusters.", kind: "single-cell", watchOut: "X is log-normalized." },
         });
-        expect(presentAt(out.entries, 2).dbPath).toBe("p/c.csv");
+        // The request lists the 40 plots on one line, and no format is out.
+        const asked = JSON.stringify(presentAt(calls, 0).prompt.at(-1));
+        expect(asked).toContain(`set ${plots.id}: 40 files`);
+        expect(asked).not.toContain(PLOTS[20] ?? "");
+        expect(asked).toContain("output/clustered.h5ad");
     });
 
     it("continues the conversation of the step agent and returns only the messages of the exchange", async () => {
-        const { provider, calls } = scriptedModel([submitCall("t1", [desc("a.csv"), desc("b.csv"), desc("c.csv")]), stopTurn()]);
+        const { provider, calls } = scriptedModel([submitCall("t1", NOTES_3), stopTurn()]);
         const step = stepAgent();
 
-        const out = await generateFileMetadata(options(provider, ARTIFACTS_3, step));
+        const out = await generateFileMetadata(options(provider, FILES_3, step));
 
         const first = presentAt(calls, 0);
         expect(first.prompt[0]).toMatchObject({ role: "system", content: "You are a test step agent." });
@@ -127,122 +144,61 @@ describe("generateFileMetadata", () => {
         ]);
         expect(out.messages.map((m) => m.role)).toEqual(["user", "assistant", "tool", "assistant"]);
         expect(isSyntheticUserMessage(presentAt(out.messages, 0))).toBe(true);
-        expect(textOf(presentAt(out.messages, 0).content)).toContain("- b.csv");
+        expect(textOf(presentAt(out.messages, 0).content)).toContain("results/b.tsv");
     });
 
-    it("matches descriptions to files by PATH, not array position", async () => {
-        // Returned in reverse order — positional matching would misalign every
-        // file; path keying attaches each description to the correct artifact.
-        const { provider } = scriptedModel([submitCall("t1", [desc("c.csv"), desc("a.csv"), desc("b.csv")]), stopTurn()]);
-        const out = await generateFileMetadata(options(provider, ARTIFACTS_3));
-        const byPath = new Map(out.entries.map((e) => [e.dbPath, e.description]));
-        expect(byPath.get("p/a.csv")).toBe("desc a.csv");
-        expect(byPath.get("p/b.csv")).toBe("desc b.csv");
-        expect(byPath.get("p/c.csv")).toBe("desc c.csv");
+    it("accepts a note on one file only, because a file with no note keeps its facts", async () => {
+        const { provider, calls } = scriptedModel([submitCall("t1", [desc("a.csv")]), stopTurn()]);
+
+        const { notes } = await generateFileMetadata(options(provider, FILES_3));
+
+        expect(notes.map((entry) => entry.paths)).toEqual([["a.csv"]]);
+        const result = presentFind(toolResults(presentAt(calls, 1)), (part) => part.toolCallId === "t1");
+        expect(result.output).toEqual({ type: "json", value: { accepted: true } });
     });
 
-    it("rejects hallucinated paths and lets the model correct on a later call", async () => {
+    it("gives back a path that the step did not write, and takes the corrected submission", async () => {
         const { provider, calls } = scriptedModel([
-            // First call: two real, one invented path → unknownPaths + remaining.
-            submitCall("t1", [desc("a.csv"), desc("b.csv"), desc("ghost.csv")]),
-            // Second call: the missing real file.
-            submitCall("t2", [desc("c.csv")]),
-            stopTurn(),
-        ]);
-        const out = await generateFileMetadata(options(provider, ARTIFACTS_3));
-        expect(out.indexed).toBe(3);
-        expect(out.entries.map((e) => e.dbPath).sort()).toEqual(["p/a.csv", "p/b.csv", "p/c.csv"]);
-        // The first tool_result must report the bad path so the model can fix it.
-        const toolResult = presentFind(toolResults(presentAt(calls, 1)), (part) => part.toolCallId === "t1");
-        expect(toolResult.output).toEqual({ type: "json", value: { accepted: false, unknownPaths: ["ghost.csv"], remaining: ["c.csv"] } });
-    });
-
-    it("keeps the last description of a path that two calls describe", async () => {
-        const { provider } = scriptedModel([
-            submitCall("t1", [desc("a.csv", { description: "first take" }), desc("b.csv")]),
-            submitCall("t2", [desc("a.csv", { description: "second take" }), desc("c.csv")]),
+            submitCall("t1", [desc("a.csv", "first"), desc("ghost.csv")]),
+            submitCall("t2", [desc("a.csv", "second")]),
             stopTurn(),
         ]);
 
-        const out = await generateFileMetadata(options(provider, ARTIFACTS_3));
+        const { notes } = await generateFileMetadata(options(provider, FILES_3));
 
-        expect(out.indexed).toBe(3);
-        expect(out.entries.map((e) => [e.dbPath, e.description])).toEqual([
-            ["p/a.csv", "second take"],
-            ["p/b.csv", "desc b.csv"],
-            ["p/c.csv", "desc c.csv"],
-        ]);
+        const result = presentFind(toolResults(presentAt(calls, 1)), (part) => part.toolCallId === "t1");
+        expect(JSON.stringify(result.output)).toContain('"accepted":false');
+        expect(JSON.stringify(result.output)).toContain("ghost.csv");
+        expect(notes.map((entry) => entry.note.description)).toEqual(["second"]);
     });
 
-    it("falls back deterministically for files the model never describes, with no stand-in description", async () => {
-        const { provider } = scriptedModel([
-            submitCall("t1", [desc("a.csv")]),
-            // Model stops without covering b.csv / c.csv.
-            stopTurn(),
-        ]);
-        const out = await generateFileMetadata(options(provider, ARTIFACTS_3));
-        // Every file still produces an entry; only one was model-described.
-        expect(out.entries).toHaveLength(3);
-        expect(out.indexed).toBe(1);
-        const b = presentFind(out.entries, (e) => e.dbPath === "p/b.csv");
-        expect(b.description).toBe("");
-        expect(b.metadata).toMatchObject({ dataType: "output", format: "csv" });
+    it("keeps the last accepted submission over a later one with a fault, and no note of a submission that was not accepted", async () => {
+        const later = scriptedModel([submitCall("t1", [desc("a.csv", "accepted")]), submitCall("t2", [desc("a.csv", "later"), desc("ghost.csv")]), stopTurn()]);
+        const never = scriptedModel([submitCall("t1", [desc("a.csv", "good"), desc("ghost.csv")]), stopTurn()]);
+
+        const kept = await generateFileMetadata(options(later.provider, FILES_3));
+        const refused = await generateFileMetadata(options(never.provider, FILES_3));
+
+        expect(kept.notes.map((entry) => entry.note.description)).toEqual(["accepted"]);
+        expect(refused.notes).toEqual([]);
     });
 
-    it("gives no format to the fallback of a file with no extension", async () => {
-        const { provider } = scriptedModel([stopTurn()]);
-        const out = await generateFileMetadata(options(provider, [{ dbPath: "p/README", displayPath: "output/README" }]));
-        expect(out.indexed).toBe(0);
-        expect(presentAt(out.entries, 0)).toEqual({ dbPath: "p/README", description: "", metadata: { dataType: "output" } });
-    });
-
-    it("merges extraMetadata into described and fallback entries alike", async () => {
-        const { provider } = scriptedModel([submitCall("t1", [desc("a.csv")]), stopTurn()]);
-        const out = await generateFileMetadata(options(provider, ARTIFACTS_3, { extraMetadata: { source_run: "run-001", source_step: "step-001" } }));
-        for (const entry of out.entries) {
-            expect(entry.metadata.source_run).toBe("run-001");
-            expect(entry.metadata.source_step).toBe("step-001");
-        }
-    });
-
-    it("reads a persisted file via read_file and still describes every file losslessly", async () => {
+    it("reads a persisted file before it submits", async () => {
         const base = await mkdtemp(join(tmpdir(), "artifact-meta-"));
         const stepDir = join(base, "analysis-001", "runs", "run-1", "step-1");
-        const outDir = join(stepDir, "output");
-        await mkdir(outDir, { recursive: true });
-        await writeFile(join(outDir, "a.csv"), "gene,count\nTP53,42\n");
+        await mkdir(join(stepDir, "output"), { recursive: true });
+        await writeFile(join(stepDir, "output", "a.csv"), "gene,count\nTP53,42\n");
         const fs = createWorkspaceFilesystem({
             resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
             resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)),
         });
+        const { provider, calls } = scriptedModel([readFileCall("r1", "output/a.csv"), submitCall("t1", [desc("output/a.csv")]), stopTurn()]);
+        const step = stepAgent([createReadFileTool(fs, stepDir), createGrepTool(fs, stepDir)]);
 
-        const { provider, calls } = scriptedModel([
-            // Inspect the real file before describing.
-            readFileCall("r1", "output/a.csv"),
-            // Then submit metadata for a.csv only — b.csv/c.csv fall back.
-            submitCall("t1", [desc("output/a.csv")]),
-            stopTurn(),
-        ]);
+        const { notes } = await generateFileMetadata(options(provider, files("output/a.csv"), { resourceId: "analysis-001", ...step }));
 
-        const artifacts: ArtifactForMetadata[] = [
-            { dbPath: "p/a.csv", displayPath: "output/a.csv" },
-            { dbPath: "p/b.csv", displayPath: "output/b.csv" },
-            { dbPath: "p/c.csv", displayPath: "output/c.csv" },
-        ];
-
-        const out = await generateFileMetadata(
-            options(provider, artifacts, { resourceId: "analysis-001", ...stepAgent([createReadFileTool(fs, stepDir), createGrepTool(fs, stepDir)]) }),
-        );
-
-        // Lossless: one entry per input artifact even though only a.csv was described.
-        expect(out.entries).toHaveLength(3);
-        expect(out.indexed).toBe(1);
-        // The read_file tool_result carried the real file contents to the model.
-        const afterRead = JSON.stringify(presentAt(calls, 1).prompt);
-        expect(afterRead).toContain("TP53");
-        // Undescribed files still get a deterministic fallback (lossless guarantee).
-        const b = presentFind(out.entries, (e) => e.dbPath === "p/b.csv");
-        expect(b).toMatchObject({ description: "", metadata: { format: "csv" } });
+        expect(JSON.stringify(presentAt(calls, 1).prompt)).toContain("TP53");
+        expect(notes).toHaveLength(1);
     });
 
     it("refuses a tool outside the mask, and the refusal names the four tools that can run", async () => {
@@ -258,13 +214,9 @@ describe("generateFileMetadata", () => {
                 return Promise.resolve(ok({ exitCode: 0 }));
             },
         });
-        const { provider, calls } = scriptedModel([
-            callTools(toolCall("x1", "execute_command", { command: ["ls"] })),
-            submitCall("t1", [desc("a.csv"), desc("b.csv"), desc("c.csv")]),
-            stopTurn(),
-        ]);
+        const { provider, calls } = scriptedModel([callTools(toolCall("x1", "execute_command", { command: ["ls"] })), submitCall("t1", NOTES_3), stopTurn()]);
 
-        await generateFileMetadata(options(provider, ARTIFACTS_3, stepAgent([execProbe])));
+        await generateFileMetadata(options(provider, FILES_3, stepAgent([execProbe])));
 
         const refusal = presentFind(toolResults(presentAt(calls, 1)), (part) => part.toolCallId === "x1");
         expect(refusal.output.type).toBe("error-text");
@@ -272,47 +224,35 @@ describe("generateFileMetadata", () => {
         expect(ran).toBe(false);
     });
 
-    it("falls back for all files when the model never calls the tool", async () => {
+    it("gives no note when the model never calls the tool, and says so in the log", async () => {
         const { provider } = scriptedModel([stopTurn("I cannot help")]);
-        const out = await generateFileMetadata(options(provider, ARTIFACTS_3));
-        expect(out.indexed).toBe(0);
-        expect(out.entries).toHaveLength(3);
-        expect(out.entries.map((e) => e.description)).toEqual(["", "", ""]);
+        const logger = createCapturingLogger();
+
+        const out = await generateFileMetadata(options(provider, FILES_3, { logger }));
+
+        expect(out.notes).toEqual([]);
+        expect(logger.records.filter((r) => r.level === "warn").map((r) => r.fields)).toMatchObject([{ fileCount: 3 }]);
     });
 
-    it("gives the fallback to each file with no provider call when the step agent has no output tool", async () => {
+    it("an agent with no output tool falls back to no note, with one warn and no model call", async () => {
         const { provider, calls } = scriptedModel([]);
         const logger = createCapturingLogger();
-        const agent: AgentDefinition = {
-            id: "test-step-agent",
-            systemPrompt: "You are a test step agent.",
-            model: "claude-opus-4-7",
-            tools: [],
-            maxIterations: 30,
-        };
+        const { agent } = stepAgent();
 
-        const out = await generateFileMetadata(options(provider, ARTIFACTS_3, { agent, logger }));
+        const out = await generateFileMetadata(options(provider, FILES_3, { agent: { ...agent, tools: [] }, logger }));
 
         expect(calls).toHaveLength(0);
-        expect(out.indexed).toBe(0);
-        expect(out.messages).toEqual([]);
-        expect(out.entries.map((e) => e.dbPath)).toEqual(["p/a.csv", "p/b.csv", "p/c.csv"]);
-        expect(out.entries.map((e) => e.description)).toEqual(["", "", ""]);
-        const warns = logger.records.filter((r) => r.level === "warn");
-        expect(warns).toHaveLength(1);
-        expect(presentAt(warns, 0).fields).toMatchObject({ agentId: "test-step-agent", artifactCount: 3 });
+        expect(out).toEqual({ notes: [], messages: [] });
+        expect(logger.records.filter((r) => r.level === "warn").map((r) => r.fields)).toMatchObject([{ agentId: "test-step-agent", fileCount: 3 }]);
     });
 
     it("records each call under the accounting id file-metadata-describer and the step of the session", async () => {
-        const { provider } = scriptedModel([
-            { ...submitCall("t1", [desc("a.csv"), desc("b.csv"), desc("c.csv")]), usage: { inputTokens: 10, outputTokens: 2 } },
-            stopTurn(),
-        ]);
+        const { provider } = scriptedModel([{ ...submitCall("t1", NOTES_3), usage: { inputTokens: 10, outputTokens: 2 } }, stopTurn()]);
         const records: LlmUsageRecord[] = [];
         const session: AgentSession = { ...makeSession(), runFrame: { runId: "run-1", stepId: "T1S1" } };
 
         await generateFileMetadata(
-            options(provider, ARTIFACTS_3, {
+            options(provider, FILES_3, {
                 session,
                 usageRecorder: {
                     record: (record) => {
@@ -326,57 +266,5 @@ describe("generateFileMetadata", () => {
         expect(records).toHaveLength(1);
         expect(records[0]).toMatchObject({ agentId: "file-metadata-describer", runId: "run-1", stepId: "T1S1" });
         expect(presentAt(records, 0).recordKey).toBe("run-1:T1S1:conversation-agent>file-metadata-describer:response-0");
-    });
-});
-
-describe("submittedDescriptions", () => {
-    function submitted(toolCallId: string, files: unknown[], output: LoopToolCall["output"] = { outcome: "ok", value: { accepted: true } }): LoopToolCall {
-        return { toolCallId, toolName: "submit_file_metadata", input: { files }, output, refused: false, answered: true };
-    }
-
-    function stepOf(...calls: LoopToolCall[]): LoopStep {
-        return { finishReason: "tool-calls", calls };
-    }
-
-    const KNOWN = new Set(["a.csv", "b.csv"]);
-
-    it("keeps the last description of each known path, in call order", () => {
-        const steps = [
-            stepOf(submitted("t1", [desc("a.csv", { description: "old" })])),
-            stepOf(submitted("t2", [desc("a.csv", { description: "new" }), desc("b.csv")])),
-        ];
-
-        const descriptions = submittedDescriptions(steps, KNOWN);
-
-        expect([...descriptions.entries()].map(([path, d]) => [path, d.description])).toEqual([
-            ["a.csv", "new"],
-            ["b.csv", "desc b.csv"],
-        ]);
-    });
-
-    it("drops a path outside the known paths", () => {
-        const descriptions = submittedDescriptions([stepOf(submitted("t1", [desc("ghost.csv"), desc("a.csv")]))], KNOWN);
-
-        expect([...descriptions.keys()]).toEqual(["a.csv"]);
-    });
-
-    it("reads no call whose result is an error or that did not run", () => {
-        const steps = [
-            stepOf(submitted("t1", [desc("a.csv")], { outcome: "error", text: "No list of files is known yet." }), {
-                toolCallId: "t2",
-                toolName: "submit_file_metadata",
-                input: { files: [desc("b.csv")] },
-                refused: true,
-                answered: true,
-            }),
-        ];
-
-        expect(submittedDescriptions(steps, KNOWN).size).toBe(0);
-    });
-
-    it("reads a stringified input that the call repaired", () => {
-        const call: LoopToolCall = { ...submitted("t1", []), input: { files: JSON.stringify([desc("a.csv")]) } };
-
-        expect(submittedDescriptions([stepOf(call)], KNOWN).get("a.csv")?.description).toBe("desc a.csv");
     });
 });

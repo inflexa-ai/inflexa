@@ -598,7 +598,7 @@ describe("sandbox-step file-metadata output tool", () => {
         const { provider, calls } = scriptedModel([
             callTools(
                 toolCall("tu-meta", "submit_file_metadata", {
-                    files: [{ path: "output/result.csv", description: "counts", dataType: "table", format: "csv" }],
+                    notes: [{ target: { kind: "file", path: "output/result.csv" }, description: "counts", kind: "result-table" }],
                 }),
             ),
             reply([text("done")]),
@@ -635,7 +635,7 @@ describe("sandbox-step post-step continuations", () => {
             reply([text("done")]),
             callTools(
                 toolCall("m1", "submit_file_metadata", {
-                    files: [{ path: "output/result.csv", description: "gene counts", dataType: "count matrix", format: "csv" }],
+                    notes: [{ target: { kind: "file", path: "output/result.csv" }, description: "gene counts", kind: "count-matrix" }],
                 }),
             ),
             reply([text("described")]),
@@ -710,11 +710,11 @@ describe("sandbox-step post-step continuations", () => {
         expect(result.status).toBe("complete");
     });
 
-    it("reads a cached metadata array of an earlier version as entries, and the summary continues the transcript directly", async () => {
+    it("completes a step whose metadata an earlier release recorded, with no note, and the summary continues the transcript", async () => {
         await seedStepOutput();
         const dbos = await import("@dbos-inc/dbos-sdk");
         const runInline = dbos.DBOS.runStep.bind(dbos.DBOS);
-        const cached = [{ dbPath: `runs/${USAGE_RUN_ID}/${USAGE_STEP_ID}/output/result.csv`, description: "cached description", metadata: { format: "csv" } }];
+        const cached = { entries: [{ dbPath: "output/result.csv", description: "cached description", metadata: {} }], messages: [] };
         Reflect.set(
             dbos.DBOS,
             "runStep",
@@ -729,7 +729,7 @@ describe("sandbox-step post-step continuations", () => {
         expect(result.status).toBe("complete");
         expect(calls).toHaveLength(2);
         expect(presentAt(calls, 1).prompt.map((m) => m.role)).toEqual(["system", "user", "assistant", "user"]);
-        expect(outputFiles()).toEqual([expect.objectContaining({ path: "output/result.csv", description: "cached description" })]);
+        expect(outputFiles()).toEqual([expect.objectContaining({ path: "output/result.csv", description: "" })]);
     });
 });
 

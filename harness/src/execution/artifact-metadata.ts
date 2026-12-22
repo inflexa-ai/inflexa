@@ -1,19 +1,13 @@
 /**
- * Per-step artifact metadata generation — describes a step's output files
- * through a follow-up request of the step agent's conversation (`continueLoop`)
- * on the harness `ChatProvider`. The description of each file comes from the
- * recorded calls of `submit_file_metadata`: the last description of a path wins.
+ * The notes of a step on its output files: a follow-up request of the step agent's
+ * conversation (`continueLoop`) on the harness `ChatProvider`.
  *
  * The continuation extends the prefix that the task cached, so each signed
  * thinking block of the task must stay valid across the extension.
  *
- * Descriptions match files BY PATH, not by array index, so a dropped,
- * reordered, or extra entry can never attach to the wrong file.
- *
- * Lossless contract: every input artifact appears in the result exactly
- * once. A file the model never describes gets a deterministic fallback entry
- * with its type and its format and no description, logged, never silently
- * dropped.
+ * The request lists the files by their names: equal files on one line, thus 40 plots cost one line and one note. The
+ * agent describes what a later step or a person will open. A file with no note keeps its facts, which the harness takes
+ * from the file, and a failed request gives no note.
  *
  * `Session` is taken explicitly (see the harness-durable-runtime spec) — billing is a compile-time
  * obligation on every provider call.
@@ -25,20 +19,20 @@ import { recordedInputOf } from "../loop/tool-adapter.js";
 import { READ_TOOL_OUTPUT_TOOL_ID, type ToolOutputStore } from "../loop/tool-output.js";
 import type { AgentDefinition, LoopMessage } from "../loop/types.js";
 import type { ChatProvider } from "../providers/types.js";
-import { inferArtifactType } from "../schemas/artifact-manifest.js";
-import { SubmitFileMetadataInputSchema, type SubmittedFileDescription } from "../schemas/file-metadata.js";
-import { SUBMIT_FILE_METADATA_TOOL_ID, type FileMetadataCell } from "../tools/sandbox/submit-file-metadata.js";
+import type { FileNote } from "../contracts/file-notes.js";
+import { detectSets } from "../input-scan/detect-sets.js";
+import { detectFormat, extensionChain } from "../input-scan/formats.js";
+import { buildSetMenu } from "../input-scan/menu.js";
+import { notedTargetOf, resolveTargets } from "../notes/note-targets.js";
+import { SubmitFileMetadataInputSchema, type SubmitFileMetadataInput } from "../schemas/file-metadata.js";
+import { renderFileKinds } from "../schemas/file-notes.js";
+import { SUBMIT_FILE_METADATA_TOOL_ID, SubmitOutcomeSchema, type FileMetadataCell, type OutputScan } from "../tools/sandbox/submit-file-metadata.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
-import { fileFormatOf } from "../workspace/file-index-writes.js";
 
-export type ArtifactForMetadata = {
-    /** Path used to update `cortex_artifacts` after metadata generation. */
-    readonly dbPath: string;
-    /** Path shown to the model and used as the per-file key. */
-    readonly displayPath: string;
-};
+/** One output file of a step. The path is the one that the step agent uses. */
+export type OutputFile = { readonly path: string; readonly size: number };
 
 export type GenerateFileMetadataOptions = {
     /** Operational logging seam; omitted falls back to no-op. */
@@ -50,142 +44,146 @@ export type GenerateFileMetadataOptions = {
     /** The provider of the task, thus each request extends the prefix that the task cached. */
     readonly provider: ChatProvider;
     readonly session: AgentSession;
-    readonly artifacts: readonly ArtifactForMetadata[];
+    readonly files: readonly OutputFile[];
     readonly resourceId: string;
-    /** Extra metadata fields merged into every entry's `metadata`. */
-    readonly extraMetadata?: Record<string, unknown>;
     /** The step agent: the continuation sends its system prompt and its declared tools. */
     readonly agent: AgentDefinition;
-    /** The cell of the `submit_file_metadata` tool of `agent`: it holds the known paths of the request. */
+    /** The cell of the `submit_file_metadata` tool of `agent`: it holds the files of the request. */
     readonly cell: FileMetadataCell;
     /**
      * The transcript of the task that the follow-up request extends, to
-     * ground each file's description in why the step produced it.
+     * ground each note in why the step produced the file.
      */
     readonly transcript: readonly LoopMessage[];
     readonly signal?: AbortSignal;
 };
 
-export type FileMetadataEntry = {
-    readonly dbPath: string;
-    readonly description: string;
-    readonly metadata: Record<string, unknown>;
+/** A note of a step with the files that it speaks for. */
+export type OutputNote = {
+    readonly target:
+        | { readonly kind: "file" }
+        | { readonly kind: "dataset"; readonly id: string; readonly path: string }
+        | { readonly kind: "group"; readonly id: string; readonly name: string; readonly pattern: string };
+    readonly paths: readonly string[];
+    readonly note: FileNote;
 };
 
 export type FileMetadataResult = {
-    /** Number of files the model described — excludes deterministic fallbacks. */
-    readonly indexed: number;
-    /** One entry per input artifact (described or fallback), input order. */
-    readonly entries: readonly FileMetadataEntry[];
+    readonly notes: readonly OutputNote[];
     /** The continuation's new messages: the request, then its replies. Empty when no continuation ran. */
     readonly messages: readonly LoopMessage[];
 };
 
+const NO_NOTES: FileMetadataResult = { notes: [], messages: [] };
+
 const DESCRIBER_AGENT_ID = "file-metadata-describer";
 
-/** Request cap: one submission plus a few correction rounds; an exhausted cap falls back safely. */
+/** Request cap: one submission plus a few correction rounds. */
 const DESCRIBER_MAX_REQUESTS = 8;
 
 /** Tool ids the continuation's mask allows; each must be a tool the step agent already declares. */
 const DESCRIBER_TOOLS = [SUBMIT_FILE_METADATA_TOOL_ID, "read_file", "grep", READ_TOOL_OUTPUT_TOOL_ID];
 
-const DESCRIBER_INSTRUCTIONS = `Your work on this step has ended. Now describe its output files.
+/** The single files that the request lists before the rest is a count. The agent can still name one that it knows. */
+const MAX_LISTED_FILES = 100;
 
-You describe files by calling the submit_file_metadata tool. For each file provide:
-  - path        — copy the file's path EXACTLY from the list you are given.
-  - description — one sentence describing what the file contains.
-  - dataType    — semantic type (e.g. "count matrix", "QC report").
-  - format      — file format (e.g. "csv", "tsv", "h5ad", "png").
-  - rows, cols  — optional integers when known.
-  - tags, warnings — optional string arrays.
-
-Rules:
-  - Only describe files from the provided list. Never invent a path.
-  - Cover every file. You may submit in one call or several.
-  - The tool returns {accepted, unknownPaths, remaining}. If accepted is true,
-    every file is covered — STOP, do not call the tool again. Otherwise remove
-    any unknownPaths (they are not real files) and describe the remaining files.
-  - Prefer grounding descriptions in fact. Use the read_file tool to inspect a
-    file's actual contents (e.g. a CSV header or a report's body) when the path
-    alone is not enough to describe it accurately.
-  - Do not guess file contents you cannot infer; a terse, honest description is
-    better than a confident wrong one.`;
-
-function describerRequest(artifacts: readonly ArtifactForMetadata[]): string {
-    const list = artifacts.map((a) => `- ${a.displayPath}`).join("\n");
-    return `${DESCRIBER_INSTRUCTIONS}\n\nDescribe the following output files by calling submit_file_metadata. Copy each \`path\` EXACTLY from this list. Read a file with read_file when its path alone is not enough to describe it accurately:\n\n${list}`;
+/** The output files of a step, grouped by their names with the set detection of the profile. No file is read. */
+export function scanOutputs(files: readonly OutputFile[]): OutputScan {
+    const scanned = files.map(({ path, size }) => {
+        const extensions = extensionChain(path.slice(path.lastIndexOf("/") + 1));
+        return { path, size, extensions, ...detectFormat({ path, extensions, prefix: null }) };
+    });
+    const detected = detectSets(scanned);
+    return { detected, menu: buildSetMenu(detected) };
 }
 
-function buildEntry(artifact: ArtifactForMetadata, desc: SubmittedFileDescription, extra: Record<string, unknown> | undefined): FileMetadataEntry {
-    const metadata: Record<string, unknown> = {
-        ...extra,
-        dataType: desc.dataType,
-        format: desc.format,
-    };
-    if (desc.rows != null) metadata.rows = desc.rows;
-    if (desc.cols != null) metadata.cols = desc.cols;
-    if (desc.tags) metadata.tags = desc.tags;
-    if (desc.warnings) metadata.warnings = desc.warnings;
-    return { dbPath: artifact.dbPath, description: desc.description, metadata };
+function renderOutputs({ detected, menu }: OutputScan): string {
+    const sets = menu.sets.map((set) => {
+        const slots = set.slots.map((slot) => `${slot.id}: ${slot.sampleValues.slice(0, 4).join(", ")}${slot.distinctValues > 4 ? ", …" : ""}`);
+        return `- set ${set.id}: ${set.memberCount} files \`${set.pathTemplate}\` (${slots.join("; ")})`;
+    });
+    const listed = detected.leftoverMembers.slice(0, MAX_LISTED_FILES).map((file) => `- \`${file.path}\``);
+    const more = menu.unlisted.members + Math.max(0, detected.leftoverMembers.length - MAX_LISTED_FILES);
+    return [...sets, ...listed, ...(more > 0 ? [`- and ${more} more files, which you can name by their paths`] : [])].join("\n");
 }
 
-/**
- * Deterministic fallback for a file the model never described: the type and the format of its name, and no
- * description. No LLM call, and no stand-in sentence that the file index would embed.
- */
-function fallbackEntry(artifact: ArtifactForMetadata, extra: Record<string, unknown> | undefined): FileMetadataEntry {
-    const metadata: Record<string, unknown> = { ...extra, dataType: inferArtifactType(artifact.displayPath) };
-    const format = fileFormatOf(artifact.displayPath);
-    if (format !== undefined) metadata.format = format;
-    return { dbPath: artifact.dbPath, description: "", metadata };
+function describerRequest(outputs: OutputScan): string {
+    return `Your work on this step has ended. Now write notes on its output files with submit_file_metadata.
+
+Describe what a later step or a person will open: the results, the data objects, and the figures. An intermediate file,
+a log, or a script needs a note only when someone must open it.
+
+- Give equal files one note, as a group of their set. Do not write one note for each of them.
+- The description says in one or two sentences what one item is and what is in it, for example what each row is, what
+  the values are, and which groups were compared. A search finds the file by these words.
+- For a data object (an \`.h5ad\`, an \`.rds\`), name what it holds: the matrix and its state, the annotations, the results.
+- \`watchOut\` is only for something that can lead a reader to an error, for example a model that did not converge.
+- The harness adds the size, the format, and the columns. Do not state them.
+- When you do not know what a file holds, read it with read_file. Do not guess.
+
+The kinds:
+
+${renderFileKinds()}
+
+The output files:
+
+${renderOutputs(outputs)}`;
 }
 
-/**
- * The description of each known path, from the calls of `submit_file_metadata` that ran, in order. A later
- * description of a path replaces an earlier one, and a path outside the list is no file of the step.
- */
-export function submittedDescriptions(steps: readonly LoopStep[], knownPaths: ReadonlySet<string>): Map<string, SubmittedFileDescription> {
-    const descriptions = new Map<string, SubmittedFileDescription>();
-    for (const step of steps) {
-        for (const call of step.calls) {
-            if (call.toolName !== SUBMIT_FILE_METADATA_TOOL_ID || call.output?.outcome !== "ok") continue;
+/** The notes of the last accepted submission. */
+function submittedNotes(steps: readonly LoopStep[], { detected, menu }: OutputScan): OutputNote[] {
+    const accepted = steps.flatMap((step) =>
+        step.calls.flatMap((call): SubmitFileMetadataInput[] => {
+            if (call.toolName !== SUBMIT_FILE_METADATA_TOOL_ID || call.output?.outcome !== "ok") return [];
             const input = recordedInputOf(SubmitFileMetadataInputSchema, call.input);
-            if (input === undefined) continue;
-            for (const entry of input.files) {
-                if (knownPaths.has(entry.path)) descriptions.set(entry.path, entry);
+            const outcome = SubmitOutcomeSchema.safeParse(call.output.value);
+            return input !== undefined && outcome.success && outcome.data.accepted ? [input] : [];
+        }),
+    );
+    const chosen = accepted.at(-1);
+    if (chosen === undefined) return [];
+    const { targets } = resolveTargets(chosen.notes.map(notedTargetOf), detected, menu, { final: false, leftOut: new Set() });
+    return targets.flatMap(({ id, target, note, members, pattern }): OutputNote[] => {
+        if (note === null) return [];
+        const paths = members.flatMap(({ file }) => [file.path, ...file.companions.map((companion) => companion.path)]);
+        switch (target.kind) {
+            case "file":
+                return [{ target: { kind: "file" }, paths: [target.path], note }];
+            case "dataset":
+                return [{ target: { kind: "dataset", id, path: target.path }, paths, note }];
+            case "group":
+                return [{ target: { kind: "group", id, name: target.name, pattern }, paths, note }];
+            default: {
+                const unhandled: never = target;
+                throw new Error(`unhandled target: ${JSON.stringify(unhandled)}`);
             }
         }
-    }
-    return descriptions;
+    });
 }
 
-/** Describes a step's known artifacts; a follow-up failure degrades to per-file fallbacks rather than throwing. */
+/** Ask the step agent for its notes on the output files. A failed request gives no note, and it never throws. */
 export async function generateFileMetadata(opts: GenerateFileMetadataOptions): Promise<FileMetadataResult> {
     const logger = (opts.logger ?? createNoopLogger()).named("artifact-metadata").with({ resourceId: opts.resourceId });
-    if (opts.artifacts.length === 0) {
-        return { indexed: 0, entries: [], messages: [] };
-    }
+    if (opts.files.length === 0) return NO_NOTES;
 
     // The mask can let only a declared tool run, and an embedder whose agent
     // factory gives no cell to the agent declares no output tool.
     if (!opts.agent.tools.some((tool) => tool.id === SUBMIT_FILE_METADATA_TOOL_ID)) {
-        logger.warn("the step agent declares no submit_file_metadata, thus each file gets a deterministic fallback entry", {
+        logger.warn("the step agent declares no submit_file_metadata, thus no output file gets a note", {
             agentId: opts.agent.id,
-            artifactCount: opts.artifacts.length,
+            fileCount: opts.files.length,
         });
-        return { indexed: 0, entries: opts.artifacts.map((artifact) => fallbackEntry(artifact, opts.extraMetadata)), messages: [] };
+        return NO_NOTES;
     }
 
-    opts.cell.expect(opts.artifacts.map((a) => a.displayPath));
-
-    let messages: readonly LoopMessage[] = [];
-    let descriptions = new Map<string, SubmittedFileDescription>();
+    const outputs = scanOutputs(opts.files);
+    opts.cell.expect(outputs);
     try {
         const continued = await continueLoop(
             opts.agent,
             opts.transcript,
             {
-                text: describerRequest(opts.artifacts),
+                text: describerRequest(outputs),
                 mask: { allow: DESCRIBER_TOOLS },
                 maxRequests: DESCRIBER_MAX_REQUESTS,
                 accountingAgentId: DESCRIBER_AGENT_ID,
@@ -199,31 +197,11 @@ export async function generateFileMetadata(opts: GenerateFileMetadataOptions): P
                 toolOutputStore: opts.toolOutputStore,
             },
         );
-        messages = continued.messages;
-        descriptions = submittedDescriptions(continued.steps, new Set(opts.artifacts.map((a) => a.displayPath)));
+        const notes = submittedNotes(continued.steps, outputs);
+        if (notes.length === 0) logger.warn("the step agent gave no note on its output files", { fileCount: opts.files.length });
+        return { notes, messages: continued.messages };
     } catch (err) {
-        logger.warn("describer follow-up request failed; using fallbacks", logger.errorFields(err));
+        logger.warn("the request for the notes on the output files failed", logger.errorFields(err));
+        return NO_NOTES;
     }
-
-    const entries: FileMetadataEntry[] = [];
-    const fallbackPaths: string[] = [];
-    for (const artifact of opts.artifacts) {
-        const desc = descriptions.get(artifact.displayPath);
-        if (desc) {
-            entries.push(buildEntry(artifact, desc, opts.extraMetadata));
-        } else {
-            entries.push(fallbackEntry(artifact, opts.extraMetadata));
-            fallbackPaths.push(artifact.displayPath);
-        }
-    }
-
-    if (fallbackPaths.length > 0) {
-        logger.warn("file(s) used a deterministic fallback entry", {
-            fallbackCount: fallbackPaths.length,
-            artifactCount: opts.artifacts.length,
-            fallbackPaths,
-        });
-    }
-
-    return { indexed: entries.length - fallbackPaths.length, entries, messages };
 }
