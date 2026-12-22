@@ -93,15 +93,13 @@ function eventFields(event: StampedEvent): Record<string, unknown> {
                 ok: event.script.ok,
                 model: event.model,
             };
-        case "prov.repository_cloned":
-            // The repository, the commit, and the count identify the clone; the paths and the hashes stay out of telemetry.
+        case "prov.files_downloaded":
+            // A URL can name private data, thus the sources, the paths, and the hashes stay out of telemetry.
             return {
                 analysisId: event.analysisId,
                 actorKind: event.actor.kind,
-                threadId: event.clone.threadId,
-                repository: event.clone.repository,
-                commit: event.clone.commit,
-                fileCount: event.clone.files.length,
+                threadId: event.download.threadId,
+                fileCount: event.download.files.length,
                 model: event.model,
             };
         case "prov.input_used":

@@ -47,7 +47,8 @@ import {
     type ResourceCoordinates,
 } from "@inflexa-ai/harness";
 
-import { ensureRuntime, readConfig, resolveRefsDir, type RefsDirError } from "../../lib/config.ts";
+import { ensureRuntime, readConfig } from "../../lib/config.ts";
+import { projectDownloadsPort, type SourceStage } from "../project/folders.ts";
 import {
     ContainerRuntimeError,
     engineCapacity,
@@ -227,7 +228,7 @@ export type HarnessRuntime = {
     /** The run canceler of the core runtime. It ends the sandbox leases of a canceled run at once. */
     readonly runCanceler: RunCanceler;
     /** The profile of a source (contract H2): the trigger after a change of its staged files, the removal at its delete, and the reconcile at the start. */
-    readonly sourceProfiles: Pick<CoreRuntime, "triggerIndexRootProfile" | "removeIndexRootProfiles" | "reconcileIndexRootProfiles">;
+    readonly sourceProfiles: Pick<CoreRuntime, "refreshIndexRootFacts" | "triggerIndexRootProfile" | "removeIndexRootProfiles" | "reconcileIndexRootProfiles">;
     /** Moves the rows of an analysis in the file index to its new project, for a move outside a turn. */
     readonly moveFileIndexToProject: CoreRuntime["moveFileIndexToProject"];
     /**
@@ -252,7 +253,6 @@ export type HarnessBootError =
     | { type: "embedding_dimension_mismatch"; expected: number; actual: number }
     | { type: "content_materialize_failed"; cause: ContentError }
     | { type: "skills_dir_missing"; path: string | null }
-    | { type: "refs_dir_invalid"; cause: RefsDirError }
     | { type: "proxy_key_missing"; cause: ChatSetupError }
     | { type: "model_api_key_missing"; providerVar: string }
     | { type: "model_api_key_unusable"; cause: ModelApiKeyRefusal }
@@ -298,8 +298,6 @@ export function describeBootError(e: HarnessBootError): string {
             ].join("\n");
         case "skills_dir_missing":
             return `Skills directory not found${e.path ? ` at ${e.path}` : ""}. Set \`harness.skillsDir\` in config.json (a checkout's \`skills/\` tree).`;
-        case "refs_dir_invalid":
-            return `The \`refs.dir\` path "${e.cause.value}" is relative. The path must be absolute, or start with \`~/\`. Fix it in config.json and re-run.`;
         case "content_materialize_failed":
             return [
                 `Could not unpack the bundled skills and report page assets into ${env.contentDir} (${e.cause.type}).`,
@@ -568,8 +566,8 @@ export function bootHarnessRuntime(
         config?: ResolvedHarnessConfig;
         connection?: ResolvedModelConnection;
         efforts?: Readonly<Record<AgentName, AgentEffort>>;
-        /** Queue the pass of a source that the agent attached. Only the local server passes it, because only it holds the queues of the sources. */
-        queueSourcePass?: (sourceId: string) => void;
+        /** The work of the sources that a tool starts. Only the local server passes it, because only it holds their queues. A runtime without it has no `download` tool. */
+        sourceStage?: SourceStage;
     } = {},
 ): Promise<Result<HarnessRuntime, HarnessBootError>> {
     if (active) return Promise.resolve(ok(active));
@@ -579,7 +577,7 @@ export function bootHarnessRuntime(
         options.config ?? resolveHarnessConfig(),
         options.connection ?? resolveModelConnection(),
         options.efforts ?? resolveAgentEfforts(),
-        options.queueSourcePass,
+        options.sourceStage,
     );
     booting = attempt;
     void attempt.finally(() => {
@@ -914,7 +912,7 @@ async function bootHarnessRuntimeOnce(
     cfg: ResolvedHarnessConfig,
     connection: ResolvedModelConnection,
     efforts: Readonly<Record<AgentName, AgentEffort>>,
-    queueSourcePass: ((sourceId: string) => void) | undefined,
+    sourceStage: SourceStage | undefined,
 ): Promise<Result<HarnessRuntime, HarnessBootError>> {
     const logger = harnessLogger("harness");
 
@@ -952,9 +950,6 @@ async function bootHarnessRuntimeOnce(
         return err({ type: "skills_dir_missing", path: cfg.skillsDir });
     }
     const builtinSkillsDir = cfg.skillsDir;
-    const refsDirResult = resolveRefsDir();
-    if (refsDirResult.isErr()) return err({ type: "refs_dir_invalid", cause: refsDirResult.error });
-    const refsDir = refsDirResult.value;
     const embedderResult = seams.resolveEmbedding();
     if (embedderResult.isErr()) return err({ type: "embedding_unresolved", cause: embedderResult.error });
     const embedding = embedderResult.value;
@@ -1179,8 +1174,7 @@ async function bootHarnessRuntimeOnce(
             // image resolves the host arch at pull time, so no container platform is
             // forced). The packages come from the store binds below.
             image: cfg.sandboxImage,
-            // The store root passes for EVERY sandbox, exactly as `refStorePath` below
-            // does. No configuration value suppresses it: a sandbox with no store mounted
+            // The store root passes for EVERY sandbox. No configuration value suppresses it: a sandbox with no store mounted
             // can import nothing, thus there is no state in which withholding the root is
             // correct. The root is the fixed CLI-owned `env.packageStoreDir`, so the
             // store commands write where boot reads. The harness bind-mounts it read-only
@@ -1204,7 +1198,6 @@ async function bootHarnessRuntimeOnce(
             // (e.g. a reference download during a chat) reaches the next sandbox with no
             // restart. A boot-time existence gate here would freeze the cold-start state
             // for the whole process lifetime and defeat that re-check.
-            refStorePath: refsDir,
             resourceLimits: resourcePolicy.perStep,
             // The docker backend's diagnostics (lib-store degradation, recovery
             // adoption) are observable only through this seam — unset, they fall to
@@ -1299,7 +1292,6 @@ async function bootHarnessRuntimeOnce(
             modelProvider: connection.provider,
             // The stable delegating sandbox emitters the run-engine bundles inject.
             sandboxEmitters: emitters,
-            refStorePath: refsDir,
             farmLockFile,
             imagePackagesFile,
             // The farm-extension seam, which gives each sandbox agent the `link_packages`
@@ -1335,7 +1327,6 @@ async function bootHarnessRuntimeOnce(
                 model: sandboxModel,
                 runAuthorizer,
                 embedding,
-                refStorePath: refsDir,
                 farmLockFile,
                 imagePackagesFile,
                 // The same farm-extension realization as the step agents (the
@@ -1357,7 +1348,7 @@ async function bootHarnessRuntimeOnce(
             createRunInflexaTool(),
             createLaunchDirTool(),
             createManageSourcesTool(
-                queueSourcePass === undefined ? DEFAULT_MANAGE_SOURCES_TOOL_OPTS : { ...DEFAULT_MANAGE_SOURCES_TOOL_OPTS, queuePass: queueSourcePass },
+                sourceStage === undefined ? DEFAULT_MANAGE_SOURCES_TOOL_OPTS : { ...DEFAULT_MANAGE_SOURCES_TOOL_OPTS, queuePass: sourceStage.queuePass },
             ),
             // Conversation-scoped orientation tool: no claim shelf (conversation agent has no `knowledge_claims`,
             // per spec) and no snapshot pin (hostTools spans multiple analyses/turns), while binding the store paths
@@ -1368,7 +1359,6 @@ async function bootHarnessRuntimeOnce(
                           client: knowledge,
                           farmLockFile,
                           imagePackagesFile,
-                          refStorePath: refsDir,
                           readPoolInventory: () => readPoolInventorySections(env.packageStoreDir),
                       }),
                   ]
@@ -1398,7 +1388,6 @@ async function bootHarnessRuntimeOnce(
             webSearch: createSearxngEngine({ baseUrl: env.searxngBaseUrl }),
             // Gives the planner reference discovery over the same store the sandbox
             // mounts, so a plan can name what this install actually holds.
-            refStorePath: refsDir,
             // The farm lock stays the fallback; the POOL reader below is what this
             // agent answers from. Its question is "what does the store hold", and
             // the farm of a new analysis is empty — a farm view here would read
@@ -1543,9 +1532,11 @@ async function bootHarnessRuntimeOnce(
                 // One person owns a local install, and the local credential holds no secret, thus a turn
                 // that a recovery runs after a restart gets the same credential as a new turn.
                 credentialFor: () => makeLocalAuth(),
-                // The conversation agent and each step agent get `download_ref`. It writes into the same store
-                // that `refStorePath` reads, and `refs.autoApproveHosts` adds to the default hosts of the harness.
-                referenceDownloads: { storePath: refsDir, autoApproveHosts: readConfig().refs?.autoApproveHosts ?? [] },
+                // The conversation agent and each step agent get `download`. Its files land in the download folder of the project.
+                projectDownloads:
+                    sourceStage === undefined
+                        ? undefined
+                        : { port: projectDownloadsPort(sourceStage), knownHosts: readConfig().downloads?.autoApproveHosts ?? [] },
             },
             pool: composition.pool,
             dbos: {
@@ -1600,6 +1591,7 @@ async function bootHarnessRuntimeOnce(
             reports: core.reports,
             runCanceler: core.runCanceler,
             sourceProfiles: {
+                refreshIndexRootFacts: core.refreshIndexRootFacts,
                 triggerIndexRootProfile: core.triggerIndexRootProfile,
                 removeIndexRootProfiles: core.removeIndexRootProfiles,
                 reconcileIndexRootProfiles: core.reconcileIndexRootProfiles,

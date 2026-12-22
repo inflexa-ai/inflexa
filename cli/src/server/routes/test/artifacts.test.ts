@@ -316,7 +316,12 @@ describe("POST {A}/artifacts/resolve", () => {
         mkdirSync(data);
         writeFileSync(join(data, "counts.csv"), "edited after the pass");
         writeFileSync(join(data, "notes.md"), "# notes");
-        const outcome = addItems("p1", [{ id: "0193a2b4-0000-7000-8000-000000000001", path: realpathSync(data), isDir: true }], randomUUIDv7(), new Set())._unsafeUnwrap();
+        const outcome = addItems(
+            "p1",
+            [{ id: "0193a2b4-0000-7000-8000-000000000001", path: realpathSync(data), isDir: true }],
+            randomUUIDv7(),
+            new Set(),
+        )._unsafeUnwrap();
         const sourceId = outcome.sourceId ?? "";
         writeSourceState(sourceId, { stagedBytes: 1, reportJson: "{}", items: [] })._unsafeUnwrap();
         // The item `trial-data` stages its tree under its entry.

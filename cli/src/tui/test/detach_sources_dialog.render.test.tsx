@@ -47,6 +47,7 @@ function sourceView(id: string, path: string, isDir: boolean): ItemView {
         entry: path.slice(path.lastIndexOf("/") + 1),
         path,
         isDir,
+        standing: false,
         state: { kind: "ready", stagedFiles: 1, stagedBytes: 1, skippedFiles: 0, refusedFiles: 0, uncopiedFiles: 0 },
     };
 }

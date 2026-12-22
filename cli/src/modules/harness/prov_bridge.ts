@@ -18,7 +18,7 @@ import type {
     ProvFileKey,
     ProvFileRef,
     ProvModelId,
-    ProvRepositoryCloneRef,
+    ProvDownloadRef,
     ProvScriptRunRef,
     ProvSessionRef,
     ProvStepOutcome,
@@ -395,6 +395,7 @@ export function createBusArtifactRegistry(model: ProvModelId): ArtifactRegistry 
 
             const usedInput: ProvUsedInputRef = inputRef(path, ref.hash, source, ref.fileId);
             if (ref.analysisId !== undefined) usedInput.analysisId = ref.analysisId;
+            if (ref.download !== undefined) usedInput.download = { ...ref.download };
             Bus.emit("inflexa", { type: "prov.input_used", analysisId: input.resourceId, actor, step, input: usedInput });
         }
 
@@ -652,17 +653,13 @@ export function createSessionEmit(sessionModel: ReportSessionModel): (event: Ses
                 Bus.emit("inflexa", { type: "prov.script_run", analysisId, actor, model, script });
                 return;
             }
-            case "clone-repository": {
-                const clone: ProvRepositoryCloneRef = {
+            case "download": {
+                const download: ProvDownloadRef = {
                     invocationId: event.invocationId,
-                    host: event.host,
-                    repository: event.repository,
-                    commit: event.commit,
-                    directory: event.directory,
-                    files: event.files.map((file) => ({ path: file.path, hash: file.hash, size: file.size })),
+                    files: event.files.map((file) => ({ path: file.path, hash: file.hash, size: file.size, source: { ...file.source } })),
                 };
-                if (event.threadId !== undefined) clone.threadId = event.threadId;
-                Bus.emit("inflexa", { type: "prov.repository_cloned", analysisId, actor, model, clone });
+                if (event.threadId !== undefined) download.threadId = event.threadId;
+                Bus.emit("inflexa", { type: "prov.files_downloaded", analysisId, actor, model, download });
                 return;
             }
             case "approve-plan":

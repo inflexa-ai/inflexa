@@ -25,6 +25,7 @@ import {
 } from "../../api/sources.ts";
 import { addItems, removeItem } from "../../db/primary_mutation.ts";
 import {
+    getLiveItem,
     getProjectSource,
     getProjectWithCount,
     getSourceReport,
@@ -214,6 +215,9 @@ export function sourceRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: S
         const source = sourceOfRoute(c);
         if (source.isErr()) return source.error;
         const { projectId, id: sourceId } = source.value.source;
+        const item = getLiveItem(projectId, c.req.param("itemId"));
+        if (item.isErr()) return internalError(c, item.error, "read the item");
+        if (item.value?.standing === true) return apiError(c, "conflict", "The project folder stays in the Local files of its project. It cannot be removed.");
         const release = await lockProjects([projectId]);
         try {
             const members = listAnalysesByProject(projectId);
@@ -367,7 +371,14 @@ function sourceView(source: StoredSource, usage: LlmUsageTotals | undefined, pro
  * reason that this build does not name came from another build of the same data root.
  */
 function itemView(row: ItemPageItem, folders: Pick<ProtectedFolders, "homeRealPaths" | "cliRealPaths">): ItemView {
-    return { id: row.item.id, entry: row.item.entry, path: row.item.path, isDir: row.item.isDir, state: itemStateOf(row, folders) };
+    return {
+        id: row.item.id,
+        entry: row.item.entry,
+        path: row.item.path,
+        isDir: row.item.isDir,
+        standing: row.item.standing,
+        state: itemStateOf(row, folders),
+    };
 }
 
 function itemStateOf(row: ItemPageItem, folders: Pick<ProtectedFolders, "homeRealPaths" | "cliRealPaths">): ItemStateView {

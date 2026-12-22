@@ -1,6 +1,6 @@
 import type { Command } from "commander";
 
-import { getAgentPolicy, getCommandKind, isExactGrantPolicy, isOwnAnalysisOnlyPolicy, isTransferPolicy, isWorkspacePathPolicy } from "../cli/agent_policy.ts";
+import { getAgentPolicy, getCommandKind, isExactGrantPolicy, isOwnAnalysisOnlyPolicy, isWorkspacePathPolicy } from "../cli/agent_policy.ts";
 import { buildProgram } from "../cli/index.ts";
 
 /**
@@ -18,8 +18,6 @@ export type PolicyRow = {
     readonly kind: "auto" | "approval" | "blocked" | null;
     /** The `auto` policy's safe flags, else `null` — the set that must be a subset of {@link declaredOptions}. */
     readonly safeFlags: readonly string[] | null;
-    /** Whether the policy marks a transfer — the command the tool runs with no deadline of its own. */
-    readonly transfer: boolean;
     /** Whether an approval of the policy grants only the exact argv. */
     readonly exactGrant: boolean;
     /** Whether the policy runs with no prompt only for relative path operands. */
@@ -58,7 +56,6 @@ function walk(command: Command, path: readonly string[], rows: PolicyRow[]): voi
             hasPolicy: policy !== undefined,
             kind: policy?.kind ?? null,
             safeFlags: policy?.kind === "auto" ? [...policy.safeFlags] : null,
-            transfer: isTransferPolicy(policy),
             exactGrant: isExactGrantPolicy(policy),
             workspacePaths: isWorkspacePathPolicy(policy),
             ownAnalysisOnly: isOwnAnalysisOnlyPolicy(policy),

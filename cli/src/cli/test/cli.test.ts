@@ -1,16 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { API_VERSION } from "../../api/server.ts";
-import { env } from "../../lib/env.ts";
 import { buildProgram } from "../index.ts";
 import { runCli, runCliAsync } from "../../test_support/cli.ts";
 import { insertAnchor } from "../../db/primary_mutation.ts";
 import { asStr256 } from "../../lib/types.ts";
 import { freshDb, insertTestAnalysis } from "../../test_support/db.ts";
-import { assertTestSandbox } from "../../test_support/sandbox.ts";
 import { startTestServer } from "../../test_support/server.ts";
 import { runStackChild, srcPath } from "../../test_support/stack_child.ts";
 import { isAsciiDigits } from "../../lib/text.ts";
@@ -40,7 +38,6 @@ describe("inflexa help & usage (e2e)", () => {
         expect(result.exitCode).toBe(0);
         expect(result.stdout).toContain("Usage: inflexa");
         expect(result.stdout).toContain("project");
-        expect(result.stdout).toContain("reference data mounted read-only in sandboxes at /mnt/refs");
         // Assert the DESCRIPTION, not the bare name: "status" is a substring of `sandbox status` and of
         // several option blurbs, so a containment check on the word alone passes even when the command
         // is gone. Its own line is what proves it is registered.
@@ -70,7 +67,6 @@ describe("inflexa help & usage (e2e)", () => {
         expect(result.exitCode).toBe(0);
         expect(result.stdout).toContain("Paths:");
         expect(result.stdout).toContain("Environment:");
-        expect(result.stdout).toContain("The `refs.dir` config key moves it");
     });
 
     test("each command refuses a relative data root, and names the variable", () => {
@@ -81,64 +77,9 @@ describe("inflexa help & usage (e2e)", () => {
     });
 
     test("help <command> prints the help of that command", () => {
-        const result = runCli(["help", "geo"]);
+        const result = runCli(["help", "project"]);
         expect(result.exitCode).toBe(0);
-        expect(result.stdout).toContain("Usage: inflexa geo");
-    });
-
-    test("refs path prints the exact public path without creating it", async () => {
-        const result = runCli(["refs", "path"]);
-        expect(result.exitCode).toBe(0);
-        expect(result.stdout.trim()).toContain("/inflexa/refs");
-        expect(await Bun.file(result.stdout.trim()).exists()).toBe(false);
-    });
-
-    test("unknown reference ids fail before filesystem or network work", () => {
-        const result = runCli(["refs", "download", "unknown", "--yes"]);
-        expect(result.exitCode).toBe(1);
-        expect(result.stderr).toContain("Unknown reference dataset");
-    });
-
-    test("refs list explains custom content, trust-on-first-use integrity, and catalog contributions", () => {
-        const result = runCli(["refs", "list"]);
-        expect(result.exitCode).toBe(0);
-        expect(result.stdout).toContain("Add arbitrary references under");
-        expect(result.stdout).toContain("Open a PR");
-        // Nothing is mirrored, re-hosted, or checksum-pinned: integrity is trust-on-first-use, checked
-        // against the copy you downloaded rather than a catalog digest.
-        expect(result.stdout).toContain("nothing is mirrored, re-hosted, or checksum-pinned here");
-        expect(result.stdout).toContain("Integrity is trust-on-first-use: `inflexa refs verify` checks each installed file against the copy you downloaded.");
-        expect(result.stdout).toContain("Re-run with `--urls` to print the exact upstream URL of every file.");
-    });
-
-    test("refs download offers --force to repair damage and refresh mutable upstreams", () => {
-        const result = runCli(["refs", "download", "--help"]);
-        expect(result.exitCode).toBe(0);
-        expect(result.stdout).toContain("--yes");
-        expect(result.stdout).toContain("--force");
-        expect(result.stdout).toContain("Re-fetch even when already installed");
-    });
-
-    test("refs list identifies user-owned content without adopting it", () => {
-        assertTestSandbox(env.refsDir);
-        const custom = join(env.refsDir, "user", "custom.fa");
-        mkdirSync(join(env.refsDir, "user"), { recursive: true });
-        writeFileSync(custom, "custom");
-        try {
-            const result = runCli(["refs", "list"]);
-            expect(result.exitCode).toBe(0);
-            expect(result.stdout).toContain("user/custom.fa");
-            expect(result.stdout).toContain("left untouched");
-        } finally {
-            assertTestSandbox(env.refsDir);
-            rmSync(env.refsDir, { recursive: true, force: true });
-        }
-    });
-
-    test("refs verify with no active catalog receipts reports an empty verification set", () => {
-        const result = runCli(["refs", "verify"]);
-        expect(result.exitCode).toBe(0);
-        expect(result.stdout).toContain("No installed catalog reference datasets to verify.");
+        expect(result.stdout).toContain("Usage: inflexa project");
     });
 
     test("an unknown option exits non-zero", () => {
@@ -221,7 +162,7 @@ describe("inflexa help & usage (e2e)", () => {
         freshDb();
         const server = startTestServer();
         try {
-            const result = await runCliAsync(["geo", "download", "GSE12345", "--analysis", "no-such-analysis-ref"], { env: server.childEnv });
+            const result = await runCliAsync(["usage", "sessions", "--analysis", "no-such-analysis-ref"], { env: server.childEnv });
             expect(result.exitCode).toBe(1);
             expect(result.stderr).toContain("no-such-analysis-ref");
             // The bare-context message would mean the flag never arrived.

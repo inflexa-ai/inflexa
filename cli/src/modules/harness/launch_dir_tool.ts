@@ -75,8 +75,8 @@ export function createLaunchDirTool(walk: WalkOpts = DEFAULT_WALK_OPTS): Tool<Re
             "List the files in the folder the user launched `inflexa` from — the process's current working directory " +
             "(the launch, or anchor, folder), which lies OUTSIDE this analysis's workspace tree. " +
             "Reach for this whenever the user asks about 'the cwd', 'the current directory', 'this folder/directory', or " +
-            "'where I ran/started/launched inflexa' — those phrasings mean THIS folder, not the analysis tree, and the " +
-            "workspace file tools cannot see it; only this tool can. " +
+            "'where I ran/started/launched inflexa' — those phrasings mean THIS folder, not the analysis tree. The " +
+            "file tools read a file of this folder only when it is already in a source, at its path under `/project/`. " +
             "Each file comes back with its path relative to the folder, its size, and whether it is ALREADY a source of the " +
             "project, or inside one — so this is also how you discover candidate files the user may want added as sources " +
             "(offer to add only the ones that are not). Read-only: it attaches nothing — use the source tool to attach a path " +

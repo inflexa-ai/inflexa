@@ -12,6 +12,8 @@ import { createAnalysis } from "../../../modules/analysis/analysis.ts";
 import { freshDb, insertTestAnalysis, itemsOf } from "../../../test_support/db.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
+import { ok } from "neverthrow";
+
 import { MAX_BODY_BYTES } from "../../http.ts";
 import { projectRoutes } from "../projects.ts";
 import { anyOf } from "../../../test_support/matchers.ts";
@@ -20,13 +22,22 @@ import { anyOf } from "../../../test_support/matchers.ts";
 // parses the fields that it reads. A key beyond them stays on the parsed value. The queues of the sources are a
 // list of the cleanups that a delete queued.
 const removed: string[] = [];
+/** The sources with a pass that a route queued. */
+const passed: string[] = [];
+/** Whether the sources dir can link a file. */
+const links = true;
 const routes = projectRoutes({
     work: {
         remove: (sourceId) => {
             removed.push(sourceId);
             return Promise.resolve();
         },
+        pass: (sourceId) => {
+            passed.push(sourceId);
+            return Promise.resolve(ok({ kind: "gone" }));
+        },
     },
+    copyProbe: { sourcesDir: "/sources", links: () => Promise.resolve(links), deviceOf: () => Promise.resolve(1) },
 });
 
 const projectBody = z.looseObject({ id: z.string(), name: z.string(), createdAt: z.string() });

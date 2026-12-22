@@ -4,7 +4,7 @@ import type { ItemView } from "../../../api/sources.ts";
 import { matchTypedRef } from "../sources.ts";
 
 function item(id: string, entry: string, path: string): ItemView {
-    return { id, entry, path, isDir: false, state: { kind: "new" } };
+    return { id, entry, path, isDir: false, standing: false, state: { kind: "new" } };
 }
 
 describe("matchTypedRef", () => {

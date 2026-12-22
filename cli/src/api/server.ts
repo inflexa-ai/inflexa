@@ -44,7 +44,6 @@ export type OtherBootErrorCode =
     | "embedding_probe_failed"
     | "embedding_dimension_mismatch"
     | "skills_dir_missing"
-    | "refs_dir_invalid"
     | "content_materialize_failed"
     | "proxy_key_missing"
     | "model_api_key_missing"

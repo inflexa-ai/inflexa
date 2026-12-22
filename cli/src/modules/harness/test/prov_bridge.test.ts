@@ -857,31 +857,22 @@ describe("createSessionEmit", () => {
         expect(Object.hasOwn(event.script, "script")).toBe(true);
     });
 
-    test("a clone maps onto prov.repository_cloned with its commit and each copied file", () => {
-        emitSession({
-            type: "clone-repository",
-            analysisId: sessionAnalysisId,
-            threadId: "thread-conv-1",
-            invocationId: "toolu_c",
-            host: "github.com",
-            repository: "acme/pipelines",
-            commit: "0a1b2c",
-            directory: "rnaseq",
-            files: [{ path: "imports/github/acme/pipelines@0a1b2c/rnaseq/de.R", hash: "h-r", size: 30 }],
-        });
+    test("a download maps onto prov.files_downloaded with the source of each file", () => {
+        const files = [
+            { path: "/project/s1/trial/downloads/a.csv", hash: "h-a", size: 3, source: { kind: "url", url: "https://example.org/a.csv" } as const },
+            {
+                path: "/project/s1/trial/downloads/github.com/acme/pipelines@0a1b2c/de.R",
+                hash: "h-r",
+                size: 30,
+                source: { kind: "repository", host: "github.com", repository: "acme/pipelines", commit: "0a1b2c", path: "de.R" } as const,
+            },
+        ];
+        emitSession({ type: "download", analysisId: sessionAnalysisId, threadId: "thread-conv-1", invocationId: "toolu_c", files });
 
         const event = onlyEvent();
-        if (event.type !== "prov.repository_cloned") throw new Error(`expected prov.repository_cloned, got ${event.type}`);
+        if (event.type !== "prov.files_downloaded") throw new Error(`expected prov.files_downloaded, got ${event.type}`);
         expect(event.model).toBe(sessionModelId);
-        expect(event.clone).toEqual({
-            invocationId: "toolu_c",
-            threadId: "thread-conv-1",
-            host: "github.com",
-            repository: "acme/pipelines",
-            commit: "0a1b2c",
-            directory: "rnaseq",
-            files: [{ path: "imports/github/acme/pipelines@0a1b2c/rnaseq/de.R", hash: "h-r", size: 30 }],
-        });
+        expect(event.download).toEqual({ invocationId: "toolu_c", threadId: "thread-conv-1", files });
     });
 
     test("a script run with no thread and no saved script carries neither key", () => {

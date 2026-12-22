@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
 import { z } from "zod";
 
@@ -11,7 +11,6 @@ import {
     detectProviderEnv,
     devCommandsActive,
     embeddingEnvDoc,
-    env,
     envDoc,
     fsPoolVar,
     isDevelopmentBuild,
@@ -679,19 +678,7 @@ describe("anthropicAuthTokenSet", () => {
     });
 });
 
-describe("reference-data paths", () => {
-    test("refsDir resolves below the platform data home and is documented", () => {
-        const dataHome = process.platform === "win32" ? Bun.env.LOCALAPPDATA : Bun.env.XDG_DATA_HOME;
-        if (dataHome === undefined) throw new Error("test preload must provide the platform data home");
-        expect(env.refsDir).toBe(join(dataHome, "inflexa", "refs"));
-        expect(env.dataDir).toBe(join(dataHome, "inflexa"));
-        expect(dirname(env.dbPath)).toBe(env.dataDir);
-        expect(envDoc.refsDir).toMatchObject({ kind: "path", label: "references" });
-        // Reference artifacts are fetched from the upstream that publishes them, so there is
-        // no distribution endpoint to configure and no env var that could point one elsewhere.
-        expect(Object.keys(envDoc)).not.toContain("referenceDataBaseUrl");
-    });
-});
+describe("reference-data paths", () => {});
 
 const resolvedPathsSchema = z.object({
     env: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),

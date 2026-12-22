@@ -150,7 +150,6 @@ function joinOwnVersionValues(root: Command, argv: readonly string[]): string[] 
 const HELP_GROUPS: readonly (readonly [heading: string, commands: readonly string[]])[] = [
     ["Analyses:", ["new", "ls", "resume", "open", "status", "usage", "source", "report", "run", "chat", "analysis", "project"]],
     ["Agents:", ["agent", "skill", "template", "connector", "credential", "mcp"]],
-    ["Data:", ["geo", "refs"]],
     ["Provenance:", ["prov", "repair", "relocate", "prune"]],
     ["Server:", ["gui", "server", "up", "down"]],
     ["Setup:", ["config", "setup", "auth", "upgrade", "sandbox", "store", "sbom", "help"]],
@@ -660,6 +659,40 @@ export function buildProgram(): Command {
         const { projectLs } = await import("../client/commands/projects.ts");
         await projectLs();
     });
+
+    const projectDownloads = project.command("downloads").description("Show or set the folder that receives the files that the agents download");
+
+    registerAction(
+        projectDownloads
+            .command("show")
+            .description("Print the download folder of the project")
+            .option("--project <id|name>", "The project (default: the project of the nearest folder with an analysis)")
+            .option("--json", "Print the folder as JSON"),
+        "instance",
+        { kind: "auto", safeFlags: ["project", "json"] },
+        async (options: { project?: string; json?: boolean }) => {
+            const { projectDownloadsShow } = await import("../client/commands/projects.ts");
+            await projectDownloadsShow(options);
+        },
+    );
+
+    // `blocked`: the folder decides what each analysis of the project reads, the same as `source add`.
+    registerAction(
+        projectDownloads
+            .command("set")
+            .description("Set the download folder of the project to an existing folder")
+            .argument("<folder>", "The folder that receives the downloads")
+            .option("--project <id|name>", "The project (default: the project of the nearest folder with an analysis)"),
+        "instance",
+        {
+            kind: "blocked",
+            reason: "`inflexa project downloads set` decides which folder each analysis of the project reads. Only the user sets it. Ask the user to run it themselves.",
+        },
+        async (folder: string, options: { project?: string }) => {
+            const { projectDownloadsSet } = await import("../client/commands/projects.ts");
+            await projectDownloadsSet(folder, options);
+        },
+    );
 
     // The customization commands. Each one is a client of the routes under `/api/v1` (client/commands/customization.ts).
     // A read is `auto`, and its one option, `--json`, only shapes the output. A change is `approval`.
@@ -1424,33 +1457,6 @@ export function buildProgram(): Command {
         },
     );
 
-    // GEO datasets → the analysis's folder. `download`, not `add`: it fetches a Series host-side and
-    // stops, so naming it `add` would promise the one thing it does not do and collide with `source add`,
-    // which is how files become sources. It writes files, so it is approval-gated; it attaches no source,
-    // emits no provenance, and boots no runtime, so it never contends for the analysis lock.
-    // The attach stays the user's separate, explicit step (`manage_sources` in chat, `source add` here).
-    const geo = cli.command("geo").description("Work with NCBI GEO gene-expression datasets");
-    registerAction(
-        geo
-            .command("download")
-            .description("Download a GEO Series into the analysis's folder")
-            .argument("<gse>", "GEO Series accession to download (e.g. GSE12345)")
-            // No `--project`: a project scopes to a SET of analyses, and this command needs exactly one
-            // folder. `resolveContext` answers a project ref with a picker, never a single analysis, so
-            // the flag could only ever have failed — `--analysis` is the way to name a target.
-            .option("--analysis <id|name>", "Operate on a specific analysis")
-            .option("--max-size <size>", "Override the per-Series download ceiling (e.g. 500MB, 64GB)"),
-        "instance",
-        // A transfer: a Series is gigabytes over NCBI's link, so the agent's tool gives it no deadline and
-        // the downloader ends it when the bytes stop. `--max-size` bounds the SIZE, never the time.
-        { kind: "approval", transfer: true },
-        async (gse: string, options: { analysis?: string; maxSize?: string }) => {
-            const { runGeoDownload } = await import("../modules/geo/download.ts");
-            const { resolveGeoDownloadFolder } = await import("../client/commands/geo.ts");
-            await runGeoDownload(gse, options.maxSize, () => resolveGeoDownloadFolder({ analysis: options.analysis }));
-        },
-    );
-
     // Auth verbs grouped under one parent, à la `gh auth login|logout|status`.
     const auth = cli.command("auth").description("Manage authentication (Auth0 device flow)");
 
@@ -1679,64 +1685,6 @@ export function buildProgram(): Command {
             if (process.exitCode === 1) return;
             const { bootServerAfterUp } = await import("../client/commands/server.ts");
             await bootServerAfterUp();
-        },
-    );
-
-    // The catalog reference store, for a person and a cloud job. Each command is `blocked` for an agent,
-    // because an agent gets reference data through the `download_ref` tool of the harness.
-    const refs = cli.command("refs").description("Manage reference data mounted read-only in sandboxes at /mnt/refs");
-    const REFS_AGENT_REASON = "Agents download reference data with the download_ref tool; the `inflexa refs` commands are for the user.";
-
-    registerAction(
-        refs
-            .command("list")
-            .description("List catalog options, links, sizes, and local state")
-            .option("--urls", "Also print the exact upstream download URL of every file")
-            .option("--json", "Emit a machine-readable JSON document instead of prose (artifact URLs always included; --urls has no effect)"),
-        "standalone",
-        { kind: "blocked", reason: REFS_AGENT_REASON },
-        async (options: { urls?: boolean; json?: boolean }) => {
-            const { runRefsList } = await import("../modules/refs/commands.ts");
-            await runRefsList({ urls: options.urls ?? false, json: options.json ?? false });
-        },
-    );
-
-    registerAction(
-        refs
-            .command("download")
-            .description("Download selected catalog datasets from their upstream publishers and verify them")
-            .argument("[ids...]", "Catalog dataset ids (interactive selection when omitted)")
-            .option("--yes", "Skip the download confirmation")
-            .option("--force", "Re-fetch even when already installed — repairs damage and refreshes mutable upstreams"),
-        "machine",
-        { kind: "blocked", reason: REFS_AGENT_REASON },
-        async (ids: string[], options: { yes?: boolean; force?: boolean }) => {
-            const { runRefsDownload } = await import("../modules/refs/commands.ts");
-            await runRefsDownload(ids, options);
-        },
-    );
-
-    registerAction(
-        refs
-            .command("verify")
-            .description("Verify active managed datasets without changing them")
-            .argument("[ids...]", "Catalog dataset ids (all installed datasets when omitted)")
-            .option("--json", "Emit a machine-readable JSON document instead of prose"),
-        "standalone",
-        { kind: "blocked", reason: REFS_AGENT_REASON },
-        async (ids: string[], options: { json?: boolean }) => {
-            const { runRefsVerify } = await import("../modules/refs/commands.ts");
-            await runRefsVerify(ids, { json: options.json ?? false });
-        },
-    );
-
-    registerAction(
-        refs.command("path").description("Print the public host reference-store path"),
-        "standalone",
-        { kind: "blocked", reason: REFS_AGENT_REASON },
-        async () => {
-            const { runRefsPath } = await import("../modules/refs/commands.ts");
-            runRefsPath();
         },
     );
 

@@ -2,7 +2,10 @@ import { MAX_PER_PAGE } from "../../api/common.ts";
 import type { ProjectSummary } from "../../api/projects.ts";
 import { fail } from "../../lib/cli.ts";
 import { describeClientError, DEFAULT_CLIENT_OPTS, type ClientOpts } from "../api.ts";
-import { createProject, fetchProjects } from "../projects.ts";
+import { expandAndResolve } from "../../lib/paths.ts";
+import { displayPath } from "../../lib/project_name.ts";
+import { createProject, fetchDownloadFolder, fetchProjects, setDownloadFolder } from "../projects.ts";
+import { commandProject } from "./sources.ts";
 
 /** `inflexa project new <name>`: make a project through the server. The server validates the name. */
 export async function projectNew(name: string, flags: { description?: string; tags?: string }, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
@@ -38,4 +41,23 @@ export async function projectLs(opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise
         console.log(`  ${p.id}  ${p.name}${tags}  (${p.analysisCount} analyses)`);
     }
     console.log();
+}
+
+/** `inflexa project downloads show [--project <p>] [--json]`: print the folder that receives the downloads of the project. */
+export async function projectDownloadsShow(flags: { project?: string; json?: boolean }, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
+    const project = await commandProject(flags.project, opts);
+    const folder = (await fetchDownloadFolder(project.id, opts)).match(
+        (view) => view,
+        (e) => fail(describeClientError(e)),
+    );
+    console.log(flags.json === true ? JSON.stringify(folder, null, 2) : displayPath(folder.path));
+}
+
+/** `inflexa project downloads set <folder> [--project <p>]`: set the folder that receives the downloads of the project. */
+export async function projectDownloadsSet(path: string, flags: { project?: string }, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
+    const project = await commandProject(flags.project, opts);
+    (await setDownloadFolder(project.id, expandAndResolve(process.cwd(), path), opts)).match(
+        (folder) => console.log(`Downloads of project "${displayPath(project.name)}" go to ${displayPath(folder.path)}`),
+        (e) => fail(describeClientError(e)),
+    );
 }

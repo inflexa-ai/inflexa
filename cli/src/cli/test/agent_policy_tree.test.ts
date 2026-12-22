@@ -13,7 +13,6 @@ const policyRowSchema = z.object({
     hasPolicy: z.boolean(),
     kind: z.enum(["auto", "approval", "blocked"]).nullable(),
     safeFlags: z.array(z.string()).nullable(),
-    transfer: z.boolean(),
     exactGrant: z.boolean(),
     workspacePaths: z.boolean(),
     ownAnalysisOnly: z.boolean(),
@@ -42,16 +41,14 @@ function runReport(channel: "development" | "production"): PolicyRow[] {
 }
 
 /**
- * Compact each row to its audit value: `auto(flag,flag)` for auto, otherwise the bare kind, `+transfer`
- * on either when the command runs with no deadline of the tool's own, and `+exact` when an approval grants only the
+ * Compact each row to its audit value: `auto(flag,flag)` for auto, otherwise the bare kind, and `+exact` when an approval grants only the
  * exact argv.
  */
 function policyTable(rows: readonly PolicyRow[]): Record<string, string> {
     const out: Record<string, string> = {};
     for (const row of rows) {
         const kind = row.kind === "auto" ? `auto(${(row.safeFlags ?? []).join(",")})` : String(row.kind);
-        out[row.grantKey] =
-            `${kind}${row.transfer ? "+transfer" : ""}${row.exactGrant ? "+exact" : ""}${row.workspacePaths ? "+workspace" : ""}${row.ownAnalysisOnly ? "+own" : ""}`;
+        out[row.grantKey] = `${kind}${row.exactGrant ? "+exact" : ""}${row.workspacePaths ? "+workspace" : ""}${row.ownAnalysisOnly ? "+own" : ""}`;
     }
     return out;
 }
@@ -84,7 +81,6 @@ const EXPECTED_DEV_OFF: Record<string, string> = {
     "inflexa credential rm": "approval",
     "inflexa credential set": "auto(env)+exact",
     "inflexa down": "blocked",
-    "inflexa geo download": "approval+transfer",
     "inflexa gui": "blocked",
     "inflexa help": "auto()",
     "inflexa ls": "auto(project)",
@@ -101,6 +97,8 @@ const EXPECTED_DEV_OFF: Record<string, string> = {
     "inflexa mcp search": "auto(json)",
     "inflexa new": "blocked",
     "inflexa open": "approval",
+    "inflexa project downloads set": "blocked",
+    "inflexa project downloads show": "auto(project,json)",
     "inflexa project ls": "auto()",
     "inflexa project new": "approval",
     "inflexa prov audit-phi": "auto(json,allowPath,forbidPattern)",
@@ -110,10 +108,6 @@ const EXPECTED_DEV_OFF: Record<string, string> = {
     "inflexa prov verify": "auto()",
     "inflexa prov verify-file": "auto()",
     "inflexa prune": "approval",
-    "inflexa refs download": "blocked",
-    "inflexa refs list": "blocked",
-    "inflexa refs path": "blocked",
-    "inflexa refs verify": "blocked",
     "inflexa relocate": "blocked",
     "inflexa repair": "approval",
     "inflexa resume": "blocked",
@@ -209,7 +203,6 @@ const EXPECTED_KINDS: Record<string, string> = {
     "inflexa credential rm": "instance",
     "inflexa credential set": "instance",
     "inflexa down": "machine",
-    "inflexa geo download": "instance",
     "inflexa gui": "instance",
     "inflexa help": "standalone",
     "inflexa ls": "instance",
@@ -226,6 +219,8 @@ const EXPECTED_KINDS: Record<string, string> = {
     "inflexa mcp search": "instance",
     "inflexa new": "instance",
     "inflexa open": "instance",
+    "inflexa project downloads set": "instance",
+    "inflexa project downloads show": "instance",
     "inflexa project ls": "instance",
     "inflexa project new": "instance",
     "inflexa prov audit-phi": "standalone",
@@ -235,10 +230,6 @@ const EXPECTED_KINDS: Record<string, string> = {
     "inflexa prov verify": "instance",
     "inflexa prov verify-file": "standalone",
     "inflexa prune": "instance",
-    "inflexa refs download": "machine",
-    "inflexa refs list": "standalone",
-    "inflexa refs path": "standalone",
-    "inflexa refs verify": "standalone",
     "inflexa relocate": "instance",
     "inflexa repair": "instance",
     "inflexa resume": "instance",

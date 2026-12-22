@@ -586,6 +586,7 @@ describe("pathsToProbe", () => {
         entry: path.slice(1),
         path,
         isDir: true,
+        standing: false,
         state: { kind: "ready", stagedFiles: 1, stagedBytes: 1, skippedFiles: uncopiedFiles, refusedFiles: 0, uncopiedFiles },
     });
 

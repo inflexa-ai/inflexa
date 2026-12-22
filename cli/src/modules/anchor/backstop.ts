@@ -149,9 +149,7 @@ function applyRelocation(relocated: readonly Relocation[], fromPrefix: string, t
         toPrefix,
     )
         .mapErr((cause): RelocateError => ({ type: "db_failed", cause }))
-        .andThen((outcome): Result<number, RelocateError> =>
-            outcome.type === "relocated" ? ok(outcome.items + outcome.merged.length) : err(outcome),
-        );
+        .andThen((outcome): Result<number, RelocateError> => (outcome.type === "relocated" ? ok(outcome.items + outcome.merged.length) : err(outcome)));
 }
 
 /**

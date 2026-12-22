@@ -140,7 +140,7 @@ const UNEXPECTED: RunRoutesOpts<Runtime> = {
     approvePlan: failing("approvePlan"),
     // The legacy move reads the disk; a test that asks for it replaces this.
     moveLegacySiblings: () => undefined,
-    passSources: () => undefined,
+    passSources: () => Promise.resolve(),
 };
 
 /** The routes over a sandbox that can start, unless `opts` gives a refusal. */
@@ -1514,7 +1514,10 @@ describe("GET {A}/chat-context", () => {
         const app = appWith({
             loadProfile: () => okAsync(profileRow()),
             moveLegacySiblings: (projectId) => moved.push(projectId),
-            passSources: (projectId) => passed.push(projectId),
+            passSources: (projectId) => {
+                passed.push(projectId);
+                return Promise.resolve();
+            },
         });
 
         expect((await app.request(`/api/v1/analyses/${analysisId}/chat-context`)).status).toBe(200);

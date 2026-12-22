@@ -1785,12 +1785,14 @@ export async function openDetachSources(ctx: Workspace, client: ClientOpts = DEF
 function DetachSourcesDialog(props: { projectId: string; sourceId: string; items: ItemView[]; client: ClientOpts }): JSX.Element {
     const ws = useWorkspace();
     // oxlint-disable-next-line solid/reactivity -- seed-once: the dialog mounts one time with the list that its opener read, and a new read opens a new dialog
-    const items = props.items.map((item) => ({
-        value: item,
-        // The trailing separator is the type marker the picker rows already use.
-        title: item.isDir ? `${displayPath(item.path)}${sep}` : displayPath(item.path),
-        meta: item.isDir ? "directory" : "file",
-    }));
+    const items = props.items
+        .filter((item) => !item.standing)
+        .map((item) => ({
+            value: item,
+            // The trailing separator is the type marker the picker rows already use.
+            title: item.isDir ? `${displayPath(item.path)}${sep}` : displayPath(item.path),
+            meta: item.isDir ? "directory" : "file",
+        }));
     return (
         <SelectDialog
             title="Remove from Local files"
