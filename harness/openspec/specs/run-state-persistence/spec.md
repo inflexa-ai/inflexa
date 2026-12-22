@@ -189,33 +189,6 @@ is not consumed by any parts-reconstruction routine (none exists).
 - **WHEN** the same path is upserted with `fileType: null`
 - **THEN** `file_type` remains `"script"` (COALESCE preserves the existing value)
 
-### Requirement: Ad hoc run reservation is idempotent by deterministic run id
-
-The state layer SHALL provide an analysis-scoped insert-if-absent reservation
-for an ad hoc run whose caller supplies a deterministic bare UUID `runId`.
-After insert or conflict it SHALL reload by `(analysisId, runId)`. A row in
-another analysis SHALL never be returned. Reusing an existing row SHALL be a
-successful idempotent outcome regardless of its active or terminal status; it
-SHALL NOT create a second row or authorize a second run.
-
-#### Scenario: Duplicate delivery finds an active run
-
-- **GIVEN** an active row already exists for the invocation-derived `runId`
-- **WHEN** the same ad hoc invocation reserves again
-- **THEN** reservation returns that row and creates no new row
-
-#### Scenario: Duplicate delivery finds a terminal run
-
-- **GIVEN** a completed row already exists for the invocation-derived `runId`
-- **WHEN** the same ad hoc invocation is redelivered
-- **THEN** reservation returns the completed row rather than treating the terminal partial-index predicate as permission to re-run
-
-#### Scenario: Run id belongs to another analysis
-
-- **GIVEN** a row with the derived `runId` exists under a different analysis
-- **WHEN** reservation reloads it under the current analysis id
-- **THEN** it returns no foreign row and surfaces the identity collision as an error
-
 ### Requirement: Conditional cancel transition guards concurrent completion
 
 `markRunCanceledIfActive(pool, runId, reason)` SHALL transition the run row to `canceled` — stamping `completed_at` and recording `reason` in `error` — only when its status is in the active set (`running`), and SHALL report whether a row transitioned. A terminal row SHALL be left untouched.
@@ -236,10 +209,9 @@ The state module MUST export these helpers. Each helper takes a `pg.Pool` or a
 `PoolClient` (`Querier`) first, and it gives `ResultAsync<…, DbError>`. Absence
 rides the ok channel as `null` or `[]`:
 
-- `insertRun(pool, { runId, analysisId, threadId?, workflowName, planId?, mandateId? })`: inserts with `status='running'` and `started_at`. On the `idx_cortex_runs_active_plan` collision it MUST throw `RunDedupCollisionError` verbatim, above the Result boundary. That error is a control-flow signal, not a `DbError`. The caller recovers with `queryActiveRun`. The input MUST NOT accept `workflowId`.
+- `insertRun(pool, { runId, analysisId, threadId?, workflowName, planId?, mandateId? })`: inserts with `status='running'` and `started_at`. A collision with the active run of the plan, or with the run id, gives a `constraint_violation` that names the constraint. The input MUST NOT accept `workflowId`.
 - `updateRunStatus(pool, runId, status, error?)`: changes the status and the error of the row only when the status of the row is `running`. It sets `completed_at` for the terminal statuses `completed`/`partial`/`failed`/`canceled`. It returns whether a row changed. A row that is not `running` keeps its status, its `completed_at`, and its error.
 - `promoteFailedToPartial(pool, runId)`: atomically flips `status` from `'failed'` to `'partial'` and returns whether a row changed.
-- `setRunMandate(q, { runId, mandateId, dispatchToken })`: writes the mandate reference of a `running` run under its current dispatch token, and returns whether a row changed (see the `run-retry` capability).
 - `queryRun(pool, runId, scope?)`: returns one `CortexRunRow` or null. With an analysis scope, a run of a different analysis gives null.
 - `queryActiveRun(pool, analysisId, planId)`: returns the single `running` row for `(analysisId, planId)` or null.
 - `queryRunsByAnalysis(pool, analysisId, { limit?, offset?, q? })`: returns runs for an analysis ordered by `started_at DESC`.
@@ -274,7 +246,7 @@ away with the resume-counter scaffolding.
 #### Scenario: queryActiveRun recovers from a dedup collision
 
 - **GIVEN** an active row for `("a-1","p-1")` with `run_id = "uuid-existing"`
-- **WHEN** a second `insertRun` for `("a-1","p-1")` throws `RunDedupCollisionError`
+- **WHEN** a second `insertRun` for `("a-1","p-1")` gives a `constraint_violation` that names `idx_cortex_runs_active_plan`
 - **AND** the caller calls `queryActiveRun(pool, "a-1", "p-1")`
 - **THEN** the row with `run_id = "uuid-existing"` is returned
 

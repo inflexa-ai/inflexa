@@ -126,7 +126,10 @@ pinned by hash has no version id. Work with no snapshot, for example a data prof
 MUST give no `pinnedVersionIds`. Thus a host can bind the mandate of a run to the
 versions that the run reads.
 It is a gate, as the host-hooks spec defines it, and it returns
-`ResultAsync<RunSession, GateFailure>`.
+`ResultAsync<AuthorizedRun, GateFailure>`, with `AuthorizedRun` as `{ runSession, mandateId }`. `mandateId` is the
+reference that ends the authorization without the `RunSession`, and it is `null` when the work
+has none, or when the work borrows the mandate of a thread. The launch of a plan MUST write it to
+the run row in the transaction of the launch. A realization writes nothing to the tables of the harness.
 
 The work that holds a run mandate SHALL end it, whoever made the mandate. A realization
 that makes a mandate and a realization that gets a mandate from its caller both own it.
@@ -147,7 +150,7 @@ rides in workflow input and DBOS replay reconstructs it from input.
 #### Scenario: Local authorizer issues a RunSession it does not own
 
 - **WHEN** `createLocalRunAuthorizer().authorize(input)` is called
-- **THEN** it gives `ok(runSession)`, with `runSession` carrying the requested `RunFrame`
+- **THEN** it gives `ok({ runSession, mandateId: null })`, with `runSession` carrying the requested `RunFrame`
 
 #### Scenario: The terminal path revokes the mandate of the work
 

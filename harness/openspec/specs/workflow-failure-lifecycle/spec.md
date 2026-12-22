@@ -320,43 +320,31 @@ resume, `validateAndInit` MUST open the charge again.
 
 ### Requirement: The run row exists before the body of the workflow runs
 
-The `cortex_runs` row SHALL be reserved by `execute_analysis` at the async edge
-for either mode — BEFORE `DBOS.startWorkflow` launches `executeAnalysis`. The
-workflow body's `validateAndInit` SHALL NOT insert the row; it only sanity-checks
-that the pre-inserted row matches its `analysisId`, `planId`, and `runId`.
-Because the row always pre-exists, `collectAndComplete` always has a row to
-finalise — there is no "no row to update" terminal path.
+The `cortex_runs` row and the start of its `executeAnalysis` workflow SHALL commit in one transaction, for either mode of `execute_analysis` (refer to the run-launch capability). The workflow body's `validateAndInit` SHALL NOT insert the row. Because the row always pre-exists, `collectAndComplete` always has a row to finalise.
 
-`RunAuthorizer.authorize` is a gate (see the `host-hooks` capability). If
-`authorize` gives an `err` for a new run row, `execute_analysis` MUST NOT start
-the workflow, and that row MUST NOT stay `running`. For each value of
-`suspend`, `execute_analysis` MUST set that row to `"failed"`, with the reason
-of the host as its error. No work exists yet, thus the refusal does not pause
-(see the `work-pause` capability). `execute_analysis` MUST NOT mark the
-analysis. The tool result MUST carry the reason of the host.
+`RunAuthorizer.authorize` is a gate (see the `host-hooks` capability). It runs before that transaction. If `authorize` gives an `err`, `execute_analysis` MUST write no run row and MUST start no workflow, for each value of `suspend`. No work exists yet, thus the refusal does not pause (see the `work-pause` capability). `execute_analysis` MUST NOT mark the analysis. The tool result MUST carry the reason of the host.
 
 #### Scenario: Plan mode commits the row with the workflow
 
 - **WHEN** `execute_analysis` plan mode is invoked for a validated plan with no active run
-- **THEN** it inserts the `cortex_runs` row with `status = "running"` and a bare-UUID `runId`, authorizes the run, and only then starts `executeAnalysis` under that same `runId`
+- **THEN** it authorizes the run, and then one transaction inserts the `cortex_runs` row with `status = "running"` and a bare-UUID `runId` and starts `executeAnalysis` under that same `runId`
 
 #### Scenario: Ad hoc mode launches by invocation identity
 
 - **WHEN** `execute_analysis` ad hoc mode has persisted its internal plan
-- **THEN** it idempotently reserves the invocation-derived `runId`, authorizes a newly reserved run, and only then starts `executeAnalysis` under that same id
+- **THEN** it launches the invocation-derived `runId` through the same transaction
+- **AND** a second delivery of the invocation gives that run, authorizes nothing, and starts nothing
 
 #### Scenario: Run authorization failure never starts a workflow
 
-- **WHEN** `runAuthorizer.authorize` gives an `err` with `suspend: false` after a new run row was reserved
-- **THEN** `execute_analysis` updates that row to `status = "failed"` with the reason of the host as its error, and the tool result carries that reason
-- **AND** no `executeAnalysis` workflow is started, so `collectAndComplete` never runs for it
+- **WHEN** `runAuthorizer.authorize` gives an `err` with `suspend: false`
+- **THEN** no run row and no `executeAnalysis` workflow exist, and the tool result carries the reason of the host
 
 #### Scenario: A run authorization refused with a suspension leaves no run
 
-- **WHEN** `runAuthorizer.authorize` gives an `err` with `suspend: true` after `execute_analysis` reserved a new run row
-- **THEN** `execute_analysis` sets that row to `"failed"` with the reason of the host as its error and `completed_at` set
+- **WHEN** `runAuthorizer.authorize` gives an `err` with `suspend: true`
+- **THEN** no run row and no `executeAnalysis` workflow exist, and the tool result carries the reason of the host
 - **AND** the status of the analysis does not change
-- **AND** no `executeAnalysis` workflow starts, and the tool result carries the reason of the host
 
 ### Requirement: collectAndComplete derives the terminal status of the run
 
@@ -539,4 +527,3 @@ sets `"failed"`.
 - **WHEN** a turn of the run agent fails before the end of the steps
 - **THEN** `cortex_runs.status = "failed"` with the error `run-agent-failed: <reason>`, and `synthesis_status = "failed"`
 - **AND** the charge closes with `{ kind: "error" }`, the launching thread holds one `run.failed` item, and the workflow record is `ERROR`
-
