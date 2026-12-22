@@ -51,15 +51,25 @@ if (DBOS.isInitialized()) {
     await DBOS.shutdown();
 }
 
-/** The run workflow of a test: it keeps its input, which the run agent reads, and waits for the outcome of its run agent. */
-const runWorkflow = DBOS.registerWorkflow(async (_input: unknown): Promise<unknown> => await DBOS.recv(RUN_AGENT_OUTCOME_TOPIC, 60), {
-    name: "run-agent-turn-run",
-});
-
 /** A step workflow of a run that runs until a cancel ends it. */
 const runningStepWorkflow = DBOS.registerWorkflow(async (): Promise<unknown> => await DBOS.recv("never", 60), {
     name: "run-agent-turn-running-step",
 });
+
+/**
+ * The run workflow of a test: it keeps its input, which the run agent reads, and waits for the outcome of its run agent.
+ * With `runningStepWorkflowId`, it first starts that step as its child, and gives its id in the event `step`.
+ */
+const runWorkflow = DBOS.registerWorkflow(
+    async (input: { readonly runningStepWorkflowId?: string; readonly [field: string]: unknown }): Promise<unknown> => {
+        if (input.runningStepWorkflowId !== undefined) {
+            const child = await DBOS.startWorkflow(runningStepWorkflow, { workflowID: input.runningStepWorkflowId })();
+            await DBOS.setEvent("step", child.workflowID);
+        }
+        return await DBOS.recv(RUN_AGENT_OUTCOME_TOPIC, 60);
+    },
+    { name: "run-agent-turn-run" },
+);
 
 /** The wait of an ask with a fallback in this file, short, thus a test sees the fallback apply. */
 const FALLBACK_SECONDS = 1;
@@ -144,6 +154,8 @@ async function runOf(
         readonly reusedStepRunById?: Readonly<Record<string, string>>;
         /** A second step, independent of T2S1. */
         readonly secondStep?: string;
+        /** A step whose workflow runs as a child of the run. */
+        readonly runningStep?: string;
     } = {},
 ): Promise<RunCase> {
     // The handle of a run agent takes the hex digits of its run id.
@@ -177,6 +189,7 @@ async function runOf(
         runnerBrief: brief,
         synthesisEnabled: options.synthesisEnabled ?? true,
         runMode: options.runMode,
+        runningStepWorkflowId: options.runningStep === undefined ? undefined : `${runId}-${options.runningStep}`,
         reusedStepRunById: options.reusedStepRunById,
         runSession: {
             identity: { user: "u-1", org: "org-1" },
@@ -676,14 +689,15 @@ describe("the outcome of a run agent", () => {
     });
 
     it("marks the failure of the run before it cancels a running step, thus the run sees the failure at the end of its steps", async () => {
-        const run = await runOf(FIXED);
+        const run = await runOf(FIXED, { runningStep: "T2S1" });
         await putRunItem(run, "step.failed", { stepId: "T9S9", error: "boom" });
-        const step = await DBOS.startWorkflow(runningStepWorkflow, { workflowID: `${run.runId}-T2S1` })();
+        const stepWorkflowId = await DBOS.getEvent<string>(run.runId, "step", 10);
+        if (stepWorkflowId === null) throw new Error("the run started no step");
         const markAtCancel: (string | null)[] = [];
-        const cancel = DBOS.cancelWorkflow.bind(DBOS);
-        const spy = spyOn(DBOS, "cancelWorkflow").mockImplementation(async (workflowID, options) => {
+        const cancel = DBOS.cancelWorkflows.bind(DBOS);
+        const spy = spyOn(DBOS, "cancelWorkflows").mockImplementation(async (workflowIDs, options) => {
             markAtCancel.push(await runOutcomeColumn(run.runThreadId));
-            return await cancel(workflowID, options);
+            return await cancel(workflowIDs, options);
         });
         try {
             const failure = new APICallError({
@@ -700,7 +714,7 @@ describe("the outcome of a run agent", () => {
         }
 
         expect(markAtCancel).toEqual(["failed"]);
-        expect((await step.getStatus())?.status).toBe("CANCELLED");
+        expect((await DBOS.getWorkflowStatus(stepWorkflowId))?.status).toBe("CANCELLED");
     });
 
     it("sends the outcome when the cleanup of a failed turn fails, and the turn keeps its own error", async () => {

@@ -84,6 +84,24 @@ The `converged` flags of the result MUST show what really occurred. `converged.s
 - **THEN** the canceler does not close the charge and does not revoke the mandate
 - **AND** the step rows still settle, `converged.charge` and `converged.mandate` are false, and `cancel` resolves
 
+### Requirement: The canceler ends a run whose workflow is dead
+
+A workflow can end and leave its run row `running`: DBOS gives a workflow up after too many recoveries (`MAX_RECOVERY_ATTEMPTS_EXCEEDED`) and runs no code of it, or each attempt of the status write of the body failed. `endDeadRun(runId)` MUST read the state of the workflow from the durability engine. When the workflow is active, it MUST change nothing and give `false`. When the workflow ended, it MUST do the convergence of a cancel with the status `failed`, the charge outcome `{ kind: "error" }`, and a reason that says that the workflow ended. It MUST then give `true`. The person who launches a plan can be a different person than the owner of the dead run. Thus it MUST close the charge, revoke with `RunAuthorizer.revoke`, and emit the end under the `RunSession` of the dead run, which the input of its workflow holds. A run end that the body recorded wins, the same as for a cancel.
+
+`endDeadRun` MUST NOT reject. A failure, or a run with no workflow in the engine, MUST go to the log and give `false`, and a later call tries again. No sweep and no boot step calls it: the launch that a dead run blocks calls it (see the `run-launch` capability), and a person can cancel the run at any time.
+
+#### Scenario: DBOS gave up the workflow of a run
+
+- **GIVEN** a `running` run whose workflow has the status `MAX_RECOVERY_ATTEMPTS_EXCEEDED`
+- **WHEN** `endDeadRun` runs
+- **THEN** the run row is `failed`, the charge is closed and the mandate is revoked under the session of that run, and the result is `true`
+
+#### Scenario: The workflow still works
+
+- **GIVEN** a `running` run whose workflow is active
+- **WHEN** `endDeadRun` runs
+- **THEN** no workflow is canceled, the row stays `running`, and the result is `false`
+
 ### Requirement: Cancel is idempotent and never clobbers a concurrent completion
 
 A cancel of an already-terminal run SHALL short-circuit to `outcome: "already_terminal"` with the row's status and no engine call. A cancel of a run with a paused step SHALL delete the rows of the pauses of the run (see the work-pause spec). When the run completes concurrently between the active-check and the terminal write, the conditional write SHALL refuse the transition and `finalStatus` SHALL report the run's own terminal status. The body of the run then owns the charge close and the mandate revoke, thus the canceler MUST NOT do them.

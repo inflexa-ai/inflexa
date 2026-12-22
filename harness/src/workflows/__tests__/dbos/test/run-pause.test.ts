@@ -28,6 +28,7 @@ import { DBOS } from "@dbos-inc/dbos-sdk";
 import { errAsync, okAsync } from "neverthrow";
 
 import { setupDbosForTests, type DbosTestRig } from "../../../../__tests__/setup/dbos.js";
+import { noDeadRun } from "../../../../__tests__/setup/run-launcher.js";
 import { makeFakeWorkspaceFs } from "../../../../agents/sandbox/__fixtures__/deps.js";
 import { createLocalRunAuthorizer } from "../../../../auth/local-run-authorizer.js";
 import { createWork } from "../../../../app/work.js";
@@ -613,6 +614,7 @@ describe("a direct retry", () => {
             executeAnalysisWorkflow: parent,
             runModels: TEST_RUN_MODELS,
             services: testCatalogServices(createInMemoryCatalog()),
+            endDeadRun: noDeadRun,
             moveFileIndexToScope: async () => {},
         };
         const session = sessionOf(current.analysisId);

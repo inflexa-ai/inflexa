@@ -2,7 +2,7 @@
  * Fakes only, no live DBOS: the engine cancel enters through the injected
  * `cancelWorkflows` seam, and the ledgers are an in-memory pool that answers
  * the canceler's queries and applies the conditional-write rules the real
- * `markRunCanceledIfActive` enforces — so the race assertions exercise state,
+ * `updateRunStatus` enforces — so the race assertions exercise state,
  * not stubs of it.
  */
 

@@ -28,22 +28,30 @@
  * engine (see `dbos-workflow-purger.ts` for why the static `DBOS` facade is
  * the wrong tool here). `cancelWorkflows` is an optional injected function over it.
  *
+ * `endDeadRun` does the same convergence for a run whose workflow ended and whose row did not: DBOS gave the
+ * workflow up after too many recoveries, or the status write of the body failed. DBOS runs no code of a workflow
+ * that it gave up, thus only a later caller can end such a run. It acts under the session of the
+ * run, from the input of its workflow, thus the caller can be a different person than the owner of the run.
+ *
  * No stream writes: `DBOS.writeStream` writes only from inside the workflow
  * that owns the stream, so the run-event reader (`run-event-stream.ts`)
  * synthesizes the terminal part from the run row.
  */
 
 import type { Pool } from "pg";
+import { z } from "zod";
 
 import type { AgentSession } from "../auth/types.js";
-import type { RunCharge } from "../billing/run-charge.js";
+import type { RunCharge, RunChargeOutcome } from "../billing/run-charge.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { deliverNotice } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import { elapsedSinceIso, recordRunCompleted, recordStepCompleted } from "../lib/metrics.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import type { ProvenanceSeam, RunProvenanceEvent } from "../provenance/seam.js";
-import { markRunCanceledIfActive, queryRun, updateRunStatus } from "../state/runs.js";
+import { ACTIVE_STATUSES } from "../runtime/mailbox.js";
+import type { Querier } from "../state/db.js";
+import { queryRun, updateRunStatus } from "../state/runs.js";
 import type { RunStatus, StepExecutionRow } from "../state/schema.js";
 import { cancelRunningStepExecutions, queryStepsByRun, sweepPendingStepExecutions } from "../state/step-executions.js";
 import { clearPausesOfWork } from "../state/paused-work.js";
@@ -55,11 +63,30 @@ import { tryMutation, type DbError } from "../lib/db-result.js";
 import type { ResultAsync } from "neverthrow";
 import { createDbosWorkflowPurger, dbosClientFor } from "./dbos-workflow-purger.js";
 import type { RunAuthorizer } from "./run-authorizer.js";
+import { StoredRunSessionSchema } from "./run-input.js";
 import { parseRecordedRunEnd, RUN_END_EVENT_KEY, type RecordedRunEnd } from "./run-end-record.js";
 
-/** The reason stamped on the run row and the revoke — the same literal
- * `collectAndComplete` records for a cancel it observes from inside. */
+/** How this module ends a run whose body can not end it. */
+type ExternalEnd = {
+    readonly status: "canceled" | "failed";
+    /** The reason stamped on the run row, on its cut steps, and on the revoke. */
+    readonly reason: string;
+    /** The text of the `run.failed` item for the subscribed threads. */
+    readonly notice: string;
+    readonly charge: RunChargeOutcome;
+    /** Closes the charge, and goes with each event of the end. */
+    readonly session: AgentSession;
+    /** Revoke the mandate of the run, and give whether the host did it. */
+    readonly revoke: (mandateId: string) => Promise<boolean>;
+};
+
+/** The literal that `collectAndComplete` records for a cancel it observes from inside. */
 const EXTERNAL_CANCEL_REASON = "external_cancel";
+
+/** The error of a run that {@link EndDeadRun} ended. */
+export const DEAD_RUN_REASON = "The workflow of the run ended before the run.";
+
+const RunInputSchema = z.tuple([z.looseObject({ runSession: StoredRunSessionSchema })]);
 
 export class UnknownRunError extends Error {
     constructor(readonly runId: string) {
@@ -119,9 +146,15 @@ export type RunCanceler = {
     cancel(runId: string, session: AgentSession): Promise<CancelRunResult>;
 };
 
+/**
+ * End a `running` run as `failed` when its workflow ended, and give whether the run is over. A run whose workflow still
+ * works stays. Never rejects: a failure goes to the log and gives `false`, and the next call tries again.
+ */
+export type EndDeadRun = (runId: string) => Promise<boolean>;
+
 const TERMINAL: ReadonlySet<RunStatus> = new Set(["completed", "partial", "failed", "canceled"]);
 
-export function createRunCanceler(deps: RunCancelerDeps): RunCanceler {
+export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readonly endDeadRun: EndDeadRun } {
     const { pool, runCharge, runAuthorizer } = deps;
     const logger = (deps.logger ?? createNoopLogger()).named("run-canceler");
 
@@ -158,13 +191,13 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler {
     };
 
     /** Put `run.failed` into each subscribed thread of a canceled run, and wake the threads whose item wakes. A failed put costs the item, never the cancel. */
-    const putCanceledItem = async (runId: string, handle: string | undefined): Promise<void> => {
+    const putCanceledItem = async (runId: string, handle: string | undefined, error: string): Promise<void> => {
         const items = deps.runItems;
         if (items === undefined) return;
         const woken = await putRunItem(pool, items.kinds, {
             runId,
             kind: "run.failed",
-            payload: { runId, agent: handle ?? null, error: "A person stopped the run." },
+            payload: { runId, agent: handle ?? null, error },
         });
         if (woken.isErr()) {
             logger.error("the run.failed item of a canceled run did not land", { runId, op: woken.error.op });
@@ -173,201 +206,233 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler {
         for (const threadId of woken.value) await items.wake(threadId).catch(() => undefined);
     };
 
-    return {
-        async cancel(runId, session) {
-            const row = unwrapOrThrow(await queryRun(pool, runId));
-            if (row === null) throw new UnknownRunError(runId);
-            const workflowId = runId;
+    const endRun = async (runId: string, end: ExternalEnd): Promise<CancelRunResult> => {
+        const { session } = end;
+        const row = unwrapOrThrow(await queryRun(pool, runId));
+        if (row === null) throw new UnknownRunError(runId);
+        const workflowId = runId;
 
-            if (TERMINAL.has(row.status)) {
-                return {
+        if (TERMINAL.has(row.status)) {
+            return {
+                runId,
+                workflowId,
+                outcome: "already_terminal",
+                finalStatus: row.status,
+                converged: { steps: false, charge: false, mandate: false },
+            };
+        }
+
+        // The child-cascading cancel walks the engine's own parent ledger, which
+        // has a row the moment a child starts — that covers a child whose
+        // mark-running step has not yet committed its child_workflow_id. The
+        // persisted ids and the post-cancel re-query are belt-and-braces over
+        // both ledgers' lag.
+        const knownChildren = childIds(await incompleteSteps(runId));
+        // The run agent owns the run: its turn that runs ends with the steps, and it takes no later wake of the run.
+        const runAgent = unwrapOrThrow(await runAgentOfRun(pool, runId));
+        await cancelWorkflows([workflowId, ...knownChildren, ...(runAgent?.activeTurnId === undefined ? [] : [runAgent.activeTurnId])]);
+        if (runAgent !== null) {
+            const ended = await endRunAgent(pool, runAgent.threadId, end.status);
+            if (ended.isErr()) logger.error("the run agent of the run did not end", { runId, op: ended.error.op });
+        }
+        // The steps the cancel cut: read after the cancel landed, so a child that
+        // wrote its terminal row in the meantime is not among them.
+        let cutSteps: StepExecutionRow[] | undefined;
+        try {
+            cutSteps = await incompleteSteps(runId);
+            const late = childIds(cutSteps).filter((id) => !knownChildren.includes(id));
+            if (late.length > 0) await cancelWorkflows(late);
+        } catch (err) {
+            logger.error("late-child cancel sweep failed", { runId, ...logger.errorFields(err) });
+        }
+        // Before the pauses clear: a lease that waits in a pause is ended through its pause row.
+        if (deps.releaseLeasesOf !== undefined) {
+            try {
+                await deps.releaseLeasesOf([...new Set([workflowId, ...knownChildren, ...childIds(cutSteps ?? [])])]);
+            } catch (err) {
+                logger.error("the sandbox leases of the run did not end; the next sweep ends each one", { runId, ...logger.errorFields(err) });
+            }
+        }
+        // The cancel ended each wait of a paused step, and no workflow of the run deletes its row again.
+        const cleared = await clearPausesOfWork(pool, runId);
+        if (cleared.isErr()) logger.error("the pauses of the run did not clear", { runId, op: cleared.error.op });
+        // The cancel also ended each wait of a step for an answer, thus its ask can never be answered.
+        const aborted = await abortPendingAsksOfRun(pool, runId, new Date().toISOString());
+        if (aborted.isErr()) logger.error("the asks of the run did not abort", { runId, op: aborted.error.op });
+
+        // The run end that the body recorded after a failed status write. A value
+        // that is not a recorded run end counts as a failed read.
+        let recorded: RecordedRunEnd | null = null;
+        let readFailed = false;
+        try {
+            const value = await readRecordedRunEnd(runId);
+            if (value !== null && value !== undefined) {
+                recorded = parseRecordedRunEnd(value);
+                if (recorded === null) {
+                    readFailed = true;
+                    logger.error("the recorded run end has the wrong shape", { runId });
+                }
+            }
+        } catch (err) {
+            readFailed = true;
+            logger.error("the read of the recorded run end failed", { runId, ...logger.errorFields(err) });
+        }
+
+        // Convergence — each phase isolated so one failure skips nothing after it.
+        // The terminal write has three outcomes: changed (this cancel won the row),
+        // refused (the body won it), failed (the row is unchanged). A failed read of
+        // the recorded run end is a failed write that never ran.
+        let writeOutcome: "changed" | "refused" | "failed" = "failed";
+        if (!readFailed) {
+            try {
+                const changed =
+                    recorded === null
+                        ? unwrapOrThrow(await updateRunStatus(pool, runId, end.status, end.reason))
+                        : unwrapOrThrow(await updateRunStatus(pool, runId, recorded.status, recorded.error));
+                writeOutcome = changed ? "changed" : "refused";
+            } catch (err) {
+                logger.error("the terminal write of the run failed", { runId, ...logger.errorFields(err) });
+            }
+        }
+        const transitioned = writeOutcome === "changed";
+        // A terminal step of the workflow that started before the cancel can still
+        // write, but its write is conditional on a `running` row too. The first
+        // write wins, and the run-end acts ride behind the write that won: a
+        // refused write means the run settled on its own and its own terminal step
+        // does them. A cut child never reached its terminal row, so its step
+        // records here too. A recorded run end means the body did the acts, so
+        // only the run metric rides behind the repair write.
+        if (transitioned && recorded !== null) {
+            recordRunCompleted({ workflow: "analysis", status: recorded.status, durationMs: elapsedSinceIso(row.startedAt) });
+        }
+        if (transitioned && recorded === null) {
+            recordRunCompleted({ workflow: "analysis", status: end.status, durationMs: elapsedSinceIso(row.startedAt) });
+            await putCanceledItem(runId, runAgent?.handle, end.notice);
+            for (const step of cutSteps ?? []) recordStepCompleted({ agentId: step.agentId, status: "canceled" });
+
+            // The end of the run rides the same condition. One wall-clock read stamps every event:
+            // the canceler is not a workflow, so no replay fires these emits again.
+            const atMs = Date.now();
+            for (const step of cutSteps ?? []) {
+                const durationMs = elapsedSinceIso(step.startedAt, atMs);
+                const event: RunProvenanceEvent = {
+                    type: "step_completed",
+                    analysisId: row.analysisId,
                     runId,
-                    workflowId,
-                    outcome: "already_terminal",
-                    finalStatus: row.status,
-                    converged: { steps: false, charge: false, mandate: false },
+                    stepId: step.stepId,
+                    status: "canceled",
+                    atMs,
                 };
+                if (durationMs !== undefined) event.durationMs = durationMs;
+                if (step.agentName !== null && step.promptHash !== null)
+                    event.agent = { agentId: step.agentId, name: step.agentName, promptHash: step.promptHash };
+                emitGuarded(event, session);
             }
+            emitGuarded(
+                {
+                    type: "run_completed",
+                    analysisId: row.analysisId,
+                    runId,
+                    status: end.status,
+                    atMs,
+                    durationMs: Math.max(0, atMs - Date.parse(row.startedAt)),
+                },
+                session,
+            );
+        }
 
-            // The child-cascading cancel walks the engine's own parent ledger, which
-            // has a row the moment a child starts — that covers a child whose
-            // mark-running step has not yet committed its child_workflow_id. The
-            // persisted ids and the post-cancel re-query are belt-and-braces over
-            // both ledgers' lag.
-            const knownChildren = childIds(await incompleteSteps(runId));
-            // The run agent owns the run: its turn that runs ends with the steps, and it takes no later wake of the run.
-            const runAgent = unwrapOrThrow(await runAgentOfRun(pool, runId));
-            await cancelWorkflows([workflowId, ...knownChildren, ...(runAgent?.activeTurnId === undefined ? [] : [runAgent.activeTurnId])]);
-            if (runAgent !== null) {
-                const ended = await endRunAgent(pool, runAgent.threadId);
-                if (ended.isErr()) logger.error("the run agent of the run did not end", { runId, op: ended.error.op });
-            }
-            // The steps the cancel cut: read after the cancel landed, so a child that
-            // wrote its terminal row in the meantime is not among them.
-            let cutSteps: StepExecutionRow[] | undefined;
-            try {
-                cutSteps = await incompleteSteps(runId);
-                const late = childIds(cutSteps).filter((id) => !knownChildren.includes(id));
-                if (late.length > 0) await cancelWorkflows(late);
-            } catch (err) {
-                logger.error("late-child cancel sweep failed", { runId, ...logger.errorFields(err) });
-            }
-            // Before the pauses clear: a lease that waits in a pause is ended through its pause row.
-            if (deps.releaseLeasesOf !== undefined) {
-                try {
-                    await deps.releaseLeasesOf([...new Set([workflowId, ...knownChildren, ...childIds(cutSteps ?? [])])]);
-                } catch (err) {
-                    logger.error("the sandbox leases of the run did not end; the next sweep ends each one", { runId, ...logger.errorFields(err) });
-                }
-            }
-            // The cancel ended each wait of a paused step, and no workflow of the run deletes its row again.
-            const cleared = await clearPausesOfWork(pool, runId);
-            if (cleared.isErr()) logger.error("the pauses of the run did not clear", { runId, op: cleared.error.op });
-            // The cancel also ended each wait of a step for an answer, thus its ask can never be answered.
-            const aborted = await abortPendingAsksOfRun(pool, runId, new Date().toISOString());
-            if (aborted.isErr()) logger.error("the asks of the run did not abort", { runId, op: aborted.error.op });
+        let pendingSwept = false;
+        try {
+            unwrapOrThrow(await sweepPendingStepExecutions(pool, runId));
+            pendingSwept = true;
+        } catch (err) {
+            logger.error("pending-step sweep failed", { runId, ...logger.errorFields(err) });
+        }
+        let runningSettled = false;
+        try {
+            unwrapOrThrow(await cancelRunningStepExecutions(pool, runId, end.reason));
+            runningSettled = true;
+        } catch (err) {
+            logger.error("running-step settle failed", { runId, ...logger.errorFields(err) });
+        }
+        const steps = pendingSwept && runningSettled;
 
-            // The run end that the body recorded after a failed status write. A value
-            // that is not a recorded run end counts as a failed read.
-            let recorded: RecordedRunEnd | null = null;
-            let readFailed = false;
-            try {
-                const value = await readRecordedRunEnd(runId);
-                if (value !== null && value !== undefined) {
-                    recorded = parseRecordedRunEnd(value);
-                    if (recorded === null) {
-                        readFailed = true;
-                        logger.error("the recorded run end has the wrong shape", { runId });
-                    }
-                }
-            } catch (err) {
-                readFailed = true;
-                logger.error("the read of the recorded run end failed", { runId, ...logger.errorFields(err) });
-            }
+        // Only the writer that won the row closes the charge and revokes. A refused
+        // write left both to the body; a failed write left the row `running`, so a
+        // second cancel converges the run. The flags of a refused write are true
+        // because there is nothing for this cancel to converge. With a recorded run
+        // end the body did both acts, and the flags are its results.
+        let charge = recorded !== null ? recorded.closed : writeOutcome === "refused";
+        let mandate = recorded !== null ? recorded.revoked : writeOutcome === "refused" || (writeOutcome === "failed" && row.mandateId === null);
+        if (transitioned && recorded === null) {
+            charge = await deliverNotice(
+                logger.with({ runId }),
+                "RunCharge.close",
+                runCharge.close({ analysisId: row.analysisId, runId, outcome: end.charge, session }),
+            );
 
-            // Convergence — each phase isolated so one failure skips nothing after it.
-            // The terminal write has three outcomes: changed (this cancel won the row),
-            // refused (the body won it), failed (the row is unchanged). A failed read of
-            // the recorded run end is a failed write that never ran.
-            let writeOutcome: "changed" | "refused" | "failed" = "failed";
-            if (!readFailed) {
-                try {
-                    const changed =
-                        recorded === null
-                            ? unwrapOrThrow(await markRunCanceledIfActive(pool, runId, EXTERNAL_CANCEL_REASON))
-                            : unwrapOrThrow(await updateRunStatus(pool, runId, recorded.status, recorded.error));
-                    writeOutcome = changed ? "changed" : "refused";
-                } catch (err) {
-                    logger.error("the terminal write of the run failed", { runId, ...logger.errorFields(err) });
-                }
-            }
-            const transitioned = writeOutcome === "changed";
-            // A terminal step of the workflow that started before the cancel can still
-            // write, but its write is conditional on a `running` row too. The first
-            // write wins, and the run-end acts ride behind the write that won: a
-            // refused write means the run settled on its own and its own terminal step
-            // does them. A cut child never reached its terminal row, so its step
-            // records here too. A recorded run end means the body did the acts, so
-            // only the run metric rides behind the repair write.
-            if (transitioned && recorded !== null) {
-                recordRunCompleted({ workflow: "analysis", status: recorded.status, durationMs: elapsedSinceIso(row.startedAt) });
-            }
-            if (transitioned && recorded === null) {
-                recordRunCompleted({ workflow: "analysis", status: "canceled", durationMs: elapsedSinceIso(row.startedAt) });
-                await putCanceledItem(runId, runAgent?.handle);
-                for (const step of cutSteps ?? []) recordStepCompleted({ agentId: step.agentId, status: "canceled" });
+            mandate = row.mandateId === null || (await end.revoke(row.mandateId));
+        }
 
-                // The end of the run rides the same condition. One wall-clock read stamps every event:
-                // the canceler is not a workflow, so no replay fires these emits again.
-                const atMs = Date.now();
-                for (const step of cutSteps ?? []) {
-                    const durationMs = elapsedSinceIso(step.startedAt, atMs);
-                    const event: RunProvenanceEvent = {
-                        type: "step_completed",
-                        analysisId: row.analysisId,
-                        runId,
-                        stepId: step.stepId,
-                        status: "canceled",
-                        atMs,
-                    };
-                    if (durationMs !== undefined) event.durationMs = durationMs;
-                    if (step.agentName !== null && step.promptHash !== null)
-                        event.agent = { agentId: step.agentId, name: step.agentName, promptHash: step.promptHash };
-                    emitGuarded(event, session);
-                }
-                emitGuarded(
-                    {
-                        type: "run_completed",
-                        analysisId: row.analysisId,
-                        runId,
-                        status: "canceled",
-                        atMs,
-                        durationMs: Math.max(0, atMs - Date.parse(row.startedAt)),
-                    },
-                    session,
-                );
-            }
+        // No transition means the run reached a terminal state on its own (or the
+        // write failed) — report the row as it stands rather than claiming `canceled`.
+        let finalStatus: RunStatus = recorded?.status ?? end.status;
+        if (!transitioned) {
+            const reread = unwrapOrThrow(await queryRun(pool, runId));
+            finalStatus = reread?.status ?? end.status;
+        }
 
-            let pendingSwept = false;
-            try {
-                unwrapOrThrow(await sweepPendingStepExecutions(pool, runId));
-                pendingSwept = true;
-            } catch (err) {
-                logger.error("pending-step sweep failed", { runId, ...logger.errorFields(err) });
-            }
-            let runningSettled = false;
-            try {
-                unwrapOrThrow(await cancelRunningStepExecutions(pool, runId, EXTERNAL_CANCEL_REASON));
-                runningSettled = true;
-            } catch (err) {
-                logger.error("running-step settle failed", { runId, ...logger.errorFields(err) });
-            }
-            const steps = pendingSwept && runningSettled;
+        return { runId, workflowId, outcome: "canceled", finalStatus, converged: { steps, charge, mandate } };
+    };
 
-            // Only the writer that won the row closes the charge and revokes. A refused
-            // write left both to the body; a failed write left the row `running`, so a
-            // second cancel converges the run. The flags of a refused write are true
-            // because there is nothing for this cancel to converge. With a recorded run
-            // end the body did both acts, and the flags are its results.
-            let charge = recorded !== null ? recorded.closed : writeOutcome === "refused";
-            let mandate = recorded !== null ? recorded.revoked : writeOutcome === "refused" || (writeOutcome === "failed" && row.mandateId === null);
-            if (transitioned && recorded === null) {
-                charge = await deliverNotice(
-                    logger.with({ runId }),
-                    "RunCharge.close",
-                    runCharge.close({ analysisId: row.analysisId, runId, outcome: { kind: "canceled" }, session }),
-                );
-
-                mandate =
-                    row.mandateId === null ||
-                    (await deliverNotice(
-                        logger.with({ runId, mandateId: row.mandateId }),
+    return {
+        cancel: (runId, session) =>
+            endRun(runId, {
+                status: "canceled",
+                reason: EXTERNAL_CANCEL_REASON,
+                notice: "A person stopped the run.",
+                charge: { kind: "canceled" },
+                session,
+                revoke: (mandateId) =>
+                    deliverNotice(
+                        logger.with({ runId, mandateId }),
                         "RunAuthorizer.revokeByMandateId",
-                        runAuthorizer.revokeByMandateId({ mandateId: row.mandateId, auth: session.auth }, EXTERNAL_CANCEL_REASON),
-                    ));
+                        runAuthorizer.revokeByMandateId({ mandateId, auth: session.auth }, EXTERNAL_CANCEL_REASON),
+                    ),
+            }),
+        async endDeadRun(runId) {
+            try {
+                const workflow = await (await dbosClientFor(pool, logger)).getWorkflow(runId);
+                if (workflow === undefined) throw new Error(`the run ${runId} has no workflow`);
+                if (ACTIVE_STATUSES.some((active) => active === workflow.status)) return false;
+                logger.error("the workflow of a running run ended, thus the run ends", { runId, workflowStatus: workflow.status });
+                const [{ runSession }] = RunInputSchema.parse(workflow.input);
+                const { finalStatus } = await endRun(runId, {
+                    status: "failed",
+                    reason: DEAD_RUN_REASON,
+                    notice: DEAD_RUN_REASON,
+                    charge: { kind: "error" },
+                    session: runSession,
+                    revoke: (mandateId) =>
+                        deliverNotice(logger.with({ runId, mandateId }), "RunAuthorizer.revoke", runAuthorizer.revoke(runSession, DEAD_RUN_REASON)),
+                });
+                return finalStatus !== "running";
+            } catch (err) {
+                logger.error("a run whose workflow ended did not end", { runId, ...logger.errorFields(err) });
+                return false;
             }
-
-            // No transition means the run reached a terminal state on its own (or the
-            // write failed) — report the row as it stands rather than claiming `canceled`.
-            let finalStatus: RunStatus = recorded?.status ?? "canceled";
-            if (!transitioned) {
-                const reread = unwrapOrThrow(await queryRun(pool, runId));
-                finalStatus = reread?.status ?? "canceled";
-            }
-
-            return { runId, workflowId, outcome: "canceled", finalStatus, converged: { steps, charge, mandate } };
         },
     };
 }
 
-/** End the run agent of a canceled run: its thread is free, its ask is gone, and its run has the outcome `canceled`. */
-function endRunAgent(pool: Pool, threadId: string): ResultAsync<unknown, DbError> {
+/** End the run agent of a run that ends without it: its thread is free, its ask is gone, and an outcome that it gave stays. */
+export function endRunAgent(pool: Querier, threadId: string, outcome: ExternalEnd["status"]): ResultAsync<unknown, DbError> {
     return tryMutation("runCanceler.endRunAgent", () =>
         pool.query(
             `UPDATE cortex_analysis_threads SET active_turn_id = NULL, active_turn_user_id = NULL, active_turn_claimed_at = NULL,
-                    pending_ask_id = NULL, pending_ask_question = NULL, run_outcome = COALESCE(run_outcome, 'canceled')
+                    pending_ask_id = NULL, pending_ask_question = NULL, run_outcome = COALESCE(run_outcome, $2)
               WHERE thread_id = $1`,
-            [threadId],
+            [threadId, outcome],
         ),
     );
 }

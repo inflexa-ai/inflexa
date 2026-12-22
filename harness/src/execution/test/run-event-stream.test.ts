@@ -21,7 +21,7 @@ import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import type { ChatPart } from "../../contracts/chat-parts.js";
 import type { DbError } from "../../lib/db-result.js";
 import { textOf } from "../../lib/unknown-text.js";
-import { insertRun, markRunCanceledIfActive } from "../../state/runs.js";
+import { insertRun, updateRunStatus } from "../../state/runs.js";
 import type { RunStatus } from "../../state/schema.js";
 import { insertStepExecution, queryStepsByRun } from "../../state/step-executions.js";
 import { createRunEventStream, type RunEventRunRead, type RunEventStreamDeps } from "../run-event-stream.js";
@@ -495,7 +495,7 @@ describe("run-event stream — a run with a run row", () => {
         await startEmitter(runId, { before: [dagState(runId, ["running"])], after: [runCompleted(runId)], gate: true });
         await DBOS.getEvent<boolean>(runId, "gated", 30);
         await DBOS.cancelWorkflow(runId);
-        (await markRunCanceledIfActive(rig.pool, runId, "external_cancel"))._unsafeUnwrap();
+        (await updateRunStatus(rig.pool, runId, "canceled", "external_cancel"))._unsafeUnwrap();
 
         const seen: ChatPart[] = [];
         const stream = createRunEventStream({ pool: rig.pool, logger: createCapturingLogger() });

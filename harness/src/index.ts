@@ -989,7 +989,6 @@ export {
     queryActiveRun,
     queryActiveRunsByAnalysis,
     updateRunStatus,
-    markRunCanceledIfActive,
     queryRun,
     queryRunsByAnalysis,
     countRunsByAnalysis,

@@ -151,6 +151,7 @@ export type RegisteredWorkflows = {
 export type ConversationAssemblyDeps = Omit<
     ConversationAgentDeps,
     | "executeAnalysisWorkflow"
+    | "endDeadRun"
     | "usageRecorder"
     | "services"
     | "anchorReportSession"
@@ -664,9 +665,21 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         logger: conversation.logger,
     });
 
+    const runCanceler = createRunCanceler({
+        pool: conversation.pool,
+        runCharge: executeAnalysisDeps.runCharge,
+        runAuthorizer: conversation.runAuthorizer,
+        // The end of a canceled run goes where the run engine emits the rest of the run.
+        provenance: executeAnalysisDeps.provenance,
+        logger: conversation.logger,
+        releaseLeasesOf: (workflowIds) => leases.releaseOwnedBy(workflowIds),
+        runItems: { kinds: inboxKinds, wake },
+    });
+
     const conversationAgent = createConversationAgent({
         ...conversation,
         executeAnalysisWorkflow: executeAnalysis,
+        endDeadRun: runCanceler.endDeadRun,
         anchorReportSession: reportSession.ensureSessionState.bind(reportSession),
         usageRecorder,
         toolOutputStore,
@@ -771,23 +784,13 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
 
     threadWaker.wake = wakeThread;
 
-    const runCanceler = createRunCanceler({
-        pool: conversation.pool,
-        runCharge: executeAnalysisDeps.runCharge,
-        runAuthorizer: conversation.runAuthorizer,
-        // The end of a canceled run goes where the run engine emits the rest of the run.
-        provenance: executeAnalysisDeps.provenance,
-        logger: conversation.logger,
-        releaseLeasesOf: (workflowIds) => leases.releaseOwnedBy(workflowIds),
-        runItems: { kinds: inboxKinds, wake },
-    });
-
     const launchDeps: LaunchPlanRunDeps = {
         pool: conversation.pool,
         services,
         executeAnalysisWorkflow: executeAnalysis,
         runAuthorizer: conversation.runAuthorizer,
         runLauncher: conversation.runLauncher,
+        endDeadRun: runCanceler.endDeadRun,
         extendAnalysisFarm: conversation.extendAnalysisFarm,
         logger: conversation.logger,
         runModels,

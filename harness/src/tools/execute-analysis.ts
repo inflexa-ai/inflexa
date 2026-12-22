@@ -25,6 +25,7 @@ import type { AuthorizedRun, RunAuthorizer } from "../execution/run-authorizer.j
 import { subscribeThread } from "../state/run-subscriptions.js";
 import { insertRunAgent } from "../state/agent-instances.js";
 import { defaultRunnerBrief, runAgentHandleOf } from "../agents/run-agent.js";
+import type { EndDeadRun } from "../execution/run-canceler.js";
 import type { RunLauncher } from "../execution/run-launcher.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { deliverNotice, passGate } from "../lib/hooks.js";
@@ -140,6 +141,8 @@ export type ExecuteAnalysisToolDeps = Pick<EnvironmentStorePaths, "farmLockFile"
     readonly executeAnalysisWorkflow: ExecuteAnalysisWorkflow;
     readonly runAuthorizer: RunAuthorizer;
     readonly runLauncher: RunLauncher;
+    /** End a run that holds the slot of its plan and whose workflow ended ({@link EndDeadRun}). */
+    readonly endDeadRun: EndDeadRun;
     readonly logger?: Logger;
     /**
      * The farm-extension seam of the embedder. When it is bound, the launch
@@ -225,7 +228,7 @@ export class PlanPackagesMissingError extends Error {
 /** The deps that start the run of a stored plan. */
 export type LaunchPlanRunDeps = Pick<
     ExecuteAnalysisToolDeps,
-    "pool" | "executeAnalysisWorkflow" | "runAuthorizer" | "runLauncher" | "extendAnalysisFarm" | "logger" | "services" | "runModels"
+    "pool" | "executeAnalysisWorkflow" | "runAuthorizer" | "runLauncher" | "endDeadRun" | "extendAnalysisFarm" | "logger" | "services" | "runModels"
 > & {
     /** Receives the approval of a plan. Absent: the launch emits nothing. */
     readonly provenance?: ProvenanceSeam;
@@ -838,8 +841,10 @@ async function launchStoredPlan(deps: LaunchPlanRunDeps, input: LaunchPlanRunInp
     if (active.value) {
         // An equal launch committed the run of this id after the read of the run above.
         if (active.value.runId === runId) return isRunOfLaunch(active.value, identity) ? ok({ runId, started: true }) : err({ type: "run_not_found", runId });
-        if (retry === undefined) await subscribeLauncher(deps, session, active.value.runId);
-        return ok({ runId: active.value.runId, started: false });
+        if (!(await deps.endDeadRun(active.value.runId))) {
+            if (retry === undefined) await subscribeLauncher(deps, session, active.value.runId);
+            return ok({ runId: active.value.runId, started: false });
+        }
     }
 
     return startRun(deps, {

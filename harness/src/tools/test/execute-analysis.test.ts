@@ -58,7 +58,7 @@ import type { ExtendAnalysisFarm } from "../../sandbox/types.js";
 import type { ToolContext } from "../define-tool.js";
 import { awaitOk } from "../../lib/test/result-assert.js";
 import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
-import { COMMIT_UNANSWERED, recordingRunLauncher, START_REFUSED, type RecordedLaunch } from "../../__tests__/setup/run-launcher.js";
+import { COMMIT_UNANSWERED, noDeadRun, recordingRunLauncher, START_REFUSED, type RecordedLaunch } from "../../__tests__/setup/run-launcher.js";
 import { runAgentHandleOf } from "../../agents/run-agent.js";
 import { runAgentOfRun, runAgentThreadIdOf } from "../../state/agent-instances.js";
 import { insertRun, lockForLaunch, queryRun, queryNewestPlanRun, updateRunStatus, upsertAnalysis, upsertPlan } from "../../state/index.js";
@@ -139,10 +139,10 @@ const CUSTOM_CATALOG = createInMemoryCatalog({
 
 /** The tool over the built-in executors, unless the test gives its own services and executors. */
 function executeAnalysisTool(
-    deps: Omit<Parameters<typeof createExecuteAnalysisTool>[0], "services" | "runModels"> & { services?: CatalogServices },
+    deps: Omit<Parameters<typeof createExecuteAnalysisTool>[0], "services" | "runModels" | "endDeadRun"> & { services?: CatalogServices },
     executors: readonly PlannerAgentMeta[] = EXECUTORS,
 ): ReturnType<typeof createExecuteAnalysisTool> {
-    return createExecuteAnalysisTool({ services: SERVICES, runModels: TEST_RUN_MODELS, ...deps }, executors);
+    return createExecuteAnalysisTool({ services: SERVICES, runModels: TEST_RUN_MODELS, endDeadRun: noDeadRun, ...deps }, executors);
 }
 
 /** Records launches; never reaches the durability engine. */
@@ -1329,6 +1329,7 @@ describe("the launch of a stored plan, over a real database", () => {
             runLauncher: fakeLauncher(pool).launcher,
             services: SERVICES,
             runModels: TEST_RUN_MODELS,
+            endDeadRun: noDeadRun,
             ...over,
         };
     }

@@ -189,20 +189,6 @@ is not consumed by any parts-reconstruction routine (none exists).
 - **WHEN** the same path is upserted with `fileType: null`
 - **THEN** `file_type` remains `"script"` (COALESCE preserves the existing value)
 
-### Requirement: Conditional cancel transition guards concurrent completion
-
-`markRunCanceledIfActive(pool, runId, reason)` SHALL transition the run row to `canceled` — stamping `completed_at` and recording `reason` in `error` — only when its status is in the active set (`running`), and SHALL report whether a row transitioned. A terminal row SHALL be left untouched.
-
-#### Scenario: Active run transitions
-
-- **WHEN** `markRunCanceledIfActive` runs against a `running` run
-- **THEN** the row becomes `canceled` with `completed_at` and `error = reason` stamped, and the call reports a transition
-
-#### Scenario: Terminal run refused
-
-- **WHEN** `markRunCanceledIfActive` runs against a `completed` run
-- **THEN** the row keeps its status, `completed_at`, and `error`, and the call reports no transition
-
 ### Requirement: The state module gives the run query helpers
 
 The state module MUST export these helpers. Each helper takes a `pg.Pool` or a

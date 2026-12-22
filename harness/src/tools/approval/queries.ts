@@ -10,14 +10,13 @@
  */
 
 import { okAsync, type ResultAsync } from "neverthrow";
-import type { Pool, PoolClient } from "pg";
+import type { Pool } from "pg";
 import { z } from "zod";
 
+import type { Querier } from "../../state/db.js";
 import { signalThreads, withThreadSignalSql } from "../../inbox/thread-events.js";
 import { tryMutation, tryQuery, withTransaction, type DbError, type TransactionQuerier } from "../../lib/db-result.js";
 import type { AskReply } from "./contract.js";
-
-type Querier = Pool | PoolClient;
 
 /** The ask ledger's status machine — one `pending` state, four terminal ones. */
 export type AskStatus = "pending" | "resolved" | "rejected" | "aborted" | "expired";

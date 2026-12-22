@@ -1296,7 +1296,8 @@ describe("executeAnalysis body", () => {
 
         expect(dbosState.childInputs).toEqual([]);
         expect(pauseWrites(pool).recorded).toEqual([]);
-        expect(record.chargeCloseCalls).toEqual([]);
+        expect(record.chargeCloseCalls).toEqual([{ outcome: { kind: "error" } }]);
+        expect(record.mandateRevokeCalls).toEqual([{ reason: "workflow-failed" }]);
     });
 
     // ── Synthesis outcome persisted to the run ledger ──────────────────
@@ -2780,15 +2781,16 @@ describe("executeAnalysis DAG detail", () => {
     });
 
     describe("a run that started before the run agent", () => {
-        it("fails at once with the reason, and consumes no operation", async () => {
+        it("fails with the reason before a step starts, and the run ends", async () => {
             await runInWorkflow();
             dbosState.runAgentPatched = false;
-            const { deps } = makeDeps({ pool: makeFakePool(), childResults: completeResults("A") });
+            const { deps, record } = makeDeps({ pool: makeFakePool(), childResults: completeResults("A") });
 
             await expect(runExecuteAnalysisBody(input([{ id: "A" }]), deps)).rejects.toThrow("The run started before the run agent");
 
-            expect(dbosState.ops).toEqual([]);
             expect(dbosState.childInputs).toEqual([]);
+            expect(record.chargeCloseCalls).toEqual([{ outcome: { kind: "error" } }]);
+            expect(record.mandateRevokeCalls).toEqual([{ reason: "workflow-failed" }]);
         });
     });
 

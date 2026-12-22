@@ -12,7 +12,7 @@ import type { Querier } from "../../state/db.js";
 
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
-import { recordingRunLauncher, START_REFUSED } from "../../__tests__/setup/run-launcher.js";
+import { noDeadRun, recordingRunLauncher, START_REFUSED } from "../../__tests__/setup/run-launcher.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import { createInMemoryCatalog, testCatalogServices, TEST_RUN_MODELS } from "../../catalog/memory.js";
 import type { AuthorizeRunInput, RunAuthorizer } from "../../execution/run-authorizer.js";
@@ -97,6 +97,7 @@ function depsOf(d: ReturnType<typeof doubles>, over: Partial<ApprovePlanDeps> = 
         },
         runAuthorizer: d.runAuthorizer,
         runLauncher: d.runLauncher,
+        endDeadRun: noDeadRun,
         runModels: TEST_RUN_MODELS,
         services: testCatalogServices(createInMemoryCatalog()),
         moveFileIndexToScope: fileIndexScopeMove({

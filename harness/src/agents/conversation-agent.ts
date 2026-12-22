@@ -80,6 +80,7 @@ import { createListAvailablePackagesTool } from "../tools/sandbox/list-available
 import { createDownloadTool, type DownloadToolBase } from "../tools/downloads/download.js";
 import { createExecuteAnalysisTool } from "../tools/execute-analysis.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
+import type { EndDeadRun } from "../execution/run-canceler.js";
 import type { RunLauncher } from "../execution/run-launcher.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
 import type { SyncSessionFile } from "../workspace/session-files.js";
@@ -186,6 +187,8 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
      * workflows through it so the durability engine stays out of the tools.
      */
     readonly runLauncher: RunLauncher;
+    /** The end of a run whose workflow ended and whose row did not. `execute_analysis` calls it when such a run holds the slot of its plan. */
+    readonly endDeadRun: EndDeadRun;
     /**
      * The knowledge service client, for the planner that `start_agent` starts.
      * Absent, the planner attaches no knowledge tool. The conversation agent
@@ -363,6 +366,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
         executeAnalysisWorkflow,
         runAuthorizer,
         runLauncher,
+        endDeadRun: deps.endDeadRun,
         farmLockFile,
         imagePackagesFile,
         readPoolInventory,
