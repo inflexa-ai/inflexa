@@ -1185,7 +1185,7 @@ describe("the volcano classification", () => {
 
     it("gives three series, and it mutes the null series alone", () => {
         const series = asArr(derive(chartBlock("volcano", { x: "lfc", y: "p", label: "gene" }), rows).series);
-        expect(series.map((entry) => asObj(entry).name)).toEqual(["Down (1)", "Up (1)", "Not significant (3)", POINT_NAMES]);
+        expect(series.map((entry) => asObj(entry).name)).toEqual(["Down (1)", "Up (1)", "Below a threshold (3)", POINT_NAMES]);
         expect(asObj(asObj(series[0]).itemStyle).color).toBe(CHART_PALETTE[0]);
         expect(asObj(asObj(series[1]).itemStyle).color).toBe(CHART_PALETTE[1]);
         expect(asObj(asObj(series[2]).itemStyle).color).toBe(MUTED_CHART_COLOR);

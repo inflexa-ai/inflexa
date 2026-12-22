@@ -139,11 +139,11 @@ describe("the volcano figure", () => {
             .slice(0, 3)
             .map((series) => series.name);
         // The gene with no adjusted p draws no point, thus it counts on no side.
-        expect(names).toEqual(["Down (9)", "Up (4)", "Not significant (4)"]);
+        expect(names).toEqual(["Down (9)", "Up (4)", "Below a threshold (4)"]);
         expect(optionAt(derive(), "legend").data).toEqual([
             { name: "Down (9)", icon: "circle" },
             { name: "Up (4)", icon: "circle" },
-            { name: "Not significant (4)", icon: "circle" },
+            { name: "Below a threshold (4)", icon: "circle" },
         ]);
     });
 
@@ -206,7 +206,7 @@ describe("the volcano figure", () => {
             .slice(0, 3)
             .map((series) => series.name);
         // Under the tighter cuts `Kal1`, `sesB`, and `Oadh` stay down, the unnamed gene stays up, and `Ant2` falls to null.
-        expect(names).toEqual(["Down (3)", "Up (1)", "Not significant (13)"]);
+        expect(names).toEqual(["Down (3)", "Up (1)", "Below a threshold (13)"]);
         const guides = seriesOf(option)
             .slice(0, 3)
             .flatMap((series) => markLineData(series));
@@ -252,10 +252,10 @@ describe("the volcano figure", () => {
         const option = derive(block(), rows);
         const series = seriesOf(option);
         // A stored zero states a p under the resolution of the test, thus each one draws and counts on its side.
-        expect(series.slice(0, 3).map((entry) => entry.name)).toEqual(["Down (10)", "Up (4)", "Not significant (5)"]);
+        expect(series.slice(0, 3).map((entry) => entry.name)).toEqual(["Down (10)", "Up (4)", "Below a threshold (5)"]);
         const triangles = series.filter((entry) => entry.symbol === BELOW_RESOLUTION_SYMBOL);
         expect(BELOW_RESOLUTION_SYMBOL).toBe("triangle");
-        expect(triangles.map((entry) => entry.name)).toEqual(["Down (10)", "Not significant (5)"]);
+        expect(triangles.map((entry) => entry.name)).toEqual(["Down (10)", "Below a threshold (5)"]);
         // The largest finite transformed p of the table is the top of the plotted range.
         const top = -Math.log10(1.7e-159);
         const [downTriangle, nullTriangle] = triangles;
@@ -264,7 +264,7 @@ describe("the volcano figure", () => {
         expect(downTriangle.itemStyle).toEqual(series[0]?.itemStyle);
         expect(nullTriangle.data).toEqual([{ name: "Zero2", value: [0.3, top] }]);
         // The legend names the three sides alone.
-        expect(optionArray(optionAt(option, "legend"), "data").map((entry) => entry.name)).toEqual(["Down (10)", "Up (4)", "Not significant (5)"]);
+        expect(optionArray(optionAt(option, "legend"), "data").map((entry) => entry.name)).toEqual(["Down (10)", "Up (4)", "Below a threshold (5)"]);
         // The zero is the most significant p, thus its gene takes the first name.
         const names = optionOf(series.find((entry) => entry.name === POINT_NAMES));
         expect(optionArray(names, "data").map((item) => item.name)).toEqual(["Zero1", "Kal1", "Ant2", "Hml", "sesB", "CG3770", "Oadh", "gas", "sv2", "Ama"]);

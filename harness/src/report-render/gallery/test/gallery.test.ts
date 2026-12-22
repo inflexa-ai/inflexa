@@ -411,9 +411,9 @@ describe.skipIf(NO_DATA)(`the canonical elements of each preset on the gallery d
         const names = seriesOf(option).map((series) => series.name);
         expect(names.slice(0, 2)).toEqual([`Down (${down})`, `Up (${up})`]);
         const label = leafText(names[2]);
-        const inner = label.slice("Not significant (".length, -1);
+        const inner = label.slice("Below a threshold (".length, -1);
         expect(
-            label.startsWith("Not significant (") &&
+            label.startsWith("Below a threshold (") &&
                 label.endsWith(")") &&
                 inner.length > 0 &&
                 Array.from(inner).every((char) => (char >= "0" && char <= "9") || char === ","),

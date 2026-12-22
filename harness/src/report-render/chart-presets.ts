@@ -82,12 +82,12 @@ export type PresetExpansion = {
 /**
  * The three category names of a volcano.
  *
- * The two signal names state the side of the effect axis. The null name reads as the standard legend of a
- * volcano, and the muted rule of the renderer reads the same text.
+ * The two signal names state the side of the effect axis. The null category also holds each significant gene
+ * with a small effect, thus its name never says that a gene is not significant.
  */
 const VOLCANO_DOWN = "Down";
 const VOLCANO_UP = "Up";
-const VOLCANO_NULL = "Not significant";
+const VOLCANO_NULL = "Below a threshold";
 
 /**
  * The composition of a volcano: the effect on x, the transformed p-value on y, three guide lines, and the
