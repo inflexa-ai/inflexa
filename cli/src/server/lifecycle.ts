@@ -53,7 +53,7 @@ export type ServerLifecycleOpts = {
     readonly exit: (code: number) => Promise<unknown>;
     /**
      * Start the successor of a restart, which waits for the exit of this process, and give its end. Real: a detached
-     * `inflexa server start`, which a SIGTERM ends while it waits.
+     * `inflexa server start`, which a SIGKILL ends while it waits.
      */
     readonly startSuccessor: () => Result<Successor, FsError>;
 };

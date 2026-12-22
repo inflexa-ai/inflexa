@@ -59,6 +59,7 @@ import { parsedJson } from "../../test_support/json.ts";
 import { awaitOk } from "../../test_support/result.ts";
 import { databaseBytes, NEWEST_VERSION, placeDatabase } from "../../test_support/schema_version.ts";
 import { freeLocalPort, runStackChild, srcPath, stackChildEnv, type StackChildResult } from "../../test_support/stack_child.ts";
+import { until } from "../../test_support/until.ts";
 
 let dir: string | null = null;
 afterEach(() => {
@@ -984,8 +985,7 @@ describe("the successor of a restart waits for its predecessor (waitForPredecess
     /**
      * The wait over a process table that the test steers: `token` is the start token of the process that has the pid
      * now, or `null` after the exit, and `stopping` is true after a stop signal of the successor. The clock moves only at
-     * a sleep. `onTurn` runs after a zero sleep, a turn of the event loop where a pending signal handler runs, and
-     * `onSleep` runs after each other sleep, a poll. `sleeps` and `looks` record each call.
+     * a sleep, a poll, and `onSleep` runs after it. `sleeps` and `looks` record each call.
      */
     type Table = {
         opts: PredecessorWaitOpts;
@@ -993,7 +993,6 @@ describe("the successor of a restart waits for its predecessor (waitForPredecess
         looks: Predecessor[];
         token: string | null;
         stopping: boolean;
-        onTurn: () => void;
         onSleep: () => void;
     };
 
@@ -1004,7 +1003,6 @@ describe("the successor of a restart waits for its predecessor (waitForPredecess
             looks: [],
             token: "start-1",
             stopping: false,
-            onTurn: () => undefined,
             onSleep: () => undefined,
             opts: {
                 stopping: () => world.stopping,
@@ -1016,8 +1014,7 @@ describe("the successor of a restart waits for its predecessor (waitForPredecess
                 sleep: (ms) => {
                     world.sleeps.push(ms);
                     now += ms;
-                    if (ms === 0) world.onTurn();
-                    else world.onSleep();
+                    world.onSleep();
                     return Promise.resolve();
                 },
                 limitMs,
@@ -1027,11 +1024,11 @@ describe("the successor of a restart waits for its predecessor (waitForPredecess
         return world;
     }
 
-    test("a predecessor that exited, with no stop signal: the wait ends with `exited` after one turn of the event loop, and polls not one time", async () => {
+    test("a predecessor that exited, with no stop signal: the wait ends with `exited`, and polls not one time", async () => {
         const world = table();
         world.token = null;
         expect(await awaitOk(waitForPredecessor(PREDECESSOR, world.opts))).toBe("exited");
-        expect(world.sleeps).toEqual([0]);
+        expect(world.sleeps).toEqual([]);
         expect(world.looks).toEqual([PREDECESSOR]);
     });
 
@@ -1043,7 +1040,7 @@ describe("the successor of a restart waits for its predecessor (waitForPredecess
             if (looks === 3) world.token = null;
         };
         expect(await awaitOk(waitForPredecessor(PREDECESSOR, world.opts))).toBe("exited");
-        expect(world.sleeps).toEqual([0, 200, 200, 200]);
+        expect(world.sleeps).toEqual([200, 200, 200]);
     });
 
     test("a stop signal before the first poll gives `stopping`, and the wait looks at no process", async () => {
@@ -1051,18 +1048,7 @@ describe("the successor of a restart waits for its predecessor (waitForPredecess
         world.stopping = true;
         expect(await awaitOk(waitForPredecessor(PREDECESSOR, world.opts))).toBe("stopping");
         expect(world.looks).toEqual([]);
-        expect(world.sleeps).toEqual([0]);
-    });
-
-    // A signal that came while the successor loaded runs its handler at a turn of the event loop, not within a microtask.
-    test("a stop signal whose handler runs at the first turn of the event loop gives `stopping`, also with a dead predecessor", async () => {
-        const world = table();
-        world.token = null;
-        world.onTurn = () => {
-            world.stopping = true;
-        };
-        expect(await awaitOk(waitForPredecessor(PREDECESSOR, world.opts))).toBe("stopping");
-        expect(world.looks).toEqual([]);
+        expect(world.sleeps).toEqual([]);
     });
 
     test("a stop signal while the predecessor lives gives `stopping` at the next poll", async () => {
@@ -1072,7 +1058,7 @@ describe("the successor of a restart waits for its predecessor (waitForPredecess
         };
         expect(await awaitOk(waitForPredecessor(PREDECESSOR, world.opts))).toBe("stopping");
         expect(world.looks).toEqual([PREDECESSOR]);
-        expect(world.sleeps).toEqual([0, 200]);
+        expect(world.sleeps).toEqual([200]);
     });
 
     test("a stop signal at the poll where the predecessor is dead gives `stopping`, not `exited`: the successor binds nothing", async () => {
@@ -1082,7 +1068,7 @@ describe("the successor of a restart waits for its predecessor (waitForPredecess
             world.token = null;
         };
         expect(await awaitOk(waitForPredecessor(PREDECESSOR, world.opts))).toBe("stopping");
-        expect(world.sleeps).toEqual([0, 200]);
+        expect(world.sleeps).toEqual([200]);
     });
 
     test("a predecessor that lives past the limit gives the message at the deadline, and not one poll before it", async () => {
@@ -1090,8 +1076,8 @@ describe("the successor of a restart waits for its predecessor (waitForPredecess
         expect((await waitForPredecessor(PREDECESSOR, world.opts))._unsafeUnwrapErr()).toBe(
             `The Inflexa server pid ${PREDECESSOR.pid} did not stop within 1 s, thus its restart did not start a new server.`,
         );
-        // The turn of the event loop, then the looks at 0, 200, 400, 600, and 800 ms sleep. The look at 1000 ms is the deadline.
-        expect(world.sleeps).toEqual([0, 200, 200, 200, 200, 200]);
+        // The looks at 0, 200, 400, 600, and 800 ms sleep. The look at 1000 ms is the deadline.
+        expect(world.sleeps).toEqual([200, 200, 200, 200, 200]);
     });
 
     test("each look asks with the start token of the argv: a pid that a new process took (a new start token) counts as the exit", async () => {
@@ -1101,7 +1087,7 @@ describe("the successor of a restart waits for its predecessor (waitForPredecess
         };
         expect(await awaitOk(waitForPredecessor(PREDECESSOR, world.opts))).toBe("exited");
         expect(world.looks).toEqual([PREDECESSOR, PREDECESSOR]);
-        expect(world.sleeps).toEqual([0, 200]);
+        expect(world.sleeps).toEqual([200]);
     });
 
     test("the production reads: a process that exited ends the wait at once", async () => {
@@ -1121,7 +1107,7 @@ describe("the successor of a restart waits for its predecessor (waitForPredecess
             ),
         );
         expect(waited).toBe("exited");
-        expect(sleeps).toEqual([0]);
+        expect(sleeps).toEqual([]);
     });
 
     test.skipIf(process.platform === "win32")(
@@ -1133,35 +1119,6 @@ describe("the successor of a restart waits for its predecessor (waitForPredecess
                 `The Inflexa server pid ${process.pid} did not stop within 0 s, thus its restart did not start a new server.`,
             );
             expect(await awaitOk(waitForPredecessor({ ...own, start: `${own.start}-reused` }, noWait))).toBe("exited");
-        },
-    );
-
-    // A signal that comes while the successor loads is pending at the end of the load: its handler runs only at a turn of
-    // the event loop. The child makes that state with no timing: it sends itself SIGTERM in a synchronous section, just
-    // before the wait. It installs `stopForSignal(143)`, the first-signal path of the SIGTERM handler of `src/index.ts`,
-    // because an import of the entry runs the whole CLI. A shutdown hook holds the exit until the child printed.
-    test.skipIf(process.platform === "win32")(
-        "the production reads: a SIGTERM that is pending when the wait starts gives `stopping` through the shutdown, also with a dead predecessor",
-        async () => {
-            const script = `
-                await import(${JSON.stringify(srcPath("extensions/index.ts"))});
-                const { onShutdown, shutdownStarted, stopForSignal } = await import(${JSON.stringify(srcPath("lib/shutdown.ts"))});
-                const { DEFAULT_PREDECESSOR_WAIT_OPTS, waitForPredecessor } = await import(${JSON.stringify(srcPath("server/serve.ts"))});
-                process.on("SIGTERM", () => stopForSignal(143));
-                const printed = Promise.withResolvers();
-                onShutdown(() => printed.promise);
-                const gone = Bun.spawn([process.execPath, "-e", ""], { stdout: "ignore", stderr: "ignore" });
-                await gone.exited;
-                process.kill(process.pid, "SIGTERM");
-                const waited = await waitForPredecessor({ pid: gone.pid, start: null }, DEFAULT_PREDECESSOR_WAIT_OPTS);
-                console.log("WAITED=" + JSON.stringify({ waited: waited.isOk() ? waited.value : waited.error, shutdownStarted: shutdownStarted() }));
-                printed.resolve();
-            `;
-
-            const child = await runStackChild(script, { vars: {}, killAfterMs: 10_000 });
-
-            expect(child.stdout).toContain(`WAITED=${JSON.stringify({ waited: "stopping", shutdownStarted: true })}`);
-            expect(child.exitCode).toBe(143);
         },
     );
 
@@ -1365,6 +1322,45 @@ describe("the successor of a restart and its end (startRestartSuccessor)", () =>
         expect(started._unsafeUnwrapErr()).toMatchObject({ type: "io_failed", op: "start the detached server" });
     });
 
+    // The successor sees the exit of its predecessor as the go to bind. A stop signal that the successor can handle late
+    // thus loses to that exit, and this child never handles one: it blocks its event loop, as a loaded machine does.
+    test.skipIf(process.platform === "win32")(
+        "an end stops a successor that handles no signal in time",
+        async () => {
+            const dir = tempDir();
+            const ready = join(dir, "ready");
+            const script = `
+            process.on("SIGTERM", () => undefined);
+            require("node:fs").writeFileSync(${JSON.stringify(ready)}, "");
+            Bun.sleepSync(20_000);
+        `;
+            const children: Subprocess[] = [];
+            const successor = startRestartSuccessor(
+                join(dir, "logs", "server.dev.log"),
+                {
+                    spawn: () => {
+                        const child = Bun.spawn([process.execPath, "-e", script], { stdout: "ignore", stderr: "ignore" });
+                        children.push(child);
+                        return child;
+                    },
+                },
+                sessionHandoverPath(join(dir, "server.json")),
+            )._unsafeUnwrap();
+            const child = present(children[0], "the successor process");
+            try {
+                await until(() => existsSync(ready) || child.exitCode !== null, 10_000);
+                expect({ ready: existsSync(ready), exitCode: child.exitCode }).toEqual({ ready: true, exitCode: null });
+
+                successor.end();
+
+                expect(await Promise.race([child.exited, Promise.sleep(3_000).then(() => "still running 3 s after the end")])).toBe(137);
+            } finally {
+                child.kill("SIGKILL");
+            }
+        },
+        20_000,
+    );
+
     // A real successor, with the command line that the restart builds, waits for this process. A preload in its working
     // folder appends a line to `looks` at each look of the wait at this process, thus the test ends the successor only
     // while it waits. Its home, data home, config home, and discovery file are in a temp folder, and its port is a free
@@ -1412,7 +1408,7 @@ describe("the successor of a restart and its end (startRestartSuccessor)", () =>
 
                 successor.end();
 
-                expect(await Promise.race([child.exited, Promise.sleep(10_000).then(() => "still running 10 s after the end")])).toBe(143);
+                expect(await Promise.race([child.exited, Promise.sleep(10_000).then(() => "still running 10 s after the end")])).toBe(137);
                 expect(existsSync(handoverPath)).toBe(false);
                 expect(existsSync(serverFile)).toBe(false);
             } finally {
