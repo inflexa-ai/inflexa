@@ -1,17 +1,19 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { randomUUIDv7 } from "bun";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 
 import { addItems, insertAnchor } from "../../../db/primary_mutation.ts";
-import { getAnalysis } from "../../../db/primary_query.ts";
+import { getAnalysis, getItemOverPath, getProjectDownloads } from "../../../db/primary_query.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { createAnalysis } from "../../../modules/analysis/analysis.ts";
+import { holdProjectFolder } from "../../../modules/project/folders.ts";
 import { freshDb, insertTestAnalysis, itemsOf } from "../../../test_support/db.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
+import type { ProjectId } from "../../../types/project.ts";
 import { ok } from "neverthrow";
 
 import { MAX_BODY_BYTES } from "../../http.ts";
@@ -25,7 +27,7 @@ const removed: string[] = [];
 /** The sources with a pass that a route queued. */
 const passed: string[] = [];
 /** Whether the sources dir can link a file. */
-const links = true;
+let links = true;
 const routes = projectRoutes({
     work: {
         remove: (sourceId) => {
@@ -50,6 +52,8 @@ function post(body: unknown): Promise<Response> {
 beforeEach(() => {
     freshDb();
     removed.length = 0;
+    passed.length = 0;
+    links = true;
 });
 
 describe("POST /api/v1/projects", () => {
@@ -182,6 +186,97 @@ describe("GET /api/v1/projects/of-folder", () => {
             expect(response.status).toBe(400);
             expect((await errorBody(response)).error).toBe("validation_error");
         }
+    });
+});
+
+describe("the folders of a project", () => {
+    let dir = "";
+    let projectId: ProjectId;
+    beforeEach(async () => {
+        dir = join(realpathSync(mkdtempSync(join(tmpdir(), "inflexa-folder-"))), "trial");
+        mkdirSync(dir);
+        projectId = (await awaitOk(createAnalysis({ cwd: dir, name: asStr256("qc") }))).project.id;
+    });
+    afterEach(() => {
+        rmSync(join(dir, ".."), { recursive: true, force: true });
+    });
+
+    const put = async (path: string, body: unknown): Promise<Response> =>
+        routes.request(`/${path}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+    test("scenario: The default folder — GET download-folder gives `downloads` in the project folder, and makes no folder", async () => {
+        const response = await routes.request(`/${projectId}/download-folder`);
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ path: join(dir, "downloads"), set: false });
+        expect(existsSync(join(dir, "downloads"))).toBe(false);
+    });
+
+    test("PUT download-folder sets an existing folder, and GET gives it", async () => {
+        const refs = join(dir, "..", "refs");
+        mkdirSync(refs);
+
+        const response = await put(`${projectId}/download-folder`, { path: refs });
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ path: refs, set: true });
+        expect(passed).toEqual([getItemOverPath(projectId, refs)._unsafeUnwrap()?.sourceId ?? ""]);
+        expect(await (await routes.request(`/${projectId}/download-folder`)).json()).toEqual({ path: refs, set: true });
+    });
+
+    test("scenario: A folder that a rule refuses — 400 `validation_error`, and the setting does not change", async () => {
+        for (const [path, rule] of [
+            [homedir(), "root_or_home"],
+            [join(dir, "absent"), "unresolved"],
+        ] as const) {
+            const response = await put(`${projectId}/download-folder`, { path });
+            expect(response.status).toBe(400);
+            expect(await errorBody(response)).toMatchObject({ error: "validation_error", details: { path, rule } });
+        }
+        expect(getProjectDownloads(projectId)._unsafeUnwrap()?.downloadDir).toBeNull();
+    });
+
+    test("409 `conflict` for a project with no folder, and 404 `not_found` for an unknown project", async () => {
+        const bare = projectBody.parse(await jsonBody(post({ name: "bare" })));
+        const conflict = await routes.request(`/${bare.id}/download-folder`);
+        expect(conflict.status).toBe(409);
+        expect((await errorBody(conflict)).message).toContain("inflexa project downloads set <folder>");
+
+        expect((await routes.request("/nope/download-folder")).status).toBe(404);
+        expect((await put("nope/download-folder", { path: dir })).status).toBe(404);
+        expect((await put("nope/copy-answer", { copy: true })).status).toBe(404);
+    });
+
+    test("scenario: The question comes one time — a no stores the answer and queues no pass", async () => {
+        const question = async (): Promise<unknown> => (await routes.request(`/${projectId}/copy-question`)).json();
+        await awaitOk(holdProjectFolder(projectId));
+        expect(await question()).toEqual({ copyWarning: null });
+        links = false;
+        expect(await question()).toEqual({ copyWarning: anyOf(String) });
+
+        const response = await put(`${projectId}/copy-answer`, { copy: false });
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ copyWarning: null });
+        expect(await question()).toEqual({ copyWarning: null });
+        expect(getItemOverPath(projectId, dir)._unsafeUnwrap()?.copyAllowed).toBe(false);
+        expect(passed).toEqual([]);
+    });
+
+    test("scenario: A yes gives the consent to the project folder and queues a pass", async () => {
+        await awaitOk(holdProjectFolder(projectId));
+
+        expect((await put(`${projectId}/copy-answer`, { copy: true })).status).toBe(200);
+
+        const item = getItemOverPath(projectId, dir)._unsafeUnwrap();
+        expect(item?.copyAllowed).toBe(true);
+        expect(passed).toEqual([item?.sourceId ?? ""]);
+    });
+
+    test("400 `validation_error` for an answer that is not a boolean", async () => {
+        const response = await put(`${projectId}/copy-answer`, { copy: "yes" });
+        expect(response.status).toBe(400);
+        expect(getProjectDownloads(projectId)._unsafeUnwrap()?.copyAnswer).toBeNull();
     });
 });
 

@@ -156,17 +156,19 @@ describe("inflexa help & usage (e2e)", () => {
     // The other half of that trade-off: because the root also declares `--analysis`, commander binds
     // the value THERE and a subcommand's own identically-named option stays empty. `registerAction`'s
     // `preAction` hook copies the ancestor's value onto the subcommand, so the flag still reaches the
-    // handler. An unresolvable ref is the
-    // cheap proof — the message names the ref, which is only reachable if the flag arrived at all.
+    // handler. The working directory of the child holds no analysis, thus the command finds one only
+    // through the flag.
     test("`--analysis` after a subcommand reaches the handler despite the root declaring it too", async () => {
         freshDb();
+        insertAnchor({ id: "anc-1", createdAt: 1, updatedAt: 1, cachedPath: "/nonexistent", markerWritten: false, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis({ id: "ana-1", createdAt: 1, updatedAt: 1, name: asStr256("liver qc"), slug: "liver-qc", anchorId: "anc-1", projectId: "p1" });
         const server = startTestServer();
         try {
-            const result = await runCliAsync(["usage", "sessions", "--analysis", "no-such-analysis-ref"], { env: server.childEnv });
-            expect(result.exitCode).toBe(1);
-            expect(result.stderr).toContain("no-such-analysis-ref");
-            // The bare-context message would mean the flag never arrived.
-            expect(result.stderr).not.toContain("No analysis here");
+            const without = await runCliAsync(["usage", "sessions"], { env: server.childEnv });
+            expect(without.exitCode).toBe(1);
+            const named = await runCliAsync(["usage", "sessions", "--analysis", "liver-qc"], { env: server.childEnv });
+            expect(named).toMatchObject({ exitCode: 0, stderr: "" });
+            expect(named.stdout).toContain("liver qc");
         } finally {
             await server.stop();
         }

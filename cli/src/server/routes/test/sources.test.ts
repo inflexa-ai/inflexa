@@ -10,7 +10,7 @@ import { z } from "zod";
 
 import type { BusyReason } from "../../../api/analyses.ts";
 import type { PassCause, PassReport } from "../../../api/sources.ts";
-import { addItems, createProject, insertAnchor, writeSourceState } from "../../../db/primary_mutation.ts";
+import { addItems, createProject, insertAnchor, setStandingItem, writeSourceState } from "../../../db/primary_mutation.ts";
 import { listItemsOfSource, listTombstones, TOMBSTONES_FROM_START } from "../../../db/primary_query.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { lockProjects } from "../../../modules/project/project.ts";
@@ -467,6 +467,21 @@ describe("DELETE /api/v1/projects/:projectId/sources/:sourceId/items/:itemId", (
         expect(queued.passes).toEqual([[sourceId, "remove"]]);
         const again = await appWith().request(`/api/v1/projects/${p.id}/sources/${sourceId}/items/${itemId}`, { method: "DELETE" });
         expect(again.status).toBe(404);
+    });
+
+    test("scenario: The project folder stays — a remove of the standing item answers 409 `conflict`", async () => {
+        const p = project();
+        const standing = setStandingItem(p.id, { id: randomUUIDv7(), path: "/data/trial", isDir: true }, randomUUIDv7())._unsafeUnwrap();
+
+        const response = await appWith().request(`/api/v1/projects/${p.id}/sources/${standing.sourceId}/items/${standing.itemId}`, { method: "DELETE" });
+
+        expect(response.status).toBe(409);
+        expect(await errorBody(response)).toEqual({
+            error: "conflict",
+            message: "The project folder stays in the Local files of its project. It cannot be removed.",
+        });
+        expect(itemsOf(p.id).map((item) => item.path)).toEqual(["/data/trial"]);
+        expect(queued).toMatchObject({ trashed: [], passes: [] });
     });
 
     test("scenario: A remove during a run answers 409 `busy` with the reasons, and the item stays", async () => {
