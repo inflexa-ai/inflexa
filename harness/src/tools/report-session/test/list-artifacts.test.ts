@@ -10,7 +10,7 @@
 
 import { afterAll, describe, expect, it } from "bun:test";
 import { isAllDigits } from "../../../lib/text.js";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -27,7 +27,8 @@ import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import type { ToolContext } from "../../define-tool.js";
 import { createListPinnedArtifactsTool, type ListPinnedArtifactsResult, type PinnedArtifact } from "../list-artifacts.js";
 import { readAccessOver, diskReads } from "../../../workspace/__fixtures__/read-access.js";
-import { createReadAccess } from "../../../workspace/read-access.js";
+import { createReadAccess, type ReadAccess } from "../../../workspace/read-access.js";
+import { hostWorkerSlotsForTest } from "../../../lib/host-workers.js";
 import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 
 /** Each root that a test made. The cleanup removes them after the suite. */
@@ -208,6 +209,89 @@ describe("the columns", () => {
         const artifact = await artifactAt(tool, "runs/r1/step-a/output/de.tsv");
 
         expect(artifact?.columns).toEqual(["gene", "padj", "log2fc"]);
+    });
+
+    it("gives the columns of a parquet table, and their count in the listing", async () => {
+        const root = await makeRoot();
+        const path = "runs/r1/step-a/output/de.parquet";
+        await mkdir(dirname(join(root, path)), { recursive: true });
+        await copyFile(new URL("../../../report-model/__fixtures__/sample.parquet", import.meta.url), join(root, path));
+        const gateway = makeFakeGateway();
+        gateway.seed("t1", { artifacts: { [path]: { hash: "sha256:aaa", fileType: "output" } } });
+        const tool = createListPinnedArtifactsTool({ gateway, readAccess: readAccessOver(root) });
+
+        const artifact = await artifactAt(tool, path);
+        const listed = (await tool.execute({}, ctxForThread("t1")))._unsafeUnwrap();
+
+        expect(artifact?.columns).toEqual(["gene", "score", "rank"]);
+        expect(listed).toMatchObject({ outcome: "listed", artifacts: [{ path, columnCount: 3 }] });
+    });
+
+    it("holds at most one decode slot for the parquet tables of one listing, and reads no figure", async () => {
+        const root = await makeRoot();
+        const gateway = makeFakeGateway();
+        const artifacts: ReportSnapshot["artifacts"] = { "runs/r1/plot.parquet": { hash: "sha256:fig", fileType: "figure" } };
+        for (let index = 0; index < 6; index += 1) artifacts[`runs/r1/t${String(index)}.parquet`] = { hash: `sha256:${String(index)}`, fileType: "output" };
+        await mkdir(join(root, "runs/r1"), { recursive: true });
+        for (const path of Object.keys(artifacts))
+            await copyFile(new URL("../../../report-model/__fixtures__/sample.parquet", import.meta.url), join(root, path));
+        gateway.seed("t1", { artifacts });
+        const access = readAccessOver(root);
+        const slotsAtRead: number[] = [];
+        const readAccess: ReadAccess = {
+            ...access,
+            open: (...args) => {
+                slotsAtRead.push(hostWorkerSlotsForTest().decode.inUse);
+                return access.open(...args);
+            },
+        };
+
+        const listed = (await createListPinnedArtifactsTool({ gateway, readAccess }).execute({}, ctxForThread("t1")))._unsafeUnwrap();
+
+        expect(listed.outcome === "listed" ? listed.artifacts.map((artifact) => artifact.columnCount) : []).toEqual([undefined, 3, 3, 3, 3, 3, 3]);
+        expect(slotsAtRead).toEqual([1, 1, 1, 1, 1, 1]);
+    });
+
+    it("gives the first names of a parquet table with very long names, and the count of all its columns", async () => {
+        const root = await makeRoot();
+        const path = "runs/r1/wide.parquet";
+        await mkdir(join(root, "runs/r1"), { recursive: true });
+        await copyFile(new URL("../../../report-model/__fixtures__/wide-names.parquet", import.meta.url), join(root, path));
+        const gateway = makeFakeGateway();
+        gateway.seed("t1", { artifacts: { [path]: { hash: "sha256:aaa", fileType: "output" } } });
+
+        const artifact = await artifactAt(createListPinnedArtifactsTool({ gateway, readAccess: readAccessOver(root) }), path);
+
+        // Each of the 80 names holds 300 characters, and the names of one answer hold at most 16 KiB.
+        expect(artifact?.columnCount).toBe(80);
+        expect(artifact?.columns).toHaveLength(54);
+        expect(artifact?.columns?.[0]?.startsWith("c000_")).toBe(true);
+    });
+
+    it("holds the names of one table in 16 KiB of JSON, also when each name is empty", async () => {
+        const root = await makeRoot();
+        const path = "runs/r1/empty.csv";
+        await writeUnder(root, path, `${",".repeat(16_000)}\n`);
+        const gateway = makeFakeGateway();
+        gateway.seed("t1", { artifacts: { [path]: { hash: "sha256:aaa", fileType: "output" } } });
+
+        const artifact = await artifactAt(createListPinnedArtifactsTool({ gateway, readAccess: readAccessOver(root) }), path);
+
+        expect(artifact?.columnCount).toBe(16_001);
+        expect(JSON.stringify(artifact?.columns).length).toBeLessThanOrEqual(16 * 1024);
+    });
+
+    it("gives no columns for a parquet path that holds no parquet bytes", async () => {
+        const root = await makeRoot();
+        const path = "runs/r1/step-a/output/broken.parquet";
+        await writeUnder(root, path, "gene,padj\nTP53,0.01\n");
+        const gateway = makeFakeGateway();
+        gateway.seed("t1", { artifacts: { [path]: { hash: "sha256:aaa", fileType: "output" } } });
+        const tool = createListPinnedArtifactsTool({ gateway, readAccess: readAccessOver(root) });
+
+        const artifact = await artifactAt(tool, path);
+
+        expect(artifact).toEqual({ path, fileType: "output" });
     });
 
     it("reads the header of a path whose extension is uppercase", async () => {

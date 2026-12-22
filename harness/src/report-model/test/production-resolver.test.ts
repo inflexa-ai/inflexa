@@ -162,6 +162,15 @@ describe("production resolver, the host fast path", () => {
         expect(result._unsafeUnwrap()).toEqual({ type: "scalar", value: 0.7 });
     });
 
+    test("a cell of a parquet file with zstd pages resolves in process", async () => {
+        const hash = await writeArtifact("zstd.parquet", await readFile(new URL("../__fixtures__/zstd.parquet", import.meta.url)));
+        const resolver = createProductionResolver({ ...readsOver(root) });
+
+        const result = await resolver.resolve(valueRef("zstd.parquet", hash, "score", "gene", "KRAS"), snapshotOf([{ path: "zstd.parquet", hash }]));
+
+        expect(result._unsafeUnwrap()).toEqual({ type: "scalar", value: 1.25 });
+    });
+
     test("a quoted CSV field that holds the delimiter resolves", async () => {
         const hash = await writeArtifact("quoted.csv", 'gene,note\nBRCA1,"one, two"\n');
         const resolver = createProductionResolver({ ...readsOver(root) });
@@ -246,6 +255,28 @@ describe("production resolver, the cell budget", () => {
 
         expect(over).toEqual({ kind: "over_budget", cells: 9, budget: 8, columns: ["gene", "score", "rank"], totalRows: 3 });
         expect(page).toEqual({ kind: "rows", columns: ["gene", "rank"], rows: [{ gene: "EGFR", rank: 3 }], totalRows: 3, cut: false });
+    });
+
+    test.each(["gzip", "brotli", "zstd"])("a parquet file with %s pages gives its rows", async (codec) => {
+        const bytes = new Uint8Array(await readFile(new URL(`../__fixtures__/${codec}.parquet`, import.meta.url)));
+
+        expect(await decodeTable("parquet", bytes, { cellBudget: 100, numericText: false })).toEqual({
+            kind: "rows",
+            columns: ["gene", "score", "rank"],
+            rows: [
+                { gene: "TP53", score: 0.5, rank: 1 },
+                { gene: "KRAS", score: 1.25, rank: 2 },
+                { gene: "EGFR", rank: 3 },
+            ],
+            totalRows: 3,
+            cut: false,
+        });
+    });
+
+    test("a small parquet file whose page declares 80 MiB does not decode", async () => {
+        const bytes = new Uint8Array(await readFile(new URL("../__fixtures__/big-page.parquet", import.meta.url)));
+
+        expect(await decodeTable("parquet", bytes, { cellBudget: 100, numericText: false })).toEqual({ kind: "unparsable" });
     });
 
     test("a decode that cuts at the budget keeps the first rows of its range that fit, in each format", async () => {

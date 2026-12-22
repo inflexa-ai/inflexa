@@ -33,6 +33,7 @@ import { presentAt } from "../lib/present.js";
 import type { AgentSession } from "../auth/types.js";
 import type { FindOutcome, OpenFile, ReadableFile, ReadAccess } from "../workspace/read-access.js";
 import { checkValueAssertion } from "./assert-rules.js";
+import { PARQUET_COMPRESSORS } from "./parquet-compressors.js";
 import { parquetFooterFits } from "./parquet-footer.js";
 import { fail, readArtifactTable, resolveCitation, resolveDerivation, selectRow } from "./reference-read.js";
 import { fileTypeHoldsNoCell, snapshotEntry, type ReferenceResolver, type ReportSnapshot, type ResolvedValue } from "./reference-resolver.js";
@@ -462,6 +463,7 @@ async function decodeParquet(bytes: Uint8Array, options: TableDecodeOptions): Pr
             rowEnd: end,
             rowFormat: "object",
             utf8: true,
+            compressors: PARQUET_COMPRESSORS,
         });
         const rows = records.map((record) => keepCells(record, columns.kept, options.numericText));
         return { kind: "rows", columns: columns.kept, rows, totalRows, cut };
