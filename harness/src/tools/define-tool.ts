@@ -178,9 +178,10 @@ export type ToolContext = {
     readonly turnUsage?: AgentRunUsage;
     /**
      * The script that makes this call, when `run_script` makes it. A tool that records how its output was made
-     * keeps the code, for example the derivation record of a report session. Absent for a call of the model.
+     * keeps the code and its one-line description, for example the derivation record of a report session. Absent for a
+     * call of the model.
      */
-    readonly script?: { readonly code: string };
+    readonly script?: { readonly code: string; readonly description?: string | undefined };
     /**
      * The promote of this call, when the call starts a child workflow in a turn that can move its calls to the
      * background. A sub-agent call waits for its child or for this promote. Absent: the call waits for its child.

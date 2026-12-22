@@ -13,6 +13,9 @@ export const CHART_DRAWN_CLASS = "report-chart-drawn";
 export const TABLE_ROWS_CLASS = "report-table-rows";
 export const SORT_CLASS = "report-sort";
 
+/** The raised number of a reference. Its link names the entry of the reference list. */
+export const MARKER_CLASS = "report-marker";
+
 /** The attribute of a numeric cell whose text is not its number. It is empty for a cell with no number. */
 export const CELL_VALUE_ATTRIBUTE = "data-value";
 export const NUMBER_CLASS = "report-number";

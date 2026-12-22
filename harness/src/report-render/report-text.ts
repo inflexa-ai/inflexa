@@ -1,8 +1,8 @@
 /** The text that the HTML file and the Word file of a report print alike. */
 
 import type { Block, SectionBlock, TableBlock } from "../contracts/report-blocks.js";
-import { declaredForColumn, type ArtifactTableReference, type ArtifactValueReference, type Reference } from "../contracts/report-reference.js";
-import type { ReportView, ReportViewColumn, ReportViewTable } from "../contracts/report-view.js";
+import { declaredForColumn, type ArtifactTableReference, type ArtifactValueReference, type CitationReference } from "../contracts/report-reference.js";
+import type { ReportView, ReportViewColumn, ReportViewSource, ReportViewTable } from "../contracts/report-view.js";
 import { splitLines } from "../lib/text.js";
 import { citationRecordOf } from "../report-model/reference-resolver.js";
 import { formatTableCell } from "./number-format.js";
@@ -60,31 +60,95 @@ export function describeLocator(locator: ArtifactValueReference["locator"]): str
     return `column ${locator.column}`;
 }
 
-/** The parts of one entry of the reference list: its kind, the paths with what each one reads, and the paper of a citation. */
-export type ReferenceText = {
-    readonly kind: string;
-    readonly paths: ReadonlyArray<{ readonly path: string; readonly detail?: string }>;
-    readonly paper?: { readonly key: string; readonly citation?: string; readonly description?: string };
+/** The external id of a paper as a person writes it, for example `PMID 31423041`. */
+export function externalId({ idKind, id }: CitationReference): string {
+    return `${idKind === "arxiv" ? "arXiv" : idKind.toUpperCase()} ${id}`;
+}
+
+/** The address of a paper. */
+export function paperUrl({ idKind, id }: CitationReference): string {
+    // A DOI holds a slash, and the resolver reads it as it is.
+    const path = id.split("/").map(encodeURIComponent).join("/");
+    switch (idKind) {
+        case "pmid":
+            return `https://pubmed.ncbi.nlm.nih.gov/${path}/`;
+        case "doi":
+            return `https://doi.org/${path}`;
+        case "arxiv":
+            return `https://arxiv.org/abs/${path}`;
+    }
+}
+
+/** One entry of the reference list: its one line, and the chain from the first inputs to the source. */
+export type SourceEntry = {
+    readonly label: string;
+    readonly chain: ReadonlyArray<{ readonly part: string; readonly value: string; readonly url?: string | undefined }>;
 };
 
-export function referenceText(reference: Reference, citations: ReportView["citations"]): ReferenceText {
+export function sourceEntry(source: ReportViewSource, citations: ReportView["citations"]): SourceEntry {
+    const { reference, derivation } = source;
+    const made = derivation === undefined ? [] : derivationChain(derivation);
     switch (reference.kind) {
-        case "artifact-value":
-            return { kind: "Artifact value", paths: [{ path: reference.path, detail: describeLocator(reference.locator) }] };
-        case "artifact-table":
-            return { kind: "Artifact table", paths: [{ path: reference.path }] };
-        case "artifact-file":
-            return { kind: "Artifact file", paths: [{ path: reference.path }] };
-        case "derivation":
-            return {
-                kind: `Derivation (${reference.op})`,
-                paths: reference.inputs.map((input) => ({ path: input.path, detail: describeLocator(input.locator) })),
-            };
         case "citation": {
-            const key = citationKeyOf(reference);
-            return { kind: "Citation", paths: [], paper: { key, ...citationRecordOf(citations, key) } };
+            const record = citationRecordOf(citations, citationKeyOf(reference));
+            const id = externalId(reference);
+            const url = paperUrl(reference);
+            return {
+                label: record === undefined ? id : `${record.citation} · ${id}`,
+                chain: [{ part: "paper", value: url, url }, ...(record?.description === undefined ? [] : [{ part: "about", value: record.description }])],
+            };
+        }
+        case "derivation": {
+            const files = [...new Set(reference.inputs.map(({ path }) => fileName(path)))].join(", ");
+            return {
+                label: `${reference.op} of ${files}`,
+                chain: [
+                    ...made,
+                    ...reference.inputs.map(({ path, locator, hash }) => ({
+                        part: "input",
+                        value: `${path} · ${describeLocator(locator)} · ${hashHead(hash)}`,
+                    })),
+                ],
+            };
+        }
+        case "artifact-value":
+        case "artifact-table":
+        case "artifact-file": {
+            const place = reference.kind === "artifact-value" ? ` · ${describeLocator(reference.locator)}` : "";
+            const step = source.step === undefined ? "" : ` — ${source.step.name} · ${source.step.id}`;
+            return {
+                label: `${fileName(reference.path)}${place}${step}`,
+                chain: [...made, { part: "output", value: `${reference.path} · ${hashHead(reference.hash)}` }],
+            };
         }
     }
+}
+
+function derivationChain({ sources, scriptName, scriptHash }: NonNullable<ReportViewSource["derivation"]>): SourceEntry["chain"] {
+    const script = scriptName === undefined ? hashHead(scriptHash) : `${scriptName} · ${hashHead(scriptHash)}`;
+    return [...sources.map(({ path, hash }) => ({ part: "input", value: `${path} · ${hashHead(hash)}` })), { part: "script", value: script }];
+}
+
+function fileName(path: string): string {
+    return path.slice(path.lastIndexOf("/") + 1);
+}
+
+/** The number of each chart and each figure of a report, by the block id. One sequence numbers the two kinds. */
+export function figureNumbers(sections: readonly SectionBlock[]): ReadonlyMap<string, number> {
+    const numbers = new Map<string, number>();
+    const visit = (blocks: readonly Block[]): void => {
+        for (const block of blocks) {
+            if (block.kind === "section") visit(block.blocks);
+            else if (block.kind === "chart" || block.kind === "figure") numbers.set(block.id, numbers.size + 1);
+        }
+    };
+    visit(sections);
+    return numbers;
+}
+
+/** The text below a chart or a figure. */
+export function figureCaption(number: number | undefined, caption: string | undefined): string {
+    return [`Figure ${String(number)}.`, caption].filter((part) => part !== undefined).join(" ");
 }
 
 /** The head of a content hash, long enough to compare two files by sight. */
@@ -92,8 +156,8 @@ export function hashHead(hash: string): string {
     return hash.slice(hash.lastIndexOf(":") + 1).slice(0, 12);
 }
 
-/** The first `max` pixels of a PNG or of the box that a picture draws in. A wider box shrinks, and it keeps its ratio. */
-export function fittedBox(widthPx: number, heightPx: number, maxWidthPx: number): { readonly widthPx: number; readonly heightPx: number } {
-    const scale = Math.min(1, maxWidthPx / widthPx);
+/** The box of a picture inside a largest box. A larger picture shrinks, and it keeps its ratio. */
+export function fittedBox(widthPx: number, heightPx: number, maxWidthPx: number, maxHeightPx: number): { readonly widthPx: number; readonly heightPx: number } {
+    const scale = Math.min(1, maxWidthPx / widthPx, maxHeightPx / heightPx);
     return { widthPx: widthPx * scale, heightPx: heightPx * scale };
 }

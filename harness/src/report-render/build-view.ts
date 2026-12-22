@@ -23,7 +23,7 @@ import { nullProtoRecord } from "../lib/null-proto.js";
 import { parseJsonAs } from "../lib/parse-json.js";
 import { UnknownRecordSchema } from "../lib/unknown-containers.js";
 import { walkBlocks, type AnyBlock } from "../report-model/block-walk.js";
-import { citationRecordOf, type CitationRecords } from "../report-model/reference-resolver.js";
+import { citationRecordOf, type CitationRecords, type StepNames } from "../report-model/reference-resolver.js";
 import { chartPageSize, SCATTER_CROWD_ROWS } from "./design.js";
 import { DEFAULT_CHART_OPTS, deriveChart, type ChartOpts, type EchartOption } from "./chart.js";
 import { loadChartRuntime, plottedPoints, thinPointLayers } from "./chart-export.js";
@@ -46,6 +46,7 @@ const LARGEST_BLOCKS = 5;
 export type ViewDerivation = {
     readonly outputPath: string;
     readonly script: string;
+    readonly scriptName?: string | undefined;
     readonly scriptHash: string;
     readonly sources: ReadonlyArray<{ readonly path: string; readonly hash: string }>;
 };
@@ -68,6 +69,7 @@ export type ViewInput = {
     readonly values: RenderValues;
     readonly citationRecords?: CitationRecords;
     readonly derivations?: readonly ViewDerivation[];
+    readonly stepNames?: StepNames;
     /** Reads one figure. A figure of more than `maxBytes` gives its size, and no byte of it is read. */
     readonly readFigure: (figure: ViewFigure, maxBytes: number) => Promise<FigureRead>;
 };
@@ -233,7 +235,7 @@ function jsonOption(option: EchartOption): EchartOption {
 }
 
 /** The reference list with the marker of each entry, and the bibliography of each cited key. */
-function referencesOf({ document, citationRecords, derivations }: ViewInput): Pick<ReportView, "citations" | "sources" | "markers"> {
+function referencesOf({ document, citationRecords, derivations, stepNames }: ViewInput): Pick<ReportView, "citations" | "sources" | "markers"> {
     const ledger = new ReferenceLedger();
     const markers = nullProtoRecord<number[]>();
     const citations = nullProtoRecord<ReportView["citations"][string]>();
@@ -245,20 +247,30 @@ function referencesOf({ document, citationRecords, derivations }: ViewInput): Pi
         if (record !== undefined) citations[key] = record;
     }
     const byOutput = new Map((derivations ?? []).map((derivation) => [derivation.outputPath, derivation]));
-    return { citations, sources: ledger.entries().map((reference) => sourceOf(reference, byOutput)), markers };
+    return { citations, sources: ledger.entries().map((reference) => sourceOf(reference, byOutput, stepNames)), markers };
 }
 
-function sourceOf(reference: Reference, byOutput: ReadonlyMap<string, ViewDerivation>): ReportViewSource {
-    const derivation = "path" in reference ? byOutput.get(reference.path) : undefined;
-    if (derivation === undefined) return { reference };
-    return {
-        reference,
-        derivation: {
-            script: derivation.script,
-            scriptHash: derivation.scriptHash,
-            sources: derivation.sources.map(({ path, hash }) => ({ path, hash })),
-        },
-    };
+function sourceOf(reference: Reference, byOutput: ReadonlyMap<string, ViewDerivation>, stepNames: StepNames | undefined): ReportViewSource {
+    if (!("path" in reference)) return { reference };
+    const source: ReportViewSource = { reference };
+    const step = stepOfPath(reference.path, stepNames);
+    if (step !== undefined) source.step = step;
+    const derivation = byOutput.get(reference.path);
+    if (derivation !== undefined) {
+        const { script, scriptName, scriptHash, sources } = derivation;
+        source.derivation = { script, scriptHash, sources: sources.map(({ path, hash }) => ({ path, hash })) };
+        if (scriptName !== undefined) source.derivation.scriptName = scriptName;
+    }
+    return source;
+}
+
+/** The step that made a file of a run, `runs/<run>/<step>/...`, or `undefined` where the snapshot holds no name for it. */
+function stepOfPath(path: string, stepNames: StepNames | undefined): ReportViewSource["step"] {
+    const [root, runId, stepId] = path.split("/");
+    if (stepNames === undefined || root !== "runs" || runId === undefined || stepId === undefined) return undefined;
+    const steps = Object.hasOwn(stepNames, runId) ? stepNames[runId] : undefined;
+    const name = steps !== undefined && Object.hasOwn(steps, stepId) ? steps[stepId] : undefined;
+    return name === undefined ? undefined : { id: stepId, name };
 }
 
 function valueProblem(blockId: string, expected: RenderValue["type"], actual: RenderValue | undefined): RenderProblem {

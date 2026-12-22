@@ -17,13 +17,21 @@ import type { ReportView, ReportViewSource, ReportViewValue } from "../contracts
 import { citationRecordOf } from "../report-model/reference-resolver.js";
 import { takesZoom } from "./chart-zoom.js";
 import { PAGE_CSS } from "./page-css.js";
-import { CHART_DATA_CLASS, CHART_IMAGE_CLASS, NUMBER_CLASS, TABLE_ROWS_CLASS, type ChartData } from "./page-data.js";
+import { CHART_DATA_CLASS, CHART_IMAGE_CLASS, MARKER_CLASS, NUMBER_CLASS, TABLE_ROWS_CLASS, type ChartData } from "./page-data.js";
 import { finiteValue } from "./number-format.js";
 import { citationKeyOf } from "./references.js";
-import { cellText, FILE_TABLE_ROW_LIMIT, groupedBlocks, hashHead, referenceText, splitParagraphs, tableStatus } from "./report-text.js";
-
-const BRAND_HREF = "https://inflexa.ai/";
-const PUBMED_BASE = "https://pubmed.ncbi.nlm.nih.gov/";
+import {
+    cellText,
+    externalId,
+    figureCaption,
+    figureNumbers,
+    FILE_TABLE_ROW_LIMIT,
+    groupedBlocks,
+    paperUrl,
+    sourceEntry,
+    splitParagraphs,
+    tableStatus,
+} from "./report-text.js";
 
 /** The drawn picture of one chart, as the source of an image, and its box in CSS pixels. */
 export type ChartImage = { readonly src: string; readonly widthPx: number; readonly heightPx: number };
@@ -56,22 +64,47 @@ function dataBlock(value: ChartData): string {
     return JSON.stringify(value).replaceAll("<", "\\u003c");
 }
 
-type Page = PageParts & { readonly view: ReportView };
+type Page = PageParts & { readonly view: ReportView; readonly figures: ReadonlyMap<string, number> };
 
 const Markers: FC<{ page: Page; id: string }> = ({ page, id }) => (
     <>
         {(Object.hasOwn(page.view.markers, id) ? (page.view.markers[id] ?? []) : []).map((n) => (
-            <span class="report-marker">
-                <a href={`#ref-${n}`}>{`[${n}]`}</a>
-            </span>
+            <sup class={MARKER_CLASS}>
+                <a href={`#${sourceId(n)}`}>{`[${n}]`}</a>
+            </sup>
         ))}
     </>
 );
 
-const Caption: FC<{ text: string | undefined }> = ({ text }) => (text === undefined ? <></> : <p class="report-caption">{text}</p>);
+/** The prefix keeps a section apart from a source, because the author gives the id of a block. */
+function sectionId({ id }: SectionBlock): string {
+    return `section-${id}`;
+}
+
+function sourceId(n: number): string {
+    return `ref-${n}`;
+}
+
+const CardTitle: FC<{ title: string | undefined; children?: Child }> = ({ title, children }) =>
+    title === undefined && children === undefined ? (
+        <></>
+    ) : (
+        <div class="report-card-title">
+            {title}
+            {children}
+        </div>
+    );
+
+/** The line below a chart or an image. */
+const FigureCaption: FC<{ page: Page; block: ChartBlock | FigureBlock }> = ({ page, block }) => (
+    <figcaption class="report-caption">
+        {figureCaption(page.figures.get(block.id), block.caption)}
+        <Markers page={page} id={block.id} />
+    </figcaption>
+);
 
 const List: FC<{ list: TextList }> = ({ list }) => {
-    const items = list.items.map((item) => <li class="report-list-item">{item}</li>);
+    const items = list.items.map((item) => <li>{item}</li>);
     return list.ordered ? <ol class="report-list">{items}</ol> : <ul class="report-list">{items}</ul>;
 };
 
@@ -105,13 +138,13 @@ function isOfType<T extends ReportViewValue["type"]>(value: ReportViewValue, typ
 const Metric: FC<{ page: Page; block: MetricBlock }> = ({ page, block }) => {
     const value = valueOf(page, block.id, "metric");
     return (
-        <div class="stat-card corner-accents">
-            <div class="stat-card-value" title={value.full}>
-                {value.text}
-            </div>
-            <div class="stat-card-label">
+        <div class="report-card report-metric">
+            <div class="report-metric-label">
                 {block.label}
                 <Markers page={page} id={block.id} />
+            </div>
+            <div class="report-metric-value" title={value.full}>
+                {value.text}
             </div>
         </div>
     );
@@ -121,12 +154,11 @@ const Table: FC<{ page: Page; block: TableBlock }> = ({ page, block }) => {
     const table = valueOf(page, block.id, "table");
     const align = table.columns.map((column) => (column.filter === "number" ? NUMBER_CLASS : undefined));
     return (
-        <div class="report-table">
-            <div class="report-table-title">
-                {block.title}
-                <Markers page={page} id={block.id} />
-            </div>
-            <div class="corner-accents">
+        <div class="report-figure">
+            <div class="report-card report-table">
+                <CardTitle title={block.title}>
+                    <Markers page={page} id={block.id} />
+                </CardTitle>
                 <div class="report-table-scroll">
                     <table class={TABLE_ROWS_CLASS}>
                         <thead>
@@ -157,11 +189,9 @@ const Table: FC<{ page: Page; block: TableBlock }> = ({ page, block }) => {
                         </tbody>
                     </table>
                 </div>
-                <div class="report-table-footer">
-                    <span class="report-table-status">{tableStatus(block, table)}</span>
-                </div>
+                <div class="report-table-status">{tableStatus(block, table)}</div>
             </div>
-            <Caption text={block.caption} />
+            {block.caption === undefined ? null : <p class="report-caption">{block.caption}</p>}
         </div>
     );
 };
@@ -171,47 +201,41 @@ const Chart: FC<{ page: Page; block: ChartBlock }> = ({ page, block }) => {
     const { option, heightPx, widthPx } = valueOf(page, block.id, "chart");
     if (image === undefined) throw new Error(`the page holds no image for the chart ${block.id}`);
     return (
-        <div class="report-chart">
-            <div class="report-chart-title">
-                {block.title}
-                <Markers page={page} id={block.id} />
-            </div>
-            <div class="report-chart-card corner-accents">
+        <figure class="report-figure report-figure-whole">
+            <div class="report-card report-chart">
+                <CardTitle title={block.title} />
                 <img class={CHART_IMAGE_CLASS} src={image.src} width={image.widthPx} height={image.heightPx} alt={block.title ?? block.caption ?? "Chart"} />
                 <script type="application/json" class={CHART_DATA_CLASS}>
                     {raw(dataBlock({ option, heightPx, widthPx, zoom: takesZoom(block.chartType) }))}
                 </script>
             </div>
-            <Caption text={block.caption} />
-        </div>
+            <FigureCaption page={page} block={block} />
+        </figure>
     );
 };
 
 const Figure: FC<{ page: Page; block: FigureBlock }> = ({ page, block }) => (
-    <figure class="report-figure corner-accents">
-        <img class="report-figure-image" src={valueOf(page, block.id, "figure").src} alt={block.caption ?? ""} />
-        <figcaption class="report-caption">
-            {block.caption}
-            <Markers page={page} id={block.id} />
-        </figcaption>
+    <figure class="report-figure report-figure-whole">
+        <div class="report-card report-image">
+            <img src={valueOf(page, block.id, "figure").src} alt={block.caption ?? ""} />
+        </div>
+        <FigureCaption page={page} block={block} />
     </figure>
 );
 
 const Citation: FC<{ page: Page; block: CitationBlock }> = ({ page, block }) => {
     const { binding } = block;
-    const key = citationKeyOf(binding);
-    const record = citationRecordOf(page.view.citations, key);
+    const record = citationRecordOf(page.view.citations, citationKeyOf(binding));
+    const url = paperUrl(binding);
     return (
-        <div class="report-citation corner-accents">
-            <Markers page={page} id={block.id} />{" "}
-            {record === undefined ? null : binding.idKind === "pmid" ? (
-                <a class="report-citation-source" href={`${PUBMED_BASE}${encodeURIComponent(binding.id)}/`}>
+        <div class="report-card report-citation">
+            {record === undefined ? null : (
+                <a class="report-citation-source" href={url}>
                     {record.citation}
                 </a>
-            ) : (
-                <span class="report-citation-source">{record.citation}</span>
             )}{" "}
-            {block.note === undefined ? null : <span class="report-citation-note">{block.note}</span>} <span class="report-citation-key">{key}</span>
+            {block.note} <span class="report-citation-id">{externalId(binding)}</span>
+            <Markers page={page} id={block.id} />
         </div>
     );
 };
@@ -220,11 +244,12 @@ const Section: FC<{ page: Page; section: SectionBlock; depth: number }> = ({ pag
     const level = Math.min(depth + 2, 4);
     const Heading = level === 2 ? "h2" : level === 3 ? "h3" : "h4";
     return (
-        <section id={section.id} class="report-section">
+        <section id={sectionId(section)} class="report-section">
             <Heading class={`report-heading report-heading-${level}`}>{section.title}</Heading>
             {groupedBlocks(section.blocks).map((group) => {
                 const blocks = group.map((block) => <BlockPart page={page} block={block} depth={depth + 1} />);
-                return group.length > 1 ? <div class="report-metric-grid">{blocks}</div> : blocks;
+                if (group[0]?.kind !== "metric") return blocks;
+                return <div class={group.length > 1 ? "report-metrics" : "report-metric-alone"}>{blocks}</div>;
             })}
         </section>
     );
@@ -256,73 +281,36 @@ const BlockPart: FC<{ page: Page; block: Block; depth: number }> = ({ page, bloc
     }
 };
 
-/** One full-bleed band. The surface alternates with the index. */
-const Band: FC<{ index: number; children?: Child }> = ({ index, children }) => (
-    <section class={`report-band ${index % 2 === 0 ? "report-band-white texture-dots" : "report-band-slate texture-grid"} texture-noise`}>
-        <div class="report-container">
-            <div class="report-content">{children}</div>
-        </div>
-    </section>
-);
-
 const Navigation: FC<{ sections: readonly SectionBlock[] }> = ({ sections }) => (
-    <aside id="report-sidebar" class="report-nav" aria-label="Report navigation">
-        <div class="report-nav-brand">
-            <a class="report-nav-brand-name" href={BRAND_HREF}>
-                inflexa
-            </a>
-        </div>
-        <nav class="report-nav-list" aria-label="Report sections">
-            {sections.map((section, index) => (
-                <a href={`#${section.id}`} class="report-nav-link">
-                    <span class="report-nav-index">{index + 1}</span>
-                    <span class="report-nav-label">{section.title}</span>
-                </a>
-            ))}
-        </nav>
-    </aside>
+    <nav class="report-nav" aria-label="Report sections">
+        {sections.map((section) => (
+            <a href={`#${sectionId(section)}`}>{section.title}</a>
+        ))}
+    </nav>
 );
 
 const Source: FC<{ source: ReportViewSource; n: number; view: ReportView }> = ({ source, n, view }) => {
-    const { kind, paths, paper } = referenceText(source.reference, view.citations);
-    const { derivation } = source;
+    const { label, chain } = sourceEntry(source, view.citations);
     return (
-        <li id={`ref-${n}`} class="report-ref-item">
-            <span class="report-ref-kind">{kind}</span>
-            {paths.map(({ path, detail }, index) => (
-                <>
-                    {index > 0 ? " and " : " "}
-                    <code class="report-ref-path">{path}</code>
-                    {detail === undefined ? null : <span class="report-ref-detail"> {detail}</span>}
-                </>
-            ))}
-            {paper === undefined ? null : (
-                <>
-                    {" "}
-                    {paper.citation === undefined ? null : <span class="report-cite-source">{paper.citation} </span>}
-                    <span class="report-ref-detail">{paper.key}</span>
-                    {paper.description === undefined ? null : <div class="report-cite-description">{paper.description}</div>}
-                </>
-            )}
-            {derivation === undefined ? null : (
-                <div class="report-ref-chain">
-                    <span class="report-ref-kind">Derived from</span>
-                    {derivation.sources.map(({ path, hash }, index) => (
-                        <>
-                            {index > 0 ? " and " : " "}
-                            <code class="report-ref-path">{path}</code> <code class="report-ref-hash">{hashHead(hash)}</code>
-                        </>
-                    ))}{" "}
-                    <span class="report-ref-detail">by script</span> <code class="report-ref-hash">{hashHead(derivation.scriptHash)}</code>
-                </div>
-            )}
-        </li>
+        <details id={sourceId(n)} class="report-source">
+            <summary>
+                <span class="report-source-number">{`[${n}]`}</span> {label}
+            </summary>
+            <div class="report-chain">
+                {chain.map(({ part, value, url }) => (
+                    <div>
+                        <span>{part}</span>
+                        <span>{url === undefined ? value : <a href={url}>{value}</a>}</span>
+                    </div>
+                ))}
+            </div>
+        </details>
     );
 };
 
 export function renderReportPage(view: ReportView, parts: PageParts): string {
     const { title, sections } = view.document;
-    const page: Page = { view, ...parts };
+    const page: Page = { view, figures: figureNumbers(sections), ...parts };
     return (
         "<!doctype html>" +
         String(
@@ -337,39 +325,20 @@ export function renderReportPage(view: ReportView, parts: PageParts): string {
                 </head>
                 <body>
                     <Navigation sections={sections} />
-                    <header class="report-hero texture-noise">
-                        <div class="report-container">
-                            <div class="report-content">
-                                <p class="report-eyebrow">INFLEXA · ANALYSIS REPORT</p>
-                                <h1 class="report-display">{title}</h1>
-                            </div>
-                        </div>
-                    </header>
-                    <main>
-                        {sections.map((section, index) => (
-                            <Band index={index}>
-                                <Section page={page} section={section} depth={0} />
-                            </Band>
+                    <main class="report-sheet">
+                        <h1 class="report-title">{title}</h1>
+                        {sections.map((section) => (
+                            <Section page={page} section={section} depth={0} />
                         ))}
                         {view.sources.length === 0 ? null : (
-                            <Band index={sections.length}>
-                                <h2 class="report-heading report-heading-3 report-ref-title">References</h2>
-                                <ol class="report-references">
-                                    {view.sources.map((source, index) => (
-                                        <Source source={source} n={index + 1} view={view} />
-                                    ))}
-                                </ol>
-                            </Band>
+                            <section class="report-section">
+                                <h2 class="report-heading report-heading-2">References</h2>
+                                {view.sources.map((source, index) => (
+                                    <Source source={source} n={index + 1} view={view} />
+                                ))}
+                            </section>
                         )}
                     </main>
-                    <footer class="report-footer">
-                        <div class="report-container">
-                            <div class="report-content report-footer-row">
-                                <span class="report-footer-title">{title}</span>
-                                <span class="report-footer-note">Powered by Inflexa</span>
-                            </div>
-                        </div>
-                    </footer>
                     {parts.scripts.map((script) => (
                         <script>{raw(script)}</script>
                     ))}

@@ -65,6 +65,7 @@ export async function buildSessionView(deps: SessionViewDeps, input: SessionView
         values: values.value,
         citationRecords: snapshot.citationRecords,
         derivations,
+        stepNames: snapshot.stepNames,
         readFigure: (figure, maxBytes) => readFigure(deps.readAccess, session, figure, maxBytes),
     });
     return built.isErr() ? { outcome: "render-problems", problems: built.error } : { outcome: "built", view: built.value };

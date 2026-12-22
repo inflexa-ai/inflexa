@@ -16,7 +16,7 @@ import { textOf } from "../lib/unknown-text.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import type { CustomSeriesRenderItemReturn as EchartsRenderItemReturn } from "echarts";
-import { CHART_INK, CHART_PAGE_TEXT_PX, COLOR_SCALE_BAND_PCT, GUIDE_LINE_COLOR } from "./design.js";
+import { CHART_GROUND, CHART_INK, CHART_PAGE_TEXT_PX, COLOR_SCALE_BAND_PCT, GUIDE_LINE_COLOR } from "./design.js";
 /** The renderer name of an interval: an error bar, a confidence interval, or the inner mark of a violin. */
 export const INTERVAL_RENDERER = "interval";
 
@@ -62,9 +62,6 @@ const INNER_STROKE_PX = 3;
 /** The radius of the median point of a violin, in pixels. */
 const INNER_POINT_RADIUS_PX = 2.5;
 
-/** The fill of the median point of a violin. A light point reads on the dark quartile line. */
-const INNER_POINT_FILL = "#ffffff";
-
 /** The opacity of a violin outline. The quartile line inside it stays readable. */
 const OUTLINE_OPACITY = 0.75;
 
@@ -72,6 +69,15 @@ const OUTLINE_OPACITY = 0.75;
 export type RenderParams = {
     readonly itemPayload?: Readonly<Record<string, unknown>>;
 };
+
+/** The colors that a renderer draws its own marks with. `drawableOption` writes them into the `paint` of the payload. */
+export type RenderPaint = { readonly ink: string; readonly guide: string; readonly ground: string };
+
+function paintOf({ itemPayload }: RenderParams): RenderPaint {
+    const paint = parseUnknownRecord(itemPayload?.paint);
+    const { ink = CHART_INK, guide = GUIDE_LINE_COLOR, ground = CHART_GROUND } = paint ?? {};
+    return { ink: textOf(ink), guide: textOf(guide), ground: textOf(ground) };
+}
 
 /** The part of the chart runtime that a renderer reads. `coord` and `size` give one number for each dimension. */
 export type RenderApi = {
@@ -95,9 +101,9 @@ export type RenderedElement = EchartsRenderItemReturn & {
     children?: RenderedElement[];
 };
 
-/** One straight segment in the ink of the chart. */
-function segment(x1: number, y1: number, x2: number, y2: number, width: number): RenderedElement {
-    return { type: "line", shape: { x1, y1, x2, y2 }, style: { stroke: CHART_INK, lineWidth: width } };
+/** One straight segment. */
+function segment(x1: number, y1: number, x2: number, y2: number, stroke: string, width: number): RenderedElement {
+    return { type: "line", shape: { x1, y1, x2, y2 }, style: { stroke, lineWidth: width } };
 }
 
 /**
@@ -110,7 +116,8 @@ function segment(x1: number, y1: number, x2: number, y2: number, width: number):
  * marks a `low` that the axis clipped and its bit `2` a clipped `high`, and a clipped end draws an arrow in
  * place of its cap, as `forestplot` draws it.
  */
-export function intervalRenderer(_params: RenderParams, api: RenderApi): RenderedElement {
+export function intervalRenderer(params: RenderParams, api: RenderApi): RenderedElement {
+    const { ink, ground } = paintOf(params);
     const x = api.value(0);
     const y = api.value(1);
     const low = api.value(2);
@@ -132,44 +139,45 @@ export function intervalRenderer(_params: RenderParams, api: RenderApi): Rendere
         return {
             type: "group",
             children: [
-                segment(fromX, fromY, toX, toY, INNER_STROKE_PX),
+                segment(fromX, fromY, toX, toY, ink, INNER_STROKE_PX),
                 {
                     type: "circle",
                     shape: { cx: alongX ? anchor[0] : anchor[0] + shift, cy: alongX ? anchor[1] + shift : anchor[1], r: INNER_POINT_RADIUS_PX },
-                    style: { fill: INNER_POINT_FILL, stroke: CHART_INK, lineWidth: 1 },
+                    // The point stands on the quartile line, thus it takes the ground as its fill.
+                    style: { fill: ground, stroke: ink, lineWidth: 1 },
                 },
             ],
         };
     }
-    const children = [segment(fromX, fromY, toX, toY, INTERVAL_STROKE_PX)];
+    const children = [segment(fromX, fromY, toX, toY, ink, INTERVAL_STROKE_PX)];
     const ends: Array<readonly [number, number, number, number, number]> = [
         [1, fromX, fromY, toX, toY],
         [2, toX, toY, fromX, fromY],
     ];
     for (const [bit, endX, endY, otherX, otherY] of ends) {
         if ((clipped & bit) !== 0) {
-            children.push(...arrowHead(endX, endY, otherX, otherY));
+            children.push(...arrowHead(endX, endY, otherX, otherY, ink));
             continue;
         }
         children.push(
             alongX
-                ? segment(endX, endY - INTERVAL_CAP_PX, endX, endY + INTERVAL_CAP_PX, INTERVAL_STROKE_PX)
-                : segment(endX - INTERVAL_CAP_PX, endY, endX + INTERVAL_CAP_PX, endY, INTERVAL_STROKE_PX),
+                ? segment(endX, endY - INTERVAL_CAP_PX, endX, endY + INTERVAL_CAP_PX, ink, INTERVAL_STROKE_PX)
+                : segment(endX - INTERVAL_CAP_PX, endY, endX + INTERVAL_CAP_PX, endY, ink, INTERVAL_STROKE_PX),
         );
     }
     return { type: "group", children };
 }
 
 /** The two strokes of an arrow at one end of an interval, open toward its other end. */
-function arrowHead(endX: number, endY: number, otherX: number, otherY: number): RenderedElement[] {
+function arrowHead(endX: number, endY: number, otherX: number, otherY: number, ink: string): RenderedElement[] {
     const length = Math.hypot(endX - otherX, endY - otherY) || 1;
     const unitX = (endX - otherX) / length;
     const unitY = (endY - otherY) / length;
     const backX = endX - unitX * INTERVAL_ARROW_PX;
     const backY = endY - unitY * INTERVAL_ARROW_PX;
     return [
-        segment(backX - unitY * INTERVAL_CAP_PX, backY + unitX * INTERVAL_CAP_PX, endX, endY, INTERVAL_STROKE_PX),
-        segment(backX + unitY * INTERVAL_CAP_PX, backY - unitX * INTERVAL_CAP_PX, endX, endY, INTERVAL_STROKE_PX),
+        segment(backX - unitY * INTERVAL_CAP_PX, backY + unitX * INTERVAL_CAP_PX, endX, endY, ink, INTERVAL_STROKE_PX),
+        segment(backX + unitY * INTERVAL_CAP_PX, backY - unitX * INTERVAL_CAP_PX, endX, endY, ink, INTERVAL_STROKE_PX),
     ];
 }
 
@@ -238,18 +246,19 @@ export function cellGlyphRenderer(params: RenderParams, api: RenderApi): Rendere
  * An item is `[x, y]`: the amino-acid position and the count. The stem is a thin gray line from the value `0`
  * to the count, and the head is one circle at the count in the color of the series.
  */
-export function stemRenderer(_params: RenderParams, api: RenderApi): RenderedElement {
+export function stemRenderer(params: RenderParams, api: RenderApi): RenderedElement {
+    const { ink, guide } = paintOf(params);
     const x = api.value(0);
     const floor = api.coord([x, 0]);
     const head = api.coord([x, api.value(1)]);
     return {
         type: "group",
         children: [
-            { type: "line", shape: { x1: floor[0], y1: floor[1], x2: head[0], y2: head[1] }, style: { stroke: GUIDE_LINE_COLOR, lineWidth: 1 } },
+            { type: "line", shape: { x1: floor[0], y1: floor[1], x2: head[0], y2: head[1] }, style: { stroke: guide, lineWidth: 1 } },
             {
                 type: "circle",
                 shape: { cx: head[0], cy: head[1], r: STEM_HEAD_RADIUS_PX },
-                style: { fill: api.visual("color"), stroke: CHART_INK, lineWidth: 0.5 },
+                style: { fill: api.visual("color"), stroke: ink, lineWidth: 0.5 },
             },
         ],
     };

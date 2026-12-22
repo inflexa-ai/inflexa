@@ -10,6 +10,7 @@ import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import type { EchartOption } from "./chart.js";
 import { GENOME_MEMBER } from "./chart-draw.js";
+import type { ChartStyle } from "./design.js";
 
 /** The dense cartesian forms. A reader zooms into a cloud of many points to read one region. */
 const ZOOMED_CHARTS: readonly ChartType[] = ["scatter", "embedding", "volcano", "ma", "manhattan", "qq", "locuszoom"];
@@ -18,19 +19,18 @@ export function takesZoom(chartType: ChartType | undefined): boolean {
     return chartType !== undefined && ZOOMED_CHARTS.includes(chartType);
 }
 
-const ICON_COLOR = "#64748b";
-const ACTIVE_COLOR = "#576dea";
-
 /** The least width of a chart that shows the controls. Under it a legend of a figure can reach the place of the controls. */
-export const ZOOM_MIN_WIDTH_PX = 640;
+export const ZOOM_MIN_WIDTH_PX = 560;
 
 /**
  * The zoom, the undo, and the restore of the chart runtime, in the band that `CHART_CONTROLS_BAND_PX` keeps free. The
  * zoom takes the axes that show. A hidden x axis belongs to a track under the plot, and it follows the plot.
  */
-export function zoomToolbox(option: Readonly<EchartOption>): EchartOption {
+export function zoomToolbox(option: Readonly<EchartOption>, { ink, quiet }: ChartStyle): EchartOption {
     return {
         ...TOOLBOX,
+        iconStyle: { borderColor: quiet, borderWidth: 1.25 },
+        emphasis: { iconStyle: { borderColor: ink, textFill: ink, textFontSize: 10 } },
         feature: {
             dataZoom: {
                 title: { zoom: "Zoom", back: "Undo zoom" },
@@ -53,8 +53,6 @@ const TOOLBOX: EchartOption = {
     padding: 5,
     itemSize: 14,
     itemGap: 12,
-    iconStyle: { borderColor: ICON_COLOR, borderWidth: 1.25 },
-    emphasis: { iconStyle: { borderColor: ACTIVE_COLOR, textFill: ACTIVE_COLOR, textFontSize: 10 } },
 };
 
 type AxisName = "xAxis" | "yAxis";

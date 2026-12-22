@@ -21,7 +21,7 @@ import { drawableOption, registerChartParts } from "./chart-draw.js";
 import { exportOption, OUTLINE_RENDERER } from "./chart-renderers.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
-import type { ChartExportSize } from "./design.js";
+import { CHART_THEMES, type ChartExportSize, type ChartStyle } from "./design.js";
 
 /** One instance token of the chart runtime: a class, a clip path, or a gradient, for example `zr1-cls-2`. */
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the chart-runtime token grammar (zr<digits>-<family>-<n>); the renumbering rewrites exactly these tokens and nothing else.
@@ -46,7 +46,44 @@ export type ChartRuntime = typeof Echarts;
  * no chart. The module cache keeps the first load, thus a later call costs nothing.
  */
 export function loadChartRuntime(): Promise<ChartRuntime> {
-    return import("echarts");
+    loadedRuntime ??= import("echarts").then((echarts) => {
+        // A browser measures a text with the font itself.
+        if (typeof document === "undefined") measurePageFont(echarts);
+        return echarts;
+    });
+    return loadedRuntime;
+}
+
+let loadedRuntime: Promise<ChartRuntime> | undefined;
+
+/**
+ * The width of a text in Inter against its width in Arial, for the regular and for the bold weight. The names of an axis
+ * take 0.99 to 1.09 times the width, and 1.02 to 1.16 times in bold.
+ */
+const INTER_WIDTH = { regular: 1.1, bold: 1.15 } as const;
+
+/**
+ * Give the runtime the widths of the page font. With no canvas, it measures each font with the widths of Arial. A name in
+ * Inter is wider, thus the layout would cut it at the edge of the picture.
+ */
+function measurePageFont(echarts: ChartRuntime): void {
+    const arial = new Map<string, number>();
+    for (let code = 0x20; code < 0x7f; code += 1) {
+        const char = String.fromCodePoint(code);
+        arial.set(char, echarts.format.getTextRect(char, "100px Arial").width / 100);
+    }
+    echarts.setPlatformAPI({
+        measureText: (text, font = "") => {
+            const parts = font.split(" ");
+            const size = Number.parseFloat(parts.find((part) => part.endsWith("px")) ?? "12");
+            const inter = parts.includes("bold") || parts.includes("700") ? INTER_WIDTH.bold : INTER_WIDTH.regular;
+            const scale = size * (font.includes("Inter") ? inter : 1);
+            let width = 0;
+            // The runtime counts code units, thus a character outside the table takes one text size for each of them.
+            for (let index = 0; index < text.length; index += 1) width += (arial.get(text.charAt(index)) ?? 1) * scale;
+            return { width };
+        },
+    });
 }
 
 /**
@@ -73,12 +110,18 @@ export function renderChartSvg(echarts: ChartRuntime, option: EchartOption, size
     }
 }
 
+function styleOf(theme: string): ChartStyle {
+    const entry = CHART_THEMES.find(({ name }) => name === theme);
+    if (entry === undefined) throw new Error(`no chart theme has the name ${theme}`);
+    return entry.style;
+}
+
 /** One laid-out instance of the chart runtime with no document, in the theme of the size. The caller disposes it. */
 function drawnChart(echarts: ChartRuntime, option: EchartOption, size: ChartExportSize): Echarts.ECharts {
     registerChartParts(echarts);
     const chart = echarts.init(null, size.theme, { renderer: "svg", ssr: true, width: size.widthPx, height: size.heightPx });
     try {
-        chart.setOption(drawableOption(option));
+        chart.setOption(drawableOption(option, styleOf(size.theme)));
         return chart;
     } catch (cause) {
         chart.dispose();

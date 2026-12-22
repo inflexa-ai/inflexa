@@ -82,6 +82,8 @@ export type DerivationRecord = {
     readonly sources: readonly DerivationSource[];
     readonly scriptHash: string;
     readonly script: string;
+    /** The one-line description that the call of the script gave. */
+    readonly scriptName?: string | undefined;
     readonly toolCallId?: string;
 };
 
@@ -93,6 +95,7 @@ const DerivationRecordSchema = z.object({
     sources: z.array(DerivationSourceSchema),
     scriptHash: z.string(),
     script: z.string(),
+    scriptName: z.string().optional(),
     toolCallId: z.string().optional(),
 });
 

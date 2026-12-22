@@ -3,12 +3,12 @@
 /** The height of the chart body on the page, in pixels, for a chart that states no height of its own. */
 export const CHART_BODY_PX = 400;
 
-/** The registered name of the ECharts theme at the text size of the page. */
+/** The registered names of the two ECharts themes of the page. */
 export const ECHARTS_THEME_NAME = "inflexa";
+export const ECHARTS_DARK_THEME_NAME = `${ECHARTS_THEME_NAME}-dark`;
 
 /**
- * The font stack of the chart text: the journal sans stack. A figure keeps its own typography on the page
- * and in the paper, thus the chart text never reads the page fonts.
+ * The font stack of the chart text in an option: the journal sans stack. A chart style replaces it at the draw.
  *
  * No family name takes quotes. The server render of the chart runtime writes the stack into a double-quoted
  * `style` attribute with no escape, and a double quote there breaks the SVG file.
@@ -26,7 +26,8 @@ export const CHART_PAGE_TEXT_PX = 12;
 export const CHART_PRINT_TEXT_PX = 9.33;
 export const CHART_SLIDE_TEXT_PX = 24;
 
-/** The names of the two export themes. The registration and the export read the same names. */
+/** The names of the export themes: the look of the page at the print text size, and the two journal themes. */
+export const CHART_DOCUMENT_THEME_NAME = `${ECHARTS_THEME_NAME}-document`;
 export const CHART_PRINT_THEME_NAME = `${ECHARTS_THEME_NAME}-print`;
 export const CHART_SLIDE_THEME_NAME = `${ECHARTS_THEME_NAME}-slide`;
 
@@ -87,14 +88,19 @@ export const CHART_CONTROLS_BAND_PX = 29;
 export const CHART_BODY_MAX_PX = 1480;
 
 /**
- * The width of the chart body on a page at a window 1280 pixels wide, in pixels. A derivation that fits its
- * category labels to the page measures them against this width.
+ * The width of the chart body on a page, in pixels: the sheet of a report less its padding and the padding of the card.
+ * A derivation that fits its category labels to the page measures them against this width.
  */
-export const CHART_PAGE_WIDTH_PX = 900;
+export const CHART_PAGE_WIDTH_PX = 600;
 
 /** The size of a chart on a page: the page theme, at the width of the page or of a figure of a fixed size. */
 export function chartPageSize(heightPx: number, widthPx: number = CHART_PAGE_WIDTH_PX): ChartExportSize {
     return { theme: ECHARTS_THEME_NAME, textPx: CHART_PAGE_TEXT_PX, widthPx, heightPx, pixelRatio: 1, label: "page" };
+}
+
+/** The size of a chart in a document: the double column, in the look of the page. */
+export function chartDocumentSize(bodyPx: number): ChartExportSize {
+    return { ...exportSizeFor(CHART_EXPORT_SIZES.double, bodyPx), theme: CHART_DOCUMENT_THEME_NAME };
 }
 
 /** The largest height of a journal figure: 170 mm, the full page depth of the Nature guide. */
@@ -182,6 +188,9 @@ export const SEQUENTIAL_RAMP = ["#440154", "#482777", "#3e4989", "#31688e", "#26
  */
 export const DIVERGING_RAMP = [CHART_PALETTE[0], "#f7f7f7", CHART_PALETTE[1]] as const;
 
+/** The white of an option: the gap between two cells, the halo of a text, and the ground of a label. A chart style gives its ground for it. */
+export const CHART_GROUND = "#ffffff";
+
 /** The smallest and the largest symbol of a `size` channel, in pixels. */
 export const SIZE_CHANNEL_RANGE_PX = [6, 24] as const;
 
@@ -218,9 +227,7 @@ export const FACET_COLUMNS = 3;
 /**
  * The muted chart color, beside the palette of the theme.
  *
- * A null category states no finding, thus it must recede behind the categories that do. The value is the
- * `--color-ns` token of the tokens above. A chart option rides to the page as inline JSON, thus it reads no
- * custom property and the color is written again here.
+ * A null category states no finding, thus it must recede behind the categories that do.
  */
 export const MUTED_CHART_COLOR = "#94a3b8";
 
@@ -247,17 +254,103 @@ export const SCATTER_CROWD_SYMBOL_SIZE = 4;
 export const SCATTER_CROWD_OPACITY = 0.5;
 
 /**
- * The publication theme of a chart, at one text size.
+ * The look of a chart: the ink of the plot, the text and the axis lines around it, its ground, its font, and its tooltip.
  *
- * The page and the export read one theme, thus a chart on the page is the chart that the paper gets. The
- * left and the bottom axis lines are strong and dark, with ticks outside the plot. There is no grid line, no
- * frame around the legend, and no toolbox, because the chart card adds the toolbox of the page and a file carries
- * none. The text reads in the journal sans stack and in the near-black ink.
- *
- * The chart runtime reads the style of an axis by its type, thus each of the four axis types carries the same
- * style. The text size scales the text alone: the page, the print export, and the slide export each register
- * one theme.
+ * An option states its colors in the constants of this module, thus it draws with no style too. `drawableOption` replaces
+ * each constant with the color of the style. `colors` gives the color that stands for each other constant, and a constant
+ * that it does not hold stays.
  */
+export type ChartStyle = {
+    readonly fontFamily: string;
+    /** The text and the marks inside the plot. */
+    readonly ink: string;
+    /** The text around the plot: the ticks, the names of the axes, and the legend. */
+    readonly quiet: string;
+    readonly axisLine: string;
+    readonly ground: string;
+    /** The chart runtime picks the color and the halo of a label with no color of its own after it. */
+    readonly dark: boolean;
+    readonly tooltip: { readonly ground: string; readonly line: string; readonly text: string };
+    readonly colors: Readonly<Record<string, string>>;
+};
+
+/** The look of a figure in a journal, for a figure file that a script writes: Helvetica and one near-black ink. */
+export const JOURNAL_CHART_STYLE: ChartStyle = {
+    fontFamily: CHART_FONT_STACK,
+    ink: CHART_INK,
+    quiet: CHART_INK,
+    axisLine: CHART_INK,
+    ground: CHART_GROUND,
+    dark: false,
+    tooltip: { ground: "#ffffff", line: "#e5e7eb", text: "#374151" },
+    colors: {},
+};
+
+/** The light web of a radar. The web is the coordinate of the radar, thus it stays and recedes. */
+const CHART_RADAR_WEB = "#d4d4d4";
+
+const PAGE_CHART_FONT = `Inter, ${CHART_FONT_STACK}`;
+
+/** The look of a chart on the light sheet of a report. */
+export const LIGHT_CHART_STYLE: ChartStyle = {
+    fontFamily: PAGE_CHART_FONT,
+    ink: "#111827",
+    quiet: "#6b7280",
+    axisLine: "#9ca3af",
+    ground: "#ffffff",
+    dark: false,
+    tooltip: { ground: "#ffffff", line: "#e5e7eb", text: "#374151" },
+    colors: {},
+};
+
+/**
+ * The look of a chart on the dark sheet of a report. A color that carries data keeps its hue, and it has a contrast of 3:1
+ * or more on the sheet. A color that carries none recedes into the sheet.
+ */
+export const DARK_CHART_STYLE: ChartStyle = {
+    fontFamily: PAGE_CHART_FONT,
+    ink: "#e6e7ea",
+    quiet: "#8a8f98",
+    axisLine: "#4b4f5a",
+    ground: "#15161a",
+    dark: true,
+    tooltip: { ground: "#1a1b21", line: "#2a2c33", text: "#c2c6ce" },
+    colors: {
+        "#0072b2": "#3a93d6",
+        "#d55e00": "#e8743b",
+        "#009e73": "#17b08a",
+        "#000000": "#c9ccd2",
+        "#875692": "#a870b5",
+        "#be0032": "#e0405f",
+        "#882d17": "#b4553c",
+        "#604e97": "#8172c4",
+        "#b3446c": "#d0608f",
+        "#2b3d26": "#5f7f55",
+        "#654522": "#a5794a",
+        "#440154": "#6e4a8e",
+        "#482777": "#665a9e",
+        "#3e4989": "#5c6aa6",
+        "#31688e": "#4f7aa6",
+        "#26828e": "#3a8a9c",
+        "#f7f7f7": "#343842",
+        "#000080": "#5f6bea",
+        "#9632b8": "#ba62da",
+        "#1f4fd8": "#6f92ff",
+        [MUTED_CHART_COLOR]: "#565b67",
+        [GUIDE_LINE_COLOR]: "#6d727d",
+        "#e0e0e0": "#2a2d35",
+        [CHART_RADAR_WEB]: "#3a3d46",
+        "#d3d3d3": "#3a3d46",
+    },
+};
+
+/** The color that a style gives for a color of an option. */
+export function styledColor(color: string, style: ChartStyle): string {
+    if (color === CHART_INK) return style.ink;
+    if (color === CHART_GROUND) return style.ground;
+    return style.colors[color] ?? color;
+}
+
 type ChartAxisTheme = {
     axisLine: { show: boolean; lineStyle: { color: string; width: number } };
     axisTick: { show: boolean; inside: boolean; lineStyle: { color: string; width: number } };
@@ -267,6 +360,7 @@ type ChartAxisTheme = {
 };
 
 type ChartTheme = {
+    darkMode: boolean;
     color: string[];
     backgroundColor: string;
     textStyle: { fontFamily: string; fontSize: number; color: string };
@@ -285,6 +379,7 @@ type ChartTheme = {
     valueAxis: ChartAxisTheme;
     logAxis: ChartAxisTheme;
     timeAxis: ChartAxisTheme;
+    boxplot: { itemStyle: { color: string } };
     visualMap: { textStyle: { fontFamily: string; fontSize: number; color: string } };
     radar: {
         axisName: { color: string; fontSize: number };
@@ -294,46 +389,60 @@ type ChartTheme = {
     };
 };
 
-export function chartTheme(textPx: number): ChartTheme {
+/**
+ * The theme of a chart, at one text size and in one style.
+ *
+ * The left and the bottom axis lines show, with ticks outside the plot. There is no grid line, no frame around the
+ * legend, and no toolbox, because a file carries none and a page adds its own.
+ *
+ * The chart runtime reads the style of an axis by its type, thus each of the four axis types carries the same
+ * style. The text size scales the text alone.
+ */
+export function chartTheme(textPx: number, style: ChartStyle): ChartTheme {
+    const { ink, quiet, axisLine, fontFamily, tooltip } = style;
     const axis = {
-        axisLine: { show: true, lineStyle: { color: CHART_INK, width: CHART_AXIS_LINE_PX } },
-        axisTick: { show: true, inside: false, lineStyle: { color: CHART_INK, width: CHART_AXIS_LINE_PX } },
-        axisLabel: { color: CHART_INK, fontSize: textPx },
+        axisLine: { show: true, lineStyle: { color: axisLine, width: CHART_AXIS_LINE_PX } },
+        axisTick: { show: true, inside: false, lineStyle: { color: axisLine, width: CHART_AXIS_LINE_PX } },
+        axisLabel: { color: quiet, fontSize: textPx },
         splitLine: { show: false },
-        nameTextStyle: { color: CHART_INK, fontSize: textPx },
+        nameTextStyle: { color: quiet, fontSize: textPx },
     };
     // A value axis draws its line at the edge of the plot, thus the left and the bottom lines frame the figure.
     // A category axis keeps its line on the zero of the value axis, thus a bar stands on a zero baseline.
     const valueAxis = { ...axis, axisLine: { ...axis.axisLine, onZero: false } };
+    const web = styledColor(CHART_RADAR_WEB, style);
     return {
-        color: [...CHART_PALETTE],
+        darkMode: style.dark,
+        color: CHART_PALETTE.map((color) => styledColor(color, style)),
         backgroundColor: "transparent",
-        textStyle: { fontFamily: CHART_FONT_STACK, fontSize: textPx, color: CHART_INK },
+        textStyle: { fontFamily, fontSize: textPx, color: ink },
         title: { show: false },
         legend: {
             bottom: 0,
             borderWidth: 0,
-            textStyle: { fontFamily: CHART_FONT_STACK, fontSize: textPx, color: CHART_INK },
+            textStyle: { fontFamily, fontSize: textPx, color: quiet },
             itemGap: 16,
             itemWidth: textPx,
             itemHeight: textPx,
         },
         grid: { left: 60, right: 24, top: 24, bottom: 48, containLabel: false },
         tooltip: {
-            backgroundColor: "#ffffff",
-            borderColor: "#e2e8f0",
-            textStyle: { color: "#334155", fontSize: 12 },
-            extraCssText: "border-radius: 4px; box-shadow: 0 4px 12px rgba(15,23,42,0.1);",
+            backgroundColor: tooltip.ground,
+            borderColor: tooltip.line,
+            textStyle: { color: tooltip.text, fontSize: 12 },
+            extraCssText: "border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,0.12);",
         },
         categoryAxis: axis,
         valueAxis,
         logAxis: valueAxis,
         timeAxis: valueAxis,
-        visualMap: { textStyle: { fontFamily: CHART_FONT_STACK, fontSize: textPx, color: CHART_INK } },
+        // The chart runtime fills a box with white where nothing states its fill.
+        boxplot: { itemStyle: { color: style.ground } },
+        visualMap: { textStyle: { fontFamily, fontSize: textPx, color: quiet } },
         radar: {
-            axisName: { color: CHART_INK, fontSize: textPx },
-            axisLine: { lineStyle: { color: CHART_RADAR_WEB } },
-            splitLine: { lineStyle: { color: CHART_RADAR_WEB } },
+            axisName: { color: quiet, fontSize: textPx },
+            axisLine: { lineStyle: { color: web } },
+            splitLine: { lineStyle: { color: web } },
             splitArea: { show: false },
         },
     };
@@ -342,18 +451,14 @@ export function chartTheme(textPx: number): ChartTheme {
 /** The width of the two axis lines and of their ticks, in pixels. */
 const CHART_AXIS_LINE_PX = 1.5;
 
-/** The light web of a radar. The web is the coordinate of the radar, thus it stays and recedes. */
-const CHART_RADAR_WEB = "#d4d4d4";
+/** One registered theme: its name, its text size, and its style. */
+export type ChartThemeEntry = { readonly name: string; readonly textPx: number; readonly style: ChartStyle };
 
-/** The theme that the page registers under `ECHARTS_THEME_NAME`, at the page text size. */
-export const ECHARTS_THEME = chartTheme(CHART_PAGE_TEXT_PX);
-
-/**
- * The registered themes: the page theme, the print theme of the SVG and the column PNG, and the slide theme.
- * `registerChartParts` registers each one, and a draw names one.
- */
-export const CHART_THEMES = [
-    { name: ECHARTS_THEME_NAME, textPx: CHART_PAGE_TEXT_PX },
-    { name: CHART_PRINT_THEME_NAME, textPx: CHART_PRINT_TEXT_PX },
-    { name: CHART_SLIDE_THEME_NAME, textPx: CHART_SLIDE_TEXT_PX },
-] as const;
+/** The registered themes. `registerChartParts` registers each one, and a draw names one. */
+export const CHART_THEMES: readonly ChartThemeEntry[] = [
+    { name: ECHARTS_THEME_NAME, textPx: CHART_PAGE_TEXT_PX, style: LIGHT_CHART_STYLE },
+    { name: ECHARTS_DARK_THEME_NAME, textPx: CHART_PAGE_TEXT_PX, style: DARK_CHART_STYLE },
+    { name: CHART_DOCUMENT_THEME_NAME, textPx: CHART_PRINT_TEXT_PX, style: LIGHT_CHART_STYLE },
+    { name: CHART_PRINT_THEME_NAME, textPx: CHART_PRINT_TEXT_PX, style: JOURNAL_CHART_STYLE },
+    { name: CHART_SLIDE_THEME_NAME, textPx: CHART_SLIDE_TEXT_PX, style: JOURNAL_CHART_STYLE },
+];

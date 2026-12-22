@@ -22,6 +22,7 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
+import { z } from "zod";
 
 import { normalizeCitationKey } from "../contracts/report-reference.js";
 import { readRunMethods } from "../execution/run-methods.js";
@@ -32,9 +33,11 @@ import { parseUnknownRecord, UnknownRecordSchema } from "../lib/unknown-containe
 import { nullProtoRecord } from "../lib/null-proto.js";
 import { queryAnalysisArtifacts } from "../state/artifacts.js";
 import type { Querier } from "../state/db.js";
+import { loadPlan } from "../state/plans.js";
 import { queryRunsByAnalysis } from "../state/runs.js";
+import type { CortexRunRow } from "../state/schema.js";
 import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
-import type { ArtifactSnapshot, CitationRecord, ReportSnapshot } from "./reference-resolver.js";
+import type { ArtifactSnapshot, CitationRecord, ReportSnapshot, StepNames } from "./reference-resolver.js";
 
 /**
  * The reason that the pin gave no snapshot. The ledger read and the run listing are the two operations
@@ -199,6 +202,7 @@ async function collectCitations(
     pool: Querier,
     resolveWorkspaceRoot: ResolveWorkspaceRoot,
     analysisId: string,
+    runs: readonly CortexRunRow[],
 ): Promise<Result<CollectedCitations, PinSnapshotError>> {
     let root: string;
     try {
@@ -211,37 +215,59 @@ async function collectCitations(
 
     const keys = new Set<string>();
     const records = new Map<string, CitationRecord>();
-    for (let offset = 0; ; offset += RUN_PAGE_SIZE) {
-        const page = await queryRunsByAnalysis(pool, analysisId, { limit: RUN_PAGE_SIZE, offset });
-        if (page.isErr()) {
-            return err({ kind: "run-listing-failed", cause: page.error.cause });
+    for (const run of runs) {
+        const text = await readSynthesisText({ workspaceRoot: root, runId: run.runId });
+        const entries = text === undefined ? [] : citationsOf(text);
+        const methods = await readRunMethods({ pool, analysisId, runId: run.runId, planId: run.planId });
+        if (methods.isErr()) {
+            return err({ kind: "plan-read-failed", cause: methods.error.cause });
         }
-        for (const run of page.value) {
-            const text = await readSynthesisText({ workspaceRoot: root, runId: run.runId });
-            const entries = text === undefined ? [] : citationsOf(text);
-            const methods = await readRunMethods({ pool, analysisId, runId: run.runId, planId: run.planId });
-            if (methods.isErr()) {
-                return err({ kind: "plan-read-failed", cause: methods.error.cause });
-            }
-            for (const { sources } of methods.value) {
-                for (const source of sources) {
-                    const key = citationKeyOfSource(source);
-                    if (key !== undefined) {
-                        entries.push({ key, record: { citation: source.year === undefined ? source.title : `${source.title} (${source.year})` } });
-                    }
-                }
-            }
-            for (const entry of entries) {
-                keys.add(entry.key);
-                if (entry.record !== undefined && !records.has(entry.key)) {
-                    records.set(entry.key, entry.record);
+        for (const { sources } of methods.value) {
+            for (const source of sources) {
+                const key = citationKeyOfSource(source);
+                if (key !== undefined) {
+                    entries.push({ key, record: { citation: source.year === undefined ? source.title : `${source.title} (${source.year})` } });
                 }
             }
         }
-        if (page.value.length < RUN_PAGE_SIZE) {
-            return ok({ keys: [...keys].sort(), records });
+        for (const entry of entries) {
+            keys.add(entry.key);
+            if (entry.record !== undefined && !records.has(entry.key)) {
+                records.set(entry.key, entry.record);
+            }
         }
     }
+    return ok({ keys: [...keys].sort(), records });
+}
+
+/** Each run of one analysis. */
+async function listRuns(pool: Querier, analysisId: string): Promise<Result<CortexRunRow[], PinSnapshotError>> {
+    const runs: CortexRunRow[] = [];
+    for (;;) {
+        const page = await queryRunsByAnalysis(pool, analysisId, { limit: RUN_PAGE_SIZE, offset: runs.length });
+        if (page.isErr()) return err({ kind: "run-listing-failed", cause: page.error.cause });
+        runs.push(...page.value);
+        if (page.value.length < RUN_PAGE_SIZE) return ok(runs);
+    }
+}
+
+/** The names of a stored plan. An older schema can have written the plan, thus a step with no name drops out and the rest stays. */
+const PlanStepNamesSchema = z.looseObject({
+    steps: z.array(z.looseObject({ id: z.string(), name: z.string() }).nullable().catch(null)).catch([]),
+});
+
+/** The name of each step of each run of one analysis, from the plan of the run. */
+async function collectStepNames(pool: Querier, analysisId: string, runs: readonly CortexRunRow[]): Promise<Result<StepNames, PinSnapshotError>> {
+    const names = nullProtoRecord<Record<string, string>>();
+    for (const { runId, planId } of runs) {
+        if (planId === null) continue;
+        const plan = await loadPlan(pool, planId, { analysisId });
+        if (plan.isErr()) return err({ kind: "plan-read-failed", cause: plan.error.cause });
+        const parsed = PlanStepNamesSchema.safeParse(plan.value);
+        const steps = (parsed.data?.steps ?? []).filter((step) => step !== null);
+        if (steps.length > 0) names[runId] = Object.fromEntries(steps.map(({ id, name }) => [id, name]));
+    }
+    return ok(names);
 }
 
 /**
@@ -264,16 +290,25 @@ export async function pinReportSnapshot(
         artifacts[row.path] = { hash: row.hash, fileType: row.fileType };
     }
 
+    const runs = await listRuns(pool, analysisId);
+    if (runs.isErr()) return err(runs.error);
+    const steps = await collectStepNames(pool, analysisId, runs.value);
+    if (steps.isErr()) return err(steps.error);
+    // A pin that found no name stores no map, the same as the citation records below.
+    const stepNames = Object.keys(steps.value).length === 0 ? {} : { stepNames: steps.value };
+
     // A citation reference resolves against this list: the resolver refuses a key that the list does not
     // hold. Thus the pin must state which external ids the analysis engaged, and a session with an empty
     // list can bind no citation block.
     if (options.resolveWorkspaceRoot === undefined) {
-        return ok({ artifacts, citations: [] });
+        return ok({ artifacts, citations: [], ...stepNames });
     }
-    const citations = await collectCitations(pool, options.resolveWorkspaceRoot, analysisId);
+    const citations = await collectCitations(pool, options.resolveWorkspaceRoot, analysisId, runs.value);
     // A collection that recorded nothing stores no map. Thus the snapshot of an analysis whose synthesis
     // carries no citation text reads the same as a pin that predates the map.
     return citations.map(({ keys, records }) =>
-        records.size === 0 ? { artifacts, citations: keys } : { artifacts, citations: keys, citationRecords: Object.fromEntries(records) },
+        records.size === 0
+            ? { artifacts, citations: keys, ...stepNames }
+            : { artifacts, citations: keys, citationRecords: Object.fromEntries(records), ...stepNames },
     );
 }

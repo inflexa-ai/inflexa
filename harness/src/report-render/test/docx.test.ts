@@ -1,9 +1,14 @@
 import { describe, expect, it } from "bun:test";
+import { readFileSync } from "node:fs";
 import { strFromU8, unzipSync } from "fflate";
+import { parseHTML } from "linkedom";
 
 import type { Block } from "../../contracts/report-blocks.js";
 import type { ReportView } from "../../contracts/report-view.js";
+import { resolveReportAssetFromInstallation } from "../asset-lookup.js";
+import { DOCUMENT_FONT_ASSETS } from "../assets.js";
 import { buildReportView } from "../build-view.js";
+import { writeDocx } from "../docx.js";
 import { createReportFiles } from "../export-files.js";
 import { FIXTURE_DOCUMENT, FIXTURE_VALUES, readFixtureFigure } from "../fixture.js";
 
@@ -47,6 +52,28 @@ describe("the Word file of a report", () => {
         expect(document.split("<w:drawing>").length - 1).toBe(2);
     });
 
+    it("shows the figure numbers, the linked reference numbers, and the chain of each source, in the embedded font of the page", async () => {
+        const parts = await partsOf(await fixtureView());
+        const document = textOfPart(parts, "word/document.xml");
+        expect(document).toContain("Figure 1. Gene set enrichment over");
+        expect(document).toContain("Figure 2. Volcano plot of the");
+        const named = (element: string): Set<string | null> =>
+            new Set([...parseHTML(document).document.querySelectorAll(element)].map((node) => node.getAttribute("w:anchor") ?? node.getAttribute("w:name")));
+        expect(named("w\\:hyperlink").size).toBeGreaterThan(3);
+        expect(named("w\\:hyperlink")).toEqual(named("w\\:bookmarkStart"));
+        expect(document).toContain("runs/");
+        expect(textOfPart(parts, "word/styles.xml")).toContain('<w:rFonts w:ascii="Inter"');
+
+        // A reader takes the mask off the first 32 bytes with the key of the font table.
+        const fontKey = parseHTML(textOfPart(parts, "word/fontTable.xml")).document.querySelector("w\\:embedRegular")?.getAttribute("w:fontKey") ?? "";
+        const key = Buffer.from(fontKey.slice(1, -1).replaceAll("-", ""), "hex").reverse();
+        expect(key).toHaveLength(16);
+        const font = Buffer.from(parts["word/fonts/font1.odttf"] ?? []);
+        for (let index = 0; index < 32; index += 1) font[index] = (font[index] ?? 0) ^ (key[index % 16] ?? 0);
+        const source = readFileSync(resolveReportAssetFromInstallation(DOCUMENT_FONT_ASSETS.regular.specifier));
+        expect(font.equals(source)).toBe(true);
+    });
+
     it("gives the same bytes for two writes of one view", async () => {
         const view = await fixtureView();
         const first = (await files.docx(view))._unsafeUnwrap();
@@ -76,6 +103,26 @@ describe("the Word file of a report", () => {
         // 6 by 4 CSS pixels at 9,525 EMU for each pixel.
         expect(document.split('<wp:extent cx="57150" cy="38100"/>').length - 1).toBe(3);
         expect(document.split("This image has a format that Word does not show.").length - 1).toBe(1);
+    });
+
+    it("fits a tall image on one page, and keeps its ratio", () => {
+        const [figure] = [{ kind: "figure", id: "f", binding: { kind: "artifact-file", run: "r1", path: "f.png", hash: "sha256:aa" } }] as const;
+        const view: ReportView = {
+            version: 1,
+            document: { title: "Tall", sections: [{ kind: "section", id: "s", title: "S", blocks: [figure] }] },
+            values: {},
+            citations: {},
+            sources: [],
+            markers: {},
+        };
+        const image = { mediaType: "image/png", bytes: new Uint8Array(1), widthPx: 500, heightPx: 2000 };
+        const none = new Uint8Array(32);
+        const document = strFromU8(unzipSync(writeDocx(view, new Map([["f", image]]), { regular: none, bold: none }))["word/document.xml"] ?? none);
+        const extent = parseHTML(document).document.querySelector("wp\\:extent");
+        const [cx, cy] = ["cx", "cy"].map((side) => Number(extent?.getAttribute(side)) / 9525);
+        // A4 less the two margins is 265 mm, which is 1,001 px.
+        expect(cy).toBeLessThan(950);
+        expect((cy ?? 0) / (cx ?? 1)).toBeCloseTo(4, 1);
     });
 
     it("drops the characters that XML refuses, and escapes the markup of a text", async () => {

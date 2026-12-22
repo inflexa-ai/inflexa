@@ -74,13 +74,21 @@ export const ReportViewValueSchema = z.discriminatedUnion("type", [
 /** The script that made a derived table, and the pinned files that it read. */
 const ReportViewDerivationSchema = z.strictObject({
     script: z.string(),
+    scriptName: z
+        .string()
+        .optional()
+        .describe("One short line that says what the script does, for example 'Top 20 genes by padj'. Its author can leave it out."),
     scriptHash: z.string(),
     sources: z.array(z.strictObject({ path: z.string(), hash: z.string() })),
 });
 
-/** One entry of the reference list. `derivation` is present when a script of the session made the referenced table. */
+/**
+ * One entry of the reference list. `derivation` is present when a script of the session made the referenced table. `step` is
+ * the step of the run that made the referenced file, and it is absent where the pinned evidence holds no name for that step.
+ */
 const ReportViewSourceSchema = z.strictObject({
     reference: ReferenceSchema,
+    step: z.strictObject({ id: z.string(), name: z.string() }).optional(),
     derivation: ReportViewDerivationSchema.optional(),
 });
 

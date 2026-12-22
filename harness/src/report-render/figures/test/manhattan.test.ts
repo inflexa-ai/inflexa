@@ -9,6 +9,7 @@ import { describe, expect, it } from "bun:test";
 
 import type { ChartBlock } from "../../../contracts/report-blocks.js";
 import { drawableOption, GENOME_POSITION_FORMATTER } from "../../chart-draw.js";
+import { LIGHT_CHART_STYLE } from "../../design.js";
 import { deriveChartOption, type ChartOpts, type ChartRow, type EchartOption } from "../../chart.js";
 import { exportOption } from "../../chart-renderers.js";
 import { BELOW_RESOLUTION_SYMBOL, POINT_NAMES } from "../dense.js";
@@ -411,7 +412,7 @@ describe("the Manhattan text at each size", () => {
 describe("the axis of a Manhattan plot", () => {
     it("reads a position as the chromosome and the megabases from its start, once a client binds the option", () => {
         const option = derive();
-        const axis = optionAt(drawableOption(option), "xAxis");
+        const axis = optionAt(drawableOption(option, LIGHT_CHART_STYLE), "xAxis");
         const { formatter } = optionAt(axis, "axisLabel");
         if (typeof formatter !== "function") throw new Error("the formatter is not bound");
         const labels: unknown[] = [200e6, 300e6, 400e6, 500e6].map((position): unknown => Reflect.apply(formatter, undefined, [position]));

@@ -163,6 +163,11 @@ describe("the script tools of a report session", () => {
         expect(notices).toEqual([]);
     });
 
+    test("the record keeps the description of the call as the name of the script", async () => {
+        (await createRunScriptTool(tools()).execute({ description: "Counts by group", code: derive }, ctx()))._unsafeUnwrap();
+        expect(records.map(({ scriptName }) => scriptName)).toEqual(["Counts by group"]);
+    });
+
     test("a name that the session holds is refused for a different call", async () => {
         await run(derive);
 

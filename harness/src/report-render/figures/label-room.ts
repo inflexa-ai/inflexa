@@ -210,8 +210,8 @@ export function textWidthPx(text: string, textPx: number): number {
     return text.length * CHARACTER_SHARE * textPx;
 }
 
-/** The frame of the page: the plot inside the 900 by 400 pixel chart body of a window 1280 pixels wide. */
-export const PAGE_PLOT_FRAME: NameFrame = { widthPx: 760, heightPx: 285, textPx: CHART_PAGE_TEXT_PX };
+/** The frame of the page: the plot inside the 600 by 400 pixel chart body. */
+export const PAGE_PLOT_FRAME: NameFrame = { widthPx: 460, heightPx: 285, textPx: CHART_PAGE_TEXT_PX };
 
 /** The frame of the single-column export: the plot inside the 336 by 253 pixel chart, and the 7 pt text. */
 export const COLUMN_PLOT_FRAME: NameFrame = { widthPx: 260, heightPx: 160, textPx: CHART_EXPORT_SIZES.single.textPx };
