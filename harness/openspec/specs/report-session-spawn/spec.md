@@ -63,72 +63,6 @@ The operation MUST give the report sessions of one analysis. It narrows the thre
 - **WHEN** an analysis holds two conversations and one report session, and the caller lists the report sessions
 - **THEN** the listing holds the one report session
 
-### Requirement: One eyes rule serves the spawn and the tool that runs it
-The harness MUST hold one rule that decides whether a composition gives a route to a look. The spawn MUST read that rule, and the start tool MUST read the same rule. The tool MUST NOT hold a second rule of its own. Thus a route that opens the gate of the spawn opens the gate of the tool.
-
-The tool reads the rule for one reason. Its advice costs two database reads, and a closed gate must skip them. The gate of the tool is an optimization, and the refusal itself stays with the spawn.
-
-The tool MUST read the rule over the values that it gives to its own spawn. Thus the gate of the tool answers for the very operation that would refuse.
-
-The obligation binds the composition that the harness assembles. An embedder that builds the tool by hand owns the consistency of the values that it binds.
-
-The assembly MUST resolve the eyes one time. That one answer MUST reach the agent that looks at a page, and it MUST reach the tool that starts the session.
-
-#### Scenario: A bound seam opens the gate of the tool
-- **WHEN** the composition binds the eyes seam, it names no browser endpoint, and the agent calls the tool
-- **THEN** the tool starts the session, and the thread listing holds the child
-
-#### Scenario: A composition with no route refuses at the tool
-- **WHEN** the composition binds no eyes seam, no capture seam, and no browser endpoint
-- **THEN** the tool gives the `no_browser` arm, and it runs no advice read
-
-#### Scenario: One resolved answer serves both consumers
-- **WHEN** the harness builds the agent that looks at a page and the tool that starts a session over one resolved answer
-- **THEN** the agent looks through the browser of that answer, and the tool starts a session with no configured endpoint
-
-### Requirement: The spawn refuses a composition with no eyes
-The spawn MUST refuse when the composition gives no eyes. No eyes means: no capture seam, no eyes seam, and no configured browser endpoint. The refusal is typed data with the reason `no_browser`, and no thread is written. A report session records a version only after a look at the rendered page. Thus a session under a composition with no eyes is a dead end, and the refusal at the spawn is the honest answer.
-
-An eyes seam alone MUST satisfy the gate. A capture seam alone MUST satisfy the gate. A configured browser endpoint alone MUST satisfy the gate.
-
-#### Scenario: A composition with no eyes refuses
-
-- **WHEN** the caller spawns under a composition with no capture seam, no eyes seam, and no browser endpoint
-- **THEN** the spawn refuses with `no_browser`, and no thread is written
-
-#### Scenario: An eyes seam satisfies the gate
-
-- **WHEN** the composition binds an eyes seam and no browser endpoint
-- **THEN** the spawn does not refuse for the eyes
-
-### Requirement: The conversation agent starts a report session through one tool
-
-The conversation agent MUST offer the tool `start_report_session`. The tool MUST run the spawn operation with the thread id of the call scope as the parent. The tool MUST NOT accept a parent id as input.
-
-The input MUST carry the structured brief: the title, the objective, the audience, the findings, the exclusions, and the open questions, as the brief contract gives them. The brief holds intent only, and no item names a path, a dataset, or a format. The findings MUST be the findings that the person named, in order of strength, and they MUST be empty when the person named none. The input MUST also carry the optional override of the thin-delta advice.
-
-A call whose scope carries no thread id MUST refuse as typed data in the ok channel. A spawn refusal MUST pass through as typed data, and the arm names the reason. The `no_browser` arm MUST carry the detail of the spawn, thus the agent can tell the user that the deployment has no eyes. A store fault MUST return as typed data with a short detail. A success MUST return the thread id and the title of the child. The tool MUST NOT throw for a degraded condition.
-
-#### Scenario: The tool starts a session
-
-- **WHEN** the agent calls `start_report_session` with a brief, on a live conversation that holds turns
-- **THEN** the result carries the thread id and the title of the brief, and the thread listing holds the child
-
-#### Scenario: A scope without a thread id refuses
-
-- **WHEN** the tool runs with a scope that carries no thread id
-- **THEN** the result is typed data that names the missing thread id, and no thread is written
-
-#### Scenario: A composition without eyes refuses
-
-- **WHEN** the composition gives no browser and no capture seam, and the agent calls the tool
-- **THEN** the result carries the `no_browser` arm with its detail, and no thread is written
-
-#### Scenario: A spawn refusal passes through
-
-- **WHEN** the agent calls the tool from a report thread
-- **THEN** the result carries the `parent_not_a_conversation` arm, and no thread is written
-
 ### Requirement: The spawn seeds the child context at the anchor
 
 The spawn MUST compose one context message and append it to the child transcript. The message MUST hold the seed text of the brief, as the brief contract formats it, and then a copy of the working-memory render at the moment of the spawn. A later change to the working memory MUST NOT change the seed, because the transcript is append-only.
@@ -264,3 +198,26 @@ The spawn MUST set the child title to the title of the brief. The title MUST hol
 #### Scenario: A second report session takes its own brief title
 - **WHEN** the caller spawns again from the same parent with the brief title "Committee one-pager"
 - **THEN** the child title is "Committee one-pager"
+
+### Requirement: One tool of the conversation agent starts a report session
+
+The conversation agent MUST offer the tool `start_report_session`. The tool MUST run the spawn operation with the thread id of the call scope as the parent. The tool MUST NOT accept a parent id as input.
+
+The input MUST carry the structured brief: the title, the objective, the audience, the findings, the exclusions, and the open questions, as the brief contract gives them. The brief holds intent only, and no item names a path, a dataset, or a format. The findings MUST be the findings that the person named, in order of strength, and they MUST be empty when the person named none. The input MUST also carry the optional override of the thin-delta advice.
+
+A call whose scope carries no thread id MUST refuse as typed data in the ok channel. A spawn refusal MUST pass through as typed data, and the arm names the reason. A store fault MUST return as typed data with a short detail. A success MUST return the thread id and the title of the child. The tool MUST NOT throw for a degraded condition.
+
+#### Scenario: The tool starts a session
+
+- **WHEN** the agent calls `start_report_session` with a brief, on a live conversation that holds turns
+- **THEN** the result carries the thread id and the title of the brief, and the thread listing holds the child
+
+#### Scenario: A scope without a thread id refuses
+
+- **WHEN** the tool runs with a scope that carries no thread id
+- **THEN** the result is typed data that names the missing thread id, and no thread is written
+
+#### Scenario: A spawn refusal passes through
+
+- **WHEN** the agent calls the tool from a report thread
+- **THEN** the result carries the `parent_not_a_conversation` arm, and no thread is written

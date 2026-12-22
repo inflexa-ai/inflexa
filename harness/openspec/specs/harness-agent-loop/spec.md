@@ -200,7 +200,7 @@ A tool result can carry an ordered list of pictures beside its data. When the pr
 #### Scenario: A provider without pictures in tool results
 
 - **GIVEN** an OpenAI-compatible provider that carries no picture in a tool result
-- **WHEN** `examine_page` returns two pictures
+- **WHEN** a tool returns two pictures
 - **THEN** the model gets the text only, and one warn gives the count 2
 
 ### Requirement: A long tool result is cut to an excerpt

@@ -2,6 +2,7 @@
 
 ## Purpose
 How a user moves between an analysis conversation and the report sessions that it spawned. It covers the remappable keybind pair, the report picker of the palette, the entry in the transcript, and each dead-direction notice. The code lives across the keymap, the chat shell, the command registry, two hooks, and two components.
+
 ## Requirements
 
 ### Requirement: A remappable keybind pair moves between a conversation and its report children
@@ -179,46 +180,75 @@ The listing MUST read again when the part arrives on the live stream, thus the e
 - **WHEN** a report child of the open conversation is archived
 - **THEN** the transcript shows no entry for that child, and each other child keeps its entry
 
-### Requirement: The palette opens the page of the open report session
+### Requirement: The palette opens the HTML file of the open report session
 
 The palette MUST offer the command `session.open-report-page`, with the title "Open report page", in the Session category. The command MUST be offered only when an analysis is open and the boot state is ready. A dispatch by id under any other state MUST raise a notice, because a leader chord bypasses the offer predicate.
 
 The flow MUST read the open thread first. When that read fails, the flow MUST raise a notice and open nothing. When the open thread is not a report child, the flow MUST raise a notice that names the reason, and it MUST open nothing. A conversation, and a thread with no row, are not report children.
 
-For a report child, the flow MUST ask the server for the access of the page of that thread (`POST {A}/report-sessions/{threadId}/access`). Then it MUST open the URL of the answer in the default browser. Each open asks for a new grant. Thus a page that the person opens again after an older URL expired still loads. The flow MUST NOT open the page file.
+For a report child, the flow MUST ask the server to export the report as HTML (`POST {A}/report-sessions/{threadId}/export`). The request MUST carry `draft` and `preview`, thus the file is a private copy of the last finished draft. Then it MUST open the file of the answer in its default application. Each open exports again.
 
 When the open analysis or the open thread changed across the reads, the flow MUST open nothing.
 
 The outcomes MUST each give a notice:
 
-- A 404 `not_found` answer MUST give a notice that the session has no page yet.
+- A 404 `not_found` answer MUST give a notice that the report has no finished draft yet.
 - Each other failure of the request MUST give a warning that describes the failure.
-- An opener that fails MUST give a warning that carries the URL, thus the person can open it manually.
-- An open that succeeds MUST give a notice that the page opened in the browser.
+- An opener that fails MUST give a warning that carries the path, thus the person can open it manually.
+- An open that succeeds MUST give a notice that the page opened. When the draft changed after its last finished form, the notice MUST say so.
 
-#### Scenario: A report session opens its page in the browser
+#### Scenario: A report session opens its HTML file
 
-- **GIVEN** an open report session whose preview rendered a page
+- **GIVEN** an open report session whose draft a preview finished
 - **WHEN** the user runs "Open report page"
-- **THEN** the TUI opens the URL of the page on the local server in the default browser, and no file path
+- **THEN** the server writes the HTML file, and the TUI opens the path of that file
 
-#### Scenario: A conversation has no page
+#### Scenario: An edit runs
+
+- **GIVEN** an open report session whose draft changed after the last preview
+- **WHEN** the user runs "Open report page"
+- **THEN** the last finished form opens, and the notice says that the agent changed the report after it
+
+#### Scenario: A conversation has no report file
 
 - **WHEN** the open thread is a conversation and the user runs "Open report page"
 - **THEN** a notice names the reason, and nothing opens
 
-#### Scenario: A session with no page yet
+#### Scenario: A session with no finished draft
 
-- **GIVEN** an open report session whose folder holds no page
+- **GIVEN** an open report session whose draft never finished
 - **WHEN** the user runs "Open report page"
-- **THEN** a notice says that the session has no page yet, and nothing opens
+- **THEN** a notice says that the report has no finished draft yet, and nothing opens
 
-#### Scenario: The opener fails
+#### Scenario: The opener of the file fails
 
-- **WHEN** the server gives the URL and the opener of the operating system fails
-- **THEN** a warning carries the URL
+- **WHEN** the server gives the path and the opener of the operating system fails
+- **THEN** a warning carries the path
 
-#### Scenario: A dispatch before the runtime is ready
+#### Scenario: The command runs before the runtime is ready
 
 - **WHEN** the command runs by id and the boot state is not ready
 - **THEN** a notice names the state, and nothing opens
+
+### Requirement: A command exports a report
+
+`inflexa report export <analysis>` MUST write the recorded version of a report through the export route of the server, and print the path of the file. With `--draft`, it MUST write the last finished draft instead. `--format` MUST take `html`, which is the default, or `docx`. `--output` MUST name the file, relative to the working folder of the command. With no `--output`, the file goes into the folder of the report session in the workspace. `--report` MUST name the report session.
+
+With no `--report`, the command MUST export the one report of the analysis. When the analysis has more than one report, the command MUST list the id and the title of each and export none, because a guess exports the wrong report. When the draft changed after its last finished form, the command MUST say so.
+
+The agent policy of the command MUST be `approval`, because the command writes a file.
+
+#### Scenario: The one report of an analysis
+
+- **WHEN** the user runs `inflexa report export liver`, and the analysis has one report
+- **THEN** the HTML file lands in the folder of the report session, and the command prints its path
+
+#### Scenario: A Word file at a path of the user
+
+- **WHEN** the user runs `inflexa report export liver --format docx --output for-pi.docx`
+- **THEN** the Word file lands at that path in the working folder
+
+#### Scenario: More than one report
+
+- **WHEN** the analysis has two reports, and the user gives no `--report`
+- **THEN** the command prints the id and the title of each and exits with 1, and no file is written

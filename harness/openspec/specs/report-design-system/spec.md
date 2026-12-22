@@ -58,17 +58,6 @@ A data card MUST hold square corners with the corner accents. The theme MUST sta
 - **WHEN** the caller renders a chart block
 - **THEN** its card carries the corner accents and no border radius
 
-### Requirement: The print form and the reduced motion
-The style sheet MUST hold a print block that hides each texture, shows each fade-in element, and turns the footer light. The style sheet MUST collapse each animation duration under `prefers-reduced-motion: reduce`.
-
-#### Scenario: The print block is present
-- **WHEN** the caller renders any valid document
-- **THEN** the style sheet holds a `@media print` block that hides the textures and shows each fade-in element
-
-#### Scenario: The reduced-motion block is present
-- **WHEN** the caller renders any valid document
-- **THEN** the style sheet holds a `prefers-reduced-motion` block that collapses the durations
-
 ### Requirement: The design evolves through the design source
 The design MUST live in the renderer source: the design sheet module and the views. The repository MUST hold one fixture document that covers every block kind, with the publication look. The fixture MUST hold one chart for the coverage of the chart block. The chart forms MUST live in the figure gallery, and never in the fixture. A package script MUST render the fixture to a file and print the path, thus a person examines a design edit directly.
 
@@ -91,19 +80,8 @@ The block grammar MUST name content and its grounding, and it MUST NOT name pres
 - **WHEN** a report needs a donut form in place of a pie form
 - **THEN** the change lands in the renderer, and the block grammar does not change
 
-### Requirement: The lineage popover is a component of the design system
-The popover MUST take each color, each space value, and each type value from the design tokens. The control is one inline stroke SVG on the 16px grid, drawn in the view, muted at rest and primary on hover. The rail marks the pinned artifact with the primary tint, a raw input with the terminal tint, and a producer row with the mono type. The design fixture MUST cover the popover control on a grounded block. Each new CSS class of the popover MUST have an emitting view.
-
-#### Scenario: The fixture covers the popover
-- **WHEN** the design fixture renders
-- **THEN** one grounded block shows the branch-glyph control, with a document asset that gives it a chain
-
-#### Scenario: No orphan class
-- **WHEN** the design sheet gains a popover class
-- **THEN** a view emits that class in the rendered page
-
 ### Requirement: The chart theme is a publication figure
-The chart theme MUST render each chart as a journal figure on the page and in the export. The left axis line and the bottom axis line are strong and dark. There is no top axis line, no right axis line, and no grid line. The legend carries no frame, and the tooltip stays for the page. The chart text renders in the journal sans stack (Helvetica, Arial, then a generic sans-serif), in a near-black color. The palette is colorblind-safe, and no two hues differ by a red-green difference alone. The first hue is the focus color. The muted color serves the null category and each category outside a focus.
+The chart theme MUST render each chart as a journal figure on the page and in the export. The left axis line and the bottom axis line are strong and dark. There is no top axis line, no right axis line, and no grid line. The legend carries no frame. The chart text renders in the journal sans stack (Helvetica, Arial, then a generic sans-serif), in a near-black color. The palette is colorblind-safe, and no two hues differ by a red-green difference alone. The first hue is the focus color. The muted color serves the null category and each category outside a focus.
 
 Each bar item MUST carry a value label when the chart holds twelve items or fewer, as the `report-render` rule states. A bar that carries an interval carries no value label, because the whisker stands where the label would stand. The label text is the shown form of the number helper, as a static per-item string. Thus the label reads as the card beside it reads, and the plotted value stays the cell.
 
@@ -291,3 +269,10 @@ The renderer MUST give each block kind its identity component:
 #### Scenario: The table carries the enhancer controls
 - **WHEN** the caller renders a table block
 - **THEN** the card holds the sort headers and the filter input, in the identity styles of the design source
+
+### Requirement: The print form
+The style sheet MUST hold a print block that hides each texture and the navigation, turns the footer light, repeats the header row of a table, and keeps a chart and a figure with its caption on one page. The style sheet MUST hold no animation, because the file is static.
+
+#### Scenario: The print block is present
+- **WHEN** the caller renders any valid document
+- **THEN** the style sheet holds a `@media print` block that hides the textures and the navigation
