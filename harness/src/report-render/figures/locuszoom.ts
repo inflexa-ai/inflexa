@@ -7,7 +7,7 @@
  * - The lead variant is the row with the largest transformed p. It draws as a purple diamond with its name on
  *   top. A tie keeps the row at the smaller position, then the first row.
  * - The recombination rate draws as a blue line on a right axis in cM/Mb, from the rows in position order.
- * - A guide line marks the genome-wide significance at 5 × 10⁻⁸. Its name sits over the line at the first free
+ * - A guide line marks the genome-wide significance at 5e-8. Its name sits over the line at the first free
  *   spot from the left end, where no variant and no stretch of the recombination line meets the name.
  * - The x axis reads in megabases, with round ticks, and it ends at the first and the last position of the rows.
  * - The genes of the track draw under the plot, each one as a line with its name under it. The lane of a gene
@@ -30,7 +30,7 @@ import { declaredForColumn } from "../../contracts/report-reference.js";
 import { MANHATTAN_P_THRESHOLD } from "../chart-presets.js";
 import type { ChartRow, EchartOption } from "../chart.js";
 import { CHART_BODY_MAX_PX, CHART_BODY_PX, CHART_EXPORT_SIZES, CHART_INK, exportSizeFor } from "../design.js";
-import { formatNumberCell, typographicExponent } from "../number-format.js";
+import { pGuideText } from "../number-format.js";
 import type { RenderProblem } from "../types.js";
 import { categoryName, chartProblem, columnPresent, firstFreeLanes, toNumber, transformColumn, valueAxis, valueAxisTitle, withFigureBody } from "./common.js";
 import {
@@ -296,7 +296,7 @@ function deriveLocusZoom(block: ChartBlock, rows: readonly ChartRow[], context: 
         ...(missing.length > 0 ? [missingSeries(missing)] : []),
         ...(zeroRows.length > 0 ? [zeroSeries(zeroRows.map((index) => ({ ...item(index, zeroY), itemStyle: { color: binColor(r2s[index] ?? null) } })))] : []),
         tickSeries(window),
-        guideSeries(guideText(MANHATTAN_P_THRESHOLD), line, { ys, xs, rated, top, rateTop, window, layout }),
+        guideSeries(pGuideText(MANHATTAN_P_THRESHOLD), line, { ys, xs, rated, top, rateTop, window, layout }),
         ...(lead !== undefined ? [leadSeries(item(lead, ys[lead] ?? 0))] : []),
         ...(genes.value !== undefined ? [geneSeries(genes.value, rate !== undefined ? 2 : 1)] : []),
     ];
@@ -381,11 +381,6 @@ function leadRow(xs: readonly (number | null)[], finite: readonly (number | null
         }
     }
     return lead;
-}
-
-/** The text of a guide p-value: the p in the scientific form of the number helper, as a power of ten. */
-function guideText(value: number): string {
-    return `p ${typographicExponent(formatNumberCell(value, "scientific").text)}`;
 }
 
 /** The pairs of the position and the recombination rate of each row with both, in position order. */

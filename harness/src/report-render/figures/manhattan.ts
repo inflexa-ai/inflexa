@@ -38,7 +38,7 @@ import { isUnknownArray } from "../../lib/unknown-array.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import type { Cell, ChartRow, EchartOption } from "../chart.js";
 import { CHART_INK, CHART_PALETTE, MUTED_CHART_COLOR } from "../design.js";
-import { formatNumberCell, typographicExponent } from "../number-format.js";
+import { pGuideText } from "../number-format.js";
 import { isAllDigits } from "../../lib/text.js";
 import type { RenderProblem } from "../types.js";
 import { categoryName, transformColumn } from "./common.js";
@@ -290,11 +290,6 @@ function guideOverLine(markLine: EchartOption, line: number): EchartOption {
     };
 }
 
-/** The text of a guide p-value: the p in the scientific form of the number helper, as a power of ten. */
-function guideText(p: number): string {
-    return `p ${typographicExponent(formatNumberCell(p, "scientific").text)}`;
-}
-
 function deriveManhattan(block: ChartBlock, rows: readonly ChartRow[], context: FigureContext): Result<EchartOption, RenderProblem> {
     const encoding = block.encoding ?? {};
     const x = demandedChannel(context.blockId, "manhattan", encoding, "x");
@@ -331,7 +326,7 @@ function deriveManhattan(block: ChartBlock, rows: readonly ChartRow[], context: 
             },
         ],
         annotations: [
-            { kind: "reference-line", axis: "y", value: line, label: guideText(MANHATTAN_P_THRESHOLD) },
+            { kind: "reference-line", axis: "y", value: line, label: pGuideText(MANHATTAN_P_THRESHOLD) },
             // The two lines lie a few pixels apart, thus a second label would cover the first one.
             { kind: "reference-line", axis: "y", value: suggestive },
         ],
@@ -360,7 +355,7 @@ function deriveManhattan(block: ChartBlock, rows: readonly ChartRow[], context: 
         if (span === undefined) return [];
         const tried = leadsThatFit(names, frame);
         const placed = placeLeaderNames(tried, { xs, ys, pointPx: DENSE_NULL_SYMBOL_PX }, { x: span, y: { min: 0, max: top } }, LEAD_NAME_SIDES, top, frame, [
-            guideLabelBox(line, span, top, guideText(MANHATTAN_P_THRESHOLD), frame),
+            guideLabelBox(line, span, top, pGuideText(MANHATTAN_P_THRESHOLD), frame),
         ]);
         return [chromosomeNames(printedNames(found, span, frame)), ...pointNameSeries(tried, placed)];
     });

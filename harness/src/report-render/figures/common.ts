@@ -43,7 +43,7 @@ import {
     SEQUENTIAL_RAMP,
     SIZE_CHANNEL_RANGE_PX,
 } from "../design.js";
-import { formatNumberCell, selectNumberKind, typographicExponent } from "../number-format.js";
+import { formatNumberCell, selectNumberKind, chartNumberText } from "../number-format.js";
 import { STEM_RENDERER } from "../chart-renderers.js";
 import type { RenderProblem } from "../types.js";
 
@@ -493,16 +493,16 @@ export type FigureStatistic = {
 };
 
 /**
- * The shown text of one statistic, in the number format of its column, with the power of ten of a figure, and
+ * The shown text of one statistic, in the number format of its column and in the form of a figure, with
  * the unit of its reference after it.
  *
- * The kind follows the column of the locator, as a table cell does. Thus a p-value prints in the scientific
- * form, for example `1.3 × 10⁻³`, and a stored zero of a p-value prints the below-resolution form and never a
+ * The kind follows the column of the locator, as a table cell does. Thus a p-value prints
+ * as `0.0013` or as `4.3e-5`, and a stored zero of a p-value prints the below-resolution form and never a
  * bare zero. A percent sign joins its value, for example `27.5%`, and every other unit follows a space, for
  * example `426 days`.
  */
 export function statisticText(value: string | number, column: string, unit?: string): string {
-    const text = typographicExponent(formatNumberCell(value, selectNumberKind(column, value)).text);
+    const text = chartNumberText(formatNumberCell(value, selectNumberKind(column, value)).text);
     if (unit === undefined || unit.trim() === "") return text;
     return unit === "%" ? `${text}%` : `${text} ${unit}`;
 }
@@ -624,9 +624,9 @@ export function continuousScale(values: readonly number[]): ContinuousScale {
     return { min, max, ramp: SEQUENTIAL_RAMP };
 }
 
-/** The shown text of one end of a scale over one column, in the number format of that column, with the power of ten of a figure. */
+/** The shown text of one end of a scale over one column, in the number format of that column and in the form of a figure. */
 export function scaleEndText(end: number, column: string, meaning?: ColumnMeaning): string {
-    return typographicExponent(formatNumberCell(end, selectNumberKind(column, end, meaning)).text);
+    return chartNumberText(formatNumberCell(end, selectNumberKind(column, end, meaning)).text);
 }
 
 /**

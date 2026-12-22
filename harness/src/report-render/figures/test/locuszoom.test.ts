@@ -213,7 +213,7 @@ describe("the regional association plot", () => {
         expect(optionAt(right, "splitLine").show).toBe(false);
     });
 
-    it("marks the genome-wide line at 5 × 10⁻⁸, and ends the p axis at a round number past the lead", () => {
+    it("marks the genome-wide line at 5e-8, and ends the p axis at a round number past the lead", () => {
         const option = derive();
         const lines = seriesOf(option).flatMap((entry) => markLineData(entry));
         const found = lines.find((line) => !Array.isArray(line) && optionOf(line).yAxis !== undefined);
@@ -221,7 +221,7 @@ describe("the regional association plot", () => {
         expect(guide?.yAxis).toBe(-Math.log10(5e-8));
         // The line itself names nothing, and a series of its own places the name at a free spot.
         expect(guide?.label).toEqual({ show: false });
-        expect(firstDataItem(named(option, GUIDE_LABEL)).name).toBe("p 5 × 10⁻⁸");
+        expect(firstDataItem(named(option, GUIDE_LABEL)).name).toBe("p 5e-8");
         const left = firstAxis(option, "yAxis");
         expect(left.name).toBe("−log10(p)");
         expect(left.min).toBe(0);

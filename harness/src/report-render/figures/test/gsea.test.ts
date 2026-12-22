@@ -252,7 +252,7 @@ describe("the gsea figure", () => {
         if (text === undefined) throw new Error("the option holds no statistic text");
         const style = optionAt(text, "style");
         expect(style.text).toBe(`NES = ${statisticText(2.224448, "NES")}\nFDR = ${statisticText(0.00162, "fdr")}`);
-        expect(style.text).toBe("NES = 2.22\nFDR = 1.6 × 10⁻³");
+        expect(style.text).toBe("NES = 2.22\nFDR = 0.0016");
         expect(style.align).toBe("right");
         const topGrid = list(option, "grid")[0];
         if (topGrid === undefined) throw new Error("the option holds no top grid");

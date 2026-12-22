@@ -268,7 +268,7 @@ describe("the km figure", () => {
         const option = derive(kmBlock(ENCODING, { statistics: LOGRANK }), ROWS, { statistics: [{ label: "Log-rank p", value: 0.00131116452035549 }] });
         const [text, title] = optionArray(option, "graphic");
         if (text === undefined || title === undefined) throw new Error("the option holds fewer than two graphic elements");
-        expect([text.right, text.top, optionAt(text, "style").text]).toEqual(["7%", "12%", "Log-rank p = 1.3 × 10⁻³"]);
+        expect([text.right, text.top, optionAt(text, "style").text]).toEqual(["7%", "12%", "Log-rank p = 0.0013"]);
         expect(optionAt(title, "style").text).toBe("Number at risk");
     });
 

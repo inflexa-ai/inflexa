@@ -128,7 +128,7 @@ describe("the Manhattan figure", () => {
             .flatMap((entry) => markLineData(entry));
         expect(MANHATTAN_SUGGESTIVE_P).toBe(1e-5);
         expect(lines.map((line) => [optionOf(line).yAxis, optionAt(optionOf(line), "label").formatter])).toEqual([
-            [-Math.log10(5e-8), "p 5 × 10⁻⁸"],
+            [-Math.log10(5e-8), "p 5e-8"],
             [-Math.log10(1e-5), undefined],
         ]);
         // The label sits over the line at its right end, inside the plot and clear of the chromosome names
@@ -149,7 +149,7 @@ describe("the Manhattan figure", () => {
         // another on a narrower window.
         expect(names?.labelLayout).toEqual({ hideOverlap: true });
         const [x, y] = optionPair(lead.value);
-        const box = guideLabelBox(-Math.log10(5e-8), { min: 1082207, max: high }, asTop(option), "p 5 × 10⁻⁸", PAGE_PLOT_FRAME);
+        const box = guideLabelBox(-Math.log10(5e-8), { min: 1082207, max: high }, asTop(option), "p 5e-8", PAGE_PLOT_FRAME);
         expect(x >= box.left && x <= box.right && y >= box.bottom && y <= box.top).toBe(false);
     });
 

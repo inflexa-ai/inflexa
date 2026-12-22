@@ -163,7 +163,7 @@ describe("the continuous color and the size", () => {
 
         expect(size).toMatchObject({ show: false, dimension: 3, min: 12, max: 40 });
         // The number helper prints each end in the form of its column, thus a small p reads in the exponent form.
-        expect(color).toMatchObject({ dimension: 2, min: 0.001, max: 0.04, calculable: false, text: ["padj\n0.04", "1 × 10⁻³"] });
+        expect(color).toMatchObject({ dimension: 2, min: 0.001, max: 0.04, calculable: false, text: ["padj\n0.04", "0.001"] });
         expect(asArr(firstSeries(option).data)[0]).toEqual([0.3, "Hypoxia", 0.001, 40]);
     });
 

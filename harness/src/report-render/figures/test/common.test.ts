@@ -109,8 +109,8 @@ describe("the statistics text", () => {
         expect(statisticsGraphic([], "top-left")).toEqual([]);
     });
 
-    it("prints a small p-value as a power of ten, and a stored zero as the below-resolution form", () => {
-        expect(statisticText(0.00131, "pvalue")).toBe("1.3 × 10⁻³");
+    it("prints a small p-value as a plain decimal, and a stored zero as the below-resolution form", () => {
+        expect(statisticText(0.00131, "pvalue")).toBe("0.0013");
         expect(statisticText(0, "pvalue")).toBe("≈0");
         expect(statisticText(1.1116, "lambda")).toBe("1.11");
     });
@@ -132,7 +132,7 @@ describe("the continuous color scale", () => {
     });
 
     it("reads the declared meaning of the column, thus a p-value end prints its exponent form", () => {
-        expect(colorScale(continuousScale([0.0004, 0.2]), "Adjusted p", "q", "p-value").text).toEqual(["Adjusted p\n0.2", "4 × 10⁻⁴"]);
+        expect(colorScale(continuousScale([0.0004, 0.2]), "Adjusted p", "q", "p-value").text).toEqual(["Adjusted p\n0.2", "0.0004"]);
     });
 });
 

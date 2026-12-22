@@ -233,7 +233,7 @@ describe("the volcano figure", () => {
             if (found === undefined) return undefined;
             return optionOf(optionOf(found).label);
         };
-        expect(guideLabel(derive(block(ENCODING, { thresholds: { significance: 1e-7, effect: 1 } })))?.formatter).toBe("p 1 × 10⁻⁷");
+        expect(guideLabel(derive(block(ENCODING, { thresholds: { significance: 1e-7, effect: 1 } })))?.formatter).toBe("p 1e-7");
         expect(guideLabel(derive())?.formatter).toBe("p 0.05");
     });
 
