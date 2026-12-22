@@ -1,11 +1,13 @@
 /** @jsxImportSource hono/jsx */
 /**
- * The HTML file of a report: one page with no script and no request, from the report view alone.
+ * The HTML file of a report: one page with no request, from the report view alone.
  *
- * The runtime escapes each interpolated string, thus a hostile text of a report reaches the page as text. A chart and a
- * figure are images with a data URL, and a browser runs no script of an SVG inside an image. The policy of the page
- * refuses each script and each request too.
+ * The runtime escapes each interpolated string, thus a hostile text of a report reaches the page as text. The picture of
+ * a chart and a figure are images with a data URL, and a browser runs no script of an SVG inside an image. The policy of
+ * the page permits the scripts of the harness by their hash, and it refuses each other script and each request.
  */
+
+import { createHash } from "node:crypto";
 
 import { raw } from "hono/html";
 import type { Child, FC } from "hono/jsx";
@@ -13,11 +15,13 @@ import type { Child, FC } from "hono/jsx";
 import type { Block, ChartBlock, CitationBlock, FigureBlock, MetricBlock, SectionBlock, TableBlock, TextList } from "../contracts/report-blocks.js";
 import type { ReportView, ReportViewSource, ReportViewValue } from "../contracts/report-view.js";
 import { citationRecordOf } from "../report-model/reference-resolver.js";
+import { takesZoom } from "./chart-zoom.js";
 import { PAGE_CSS } from "./page-css.js";
+import { CHART_DATA_CLASS, CHART_IMAGE_CLASS, NUMBER_CLASS, TABLE_ROWS_CLASS, type ChartData } from "./page-data.js";
+import { finiteValue } from "./number-format.js";
 import { citationKeyOf } from "./references.js";
 import { cellText, FILE_TABLE_ROW_LIMIT, groupedBlocks, hashHead, referenceText, splitParagraphs, tableStatus } from "./report-text.js";
 
-const PAGE_POLICY = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:";
 const BRAND_HREF = "https://inflexa.ai/";
 const PUBMED_BASE = "https://pubmed.ncbi.nlm.nih.gov/";
 
@@ -29,7 +33,28 @@ export type PageParts = {
     readonly charts: ReadonlyMap<string, ChartImage>;
     /** The `@font-face` rules, with the font bytes inside them. */
     readonly fontFaces: string;
+    /** The text of each script of the page, in the order that they run. */
+    readonly scripts: readonly string[];
 };
+
+/** A chart draws its tooltip with inline styles, thus the styles stay open. A script needs its hash. */
+function pagePolicy(scripts: readonly string[]): string {
+    const hashes = scripts.map((script) => `'sha256-${createHash("sha256").update(script).digest("base64")}'`);
+    return [
+        "default-src 'none'",
+        `script-src ${hashes.join(" ")}`,
+        "img-src data:",
+        "style-src 'unsafe-inline'",
+        "font-src data:",
+        "base-uri 'none'",
+        "form-action 'none'",
+    ].join("; ");
+}
+
+/** The JSON of a value for a data block. With no `<`, no text of the value closes the element. */
+function dataBlock(value: ChartData): string {
+    return JSON.stringify(value).replaceAll("<", "\\u003c");
+}
 
 type Page = PageParts & { readonly view: ReportView };
 
@@ -94,7 +119,7 @@ const Metric: FC<{ page: Page; block: MetricBlock }> = ({ page, block }) => {
 
 const Table: FC<{ page: Page; block: TableBlock }> = ({ page, block }) => {
     const table = valueOf(page, block.id, "table");
-    const align = table.columns.map((column) => (column.filter === "number" ? "report-number" : undefined));
+    const align = table.columns.map((column) => (column.filter === "number" ? NUMBER_CLASS : undefined));
     return (
         <div class="report-table">
             <div class="report-table-title">
@@ -103,7 +128,7 @@ const Table: FC<{ page: Page; block: TableBlock }> = ({ page, block }) => {
             </div>
             <div class="corner-accents">
                 <div class="report-table-scroll">
-                    <table class="report-table-rows">
+                    <table class={TABLE_ROWS_CLASS}>
                         <thead>
                             <tr>
                                 {table.columns.map((column, index) => (
@@ -116,9 +141,17 @@ const Table: FC<{ page: Page; block: TableBlock }> = ({ page, block }) => {
                         <tbody>
                             {table.rows.slice(0, FILE_TABLE_ROW_LIMIT).map((row) => (
                                 <tr>
-                                    {table.columns.map((column, index) => (
-                                        <td class={align[index]}>{cellText(row[index], column)}</td>
-                                    ))}
+                                    {table.columns.map((column, index) => {
+                                        const cell = row[index];
+                                        const text = cellText(cell, column);
+                                        const key = column.filter === "number" ? String(finiteValue(cell ?? undefined) ?? "") : text;
+                                        const sortKey = key === text ? undefined : key;
+                                        return (
+                                            <td class={align[index]} data-value={sortKey}>
+                                                {text}
+                                            </td>
+                                        );
+                                    })}
                                 </tr>
                             ))}
                         </tbody>
@@ -135,6 +168,7 @@ const Table: FC<{ page: Page; block: TableBlock }> = ({ page, block }) => {
 
 const Chart: FC<{ page: Page; block: ChartBlock }> = ({ page, block }) => {
     const image = page.charts.get(block.id);
+    const { option, heightPx, widthPx } = valueOf(page, block.id, "chart");
     if (image === undefined) throw new Error(`the page holds no image for the chart ${block.id}`);
     return (
         <div class="report-chart">
@@ -143,7 +177,10 @@ const Chart: FC<{ page: Page; block: ChartBlock }> = ({ page, block }) => {
                 <Markers page={page} id={block.id} />
             </div>
             <div class="report-chart-card corner-accents">
-                <img class="report-chart-image" src={image.src} width={image.widthPx} height={image.heightPx} alt={block.title ?? block.caption ?? "Chart"} />
+                <img class={CHART_IMAGE_CLASS} src={image.src} width={image.widthPx} height={image.heightPx} alt={block.title ?? block.caption ?? "Chart"} />
+                <script type="application/json" class={CHART_DATA_CLASS}>
+                    {raw(dataBlock({ option, heightPx, widthPx, zoom: takesZoom(block.chartType) }))}
+                </script>
             </div>
             <Caption text={block.caption} />
         </div>
@@ -293,7 +330,7 @@ export function renderReportPage(view: ReportView, parts: PageParts): string {
             <html lang="en">
                 <head>
                     <meta charset="utf-8" />
-                    <meta http-equiv="Content-Security-Policy" content={PAGE_POLICY} />
+                    <meta http-equiv="Content-Security-Policy" content={pagePolicy(parts.scripts)} />
                     <meta name="viewport" content="width=device-width, initial-scale=1" />
                     <title>{title}</title>
                     <style>{raw(`${parts.fontFaces}\n${PAGE_CSS}`)}</style>
@@ -333,6 +370,9 @@ export function renderReportPage(view: ReportView, parts: PageParts): string {
                             </div>
                         </div>
                     </footer>
+                    {parts.scripts.map((script) => (
+                        <script>{raw(script)}</script>
+                    ))}
                 </body>
             </html>,
         )

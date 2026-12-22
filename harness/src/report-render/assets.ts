@@ -1,6 +1,6 @@
 /**
- * The files that the exports and the pictures of a report read: the fonts of the HTML file, and the WASM file and the
- * fonts of the picture library.
+ * The files that the exports and the pictures of a report read: the fonts and the scripts of the HTML file, and
+ * the WASM file and the fonts of the picture library.
  *
  * Each entry names a file name and the module specifier of its source. The harness resolves the specifier against its own
  * installation. A host with no `node_modules` tree, for example a compiled binary, ships the bytes of each entry and
@@ -51,6 +51,18 @@ export const MONO_FONT_700_ASSET: ReportAsset = {
     specifier: "@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-700-normal.woff2",
 };
 
+/** The chart runtime of the HTML file: the published browser script of the version that the harness draws with. */
+export const CHART_RUNTIME_ASSET: ReportAsset = {
+    file: "echarts.min.js",
+    specifier: "echarts/dist/echarts.min.js",
+};
+
+/** The script of the HTML file. The build of the harness bundles it from `page-script.ts` (`scripts/bundle-page.ts`). */
+export const PAGE_SCRIPT_ASSET: ReportAsset = {
+    file: "report-page.js",
+    specifier: "@inflexa-ai/harness/report-render/page-bundle.js",
+};
+
 /** The picture library: one WASM file for each platform. */
 export const PICTURE_WASM_ASSET: ReportAsset = {
     file: "resvg.wasm",
@@ -70,6 +82,8 @@ export const REPORT_ASSETS: readonly ReportAsset[] = [
     MONO_FONT_500_ASSET,
     MONO_FONT_600_ASSET,
     MONO_FONT_700_ASSET,
+    CHART_RUNTIME_ASSET,
+    PAGE_SCRIPT_ASSET,
     PICTURE_WASM_ASSET,
     ...PICTURE_FONT_ASSETS,
 ];
