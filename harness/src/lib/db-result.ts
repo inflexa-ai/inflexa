@@ -1,7 +1,7 @@
 /**
  * Postgres data-access Result glue for cortex.
  *
- * The data-access layer (`state/`, `memory/`, vector-store, regulatory-corpus)
+ * The data-access layer (`state/`, `memory/`, regulatory-corpus)
  * models failure as values: every function returns `ResultAsync<T, DbError>`.
  * The ONLY `try/catch` lives here, at the `pg` driver call — these three
  * wrappers turn a driver throw into an `err(DbError)`; everything above them

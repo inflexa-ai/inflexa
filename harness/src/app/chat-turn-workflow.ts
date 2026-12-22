@@ -91,7 +91,7 @@ import { credentialGuard, liveAuth, liveIdentity, turnCredentials, withRootTurn,
 import { assembleMessages, loadHistoryView, memoryOrgGuard, reauthorizeMemoryCards, sanitizedUserMessage } from "./message-assembly.js";
 import { canonicalTurnReferences, parseStoredTurnReferences, sanitizeTurnReferences } from "./turn-references.js";
 import { analysisScopeOf, type Identity, type RequestSession } from "../auth/types.js";
-import type { MoveFileIndexToScope } from "../tasks/file-index-move.js";
+import { followScopeProject } from "./analysis-project.js";
 
 /** The name of the turn workflow. */
 export const CHAT_TURN_WORKFLOW = "chat-turn";
@@ -294,8 +294,6 @@ export type ChatTurnWorkflowDeps = RunChatTurnDeps & {
     readonly onTurnStarted?: OnTurnStarted;
     /** The wake turns of the run agents. Absent: an item that wakes a run agent thread starts no turn. */
     readonly runAgentTurns?: RunAgentTurns;
-    /** The file index of the analysis of an open follows the project of its scope. */
-    readonly moveFileIndexToScope: MoveFileIndexToScope;
 };
 
 /** The wait of a wake turn before its first take, thus a burst of items gives one turn. */
@@ -555,7 +553,8 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             const checkedRefs = sanitizeTurnReferences(request.references);
             if (checkedRefs.isErr()) return { kind: "invalid_references", reason: checkedRefs.error };
             const references = checkedRefs.value;
-            const { projectId } = analysisScopeOf(session.scope);
+            const scope = analysisScopeOf(session.scope);
+            const { projectId } = scope;
             const startedAtMs = request.startedAtMs ?? Date.now();
             let threadType: ThreadType;
             try {
@@ -570,7 +569,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             // A wake turn of the thread builds its scope from the project of the last open of a person.
             const recorded = await recordThreadProject(deps.pool, request.threadId, projectId);
             if (recorded.isErr()) return { kind: "prepare_failed", cause: recorded.error };
-            await deps.moveFileIndexToScope(session);
+            await followScopeProject(deps.pool, scope, logger);
 
             const itemId = request.messageId;
             const turnId = turnIdOfMessage(request.threadId, itemId);

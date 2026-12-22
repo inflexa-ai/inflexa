@@ -397,9 +397,9 @@ describe("createReportVersionStore", () => {
 
         // A later ledger write must not reach a recorded snapshot.
         await pool.query({
-            text: `INSERT INTO cortex_artifacts (analysis_id, path, hash, size, role, source_step, source_run, created_at)
-                   VALUES ($1, 'runs/r2/output/b.csv', 'later-hash', 1, 'step_output', 's1', 'r2', $2)`,
-            values: [analysisId, new Date().toISOString()],
+            text: `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, hash, run_id, step_id, step_title, role, artifact_type)
+                   VALUES ('analysis', $1, 'runs/r2/output/b.csv', 'step', 'file', 1, 'later-hash', 'r2', 's1', 's1', 'output', 'output')`,
+            values: [analysisId],
         });
 
         const version = (await store.getVersion(ref.versionId))._unsafeUnwrap();

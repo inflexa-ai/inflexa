@@ -71,7 +71,7 @@ export function readSessionProfiles(
                 .andThen((rows): ResultAsync<SessionProfiles, SessionProfilesFailure> => {
                     const indexRoots = rows.map((row) => ({ ...row, name: names.get(row.indexRootId) ?? row.indexRootId }));
                     const scope = session.scope;
-                    // An index root that completed with no staged file has a profile with no result, and it ends the fallback the same as a result.
+                    // An index root that completed with no file has a profile with no result, and it ends the fallback the same as a result.
                     const profiled = indexRoots.some((indexRoot) => indexRoot.hasResult || indexRoot.status === "completed");
                     if (scope.kind === "index_root" || options.indexRootId !== undefined || profiled) {
                         return okAsync({ kind: "index_roots", indexRoots });

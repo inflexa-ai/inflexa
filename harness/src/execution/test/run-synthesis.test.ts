@@ -99,12 +99,16 @@ const METHODS: RunStepMethods[] = [
     },
 ];
 
-/** The issues of one synthesis against the summary of T1S1, the lookups, and optional known artifact paths. */
+function citedFilesOf(synthesis: SynthesisDraft): ReadonlySet<string> {
+    return new Set(synthesis.findings.flatMap((finding) => [...finding.files, ...finding.deliverables]));
+}
+
+/** The issues of one synthesis against the summary of T1S1, the lookups, and the files of the run: each cited file, or the given ones. */
 function issuesOf(synthesis: SynthesisDraft, args: { readonly lookedUpPmids?: ReadonlySet<string>; readonly knownFiles?: ReadonlySet<string> } = {}) {
     return checkSynthesis(synthesis, {
         knownStepIds: new Set(["T1S1"]),
         lookedUpPmids: args.lookedUpPmids ?? new Set(),
-        knownFiles: args.knownFiles,
+        knownFiles: args.knownFiles ?? citedFilesOf(synthesis),
     });
 }
 
@@ -119,7 +123,7 @@ describe("checkSynthesis", () => {
         expect(issues.some((i) => i.code === "semantic" && i.message.includes("T9S9"))).toBe(true);
     });
 
-    it("refuses unsafe or unindexed file and deliverable paths", () => {
+    it("refuses unsafe or unknown file and deliverable paths", () => {
         const bad = validSynthesisPayload();
         presentAt(bad.findings, 0).files = ["../secret.tsv", "/etc/passwd", "a".repeat(600)];
         presentAt(bad.findings, 0).deliverables = ["runs/run-001/T1S1/output/not_indexed.png"];
@@ -130,7 +134,7 @@ describe("checkSynthesis", () => {
         });
 
         expect(issues.filter((i) => i.path.includes(".files["))).toHaveLength(3);
-        expect(issues.some((i) => i.path === "synthesis.findings[0].deliverables[0]" && i.message.includes("not an indexed artifact"))).toBe(true);
+        expect(issues.some((i) => i.path === "synthesis.findings[0].deliverables[0]" && i.message.includes("is no file of this run"))).toBe(true);
     });
 
     it("reports every semantic issue, in the order of the checks", () => {
@@ -224,7 +228,7 @@ describe("persistSynthesis", () => {
                 findings: [],
                 limitations: [],
             };
-            const path = await persistSynthesis({
+            const { path } = await persistSynthesis({
                 workspaceRoot: join(tempDir, "analysis-001"),
                 runId: RUN_ID,
                 synthesis,

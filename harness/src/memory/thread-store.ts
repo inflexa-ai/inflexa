@@ -43,10 +43,9 @@
  * before purging its root; this store cannot observe a host's in-flight turns,
  * so it does not enforce that.
  *
- * The artifact ledger has the same race. A session write that commits after the
- * purge, or the purge of a replica of a release with no owner of an artifact,
- * leaves a row that a thread id with no thread owns. No later purge of a thread
- * reaches that row, and only the delete of its folder or the purge of its
+ * The items have the same race. A session write that commits after the purge
+ * leaves an item that a thread id with no thread owns. No later purge of a thread
+ * reaches that item, and only the delete of its folder or the purge of its
  * analysis removes it.
  */
 
@@ -822,19 +821,18 @@ export function createThreadStore(pool: ThreadStorePool): ThreadStore {
                         ),
                     ),
                 )
-                // The analysis takes each artifact row that a thread of the subtree owns, and the row stays: the host
-                // decides about the bytes, and a file can stay on disk after its session goes. The statement reads the
-                // rows of one analysis through an index that leads with `analysis_id`, because no index serves `owner_id`.
-                // A thread row that a replica of a release with no owner column gave a run reads as a run row, but its
-                // `owner_id` still names the thread, thus the statement does not narrow to the rows with no run.
+                // The analysis takes each item that a thread of the subtree owns, and the item stays: the host decides
+                // about the bytes, and a file can stay on disk after its session goes. The statement reads the items of
+                // one analysis through the key, because no index serves `thread_id`.
                 .andThen(() =>
-                    tryMutation("thread-store.purgeThread.sessionArtifactThreads", () =>
+                    tryMutation("thread-store.purgeThread.sessionItemThreads", () =>
                         client.query(
                             `${SUBTREE_CTE}
-         UPDATE cortex_artifacts SET owner_kind = 'analysis', owner_id = NULL
-          WHERE analysis_id = (SELECT analysis_id FROM cortex_analysis_threads WHERE thread_id = $1)
-            AND owner_kind = 'thread'
-            AND owner_id IN (SELECT thread_id FROM subtree)`,
+         UPDATE cortex_items SET origin = 'analysis', thread_id = NULL
+          WHERE owner_id = (SELECT analysis_id FROM cortex_analysis_threads WHERE thread_id = $1)
+            AND owner_kind = 'analysis'
+            AND origin = 'thread'
+            AND thread_id IN (SELECT thread_id FROM subtree)`,
                             [threadId],
                         ),
                     ),

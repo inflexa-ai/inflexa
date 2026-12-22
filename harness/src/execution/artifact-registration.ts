@@ -1,13 +1,12 @@
 /**
- * Artifact registration — registers a step's artifacts in the local ledger
- * (cortex_artifacts) and with an injected provenance-agnostic
- * `ArtifactRegistry`.
+ * Artifact registration: the items of the files of a step (`cortex_items`), and
+ * their registration with an injected provenance-agnostic `ArtifactRegistry`.
  *
- * The harness owns the local ledger: it builds the `cortex_artifacts` rows, upserts
- * them, then calls `registry.register(...)` for external provenance and writes
- * the returned external ids back onto the ledger rows. Which registry is wired
- * (an external provenance ledger, or a filesystem index) is a composition-root
- * decision — this module never names one.
+ * The harness writes the items first, with the facts of each file, then calls
+ * `registry.register(...)` for external provenance and writes the returned
+ * external ids back onto the items. Which registry is wired (an external
+ * provenance ledger, or none) is a composition-root decision, thus this module
+ * never names one.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -17,16 +16,18 @@ import { createNoopLogger } from "../lib/console-logger.js";
 import type { DbError } from "../lib/db-result.js";
 import { passGate, type GateRefusal } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
-import type { RegisterArtifactInput } from "../state/index.js";
+import { allWithConcurrency } from "../lib/async-utils.js";
+import { setArtifactIds, upsertStepItems, type ItemOf } from "../state/items.js";
 import type { ArtifactTemplate } from "../state/schema.js";
+import { analysisOwnerOf } from "../workspace/item-owner.js";
 import { STEP_SUMMARY_FILE } from "../workspace/paths.js";
-import { upsertArtifacts, updateArtifactId } from "../state/index.js";
+import { fileFormatOf, readTableColumns } from "../workspace/table-columns.js";
 import type { ArtifactRegistry, ArtifactRegistrationInput } from "./artifact-registry.js";
 
 export type { ArtifactRegistrationInput } from "./artifact-registry.js";
 
 export type ArtifactRegistrationResult = {
-    /** Number of artifacts written to the local ledger. */
+    /** Number of files of the step. */
     localCount: number;
     /** Number of artifacts registered externally and given external IDs. */
     externalRegistered: number;
@@ -36,35 +37,39 @@ export type ArtifactRegistrationResult = {
     failureDetails: Array<{ path: string; error: string }>;
 };
 
-/** Why a registration stopped: the `register` gate refused it, or a write of the local ledger failed. */
+/** Why a registration stopped: the `register` gate refused it, or a write of the items failed. */
 export type ArtifactRegistrationFailure =
     | { readonly kind: "refused"; readonly refusal: GateRefusal }
     | { readonly kind: "ledger_failed"; readonly error: DbError };
 
 // ── Registration ─────────────────────────────────────────────────────
 
+/** What the items of a step hold beside its manifest: the title of the step, and the headers of the tables in its directory. */
+export type RegisteredStep = { readonly title: string; readonly dir: string };
+
+/** Headers read at one time. */
+const HEADER_READS = 16;
+
 /**
- * Register step-level artifacts (paths under `runs/{runId}/{stepId}/`).
+ * Register the files of a step (paths under `runs/{runId}/{stepId}/`): write their items, then delegate the external
+ * registration to the injected `ArtifactRegistry` and write each external id that it returns onto its item.
  *
- * Builds the `cortex_artifacts` rows from the manifest, upserts them, then
- * delegates external provenance registration to the injected `ArtifactRegistry`
- * and applies any returned external ids back onto the local rows.
- *
- * A refusal of `register` writes no external id: the upserted rows keep
- * `artifact_id = NULL`. A failed ledger write stops the registration at that
- * write.
+ * A refusal of `register` writes no external id: the items keep `artifact_id = NULL`. A failed write of the items stops
+ * the registration at that write. A header that does not read costs only the columns of its item.
  */
 export async function registerStepArtifacts(
     db: Querier,
     registry: ArtifactRegistry,
     input: ArtifactRegistrationInput,
+    step: RegisteredStep,
     session: AgentSession,
     // A parameter rather than a field on `ArtifactRegistrationInput`: that type is
     // the seam's payload, handed verbatim to `registry.register`, and an
     // embedder's registry has no business receiving the host's logger.
     logger: Logger = createNoopLogger(),
 ): Promise<Result<ArtifactRegistrationResult, ArtifactRegistrationFailure>> {
-    const { resourceId, runId, stepId, artifacts } = input;
+    const { runId, stepId, artifacts } = input;
+    const owner = analysisOwnerOf(session.scope);
     const log = logger.named("artifact-registration").with({ runId, stepId });
 
     if (artifacts.length === 0) {
@@ -88,27 +93,45 @@ export async function registerStepArtifacts(
         }),
     );
     const emptyHash = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    const localEntries: RegisterArtifactInput[] = artifacts.map((a) => {
-        if (a.size === 0 || a.hash === emptyHash) {
-            log.warn("empty artifact", { path: `${dbPathPrefix}${a.path}`, hash: a.hash?.slice(0, 16), size: a.size });
+    const itemOf = async (artifact: ArtifactRegistrationInput["artifacts"][number]): Promise<ItemOf<"step">> => {
+        const path = `${dbPathPrefix}${artifact.path}`;
+        if (artifact.size === 0 || artifact.hash === emptyHash) {
+            log.warn("empty artifact", { path, hash: artifact.hash?.slice(0, 16), size: artifact.size });
         }
+        const columns = await readTableColumns(step.dir, artifact.path).match(
+            (names) => names,
+            (error) => {
+                log.warn("the header of a table was not read", { path, error: error.type });
+                return null;
+            },
+        );
         return {
-            resourceId,
-            path: `${dbPathPrefix}${a.path}`,
-            hash: a.hash ?? "",
-            size: a.size,
-            role: a.path === STEP_SUMMARY_FILE ? ("step_summary" as const) : ("step_output" as const),
-            sourceStep: stepId,
-            sourceRun: runId,
-            fileType: a.type,
-            template: templateByPath.get(a.path) ?? null,
+            path,
+            sizeBytes: artifact.size,
+            format: fileFormatOf(artifact.path),
+            columns,
+            origin: {
+                by: "step",
+                runId,
+                stepId,
+                stepTitle: step.title,
+                role: artifact.path === STEP_SUMMARY_FILE ? "summary" : "output",
+                hash: artifact.hash ?? "",
+                artifactType: artifact.type,
+                template: templateByPath.get(artifact.path) ?? null,
+            },
         };
-    });
+    };
+    const items = await allWithConcurrency(
+        artifacts.map((artifact) => () => itemOf(artifact)),
+        HEADER_READS,
+    );
 
-    const upserted = await upsertArtifacts(db, localEntries);
+    const upserted = await upsertStepItems(db, owner, items);
     if (upserted.isErr()) return err({ kind: "ledger_failed", error: upserted.error });
+    if (upserted.value.refused > 0) log.warn("files with a path that no item can hold", { refused: upserted.value.refused });
 
-    const localPaths = new Set(localEntries.map((e) => e.path));
+    const localPaths = new Set(items.map((item) => item.path));
     const registered = await passGate("ArtifactRegistry.register", registry.register(input, session));
     if (registered.isErr()) return err({ kind: "refused", refusal: registered.error });
     const result = registered.value;
@@ -123,19 +146,18 @@ export async function registerStepArtifacts(
         });
     }
 
-    let externalRegistered = 0;
-    for (const reg of result.registered) {
-        // Skip files the registry also returned that we didn't upsert locally
-        // (e.g., data inputs that were already born-synced).
-        if (!localPaths.has(reg.path)) continue;
-        const updated = await updateArtifactId(db, resourceId, reg.path, reg.externalId);
-        if (updated.isErr()) return err({ kind: "ledger_failed", error: updated.error });
-        externalRegistered++;
-    }
+    // The registry can also return a file that is no output of this step, for example a data input.
+    const ofStep = result.registered.filter((reg) => localPaths.has(reg.path));
+    const updated = await setArtifactIds(
+        db,
+        owner.analysisId,
+        ofStep.map((reg) => ({ path: reg.path, artifactId: reg.externalId })),
+    );
+    if (updated.isErr()) return err({ kind: "ledger_failed", error: updated.error });
 
     return ok({
-        localCount: localEntries.length,
-        externalRegistered,
+        localCount: items.length,
+        externalRegistered: new Set(ofStep.map((reg) => reg.path)).size,
         externalFailed: result.failedCount,
         failureDetails: result.failed,
     });

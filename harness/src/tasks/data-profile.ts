@@ -1,7 +1,7 @@
 /**
  * Data-profile DBOS workflow — scans the already-staged input tree, runs the
- * data-profiler agent over the scan, and writes its items and variations into the
- * file index of the project. Inputs are staged under `data/inputs/` by the embedder before the
+ * data-profiler agent over the scan, and writes its notes into the notes of the
+ * owner (`profile-notes.ts`). Inputs are staged under `data/inputs/` by the embedder before the
  * run (see the data-profile-init spec); the body assumes a populated tree and never
  * downloads.
  *
@@ -19,7 +19,7 @@
 
 import { runOutside } from "../background/promote.js";
 import { putItem } from "../inbox/items.js";
-import { describeDbError, type Connectable, type DbError } from "../lib/db-result.js";
+import type { Connectable, DbError } from "../lib/db-result.js";
 import type { KindRegistry } from "../inbox/kinds.js";
 import type { ScriptRuntime } from "../tools/script/run-script.js";
 import { errorMessageOf } from "../lib/thrown.js";
@@ -30,7 +30,7 @@ import { randomUUID } from "node:crypto";
 import { ResultAsync, err, ok, type Result } from "neverthrow";
 
 import { forStep, forSubAgent, type AgentSession, type AuthContext, type RunSession } from "../auth/types.js";
-import { presentAt, presentFirst } from "../lib/present.js";
+import { presentFirst } from "../lib/present.js";
 import { collapseWhitespace } from "../lib/text.js";
 import type { EnvironmentStorePaths } from "../config/environment-stores.js";
 import type { ExtendAnalysisFarm } from "../sandbox/types.js";
@@ -63,9 +63,6 @@ import { PROJECT_ROOT } from "../workspace/read-access.js";
 
 import { DATA_PROFILE_RESOURCES } from "../sandbox/estimate-data-profile-resources.js";
 import { generateExecutionId } from "../sandbox/execution-id.js";
-import { replaceFileIndexProfile, type FileIndexOwner, type FileIndexProfileRow } from "../state/file-index.js";
-import { analysisIndexOwner, fileIndexText, isTableFile, tableColumnsOf, type FileIndexProfileFacts } from "../workspace/file-index-writes.js";
-import type { ReadAccess } from "../workspace/read-access.js";
 import { z } from "zod";
 
 import { ProfileSubmissionSchema, type ProfileSubmission } from "../schemas/data-profile-schemas.js";
@@ -74,10 +71,12 @@ import { detectSets } from "../input-scan/detect-sets.js";
 import { buildSetMenu, renderSetMenu, type SetMenu } from "../input-scan/menu.js";
 import type { ReadoutTarget } from "../input-scan/readout-budget.js";
 import type { DetectedSets } from "../input-scan/set-types.js";
-import { READOUT_PREFIX_BYTES } from "../input-scan/readout.js";
-import { scanInputTree } from "../input-scan/scan.js";
+import { analysisOwnerOf } from "../workspace/item-owner.js";
+import { listTree, scanListing, type TreeListing } from "../input-scan/scan.js";
+import type { InputScan } from "../input-scan/types.js";
 import type { HeaderReadout } from "../input-scan/types.js";
-import { buildProfileIndexRows } from "./data-profile-index.js";
+import { writeListedItems } from "./listed-items.js";
+import { writeProfileNotes, type NotedProfile } from "./profile-notes.js";
 import { absorbProfile, renderAbsorbDelta, replayReadoutTargets, type AbsorbKind, type AbsorbOutcome } from "./data-profile-absorb.js";
 import { formatResolutionErrors, resolveProfile, type ProfileResolution } from "./data-profile-resolve.js";
 import { namedColumns, readColumns } from "./profile-columns.js";
@@ -105,9 +104,6 @@ import { DATA_PROFILE_RUN_LITERAL } from "../contracts/data-profile.js";
 export const DATA_PROFILE_STEP_LITERAL = "profile" as const;
 export const DATA_PROFILE_AGENT_ID = "data-profiler" as const;
 
-/** Index rows embedded per round trip: one page of the replace of the profile rows. */
-const INDEX_BATCH_SIZE = 256;
-
 const SUBMIT_PROFILE_TOOL_ID = "submit_profile";
 
 /** The honest exit of the profiler: the profile fails with the reason, and no profile is recorded. */
@@ -125,7 +121,7 @@ const SubmitOutcomeSchema = z.discriminatedUnion("status", [
 
 type SubmitOutcome = z.infer<typeof SubmitOutcomeSchema>;
 
-/** What a profile covers: the staged inputs of an analysis, or the staged files of a source. */
+/** What a profile covers: the staged inputs of an analysis, or the files of an index root. */
 export type ProfilerSeedFrame = { readonly analysisId: string } | { readonly indexRootId: string };
 
 /**
@@ -151,7 +147,7 @@ export function composeProfilerSeed(
                   root: STAGED_INPUT_ROOT,
               }
             : {
-                  task: `Profile the staged files of this source: say what the dataset is, so planning can proceed.`,
+                  task: `Profile the files of this source: say what the dataset is, so planning can proceed.`,
                   workspace: renderIndexRootWorkspace({ indexRootId: args.indexRootId, workingDir: args.workingDir }),
                   root: `${PROJECT_ROOT}/${args.indexRootId}`,
               };
@@ -254,7 +250,6 @@ export type DataProfileDeps = EnvironmentStorePaths & {
     /** Operational logging seam; omitted falls back to no-op. */
     readonly logger?: Logger;
     readonly provider: ChatProvider;
-    /** The store. The replace of the rows of a profile in the file index runs in one transaction of it. */
     readonly pool: Querier & Connectable;
     /** The sandbox module. The profile acquires its lease from it, and its agent runs commands on that lease. */
     readonly leases: SandboxLeases;
@@ -267,7 +262,7 @@ export type DataProfileDeps = EnvironmentStorePaths & {
     /** The agent catalog: the profiler takes its attachments from it. */
     readonly services: CatalogServices;
     /**
-     * Write-side embedder for the file index. An instance, not endpoint
+     * The embedder of the notes. An instance, not endpoint
      * config: the host composes its own realization (cloud endpoint, local
      * in-process model, …) — matching every other write-side workflow dep.
      */
@@ -349,90 +344,6 @@ function quarantinedSummary({ quarantine }: DataProfileResult["partition"]): str
 }
 
 /**
- * The rows of a profile with their embeddings, one page for each batch: one round trip for each row made indexing 12 of
- * the 39 minutes of the motivating profile. A failed embedding throws, thus the replace stops before it deletes a row.
- */
-async function* embeddedProfilePages(
-    rows: readonly FileIndexProfileFacts[],
-    embedding: EmbeddingProvider,
-    session: RunSession,
-): AsyncGenerator<FileIndexProfileRow[]> {
-    for (let start = 0; start < rows.length; start += INDEX_BATCH_SIZE) {
-        const batch = rows.slice(start, start + INDEX_BATCH_SIZE);
-        const vectors = unwrapOrThrow(await embedding.embed(batch.map(fileIndexText), session));
-        if (vectors.length !== batch.length) throw new Error(`data-profile: embedding returned ${vectors.length} vectors for ${batch.length} entries`);
-        yield batch.map((row, index) => ({ ...row, embedding: presentAt(vectors, index, "the vector of a row") }));
-    }
-}
-
-/** The file rows of a profile with the column names of each table, from a bounded read of its header under one view of the session. */
-async function withTableColumns(
-    readAccess: ReadAccess,
-    session: RunSession,
-    root: string,
-    rows: readonly FileIndexProfileFacts[],
-): Promise<FileIndexProfileFacts[]> {
-    const tables = rows.flatMap((row, index) => (row.details === undefined && isTableFile(row.entry) ? [index] : []));
-    const out = [...rows];
-    if (tables.length === 0) return out;
-    const paths = tables.map((index) => {
-        const { entry } = presentAt(rows, index, "a file row of the profile");
-        return root === "" ? entry : `${root}/${entry}`;
-    });
-    const read = await readAccess.firstBytes(session, paths, READOUT_PREFIX_BYTES, (bytes, { target, size }) =>
-        tableColumnsOf(target.relative, bytes, size > bytes.length),
-    );
-    for (const [position, outcome] of read.entries()) {
-        // A failed read gives the row no column names, the same as a file that is no table.
-        if (outcome.kind !== "ok" || outcome.value === undefined) continue;
-        const index = presentAt(tables, position, "a table row of the profile");
-        out[index] = { ...presentAt(out, index, "a file row of the profile"), columns: outcome.value };
-    }
-    return out;
-}
-
-/** The profile that the index projects, or `"empty"` for an empty input set, which has no row. */
-export type IndexedProfile = DataProfileResult | "empty";
-
-/**
- * Replace the rows of a profile in the file index of the project, under its owner (`buildProfileIndexRows`).
- *
- * A pure projection of the persisted profile, so an absorb rebuilds it the same way. Embedding is not a model judgement:
- * leaving the index behind after an absorb would make the newly absorbed members
- * unsearchable while the record said they were profiled.
- *
- * Replace, don't merge: the rows are a projection of THIS profile, and an upsert keyed by entry
- * leaves a renamed group, a dropped variation, and a file with no note behind — searchable, and
- * describing a profile that no longer exists. Best-effort: a failure keeps the rows of the earlier
- * profile next to the rows that landed, goes to the log, and never fails the profile. The next
- * profile of the owner deletes those earlier rows.
- */
-export async function indexProfile(args: {
-    readonly deps: Pick<DataProfileDeps, "pool" | "embedding" | "workspaceFs">;
-    readonly owner: FileIndexOwner;
-    /** The root of the owner that each path of the profile starts with (see `buildProfileIndexRows`). */
-    readonly root: string;
-    readonly session: RunSession;
-    readonly profile: IndexedProfile;
-    readonly logger: Logger;
-}): Promise<void> {
-    const { deps, owner, root, session, profile, logger } = args;
-    const rows =
-        profile === "empty" ? [] : await withTableColumns(deps.workspaceFs.readAccess, session, root, buildProfileIndexRows({ result: profile, root }));
-    try {
-        const replaced = await replaceFileIndexProfile(deps.pool, owner, embeddedProfilePages(rows, deps.embedding, session));
-        if (replaced.isErr()) {
-            logger.warn("the file index of the profile did not land", { reason: describeDbError(replaced.error), ...logger.errorFields(replaced.error.cause) });
-            return;
-        }
-        logger.info("indexed profile", { entries: replaced.value.written, refused: replaced.value.refused, deleted: replaced.value.deleted });
-    } catch (cause) {
-        if (isWorkflowCancellation(cause)) throw cause;
-        logger.warn("the file index of the profile did not land", logger.errorFields(cause));
-    }
-}
-
-/**
  * The counters that show how the kinds and the groups fit real data — one structured
  * event per completed profile, emitted whether or not anything went wrong.
  */
@@ -496,7 +407,7 @@ export function registerDataProfileWorkflow(deps: DataProfileDeps): (input: Data
 export async function runDataProfileBody(input: DataProfileWorkflowInput, deps: DataProfileDeps): Promise<void> {
     const logger = (deps.logger ?? createNoopLogger()).named("data-profile").with({ analysisId: input.analysisId });
     const subject = await analysisSubject(input, deps, logger);
-    await runProfileBody(subject, input, deps, logger);
+    await runProfileBody(subject, input.runSession, deps, logger);
 }
 
 /** How a profile ends: completed with its record (none for an empty input set), or failed with its reason. */
@@ -506,14 +417,16 @@ export type ProfileEnd =
 
 /**
  * What one profile covers, and each part of the body that differs by it: the staged inputs of an analysis, or the
- * staged files of a source. The scan, the absorb, the readouts, the profiler agent, and the resolution are one path.
+ * files of an index root. The scan, the absorb, the readouts, the profiler agent, and the resolution are one path.
  */
 export type ProfileSubject = {
     /** The id of the own tree: the sandbox mounts the tree at `/{ownId}`, and the scratch of the profile is below it. */
     readonly ownId: string;
     readonly seedFrame: ProfilerSeedFrame;
-    /** The directory that the scan walks, and that each member path of the profile starts with. */
-    readonly scanRoot: string;
+    /** Find the files that the profile covers, and give their count, their bytes, and their signature. */
+    readonly inputs: () => Promise<StagedInputSummary>;
+    /** Scan the files that the profile covers. */
+    readonly scan: (session: AgentSession) => Promise<InputScan>;
     readonly pauseOwner: PauseOwner;
     /** False when no person can resume the profile: a cause that needs a person fails it, and only an outage waits. */
     readonly resumable: boolean;
@@ -527,7 +440,7 @@ export type ProfileSubject = {
     readonly begin?: () => Promise<void>;
     /** The result of the earlier profile, which the absorb replays. */
     readonly prior: () => Promise<DataProfileResult | null>;
-    readonly index: (profile: IndexedProfile) => Promise<void>;
+    readonly writeNotes: (profile: NotedProfile) => Promise<void>;
     /** Settle the row of the profile, and give up its run session. */
     readonly settle: (end: ProfileEnd) => Promise<void>;
 };
@@ -537,9 +450,12 @@ export function profileRevoke(deps: Pick<DataProfileDeps, "runAuthorizer">, runS
     return (reason) => deliverNotice(logger, "RunAuthorizer.revoke", deps.runAuthorizer.revoke(runSession, reason));
 }
 
+const EMPTY_LISTING: TreeListing = { files: [], datasets: [], truncated: false, refused: false, unreadCandidates: 0 };
+
 /** The analysis profile: the inputs under `data/inputs/`, the ledger on `cortex_analysis_state`, and the inbox of its thread. */
 async function analysisSubject(input: DataProfileWorkflowInput, deps: DataProfileDeps, logger: Logger): Promise<ProfileSubject> {
     const { analysisId, runSession } = input;
+    const owner = analysisOwnerOf(runSession.scope);
     const revoke = profileRevoke(deps, runSession, logger);
     // A body outside a workflow has no replay, thus it takes the new path.
     const itemsOn =
@@ -550,7 +466,13 @@ async function analysisSubject(input: DataProfileWorkflowInput, deps: DataProfil
     return {
         ownId: analysisId,
         seedFrame: { analysisId },
-        scanRoot: STAGED_INPUT_ROOT,
+        inputs: () => Promise.resolve(input.inputSummary),
+        scan: async (session) => {
+            const args = { session, fs: deps.workspaceFs, root: STAGED_INPUT_ROOT };
+            const listing = await listTree(args);
+            if (!listing.refused) unwrapOrThrow(await writeListedItems({ pool: deps.pool, logger }, owner, "", listing));
+            return scanListing(args, listing);
+        },
         pauseOwner: { analysisId },
         resumable: true,
         emptySummary: "The analysis has no input files.",
@@ -579,7 +501,20 @@ async function analysisSubject(input: DataProfileWorkflowInput, deps: DataProfil
             );
         },
         prior: async () => unwrapOrThrow(await loadDataProfileStatus(deps.pool, analysisId))?.result ?? null,
-        index: (profile) => indexProfile({ deps, owner: analysisIndexOwner(runSession.scope), root: "", session: runSession, profile, logger }),
+        writeNotes: async (profile) => {
+            // An empty input set has no scan, thus the items of the earlier inputs go here.
+            if (profile === "empty") unwrapOrThrow(await writeListedItems({ pool: deps.pool, logger }, owner, "", EMPTY_LISTING));
+            await writeProfileNotes({
+                pool: deps.pool,
+                embedding: deps.embedding,
+                readAccess: deps.workspaceFs.readAccess,
+                owner,
+                root: "",
+                session: runSession,
+                profile,
+                logger,
+            });
+        },
         settle: async (end) => {
             const write =
                 end.status === "completed"
@@ -594,16 +529,10 @@ async function analysisSubject(input: DataProfileWorkflowInput, deps: DataProfil
 }
 
 /**
- * The body of a profile, for each subject: scan the staged files, absorb a prior recipe when it covers them, and run
+ * The body of a profile, for each subject: find and scan the files, absorb a prior recipe when it covers them, and run
  * the profiler agent over the files that no template absorbs. The subject settles each terminal path.
  */
-export async function runProfileBody(
-    subject: ProfileSubject,
-    run: { readonly runSession: RunSession; readonly inputSummary: StagedInputSummary },
-    deps: DataProfileDeps,
-    logger: Logger,
-): Promise<void> {
-    const { runSession, inputSummary } = run;
+export async function runProfileBody(subject: ProfileSubject, runSession: RunSession, deps: DataProfileDeps, logger: Logger): Promise<void> {
     const { ownId } = subject;
 
     // The profile's activity channel. The write to the stream is bound here, while every phase and
@@ -621,17 +550,15 @@ export async function runProfileBody(
     try {
         await subject.begin?.();
 
-        // 1. Input files are already staged (see the data-profile-init spec); the
-        // embedder populated the tree and handed us its summary in the workflow
-        // input. The body never downloads.
-        logger.info("staged inputs", { count: inputSummary.count, totalBytes: inputSummary.totalBytes });
+        const inputSummary = await subject.inputs();
+        logger.info("the inputs of the profile", { count: inputSummary.count, totalBytes: inputSummary.totalBytes });
         if (inputSummary.count === 0) {
-            logger.warn("no input files staged");
+            logger.warn("no input files");
             // One event per completed profile, this one included: the counters are how the
             // catalogue's fit is measured, and a completion that emitted none would make the
             // empty-set path invisible to the same monitoring that watches every other.
             logProfileMonitoring(logger, { repairRounds: 0, absorb: "none" });
-            await subject.index("empty");
+            await subject.writeNotes("empty");
             await subject.settle({ status: "completed", summary: subject.emptySummary });
             // This is a terminal completion like any other, so it reports one — a consumer watching
             // an empty-set profile sees it settle rather than seeing the stream simply stop.
@@ -665,7 +592,7 @@ export async function runProfileBody(
         // input file consumes context that carries no structure. It runs BEFORE the sandbox
         // because the absorb below may complete the profile without ever needing one.
         await activity.scanning();
-        const scan = await scanInputTree({ session: childSession, fs: deps.workspaceFs, root: subject.scanRoot });
+        const scan = await subject.scan(childSession);
         const detected = detectSets(scan.files);
         const scannedMenu = buildSetMenu(detected, { truncated: scan.manifest.truncated });
         logger.info("input scan complete", {
@@ -689,7 +616,7 @@ export async function runProfileBody(
             );
             const record = buildDataProfileResult(resolution, inputSummary.signature, new Date().toISOString());
             await activity.indexing();
-            await subject.index(record);
+            await subject.writeNotes({ result: record, memberPaths: resolution.memberPaths });
             logProfileMonitoring(logger, { record, repairRounds: 0, absorb: "none" });
             await subject.settle({ status: "completed", record, summary: quarantinedSummary(record.partition) });
             await activity.complete();
@@ -736,7 +663,7 @@ export async function runProfileBody(
             const record = buildDataProfileResult(absorb.resolution, inputSummary.signature, new Date().toISOString());
             logger.info("absorbed the earlier profile", { items: record.items.length, keptFiles: record.partition.keptFiles });
             await activity.indexing();
-            await subject.index(record);
+            await subject.writeNotes({ result: record, memberPaths: absorb.resolution.memberPaths });
             logProfileMonitoring(logger, { record, repairRounds: 0, absorb: absorb.kind });
             await subject.settle({ status: "completed", record, summary: record.overview?.summary ?? "" });
             await activity.complete();
@@ -842,15 +769,15 @@ export async function runProfileBody(
             // file goes into the rest rather than to whichever group the agent happened to write first.
             const resolution = await resolveSubmission(selected.submission, profileScan, !selected.accepted);
 
-            // 5. Index into the file index of the project.
+            // 5. Write the notes.
             //
             // Reported as `indexing`, not `persisting`: the contract defines `persisting` as step
             // bytes uploading to an artifact store, and a profile uploads nothing — its durable
-            // products are its rows in the file index and the ledger row.
+            // products are its notes and the ledger row.
             await activity.indexing();
 
             const record = buildDataProfileResult(resolution, inputSummary.signature, new Date().toISOString());
-            await subject.index(record);
+            await subject.writeNotes({ result: record, memberPaths: resolution.memberPaths });
             logProfileMonitoring(logger, { record, repairRounds: selected.count - 1, absorb: absorb.kind });
 
             // 6. Complete. The scratch tree is gone; this row is all that survives.

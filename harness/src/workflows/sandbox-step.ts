@@ -13,10 +13,10 @@
  *  4. `generateFileMetadata`— the file-metadata follow-up request of the step agent.
  *  5. `generateStepSummary` — the summary follow-up request of the step agent,
  *                             producing `summary.md` beside the work directory.
- *  6. `reconcile + register`— write artifact manifest entries to cortex_artifacts.
+ *  6. `reconcile + register`— write the items of the files of the step.
  *  7. `syncArtifacts`       — register provenance + upload missing file_ids
  *                             via the managed root (scoped to this run+step).
- *  8. `vector-index`        — index the files and the summary into the file index of the project.
+ *  8. `post-step.notes`     — write the notes on the files and the summary, with their embeddings.
  *  9. `sandbox.release`     — release the lease, which removes its machine.
  * 10. `mark-terminal`       — write the final status, emit `data-step-activity`
  *                             onto the parent's DBOS stream.
@@ -87,7 +87,7 @@ import {
     generateStepFileMetadata,
     generateStepSummaryAndWrite,
     reconcileAndRegisterStepArtifacts,
-    vectorIndexStepOutputs,
+    writeStepNotes,
     type StepFileMetadata,
 } from "../execution/post-step-pipeline.js";
 import { ProvenanceCollector } from "../provenance/collector.js";
@@ -119,8 +119,8 @@ export type SandboxStepInput = {
     readonly analysisId: string;
     readonly runId: string;
     readonly stepId: string;
-    /** The name of the step in its plan: the step title of the index rows of its files. Absent in the input of a step that started before the field. */
-    readonly title?: string;
+    /** The name of the step in its plan. The items and the notes of its files carry it. */
+    readonly title: string;
     readonly agentId: string;
     /**
      * The setup of the agent of the step in the snapshot of its run: the identity with the prompt, the attachments, the
@@ -224,7 +224,7 @@ export type StepFileEntry = {
  * Post-step detail the body emits to the run stream once the bookkeeping
  * helpers have run. Derived from the metadata entries, the generated step
  * summary, and the reconciled artifact manifest. `collectStepOutputs`
- * assembles it from the same stash the vector-index step consumes.
+ * assembles it from what the notes of the step come from.
  */
 export type StepOutputs = {
     /** Reconciled artifact files with category + description + size. */
@@ -237,7 +237,7 @@ export type StepOutputs = {
  * The typed post-step products threaded through the workflow body: file
  * descriptions, the interpretive summary, and the reconciled (phantom-dropped)
  * artifact manifest. Each value is produced by one post-step dep and consumed
- * by `collectStepOutputs` and the vector indexer — the body is the explicit
+ * by `collectStepOutputs` and the writer of the notes — the body is the explicit
  * composition, so the producer→consumer ordering is a type constraint rather
  * than an implicit contract over shared mutable state.
  */
@@ -280,7 +280,7 @@ export type SandboxStepDeps = {
     readonly toolOutputStore?: ToolOutputStore;
     /** Drives the agent loop and the post-step follow-up requests. */
     readonly provider: ChatProvider;
-    /** Write-side embedder for the post-step file index. */
+    /** Write-side embedder for the notes of the step. */
     readonly embedding: EmbeddingProvider;
     /** The sandbox module. The step binds its lease, and releases it at the end. */
     readonly leases: SandboxLeases;
@@ -974,7 +974,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
     const stepOutputs = collectStepOutputs(postArtifacts);
 
     await emitActivity("indexing", "Indexing outputs for search");
-    await safeRun(logger, () => vectorIndexStepOutputs(deps, postCtx, postArtifacts), "post-step.vector-index");
+    await safeRun(logger, () => writeStepNotes(deps, postCtx, postArtifacts), "post-step.notes");
 
     // (9) release — the lease removes the machine of the step, and the step instance ends its turn.
     await deps.leases.release(childWorkflowId);

@@ -1,7 +1,7 @@
 /**
  * Application `pg.Pool` construction.
  *
- * One `pg.Pool` backs every Cortex query — Cortex tables, the per-analysis
+ * One `pg.Pool` backs every Cortex query — Cortex tables, the
  * pgvector indexes, route handlers, and durable-workflow steps all share the
  * same pool so connection budgets stay predictable. The pool is built once at
  * the composition root and threaded as a constructor dep (see the harness-durable-runtime spec).

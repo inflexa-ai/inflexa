@@ -1,11 +1,11 @@
 /**
- * `workspace_search` over the file index of the project, within the view of the session: the reach of the view, the
- * exact match first, the raw rows out by default, the ask of the port for the analyses of the hits, the drop of each
- * hit whose analysis the view does not name, the marker of a hit of another analysis, and the hit shape.
+ * `workspace_search` over the items and the notes, within the view of the session: the reach of the view, the exact match
+ * first, the ask of the port for the analyses of the hits, the drop of each hit whose analysis the view does not name,
+ * one hit for an output and its copy in a drive, the marker of a hit of another analysis, and the hit shape.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { okAsync } from "neverthrow";
+import { errAsync, okAsync } from "neverthrow";
 import type { Pool } from "pg";
 
 import { withSchema } from "../../../__tests__/setup/postgres.js";
@@ -14,8 +14,19 @@ import type { AgentSession, Scope } from "../../../auth/types.js";
 import { presentFirst } from "../../../lib/present.js";
 import type { EmbeddingProvider } from "../../../providers/types.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
-import { moveFileIndexOfAnalysis, upsertFileIndexRows, type FileIndexOwner, type FileIndexRow } from "../../../state/file-index.js";
-import type { ProjectView, ProjectViewAsk, ViewSession } from "../../../workspace/project-view.js";
+import type { FileNote } from "../../../contracts/file-notes.js";
+import { setItemGroups, upsertNotes, type NoteWrite } from "../../../state/file-notes.js";
+import type { FileHitType } from "../../../state/file-search.js";
+import {
+    copyOutputColumns,
+    recordStoredFiles,
+    setAnalysisProject,
+    upsertListedItems,
+    upsertStepItems,
+    type ItemOf,
+    type ListedItem,
+} from "../../../state/items.js";
+import type { OutputFolder, ProjectView, ProjectViewAsk, ViewSession } from "../../../workspace/project-view.js";
 import { createReadAccess } from "../../../workspace/read-access.js";
 import type { ToolContext } from "../../define-tool.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
@@ -27,7 +38,7 @@ let drop: () => Promise<void>;
 
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("workspace-search"));
-    // The index rows of a source reference the profile row of the source.
+    // The items of an index root reference its profile row.
     await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('src1', 'pending'), ('src2', 'pending')");
 });
 
@@ -41,8 +52,12 @@ const PROJECTS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
     Q: { D: "Other project", E: "Moved into Q" },
 };
 
-/** The view that the port gives a test: the listed siblings and the index roots. */
-type ViewOf = { readonly listed?: readonly string[]; readonly indexRoots?: readonly string[] };
+/** The view that the port gives a test: the listed siblings, the index roots, and the output place of each analysis. */
+type ViewOf = {
+    readonly listed?: readonly string[];
+    readonly indexRoots?: readonly string[];
+    readonly outputs?: Readonly<Record<string, OutputFolder>>;
+};
 
 /**
  * The port of an embedder: it lists the siblings of the test, and it names each asked analysis of the project of the
@@ -55,10 +70,12 @@ function portOf(viewOf: ViewOf, asks: ProjectViewAsk[] = []) {
         if (scope.kind === "index_root") {
             return Promise.resolve({
                 project: { indexRoots: [{ indexRootId: scope.indexRootId, name: scope.indexRootId, root: { hostPath: `/index-roots/${scope.indexRootId}` } }] },
+                output: null,
                 siblings: [],
             });
         }
         const analyses = PROJECTS[scope.projectId] ?? {};
+        const outputOf = (analysisId: string): OutputFolder | null => viewOf.outputs?.[analysisId] ?? null;
         const named = [...(viewOf.listed ?? []), ...(ask?.analysisIds ?? [])].filter((id) => id !== scope.analysisId && analyses[id] !== undefined);
         return Promise.resolve({
             project: {
@@ -68,15 +85,16 @@ function portOf(viewOf: ViewOf, asks: ProjectViewAsk[] = []) {
                     root: { hostPath: `/index-roots/${indexRootId}` },
                 })),
             },
-            siblings: [...new Set(named)].map((analysisId) => ({ analysisId, name: analyses[analysisId] ?? analysisId })),
+            output: outputOf(scope.analysisId),
+            siblings: [...new Set(named)].map((analysisId) => ({ analysisId, name: analyses[analysisId] ?? analysisId, output: outputOf(analysisId) })),
         });
     };
 }
 
-/** The embedding of a text: the query and each row share one direction, thus the cosine rank is a tie that the exact match orders. */
+/** The embedding of a text: the query and each note share one direction, thus the cosine rank is a tie that the exact match orders. */
 const embedding: EmbeddingProvider = { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [1, 0, 0])) };
 
-function toolFor(viewOf: ViewOf, asks?: ProjectViewAsk[], opts?: WorkspaceSearchOpts) {
+function toolFor(viewOf: ViewOf, asks?: ProjectViewAsk[], opts?: WorkspaceSearchOpts, provider: EmbeddingProvider = embedding) {
     const readAccess = createReadAccess(
         diskReads({
             resolveWorkspaceRoot: (id) => Promise.resolve(`/roots/${id}`),
@@ -84,7 +102,7 @@ function toolFor(viewOf: ViewOf, asks?: ProjectViewAsk[], opts?: WorkspaceSearch
             logger: silentLogger,
         }),
     );
-    return createWorkspaceSearchTool(pool, embedding, readAccess, opts);
+    return createWorkspaceSearchTool(pool, provider, readAccess, opts);
 }
 
 function contextOf(scope: Scope = { kind: "analysis", analysisId: "A", projectId: "P" }): ToolContext {
@@ -94,7 +112,7 @@ function contextOf(scope: Scope = { kind: "analysis", analysisId: "A", projectId
 
 async function search(
     viewOf: ViewOf,
-    input: { query: string; includeRaw?: boolean; type?: FileIndexRow["type"]; limit?: number },
+    input: { query: string; type?: FileHitType; limit?: number },
     scope?: Scope,
     asks?: ProjectViewAsk[],
     opts?: WorkspaceSearchOpts,
@@ -104,21 +122,48 @@ async function search(
     return result._unsafeUnwrap().results;
 }
 
-const analysis = (analysisId: string, projectId: string): FileIndexOwner => ({ kind: "analysis", analysisId, projectId });
-
-function output(entry: string, more: Partial<FileIndexRow> = {}): FileIndexRow {
-    return { type: "output", entry, ownerKind: "run", runId: "r1", stepId: "de", embedding: [1, 0, 0], ...more };
-}
-
-async function write(owner: FileIndexOwner, rows: readonly FileIndexRow[]): Promise<void> {
-    (await upsertFileIndexRows(pool, owner, rows))._unsafeUnwrap();
-}
-
 const DE = "runs/r1/de/output/de.csv";
+const NOTE: FileNote = { description: "Treated against control", kind: "result-table" };
+
+type OutputFile = Partial<Pick<ItemOf<"step">, "sizeBytes" | "format" | "columns">> & {
+    readonly note?: FileNote | null;
+    readonly stepTitle?: string;
+    readonly embedding?: number[];
+};
+
+/** An output of a step with a note, as the end of the step writes it. `note: null` leaves the note out. */
+async function output(analysisId: string, projectId: string, path: string, more: OutputFile = {}): Promise<void> {
+    const { note = NOTE, stepTitle = "DE", embedding: vector = [1, 0, 0], sizeBytes = 10, format = null, columns = null } = more;
+    const owner = { kind: "analysis", analysisId, projectId } as const;
+    const origin = { by: "step", runId: "r1", stepId: "de", stepTitle, role: "output", hash: "sha256:h", artifactType: "output", template: null } as const;
+    (await upsertStepItems(pool, owner, [{ path, sizeBytes, format, columns, origin }]))._unsafeUnwrap();
+    if (note !== null) (await upsertNotes(pool, owner, [{ note: { target: "item", path, note }, embedding: vector }]))._unsafeUnwrap();
+}
+
+/** Files of an index root, as a sync writes them. */
+async function driveFiles(
+    indexRootId: string,
+    files: readonly (Pick<ListedItem, "path"> & Partial<Pick<ListedItem, "sizeBytes" | "format">>)[],
+): Promise<void> {
+    const items = files.map((file): ListedItem => ({
+        kind: "file",
+        sizeBytes: 10,
+        format: null,
+        columns: null,
+        version: "v1",
+        modifiedAt: "2026-12-01T00:00:00.000Z",
+        ...file,
+    }));
+    (await upsertListedItems(pool, { kind: "index_root", indexRootId }, items))._unsafeUnwrap();
+}
+
+async function driveNotes(indexRootId: string, notes: readonly NoteWrite[]): Promise<void> {
+    (await upsertNotes(pool, { kind: "index_root", indexRootId }, notes))._unsafeUnwrap();
+}
 
 describe("workspace_search over the view of the session", () => {
     it("finds the output of another analysis of the project, with its canonical path and the marker of that analysis", async () => {
-        await write(analysis("B", "P"), [output(DE, { description: "Differential expression of treated against control" })]);
+        await output("B", "P", DE);
         const asks: ProjectViewAsk[] = [];
 
         const hits = await search({}, { query: "differential expression" }, undefined, asks);
@@ -130,68 +175,46 @@ describe("workspace_search over the view of the session", () => {
     });
 
     it("gives the free text of a hit with no control or bidi character", async () => {
-        await write(analysis("B", "P"), [
-            output(DE, { description: "Treated\u202e against\u0007 control\u2028", bundleTitle: "DE\u2066 results", stepTitle: "Step\u0000 one" }),
-        ]);
+        await output("B", "P", DE, { note: { ...NOTE, description: "Treated\u202e against\u0007 control\u2028" }, stepTitle: "Step\u0000 one" });
 
-        const hit = presentFirst(await search({}, { query: "treated" }));
-
-        expect(hit).toMatchObject({ description: "Treated against control", bundleTitle: "DE results", stepTitle: "Step one" });
+        expect(presentFirst(await search({}, { query: "treated" }))).toMatchObject({ description: "Treated against control", stepTitle: "Step one" });
     });
 
     it("gives an own hit no marker, and no hit holds the embedded text, the column names, or the embedding", async () => {
-        await write(analysis("A", "P"), [
-            output(DE, {
-                stepTitle: "Differential expression",
-                bundleTitle: "DE results",
-                description: "Differential expression of treated against control",
-                dataType: "table",
-                format: "csv",
-                sizeBytes: 2048,
-                columns: ["gene", "log2FoldChange", "padj"],
-            }),
-        ]);
+        await output("A", "P", DE, {
+            format: "csv",
+            sizeBytes: 2048,
+            columns: ["gene", "log2FoldChange", "padj"],
+            note: { ...NOTE, watchOut: "padj is raw." },
+        });
 
-        const hit = presentFirst(await search({}, { query: "treated" }));
+        const { score, ...facts } = presentFirst(await search({}, { query: "treated" }));
 
-        const { score, ...facts } = hit;
         expect(score).toBeCloseTo(1);
         expect(facts).toEqual({
             path: `/A/${DE}`,
             type: "output",
             match: "semantic",
-            description: "Differential expression of treated against control",
-            bundleTitle: "DE results",
+            description: "Treated against control Watch out: padj is raw.",
             runId: "r1",
             stepId: "de",
-            stepTitle: "Differential expression",
+            stepTitle: "DE",
             sizeBytes: 2048,
-            dataType: "table",
+            dataType: "result-table",
             format: "csv",
         });
-        expect(hit.fromAnalysis).toBeUndefined();
-        const json = JSON.stringify(hit);
-        expect(json).not.toContain("log2FoldChange");
-        expect(json).not.toContain(" | ");
-        expect(json).not.toContain("embedding");
-    });
-
-    it("reaches every other analysis of the project", async () => {
-        await write(analysis("C", "P"), [output(DE)]);
-
-        expect(await search({}, { query: "de" })).toMatchObject([{ path: `/C/${DE}`, fromAnalysis: { analysisId: "C", name: "Cohort C" } }]);
     });
 
     it("does not reach an analysis of another project", async () => {
-        await write(analysis("D", "Q"), [output(DE)]);
+        await output("D", "Q", DE);
 
         expect(await search({}, { query: "de" })).toEqual([]);
     });
 
     it("drops a hit of an analysis that the port does not name after the ask, for example an analysis that left the project", async () => {
         // The record of E still names P: no host opened E since the embedder moved it to Q.
-        await write(analysis("E", "P"), [output(DE)]);
-        await write(analysis("B", "P"), [output(DE)]);
+        await output("E", "P", DE);
+        await output("B", "P", DE);
         const asks: ProjectViewAsk[] = [];
 
         const hits = await search({}, { query: "de" }, undefined, asks);
@@ -202,80 +225,56 @@ describe("workspace_search over the view of the session", () => {
     });
 
     it("excludes an unavailable sibling before ranking so it does not displace usable hits", async () => {
-        await write(analysis("E", "P"), [output(DE, { embedding: [1, 0, 0] })]);
-        await write(analysis("B", "P"), [output("runs/r1/de/output/other.csv", { embedding: [0.9, 0.1, 0] })]);
+        await output("E", "P", DE);
+        await output("B", "P", "runs/r1/de/output/other.csv", { embedding: [0.9, 0.1, 0] });
 
         const hits = await search({ listed: ["B"] }, { query: "de", limit: 1 });
 
         expect(hits.map((hit) => hit.path)).toEqual(["/B/runs/r1/de/output/other.csv"]);
     });
 
-    it("gives no hit of a moved analysis in its old project, and gives its rows in its new project", async () => {
-        await write(analysis("E", "P"), [output(DE)]);
-        (await moveFileIndexOfAnalysis(pool, "E", "Q"))._unsafeUnwrap();
-
-        expect(await search({}, { query: "de" })).toEqual([]);
-        const inQ = await search({}, { query: "de" }, { kind: "analysis", analysisId: "D", projectId: "Q" });
-        expect(inQ).toMatchObject([{ path: `/E/${DE}`, fromAnalysis: { analysisId: "E", name: "Moved into Q" } }]);
-    });
-
-    it("keeps a moved analysis in its new project when a writer that started in the old project writes its rows", async () => {
-        await write(analysis("E", "P"), [output(DE)]);
-        (await moveFileIndexOfAnalysis(pool, "E", "Q"))._unsafeUnwrap();
-        await write(analysis("E", "P"), [output("runs/r1/de/output/late.csv")]);
+    it("gives the files of a moved analysis in its new project only, also those that a writer of the old project adds", async () => {
+        await output("E", "P", DE);
+        (await setAnalysisProject(pool, "E", "Q"))._unsafeUnwrap();
+        await output("E", "P", "runs/r1/de/output/late.csv");
 
         expect(await search({}, { query: "de" })).toEqual([]);
         const inQ = await search({}, { query: "de" }, { kind: "analysis", analysisId: "D", projectId: "Q" });
         expect(inQ.map((hit) => hit.path).sort()).toEqual([`/E/${DE}`, "/E/runs/r1/de/output/late.csv"]);
+        expect(presentFirst(inQ).fromAnalysis).toEqual({ analysisId: "E", name: "Moved into Q" });
     });
 
-    it("finds the profile rows and the files of the sources of the view", async () => {
-        await write({ kind: "index_root", indexRootId: "src1" }, [
-            {
-                type: "input-group",
-                entry: "group/raw-fastq",
-                description: "Raw reads, one file for each sample",
-                details: { count: 4, pathPattern: "raw/{sample}.fastq" },
-                embedding: [1, 0, 0],
-            },
-            { type: "input", entry: "raw/s1.fastq", format: "fastq", embedding: [1, 0, 0] },
-        ]);
+    it("finds the group of a drive with its facts, and one file of it by its name", async () => {
+        await driveFiles("src1", [{ path: "raw/s1.fastq", format: "fastq" }]);
+        const group = { target: "group", key: "group/raw", name: "Raw reads", pattern: "raw/{sample}.fastq", files: 4, header: null } as const;
+        await driveNotes("src1", [{ note: { ...group, note: { description: "One file for each sample", kind: "reads" } }, embedding: [1, 0, 0] }]);
 
-        const hits = await search({ indexRoots: ["src1"] }, { query: "raw reads" });
+        const byMeaning = await search({ indexRoots: ["src1"] }, { query: "sequencing data" });
+        const byName = await search({ indexRoots: ["src1"] }, { query: "s1.fastq" });
 
-        expect(hits.find((hit) => hit.pattern !== undefined)).toMatchObject({
-            pattern: "group/raw-fastq",
+        expect(byMeaning).toHaveLength(1);
+        expect(presentFirst(byMeaning)).toMatchObject({
+            pattern: "group/raw",
             indexRootId: "src1",
-            description: "Raw reads, one file for each sample",
-            facts: { count: 4, pathPattern: "raw/{sample}.fastq" },
+            description: "One file for each sample",
+            facts: { name: "Raw reads", count: 4, pathPattern: "raw/{sample}.fastq" },
         });
-        expect(hits.find((hit) => hit.path !== undefined)).toMatchObject({ path: "/project/src1/raw/s1.fastq", format: "fastq" });
-        expect(hits.every((hit) => hit.fromAnalysis === undefined)).toBe(true);
+        expect(presentFirst(byName)).toMatchObject({ path: "/project/src1/raw/s1.fastq", match: "path", format: "fastq" });
     });
 
-    it("reads the rows of its source only in a session of a source scope", async () => {
-        await write({ kind: "index_root", indexRootId: "src1" }, [{ type: "input", entry: "raw/s1.fastq", embedding: [1, 0, 0] }]);
-        await write({ kind: "index_root", indexRootId: "src2" }, [{ type: "input", entry: "raw/s2.fastq", embedding: [1, 0, 0] }]);
-        await write(analysis("A", "P"), [output(DE)]);
+    it("reads the files of its index root only in a session of an index root scope", async () => {
+        await driveFiles("src1", [{ path: "raw/s1.fastq" }]);
+        await driveFiles("src2", [{ path: "raw/s2.fastq" }]);
+        await output("A", "P", "runs/r1/de/output/x.fastq");
 
         const hits = await search({}, { query: "fastq" }, { kind: "index_root", indexRootId: "src1" });
 
         expect(hits.map((hit) => hit.path)).toEqual(["/project/src1/raw/s1.fastq"]);
     });
 
-    it("gives the table with a column equal to the query first, with the match kind column", async () => {
-        await write(analysis("A", "P"), [
-            output("runs/r1/de/output/notes.txt", { description: "padj is discussed here" }),
-            output(DE, { columns: ["gene", "padj"] }),
-        ]);
-
-        const hits = await search({}, { query: "padj" });
-
-        expect(presentFirst(hits)).toMatchObject({ path: `/A/${DE}`, match: "column" });
-    });
-
-    it("matches the column name of a query that the model wraps in spaces", async () => {
-        await write(analysis("A", "P"), [output("runs/r1/de/output/notes.txt"), output(DE, { columns: ["gene", "padj"] })]);
+    it("gives the table with a column equal to the query first, also when the model wraps the query in spaces", async () => {
+        await output("A", "P", "runs/r1/de/output/notes.txt", { note: { ...NOTE, description: "padj is discussed here" } });
+        await output("A", "P", DE, { columns: ["gene", "padj"] });
         const tool = toolFor({});
 
         const hits = (await tool.execute(tool.inputSchema.parse({ query: " padj\n", limit: 8 }), contextOf()))._unsafeUnwrap().results;
@@ -283,48 +282,149 @@ describe("workspace_search over the view of the session", () => {
         expect(presentFirst(hits)).toMatchObject({ path: `/A/${DE}`, match: "column" });
     });
 
-    it("leaves out a raw file unless the call asks for raw files", async () => {
-        await write(analysis("A", "P"), [output("runs/r1/de/logs/run.log", { tier: "raw" }), output(DE)]);
+    it("says that the columns of a group come from one file of it, and gives no other file of the group", async () => {
+        await driveFiles("src1", [{ path: "de/s1.csv" }, { path: "de/s2.csv" }]);
+        const header = { path: "de/s1.csv", columns: ["gene", "padj"] };
+        const group = { target: "group", key: "group/de", name: "Contrasts", pattern: "de/{sample}.csv", files: 2, note: null, header } as const;
+        await driveNotes("src1", [{ note: group, embedding: null }]);
 
-        expect((await search({}, { query: "run log" })).map((hit) => hit.path)).toEqual([`/A/${DE}`]);
-        const withRaw = await search({}, { query: "run log", includeRaw: true });
-        expect(withRaw.map((hit) => hit.path)).toContain("/A/runs/r1/de/logs/run.log");
+        const hits = await search({ indexRoots: ["src1"] }, { query: "padj" });
+
+        expect(hits).toHaveLength(1);
+        expect(presentFirst(hits)).toMatchObject({ pattern: "group/de", match: "column", columnsReadFrom: "/project/src1/de/s1.csv", facts: { count: 2 } });
+        expect(presentFirst(hits).score).toBeUndefined();
+    });
+
+    it("says that the words of a hit speak for the group of the file", async () => {
+        const path = "runs/r1/de/figures/umap_1.png";
+        await output("A", "P", path, { note: null });
+        const owner = { kind: "analysis", analysisId: "A", projectId: "P" } as const;
+        const step = { runId: "r1", stepId: "de", stepTitle: "DE" };
+        const group = { target: "group", key: "runs/r1/de/group/umap", name: "UMAPs", pattern: "umap_<n>.png", files: 40, header: null } as const;
+        (
+            await upsertNotes(pool, owner, [{ note: { ...group, note: { description: "One gene each", kind: "figure" } }, step, embedding: [1, 0, 0] }])
+        )._unsafeUnwrap();
+        (await setItemGroups(pool, owner, [{ path, key: "runs/r1/de/group/umap" }], { kind: "step", runId: "r1", stepId: "de" }))._unsafeUnwrap();
+
+        const [plot, ofGroup] = await search({}, { query: "umap_1" });
+
+        expect(plot).toMatchObject({ path: `/A/${path}`, description: "One gene each", descriptionOf: "group" });
+        expect(ofGroup).toMatchObject({ pattern: "runs/r1/de/group/umap" });
+        expect(ofGroup?.descriptionOf).toBeUndefined();
+    });
+
+    it("names a dataset with the count of its files", async () => {
+        const store: ListedItem = {
+            kind: "dataset",
+            dataset: "zarr",
+            members: 501,
+            path: "cells",
+            sizeBytes: 9,
+            format: null,
+            columns: null,
+            version: "v1",
+            modifiedAt: "2026-12-01T00:00:00.000Z",
+        };
+        (await upsertListedItems(pool, { kind: "index_root", indexRootId: "src1" }, [store]))._unsafeUnwrap();
+
+        const hits = await search({ indexRoots: ["src1"] }, { query: "cells" });
+
+        expect(hits).toMatchObject([{ path: "/project/src1/cells", facts: { dataset: "zarr", count: 501 } }]);
     });
 
     it("drops a hit under the hidden directory of an analysis", async () => {
-        await write(analysis("A", "P"), [output(".sandbox/exec-records/x.json"), output(DE)]);
+        await output("A", "P", ".sandbox/exec-records/x.json");
+        await output("A", "P", DE);
 
         expect((await search({}, { query: "x" })).map((hit) => hit.path)).toEqual([`/A/${DE}`]);
     });
+
+    it("gives the matches on a path with a note about the missing part when the query gets no embedding", async () => {
+        await output("A", "P", DE);
+        await output("A", "P", "runs/r1/de/output/other.txt");
+        const down: EmbeddingProvider = { dimensions: 3, embed: () => errAsync({ type: "provider", retryable: true, message: "down" }) };
+
+        const result = (await toolFor({}, undefined, undefined, down).execute({ query: "de.csv", limit: 8 }, contextOf()))._unsafeUnwrap();
+
+        expect(result.results).toMatchObject([{ path: `/A/${DE}`, match: "path", description: "Treated against control" }]);
+        expect(result.note).toContain("search by meaning failed");
+    });
 });
 
-describe("workspace_search past the bound of the rows that one search ranks", () => {
-    async function writeRanked(): Promise<void> {
-        await write(analysis("A", "P"), [output(DE), output("runs/r1/de/output/b.csv")]);
-        await write(analysis("B", "P"), [output(DE)]);
+describe("workspace_search over an output and its copy in a drive", () => {
+    const PLACE: OutputFolder = { indexRootId: "src1", folder: "out/A" };
+
+    /** An output of `A` with a note, and its copy in the drive with the columns that a sync gives it. */
+    async function storedOutput(analysisId: string, folder: string): Promise<void> {
+        await output(analysisId, "P", DE, { columns: ["gene", "padj"] });
+        const path = folder === "" ? DE : `${folder}/${DE}`;
+        const indexRootId = "src1";
+        (await recordStoredFiles(pool, { analysisId, indexRootId, folder }, [{ path: DE, sizeBytes: 10, version: "v1" }]))._unsafeUnwrap();
+        await driveFiles(indexRootId, [{ path }]);
+        (await copyOutputColumns(pool, indexRootId, [{ analysisId, folder }]))._unsafeUnwrap();
     }
 
-    it("gives its hits, and logs one warning with the count of the rows, the project, and the analysis", async () => {
-        await writeRanked();
+    it("gives one hit in the project of the analysis, and the file of the drive with no word of the note in another project", async () => {
+        await storedOutput("A", PLACE.folder);
+        const viewOf: ViewOf = { listed: ["A"], indexRoots: ["src1"], outputs: { A: PLACE } };
+        const query = { query: "padj", limit: 1 };
+
+        const own = await search(viewOf, query);
+        const sibling = await search(viewOf, query, { kind: "analysis", analysisId: "B", projectId: "P" });
+        const elsewhere = await search({ indexRoots: ["src1"] }, query, { kind: "analysis", analysisId: "D", projectId: "Q" });
+
+        expect(own).toMatchObject([{ path: `/A/${DE}`, description: "Treated against control" }]);
+        expect(own[0]?.fromAnalysis).toBeUndefined();
+        expect(sibling).toMatchObject([{ path: `/A/${DE}`, description: "Treated against control", fromAnalysis: { analysisId: "A", name: "Own analysis" } }]);
+        expect(elsewhere).toMatchObject([{ path: `/project/src1/out/A/${DE}`, match: "column", description: "" }]);
+    });
+
+    it("gives one hit for an analysis past the list of the view, whose place only the ask names", async () => {
+        await storedOutput("B", "out/B");
+        const viewOf: ViewOf = { indexRoots: ["src1"], outputs: { B: { indexRootId: "src1", folder: "out/B" } } };
+
+        const hits = await search(viewOf, { query: "padj" });
+
+        expect(hits.map((hit) => hit.path)).toEqual([`/B/${DE}`]);
+    });
+
+    it("gives one hit when the outputs are at the root of the drive", async () => {
+        await storedOutput("A", "");
+
+        const hits = await search({ indexRoots: ["src1"], outputs: { A: { indexRootId: "src1", folder: "" } } }, { query: "padj" });
+
+        expect(hits.map((hit) => hit.path)).toEqual([`/A/${DE}`]);
+    });
+});
+
+describe("workspace_search past the bound of the files that one search reads", () => {
+    async function threeFiles(): Promise<void> {
+        await output("A", "P", DE);
+        await output("A", "P", "runs/r1/de/output/b.csv");
+        await output("B", "P", DE);
+    }
+
+    it("gives its hits, and logs one warning with the count of the files, the project, and the analysis", async () => {
+        await threeFiles();
         const logger = createCapturingLogger();
 
-        const hits = await search({}, { query: "de", limit: 1 }, undefined, undefined, { logger, rowBound: 2 });
+        const hits = await search({}, { query: "de", limit: 1 }, undefined, undefined, { logger, itemBound: 2 });
 
         expect(hits).toHaveLength(1);
         expect(logger.records).toEqual([
             {
                 level: "warn",
-                msg: "[workspace-search] a search ranks more rows than the bound of 2",
-                fields: { rows: 3, projectId: "P", analysisId: "A" },
+                msg: "[workspace-search] a search reads more files than the bound of 2",
+                fields: { items: 3, projectId: "P", analysisId: "A" },
             },
         ]);
     });
 
-    it("logs nothing when the search ranks no more rows than the bound", async () => {
-        await writeRanked();
+    it("logs nothing when the search reads no more files than the bound", async () => {
+        await threeFiles();
         const logger = createCapturingLogger();
 
-        const hits = await search({}, { query: "de" }, undefined, undefined, { logger, rowBound: 3 });
+        const hits = await search({}, { query: "de" }, undefined, undefined, { logger, itemBound: 3 });
 
         expect(hits).toHaveLength(3);
         expect(logger.records).toEqual([]);

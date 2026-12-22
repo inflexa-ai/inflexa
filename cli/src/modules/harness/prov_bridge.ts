@@ -42,7 +42,7 @@ import { messageOf } from "../../lib/cause.ts";
 //
 // This module is the ONLY place a run-engine artifact/input observation crosses into the cli's
 // provenance vocabulary. The registry reads no store at all: it only emits bus events, so it
-// satisfies the `ArtifactRegistry` seam's "MUST NOT touch cortex_artifacts" contract by construction
+// satisfies the `ArtifactRegistry` seam's "MUST NOT touch the items" contract by construction
 // — the harness owns that local-ledger write AROUND this seam, and writes the returned `externalId`
 // back onto its row itself. The one store read in this file is the document read at the bottom,
 // which reaches the cli's OWN analyses table and never the harness ledger.
@@ -237,7 +237,7 @@ function callOf(producer: Extract<CollectorProducer, { type: "file_tool" }>): Pr
  *     rehashes entries, and every tracked input that reaches here, except an `"own"` one, has a hash
  *     (the harness's `fillInputHashesFromDisk` owns that rule). A missing hash is an upstream defect
  *     that must surface, not be papered over with a sentinel.
- *  2. The harness writes each `registered[].externalId` back onto its `cortex_artifacts` row keyed
+ *  2. The harness writes each `registered[].externalId` back onto its item keyed
  *     by `registered[].path`, and it only matches rows it upserted under the analysis-scoped path
  *     `runs/{runId}/{stepId}/…` (`execution/artifact-registration.ts`). The manifest entries arrive
  *     STEP-relative (`output/results.csv`), so `path` is prefixed to that analysis-scoped form here —

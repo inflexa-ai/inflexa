@@ -26,10 +26,10 @@ import { canonicalPath, pathFormOf } from "../../../lib/paths.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { freshDb } from "../../../test_support/db.ts";
 import { realTempDir } from "../../../test_support/temp_dir.ts";
-import { memorySourceStore } from "../../../test_support/source_store.ts";
+import { memoryProfileRows, recordOf } from "../../../test_support/source_store.ts";
 import type { PassReport } from "../../../api/sources.ts";
 import { DEFAULT_LINK } from "../link.ts";
-import { runPass, type PassOpts } from "../pass.ts";
+import { runPass, SOURCE_RECORDS, type PassOpts } from "../pass.ts";
 import { readProtectedFolders } from "../rules.ts";
 
 // The facts of win32 that the design of the Local files reads (decision 10). They hold only on Windows, thus the
@@ -42,7 +42,8 @@ function sha256(text: string): string {
 function optsOf(sourcesDir: string): PassOpts {
     return {
         sourcesDir,
-        records: memorySourceStore(),
+        records: SOURCE_RECORDS,
+        profileStatus: memoryProfileRows().status,
         link: DEFAULT_LINK,
         protectedFolders: () => readProtectedFolders(),
         publish: (_id, fn) => fn(),
@@ -207,7 +208,6 @@ describe.skipIf(process.platform !== "win32")("the facts of win32", () => {
         const top = scratch();
         const file = join(top, "trial", "counts.csv");
         const sourcesDir = join(top, "sources");
-        const records = memorySourceStore();
         let held: number | null = null;
         try {
             mkdirSync(join(top, "trial"));
@@ -216,14 +216,7 @@ describe.skipIf(process.platform !== "win32")("the facts of win32", () => {
             const added = addItems(projectId, [{ id: randomUUIDv7(), path: join(top, "trial"), isDir: true }], randomUUIDv7(), new Set())._unsafeUnwrap();
             if (added.sourceId === null) throw new Error("expected sourceId");
             const sourceId = added.sourceId;
-            const opts: PassOpts = {
-                sourcesDir,
-                records,
-                link: DEFAULT_LINK,
-                protectedFolders: () => readProtectedFolders(),
-                publish: (_id, fn) => fn(),
-                arrived: () => false,
-            };
+            const opts = optsOf(sourcesDir);
             const passOnce = async (): Promise<PassReport> => {
                 const outcome = (await runPass(sourceId, "refresh", opts))._unsafeUnwrap();
                 if (outcome.kind !== "passed") throw new Error(`the pass gave ${outcome.kind}`);
@@ -231,7 +224,7 @@ describe.skipIf(process.platform !== "win32")("the facts of win32", () => {
             };
             await passOnce();
             const staged = join(sourcesDir, sourceId, "files", "trial", "counts.csv");
-            const record = (): string | null | undefined => records.rows.get(`${sourceId}\0trial/counts.csv`)?.sha256;
+            const record = (): string | null | undefined => recordOf(sourceId, "trial/counts.csv")?.sha256;
             expect(record()).toBe(sha256("first"));
 
             // A replace by a rename gives the file of the person a new file id, thus the pass renames a new link onto the staged name.

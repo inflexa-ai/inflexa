@@ -10,9 +10,9 @@ import type { AuthorizeRunInput, RunAuthorizer } from "../../execution/run-autho
 import { createThreadHistory } from "../../memory/thread-history.js";
 import { createThreadStore } from "../../memory/thread-store.js";
 import { insertRun, queryRun, queryRunsByAnalysis, updateRunStatus, upsertAnalysis, upsertPlan, type RunStatus } from "../../state/index.js";
+import { setAnalysisProject } from "../../state/items.js";
 import { seedStepExecutions, updateStepExecution, type UpdateStepExecutionInput } from "../../state/step-executions.js";
 import { subscribersOf } from "../../state/run-subscriptions.js";
-import { fileIndexScopeMove } from "../../tasks/file-index-move.js";
 import { retryRun, type RetryRunDeps, type RetryRunInput } from "../retry-run.js";
 import * as barrel from "../../index.js";
 
@@ -110,11 +110,6 @@ function depsOf(d: ReturnType<typeof doubles>, over: Partial<RetryRunDeps> = {})
         endDeadRun: noDeadRun,
         runModels: TEST_RUN_MODELS,
         services: testCatalogServices(createInMemoryCatalog()),
-        moveFileIndexToScope: fileIndexScopeMove({
-            pool,
-            runAuthorizer: d.runAuthorizer,
-            workflow: () => Promise.reject(new Error("no legacy file index table")),
-        }),
         ...over,
     };
 }
@@ -131,15 +126,10 @@ function retryInput(over: Partial<RetryRunInput> = {}): RetryRunInput {
     };
 }
 
-function countingMove() {
-    let count = 0;
-    return {
-        count: () => count,
-        moveFileIndexToScope: () => {
-            count += 1;
-            return Promise.resolve();
-        },
-    };
+/** The project that the record of the analysis names, or `null` with no record. */
+async function projectOfAnalysis(): Promise<string | null> {
+    const { rows } = await pool.query<{ project_id: string }>("SELECT project_id FROM cortex_analysis_projects WHERE analysis_id = $1", [ANALYSIS_ID]);
+    return rows[0]?.project_id ?? null;
 }
 
 describe("retryRun", () => {
@@ -149,8 +139,7 @@ describe("retryRun", () => {
 
     it("returns the same run when the caller replays the attempt after completion", async () => {
         const d = doubles();
-        const mover = countingMove();
-        const deps = depsOf(d, { moveFileIndexToScope: mover.moveFileIndexToScope });
+        const deps = depsOf(d);
         const input = {
             attemptId: "25a98360-2907-4a2d-b0d8-c7a196046e4c",
             analysisId: ANALYSIS_ID,
@@ -161,13 +150,15 @@ describe("retryRun", () => {
         };
         const first = (await retryRun(deps, input))._unsafeUnwrap();
         (await updateRunStatus(pool, first.runId, "completed"))._unsafeUnwrap();
+        expect(await projectOfAnalysis()).toBe(PROJECT_ID);
+        (await setAnalysisProject(pool, ANALYSIS_ID, "proj-later"))._unsafeUnwrap();
 
         const replay = (await retryRun(deps, input))._unsafeUnwrap();
 
         expect(first.runId).toBe(input.attemptId);
         expect(replay).toEqual(first);
         expect(d.launches.map((launch) => launch.workflowId)).toEqual([first.runId]);
-        expect(mover.count()).toBe(1);
+        expect(await projectOfAnalysis()).toBe("proj-later");
         const runs = (await queryRunsByAnalysis(pool, ANALYSIS_ID))._unsafeUnwrap();
         expect(runs.map((run) => run.runId)).toEqual([first.runId, FAILED_RUN_ID]);
 
@@ -486,12 +477,11 @@ describe("retryRun", () => {
         expect(subs).toEqual([]);
     });
 
-    it("leaves no run when RunAuthorizer refuses or rejects, without moving the file index", async () => {
-        const mover = countingMove();
+    it("leaves no run when RunAuthorizer refuses or rejects, without moving the analysis", async () => {
         const d = doubles({
             authorize: () => errAsync({ reason: "credential_expired", credential: true, suspend: false }),
         });
-        const res = await retryRun(depsOf(d, { moveFileIndexToScope: mover.moveFileIndexToScope }), {
+        const res = await retryRun(depsOf(d), {
             attemptId: crypto.randomUUID(),
             analysisId: ANALYSIS_ID,
             projectId: PROJECT_ID,
@@ -502,7 +492,7 @@ describe("retryRun", () => {
         });
         expect(res.isErr()).toBe(true);
         expect(res._unsafeUnwrapErr()).toEqual({ type: "not_authorized", kind: "credential", reason: "credential_expired" });
-        expect(mover.count()).toBe(0);
+        expect(await projectOfAnalysis()).toBeNull();
 
         const throwingD = doubles({
             authorize: () => {
@@ -524,7 +514,7 @@ describe("retryRun", () => {
         expect(runs.map((run) => run.runId)).toEqual([FAILED_RUN_ID]);
     });
 
-    it("returns plan_already_running without subscribing the caller thread or moving the file index", async () => {
+    it("returns plan_already_running without subscribing the caller thread or moving the analysis", async () => {
         const activeRunId = "run-active-1";
         (
             await insertRun(pool, {
@@ -537,9 +527,8 @@ describe("retryRun", () => {
             })
         )._unsafeUnwrap();
 
-        const mover = countingMove();
         const d = doubles();
-        const res = await retryRun(depsOf(d, { moveFileIndexToScope: mover.moveFileIndexToScope }), {
+        const res = await retryRun(depsOf(d), {
             attemptId: crypto.randomUUID(),
             analysisId: ANALYSIS_ID,
             projectId: PROJECT_ID,
@@ -551,7 +540,7 @@ describe("retryRun", () => {
         expect(res.isErr()).toBe(true);
         expect(res._unsafeUnwrapErr()).toEqual({ type: "plan_already_running", planId: PLAN_ID, activeRunId });
         expect(d.authorizations).toHaveLength(0);
-        expect(mover.count()).toBe(0);
+        expect(await projectOfAnalysis()).toBeNull();
         // Caller's thread must NOT be subscribed to the unrelated active run.
         const subs = (await subscribersOf(pool, activeRunId))._unsafeUnwrap();
         expect(subs).toEqual([]);

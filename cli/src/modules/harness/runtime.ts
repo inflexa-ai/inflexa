@@ -202,8 +202,8 @@ export type HarnessRuntime = {
     readonly runCanceler: RunCanceler;
     /** The profile of a source (contract H2): the trigger after a change of its staged files, the removal at its delete, and the reconcile at the start. */
     readonly sourceProfiles: Pick<CoreRuntime, "refreshIndexRootFacts" | "triggerIndexRootProfile" | "removeIndexRootProfiles" | "reconcileIndexRootProfiles">;
-    /** Moves the rows of an analysis in the file index to its new project, for a move outside a turn. */
-    readonly moveFileIndexToProject: CoreRuntime["moveFileIndexToProject"];
+    /** Moves the files of an analysis in the records of the harness to its new project, for a move outside a turn. */
+    readonly moveAnalysisToProject: CoreRuntime["moveAnalysisToProject"];
     /**
      * The shared connection's identity (provider slug + mode) the runtime booted on — the fact the TUI
      * status surface renders beside the per-agent models. Stamped once
@@ -1566,7 +1566,7 @@ async function bootHarnessRuntimeOnce(
                 removeIndexRootProfiles: core.removeIndexRootProfiles,
                 reconcileIndexRootProfiles: core.reconcileIndexRootProfiles,
             },
-            moveFileIndexToProject: core.moveFileIndexToProject,
+            moveAnalysisToProject: core.moveAnalysisToProject,
             // The connection's identity the boot resolved — surfaced by the status UI, immutable across
             // live role-model swaps (the connection is shared by all roles, so a swap changes only a
             // model), so `provider`/`mode` are read straight off the connection.

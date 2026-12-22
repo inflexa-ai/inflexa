@@ -28,7 +28,7 @@ export function evalProjectView(
 ): ProjectView {
     const indexRoot: ProjectIndexRoot = { indexRootId: SOURCE_ID, name: SOURCE_NAME, root: { hostPath } };
     const others = otherIndexRoots.map((other) => ({ ...other, root: { hostPath: `/eval/index-roots/${other.indexRootId}` } }));
-    return { project: { indexRoots: [indexRoot, ...others] }, siblings };
+    return { project: { indexRoots: [indexRoot, ...others] }, output: null, siblings };
 }
 
 /** The project map of the first message of a chat turn. The default view has no other analysis. */

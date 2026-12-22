@@ -615,7 +615,6 @@ describe("a direct retry", () => {
             runModels: TEST_RUN_MODELS,
             services: testCatalogServices(createInMemoryCatalog()),
             endDeadRun: noDeadRun,
-            moveFileIndexToScope: async () => {},
         };
         const session = sessionOf(current.analysisId);
         const runId = crypto.randomUUID();

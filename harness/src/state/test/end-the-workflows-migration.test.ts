@@ -28,7 +28,7 @@ import { HARNESS_WORKFLOW_NAMES, RELEASE_END_REASON, SCHEDULED_WORKFLOW_NAMES } 
 import { queryPauses } from "../paused-work.js";
 import { requestLease } from "../sandbox-leases.js";
 import { insertStepExecution, seedStepExecutions } from "../step-executions.js";
-import { forgetMigrationsFrom } from "./migration-replay.js";
+import { LEASE_OBJECT, forgetMigrationsFrom, migrateTo } from "./migration-replay.js";
 
 const MIGRATION = "20261216120000_end_the_workflows_of_the_earlier_release";
 const SCRIPT = join(import.meta.dir, "../../../scripts/end-the-workflows-of-the-release.sql");
@@ -644,7 +644,7 @@ describe("the script of a rollback", () => {
     it("cancels a pending sandbox-reconciler that no row names, and names the live scheduled workflows of the migration", async () => {
         const { pool } = database;
         await makeWorkflowTable(pool);
-        await initCortexState(pool);
+        await migrateTo(pool, LEASE_OBJECT);
         await pool.query(
             `INSERT INTO dbos.workflow_status (workflow_uuid, name, status)
              VALUES ('reconciler-unnamed', 'sandbox-reconciler', 'PENDING'), ('reaper-unnamed', 'sandbox-reaper', 'PENDING')`,
@@ -666,7 +666,7 @@ describe("the script of a rollback", () => {
     it("ends the work of this release, deletes the rows that an earlier release refuses, and forgets the migrations of this release", async () => {
         const { pool } = database;
         await makeWorkflowTable(pool);
-        await initCortexState(pool);
+        await migrateTo(pool, LEASE_OBJECT);
         await seedWorkflows(pool);
         await seedWork(pool);
         (await claimIndexRootProfile(pool, "src-1", "profile-src"))._unsafeUnwrap();
@@ -723,7 +723,7 @@ describe("the script of a rollback", () => {
         expect(rows).toEqual([]);
 
         // A later start of this release runs those migrations again.
-        await initCortexState(pool);
+        await migrateTo(pool, LEASE_OBJECT);
         expect((await pool.query("SELECT lease_id, state, machine FROM cortex_sandbox_leases")).rows).toEqual([
             { lease_id: "lw-earlier", state: "released", machine: null },
         ]);
@@ -735,7 +735,7 @@ describe("the script of a rollback", () => {
 
     it("merges returned items that share a coalesce key with a new item or another returned item, and keeps all item ids", async () => {
         const { pool } = database;
-        await initCortexState(pool);
+        await migrateTo(pool, LEASE_OBJECT);
         await makeWorkflowTable(pool);
         await seedCoalesceConflicts(pool);
 
@@ -746,7 +746,7 @@ describe("the script of a rollback", () => {
 });
 
 describe("the names of the workflows of the harness", () => {
-    it("equal the names that assembleCoreRuntime registers", async () => {
+    it("match assembleCoreRuntime after the retirement of file-index-move", async () => {
         const { assembleCoreRuntime } = await import("../../runtime/assemble.js");
         const { conversationDeps, constructionSandbox, constructionWorkflows } = await import("../../runtime/__fixtures__/construction-core.js");
         const registrations = takeRegistrations();
@@ -763,6 +763,6 @@ describe("the names of the workflows of the harness", () => {
             registrations.restore();
         }
 
-        expect([...new Set(registrations.names)].sort()).toEqual([...HARNESS_WORKFLOW_NAMES].sort());
+        expect([...new Set(registrations.names)].sort()).toEqual(HARNESS_WORKFLOW_NAMES.filter((name) => name !== "file-index-move").sort());
     });
 });

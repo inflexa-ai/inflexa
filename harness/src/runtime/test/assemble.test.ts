@@ -18,7 +18,6 @@ import type { RunAuthorizer } from "../../execution/run-authorizer.js";
 import { conversationDeps, constructionSandbox, constructionWorkflows, refuseEmbedding } from "../__fixtures__/construction-core.js";
 import { createThreadStore } from "../../memory/thread-store.js";
 import { unusedChatProvider } from "../../providers/__fixtures__/chat-provider.js";
-import type { EmbeddingProvider } from "../../providers/types.js";
 import { upsertAnalysis } from "../../state/analyses.js";
 import { upsertPlan } from "../../state/plans.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
@@ -359,11 +358,8 @@ describe("the approval of the composition", () => {
     });
 });
 
-describe("the ledger of the session files of the composition", () => {
-    /** The embedder of the file index of the session files. */
-    const sameVector: EmbeddingProvider = { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [1, 0, 0])) };
-
-    it("writes the ledger row of a derived table of the assembled report agent with no host notice, owned by the report thread", async () => {
+describe("the items of the session files of the composition", () => {
+    it("writes the item of a derived table of the assembled report agent with no host notice, owned by the report thread", async () => {
         const { pool, drop } = await withSchema("assemble-report-ledger");
         const root = await mkdtemp(join(tmpdir(), "assemble-report-ledger-"));
         const registrations = takeRegistrations();
@@ -376,7 +372,7 @@ describe("the ledger of the session files of the composition", () => {
             const runtime = assembleCoreRuntime({
                 mcp: { stdio: "allow" },
                 resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-                conversation: { ...conversationDeps(), pool, embedding: sameVector, resolveWorkspaceRoot: () => Promise.resolve(root) },
+                conversation: { ...conversationDeps(), pool, resolveWorkspaceRoot: () => Promise.resolve(root) },
                 workflows: constructionWorkflows(),
                 sandbox: constructionSandbox(),
                 catalogs: singleCatalog(createInMemoryCatalog()),
@@ -393,11 +389,8 @@ describe("the ledger of the session files of the composition", () => {
             );
 
             expect(written.isOk()).toBe(true);
-            const { rows } = await pool.query<{ path: string; role: string; owner_kind: string; owner_id: string | null }>(
-                "SELECT path, role, owner_kind, owner_id FROM cortex_artifacts WHERE analysis_id = $1",
-                [analysisId],
-            );
-            expect(rows).toEqual([{ path: `report-sessions/${threadId}/derived/by_group.csv`, role: "step_output", owner_kind: "thread", owner_id: threadId }]);
+            const { rows } = await pool.query("SELECT path, origin, thread_id FROM cortex_items WHERE owner_id = $1", [analysisId]);
+            expect(rows).toEqual([{ path: `report-sessions/${threadId}/derived/by_group.csv`, origin: "thread", thread_id: threadId }]);
         } finally {
             registrations.restore();
             await rm(root, { recursive: true, force: true });
@@ -405,7 +398,7 @@ describe("the ledger of the session files of the composition", () => {
         }
     });
 
-    it("writes the ledger row of a write_file write of the assembled conversation agent, and the host notice gets the file", async () => {
+    it("writes the item of a write_file write of the assembled conversation agent, and the host notice gets the file", async () => {
         const { pool, drop } = await withSchema("assemble-session-ledger");
         const root = await mkdtemp(join(tmpdir(), "assemble-ledger-"));
         const registrations = takeRegistrations();
@@ -414,7 +407,7 @@ describe("the ledger of the session files of the composition", () => {
             const runtime = assembleCoreRuntime({
                 mcp: { stdio: "allow" },
                 resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-                conversation: { ...conversationDeps(), pool, embedding: sameVector, resolveWorkspaceRoot: () => Promise.resolve(root) },
+                conversation: { ...conversationDeps(), pool, resolveWorkspaceRoot: () => Promise.resolve(root) },
                 workflows: constructionWorkflows(),
                 sandbox: constructionSandbox(),
                 catalogs: singleCatalog(createInMemoryCatalog()),
@@ -433,15 +426,8 @@ describe("the ledger of the session files of the composition", () => {
 
             expect(written.isOk()).toBe(true);
             expect(synced).toEqual(["notes/summary.md"]);
-            const { rows } = await pool.query<{ path: string; role: string; owner_kind: string; owner_id: string | null }>(
-                "SELECT path, role, owner_kind, owner_id FROM cortex_artifacts WHERE analysis_id = 'analysis-ledger'",
-            );
-            expect(rows).toEqual([{ path: "notes/summary.md", role: "step_output", owner_kind: "analysis", owner_id: null }]);
-            const indexed = await pool.query<{ entry: string; project_id: string; owner_kind: string }>(
-                `SELECT f.entry, p.project_id, f.owner_kind
-                 FROM cortex_file_index f JOIN cortex_file_index_projects p ON p.analysis_id = f.analysis_id WHERE f.analysis_id = 'analysis-ledger'`,
-            );
-            expect(indexed.rows).toEqual([{ entry: "notes/summary.md", project_id: "p1", owner_kind: "analysis" }]);
+            const { rows } = await pool.query("SELECT path, origin, thread_id FROM cortex_items WHERE owner_id = 'analysis-ledger'");
+            expect(rows).toEqual([{ path: "notes/summary.md", origin: "thread", thread_id: "thread-ledger" }]);
         } finally {
             registrations.restore();
             await rm(root, { recursive: true, force: true });

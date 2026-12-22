@@ -10,8 +10,13 @@
 
 import { describe, expect, it } from "bun:test";
 import { errAsync, okAsync } from "neverthrow";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Pool } from "pg";
 import type { Querier } from "../../state/db.js";
 
+import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import type { AgentSession } from "../../auth/types.js";
 import { ProvenanceCollector } from "../../provenance/collector.js";
@@ -21,13 +26,15 @@ import type { ArtifactRegistry, ExternalRegistrationResult } from "../artifact-r
 import { presentAt } from "../../lib/present.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { upsertAnalysis } from "../../state/analyses.js";
-import { queryStepSummaryPaths, queryStepTemplateArtifacts } from "../../state/artifacts.js";
+import { queryStepSummaryPaths, queryStepTemplateArtifacts } from "../../state/items.js";
 
 const RID = "an-1";
 const RUN = "run-1";
 const STEP = "s1";
 const OUT = `runs/${RUN}/${STEP}/output/out.csv`;
 const HASH = `sha256:${"a".repeat(64)}`;
+/** No test here writes a file of the step, thus no header reads. */
+const STEP_FACTS = { title: "Differential expression", dir: "/absent" };
 
 /** Every write this module makes is fire-and-forget SQL, and none of it is read back. */
 const stubDb = (): Querier => ({ query: () => Promise.resolve({ rows: [], rowCount: 0 }) });
@@ -43,6 +50,7 @@ const run = async (result: ExternalRegistrationResult) => {
             stubDb(),
             registryReturning(result),
             { resourceId: RID, runId: RUN, stepId: STEP, artifacts: manifest(), collector: new ProvenanceCollector({ stepId: STEP, runId: RUN }) },
+            STEP_FACTS,
             session,
             logger,
         )
@@ -55,7 +63,7 @@ const accepted = { registered: [{ path: OUT, externalId: "a-1" }], failed: [], f
 
 const session: AgentSession = {
     identity: { user: "tester", org: "org-1" },
-    scope: { kind: "analysis", analysisId: "analysis-1", projectId: "p1" },
+    scope: { kind: "analysis", analysisId: RID, projectId: "p1" },
     provenance: { agentId: "artifact-registration", callPath: ["artifact-registration"] },
     auth: {},
 };
@@ -106,34 +114,117 @@ describe("registerStepArtifacts — uncounted rejections", () => {
     });
 });
 
-describe("registerStepArtifacts — a refusal of the register gate", () => {
-    it("returns the refusal as its err, throws nothing, and writes no external id", async () => {
-        const statements: string[] = [];
-        const db: Querier = {
-            query: (query) => {
-                statements.push(typeof query === "string" ? query : query.text);
-                return Promise.resolve({ rows: [], rowCount: 0 });
-            },
-        };
-        const refusing: ArtifactRegistry = { register: () => errAsync({ reason: "r", suspend: false }), sync: () => okAsync(undefined) };
+/** The rows of `cortex_items` of the analysis, in path order. */
+async function itemsOf(pool: Pool): Promise<Record<string, unknown>[]> {
+    const { rows } = await pool.query<Record<string, unknown>>(
+        `SELECT path, role, step_title, artifact_type, size_bytes::int AS size, format, columns, hash, artifact_id FROM cortex_items WHERE owner_id = $1 ORDER BY path`,
+        [RID],
+    );
+    return rows;
+}
 
-        const registration = await registerStepArtifacts(
-            db,
-            refusing,
-            { resourceId: RID, runId: RUN, stepId: STEP, artifacts: manifest(), collector: new ProvenanceCollector({ stepId: STEP, runId: RUN }) },
-            session,
-        );
+describe("registerStepArtifacts — the items", () => {
+    it("writes external ids for 2,500 files in three statements", async () => {
+        const { pool, drop } = await withSchema("artifact-registration-pages");
+        try {
+            const { querier, calls } = countingQuerier(pool);
+            const artifacts = Array.from({ length: 2500 }, (_, i): ArtifactManifestEntry => ({
+                stepId: STEP,
+                runId: RUN,
+                path: `output/f${String(i).padStart(4, "0")}.txt`,
+                size: 10,
+                type: "output",
+                hash: HASH,
+            }));
+            const ids = artifacts.map(({ path }, i) => ({ path: `runs/${RUN}/${STEP}/${path}`, externalId: `a-${i}` }));
+            const first = presentAt(ids, 0);
+            const duplicate = { ...first, externalId: "a-last" };
+            const extra = { path: "data/input.txt", externalId: "a-extra" };
+            let callsBeforeIds = 0;
+            const registry: ArtifactRegistry = {
+                ...registryReturning(accepted),
+                register: () => {
+                    callsBeforeIds = calls();
+                    return okAsync({ registered: [first, duplicate, ...ids.slice(1), extra], failed: [], failedCount: 0 });
+                },
+            };
 
-        expect(registration._unsafeUnwrapErr()).toEqual({
-            kind: "refused",
-            refusal: { kind: "failed", gate: "ArtifactRegistry.register", reason: "r", transient: false },
-        });
-        expect(statements.some((sql) => sql.includes("INSERT INTO cortex_artifacts"))).toBe(true);
-        expect(statements.some((sql) => sql.includes("SET artifact_id"))).toBe(false);
+            const registration = (
+                await registerStepArtifacts(
+                    querier,
+                    registry,
+                    { resourceId: RID, runId: RUN, stepId: STEP, artifacts, collector: new ProvenanceCollector({ stepId: STEP, runId: RUN }) },
+                    STEP_FACTS,
+                    session,
+                )
+            )._unsafeUnwrap();
+
+            expect(calls() - callsBeforeIds).toBe(3);
+            expect(registration.externalRegistered).toBe(2500);
+            expect((await itemsOf(pool)).map(({ artifact_id }) => artifact_id)).toEqual(["a-last", ...ids.slice(1).map(({ externalId }) => externalId)]);
+        } finally {
+            await drop();
+        }
+    });
+
+    it("writes the item of each file with its facts and the columns of its header, and the external id that the registry gives", async () => {
+        const { pool, drop } = await withSchema("artifact-registration-items");
+        const dir = await mkdtemp(join(tmpdir(), "artifact-registration-"));
+        try {
+            await mkdir(join(dir, "output"));
+            await writeFile(join(dir, "output/out.csv"), "gene,padj\nTP53,0.001\n");
+            (
+                await registerStepArtifacts(
+                    pool,
+                    registryReturning(accepted),
+                    {
+                        resourceId: RID,
+                        runId: RUN,
+                        stepId: STEP,
+                        artifacts: [...manifest(), { stepId: STEP, runId: RUN, path: "output/absent.csv", size: 7, type: "output", hash: HASH }],
+                        collector: new ProvenanceCollector({ stepId: STEP, runId: RUN }),
+                    },
+                    { title: "Differential expression", dir },
+                    session,
+                )
+            )._unsafeUnwrap();
+
+            const facts = { role: "output", step_title: "Differential expression", artifact_type: "output", format: "csv", hash: HASH };
+            expect(await itemsOf(pool)).toEqual([
+                { ...facts, path: `runs/${RUN}/${STEP}/output/absent.csv`, size: 7, columns: null, artifact_id: null },
+                { ...facts, path: OUT, size: 40, columns: ["gene", "padj"], artifact_id: "a-1" },
+            ]);
+        } finally {
+            await rm(dir, { recursive: true, force: true });
+            await drop();
+        }
+    });
+
+    it("a refusal of the register gate is an err, and the items stay with no external id", async () => {
+        const { pool, drop } = await withSchema("artifact-registration-refusal");
+        try {
+            const refusing: ArtifactRegistry = { register: () => errAsync({ reason: "r", suspend: false }), sync: () => okAsync(undefined) };
+
+            const registration = await registerStepArtifacts(
+                pool,
+                refusing,
+                { resourceId: RID, runId: RUN, stepId: STEP, artifacts: manifest(), collector: new ProvenanceCollector({ stepId: STEP, runId: RUN }) },
+                STEP_FACTS,
+                session,
+            );
+
+            expect(registration._unsafeUnwrapErr()).toEqual({
+                kind: "refused",
+                refusal: { kind: "failed", gate: "ArtifactRegistry.register", reason: "r", transient: false },
+            });
+            expect(await itemsOf(pool)).toMatchObject([{ path: OUT, artifact_id: null }]);
+        } finally {
+            await drop();
+        }
     });
 });
 
-describe("registerStepArtifacts — a failed ledger write", () => {
+describe("registerStepArtifacts — a failed write of the items", () => {
     it("gives the write failure as its err", async () => {
         const failing: Querier = { query: async () => Promise.reject(new Error("connection terminated")) };
 
@@ -141,12 +232,13 @@ describe("registerStepArtifacts — a failed ledger write", () => {
             failing,
             registryReturning(accepted),
             { resourceId: RID, runId: RUN, stepId: STEP, artifacts: manifest(), collector: new ProvenanceCollector({ stepId: STEP, runId: RUN }) },
+            STEP_FACTS,
             session,
         );
 
         const failure = registration._unsafeUnwrapErr();
         expect(failure.kind).toBe("ledger_failed");
-        expect(failure.kind === "ledger_failed" && failure.error.op).toBe("artifacts.upsertArtifacts");
+        expect(failure.kind === "ledger_failed" && failure.error.op).toBe("items.upsertStep");
     });
 });
 
@@ -183,6 +275,7 @@ describe("registerStepArtifacts — the role and the template of a row", () => {
                     pool,
                     registryReturning({ registered: [], failed: [], failedCount: 0 }),
                     { resourceId: RID, runId: RUN, stepId: STEP, artifacts, collector },
+                    STEP_FACTS,
                     session,
                 )
             )._unsafeUnwrap();

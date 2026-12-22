@@ -373,7 +373,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
         expect(readdirSync(join(basePath, ANALYSIS, ".sandbox", "exec-records"))).toEqual([]);
     });
 
-    test("a landed write reaches the file sync of the host, owned by the analysis, with its bytes", async () => {
+    test("a landed write reaches the file sync of the host, owned by the thread of the chat, with its bytes", async () => {
         const synced: SessionFileWrite[] = [];
         const mutator = createSessionWorkspaceMutator({
             resolveWorkspaceRoot: (id) => Promise.resolve(join(basePath, id)),
@@ -386,26 +386,14 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
         await writeAndRecord(mutator, { path: "notes/summary.md", content: "# notes\n", toolName: "write_file", invocationId: "inv-1", session: chatSession });
 
         expect(synced).toHaveLength(1);
-        expect(synced[0]).toMatchObject({ owner: { kind: "analysis" }, path: "notes/summary.md", hash: computeSha256(Buffer.from("# notes\n")), size: 8 });
+        expect(synced[0]).toMatchObject({
+            owner: { kind: "thread", threadId: "thread-1" },
+            path: "notes/summary.md",
+            hash: computeSha256(Buffer.from("# notes\n")),
+            size: 8,
+        });
         expect(Buffer.from(synced[0]?.content ?? []).toString("utf8")).toBe("# notes\n");
         expect(synced[0]?.session).toBe(chatSession);
-    });
-
-    test("a scope with no thread emits the event with no threadId key", async () => {
-        const { mutator, events } = buildSessionMutator();
-        const bare = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1" } });
-
-        const result = await writeAndRecord(mutator, {
-            path: "notes/a.md",
-            content: "a",
-            toolName: "edit_file",
-            invocationId: "inv-1",
-            session: bare,
-        });
-        expect(result.status).toBe("ok");
-        expect(events).toHaveLength(1);
-        expect(events[0]).not.toHaveProperty("threadId");
-        expect(events[0]).toMatchObject({ type: "write-file", tool: "edit_file" });
     });
 
     test("a traversal escape and a foreign analysis are out_of_scope, land nothing, and emit nothing", async () => {
@@ -553,7 +541,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
             workspaceFilesystem: fs,
             intents: { put: () => okAsync(undefined), get: () => okAsync(null) },
         });
-        const { ctx } = makeToolContext();
+        const ctx = { ...makeToolContext().ctx, session: chatSession };
 
         const edited = (
             await editTool.execute({ path: "data/inputs/f1/counts.csv", old_string: "count", new_string: "total", replace_all: false, regex: false }, ctx)
@@ -593,7 +581,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
             workspaceFilesystem: fs,
             intents: { put: () => okAsync(undefined), get: () => okAsync(null) },
         });
-        const { ctx } = makeToolContext();
+        const ctx = { ...makeToolContext().ctx, session: chatSession };
 
         const written = (await writeTool.execute({ path: "notes/draft.md", content: "alpha beta\n" }, ctx))._unsafeUnwrap();
         expect(written.status).toBe("ok");

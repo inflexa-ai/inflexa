@@ -566,10 +566,10 @@ async function outcomeRefusal(pool: Querier, turn: RunAgentTurnContext): Promise
     return undefined;
 }
 
-/** The step summaries and indexed run files that the check of a synthesis reads, read when the steps ended. */
+/** The step summaries and the files of the run that the check of a synthesis reads, read when the steps ended. */
 export type SynthesisInputs = {
     readonly summaries: readonly StepSummary[];
-    readonly knownFiles?: ReadonlySet<string>;
+    readonly knownFiles: ReadonlySet<string>;
 };
 
 const SubmitOutputSchema = z.object({ accepted: z.boolean() });

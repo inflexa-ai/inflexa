@@ -1,12 +1,14 @@
 /**
- * The data profile of an index root (index-root-data-profile spec): one profile for each index root, over the staged
- * files of that index root, under an index root scope. The body is the body of the analysis profile, with the parts of
+ * The data profile of an index root (index-root-data-profile spec): one profile for each index root, over the files that
+ * the host lists for it, under an index root scope. The body is the body of the analysis profile, with the parts of
  * an index root: the ledger `cortex_index_root_profiles`, the scan of `/project/{indexRootId}`, the tree of the profile
  * at `{root of the index root}/profile`, no inbox item and no settle notice, and no wait for a person.
  *
- * A trigger repeats two writes until one of them changes the row: it sets the request flag of a running profile, or it
- * claims the row and starts a workflow. The terminal write of a profile gives back the flag that it cleared, and a set
- * flag starts the next attempt, which takes over the run session. Thus a change during a profile is not lost.
+ * A trigger lists no file, because an embedder can call it for many index roots in one request, and a listing can take
+ * minutes. It repeats two writes until one of them changes the row: it sets the request flag of a running profile, or it
+ * claims the row and starts a workflow. The body lists the files and makes their items the same as the listing. The
+ * terminal write of a profile gives back the flag that it cleared, and a set flag starts the next attempt, which takes
+ * over the run session. Thus a change during a profile is not lost.
  */
 
 import { createHash, randomUUID } from "node:crypto";
@@ -19,7 +21,7 @@ import type { AuthContext, IndexRootScope, RunSession } from "../auth/types.js";
 import { DATA_PROFILE_RUN_LITERAL } from "../contracts/data-profile.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import type { RunLauncher } from "../execution/run-launcher.js";
-import type { StagedInputSummary } from "../execution/staged-input.js";
+import { scanListing, type TreeListing } from "../input-scan/scan.js";
 import { allWithConcurrency } from "../lib/async-utils.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Connectable, DbError } from "../lib/db-result.js";
@@ -29,10 +31,8 @@ import { elapsedSinceIso, recordRunCompleted } from "../lib/metrics.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import type { Querier } from "../state/db.js";
 import { clearPausesOfWorks } from "../state/paused-work.js";
-import { summarizeIndexRootFiles, type IndexRootFilesSummary } from "../state/index-root-files.js";
 import {
     claimIndexRootProfile,
-    completeEmptyIndexRootProfile,
     completeIndexRootProfile,
     deleteIndexRootProfiles,
     failIndexRootProfile,
@@ -43,17 +43,17 @@ import {
 } from "../state/index-root-profiles.js";
 import { resolveProjectViewOf, type ResolveProjectView, type ViewSession } from "../workspace/project-view.js";
 import { resolveSessionRoot } from "../workspace/disk-roots.js";
-import { PROJECT_ROOT } from "../workspace/read-access.js";
 import {
     DATA_PROFILE_AGENT_ID,
     DATA_PROFILE_STEP_LITERAL,
-    indexProfile,
     profileFailureReason,
     profileRevoke,
     runProfileBody,
     type DataProfileDeps,
     type ProfileSubject,
 } from "./data-profile.js";
+import { writeProfileNotes } from "./profile-notes.js";
+import { canonicalRootOf, listIndexRoot, syncIndexRootItems, type IndexRootSyncFailure } from "./index-root-items.js";
 
 /** The name of the workflow of an index root profile. */
 export const INDEX_ROOT_PROFILE_WORKFLOW = "index-root-profile";
@@ -76,8 +76,6 @@ export type IndexRootProfileWorkflowInput = {
     readonly indexRootId: string;
     /** The run session of the index root scope, from the run authorizer at the trigger. The body never mints. */
     readonly runSession: RunSession;
-    /** The summary of the records of the staged files of the index root at the claim. */
-    readonly inputSummary: StagedInputSummary;
 };
 
 /** The construction-time deps of the body of an index root profile. */
@@ -107,7 +105,7 @@ export function registerIndexRootProfileWorkflow(deps: IndexRootProfileDeps): (i
 /** The body of one attempt of the profile of an index root. It runs inside its own workflow, whose id the row names. */
 export async function runIndexRootProfileBody(input: IndexRootProfileWorkflowInput, deps: IndexRootProfileBodyDeps): Promise<void> {
     const logger = (deps.logger ?? createNoopLogger()).named("index-root-profile").with({ indexRootId: input.indexRootId });
-    await runProfileBody(indexRootSubject(input, deps, logger), input, deps, logger);
+    await runProfileBody(indexRootSubject(input, deps, logger), input.runSession, deps, logger);
 }
 
 function indexRootSubject(input: IndexRootProfileWorkflowInput, deps: IndexRootProfileBodyDeps, logger: Logger): ProfileSubject {
@@ -115,28 +113,44 @@ function indexRootSubject(input: IndexRootProfileWorkflowInput, deps: IndexRootP
     const workflowId = DBOS.workflowID;
     if (workflowId === undefined) throw new Error("the profile of an index root runs inside its workflow, because its row names the workflow");
     const revoke = profileRevoke(deps, runSession, logger);
+    // The listing of the sync, for the scan after it. A recovery replays the step of the sync, thus it lists again.
+    let described: TreeListing | undefined;
 
     return {
         ownId: indexRootId,
         seedFrame: { indexRootId },
-        scanRoot: `${PROJECT_ROOT}/${indexRootId}`,
+        inputs: () =>
+            DBOS.runStep(
+                async () => {
+                    const synced = await syncIndexRootItems({ pool: deps.pool, workspaceFs: deps.workspaceFs, logger }, runSession, indexRootId);
+                    if (synced.isErr()) throw new Error(syncFailureReason(synced.error.kind), { cause: synced.error.cause });
+                    ({ described } = synced.value);
+                    return synced.value.summary;
+                },
+                { name: "index-root-profile.items" },
+            ),
+        scan: async (session) => {
+            described ??= unwrapOrThrow(await listIndexRoot(deps, session, indexRootId)).described;
+            return scanListing({ session, fs: deps.workspaceFs, root: canonicalRootOf(indexRootId) }, described);
+        },
         pauseOwner: { indexRootId },
         resumable: false,
-        emptySummary: "The index root has no staged files.",
+        emptySummary: "The index root has no files to describe.",
         workspaceRoot: () =>
             resolveSessionRoot({ resolveWorkspaceRoot: deps.resolveWorkspaceRoot, resolveProjectView: deps.resolveProjectView, logger }, runSession),
         leaseRoot: (workspaceRoot) => workspaceRoot,
         prior: async () => unwrapOrThrow(await readIndexRootProfiles(deps.pool, [indexRootId]))[0]?.result ?? null,
-        index: async (profile) => {
-            await indexProfile({
-                deps,
+        writeNotes: (profile) =>
+            writeProfileNotes({
+                pool: deps.pool,
+                embedding: deps.embedding,
+                readAccess: deps.workspaceFs.readAccess,
                 owner: { kind: "index_root", indexRootId },
-                root: `${PROJECT_ROOT}/${indexRootId}`,
+                root: canonicalRootOf(indexRootId),
                 session: runSession,
                 profile,
                 logger,
-            });
-        },
+            }),
         settle: async (end) => {
             // A step, thus a recovery after the step reads the flag that the write cleared, and starts the next attempt.
             // A recovery in the window between the commit of the write and the record of the step runs the write again,
@@ -172,46 +186,40 @@ function indexRootSubject(input: IndexRootProfileWorkflowInput, deps: IndexRootP
  * row for the same id.
  */
 async function startNextAttempt(input: IndexRootProfileWorkflowInput, endedBy: string, deps: IndexRootProfileBodyDeps, logger: Logger): Promise<boolean> {
-    const { indexRootId } = input;
-    const next = await DBOS.runStep(
-        async () => {
-            const workflowId = nextIndexRootProfileWorkflowId(indexRootId, endedBy);
-            const summary = unwrapOrThrow(await summarizeIndexRootFiles(deps.pool, indexRootId));
-            const claimed = unwrapOrThrow(await reclaimIndexRootProfile(deps.pool, indexRootId, workflowId, endedBy));
-            return claimed ? { workflowId, inputSummary: inputSummaryOf(summary) } : null;
-        },
-        { name: "index-root-profile.next" },
-    );
-    if (next === null) {
+    const { indexRootId, runSession } = input;
+    const workflowId = nextIndexRootProfileWorkflowId(indexRootId, endedBy);
+    const claimed = await DBOS.runStep(async () => unwrapOrThrow(await reclaimIndexRootProfile(deps.pool, indexRootId, workflowId, endedBy)), {
+        name: "index-root-profile.next",
+    });
+    if (!claimed) {
         logger.info("no next attempt: a trigger started a profile, or a removal deleted the row");
         return false;
     }
-    const started = await ResultAsync.fromPromise(
-        deps.runLauncher.launch(deps.workflow, { workflowId: next.workflowId }, { indexRootId, runSession: input.runSession, inputSummary: next.inputSummary }),
-        (cause) => cause,
-    );
+    // The body of the next attempt lists after the claim, thus a change after its listing finds a running row and sets its flag.
+    const started = await ResultAsync.fromPromise(deps.runLauncher.launch(deps.workflow, { workflowId }, { indexRootId, runSession }), (cause) => cause);
     if (started.isOk()) {
-        logger.info("the next attempt of the profile started", { nextWorkflowId: next.workflowId });
+        logger.info("the next attempt of the profile started", { nextWorkflowId: workflowId });
         return true;
     }
-    logger.error("the next attempt of the profile did not start", { nextWorkflowId: next.workflowId, ...logger.errorFields(started.error) });
-    await DBOS.runStep(async () => unwrapOrThrow(await failIndexRootProfile(deps.pool, indexRootId, next.workflowId, profileFailureReason(started.error))), {
+    logger.error("the next attempt of the profile did not start", { nextWorkflowId: workflowId, ...logger.errorFields(started.error) });
+    const reason = profileFailureReason(started.error);
+    await DBOS.runStep(async () => unwrapOrThrow(await failIndexRootProfile(deps.pool, indexRootId, workflowId, reason)), {
         name: "index-root-profile.next-failed",
     });
     return false;
 }
 
-function inputSummaryOf(summary: IndexRootFilesSummary): StagedInputSummary {
-    return { count: summary.count, totalBytes: summary.totalBytes, signature: { count: summary.count, digest: summary.digest } };
+function syncFailureReason(kind: IndexRootSyncFailure["kind"]): string {
+    return kind === "scan_failed" ? "the files of the index root did not list" : "the items of the index root were not written";
 }
 
 /**
  * What a trigger did:
- * - `started`: the trigger claimed the row, and the workflow of a profile runs.
+ * - `started`: the trigger claimed the row, and the workflow of a profile runs. A profile of an index root with no file
+ *   to describe completes with no result and no model.
  * - `requested`: a profile runs, and the trigger set its request flag, thus that profile starts one more attempt.
- * - `completed`: the index root has no staged file, and its row is completed with no result and no workflow.
  */
-export type IndexRootProfileTrigger = "started" | "requested" | "completed";
+export type IndexRootProfileTrigger = "started" | "requested";
 
 /**
  * Why a trigger started nothing. A gate refusal comes before any row changes: the scope holds a refused id, the run
@@ -264,7 +272,9 @@ export async function heldIndexRoot(
     const view = await resolveProjectViewOf(resolveProjectView, session, undefined, logger);
     if (view.isOk() && view.value.project.indexRoots.some((indexRoot) => indexRoot.indexRootId === indexRootId)) return ok(undefined);
     logger.warn("the view of the index root scope does not hold the index root", { failure: view.isErr() ? view.error.kind : "not_held" });
-    return err(viewRefusal(view.isErr() ? "the view of the index root scope could not be resolved" : "the embedder holds no staged files of the index root"));
+    return err(
+        viewRefusal(view.isErr() ? "the view of the index root scope could not be resolved" : "the view of the index root scope does not hold the index root"),
+    );
 }
 
 async function authorizeAndTrigger(
@@ -319,24 +329,12 @@ async function claimOrRequest(
         if (requested.isErr()) return storeFailed(requested.error);
         if (requested.value) return ok("requested");
 
-        const summary = await summarizeIndexRootFiles(deps.pool, indexRootId);
-        if (summary.isErr()) return storeFailed(summary.error);
-        if (summary.value.count === 0) {
-            const completed = await completeEmptyIndexRootProfile(deps.pool, indexRootId);
-            if (completed.isErr()) return storeFailed(completed.error);
-            if (!completed.value) continue;
-            return ok("completed");
-        }
-
         const workflowId = indexRootProfileWorkflowId(indexRootId, randomUUID());
         const claimed = await claimIndexRootProfile(deps.pool, indexRootId, workflowId);
         if (claimed.isErr()) return storeFailed(claimed.error);
         if (!claimed.value) continue;
 
-        const started = await ResultAsync.fromPromise(
-            deps.runLauncher.launch(deps.workflow, { workflowId }, { indexRootId, runSession, inputSummary: inputSummaryOf(summary.value) }),
-            (cause) => cause,
-        );
+        const started = await ResultAsync.fromPromise(deps.runLauncher.launch(deps.workflow, { workflowId }, { indexRootId, runSession }), (cause) => cause);
         if (started.isOk()) return ok("started");
         logger.error("the workflow of the profile did not start", { workflowId, ...logger.errorFields(started.error) });
         const failed = await failIndexRootProfile(deps.pool, indexRootId, workflowId, profileFailureReason(started.error));
@@ -365,9 +363,9 @@ export type IndexRootProfileRemovalRefusal = { readonly kind: "invalid"; readonl
  * Remove the profiles of the index roots that the embedder deletes (contract H2), at most
  * {@link INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS} in one call. First cancel the workflow of each running profile, the same
  * as the stop of an analysis profile, {@link REMOVAL_CANCEL_WIDTH} at one time. Then delete the rows of the profiles
- * with one statement. The rows of the index roots in the file index reference those rows with `ON DELETE CASCADE`, thus
- * the same statement deletes them, and a replace of the index that a cancel did not stop writes no row after it: the
- * page of a replace needs the profile row of its index root. The cancelled body revokes its run session on its way out,
+ * with one statement. The items, the notes, and the download rows of the index roots reference those rows with `ON DELETE
+ * CASCADE`, thus the same statement deletes them, and a sync or a replace of the notes that a cancel did not stop writes
+ * no row after it. The cancelled body revokes its run session on its way out,
  * and a late next attempt claims no row, because a removed row is gone. A failed cancel stops the removal before the
  * delete, thus the embedder can call it again with the same ids.
  */

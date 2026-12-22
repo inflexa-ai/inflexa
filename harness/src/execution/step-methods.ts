@@ -13,7 +13,7 @@ import type { PlanStepDeparture } from "../contracts/chat-parts.js";
 import { citationKey } from "../contracts/report-reference.js";
 import type { DbError } from "../lib/db-result.js";
 import type { ClaimView, Grounding } from "../schemas/workflow-state.js";
-import { queryStepTemplateArtifacts, type StepTemplateArtifact } from "../state/artifacts.js";
+import { queryStepTemplateArtifacts, type StepTemplateArtifact } from "../state/items.js";
 import type { Querier } from "../state/db.js";
 
 /** A template that a step rendered, as the artifact ledger names it. */

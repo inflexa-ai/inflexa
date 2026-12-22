@@ -712,6 +712,29 @@ export const migrations: Migration[] = [
             ALTER TABLE projects ADD COLUMN copy_answer INTEGER CHECK (copy_answer IN (0, 1));
         `,
     },
+    {
+        // The record of each staged file of a source: the version tag of the file of the person, and the size, the hash,
+        // and the staged time of the staged bytes. A record with no hash names no bytes.
+        //
+        // The pass reads the records in pages in the byte order of the UTF-8 paths, which is the order of the key under
+        // the `BINARY` collation. `WITHOUT ROWID` stores each record in that key, thus a page is one range of one B-tree.
+        //
+        // `size_bytes` has a test of its type, because SQLite keeps a text that is no number in an `INTEGER` column, and
+        // sorts it above each number, thus such a text passes `>= 0`.
+        version: 17,
+        up: `
+            CREATE TABLE staged_files (
+                path TEXT NOT NULL CHECK (path <> ''),
+                version_tag TEXT NOT NULL CHECK (version_tag <> ''),
+                size_bytes INTEGER NOT NULL CHECK (typeof(size_bytes) = 'integer' AND size_bytes >= 0),
+                sha256 TEXT CHECK (length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+                staged_at INTEGER,
+                source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+                PRIMARY KEY (source_id, path),
+                CHECK ((sha256 IS NULL) = (staged_at IS NULL))
+            ) WITHOUT ROWID;
+        `,
+    },
 ];
 
 /** The most skipped inputs that one log line of migration 14 names. The line also gives the count of each one. */

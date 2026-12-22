@@ -235,7 +235,7 @@ const registrationRejectionMirror = DBOS.registerWorkflow(
 
 // ── a replayed sync moves no bytes ──────────────────────────────
 
-/** One `cortex_artifacts` row, cut down to the columns the sync selection reads. */
+/** One item, cut down to the columns the sync selection reads. */
 type LedgerRow = {
     path: string;
     role: string;

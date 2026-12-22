@@ -6,12 +6,7 @@ import { join } from "node:path";
 import { makeLocalAuth, INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS, type CoreRuntime } from "@inflexa-ai/harness";
 import type { DbError as HarnessDbError } from "@inflexa-ai/harness/lib/db-result.js";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
-import {
-    deleteIndexRootFilesOfIndexRoot,
-    deleteIndexRootFilesOfIndexRoots,
-    listStoredIndexRootIds,
-    STORED_INDEX_ROOT_ID_PAGE_MAX,
-} from "@inflexa-ai/harness/state/index-root-files.js";
+import { INDEX_ROOT_ID_PAGE_MAX, listIndexRootProfileIds } from "@inflexa-ai/harness/state/index-root-profiles.js";
 import { err, ok, type Result, type ResultAsync } from "neverthrow";
 import PQueue from "p-queue";
 import { z } from "zod";
@@ -32,7 +27,8 @@ import { DEFAULT_LINK, type LinkCall } from "../modules/staging/link.ts";
 import {
     arrivedDirOf,
     runPass,
-    sourceRecordsOf,
+    profileStatusOf,
+    SOURCE_RECORDS,
     stageArrived,
     trashEntry,
     type ArrivedFile,
@@ -40,6 +36,7 @@ import {
     type PassError,
     type PassOutcome,
     type PassProgress,
+    type ProfileStatusOf,
     type PublishLock,
     type SourceRecords,
 } from "../modules/staging/pass.ts";
@@ -51,24 +48,16 @@ import { BACKGROUND_SANDBOX_GATE_OPTS, DEFAULT_SANDBOX_GATE_OPTS, sandboxRefusal
 // thus one writer changes its root and its records. At most 2 passes run at one time on the machine. The queues
 // start at the ready edge of the runtime, after the start sweep, because a pass needs the Postgres of the server.
 
-/** The records of the staged files in Postgres: the reads and writes of a pass, and the deletes of a cleanup and of the sweep. */
-export type SourceStore = SourceRecords & {
-    /** Delete each record of a source. */
-    readonly removeAll: (sourceId: string) => ResultAsync<number, HarnessDbError>;
-    /** The ids of the sources that the records or the profiles hold, after `after`, at most `limit`. */
-    readonly storedIds: (after: string | null, limit: number) => ResultAsync<string[], HarnessDbError>;
-    /** Delete the records of the sources, in chunks of ids. */
-    readonly removeOfSources: (sourceIds: readonly string[]) => ResultAsync<number, HarnessDbError>;
+/** The rows of the profiles of the sources, in the Postgres of the server. */
+export type SourceProfileRows = {
+    readonly status: ProfileStatusOf;
+    /** The ids of the sources that have a row, after `after`, at most `limit`. */
+    readonly ids: (after: string | null, limit: number) => ResultAsync<string[], HarnessDbError>;
 };
 
-/** The {@link SourceStore} of the accessors of the harness over the pool of the runtime. */
-export function sourceStoreOf(pool: Querier): SourceStore {
-    return {
-        ...sourceRecordsOf(pool),
-        removeAll: (sourceId) => deleteIndexRootFilesOfIndexRoot(pool, sourceId),
-        storedIds: (after, limit) => listStoredIndexRootIds(pool, after, limit),
-        removeOfSources: (sourceIds) => deleteIndexRootFilesOfIndexRoots(pool, sourceIds),
-    };
+/** The {@link SourceProfileRows} over the pool of the runtime. */
+export function sourceProfileRowsOf(pool: Querier): SourceProfileRows {
+    return { status: profileStatusOf(pool), ids: (after, limit) => listIndexRootProfileIds(pool, after, limit) };
 }
 
 /** The profile of a source in the harness (contract H2). */
@@ -78,11 +67,12 @@ export type SourceProfilePorts = Pick<
 >;
 
 /** What the queues get at the ready edge of the runtime. */
-export type SourceWorkHandle = { readonly store: SourceStore; readonly profiles: SourceProfilePorts };
+export type SourceWorkHandle = { readonly rows: SourceProfileRows; readonly profiles: SourceProfilePorts };
 
-/** What the work of the sources reads and starts beyond SQLite. Tests replace each one. */
+/** What the work of the sources reads and starts. Tests replace each one. */
 export type SourceWorkOpts = {
     readonly sourcesDir: string;
+    readonly records: SourceRecords;
     readonly link: LinkCall;
     readonly protectedFolders: () => Promise<ProtectedFolders>;
     /** Why the sandbox of the profile of a source cannot start now, or `null`. `byPerson`: an add, a remove, or a refresh started it. */
@@ -154,6 +144,7 @@ export async function modelConnectionWorks(opts: ModelConnectionOpts = DEFAULT_M
 /** The production {@link SourceWorkOpts}. */
 export const DEFAULT_SOURCE_WORK_OPTS: SourceWorkOpts = {
     sourcesDir: env.sourcesDir,
+    records: SOURCE_RECORDS,
     link: DEFAULT_LINK,
     protectedFolders: () => readProtectedFolders(),
     sandboxRefusal: (sourceId, byPerson) => sandboxRefusal(sourceFarmId(sourceId), byPerson ? DEFAULT_SANDBOX_GATE_OPTS : BACKGROUND_SANDBOX_GATE_OPTS),
@@ -337,7 +328,7 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
     }
 
     /**
-     * Trigger the profile of a pending source, and clear the mark when the harness started, requested, or completed
+     * Trigger the profile of a pending source, and clear the mark when the harness started or requested
      * it. A stop before the clear keeps the mark for the next message or open.
      */
     async function fire(sourceId: string, act: TriggerAct): Promise<void> {
@@ -371,7 +362,7 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
     /**
      * Remove the profiles of `sourceIds`, one call for each chunk of ids that the harness takes, and give the ids whose
      * profiles are gone. The ids of a failed call are not given: their profile workflow can still run and read the
-     * records and the root, thus the caller keeps them, and the next start sweep removes them.
+     * root, thus the caller keeps them, and the next start sweep removes them.
      */
     async function removeProfiles(handle: SourceWorkHandle, sourceIds: readonly string[]): Promise<string[]> {
         const gone: string[] = [];
@@ -385,17 +376,13 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
     }
 
     /**
-     * Remove the profile, the records, the farm, and the root of each source whose row is gone. The root goes last. The
-     * profiles and the records of more sources go in one call for each chunk of ids, and the records of one source by
-     * their key. A source whose profile removal failed keeps its records, its farm, and its root.
+     * Remove the profile, the farm, and the root of each source whose row is gone. The records of its staged files went
+     * with that row. The profiles go in one call for each chunk of ids, and the root goes last. A source whose profile
+     * removal failed keeps its farm and its root.
      */
     async function removeLeftovers(handle: SourceWorkHandle, sourceIds: readonly string[]): Promise<void> {
         for (const sourceId of sourceIds) cancelTrigger(sourceId);
         const gone = await removeProfiles(handle, sourceIds);
-        if (gone.length === 0) return;
-        const [only] = gone;
-        const records = gone.length === 1 && only !== undefined ? await handle.store.removeAll(only) : await handle.store.removeOfSources(gone);
-        if (records.isErr()) log.warn({ err: records.error, count: gone.length }, "the records of deleted sources were not removed");
         for (const sourceId of gone) {
             await opts.removeFarm(sourceId);
             const root = join(opts.sourcesDir, sourceId);
@@ -407,8 +394,7 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
 
     /**
      * The start sweep: end each disagreement of SQLite, the Postgres of the server, and the sources dir. Each root with no
-     * row goes with its profile, its records, and its farm, and each id of Postgres that SQLite does not hold loses its
-     * profile and its records. A source row always has its project (the foreign key cascades), thus no row is an orphan.
+     * row goes with its profile and its farm, and each id of Postgres that SQLite does not hold loses its profile. A source row always has its project (the foreign key cascades), thus no row is an orphan.
      */
     async function sweep(handle: SourceWorkHandle): Promise<void> {
         const reconciled = await handle.profiles.reconcileIndexRootProfiles();
@@ -428,23 +414,19 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
         }
 
         for (let after: string | null = null; ;) {
-            const page = await handle.store.storedIds(after, STORED_INDEX_ROOT_ID_PAGE_MAX);
+            const page = await handle.rows.ids(after, INDEX_ROOT_ID_PAGE_MAX);
             if (page.isErr()) {
-                log.warn({ err: page.error }, "the source ids of the records were not read");
+                log.warn({ err: page.error }, "the source ids of the profiles were not read");
                 return;
             }
             const held = listSourceIds(page.value);
             if (held.isErr()) {
-                log.warn({ err: held.error }, "the source ids of the records were not looked up");
+                log.warn({ err: held.error }, "the source ids of the profiles were not looked up");
                 return;
             }
             const unheld = page.value.filter((sourceId) => !held.value.has(sourceId));
-            const gone = await removeProfiles(handle, unheld);
-            if (gone.length > 0) {
-                const deleted = await handle.store.removeOfSources(gone);
-                if (deleted.isErr()) log.warn({ err: deleted.error }, "the records of the sources with no row were not removed");
-            }
-            if (page.value.length < STORED_INDEX_ROOT_ID_PAGE_MAX) return;
+            await removeProfiles(handle, unheld);
+            if (page.value.length < INDEX_ROOT_ID_PAGE_MAX) return;
             after = page.value.at(-1) ?? null;
         }
     }
@@ -467,7 +449,8 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
             const handle = await ready;
             const passOpts = {
                 sourcesDir: opts.sourcesDir,
-                records: handle.store,
+                records: opts.records,
+                profileStatus: handle.rows.status,
                 link: opts.link,
                 protectedFolders: opts.protectedFolders,
                 publish,
@@ -522,8 +505,7 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
             current.staging += 1;
             for (const file of files) current.paths.add(`${item.entry}/${file.below}`);
             try {
-                const { store } = await ready;
-                const staged = await stageArrived(sourceId, item, files, { sourcesDir: opts.sourcesDir, link: opts.link, publish, records: store });
+                const staged = await stageArrived(sourceId, item, files, { sourcesDir: opts.sourcesDir, link: opts.link, publish, records: opts.records });
                 // The pass counts the new files in the state of the source, and it refreshes the facts. No person opened a chat, thus it starts no model.
                 if (staged.isOk() && staged.value.some((outcome) => outcome.kind === "staged")) void queuePass(sourceId, "chat_open", false);
                 return staged;

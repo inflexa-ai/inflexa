@@ -79,9 +79,10 @@ describe("the view of an analysis", () => {
 
         expect(viewOf(session(a1, p1))).toEqual({
             project: { indexRoots: [{ indexRootId: s1, name: "Local files", root: { hostPath: `/data-root/sources/${s1}` } }] },
+            output: null,
             siblings: [
-                { analysisId: a3, name: a3 },
-                { analysisId: a2, name: a2 },
+                { analysisId: a3, name: a3, output: null },
+                { analysisId: a2, name: a2, output: null },
             ],
         });
     });
@@ -92,7 +93,7 @@ describe("the view of an analysis", () => {
         const a2 = analysis(p1, 20);
         mark([a2]);
 
-        expect(viewOf(session(a1, p1))).toEqual({ project: { indexRoots: [] }, siblings: [] });
+        expect(viewOf(session(a1, p1))).toEqual({ project: { indexRoots: [] }, output: null, siblings: [] });
     });
 
     test("scenario: a session with a replaced project fails closed", () => {
@@ -136,7 +137,7 @@ describe("the view of an analysis", () => {
 
         const asked = viewOf(session(own, p1), [oldest, stranger, marked, own]);
         expect(asked.siblings).toHaveLength(MAX_LISTED_SIBLINGS + 1);
-        expect(asked.siblings.at(-1)).toEqual({ analysisId: oldest, name: oldest });
+        expect(asked.siblings.at(-1)).toEqual({ analysisId: oldest, name: oldest, output: null });
         expect(asked.siblings.map((sibling) => sibling.analysisId)).not.toContain(stranger);
         expect(asked.siblings.map((sibling) => sibling.analysisId)).not.toContain(marked);
     });
@@ -150,6 +151,7 @@ describe("the view of an index root scope", () => {
 
         expect(viewOf(sourceSession(s1))).toEqual({
             project: { indexRoots: [{ indexRootId: s1, name: "Local files", root: { hostPath: `/data-root/sources/${s1}` } }] },
+            output: null,
             siblings: [],
         });
     });

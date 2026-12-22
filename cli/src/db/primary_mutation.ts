@@ -676,8 +676,9 @@ export function removeItem(projectId: ProjectId, itemId: string, at: number): Re
  * Deletes tombstones in one statement, with the ids in `json_each`: one call for each page of {@link listTombstones} that
  * the pass completed. The statement deletes a row only while the profile of its source is pending, thus the order of the
  * pass (the delete of the records, then `markProfilePending`, then this delete) holds in the statement: with no mark, it
- * changes no row, and the tombstones stay for the next pass. SQLite cannot test the records, because they are in Postgres. The
- * state rows of the items go by the cascade. A live item is never deleted. Returns the rows deleted.
+ * changes no row, and the tombstones stay for the next pass. The mark stands for the earlier steps, thus the statement reads
+ * no record of a staged file. The state rows of the items go by the cascade. A live item is never deleted. Returns the rows
+ * deleted.
  */
 export function deleteTombstones(itemIds: readonly string[]): Result<number, DbError> {
     return tryMutation("deleteTombstones", (conn) => {
@@ -689,6 +690,57 @@ export function deleteTombstones(itemIds: readonly string[]): Result<number, DbE
                    AND EXISTS (SELECT 1 FROM source_states st WHERE st.source_id = source_items.source_id AND st.profile_pending = 1)`,
             )
             .run(JSON.stringify(itemIds)).changes;
+    });
+}
+
+/** What a stage writes for one file. */
+export type StagedFile = {
+    readonly path: string;
+    readonly versionTag: string;
+    readonly sizeBytes: number;
+    /** 64 lowercase hex digits. */
+    readonly sha256: string;
+};
+
+// `WHERE true` ends the `SELECT`, else SQLite reads `ON` as a join constraint of it.
+const WRITE_STAGED_FILES_SQL = `INSERT INTO staged_files (path, version_tag, size_bytes, sha256, staged_at, source_id)
+ SELECT value ->> 'path', value ->> 'versionTag', value ->> 'sizeBytes', value ->> 'sha256', ?2, ?1 FROM json_each(?3) WHERE true
+ ON CONFLICT (source_id, path) DO UPDATE SET
+     version_tag = excluded.version_tag, size_bytes = excluded.size_bytes, sha256 = excluded.sha256, staged_at = excluded.staged_at`;
+
+/**
+ * Writes the records of staged files of a source in one statement, thus each record or none. A path that has a record
+ * gets the new values, and a path that the list names two times keeps its last entry. A source with no row, which a
+ * person deleted during a pass, fails on the foreign key: a `constraint_violation` of kind `foreign_key`. An empty list
+ * sends no statement.
+ */
+export function writeStagedFiles(sourceId: string, files: readonly StagedFile[]): Result<void, DbError> {
+    return tryMutation("writeStagedFiles", (conn) => {
+        if (files.length === 0) return;
+        conn.query(WRITE_STAGED_FILES_SQL).run(sourceId, Date.now(), JSON.stringify(files));
+    });
+}
+
+/** Clears the hash of the records of a set of paths of a source, in one statement. Exported for the plan test. */
+export const CLEAR_STAGED_FILE_HASHES_SQL = `UPDATE staged_files SET sha256 = NULL, staged_at = NULL
+ WHERE source_id = ?1 AND path IN (SELECT value FROM json_each(?2))`;
+
+/** Clears the hash and the staged time of the records of a set of paths of a source: they then name no bytes. */
+export function clearStagedFileHashes(sourceId: string, paths: readonly string[]): Result<void, DbError> {
+    return tryMutation("clearStagedFileHashes", (conn) => {
+        if (paths.length === 0) return;
+        conn.query(CLEAR_STAGED_FILE_HASHES_SQL).run(sourceId, JSON.stringify(paths));
+    });
+}
+
+/** Deletes the records of a set of paths of a source, in one statement. Exported for the plan test. */
+export const DELETE_STAGED_FILES_SQL = "DELETE FROM staged_files WHERE source_id = ?1 AND path IN (SELECT value FROM json_each(?2))";
+
+/** Deletes the records of a set of paths of a source. A path with no record is no error. */
+export function deleteStagedFiles(sourceId: string, paths: readonly string[]): Result<void, DbError> {
+    return tryMutation("deleteStagedFiles", (conn) => {
+        if (paths.length === 0) return;
+        conn.query(DELETE_STAGED_FILES_SQL).run(sourceId, JSON.stringify(paths));
     });
 }
 

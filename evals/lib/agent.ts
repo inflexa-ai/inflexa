@@ -483,7 +483,7 @@ export async function runnerAgent(run: RunAgentRun, summaries: readonly StepSumm
     };
     return runAgentOf(
         { model: "eval", setup: await builtinSetup("run"), workspace: evalWorkspace(), toolOutputStore: unusedToolOutputStore },
-        { deps, turn: { instance, run, turnId: "eval-turn" }, inputs: () => Promise.resolve({ summaries, methods: [] }) },
+        { deps, turn: { instance, run, turnId: "eval-turn" }, inputs: () => Promise.resolve({ summaries, methods: [], knownFiles: new Set<string>() }) },
     );
 }
 

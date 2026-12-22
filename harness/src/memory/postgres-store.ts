@@ -201,7 +201,7 @@ function validateAnalysisLinks(
                      OR btrim(l.target) ~ '(^|/)\\.\\.($|/)'
                      OR btrim(l.target) ~ '[[:cntrl:]]'
                      OR ($3 AND NOT EXISTS (
-                         SELECT FROM cortex_file_index f WHERE f.analysis_id = $1 AND f.entry = l.target
+                         SELECT FROM cortex_items f WHERE f.owner_id = $1 AND f.owner_kind = 'analysis' AND f.path = l.target
                      ))
                  ELSE NOT l.earlier AND NOT EXISTS (
                      SELECT FROM cortex_memory_entries e WHERE e.analysis_id = $1 AND e.id = l.target

@@ -1437,6 +1437,42 @@ export function listLiveItemIds(itemIds: readonly string[]): Result<Set<string>,
     });
 }
 
+/** The record of one staged file of a source. */
+export type StagedFileRecord = {
+    readonly path: string;
+    readonly versionTag: string;
+    readonly sizeBytes: number;
+    /** `null`: the record names no bytes, for example during a replace of the file. */
+    readonly sha256: string | null;
+    /** Epoch milliseconds. `null` exactly when `sha256` is. */
+    readonly stagedAt: number | null;
+};
+
+/** The most records that one page of {@link listStagedFiles} gives. */
+export const STAGED_FILE_PAGE = 1000;
+
+/** The page of the records of a source after a path. Exported for the plan test. */
+export const LIST_STAGED_FILES_SQL = `SELECT path, version_tag, size_bytes, sha256, staged_at FROM staged_files
+ WHERE source_id = ?1 AND path > ?2 ORDER BY path LIMIT ?3`;
+
+/**
+ * The next page of the records of a source: at most {@link STAGED_FILE_PAGE} records with a path after `after` (from the
+ * first path when `after` is `null`), in the byte order of the UTF-8 paths, in one range of the key. A comparison of two
+ * JavaScript strings has a different order past the BMP. A page shorter than the limit is the last page.
+ */
+export function listStagedFiles(sourceId: string, after: string | null): Result<StagedFileRecord[], DbError> {
+    return tryQuery("listStagedFiles", (conn) => {
+        // The statement selects each column of the row type by name, so the row shape below holds. The `CHECK` of the table
+        // refuses an empty path, thus `''` starts at the first path.
+        const rows = conn
+            .query<{ path: string; version_tag: string; size_bytes: number; sha256: string | null; staged_at: number | null }, [string, string, number]>(
+                LIST_STAGED_FILES_SQL,
+            )
+            .all(sourceId, after ?? "", STAGED_FILE_PAGE);
+        return rows.map((r) => ({ path: r.path, versionTag: r.version_tag, sizeBytes: r.size_bytes, sha256: r.sha256, stagedAt: r.staged_at }));
+    });
+}
+
 /** The position after a tombstone in the order of the pages of {@link listTombstonesOfAllSources}: its source, the time of its remove, then its id. */
 export type AllTombstonesCursor = { sourceId: string; removedAt: number; id: string };
 

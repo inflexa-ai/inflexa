@@ -2,7 +2,7 @@
  * `ArtifactRegistry` — provenance-agnostic seam for external artifact
  * registration.
  *
- * The harness's `registerStepArtifacts` owns the local ledger (cortex_artifacts) and
+ * The harness's `registerStepArtifacts` writes the items of the files of a step and
  * delegates external provenance registration to an injected `ArtifactRegistry`.
  * The seam input is the high-level step input; the result is a flat per-path
  * outcome. The seam deliberately mentions no host-managed vocabulary — a
@@ -12,7 +12,7 @@
  *   - a managed provenance adapter (harness/compose/) — builds the structured
  *     payload and calls the host provenance ledger.
  *   - `createNoopArtifactRegistry` (the harness, this dir) — registers nothing
- *     externally; the local `cortex_artifacts` ledger is the only record.
+ *     externally; the items are the only record.
  */
 
 import type { ResultAsync } from "neverthrow";
@@ -53,8 +53,8 @@ export type ArtifactSyncInput = {
 export type ExternalRegistrationResult = {
     /**
      * Artifacts the external registry accepted, with the external identity to
-     * write back onto the local ledger row. `path` is the analysis-scoped path
-     * (`runs/{runId}/{stepId}/...`) matching the local ledger row.
+     * write back onto the item. `path` is the analysis-scoped path
+     * (`runs/{runId}/{stepId}/...`) matching the item.
      */
     registered: Array<{ path: string; externalId: string }>;
     /** Per-path rejections (persistent — transient errors are retried inside the adapter). */
@@ -81,7 +81,7 @@ export type ExternalRegistrationResult = {
 export type ArtifactRegistry = {
     /**
      * Register one step's artifacts with the external provenance system.
-     * Implementations MUST NOT touch the local `cortex_artifacts` ledger — that
+     * Implementations MUST NOT touch the items — that
      * is the harness's responsibility, applied around this call. The `session` carries
      * the run credential an adapter needs to address the external system.
      *

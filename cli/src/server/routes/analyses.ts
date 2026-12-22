@@ -6,8 +6,8 @@ import {
     type AnalysisPurgeOutcome,
     type DataProfileSummary,
     type DbError as PgError,
-    type FileIndexProjectMove,
-    type FileIndexProjectMoveRefusal,
+    type AnalysisProjectMove,
+    type AnalysisProjectMoveRefusal,
     type LatestRunSummary,
 } from "@inflexa-ai/harness";
 import type { BuiltinProvFormat } from "@inflexa-ai/tsprov";
@@ -97,8 +97,8 @@ export type AnalysisRouteOpts<R extends PoolRuntime = HarnessRuntime> = {
     readonly busyReasons: (analysisIds: readonly string[], runtime: R | null) => Promise<BusyReason[]>;
     /** The reads of the check that a move keeps the analyses of a project on one file system. */
     readonly joinCheck: JoinCheckOpts;
-    /** Move the rows of the analysis in the file index of the harness to its new project. */
-    readonly moveFileIndex: (runtime: R, move: FileIndexProjectMove) => ResultAsync<boolean, FileIndexProjectMoveRefusal>;
+    /** Move the files of the analysis in the records of the harness to its new project. */
+    readonly moveAnalysis: (runtime: R, move: AnalysisProjectMove) => ResultAsync<boolean, AnalysisProjectMoveRefusal>;
     /** Whether the analysis has a workspace folder on disk now. An unlocatable anchor folder reads as none. */
     readonly hasWorkspaceOnDisk: (analysis: Analysis) => Promise<boolean>;
     /** Drain the in-memory provenance appends into the stored chain. `false` when the flush could not run. */
@@ -118,7 +118,7 @@ export type AnalysisRouteOpts<R extends PoolRuntime = HarnessRuntime> = {
 export const DEFAULT_ANALYSIS_ROUTE_OPTS: AnalysisRouteOpts = {
     busyReasons: (analysisIds, runtime) => workspaceBusyReasons(analysisIds, runtime),
     joinCheck: DEFAULT_JOIN_CHECK_OPTS,
-    moveFileIndex: (runtime, move) => runtime.moveFileIndexToProject(move),
+    moveAnalysis: (runtime, move) => runtime.moveAnalysisToProject(move),
     hasWorkspaceOnDisk: (analysis) =>
         locateExistingOutputDir(analysis).match(
             (dir) => dir !== null,
@@ -654,14 +654,13 @@ async function moveAnalysis<R extends PoolRuntime>(
         // project that the analysis has already moves the index again, thus it repairs a move that failed. With no
         // runtime, or after a failed move, the harness moves the index at the next turn open or plan approval.
         if (runtime !== null) {
-            const moved = await opts.moveFileIndex(runtime, { analysisId: analysis.id, projectId: target });
+            const moved = await opts.moveAnalysis(runtime, { analysisId: analysis.id, projectId: target });
             if (moved.isErr())
                 getLogger("server").warn(
                     { err: moved.error, analysisId: analysis.id },
-                    "the file index of a moved analysis keeps its old project until its next turn",
+                    "the files of a moved analysis keep their old project until its next turn",
                 );
-            else if (moved.value)
-                getLogger("server").info({ analysisId: analysis.id, projectId: target }, "moved the file index of an analysis to its project");
+            else if (moved.value) getLogger("server").info({ analysisId: analysis.id, projectId: target }, "moved the files of an analysis to its project");
         }
         return null;
     } finally {

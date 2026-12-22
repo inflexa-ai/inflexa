@@ -14,19 +14,19 @@ export type { Querier } from "./db.js";
 export { upsertAnalysis, loadAnalysisStatus } from "./analyses.js";
 
 export {
-    upsertArtifacts,
+    recordStoredFiles,
     queryStepArtifactPaths,
     queryStepSummaryPaths,
     queryStepTemplateArtifacts,
     queryUnsyncedStepArtifacts,
-    updateArtifactId,
+    setArtifactIds,
     updateFileIds,
     queryArtifactPage,
     queryArtifactOrigins,
     countArtifactsByRuns,
-} from "./artifacts.js";
+} from "./items.js";
 export type {
-    RegisterArtifactInput,
+    StoredFile,
     ArtifactOrigin,
     StepArtifactRef,
     StepTemplateArtifact,
@@ -36,7 +36,7 @@ export type {
     ArtifactPageQuery,
     ArtifactPageSort,
     RunArtifactCount,
-} from "./artifacts.js";
+} from "./items.js";
 
 export { readThreadMandate, setThreadMandate, type ThreadMandate } from "./thread-mandate.js"; // oss-core-managed-ok: thread-mandate ledger (nullable; OSS leaves null)
 
@@ -104,22 +104,6 @@ export {
     INDEX_ROOT_PROFILE_CLAIM_GRACE_MS,
 } from "./index-root-profiles.js";
 export type { BoundedIndexRootProfile, IndexRootProfile, IndexRootProfileLifecycleStatus, IndexRootProfileTerminalWrite } from "./index-root-profiles.js";
-
-export {
-    clearIndexRootFileHashes,
-    deleteIndexRootFiles,
-    deleteIndexRootFilesOfIndexRoot,
-    deleteIndexRootFilesOfIndexRoots,
-    listStoredIndexRootIds,
-    readIndexRootFilePage,
-    readIndexRootFiles,
-    readIndexRootFilesStagedBefore,
-    INDEX_ROOT_FILE_PAGE_PATHS,
-    STORED_INDEX_ROOT_ID_PAGE_MAX,
-    summarizeIndexRootFiles,
-    writeIndexRootFiles,
-} from "./index-root-files.js";
-export type { IndexRootFileKey, IndexRootFileRecord, IndexRootFilesSummary, StagedBeforeRecord, StagedFile } from "./index-root-files.js";
 
 export {
     queryRunCountsByAnalyses,

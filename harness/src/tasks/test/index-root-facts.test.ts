@@ -19,7 +19,6 @@ import { buildSetMenu } from "../../input-scan/menu.js";
 import type { HeaderReadout, ScannedFile } from "../../input-scan/types.js";
 import { presentFind } from "../../lib/present.js";
 import type { NotedTarget } from "../../notes/note-targets.js";
-import { writeIndexRootFiles } from "../../state/index-root-files.js";
 import { claimIndexRootProfile, completeIndexRootProfile, readIndexRootProfiles, type IndexRootProfile } from "../../state/index-root-profiles.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
 import { createInspectDataProfileTool } from "../../tools/research/inspect-data-profile.js";
@@ -31,7 +30,7 @@ import { resolveProfile } from "../data-profile-resolve.js";
 import { buildDataProfileResult } from "../data-profile.js";
 import { factsProfile, indexRootNeedsProfile, refreshIndexRootFacts, type IndexRootFacts } from "../index-root-facts.js";
 import type { HostFiles } from "../../workspace/host-files.js";
-import { diskReads } from "../../workspace/__fixtures__/read-access.js";
+import { diskReads, memoryHost } from "../../workspace/__fixtures__/read-access.js";
 
 const ROOT = "/project/src1";
 
@@ -170,6 +169,7 @@ describe("refreshIndexRootFacts over a staged folder", () => {
     const resolveProjectView: ResolveProjectView = () =>
         Promise.resolve({
             project: { indexRoots: ["src1", "src2", "src3"].map((id) => ({ indexRootId: id, name: id, root: { hostPath: join(root, id) } })) },
+            output: null,
             siblings: [],
         });
     const noAnalysis = (): Promise<string> => Promise.reject(new Error("no analysis is read"));
@@ -180,13 +180,6 @@ describe("refreshIndexRootFacts over a staged folder", () => {
             await mkdir(dirname(target), { recursive: true });
             await writeFile(target, content);
         }
-        const records = Object.entries(files).map(([path, content]) => ({
-            path,
-            versionTag: "v1",
-            sizeBytes: Buffer.byteLength(content),
-            sha256: "0".repeat(64),
-        }));
-        (await writeIndexRootFiles(pool, indexRootId, records))._unsafeUnwrap();
     }
 
     async function refresh(indexRootId: string): Promise<IndexRootFacts> {
@@ -219,6 +212,21 @@ describe("refreshIndexRootFacts over a staged folder", () => {
         expect(wire).toContain("/project/src2/counts.csv");
         expect(wire).toContain("gene");
         expect(wire).toContain('"note":null');
+    });
+
+    it("gives the facts of a drive that only the host files give, with no record that an embedder staged", async () => {
+        const { host } = memoryHost({ "counts.csv": "gene,s1,s2\nTP53,1,2\n" });
+        const managed: ResolveProjectView = () =>
+            Promise.resolve({
+                project: { indexRoots: [{ indexRootId: "managed", name: "managed", root: { hostPath: "/unused" } }] },
+                output: null,
+                siblings: [],
+            });
+        const deps = { pool, workspaceFs: createWorkspaceFilesystem({ files: host, resolveProjectView: managed }), resolveProjectView: managed };
+        const params = { identity: { user: "embedder", org: "org-1" }, auth: makeLocalAuth(), indexRootId: "managed" };
+
+        expect((await refreshIndexRootFacts(deps, params))._unsafeUnwrap()).toEqual({ kind: "updated", undescribed: 1 });
+        expect(presentResult(await rowOf("managed")).items.map((item) => item.id)).toEqual(["/project/managed/counts.csv"]);
     });
 
     it("keeps the note of an item and adds a new file with no note", async () => {

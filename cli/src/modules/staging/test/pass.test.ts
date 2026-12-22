@@ -20,10 +20,9 @@ import {
 import { link } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
-import type { IndexRootFileRecord } from "@inflexa-ai/harness/state/index-root-files.js";
-import { errAsync } from "neverthrow";
+import { err } from "neverthrow";
 
-import { addItems, clearProfilePending, createProject, removeItem } from "../../../db/primary_mutation.ts";
+import { addItems, clearProfilePending, createProject, removeItem, writeStagedFiles } from "../../../db/primary_mutation.ts";
 import {
     getItemOverPath,
     getSourceState,
@@ -38,14 +37,13 @@ import { asStr256 } from "../../../lib/types.ts";
 import { db } from "../../../db/primary.ts";
 import { freshDb } from "../../../test_support/db.ts";
 import { realTempDir } from "../../../test_support/temp_dir.ts";
-import { memorySourceStore, type MemorySourceStore } from "../../../test_support/source_store.ts";
+import { memoryProfileRows, recordOf, recordsOf, watchedRecords, type MemoryProfileRows, type WatchedRecords } from "../../../test_support/source_store.ts";
 import type { ProjectId } from "../../../types/project.ts";
 import { DEFAULT_LINK, type LinkCall } from "../link.ts";
 import { runPass, stageArrived, type ArrivedFile, type PassOpts, type PassOutcome, type PublishLock, type SourceRecords } from "../pass.ts";
 import { readProtectedFolders, type ProtectedFolders } from "../rules.ts";
 
-// A pass over real folders and a real SQLite. The records of Postgres are a store in memory with the order of
-// `COLLATE "C"`, which counts its page reads and its writes.
+// A pass over real folders and a real SQLite. The rows of the profiles in Postgres are in memory.
 
 /** win32 keeps only the read-only attribute of a POSIX mode, thus it has no private folder and no `chmod 000`. */
 const noPosixModes = process.platform === "win32";
@@ -62,12 +60,14 @@ function tmp(prefix: string): string {
 }
 
 let sourcesDir = "";
-let records: MemorySourceStore;
+let records: WatchedRecords;
+let profileRows: MemoryProfileRows;
 
 beforeEach(() => {
     freshDb();
     sourcesDir = join(tmp("inflexa-pass-sources-"), "sources");
-    records = memorySourceStore();
+    records = watchedRecords();
+    profileRows = memoryProfileRows();
 });
 
 afterEach(() => {
@@ -82,7 +82,16 @@ afterEach(() => {
 const noLock: PublishLock = (_sourceId, fn) => fn();
 
 function optsWith(overrides: Partial<PassOpts> = {}): PassOpts {
-    return { sourcesDir, records, link: DEFAULT_LINK, protectedFolders: () => readProtectedFolders(), publish: noLock, arrived: () => false, ...overrides };
+    return {
+        sourcesDir,
+        records,
+        profileStatus: profileRows.status,
+        link: DEFAULT_LINK,
+        protectedFolders: () => readProtectedFolders(),
+        publish: noLock,
+        arrived: () => false,
+        ...overrides,
+    };
 }
 
 function newProject(): ProjectId {
@@ -123,10 +132,6 @@ function stagedPath(sourceId: string, rel: string): string {
     return join(sourcesDir, sourceId, "files", rel);
 }
 
-function recordOf(sourceId: string, path: string): IndexRootFileRecord | undefined {
-    return records.rows.get(`${sourceId}\0${path}`);
-}
-
 /** The exact file id of `path` itself, not of a link target: a hard link shares it, and a symbolic link does not. */
 function fileIdOf(path: string): string {
     const facts = lstatSync(path, { bigint: true });
@@ -162,11 +167,22 @@ function failingLink(code: string): LinkCall {
 
 /** Clear the mark as the trigger does after the harness started the profile, and give the profile `completed`. */
 function profiled(sourceId: string): void {
-    records.profiles.set(sourceId, "completed");
+    profileRows.states.set(sourceId, "completed");
     clearProfilePending(sourceId)._unsafeUnwrap();
 }
 
 describe("the walk of a folder item", () => {
+    test("the metadata files of a Zarr store of version 2 are staged, and a folder with such a name is not", async () => {
+        const { sourceId } = add(
+            folderWith({ "cells.zarr/.zgroup": "{}", "cells.zarr/X/.zarray": "{}", "cells.zarr/X/0.0": "x", ".zattrs/a.csv": "a", ".env": "s" }),
+        );
+
+        const outcome = passed(await pass(sourceId));
+
+        expect(staged(sourceId)).toEqual(["trial/cells.zarr/.zgroup", "trial/cells.zarr/X/.zarray", "trial/cells.zarr/X/0.0"]);
+        expect(outcome.report.paths.dot).toEqual(["trial/.env", "trial/.zattrs"]);
+    });
+
     test("dot entries and links stay out, and a skipped link names its target", async () => {
         const dir = folderWith({ "counts.csv": "a", ".env": "SECRET=1", ".git/config": "x" });
         const target = folderWith({ "other.csv": "o" }, "other");
@@ -628,7 +644,7 @@ describe("the merge of the walk and the records", () => {
         const record = recordOf(sourceId, "trial/big.bam");
         if (record === undefined) throw new Error("no record");
         // A record of 600 GB with the version tag of the file stands for a staged file of that size.
-        records.rows.set(`${sourceId}\0trial/big.bam`, { ...record, sizeBytes: 600 * 1000 ** 3 });
+        writeStagedFiles(sourceId, [{ path: record.path, versionTag: record.versionTag, sizeBytes: 600 * 1000 ** 3, sha256: sha256("x") }])._unsafeUnwrap();
 
         await pass(sourceId, optsWith(), "chat_open");
 
@@ -637,7 +653,7 @@ describe("the merge of the walk and the records", () => {
 
     test("a failed read of the records stops the pass with no report", async () => {
         const { sourceId } = add(folderWith({ "counts.csv": "a" }));
-        const failing: SourceRecords = { ...records, page: () => errAsync({ type: "query_failed", op: "sourceFiles.readPage", cause: new Error("down") }) };
+        const failing: SourceRecords = { ...records, page: () => err({ type: "query_failed", op: "listStagedFiles", cause: new Error("down") }) };
 
         const outcome = await runPass(sourceId, "add", optsWith({ records: failing }));
 
@@ -854,7 +870,7 @@ describe("the pending profile of a source", () => {
     test("scenarios: A refresh retries a failed profile, and a chat open does not", async () => {
         const { sourceId } = add(folderWith({ "counts.csv": "a" }));
         await pass(sourceId);
-        records.profiles.set(sourceId, "failed");
+        profileRows.states.set(sourceId, "failed");
         clearProfilePending(sourceId)._unsafeUnwrap();
 
         expect(passed(await pass(sourceId, optsWith(), "chat_open")).pending).toBe(false);
@@ -867,7 +883,7 @@ describe("the pending profile of a source", () => {
         profiled(sourceId);
         expect(passed(await pass(sourceId, optsWith(), "chat_open")).pending).toBe(false);
 
-        records.profiles.set(sourceId, "pending");
+        profileRows.states.set(sourceId, "pending");
 
         expect(passed(await pass(sourceId, optsWith(), "chat_open")).pending).toBe(true);
     });
@@ -985,7 +1001,7 @@ describe("review regressions", () => {
         };
         const failingPage: SourceRecords = {
             ...records,
-            page: () => errAsync({ type: "query_failed", op: "sourceFiles.readPage", cause: new Error("down") }),
+            page: () => err({ type: "query_failed", op: "listStagedFiles", cause: new Error("down") }),
         };
 
         const outcome = await runPass(first.sourceId, "refresh", optsWith({ records: failingPage, protectedFolders: () => Promise.resolve(refusing) }));
@@ -1227,28 +1243,35 @@ describe("stageArrived", () => {
         const outcome = (await runPass(added.sourceId, "chat_open", optsWith()))._unsafeUnwrap();
 
         expect(outcome).toMatchObject({ kind: "passed", report: { counts: { files: 1, unchanged: 1, staged: 0 } } });
-        expect(records.rows.get(`${added.sourceId}\0trial/downloads/a.csv`)?.sha256).toBe("a".repeat(64));
+        expect(recordOf(added.sourceId, "trial/downloads/a.csv")?.sha256).toBe("a".repeat(64));
     });
 
     test("scenario: a file that the walk leaves out gets a reason, and the other files of the call are staged", async () => {
         const dir = join(tmp("inflexa-arrived-"), "trial");
         mkdirSync(join(dir, "node_modules"), { recursive: true });
         mkdirSync(join(dir, ".inflexa"));
-        for (const path of ["node_modules/x.js", ".env", ".inflexa/id", "ok.csv"]) writeFileSync(join(dir, path), "1");
+        mkdirSync(join(dir, "cells.zarr"));
+        for (const path of ["node_modules/x.js", ".env", ".inflexa/id", "ok.csv", "cells.zarr/.zgroup"]) writeFileSync(join(dir, path), "1");
         const added = add(dir);
 
         const outcomes = (
             await stageArrived(
                 added.sourceId,
                 item(added, dir),
-                [arrived("node_modules/x.js", "1"), arrived(".env", "1"), arrived(".inflexa/id", "1"), arrived("ok.csv", "1")],
+                [
+                    arrived("node_modules/x.js", "1"),
+                    arrived(".env", "1"),
+                    arrived(".inflexa/id", "1"),
+                    arrived("ok.csv", "1"),
+                    arrived("cells.zarr/.zgroup", "1"),
+                ],
                 optsWith(),
             )
         )._unsafeUnwrap();
 
-        expect(outcomes.map((outcome) => outcome.kind)).toEqual(["left_out", "left_out", "left_out", "staged"]);
+        expect(outcomes.map((outcome) => outcome.kind)).toEqual(["left_out", "left_out", "left_out", "staged", "staged"]);
         expect(JSON.stringify(outcomes[0])).toContain("node_modules");
-        expect([...records.rows.keys()]).toEqual([`${added.sourceId}\0trial/ok.csv`]);
+        expect(recordsOf(added.sourceId).map((record) => record.path)).toEqual(["trial/cells.zarr/.zgroup", "trial/ok.csv"]);
     });
 
     test("a file that needs a copy with no consent is not copied, and the reason names the consent", async () => {
@@ -1284,6 +1307,6 @@ describe("stageArrived", () => {
         )._unsafeUnwrap();
 
         expect(outcomes.map((outcome) => outcome.kind)).toEqual(["failed", "left_out"]);
-        expect(records.rows.size).toBe(0);
+        expect(recordsOf(added.sourceId)).toEqual([]);
     });
 });

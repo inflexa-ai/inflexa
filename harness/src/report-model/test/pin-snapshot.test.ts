@@ -6,7 +6,8 @@ import type { Pool } from "pg";
 
 import type { CitationReference } from "../../contracts/report-reference.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
-import { upsertArtifacts, upsertSessionArtifact, type RegisterArtifactInput } from "../../state/artifacts.js";
+import { seedSessionItem, seedStepItem } from "../../state/__fixtures__/items.js";
+import { upsertListedItems } from "../../state/items.js";
 import { upsertAnalysis } from "../../state/analyses.js";
 import { insertPlan } from "../../state/plans.js";
 import { insertRun } from "../../state/runs.js";
@@ -33,51 +34,23 @@ afterEach(async () => {
     await drop();
 });
 
-function artifact(
-    path: string,
-    hash: string,
-    fileType: string,
-    role: RegisterArtifactInput["role"] = "step_output",
-    analysisId: string = ANALYSIS,
-): RegisterArtifactInput {
-    const row = { resourceId: analysisId, path, hash, size: 128, fileType };
-    return role === "input" ? { ...row, role } : { ...row, role, sourceRun: "run-1", sourceStep: "step-1" };
-}
-
 describe("pinReportSnapshot", () => {
-    it("gives one entry for each registered artifact of each role, keyed by path", async () => {
-        // The seed mixes the two roles on purpose. The snapshot states membership, thus the role of an
-        // artifact never decides whether it is a member. A staged input is a member, the same as a step
-        // output.
-        (
-            await upsertArtifacts(pool, [
-                artifact(DE_TABLE, "sha256:aaa", "output"),
-                artifact(VOLCANO, "sha256:bbb", "figure"),
-                artifact(COUNTS, "sha256:ccc", "output", "input"),
-            ])
-        )._unsafeUnwrap();
+    it("gives one entry for each file of a step, keyed by path", async () => {
+        await seedStepItem(pool, ANALYSIS, DE_TABLE, { hash: "sha256:aaa" });
+        await seedStepItem(pool, ANALYSIS, VOLCANO, { hash: "sha256:bbb", artifactType: "figure" });
 
         const snapshot = (await pinReportSnapshot(pool, ANALYSIS))._unsafeUnwrap();
 
-        expect(Object.keys(snapshot.artifacts).sort()).toEqual([COUNTS, VOLCANO, DE_TABLE].sort());
-        expect(snapshot.artifacts[DE_TABLE]).toEqual({ hash: "sha256:aaa", fileType: "output" });
-        expect(snapshot.artifacts[VOLCANO]).toEqual({ hash: "sha256:bbb", fileType: "figure" });
-        expect(snapshot.artifacts[COUNTS]).toEqual({ hash: "sha256:ccc", fileType: "output" });
+        expect(snapshot.artifacts).toEqual({ [DE_TABLE]: { hash: "sha256:aaa", fileType: "output" }, [VOLCANO]: { hash: "sha256:bbb", fileType: "figure" } });
     });
 
-    it("holds no session file, because a file that a session wrote outside a run is not a member of a report", async () => {
-        (await upsertArtifacts(pool, [artifact(DE_TABLE, "sha256:aaa", "output")]))._unsafeUnwrap();
+    it("holds no file that a chat wrote, and no input file, which has no hash", async () => {
+        await seedStepItem(pool, ANALYSIS, DE_TABLE);
+        await seedSessionItem(pool, ANALYSIS, "conversation-sessions/c-1/derived/top.csv", "c-1");
         (
-            await upsertSessionArtifact(pool, {
-                analysisId: ANALYSIS,
-                path: "conversation-sessions/c-1/derived/top.csv",
-                hash: "sha256:ddd",
-                size: 9,
-                owner: { kind: "thread", threadId: "c-1" },
-            })
-        )._unsafeUnwrap();
-        (
-            await upsertSessionArtifact(pool, { analysisId: ANALYSIS, path: "notes/summary.md", hash: "sha256:eee", size: 9, owner: { kind: "analysis" } })
+            await upsertListedItems(pool, { kind: "analysis", analysisId: ANALYSIS, projectId: "p1" }, [
+                { kind: "file", path: COUNTS, sizeBytes: 1, format: "tsv", columns: null, version: "v1", modifiedAt: "2026-10-01T00:00:00.000Z" },
+            ])
         )._unsafeUnwrap();
 
         const snapshot = (await pinReportSnapshot(pool, ANALYSIS))._unsafeUnwrap();
@@ -85,24 +58,10 @@ describe("pinReportSnapshot", () => {
         expect(Object.keys(snapshot.artifacts)).toEqual([DE_TABLE]);
     });
 
-    it("holds a legacy input row, which the analysis owns, beside the run rows", async () => {
-        (await upsertArtifacts(pool, [artifact(DE_TABLE, "sha256:aaa", "output")]))._unsafeUnwrap();
-        // The row of an input as the migration of the artifact owners leaves it: no writer makes such a row any more.
-        await pool.query(
-            `INSERT INTO cortex_artifacts (analysis_id, path, hash, size, role, owner_kind, created_at)
-             VALUES ($1, $2, 'sha256:ccc', 1, 'input', 'analysis', '2026-10-01T00:00:00.000Z')`,
-            [ANALYSIS, COUNTS],
-        );
-
-        const snapshot = (await pinReportSnapshot(pool, ANALYSIS))._unsafeUnwrap();
-
-        expect(Object.keys(snapshot.artifacts).sort()).toEqual([COUNTS, DE_TABLE].sort());
-    });
-
     it("gives an empty map and no error for an analysis with no registered artifact", async () => {
         // The seed belongs to a different analysis. Thus the empty answer comes from the scope of the
         // pin, and not from an empty table.
-        (await upsertArtifacts(pool, [artifact(DE_TABLE, "sha256:aaa", "output", "step_output", "analysis-other")]))._unsafeUnwrap();
+        await seedStepItem(pool, "analysis-other", DE_TABLE);
 
         const result = await pinReportSnapshot(pool, ANALYSIS);
 
@@ -111,10 +70,10 @@ describe("pinReportSnapshot", () => {
     });
 
     it("holds no entry for an artifact that registers after the pin", async () => {
-        (await upsertArtifacts(pool, [artifact(DE_TABLE, "sha256:aaa", "output")]))._unsafeUnwrap();
+        await seedStepItem(pool, ANALYSIS, DE_TABLE, { hash: "sha256:aaa" });
         const earlier = (await pinReportSnapshot(pool, ANALYSIS))._unsafeUnwrap();
 
-        (await upsertArtifacts(pool, [artifact(LATE_TABLE, "sha256:ddd", "output")]))._unsafeUnwrap();
+        await seedStepItem(pool, ANALYSIS, LATE_TABLE, { hash: "sha256:ddd" });
 
         expect(Object.keys(earlier.artifacts)).toEqual([DE_TABLE]);
 
@@ -127,7 +86,7 @@ describe("pinReportSnapshot", () => {
     it("keeps a path of `__proto__` an ordinary entry", async () => {
         // The ledger accepts any path. A plain object treats `__proto__` as the prototype setter, thus
         // the entry vanishes. The null-prototype map keeps the key an own member of the snapshot.
-        (await upsertArtifacts(pool, [artifact("__proto__", "sha256:eee", "output")]))._unsafeUnwrap();
+        await seedStepItem(pool, ANALYSIS, "__proto__", { hash: "sha256:eee" });
 
         const snapshot = (await pinReportSnapshot(pool, ANALYSIS))._unsafeUnwrap();
 
@@ -135,22 +94,8 @@ describe("pinReportSnapshot", () => {
         expect(snapshot.artifacts["__proto__"]).toEqual({ hash: "sha256:eee", fileType: "output" });
     });
 
-    it("keeps a row whose bytes are unrecoverable", async () => {
-        (await upsertArtifacts(pool, [artifact(DE_TABLE, "sha256:aaa", "output")]))._unsafeUnwrap();
-        const marked = await pool.query("UPDATE cortex_artifacts SET unrecoverable_at = $1 WHERE analysis_id = $2 AND path = $3", [
-            new Date().toISOString(),
-            ANALYSIS,
-            DE_TABLE,
-        ]);
-        expect(marked.rowCount).toBe(1);
-
-        const snapshot = (await pinReportSnapshot(pool, ANALYSIS))._unsafeUnwrap();
-
-        expect(snapshot.artifacts[DE_TABLE]).toEqual({ hash: "sha256:aaa", fileType: "output" });
-    });
-
     it("copies no row into an entry", async () => {
-        (await upsertArtifacts(pool, [artifact(DE_TABLE, "sha256:aaa", "output")]))._unsafeUnwrap();
+        await seedStepItem(pool, ANALYSIS, DE_TABLE, { hash: "sha256:aaa" });
 
         const snapshot = (await pinReportSnapshot(pool, ANALYSIS))._unsafeUnwrap();
 

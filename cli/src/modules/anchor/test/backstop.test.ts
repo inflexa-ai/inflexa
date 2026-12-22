@@ -82,7 +82,7 @@ describe("inflexa repair and prune (e2e)", () => {
 // recorded call order. Only the Postgres purge is faked; the server passes the purge over its own pool.
 describe("prune reclaims Postgres before it touches SQLite", () => {
     const DEAD_ANCHOR = "anchor-dead";
-    const PURGED: AnalysisPurgeOutcome = { threads: 2, messages: 40, workflows: 3, vectorIndexDropped: true };
+    const PURGED: AnalysisPurgeOutcome = { threads: 2, messages: 40, workflows: 3 };
     const pgErr: PgError = { type: "query_failed", op: "purgeAnalysis", cause: new Error("boom") };
 
     /** Seed a dead anchor with `count` analyses homed in it, and hand back the analyses. */

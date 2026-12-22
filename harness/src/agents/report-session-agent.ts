@@ -117,7 +117,7 @@ export type ReportSessionAgentDeps = {
      * the report, and record a version each emit through the session member. An unbound member emits nothing.
      */
     readonly provenance?: ProvenanceSeam;
-    /** The notice of each file that the session writes: the ledger row in the assembled runtime, and the host copy. See `withSessionLedger`. */
+    /** The notice of each file that the session writes: the item in the assembled runtime, and the host copy. See `withSessionItems`. */
     readonly syncSessionFile?: SyncSessionFile;
     /** Operational logging seam; omitted falls back to no-op. */
     readonly logger?: Logger;

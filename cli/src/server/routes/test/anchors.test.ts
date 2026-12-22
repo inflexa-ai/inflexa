@@ -36,7 +36,7 @@ const readyBoot: ServerBoot<Handle> = {
     runtime: () => runtime,
     start: () => Promise.resolve(),
 };
-const PURGED: AnalysisPurgeOutcome = { threads: 0, messages: 0, workflows: 0, vectorIndexDropped: false };
+const PURGED: AnalysisPurgeOutcome = { threads: 0, messages: 0, workflows: 0 };
 
 function opts(busy: (analysisId: string) => BusyReason[] = () => []): { opts: AnchorRouteOpts<Handle>; purged: string[] } {
     const purged: string[] = [];

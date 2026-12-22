@@ -545,11 +545,12 @@ message and trigger a workflow. It can be archived, and it can resume later. The
 The thread history, the working memory, and the absence of semantic recall are in
 [`CONTEXT.md`](CONTEXT.md), under `Memory`.
 
-**File discovery**: an agent finds a file with the workspace vector semantic
-search. The file descriptions are embedded into pgvector at write time. A vector
-entry has a `type` for a filtered search (`FILE_INDEX_TYPES` in
-`state/file-index.ts`). The search gives the paths, the
-descriptions, and the metadata. An agent must then call `read_file` separately.
+**File discovery**: an agent finds a file with `workspace_search`. Each file or
+dataset has one item, which holds facts of the host only (`state/items.ts`). The
+words of an agent are notes on an item or on a group of files
+(`state/file-notes.ts`), and pgvector holds their embeddings. The search matches a
+part of a path, a column name, and the meaning of a note (`state/file-search.ts`).
+It gives the paths, the descriptions, and the metadata. An agent must then call `read_file` separately.
 
 ### Prompt Design Principles
 
@@ -651,17 +652,17 @@ bind mount decouples the two.
 ```
 
 The file scratch of the data profiler is under `runs/data-profile/`, and it is
-wiped when the profiling completes. Its durable products are the vector index and
-`cortex_analysis_state`, not files.
+wiped when the profiling completes. Its durable products are the notes on the files
+and the profile record, not files.
 
 The harness uses Postgres, with `pg` directly and pgvector. The DBOS system DB
 carries the workflow state, the step cache, and the durable streams. The app tables
-(`cortex_runs`, `cortex_step_executions`, `cortex_artifacts`, `messages`,
+(`cortex_runs`, `cortex_step_executions`, `cortex_items`, `messages`,
 `cortex_working_memory`, `cortex_tool_outputs`) are thin ledgers.
 `cortex_tool_outputs` holds the kept text of each cut tool result. It is
 conversation data, the same as the rows of `messages`.
-The rich data (the summaries, the findings, the file descriptions) is in files and
-in the vector index, not in DB columns. The connection parameters come from
+The rich data (the summaries, the findings) is in files and in the
+notes of the files (`cortex_file_notes`). The connection parameters come from
 `DB_PG_HOST`, `DB_PG_PORT`, `DB_PG_NAME`, `DB_PG_USER`, `DB_PG_PASSWORD`, and
 `DB_PG_SSLMODE`. `lib/storage.ts:createPool()` has the app pool, and DBOS has a
 separate pool

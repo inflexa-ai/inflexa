@@ -5,21 +5,10 @@ import type { Pool } from "pg";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { sleep } from "../../lib/async-utils.js";
 import {
-    deleteSessionArtifacts,
-    deleteSessionArtifactsUnder,
-    queryAnalysisArtifacts,
-    queryArtifactPage,
-    updateArtifactId,
-    updateFileIds,
-    upsertArtifacts,
-    upsertSessionArtifact,
-} from "../artifacts.js";
-import {
     giveEachArtifactAnOwnerAndRecordTheTimeOfAVersion,
     VERSIONS_LOCK_TIMEOUT_MS,
 } from "../migrations/20261210120000_give_each_artifact_an_owner_and_record_the_time_of_a_version.js";
-import { initCortexState } from "../init.js";
-import { forgetMigrationsFrom } from "./migration-replay.js";
+import { forgetMigrationsFrom, migrateTo, restoreTheOldLedgers } from "./migration-replay.js";
 
 const MIGRATION_NAME = "20261210120000_give_each_artifact_an_owner_and_record_the_time_of_a_version";
 
@@ -28,6 +17,7 @@ let drop: () => Promise<void>;
 
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("artifact-owner-migration"));
+    await restoreTheOldLedgers(pool);
     // The state of a database before the migration: no owner of an artifact, and no time of a record.
     await pool.query("ALTER TABLE cortex_artifacts DROP COLUMN owner_kind, DROP COLUMN owner_id");
     await pool.query("ALTER TABLE cortex_report_versions DROP COLUMN recorded_at");
@@ -48,10 +38,10 @@ async function migrate(): Promise<void> {
     }
 }
 
-/** Run the migration as a host start runs it: through `initCortexState`, in the migrator transaction, with its lock timeout. */
+/** Run the migration as a host start runs it: in the migrator transaction, with its lock timeout. */
 async function migrateInATransaction(): Promise<void> {
     await forgetMigrationsFrom(pool, MIGRATION_NAME);
-    await initCortexState(pool);
+    await migrateTo(pool, MIGRATION_NAME);
 }
 
 /** Wait until a statement waits for a lock of the table in the schema of the test. */
@@ -83,6 +73,14 @@ async function upsertAsAnOldReplica(path: string, runId: string | null, role: st
     );
 }
 
+async function insertThreadArtifact(path: string): Promise<void> {
+    await pool.query(
+        `INSERT INTO cortex_artifacts (analysis_id, path, hash, size, role, owner_kind, owner_id, created_at)
+         VALUES ('a1', $1, 'sha256:session', 1, 'step_output', 'thread', 't-1', '2026-10-01T00:00:00.000Z')`,
+        [path],
+    );
+}
+
 async function owners(): Promise<{ path: string; owner_kind: string; owner_id: string | null; source_run: string | null }[]> {
     const { rows } = await pool.query<{ path: string; owner_kind: string; owner_id: string | null; source_run: string | null }>(
         "SELECT path, owner_kind, owner_id, source_run FROM cortex_artifacts ORDER BY path",
@@ -103,54 +101,26 @@ describe("the migration that gives each artifact an owner", () => {
             { path: "runs/r1/s1/output/de.csv", owner_kind: "run", owner_id: null, source_run: "r1" },
             { path: "runs/r1/s1/summary.md", owner_kind: "run", owner_id: null, source_run: "r1" },
         ]);
-        expect((await queryAnalysisArtifacts(pool, "a1"))._unsafeUnwrap().map((ref) => ref.path)).toEqual([
-            "data/inputs/f1/counts.csv",
-            "runs/r1/s1/output/de.csv",
-            "runs/r1/s1/summary.md",
-        ]);
     });
 
-    it("reads a row that an old replica inserts after the migration as a run row", async () => {
+    it("defaults the owner to run when an old replica inserts a row after the migration", async () => {
         await migrate();
+        const path = "runs/r2/s1/output/de.csv";
 
-        await upsertAsAnOldReplica("runs/r2/s1/output/de.csv", "r2", "step_output");
+        await upsertAsAnOldReplica(path, "r2", "step_output");
 
-        const page = (await queryArtifactPage(pool, "a1", { sort: "path", limit: 10, offset: 0 }))._unsafeUnwrap();
-        expect(page.entries).toMatchObject([{ path: "runs/r2/s1/output/de.csv", ownerKind: "run", runId: "r2", threadId: null }]);
+        expect(await owners()).toEqual([{ path, owner_kind: "run", owner_id: null, source_run: "r2" }]);
     });
 
-    it("keeps a session row that an old replica takes with a run as a run row of the pin, and no session write or delete reaches it", async () => {
+    it("keeps the run of an old replica's write over a session row", async () => {
         await migrate();
         const path = "report-sessions/t-1/derived/de.csv";
-        (
-            await upsertSessionArtifact(pool, { analysisId: "a1", path, hash: "sha256:session", size: 1, owner: { kind: "thread", threadId: "t-1" } })
-        )._unsafeUnwrap();
+        await insertThreadArtifact(path);
+
         await upsertAsAnOldReplica(path, "r1", "step_output");
 
-        (await upsertSessionArtifact(pool, { analysisId: "a1", path, hash: "sha256:later", size: 9, owner: { kind: "analysis" } }))._unsafeUnwrap();
-        (await deleteSessionArtifacts(pool, "a1", [path]))._unsafeUnwrap();
-        (await deleteSessionArtifactsUnder(pool, "a1", ["report-sessions/t-1"]))._unsafeUnwrap();
-
-        expect((await queryAnalysisArtifacts(pool, "a1"))._unsafeUnwrap()).toEqual([{ path, hash: "sha256:old", fileType: null }]);
-        const { rows } = await pool.query("SELECT size::int AS size, source_run FROM cortex_artifacts WHERE path = $1", [path]);
-        expect(rows).toEqual([{ size: 3, source_run: "r1" }]);
-        const page = (await queryArtifactPage(pool, "a1", { sort: "path", limit: 10, offset: 0 }))._unsafeUnwrap();
-        expect(page.entries).toMatchObject([{ path, ownerKind: "run", runId: "r1", threadId: null }]);
-    });
-
-    it("keeps a legacy input row, which the analysis owns, from each session write and delete", async () => {
-        const path = "report-sessions/t-1/counts.csv";
-        await upsertAsAnOldReplica(path, null, "input");
-        await migrate();
-
-        (
-            await upsertSessionArtifact(pool, { analysisId: "a1", path, hash: "sha256:later", size: 9, owner: { kind: "thread", threadId: "t-1" } })
-        )._unsafeUnwrap();
-        (await deleteSessionArtifacts(pool, "a1", [path]))._unsafeUnwrap();
-        (await deleteSessionArtifactsUnder(pool, "a1", ["report-sessions/t-1"]))._unsafeUnwrap();
-
-        expect(await owners()).toEqual([{ path, owner_kind: "analysis", owner_id: null, source_run: null }]);
-        expect((await queryAnalysisArtifacts(pool, "a1"))._unsafeUnwrap()).toEqual([{ path, hash: "sha256:old", fileType: null }]);
+        const { rows } = await pool.query("SELECT hash, size::int AS size, source_run FROM cortex_artifacts WHERE path = $1", [path]);
+        expect(rows).toEqual([{ hash: "sha256:old", size: 3, source_run: "r1" }]);
     });
 
     it("refuses an owner kind outside run, thread, and analysis", async () => {
@@ -182,7 +152,7 @@ describe("the migration that gives each artifact an owner", () => {
         }
     });
 
-    it("accepts the input row that an old replica inserts with no run, and reads it as a run row with no run that the pin holds", async () => {
+    it("accepts the input row that an old replica inserts with no run", async () => {
         await migrate();
         const path = "data/inputs/f1/counts.csv";
 
@@ -190,28 +160,14 @@ describe("the migration that gives each artifact an owner", () => {
 
         const { rows } = await pool.query("SELECT role, owner_kind, owner_id, source_run, source_step, file_id FROM cortex_artifacts WHERE path = $1", [path]);
         expect(rows).toEqual([{ role: "input", owner_kind: "run", owner_id: null, source_run: null, source_step: null, file_id: "file-1" }]);
-        const page = (await queryArtifactPage(pool, "a1", { sort: "path", limit: 10, offset: 0 }))._unsafeUnwrap();
-        expect(page.entries).toMatchObject([{ path, role: "input", ownerKind: "run", runId: null, stepId: null, threadId: null }]);
-        expect((await queryAnalysisArtifacts(pool, "a1"))._unsafeUnwrap()).toEqual([{ path, hash: "sha256:old", fileType: null }]);
     });
 
     it("accepts the upsert of an old replica's input row over a run row, a session row, and an input row", async () => {
         await migrate();
-        (
-            await upsertArtifacts(pool, [
-                { resourceId: "a1", path: "runs/r1/s1/output/de.csv", hash: "sha256:run", size: 1, role: "step_output", sourceStep: "s1", sourceRun: "r1" },
-                { resourceId: "a1", path: "data/inputs/f1/counts.csv", hash: "sha256:input", size: 1, role: "input", fileId: "file-1" },
-            ])
-        )._unsafeUnwrap();
-        (
-            await upsertSessionArtifact(pool, {
-                analysisId: "a1",
-                path: "report-sessions/t-1/de.csv",
-                hash: "sha256:session",
-                size: 1,
-                owner: { kind: "thread", threadId: "t-1" },
-            })
-        )._unsafeUnwrap();
+        await upsertAsAnOldReplica("runs/r1/s1/output/de.csv", "r1", "step_output");
+        await upsertAsAnOldReplica("data/inputs/f1/counts.csv", null, "input", "file-1");
+        await pool.query("UPDATE cortex_artifacts SET owner_kind = 'analysis' WHERE role = 'input'");
+        await insertThreadArtifact("report-sessions/t-1/de.csv");
 
         for (const path of ["data/inputs/f1/counts.csv", "report-sessions/t-1/de.csv", "runs/r1/s1/output/de.csv"]) {
             await upsertAsAnOldReplica(path, null, "input");
@@ -222,31 +178,6 @@ describe("the migration that gives each artifact an owner", () => {
             { path: "report-sessions/t-1/de.csv", owner_kind: "thread", owner_id: "t-1", source_run: null },
             { path: "runs/r1/s1/output/de.csv", owner_kind: "run", owner_id: null, source_run: null },
         ]);
-        expect((await queryAnalysisArtifacts(pool, "a1"))._unsafeUnwrap().map((ref) => ref.path)).toEqual([
-            "data/inputs/f1/counts.csv",
-            "report-sessions/t-1/de.csv",
-            "runs/r1/s1/output/de.csv",
-        ]);
-    });
-
-    it("sets the artifact id and the file id of each row that an old replica writes, before and after the migration", async () => {
-        await upsertAsAnOldReplica("data/inputs/f1/counts.csv", null, "input");
-        await upsertAsAnOldReplica("runs/r1/s1/output/de.csv", "r1", "step_output");
-        await migrate();
-        await upsertAsAnOldReplica("data/inputs/f2/meta.csv", null, "input");
-        await upsertAsAnOldReplica("runs/r2/s1/output/de.csv", "r2", "step_output");
-        const paths = ["data/inputs/f1/counts.csv", "data/inputs/f2/meta.csv", "runs/r1/s1/output/de.csv", "runs/r2/s1/output/de.csv"];
-
-        for (const path of paths) (await updateArtifactId(pool, "a1", path, `art:${path}`, "output"))._unsafeUnwrap();
-        (
-            await updateFileIds(
-                pool,
-                paths.map((path) => ({ artifactId: `art:${path}`, fileId: `file:${path}` })),
-            )
-        )._unsafeUnwrap();
-
-        const { rows } = await pool.query("SELECT path, artifact_id, file_id, file_type FROM cortex_artifacts ORDER BY path");
-        expect(rows).toEqual(paths.map((path) => ({ path, artifact_id: `art:${path}`, file_id: `file:${path}`, file_type: "output" })));
     });
 
     it("refuses an input row with a run or a step", async () => {
@@ -269,9 +200,7 @@ describe("the migration that gives each artifact an owner", () => {
 
     it("runs again on a database that has its result, and changes no owner", async () => {
         await migrate();
-        (
-            await upsertSessionArtifact(pool, { analysisId: "a1", path: "notes/x.md", hash: "sha256:x", size: 1, owner: { kind: "thread", threadId: "t-1" } })
-        )._unsafeUnwrap();
+        await insertThreadArtifact("notes/x.md");
 
         await migrate();
 

@@ -88,6 +88,7 @@ function stepInput(agentId: string): SandboxStepInput {
         analysisId: "an-1",
         runId: "run-1",
         stepId: "step-1",
+        title: "Step 1",
         agentId,
         setup: testStepSetup({ identity: { ...testStepSetup().identity, id: agentId } }),
         level: 0,

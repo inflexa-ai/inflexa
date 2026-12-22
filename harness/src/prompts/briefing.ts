@@ -484,7 +484,7 @@ export function renderWorkspace(frame: WorkspaceFrame): string {
     );
 }
 
-/** The workspace of the profile of a source: its writable scratch, and the staged files of the source. */
+/** The workspace of the profile of a source: its writable scratch, and the files of the source. */
 export function renderIndexRootWorkspace(frame: { readonly indexRootId: string; readonly workingDir: string }): string {
     return section(
         "Workspace",

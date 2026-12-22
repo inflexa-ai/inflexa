@@ -90,6 +90,16 @@ function profileOf(row: ProfileRow): IndexRootProfile {
     };
 }
 
+/** Make a `pending` row for an index root that has none. An item of an index root references its row. */
+export function ensureIndexRootRow(pool: Querier, indexRootId: string): ResultAsync<void, DbError> {
+    return tryMutation("indexRootProfiles.ensure", async () => {
+        await pool.query({
+            text: "INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ($1, 'pending') ON CONFLICT (index_root_id) DO NOTHING",
+            values: [indexRootId],
+        });
+    });
+}
+
 /** Set the request flag of a `running` row. `ok(false)`: the index root has no `running` row, and the trigger claims it. */
 export function requestIndexRootProfile(pool: Querier, indexRootId: string): ResultAsync<boolean, DbError> {
     return tryMutation("indexRootProfiles.request", async () => {
@@ -168,7 +178,7 @@ function settle(
     });
 }
 
-/** Complete the attempt of `workflowId` with its result, or with none for an index root with no staged file. See {@link settle}. */
+/** Complete the attempt of `workflowId` with its result, or with none for an index root with no file to describe. See {@link settle}. */
 export function completeIndexRootProfile(
     pool: Querier,
     indexRootId: string,
@@ -216,24 +226,24 @@ export function failIndexRootProfile(
 }
 
 /**
- * Complete the profile of an index root with no staged file, with no workflow and no result, and delete the index rows of
- * the earlier profile, in one transaction. The first statement takes a generation for the row and holds the lock of the
- * row until the commit: it waits for a page of a replace that holds the share lock of the row, and when that page
- * commits, the second statement takes a new snapshot and deletes the row of that page. A replace of an earlier attempt
- * that ends later writes nothing, and a replace that a later claim starts waits for the commit, then takes a newer
- * generation and keeps its rows: no statement of the trigger deletes after the completion. A `running` row keeps its
- * attempt: `ok(false)`, the index rows stay, and the trigger sets its flag instead.
+ * Complete the profile of an index root with no file to describe, with no workflow and no result, and delete the notes
+ * of the earlier profile, in one transaction. The items stay, because they follow the listing and not the profile. The
+ * first statement takes a generation for the row and holds the lock of the row until the commit: it waits for a page of
+ * a replace that holds the share lock of the row, and when that page commits, the second statement takes a new snapshot
+ * and deletes the notes of that page. A replace of an earlier attempt that ends later writes nothing, and a replace
+ * that a later claim starts waits for the commit, then takes a newer generation and keeps its notes, because nothing
+ * deletes after the completion. A `running` row keeps its attempt and its notes: `ok(false)`.
  */
 export function completeEmptyIndexRootProfile(pool: Querier & Connectable, indexRootId: string): ResultAsync<boolean, DbError> {
     return withTransaction(pool, "indexRootProfiles.completeEmpty", (client) =>
         tryMutation("indexRootProfiles.completeEmpty.complete", async () => {
             const { rows } = await client.query({
-                text: `INSERT INTO cortex_index_root_profiles AS p (index_root_id, status, started_at, completed_at, index_generation)
-                       VALUES ($1, 'completed', clock_timestamp(), clock_timestamp(), nextval('cortex_file_index_generation'))
+                text: `INSERT INTO cortex_index_root_profiles AS p (index_root_id, status, started_at, completed_at, notes_generation)
+                       VALUES ($1, 'completed', clock_timestamp(), clock_timestamp(), nextval('cortex_notes_generation'))
                        ON CONFLICT (index_root_id) DO UPDATE SET
                          status = 'completed', error = NULL, started_at = EXCLUDED.started_at, completed_at = EXCLUDED.completed_at,
                          result = NULL, workflow_id = NULL, requested = false, ended_by = NULL, end_requested = NULL,
-                         index_generation = GREATEST(p.index_generation, EXCLUDED.index_generation)
+                         notes_generation = GREATEST(p.notes_generation, EXCLUDED.notes_generation)
                        WHERE p.status <> 'running'
                        RETURNING 1`,
                 values: [indexRootId],
@@ -242,7 +252,7 @@ export function completeEmptyIndexRootProfile(pool: Querier & Connectable, index
         }).andThen((completed) =>
             completed
                 ? tryMutation("indexRootProfiles.completeEmpty.clear", async () => {
-                      await client.query({ text: "DELETE FROM cortex_file_index WHERE index_root_id = $1", values: [indexRootId] });
+                      await client.query({ text: "DELETE FROM cortex_file_notes WHERE owner_id = $1 AND owner_kind = 'index_root'", values: [indexRootId] });
                       return true;
                   })
                 : okAsync(false),
@@ -365,6 +375,26 @@ export function readBoundedIndexRootProfiles(
             result: row.result,
             fileCount: row.kept_files,
         }));
+    });
+}
+
+/** The most ids that {@link listIndexRootProfileIds} gives in one call. */
+export const INDEX_ROOT_ID_PAGE_MAX = 1000;
+
+/**
+ * The ids of the index roots that have a profile row, after `after` (from the first id when `after` is `null`), in the
+ * order of the key, at most `limit`, in one range of the key. The limit clamps to 1 to {@link INDEX_ROOT_ID_PAGE_MAX},
+ * thus a page shorter than the clamped limit is the last page. An embedder calls it to find the index roots that it
+ * removed. Each item, note, and download of an index root references its row, thus the rows are the whole answer.
+ */
+export function listIndexRootProfileIds(q: Querier, after: string | null, limit: number): ResultAsync<string[], DbError> {
+    return tryQuery("indexRootProfiles.listIds", async () => {
+        const { rows } = await q.query<{ index_root_id: string }>({
+            text: "SELECT index_root_id FROM cortex_index_root_profiles WHERE index_root_id > $1 ORDER BY index_root_id LIMIT $2",
+            // The check of the table refuses an empty id, and `''` sorts before each other text, thus `''` starts at the first id.
+            values: [after ?? "", Math.min(Math.max(Math.trunc(limit), 1), INDEX_ROOT_ID_PAGE_MAX)],
+        });
+        return rows.map((row) => row.index_root_id);
     });
 }
 

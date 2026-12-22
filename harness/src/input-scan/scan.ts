@@ -52,30 +52,41 @@ export type ListedInput = { readonly path: string; readonly file: ReadableFile }
 export type TreeListing = {
     readonly files: readonly ListedInput[];
     readonly datasets: readonly FolderDataset<ListedInput>[];
-    /** The walk stopped at its ceiling. */
+    /** The walk stopped before its end, for example at its ceiling. */
     readonly truncated: boolean;
+    /** The session cannot read the root, thus the empty listing says nothing about the files. */
+    readonly refused: boolean;
     /** The dataset candidates that no read proved, because the listing holds too many. */
     readonly unreadCandidates: number;
 };
 
 /** Each file below the root, sorted by path, up to the ceiling. */
-async function listInputs({ session, fs, root, signal, limit = MAX_SCANNED_FILES }: ScanInputTreeArgs): Promise<{ files: ListedInput[]; truncated: boolean }> {
+async function listInputs({
+    session,
+    fs,
+    root,
+    signal,
+    limit = MAX_SCANNED_FILES,
+}: ScanInputTreeArgs): Promise<Pick<TreeListing, "truncated" | "refused"> & { readonly files: ListedInput[] }> {
     const files: ListedInput[] = [];
+    let refused = false;
     let cursor: string | null = null;
     do {
         signal?.throwIfAborted();
         const step = Math.min(MAX_LIST_PAGE, limit - files.length);
         const listed: Awaited<ReturnType<WorkspaceFilesystem["list"]>> = await fs.list({ session, path: root, recursive: true, cursor, limit: step });
         const listing = unwrapOrThrow(listed);
-        // A folder that is not there, or one that the session cannot read, holds no input.
-        if (listing.kind !== "ok") break;
+        if (listing.kind !== "ok") {
+            refused = cursor === null && listing.kind === "out_of_scope";
+            break;
+        }
         for (const entry of listing.entries) {
             if (entry.type === "file") files.push({ path: root === "" ? entry.name : `${root}/${entry.name}`, file: entry.file });
         }
         cursor = listing.nextCursor;
     } while (cursor !== null && files.length < limit);
     files.sort((a, b) => (a.path < b.path ? -1 : 1));
-    return { files, truncated: cursor !== null };
+    return { files, truncated: cursor !== null, refused };
 }
 
 /** The files that one read speaks for. The first one that is not empty is read. */
@@ -97,7 +108,7 @@ function readGroups({ sets, leftoverMembers, readout }: DetectedSets): (readonly
 
 /** List a tree and find its datasets. */
 export async function listTree(args: ScanInputTreeArgs): Promise<TreeListing> {
-    const { files, truncated } = await listInputs(args);
+    const { files, truncated, refused } = await listInputs(args);
     const found = await findDatasets({ root: args.root, files }, async (wanted, length) => {
         const read = await args.fs.readAccess.firstBytes(
             args.session,
@@ -107,7 +118,7 @@ export async function listTree(args: ScanInputTreeArgs): Promise<TreeListing> {
         );
         return read.map((outcome) => (outcome.kind === "ok" ? outcome.value : undefined));
     });
-    return { files: found.files, datasets: found.datasets, truncated, unreadCandidates: found.unread };
+    return { files: found.files, datasets: found.datasets, truncated, refused, unreadCandidates: found.unread };
 }
 
 /** The files and the datasets with their formats: from the bytes of the file that speaks for each group, else from the name. */
@@ -194,6 +205,11 @@ export function formatBytes(bytes: number): string {
     return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${String(units[unit])}`;
 }
 
+/** The format of a file, or what a folder that is one dataset holds. */
+export function contentOf({ dataset, format }: Pick<ScannedFile, "dataset" | "format">): string {
+    return dataset === undefined ? format : `one ${dataset.kind} dataset of ${dataset.members} files`;
+}
+
 /**
  * Render a manifest for a briefing or a tool result.
  *
@@ -261,7 +277,7 @@ export function renderInputScanManifest(manifest: InputScanManifest): string {
         lines.push("");
         lines.push(`Files sharing no name structure with any other (${manifest.unstructured.count}, ${formatBytes(manifest.unstructured.totalBytes)}):`);
         for (const entry of manifest.unstructured.sample) {
-            lines.push(`- ${entry.path} (${entry.format}, ${formatBytes(entry.size)})`);
+            lines.push(`- ${entry.path} (${contentOf(entry)}, ${formatBytes(entry.size)})`);
         }
         if (manifest.unstructured.count > manifest.unstructured.sample.length) {
             lines.push(`- … ${manifest.unstructured.count - manifest.unstructured.sample.length} more not listed`);

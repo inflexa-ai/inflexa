@@ -2,19 +2,14 @@
  * purgeAnalysis — the single place that knows what an analysis's persisted
  * Postgres footprint is.
  *
- * A host asks for it with an `analysisId` and nothing else: every keyed store,
- * the analysis's dynamic vector-table name, and its workflow ids are all
- * derivable from that id, so no caller enumerates tables or supplies a run list.
+ * An `analysisId` identifies the rows and the workflow ids of the analysis.
  * The workflow ledger is part of the footprint, not a follow-on — the sandbox
  * transcripts and run-event streams live there and are the dominant share of an
  * analysis's stored bytes — and it is reached through the injected
  * `WorkflowPurger` seam so the durability engine stays out of the state layer.
  *
- * There is no single transaction across the stages: the purge spans app tables, a
- * DDL `DROP TABLE`, and the engine's system schema, so instead of faking atomicity
- * every stage is idempotent and the whole operation is safe to re-run. A purge of
- * an unknown or already-purged analysis therefore succeeds, reporting zeroes. Each
- * stage carries the reason it sits where it does.
+ * The workflow ledger and the app tables use separate transactions. Each stage
+ * is idempotent, so a failed purge can run again.
  *
  * A purge is NOT serialized against work still starting on the analysis. The
  * mapping from an analysis to its workflows is read once, up front, out of
@@ -33,7 +28,7 @@
  * machines and the rows of their leases (the purge can run with no sandbox backend,
  * thus it only marks each lease of the analysis `released`, and the sweep of the
  * sandbox reconciler then removes the machine and after it the row), the download ledger
- * (`cortex_downloads`: a row belongs to its staged file, and it names the analysis
+ * (`cortex_downloads`: a row belongs to its index root, and it names the analysis
  * that made it), and workspace files on disk (the embedder owns their disposal).
  */
 
@@ -46,30 +41,10 @@ import { tryMutation, tryQuery, withTransaction, type DbError, type TransactionQ
 import type { Logger } from "../lib/logger.js";
 import { waitForMessageIdBackfill } from "../memory/message-ids.js";
 import type { MemoryPort } from "../memory/port.js";
-import { searchIndexName } from "../workspace/search-config.js";
-import { deleteFileIndexOfAnalysis } from "./file-index.js";
-import { isSqlIdentifier } from "./vector-store.js";
 
 /**
- * The shape an `analysisId` must take to be purgeable. It is load-bearing twice
- * over, and neither job survives the other being dropped:
- *
- *  - Safe DDL interpolation. The analysis's vector-table name is derived from the
- *    id and interpolated into `DROP TABLE`, because an identifier cannot be a bind
- *    parameter. Confining the id to `[a-z0-9_-]` is what makes that derived name an
- *    identifier at all.
- *  - An unambiguous `dataprofile:`, `sandboxlease:`, and `file-index-move:` namespace.
- *    Profile workflows, lease methods, and index-move workflows are found by the id prefixes
- *    `dataprofile:{analysisId}:`, `sandboxlease:{analysisId}:`, and
- *    `file-index-move:{analysisId}:`, matched with `starts_with` and no
- *    delimiter check. An id holding a `:` makes analysis `a`'s prefix equally a
- *    prefix of every workflow id of an analysis named `a:x` — and each id that
- *    prefix returns is cancelled, then deleted with its descendants, taking another
- *    analysis's ledger rows and everything cascading off them. Excluding `:` is the
- *    only thing that keeps a purge inside the analysis it was asked for.
- *
- * Empty is outside the shape too: it derives the bare table prefix, which is a
- * perfectly legal identifier and belongs to no analysis.
+ * The workflow lookup uses id prefixes such as `dataprofile:{analysisId}:`.
+ * Excluding colons keeps the prefix of one analysis from matching workflows of another.
  */
 function isPurgeableAnalysisIdShape(analysisId: string): boolean {
     if (analysisId.length === 0) return false;
@@ -117,7 +92,10 @@ const THREAD_KEYED_DELETES: readonly { readonly op: string; readonly sql: string
  * rows either way; the cascade stays a backstop behind it.
  */
 const ANALYSIS_KEYED_STATEMENTS: readonly { readonly op: string; readonly sql: string }[] = [
-    { op: "purgeAnalysis.artifacts", sql: "DELETE FROM cortex_artifacts WHERE analysis_id = $1" },
+    // The notes go first, thus the delete of the items has no note to cascade to.
+    { op: "purgeAnalysis.fileNotes", sql: "DELETE FROM cortex_file_notes WHERE owner_id = $1 AND owner_kind = 'analysis'" },
+    { op: "purgeAnalysis.items", sql: "DELETE FROM cortex_items WHERE owner_id = $1 AND owner_kind = 'analysis'" },
+    { op: "purgeAnalysis.analysisProject", sql: "DELETE FROM cortex_analysis_projects WHERE analysis_id = $1" },
     { op: "purgeAnalysis.stepExecutions", sql: "DELETE FROM cortex_step_executions WHERE analysis_id = $1" },
     {
         op: "purgeAnalysis.sandboxLeases",
@@ -160,7 +138,6 @@ export type AnalysisPurgeOutcome = {
      * count and the delete is deleted without being counted.
      */
     readonly workflows: number;
-    readonly vectorIndexDropped: boolean;
 };
 
 export type AnalysisPurgeDeps = {
@@ -221,20 +198,17 @@ export function createAnalysisPurge({ pool, workflows, memory, logger: injected 
             return rows.map((row) => row.run_id);
         }).andThen((runIds) =>
             workflows.findByIdPrefix(`dataprofile:${analysisId}:`).andThen((profileIds) =>
-                workflows.findByIdPrefix(`sandboxlease:${analysisId}:`).andThen((leaseIds) =>
-                    workflows.findByIdPrefix(`file-index-move:${analysisId}:`).map((moveIds) => {
-                        logger.debug("collected workflow identity", {
-                            analysisId,
-                            runs: runIds.length,
-                            dataProfiles: profileIds.length,
-                            sandboxLeases: leaseIds.length,
-                            fileIndexMoves: moveIds.length,
-                        });
-                        // The id sources cannot overlap, but collapsing duplicates keeps a
-                        // repeated id out of the reclaimed count regardless.
-                        return [...new Set([...runIds, ...profileIds, ...leaseIds, ...moveIds])];
-                    }),
-                ),
+                workflows.findByIdPrefix(`sandboxlease:${analysisId}:`).map((leaseIds) => {
+                    logger.debug("collected workflow identity", {
+                        analysisId,
+                        runs: runIds.length,
+                        dataProfiles: profileIds.length,
+                        sandboxLeases: leaseIds.length,
+                    });
+                    // The id sources cannot overlap, but collapsing duplicates keeps a
+                    // repeated id out of the reclaimed count regardless.
+                    return [...new Set([...runIds, ...profileIds, ...leaseIds])];
+                }),
             ),
         );
 
@@ -299,49 +273,12 @@ export function createAnalysisPurge({ pool, workflows, memory, logger: injected 
                         (stage, { op, sql }) => stage.andThen(() => runStatement(client, op, sql, analysisId).map(() => undefined)),
                         okAsync(undefined),
                     ).map(() => counts),
-                )
-                .andThen((counts) => deleteFileIndexOfAnalysis(client, analysisId).map(() => counts)),
-        );
-
-    /**
-     * `vectorIndexDropped` is established by a `to_regclass` probe taken
-     * immediately before the drop, because `DROP TABLE IF EXISTS` reports nothing
-     * about whether it found anything. The probe resolves the name exactly as the
-     * drop does — both go through `search_path`, and the probe is handed the same
-     * double-quoted form the drop interpolates, since `to_regclass` parses its
-     * argument as an SQL identifier and would fold an unquoted one to lower case.
-     * The drop runs regardless of what the probe saw, so the window between them can
-     * at worst misreport the flag for an analysis already being destroyed, never
-     * leave a table behind.
-     *
-     * `indexName` arrives already accepted at the entry point; that is the whole
-     * warrant for interpolating it into the DDL below.
-     */
-    const dropVectorIndex = (indexName: string): ResultAsync<boolean, DbError> =>
-        tryQuery("purgeAnalysis.vectorIndexPresent", async () => {
-            const { rows } = await pool.query<{ present: boolean }>({
-                text: "SELECT to_regclass($1::text) IS NOT NULL AS present",
-                values: [`"${indexName}"`],
-            });
-            return rows[0]?.present ?? false;
-        }).andThen((present) =>
-            tryMutation("purgeAnalysis.dropVectorIndex", async () => {
-                await pool.query(`DROP TABLE IF EXISTS "${indexName}"`);
-            }).map(() => present),
+                ),
         );
 
     const purgeAnalysis = (analysisId: string): ResultAsync<AnalysisPurgeOutcome, DbError> => {
         if (!isPurgeableAnalysisIdShape(analysisId)) {
             return refuse("purgeAnalysis.analysisId", `purge-analysis: refusing unpurgeable analysis id "${analysisId}"`);
-        }
-        const indexName = searchIndexName(analysisId);
-        // The id's shape already settles the derived name's characters; what it cannot
-        // settle is how long the derivation makes it. This is the same guard the vector
-        // store applies to the same name on the write side, so the accepted shape
-        // cannot drift between the two, and a name Postgres would silently truncate
-        // onto another analysis's table is refused rather than dropped.
-        if (!isSqlIdentifier(indexName)) {
-            return refuse("purgeAnalysis.vectorIndexName", `purge-analysis: unsafe vector index name "${indexName}"`);
         }
         return (
             collectWorkflowIds(analysisId)
@@ -359,10 +296,6 @@ export function createAnalysisPurge({ pool, workflows, memory, logger: injected 
                 // sandbox transcripts and are reachable only through their parent.
                 .andThen((ids) => workflows.deleteWorkflows(ids, true))
                 .andThen((workflowsTargeted) => deleteCortexRows(analysisId).map((counts) => ({ ...counts, workflows: workflowsTargeted })))
-                // The vector table is dropped after the transaction rather than inside
-                // it: `DROP TABLE` takes an ACCESS EXCLUSIVE lock, and enlisting it would
-                // hold that lock for the duration of every row delete above.
-                .andThen((reclaimed) => dropVectorIndex(indexName).map((vectorIndexDropped) => ({ ...reclaimed, vectorIndexDropped })))
                 .andThen((outcome) => {
                     if (memory?.purgeAnalysis === undefined) return okAsync(outcome);
                     return memory

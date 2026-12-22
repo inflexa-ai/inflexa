@@ -38,8 +38,8 @@ import { referencedPaths, walkBlocks, type ReportWarning } from "../../report-mo
 import { finishDraft, type FinishGap, type SessionDerivation } from "../../report-model/draft-finish.js";
 import { computeDraftHash } from "../../report-model/draft-hash.js";
 import type { ReferenceResolver, ReportResolverScope } from "../../report-model/reference-resolver.js";
-import { deleteSessionArtifacts } from "../../state/artifacts.js";
 import type { Querier } from "../../state/db.js";
+import { deleteSessionItems } from "../../state/items.js";
 import type { RecordVersionError, ReportVersionStore } from "../../state/report-versions.js";
 import { reportSessionDerivedDir, resolveWorkspacePath, type ResolveWorkspaceRoot } from "../../workspace/paths.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
@@ -89,7 +89,7 @@ export type RecordVersionToolDeps = {
     readonly store: ReportVersionStore;
     readonly threads: Pick<ThreadStore, "getThread" | "setAutoTitle">;
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
-    /** The artifact ledger, where the prune deletes the row of each derived table that it removes. */
+    /** The pool of the items, where the prune deletes the item of each derived table that it removes. */
     readonly pool: Querier;
     /** Each figure of the recorded view is read through it. */
     readonly readAccess: ReadAccess;
@@ -182,9 +182,9 @@ async function pruneUnusedDerivations(args: {
         }
         gone.push(record.outputPath);
     }
-    const forgotten = await deleteSessionArtifacts(args.pool, args.analysisId, gone);
+    const forgotten = await deleteSessionItems(args.pool, args.analysisId, gone);
     if (forgotten.isErr()) {
-        args.logger.warn("the ledger rows of the pruned derivations did not go", {
+        args.logger.warn("the items of the pruned derivations did not go", {
             threadId: args.threadId,
             paths: gone,
             ...args.logger.errorFields(forgotten.error.cause),

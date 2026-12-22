@@ -70,7 +70,7 @@ export function createListFilesTool(fs: WorkspaceFilesystem, pool: Querier, work
                 case "ok": {
                     const sources = await downloadSourcesOf(
                         pool,
-                        result.entries.map((entry) => (entry.type === "file" ? projectFileOf(result.target, entry.name) : undefined)),
+                        result.entries.map((entry) => (entry.type === "file" ? projectFileOf(entry.file.target, entry.file.version) : undefined)),
                     );
                     const entries = result.entries.map((entry, index): ListedEntry =>
                         entry.type === "file" ? { name: entry.name, type: "file", size: entry.file.size, source: sources[index] } : entry,

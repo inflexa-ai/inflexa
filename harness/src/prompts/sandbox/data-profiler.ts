@@ -46,7 +46,8 @@ Write one note for files that are the same sort of thing, and one for each file 
 - **A group** is what an analysis reads together. When a step would treat the files of one value of a slot as other data
   (tumor and normal, somatic and germline, raw and filtered), make a group for each. Values that are the same data
   (subject, replicate, lane, visit) stay in one group. Sets with different names for the same thing are one group.
-- **A dataset** is a folder of many files that are one thing, for example a Zarr store or a 10x matrix folder.
+- **A dataset** is a folder of many files that are one thing, for example a Zarr store or a 10x matrix folder. The scan
+  names each one that it knows by its folder, and it lists no file of it. Give a note to the folder, never to its files.
 - **A file** in a group can have its own note when it differs from the others.
 
 The description says what one item is and what is in it, with the words that a person would search for. Name what the

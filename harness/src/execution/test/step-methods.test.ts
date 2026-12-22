@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import type { ClaimView, Grounding } from "../../schemas/workflow-state.js";
-import type { StepTemplateArtifact } from "../../state/artifacts.js";
+import type { StepTemplateArtifact } from "../../state/items.js";
 import { MAX_METHODS_CLAIMS, buildStepMethods, claimViewsOfGrounding, renderDeparture } from "../step-methods.js";
 
 const SNAPSHOT = "sha256:a559d904";

@@ -2,7 +2,7 @@
  * The settle notice of the data-profile deps, driven through the workflow body
  * against a real ledger (data-profile-observation spec): one call for each
  * settled claim, none for a refused stamp, and a failed notice leaves the row.
- * The empty profile of an analysis also deletes the index rows of its earlier profile.
+ * The empty profile of an analysis also deletes the notes and the items of its earlier inputs.
  */
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
@@ -23,7 +23,8 @@ import { unusedChatProvider } from "../../providers/__fixtures__/chat-provider.j
 import { fakeLeases, leaseOverClient } from "../../sandbox/__fixtures__/leases.js";
 import type { BoundLease } from "../../sandbox/leases.js";
 import { loadDataProfileStatus, tryStartDataProfile } from "../../state/data-profile.js";
-import { upsertFileIndexRows } from "../../state/file-index.js";
+import { replaceProfileNotes, upsertNotes } from "../../state/file-notes.js";
+import { upsertListedItems, upsertStepItems } from "../../state/items.js";
 import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { runDataProfileBody, type DataProfileDeps, type DataProfileSettlement, type NotifyDataProfileSettled } from "../data-profile.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
@@ -140,16 +141,32 @@ describe("the settle notice of the data profile", () => {
         expect(settlements).toEqual([{ analysisId, status: "completed", completedAt }]);
     });
 
-    it("deletes the index rows of the earlier profile when the analysis has no input file", async () => {
+    it("deletes the notes and the items of the earlier inputs when the analysis has no input file, and keeps those of a step", async () => {
         const analysisId = await seedAnalysis(true);
         const owner = { kind: "analysis" as const, analysisId, projectId: "p1" };
-        (await upsertFileIndexRows(pool, owner, [{ type: "input-group", entry: "group/reads", embedding: [1, 0, 0] }]))._unsafeUnwrap();
-        (await upsertFileIndexRows(pool, owner, [{ type: "output", entry: "runs/r1/de/output/de.csv", embedding: [1, 0, 0] }]))._unsafeUnwrap();
+        const input = {
+            path: "data/inputs/a.csv",
+            sizeBytes: 1,
+            format: "csv",
+            columns: null,
+            kind: "file",
+            version: "1",
+            modifiedAt: "2026-12-01T00:00:00.000Z",
+        } as const;
+        (await upsertListedItems(pool, owner, [input]))._unsafeUnwrap();
+        const origin = { by: "step", runId: "r1", stepId: "de", stepTitle: "DE", role: "output", hash: "h", artifactType: "output", template: null } as const;
+        const output = "runs/r1/de/output/de.csv";
+        (await upsertStepItems(pool, owner, [{ path: output, sizeBytes: 1, format: "csv", columns: null, origin }]))._unsafeUnwrap();
+        const note = { description: "d", kind: "result-table" } as const;
+        const group = { target: "group", key: "group/reads", name: "reads", pattern: "{}", files: 2, note, header: null } as const;
+        (await replaceProfileNotes(pool, owner, [[{ note: group, embedding: null }]]))._unsafeUnwrap();
+        (await upsertNotes(pool, owner, [{ note: { target: "item", path: output, note }, embedding: null }]))._unsafeUnwrap();
 
         await runDataProfileBody({ analysisId, runSession: runSession(analysisId), inputSummary: emptySummary }, depsWith(unusedSandbox, undefined));
 
-        const { rows } = await pool.query<{ type: string }>("SELECT type FROM cortex_file_index WHERE analysis_id = $1 ORDER BY type", [analysisId]);
-        expect(rows).toEqual([{ type: "output" }]);
+        const keysOf = async (statement: string): Promise<string[]> => (await pool.query<{ key: string }>(statement, [analysisId])).rows.map((row) => row.key);
+        expect(await keysOf("SELECT key FROM cortex_file_notes WHERE owner_id = $1")).toEqual([output]);
+        expect(await keysOf("SELECT path AS key FROM cortex_items WHERE owner_id = $1")).toEqual([output]);
     });
 
     it("sends one settlement of a failed claim, with the stamped time", async () => {

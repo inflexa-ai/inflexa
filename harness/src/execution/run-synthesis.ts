@@ -48,8 +48,8 @@ export type SynthesisCheckContext = {
     readonly knownStepIds: ReadonlySet<string>;
     /** Each PMID that a lookup of this run returned. The fold of the lookups fills it on the first run and on each replay. */
     readonly lookedUpPmids: ReadonlySet<string>;
-    /** Workspace-relative artifact paths indexed for this run. When present, every cited file/deliverable must be in this set. */
-    readonly knownFiles?: ReadonlySet<string>;
+    /** The workspace-relative paths of the files of this run. Each cited file and deliverable must be one of them. */
+    readonly knownFiles: ReadonlySet<string>;
 };
 
 // ── The PMIDs of the lookups ────────────────────────────────────────
@@ -163,7 +163,7 @@ function checkPmidsLookedUp(synthesis: SynthesisDraft, lookedUp: ReadonlySet<str
         }));
 }
 
-function checkFindingEvidencePaths(findings: readonly SynthesizedFinding[], knownFiles: ReadonlySet<string> | undefined): ValidationIssue[] {
+function checkFindingEvidencePaths(findings: readonly SynthesizedFinding[], knownFiles: ReadonlySet<string>): ValidationIssue[] {
     const issues: ValidationIssue[] = [];
     for (const [fi, f] of findings.entries()) {
         for (const [kind, paths] of [
@@ -181,11 +181,11 @@ function checkFindingEvidencePaths(findings: readonly SynthesizedFinding[], know
                     });
                     continue;
                 }
-                if (knownFiles !== undefined && !knownFiles.has(trimmed)) {
+                if (!knownFiles.has(trimmed)) {
                     issues.push({
                         path: issuePath,
                         code: "semantic",
-                        message: `${kind} entry "${trimmed}" is not an indexed artifact of this run`,
+                        message: `${kind} entry "${trimmed}" is no file of this run`,
                         hint: "Reference only workspace-relative paths produced by this run.",
                     });
                 }
@@ -261,14 +261,15 @@ export type PersistSynthesisInput = {
     readonly synthesis: RunSynthesis;
 };
 
-export async function persistSynthesis(args: PersistSynthesisInput): Promise<string> {
+export async function persistSynthesis(args: PersistSynthesisInput): Promise<{ readonly path: string; readonly sizeBytes: number }> {
     // Confine to the run directory, not the whole workspace: synthesis.json sits
     // at runs/{runId}/, above any step's RW mount and never in the hard-linked
     // `data/` inputs.
     const runRoot = join(args.workspaceRoot, runDir(args.runId));
     const path = join(runRoot, SYNTHESIS_FILE);
-    await writeFileWithinRoot(runRoot, path, JSON.stringify(args.synthesis, null, 2));
-    return path;
+    const text = JSON.stringify(args.synthesis, null, 2);
+    await writeFileWithinRoot(runRoot, path, text);
+    return { path, sizeBytes: Buffer.byteLength(text) };
 }
 
 export type ReadSynthesisInput = {

@@ -1,9 +1,10 @@
 /**
  * The harness's post-step pipeline — the per-step bookkeeping that runs after a sandbox
  * agent loop finishes: describe the output files, write an interpretive
- * summary, reconcile + register the artifact manifest, and index the files
- * and the summary into the file index of the project. The description and the
- * summary are continuations of the conversation of the step agent.
+ * summary, reconcile + register the artifact manifest, and write the notes on
+ * the files and the summary, which the search of the project reads. The
+ * description and the summary are continuations of the conversation of the
+ * step agent.
  *
  * These leaf bodies are host-neutral: the only place an embedder differs is the
  * injected `ArtifactRegistry` (filesystem vs. external provenance) and the
@@ -23,7 +24,7 @@ import { STEP_SUMMARY_FILE, STEP_WORK_DIR, stepSummaryPaths, type ResolveWorkspa
 import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 import type { StepSummary } from "../schemas/step-summary.js";
 import { createNoopLogger } from "../lib/console-logger.js";
-import { describeDbError } from "../lib/db-result.js";
+import { describeDbError, type DbError } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
 import { writeFileWithinRoot } from "../lib/fs-helpers.js";
@@ -33,16 +34,11 @@ import { registerStepArtifacts, type ArtifactRegistrationFailure } from "./artif
 import { reconcileManifestWithDisk } from "./reconcile-manifest.js";
 import { generateFileMetadata as coreGenerateFileMetadata, type FileMetadataResult, type OutputNote } from "./artifact-metadata.js";
 import { generateStepSummary as coreGenerateStepSummary } from "./step-summary.js";
-import {
-    analysisIndexOwner,
-    fileFormatOf,
-    fileIndexTier,
-    noteText,
-    readTableColumns,
-    writeFileIndexRows,
-    FILE_INDEX_WRITE_BATCH,
-    type FileIndexFacts,
-} from "../workspace/file-index-writes.js";
+import { embeddedText, embedNotes, noteText, type NoteToEmbed } from "../notes/embed-notes.js";
+import { setItemGroups, upsertNotes } from "../state/file-notes.js";
+import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
+import { analysisOwnerOf } from "../workspace/item-owner.js";
+import { fileFormatOf, isTableFile, readTableColumns } from "../workspace/table-columns.js";
 import type { PostStepArtifacts, PostStepContext, StepFileEntry, StepOutputs } from "../workflows/sandbox-step.js";
 
 /**
@@ -59,11 +55,12 @@ export type PostStepPipelineDeps = {
     readonly toolOutputStore?: ToolOutputStore;
     /** The provider of the task, which the metadata and summary follow-up requests extend. */
     readonly provider: ChatProvider;
-    /** Write-side embedder for the file index. */
+    /** Write-side embedder for the notes. */
     readonly embedding: EmbeddingProvider;
     readonly artifactRegistry: ArtifactRegistry;
     /** Workspace-root resolution seam (see workspace/paths.ts). */
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
+    readonly workspaceFs: Pick<WorkspaceFilesystem, "readAccess">;
 };
 
 /** A manifest path is relative to the step directory, and the read tools of the step agent resolve a relative path against its working directory. */
@@ -147,7 +144,7 @@ export function describeStepRegistrationFailure(failure: StepRegistrationFailure
         case "refused":
             return `the artifact registry refused the registration: ${failure.refusal.reason}`;
         case "ledger_failed":
-            return `the artifact ledger write failed: ${describeDbError(failure.error)}`;
+            return `the write of the items of the step failed: ${describeDbError(failure.error)}`;
         case "rejected":
             return failure.message;
     }
@@ -155,7 +152,7 @@ export function describeStepRegistrationFailure(failure: StepRegistrationFailure
 
 /**
  * Reconcile the manifest against disk (drop phantoms, rehash) and register the
- * survivors with the local ledger + the injected `ArtifactRegistry`. Fail-fast
+ * survivors: their items, then the injected `ArtifactRegistry`. Fail-fast
  * (see the artifact-manifest spec): `externalFailed` counts only the terminal
  * rejections — a rejected output whose bytes exist nowhere but the step tree,
  * plus anything rejected as a consequence of one — so a non-zero count means
@@ -169,7 +166,7 @@ export async function reconcileAndRegisterStepArtifacts(
     postCtx: PostStepContext,
     manifest: readonly ArtifactManifestEntry[],
 ): Promise<Result<readonly ArtifactManifestEntry[], StepRegistrationFailure>> {
-    const { input, session, lineageCollector } = postCtx;
+    const { input, session, lineageCollector, stepDir } = postCtx;
 
     const reconciled = await reconcileManifestWithDisk({
         workspaceRoot: await deps.resolveWorkspaceRoot(input.analysisId),
@@ -179,7 +176,14 @@ export async function reconcileAndRegisterStepArtifacts(
         agentId: input.agentId,
         manifest: [...manifest],
         collector: lineageCollector,
-        beyond: { pool: deps.pool, view: postCtx.startView, resolveWorkspaceRoot: deps.resolveWorkspaceRoot, startedAtFsMs: postCtx.startedAtFsMs },
+        beyond: {
+            pool: deps.pool,
+            view: postCtx.startView,
+            readAccess: deps.workspaceFs.readAccess,
+            session,
+            resolveWorkspaceRoot: deps.resolveWorkspaceRoot,
+            startedAtFsMs: postCtx.startedAtFsMs,
+        },
         logger: deps.logger,
     });
 
@@ -195,6 +199,7 @@ export async function reconcileAndRegisterStepArtifacts(
             artifacts: reconciled.manifest,
             collector: lineageCollector,
         },
+        { title: input.title, dir: stepDir },
         session,
         deps.logger,
     );
@@ -247,97 +252,86 @@ function notesByPath(notes: readonly OutputNote[]): Map<string, OutputNote> {
 }
 
 /**
- * The rows of the files of a step and of its summary. Each file has a row with its facts, and the words of its own note.
- * A group of files has one row with the note of the group, and the row of each file names it, thus equal files give one
- * semantic hit. The column names of a table come from a bounded read of its header.
+ * The notes of a step: the words of the agent on each file, dataset, and group, and the summary of the step. A group
+ * and a dataset have one note, thus equal files give one hit. `groups` names the group of each file.
  */
-async function stepFileRows(postCtx: PostStepContext, artifacts: PostStepArtifacts, logger: Logger): Promise<FileIndexFacts[]> {
+async function stepNotes(
+    postCtx: PostStepContext,
+    artifacts: PostStepArtifacts,
+    logger: Logger,
+): Promise<{ readonly notes: NoteToEmbed[]; readonly groups: { readonly path: string; readonly key: string }[] }> {
     const { input, stepDir } = postCtx;
-    const { notes, summary, reconciledManifest } = artifacts;
-    const dbPathPrefix = `runs/${input.runId}/${input.stepId}/`;
-    const byPath = notesByPath(notes);
-    // The summary of the host rides as its own row, thus the file rows hold the files of the agent.
-    const files = reconciledManifest.filter((file) => file.path !== STEP_SUMMARY_FILE);
-    const written = new Set(files.map((file) => workingPath(file.path)));
-    const step: Pick<FileIndexFacts, "ownerKind" | "runId" | "stepId" | "stepTitle"> = {
-        ownerKind: "run",
-        runId: input.runId,
-        stepId: input.stepId,
-        stepTitle: input.title,
-    };
-
-    const fileRow = async (file: ArtifactManifestEntry): Promise<FileIndexFacts> => {
-        const found = byPath.get(workingPath(file.path));
-        const note = found?.target.kind === "file" ? found.note : undefined;
-        const columns = await readTableColumns(stepDir, file.path).match(
+    const { summary, reconciledManifest } = artifacts;
+    const { runId, stepId, title: stepTitle } = input;
+    const below = (stepPath: string): string => `runs/${runId}/${stepId}/${stepPath}`;
+    // The notes come before the reconcile, which drops a file that is gone from the disk.
+    const registered = new Map(reconciledManifest.map((file) => [workingPath(file.path), file.path] as const));
+    const columnsOf = (stepPath: string): Promise<string[] | null> =>
+        readTableColumns(stepDir, stepPath).match(
             (names) => names,
             (error) => {
-                logger.warn("the header of a table was not read", { path: file.path, error: error.type });
-                return undefined;
+                logger.warn("the header of a table was not read", { path: stepPath, error: error.type });
+                return null;
             },
         );
-        return {
-            type: "output",
-            entry: `${dbPathPrefix}${file.path}`,
-            ...step,
-            tier: fileIndexTier(file.path, found !== undefined),
-            description: note === undefined ? undefined : noteText(note),
-            dataType: found?.note.kind ?? file.type,
-            format: fileFormatOf(file.path),
-            sizeBytes: file.size,
-            columns,
-            details: found === undefined || found.target.kind === "file" ? undefined : { memberOf: `${dbPathPrefix}${found.target.id}` },
-        };
-    };
 
-    /** A dataset is one thing, thus its row has the shape of the row of a group. */
-    const groupRow = ({ target, paths, note }: OutputNote): FileIndexFacts[] => {
-        if (target.kind === "file") return [];
-        // The note comes before the reconcile, which drops a file that is gone from the disk.
-        const count = paths.filter((path) => written.has(path)).length;
-        if (count === 0) return [];
-        const [name, pattern] = target.kind === "group" ? [target.name, target.pattern] : [target.path, `${target.path}/`];
-        const pathPattern = `${dbPathPrefix}${STEP_WORK_DIR}/${pattern}`;
-        return [
-            {
-                type: "output-group",
-                entry: `${dbPathPrefix}${target.id}`,
-                ...step,
-                description: `${name}: ${noteText(note)} (${count} files, ${pathPattern})`,
-                dataType: note.kind,
-                details: { name, pathPattern, count },
-            },
-        ];
-    };
-
-    const rows: FileIndexFacts[] = notes.flatMap(groupRow);
-    for (let start = 0; start < files.length; start += FILE_INDEX_WRITE_BATCH) {
-        rows.push(...(await Promise.all(files.slice(start, start + FILE_INDEX_WRITE_BATCH).map(fileRow))));
+    const notes: NoteToEmbed[] = [];
+    const groups: { path: string; key: string }[] = [];
+    for (const { target, paths, note } of artifacts.notes) {
+        const files = paths.flatMap((path) => registered.get(path) ?? []);
+        const [first] = files;
+        if (first === undefined) continue;
+        if (target.kind === "file") {
+            // The other paths of the target are its companions, for example the index of an alignment.
+            const path = below(first);
+            const columns = await columnsOf(first);
+            notes.push({
+                note: { target: "item", path, note },
+                text: embeddedText([path, note.kind, fileFormatOf(first), stepTitle, noteText(note), columns?.join(", ")]),
+            });
+            continue;
+        }
+        const key = below(target.id);
+        const [name, inWorkDir] = target.kind === "group" ? [target.name, target.pattern] : [target.path, `${target.path}/`];
+        const pattern = below(`${STEP_WORK_DIR}/${inWorkDir}`);
+        const table = files.find(isTableFile);
+        const columns = table === undefined ? null : await columnsOf(table);
+        const header = table === undefined || columns === null ? null : { path: below(table), columns };
+        notes.push({
+            note: { target: "group", key, name, pattern, files: files.length, note, header },
+            step: { runId, stepId, stepTitle },
+            text: embeddedText([name, pattern, note.kind, stepTitle, noteText(note), columns?.join(", ")]),
+        });
+        groups.push(...files.map((file) => ({ path: below(file), key })));
     }
     if (summary && summary.markdown.trim().length > 0) {
-        const [entry] = stepSummaryPaths(input.runId, input.stepId);
-        rows.push({
-            type: "summary",
-            entry,
-            ...step,
-            description: summary.markdown,
-            format: fileFormatOf(entry),
-            sizeBytes: Buffer.byteLength(summary.markdown),
+        const [path] = stepSummaryPaths(runId, stepId);
+        notes.push({
+            note: { target: "text", path, words: summary.markdown },
+            text: embeddedText([path, fileFormatOf(path), stepTitle, summary.markdown]),
         });
     }
-    return rows;
+    return { notes, groups };
 }
 
 /**
- * Index the files of a step and its summary into the file index of the project, under the analysis and the project of
- * the session. Best-effort (see the artifact-manifest spec): indexing degrades without failing the step. A row that
- * the embedding or the store refuses costs only itself, and the log carries the counts.
+ * Write the notes of a step on the items that its registration wrote. Best-effort (see the project-file-index spec): a
+ * failure goes to the log and never fails the step, and a note whose embedding failed lands with none.
  */
-export async function vectorIndexStepOutputs(deps: PostStepPipelineDeps, postCtx: PostStepContext, artifacts: PostStepArtifacts): Promise<void> {
+export async function writeStepNotes(deps: PostStepPipelineDeps, postCtx: PostStepContext, artifacts: PostStepArtifacts): Promise<void> {
     const { input, session } = postCtx;
-    const logger = (deps.logger ?? createNoopLogger()).named("post-step").named("vector-index").with({ runId: input.runId, stepId: input.stepId });
-    const rows = await stepFileRows(postCtx, artifacts, logger);
-    await writeFileIndexRows({ pool: deps.pool, embedding: deps.embedding, logger }, analysisIndexOwner(session.scope), session, rows);
+    const logger = (deps.logger ?? createNoopLogger()).named("post-step").named("notes").with({ runId: input.runId, stepId: input.stepId });
+    const failed = (part: string) => (error: DbError) => {
+        logger.warn("a part of the notes of the step did not land", { part, reason: describeDbError(error), ...logger.errorFields(error.cause) });
+    };
+    const owner = analysisOwnerOf(session.scope);
+    const { notes, groups } = await stepNotes(postCtx, artifacts, logger);
+    for await (const page of embedNotes({ embedding: deps.embedding, logger }, session, notes)) {
+        (await upsertNotes(deps.pool, owner, page)).match(({ refused }) => {
+            if (refused > 0) logger.warn("notes with no item", { refused });
+        }, failed("notes"));
+    }
+    (await setItemGroups(deps.pool, owner, groups, { kind: "step", runId: input.runId, stepId: input.stepId })).match(() => undefined, failed("groups"));
 }
 
 /**

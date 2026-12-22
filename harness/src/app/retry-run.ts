@@ -18,14 +18,10 @@ import type { DbError } from "../lib/db-result.js";
 import { createThreadStore } from "../memory/thread-store.js";
 import { queryRun, type RunStatus } from "../state/index.js";
 import { queryStepsByRun } from "../state/step-executions.js";
-import type { MoveFileIndexToScope } from "../tasks/file-index-move.js";
+import { followScopeProject } from "./analysis-project.js";
 import { isRetryableRunStatus, launchRetryPlanRun, type LaunchPlanRunDeps, type LaunchPlanRunRefusal, type PlanLaunch } from "../tools/execute-analysis.js";
 
-/** The deps of a direct run retry: the plan-launch deps and the scope-index mover. */
-export type RetryRunDeps = LaunchPlanRunDeps & {
-    /** The file index of the analysis of a launch follows the project of its scope. */
-    readonly moveFileIndexToScope: MoveFileIndexToScope;
-};
+export type RetryRunDeps = LaunchPlanRunDeps;
 
 export type RetryRunInput = {
     /** A UUID that the client makes for the request. It becomes the id of the run, thus a replay gives the same run. */
@@ -115,7 +111,7 @@ async function retryAttempt(deps: RetryRunDeps, input: RetryRunInput, attemptId:
             run.userId === input.identity.user &&
             run.retriedFromRunId === runId &&
             (input.threadId === undefined || threadId === null || threadId === input.threadId);
-        // A replay writes nothing: a file-index move under the project of an old request could undo a later move.
+        // A replay writes nothing: a move to the project of an old request could undo a later move.
         return matches && planId !== null ? ok({ runId: attemptId, retriedFromRunId: runId, planId }) : err({ type: "retry_attempt_conflict" });
     }
 
@@ -158,13 +154,9 @@ async function retryAttempt(deps: RetryRunDeps, input: RetryRunInput, attemptId:
         return err({ type: "plan_already_running", planId, activeRunId: launched.value.runId });
     }
 
-    // Move legacy file-index rows only after caller authorization and run launch succeed.
-    try {
-        await deps.moveFileIndexToScope(session);
-    } catch (cause) {
-        const logger = (deps.logger ?? createNoopLogger()).named("retry-run");
-        logger.warn("file index move after run retry failed", { analysisId, runId: attemptId, ...logger.errorFields(cause) });
-    }
+    // Only a retry that the authorizer accepted can move the analysis.
+    const logger = (deps.logger ?? createNoopLogger()).named("retry-run");
+    await followScopeProject(deps.pool, { kind: "analysis", analysisId, projectId }, logger);
     return ok({ runId: attemptId, retriedFromRunId: runId, planId });
 }
 

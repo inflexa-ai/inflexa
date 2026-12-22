@@ -14,6 +14,7 @@ import type { AgentSession, Scope } from "../auth/types.js";
 import { RESERVED_RESOURCE_ID } from "../auth/scope.js";
 import type { Logger } from "../lib/logger.js";
 import { cleanFreeText } from "../lib/text.js";
+import { isItemPath } from "../state/items.js";
 import { isSafeId } from "./paths.js";
 
 /** A named group of files at one location that a project attaches. The harness owns the layout inside its root. */
@@ -24,11 +25,19 @@ export type ProjectIndexRoot = {
     readonly root: { readonly hostPath: string };
 };
 
-/** Another analysis of the project of the session. */
-export type ProjectSibling = { readonly analysisId: string; readonly name: string };
+/**
+ * The place where the host stores the outputs of an analysis: an index root, and a folder in it. `""` is the root of the
+ * index root. A file of the analysis is in the folder at its own path.
+ */
+export type OutputFolder = { readonly indexRootId: string; readonly folder: string };
+
+/** Another analysis of the project of the session. `output` is `null` when no index root holds its outputs. */
+export type ProjectSibling = { readonly analysisId: string; readonly name: string; readonly output: OutputFolder | null };
 
 export type ProjectView = {
     readonly project: { readonly indexRoots: readonly ProjectIndexRoot[] };
+    /** The place of the outputs of the own analysis. `null` when no index root holds them, and for a session of an index root. */
+    readonly output: OutputFolder | null;
     /**
      * Other analyses of the project, the newest change first: at most {@link MAX_LISTED_SIBLINGS} of them, and each
      * analysis of the ask that belongs to the project.
@@ -53,7 +62,7 @@ export const MAX_LISTED_SIBLINGS = 50;
 export const MAX_ASKED_ANALYSES = 50;
 
 /** The empty view: a project with no index roots and no other analyses. */
-export const EMPTY_PROJECT_VIEW: ProjectView = { project: { indexRoots: [] }, siblings: [] };
+export const EMPTY_PROJECT_VIEW: ProjectView = { project: { indexRoots: [] }, output: null, siblings: [] };
 
 export type ProjectViewFailure =
     | { readonly kind: "port_failed"; readonly cause: unknown }
@@ -77,20 +86,24 @@ const ProjectIndexRootSchema = z.object({
     root: z.object({ hostPath: z.string() }),
 });
 
+const OutputFolderSchema = z.object({ indexRootId: z.string(), folder: z.string() }).nullable();
+
 const ProjectSiblingSchema = z.object({
     analysisId: z.string(),
     name: z.string(),
+    output: OutputFolderSchema,
 });
 
 const ProjectViewSchema = z.object({
     project: z.object({ indexRoots: z.array(ProjectIndexRootSchema) }),
+    output: OutputFolderSchema,
     siblings: z.array(ProjectSiblingSchema),
 });
 
 export function checkProjectView(rawView: unknown, scope: Scope, ask: ProjectViewAsk | undefined, logger: Logger): Result<ProjectView, ProjectViewFailure> {
     const parsed = ProjectViewSchema.safeParse(rawView);
     if (!parsed.success) {
-        return err({ kind: "invalid", reason: "the view is missing project.indexRoots or siblings" });
+        return err({ kind: "invalid", reason: `the view has the wrong form: ${z.prettifyError(parsed.error)}` });
     }
     const view: ProjectView = parsed.data;
     const askCount = ask?.analysisIds.length ?? 0;
@@ -107,6 +120,13 @@ export function checkProjectView(rawView: unknown, scope: Scope, ask: ProjectVie
         const unsafe = checkId(indexRoot.indexRootId, "index root id");
         if (unsafe !== undefined) return err({ kind: "invalid", reason: unsafe });
     }
+    for (const output of [view.output, ...view.siblings.map((sibling) => sibling.output)]) {
+        if (output === null) continue;
+        const unsafe = checkId(output.indexRootId, "index root id of an output place");
+        if (unsafe !== undefined) return err({ kind: "invalid", reason: unsafe });
+        if (output.folder !== "" && !isItemPath(output.folder))
+            return err({ kind: "invalid", reason: `the output folder ${JSON.stringify(output.folder)} is not a safe path` });
+    }
 
     const log = logger.named("project-view");
     const indexRoots: ProjectIndexRoot[] = [];
@@ -121,7 +141,7 @@ export function checkProjectView(rawView: unknown, scope: Scope, ask: ProjectVie
         indexRoots.push(indexRoot);
     }
     const project = { indexRoots };
-    if (scope.kind === "index_root") return ok({ project, siblings: [] });
+    if (scope.kind === "index_root") return ok({ project, output: null, siblings: [] });
 
     const siblings: ProjectSibling[] = [];
     const seenSiblings = new Set<string>();
@@ -134,7 +154,7 @@ export function checkProjectView(rawView: unknown, scope: Scope, ask: ProjectVie
         seenSiblings.add(id);
         siblings.push(sibling);
     }
-    return ok({ project, siblings });
+    return ok({ project, output: view.output, siblings });
 }
 
 /** Resolve the view of a session through the port, and check it. A rejection of the port is a failure value. */

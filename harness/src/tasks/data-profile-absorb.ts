@@ -7,7 +7,7 @@
  *
  * A stored target that no longer resolves strands the replay, and the profile runs in full. To drop it in silence would
  * store a profile that lost a part of its notes and claims to cover the tree. The ids of the groups come from their names,
- * thus a replay gives each group the id that the file index and the variations know.
+ * thus a replay gives each group the id that the notes and the variations know.
  */
 
 import type { DataProfileItem, DataProfileMembers, DataProfileOverview, DataProfileResult } from "../contracts/data-profile.js";

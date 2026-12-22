@@ -13,7 +13,7 @@
  * slots are the same thing is the agent's determination, recorded as a slot observation.
  */
 
-import { formatBytes } from "./scan.js";
+import { contentOf, formatBytes } from "./scan.js";
 import type { DetectedSet, DetectedSets, LeftoverFiles, QuarantineSummary, SetSlot } from "./set-types.js";
 import type { HeaderReadout } from "./types.js";
 
@@ -365,8 +365,7 @@ export function renderSetMenu(menu: SetMenu, root: string): string {
             `Files no set speaks for (${menu.leftovers.memberCount} members, ${menu.leftovers.fileCount} files, ${formatBytes(menu.leftovers.totalBytes)}):`,
         );
         for (const entry of menu.leftovers.sample) {
-            const of = entry.dataset === undefined ? entry.format : `one ${entry.dataset.kind} dataset of ${entry.dataset.members} files`;
-            lines.push(`- ${entry.path} (${of}, ${formatBytes(entry.size)})`);
+            lines.push(`- ${entry.path} (${contentOf(entry)}, ${formatBytes(entry.size)})`);
             const header = renderHeader(menu.headers.get(entry.path));
             if (header) lines.push(header);
         }

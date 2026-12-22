@@ -54,7 +54,7 @@ import { createNoopLogger } from "../lib/console-logger.js";
 import { dbosClientFor } from "../execution/dbos-workflow-purger.js";
 import { registerSandboxStep, type SandboxStepDeps, type SandboxStepInput, type SandboxStepResult } from "../workflows/sandbox-step.js";
 import { registerDataProfileWorkflow, stopDataProfile, type DataProfileDeps, type DataProfileWorkflowInput } from "../tasks/data-profile.js";
-import { moveFileIndexToProject, registerFileIndexMove, type FileIndexProjectMove, type FileIndexProjectMoveRefusal } from "../tasks/file-index-move.js";
+import { moveAnalysisToProject, type AnalysisProjectMove, type AnalysisProjectMoveRefusal } from "../app/analysis-project.js";
 import {
     reconcileIndexRootProfiles,
     registerIndexRootProfileWorkflow,
@@ -79,7 +79,7 @@ import type { ReferenceResolver, ReportResolverScope } from "../report-model/ref
 import { createReportVersionStore } from "../state/report-versions.js";
 import { createToolOutputStore } from "../state/tool-outputs.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
-import { withSessionLedger, type SyncSessionFile } from "../workspace/session-files.js";
+import { withSessionItems, type SyncSessionFile } from "../workspace/session-files.js";
 import { createAskGateway, type AskGateway } from "../tools/approval/gateway.js";
 import type { ResolveReportAsset } from "../report-render/assets.js";
 import { createReportReads, type ReportReads } from "../app/report-reads.js";
@@ -431,20 +431,20 @@ export type CoreRuntime = {
         }) => Promise<RunAskAnswerOutcome>;
     };
     /**
-     * Write the facts of the staged files of an index root as its profile, with no model and no sandbox (contract H2). The
-     * embedder calls it after each stage that changed a file, one call at a time for each index root.
+     * Write the items of an index root, and the facts of its files as its profile, with no model and no sandbox. The
+     * embedder calls it after each change of a file, one call at a time for each index root.
      */
     readonly refreshIndexRootFacts: (params: IndexRootFactsParams) => ResultAsync<IndexRootFacts, IndexRootFactsRefusal>;
     /**
      * Trigger the profile of an index root (contract H2). It calls a model, thus the embedder calls it only after a person
      * sent a message or asked for it, and only when `indexRootNeedsProfile` says so for the row. `auth` is
      * the auth of the background work of the embedder for the index root. A profile that runs gets one more attempt, and
-     * an index root with no staged file completes empty with no workflow.
+     * an index root with no file completes with no result and no model.
      */
     readonly triggerIndexRootProfile: (params: IndexRootProfileTriggerParams) => ResultAsync<IndexRootProfileTrigger, IndexRootProfileTriggerRefusal>;
     /**
      * Remove the profiles of the index roots that the embedder deletes (contract H2): each running profile is cancelled, and
-     * the rows of the index roots in the file index and their profile rows go. At most `INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS` ids
+     * the items and the notes of the index roots and their profile rows go. At most `INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS` ids
      * in one call: more gives `invalid` and removes nothing.
      */
     readonly removeIndexRootProfiles: (params: { readonly indexRootIds: readonly string[] }) => ResultAsync<void, IndexRootProfileRemovalRefusal>;
@@ -454,12 +454,12 @@ export type CoreRuntime = {
      */
     readonly reconcileIndexRootProfiles: () => ResultAsync<string[], DbError>;
     /**
-     * Move an analysis in the file index to a project at once, for an embedder that moves the analysis to another
-     * project outside a turn. One statement changes the record of the project of the analysis, and no row of the index.
+     * Move an analysis to a project at once, for an embedder that moves the analysis to another project outside a turn.
+     * One statement changes the record of the project of the analysis, and no item and no note.
      * Gives `true` when the project of the analysis changed, and `false` when the analysis has that project already. An
      * unsafe id, or the reserved id of an analysis, gives `invalid` and moves nothing.
      */
-    readonly moveFileIndexToProject: (move: FileIndexProjectMove) => ResultAsync<boolean, FileIndexProjectMoveRefusal>;
+    readonly moveAnalysisToProject: (move: AnalysisProjectMove) => ResultAsync<boolean, AnalysisProjectMoveRefusal>;
     /**
      * Start the run of a stored plan for a caller that is not a person on a thread, for example a replay of a plan
      * file. The plan needs no approval, and the run writes no approval event.
@@ -497,10 +497,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     }
 
     const toolOutputStore = createToolOutputStore(conversation.pool);
-    const syncSessionFile = withSessionLedger(
-        { pool: conversation.pool, embedding: conversation.embedding, logger: conversation.logger ?? createNoopLogger() },
-        deps.syncSessionFile,
-    );
+    const syncSessionFile = withSessionItems({ pool: conversation.pool, logger: conversation.logger ?? createNoopLogger() }, deps.syncSessionFile);
     // One view of the catalog for each agent of the runtime: the same connectors, credentials, and MCP servers.
     const mcp = createMcpConnections({ logger: conversation.logger, maxConnections: deps.mcp.maxConnections });
     const services: CatalogServices = {
@@ -560,6 +557,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
                   options: deps.projectDownloads,
                   pool: conversation.pool,
                   resolveProjectView: deps.resolveProjectView,
+                  readAccess: conversation.workspaceFs.readAccess,
                   provenance: deps.provenance,
                   logger: conversation.logger,
               };
@@ -649,12 +647,6 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         pauseRetryDelaysMs,
         resolveProjectView: deps.resolveProjectView,
         runLauncher: conversation.runLauncher,
-    });
-    const fileIndexMove = registerFileIndexMove({
-        pool: conversation.pool,
-        embedding: conversation.embedding,
-        runAuthorizer: conversation.runAuthorizer,
-        logger: conversation.logger,
     });
 
     // The session runtime binds the per-session state to the thread behind the
@@ -782,7 +774,6 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         onTurnStarted: deps.onTurnStarted,
         pauseRetryDelaysMs,
         runAgentTurns,
-        moveFileIndexToScope: fileIndexMove.moveToScope,
         memory,
     });
 
@@ -876,7 +867,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
                 params,
             ),
         reconcileIndexRootProfiles: () => reconcileIndexRootProfiles(conversation.pool),
-        moveFileIndexToProject: (move) => moveFileIndexToProject(conversation.pool, move),
+        moveAnalysisToProject: (move) => moveAnalysisToProject(conversation.pool, move),
         citationResolver,
         memory,
         runs: {
@@ -886,7 +877,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
             answerAsk: async (input) => unwrapOrThrow(await answerRunAsk(conversation.pool, inboxKinds, input)),
         },
         launchPlanRun: (input) => launchPlanRun(launchDeps, input),
-        approvePlan: (input) => approvePlan({ ...launchDeps, moveFileIndexToScope: fileIndexMove.moveToScope }, input),
-        retryRun: (input) => retryRun({ ...launchDeps, moveFileIndexToScope: fileIndexMove.moveToScope }, input),
+        approvePlan: (input) => approvePlan(launchDeps, input),
+        retryRun: (input) => retryRun(launchDeps, input),
     };
 }

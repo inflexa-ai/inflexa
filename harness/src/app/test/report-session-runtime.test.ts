@@ -21,7 +21,7 @@ import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { createThreadStore } from "../../memory/thread-store.js";
 import type { DraftDocument } from "../../report-model/draft.js";
 import { upsertAnalysis } from "../../state/analyses.js";
-import { upsertArtifacts, type RegisterArtifactInput } from "../../state/artifacts.js";
+import { seedStepItem } from "../../state/__fixtures__/items.js";
 import type { DerivationRecord } from "../../state/report-session-state.js";
 import { insertRun } from "../../state/runs.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
@@ -62,10 +62,6 @@ describe("createReportSessionRuntime", () => {
         (await createThreadStore(pool).createThread({ userId: "u-1", threadId, analysisId, type: "report" }))._unsafeUnwrap();
     }
 
-    function artifact(analysisId: string, path: string, hash: string): RegisterArtifactInput {
-        return { resourceId: analysisId, path, hash, size: 128, role: "step_output", fileType: "output", sourceRun: "r1", sourceStep: "s1" };
-    }
-
     async function rowCount(threadId: string): Promise<number> {
         const { rows } = await pool.query<{ n: number }>({
             text: "SELECT COUNT(*)::int AS n FROM cortex_report_session_state WHERE thread_id = $1",
@@ -80,7 +76,7 @@ describe("createReportSessionRuntime", () => {
         await seedAnalysis(analysisId);
         await seedThread(threadId, analysisId);
         const earlyPath = "runs/r1/output/de.csv";
-        (await upsertArtifacts(pool, [artifact(analysisId, earlyPath, "sha256:aaa")]))._unsafeUnwrap();
+        await seedStepItem(pool, analysisId, earlyPath, { hash: "sha256:aaa" });
 
         const runtime = createReportSessionRuntime({ pool });
 
@@ -92,7 +88,7 @@ describe("createReportSessionRuntime", () => {
         expect(first.state.document).toEqual({ title: "", sections: [] });
 
         // A new artifact lands after the pin. The stored membership must not grow.
-        (await upsertArtifacts(pool, [artifact(analysisId, "runs/r2/output/late.csv", "sha256:bbb")]))._unsafeUnwrap();
+        await seedStepItem(pool, analysisId, "runs/r2/output/late.csv", { hash: "sha256:bbb" });
 
         const second = await runtime.gateway.load(threadId);
         expect(second.outcome).toBe("found");
@@ -179,7 +175,7 @@ describe("createReportSessionRuntime", () => {
         await seedAnalysis(analysisId);
         await seedThread(threadId, analysisId);
         const earlyPath = "runs/r1/output/de.csv";
-        (await upsertArtifacts(pool, [artifact(analysisId, earlyPath, "sha256:aaa")]))._unsafeUnwrap();
+        await seedStepItem(pool, analysisId, earlyPath, { hash: "sha256:aaa" });
 
         // The first runtime instance pins the snapshot and writes the row.
         const writer = createReportSessionRuntime({ pool });
@@ -187,7 +183,7 @@ describe("createReportSessionRuntime", () => {
         expect(written.outcome).toBe("found");
 
         // A new artifact lands after the row is written.
-        (await upsertArtifacts(pool, [artifact(analysisId, "runs/r2/output/late.csv", "sha256:bbb")]))._unsafeUnwrap();
+        await seedStepItem(pool, analysisId, "runs/r2/output/late.csv", { hash: "sha256:bbb" });
 
         // A fresh runtime instance reads the stored snapshot, and it pins nothing.
         const reader = createReportSessionRuntime({ pool });
@@ -250,7 +246,7 @@ describe("createReportSessionRuntime", () => {
         await seedAnalysis(analysisId);
         await seedThread(threadId, analysisId);
         const pinnedPath = "runs/r1/output/de.csv";
-        (await upsertArtifacts(pool, [artifact(analysisId, pinnedPath, "sha256:aaa")]))._unsafeUnwrap();
+        await seedStepItem(pool, analysisId, pinnedPath, { hash: "sha256:aaa" });
 
         const runtime = createReportSessionRuntime({ pool });
         const pinned = await runtime.gateway.load(threadId);
@@ -291,7 +287,7 @@ describe("createReportSessionRuntime", () => {
         const threadId = "thread-derived-binding";
         await seedAnalysis(analysisId);
         await seedThread(threadId, analysisId);
-        (await upsertArtifacts(pool, [artifact(analysisId, "runs/r1/output/de.csv", "sha256:aaa")]))._unsafeUnwrap();
+        await seedStepItem(pool, analysisId, "runs/r1/output/de.csv", { hash: "sha256:aaa" });
 
         const runtime = createReportSessionRuntime({ pool });
         await runtime.gateway.load(threadId);

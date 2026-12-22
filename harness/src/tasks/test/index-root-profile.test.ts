@@ -7,15 +7,14 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
-import { okAsync, ResultAsync } from "neverthrow";
-import type { Pool, PoolClient } from "pg";
+import { errAsync, okAsync, ResultAsync } from "neverthrow";
+import type { Pool } from "pg";
 
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
@@ -32,10 +31,9 @@ import { scanInputTree } from "../../input-scan/scan.js";
 import { presentAt, presentFind } from "../../lib/present.js";
 import type { ChatProvider, EmbeddingProvider } from "../../providers/types.js";
 import { fakeLeases, leaseOverClient, type FakeLeases } from "../../sandbox/__fixtures__/leases.js";
-import type { Connectable } from "../../lib/db-result.js";
 import type { Querier } from "../../state/db.js";
-import { replaceFileIndexProfile, upsertFileIndexRows } from "../../state/file-index.js";
-import { deleteIndexRootFiles, writeIndexRootFiles } from "../../state/index-root-files.js";
+import { replaceProfileNotes, upsertNotes, type NoteWrite } from "../../state/file-notes.js";
+import { recordStoredFiles, upsertStepItems } from "../../state/items.js";
 import {
     claimIndexRootProfile,
     completeIndexRootProfile,
@@ -44,7 +42,9 @@ import {
     type IndexRootProfile,
 } from "../../state/index-root-profiles.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../testing.js";
-import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
+import { diskVersionOf } from "../../workspace/confined-open.js";
+import { createWorkspaceFilesystem, type WorkspaceFilesystem } from "../../workspace/filesystem.js";
+import type { HostFiles } from "../../workspace/host-files.js";
 import type { ProjectView, ResolveProjectView } from "../../workspace/project-view.js";
 import {
     removeIndexRootProfiles,
@@ -55,14 +55,14 @@ import {
     type IndexRootProfileTriggerDeps,
     type IndexRootProfileWorkflowInput,
 } from "../index-root-profile.js";
-import { diskReads } from "../../workspace/__fixtures__/read-access.js";
+import { diskReads, memoryHost } from "../../workspace/__fixtures__/read-access.js";
 
 if (DBOS.isInitialized()) {
     await DBOS.shutdown();
 }
 
 /** The model and the sandbox module of one source: each test profiles its own source. */
-type Case = { readonly provider: ChatProvider; readonly leases: FakeLeases };
+type Case = { readonly provider: ChatProvider; readonly leases: FakeLeases; readonly workspaceFs?: WorkspaceFilesystem };
 const cases = new Map<string, Case>();
 let shared: Omit<IndexRootProfileDeps, "provider" | "leases"> | undefined;
 
@@ -78,7 +78,7 @@ const sourceWorkflow: (input: IndexRootProfileWorkflowInput) => Promise<void> = 
         try {
             const current = cases.get(input.indexRootId);
             if (current === undefined || shared === undefined) throw new Error(`no case for ${input.indexRootId}`);
-            await runIndexRootProfileBody(input, { ...shared, ...current, workflow: sourceWorkflow });
+            await runIndexRootProfileBody(input, { ...shared, ...current, workspaceFs: current.workspaceFs ?? shared.workspaceFs, workflow: sourceWorkflow });
         } finally {
             bodyEnds.get(input.indexRootId)?.();
         }
@@ -86,7 +86,7 @@ const sourceWorkflow: (input: IndexRootProfileWorkflowInput) => Promise<void> = 
     { name: "source-profile-test" },
 );
 
-/** The gate of the next embedding request: it holds the replace of the index rows after its start and before its page. */
+/** The gate of the next embedding request: it holds the replace of the notes after its start and before its page. */
 let embeddingGate: { readonly enter: () => void; readonly opened: Promise<void> } | undefined;
 
 const embedding: EmbeddingProvider = {
@@ -115,38 +115,11 @@ function holdNextEmbedding(): { readonly entered: Promise<void>; readonly open: 
     return { entered, open };
 }
 
-/** A new source with a row of its profile and one row of the file index. */
+/** A new source with a row of its profile and one note. */
 async function indexedSource(indexRootId: string, entry = "group/earlier"): Promise<void> {
     (await claimIndexRootProfile(pool, indexRootId, `${indexRootId}-attempt`))._unsafeUnwrap();
-    (await replaceFileIndexProfile(pool, { kind: "index_root", indexRootId }, [[{ type: "input-group", entry, embedding: [1, 0, 0] }]]))._unsafeUnwrap();
+    (await replaceProfileNotes(pool, { kind: "index_root", indexRootId }, [[groupNote(entry)]]))._unsafeUnwrap();
     (await completeIndexRootProfile(pool, indexRootId, `${indexRootId}-attempt`, null))._unsafeUnwrap();
-}
-
-/**
- * A pool that runs `hook` once, right after the statement that completes an empty source returned. The statement runs in
- * a transaction, thus the hook starts work that waits for the commit, and it does not await that work.
- */
-function afterEmptyCompletion(hook: () => void): Querier & Connectable {
-    let done = false;
-    const watched = (target: Pool | PoolClient): Querier => ({
-        query: async (...args) => {
-            const result = await target.query(...args);
-            const [config] = args;
-            const text = typeof config === "string" ? config : config.text;
-            if (!done && text.includes("INSERT INTO cortex_index_root_profiles") && text.includes("'completed'")) {
-                done = true;
-                hook();
-            }
-            return result;
-        },
-    });
-    return {
-        ...watched(pool),
-        connect: async () => {
-            const client = await pool.connect();
-            return { ...watched(client), release: () => client.release() };
-        },
-    };
 }
 
 /** A querier over the pool that fails each statement that starts with `start`. */
@@ -183,6 +156,7 @@ const resolveProjectView: ResolveProjectView = (session) => {
         session.scope.kind === "index_root" ? [session.scope.indexRootId].filter((id) => held.has(id)) : (projects.get(session.scope.projectId) ?? []);
     const view: ProjectView = {
         project: { indexRoots: indexRootIds.map((indexRootId) => ({ indexRootId, name: indexRootId, root: { hostPath: indexRootPath(indexRootId) } })) },
+        output: null,
         siblings: [],
     };
     return Promise.resolve(view);
@@ -215,7 +189,14 @@ beforeAll(async () => {
         embedding,
         runLauncher: createDbosRunLauncher({ pool }),
     };
-    triggerDeps = { logger: silentLogger, pool, runAuthorizer, runLauncher: createDbosRunLauncher({ pool }), resolveProjectView, workflow: sourceWorkflow };
+    triggerDeps = {
+        logger: silentLogger,
+        pool,
+        runAuthorizer,
+        runLauncher: createDbosRunLauncher({ pool }),
+        resolveProjectView,
+        workflow: sourceWorkflow,
+    };
     if (!DBOS.isInitialized()) await DBOS.launch();
 });
 
@@ -233,20 +214,13 @@ async function newSource(files: Record<string, string>): Promise<string> {
     return indexRootId;
 }
 
-/** Stage files of a source the way an embedder does: the complete bytes, then the record with the hash. */
+/** Put files of a source on the disk of the host. */
 async function stage(indexRootId: string, files: Record<string, string>): Promise<void> {
     for (const [path, content] of Object.entries(files)) {
         const target = join(indexRootPath(indexRootId), "files", path);
         await mkdir(dirname(target), { recursive: true });
         await writeFile(target, content);
     }
-    const records = Object.entries(files).map(([path, content]) => ({
-        path,
-        versionTag: "v1",
-        sizeBytes: Buffer.byteLength(content),
-        sha256: createHash("sha256").update(content).digest("hex"),
-    }));
-    (await writeIndexRootFiles(pool, indexRootId, records))._unsafeUnwrap();
 }
 
 function fastq(sample: string): string {
@@ -286,8 +260,13 @@ function submission(indexRootId: string, readsSetId: string): ScriptStep {
     );
 }
 
-/** A gate that holds the first model call of a profile until the test opens it. */
-function gate(): { readonly entered: Promise<void>; readonly open: () => void; readonly step: (then: ScriptStep) => ScriptStep } {
+/** A gate that holds a call, for example the first model call of a profile, until the test opens it. */
+function gate(): {
+    readonly entered: Promise<void>;
+    readonly open: () => void;
+    readonly wait: () => Promise<void>;
+    readonly step: (then: ScriptStep) => ScriptStep;
+} {
     let enter: () => void = () => undefined;
     let release: () => void = () => undefined;
     const entered = new Promise<void>((resolve) => {
@@ -296,12 +275,16 @@ function gate(): { readonly entered: Promise<void>; readonly open: () => void; r
     const opened = new Promise<void>((resolve) => {
         release = resolve;
     });
+    const wait = async (): Promise<void> => {
+        enter();
+        await opened;
+    };
     return {
         entered,
         open: () => release(),
+        wait,
         step: (then) => async (call) => {
-            enter();
-            await opened;
+            await wait();
             return typeof then === "function" ? then(call) : then;
         },
     };
@@ -314,8 +297,22 @@ function caseOf(indexRootId: string, script: readonly ScriptStep[]): { readonly 
     return { calls: model.calls, leases };
 }
 
+function presentCase(indexRootId: string): Case {
+    const current = cases.get(indexRootId);
+    if (current === undefined) throw new Error(`no case for ${indexRootId}`);
+    return current;
+}
+
 async function rowOf(indexRootId: string): Promise<IndexRootProfile | undefined> {
     return (await readIndexRootProfiles(pool, [indexRootId]))._unsafeUnwrap()[0];
+}
+
+/** Trigger the profile of a source with no file to describe, and give its row once the profile ended. */
+async function emptied(indexRootId: string): Promise<IndexRootProfile> {
+    expect(await trigger(indexRootId)).toBe("started");
+    const row = await rowOf(indexRootId);
+    if (row === undefined || row.workflowId === null) throw new Error(`no profile of ${indexRootId}`);
+    return settled(indexRootId, row.workflowId);
 }
 
 async function trigger(indexRootId: string): Promise<string> {
@@ -342,15 +339,19 @@ async function nextSettled(indexRootId: string, after: string, timeoutMs = 20_00
     }
 }
 
-type SourceIndexRow = { type: string; entry: string; owner_kind: string | null; name: string | null };
+type NoteRow = { target: string; key: string; name: string | null };
 
-/** The rows of a source in the file index, with the name of a group. */
-async function indexRowsOf(indexRootId: string): Promise<SourceIndexRow[]> {
-    const { rows } = await pool.query<SourceIndexRow>(
-        "SELECT type, entry, owner_kind, details->>'name' AS name FROM cortex_file_index WHERE index_root_id = $1 ORDER BY type, entry",
+/** The notes of a source, with the name of a group and of a dimension. */
+async function notesOf(indexRootId: string): Promise<NoteRow[]> {
+    const { rows } = await pool.query<NoteRow>(
+        "SELECT target, key, name FROM cortex_file_notes WHERE owner_kind = 'index_root' AND owner_id = $1 ORDER BY key",
         [indexRootId],
     );
     return rows;
+}
+
+function groupNote(key: string): NoteWrite {
+    return { note: { target: "group", key, name: key, pattern: "raw/{}", files: 1, note: null, header: null }, embedding: null };
 }
 
 async function runningWorkflowOf(indexRootId: string): Promise<string> {
@@ -360,6 +361,80 @@ async function runningWorkflowOf(indexRootId: string): Promise<string> {
 }
 
 const READS = { "raw/s1.fastq": fastq("s1"), "raw/s2.fastq": fastq("s2"), "meta/samples.csv": "sample,condition\ns1,a\ns2,b\n" };
+
+describe("the profile of a drive that only the host files give", () => {
+    it("holds the items of its files, with no record that an embedder staged", async () => {
+        const indexRootId = rig.nextWorkflowId("src-managed-");
+        held.add(indexRootId);
+        const table = `/project/${indexRootId}/meta/samples.csv`;
+        const run = caseOf(indexRootId, [
+            callTools(
+                toolCall("s1", "submit_profile", {
+                    notes: [{ target: { kind: "file", path: table }, description: "The samples.", kind: "sample-sheet" }],
+                    summary: "One sample sheet.",
+                    varies: [],
+                    organism: null,
+                }),
+            ),
+            reply([text("done")]),
+        ]);
+        const { host } = memoryHost({ "meta/samples.csv": READS["meta/samples.csv"] });
+        const workspaceFs = createWorkspaceFilesystem({ files: host, resolveProjectView });
+        cases.set(indexRootId, { ...presentCase(indexRootId), workspaceFs });
+
+        expect(await trigger(indexRootId)).toBe("started");
+        const row = await settled(indexRootId, await runningWorkflowOf(indexRootId));
+
+        expect(row.result?.items.map((item) => [item.id, item.note?.kind])).toEqual([[table, "sample-sheet"]]);
+        expect(run.calls.length).toBeGreaterThan(0);
+    }, 30_000);
+});
+
+describe("a listing that takes longer than a trigger can wait", () => {
+    it("starts the profile before the listing gives its first page, and the body writes the items after it", async () => {
+        const indexRootId = rig.nextWorkflowId("src-slow-");
+        held.add(indexRootId);
+        caseOf(indexRootId, []);
+        const { host } = memoryHost({});
+        const listing = gate();
+        const files: HostFiles = {
+            ...host,
+            list: (...args) => ResultAsync.fromSafePromise(listing.wait()).andThen(() => host.list(...args)),
+        };
+        cases.set(indexRootId, { ...presentCase(indexRootId), workspaceFs: createWorkspaceFilesystem({ files, resolveProjectView }) });
+
+        expect(await trigger(indexRootId)).toBe("started");
+        const workflowId = await runningWorkflowOf(indexRootId);
+        await listing.entered;
+        expect(await trigger(indexRootId)).toBe("requested");
+        expect((await rowOf(indexRootId))?.status).toBe("running");
+        listing.open();
+
+        await settled(indexRootId, workflowId);
+        expect(await nextSettled(indexRootId, workflowId)).toMatchObject({ status: "completed", result: null, requested: false });
+    }, 30_000);
+
+    it("fails the profile when the host gives no listing, and changes no item", async () => {
+        const indexRootId = await newSource(READS);
+        caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
+        expect(await trigger(indexRootId)).toBe("started");
+        await settled(indexRootId, await runningWorkflowOf(indexRootId));
+        const itemsOf = async (): Promise<unknown[]> =>
+            (await pool.query<{ path: string; version: string }>("SELECT path, version FROM cortex_items WHERE owner_id = $1 ORDER BY path", [indexRootId]))
+                .rows;
+        const before = await itemsOf();
+        const { host } = memoryHost({});
+        const files: HostFiles = { ...host, list: () => errAsync({ type: "read_failed", op: "hostFiles.list", cause: new Error("the host is down") }) };
+        cases.set(indexRootId, { ...presentCase(indexRootId), workspaceFs: createWorkspaceFilesystem({ files, resolveProjectView }) });
+
+        expect(await trigger(indexRootId)).toBe("started");
+        const row = await settled(indexRootId, await runningWorkflowOf(indexRootId));
+
+        expect(row).toMatchObject({ status: "failed", error: "the files of the index root did not list" });
+        expect(before).toHaveLength(3);
+        expect(await itemsOf()).toEqual(before);
+    }, 30_000);
+});
 
 describe("the profile of a source", () => {
     it("completes over the staged files of the source, with member paths under /project/{indexRootId}/ and a run session of the source scope", async () => {
@@ -403,6 +478,44 @@ describe("the profile of a source", () => {
         expect(run.leases.bindings).toHaveLength(1);
     }, 30_000);
 
+    it("asks no model about the outputs of a known analysis, and completes a drive that holds only them as empty", async () => {
+        const indexRootId = await newSource(READS);
+        const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
+        expect(await trigger(indexRootId)).toBe("started");
+        const first = await settled(indexRootId, await runningWorkflowOf(indexRootId));
+        const callsOfFirst = run.calls.length;
+
+        const analysisId = rig.nextWorkflowId("an-");
+        const origin = { by: "step", runId: "r1", stepId: "de", stepTitle: "DE", role: "output", hash: "h", artifactType: "output", template: null } as const;
+        const outputs = Array.from({ length: 40 }, (_, i) => `runs/r1/de/output/t${i}.csv`);
+        const written = outputs.map((path) => ({ path, sizeBytes: 5, format: "csv", columns: ["g", "p"], origin }));
+        (await upsertStepItems(pool, { kind: "analysis", analysisId, projectId: "p1" }, written))._unsafeUnwrap();
+        const stored = Object.fromEntries(outputs.map((path) => [`out/${analysisId}/${path}`, "g,p\n1"]));
+        await stage(indexRootId, stored);
+        const copies = await Promise.all(
+            outputs.map(async (path) => {
+                const version = diskVersionOf(await lstat(join(indexRootPath(indexRootId), "files", "out", analysisId, path), { bigint: true }));
+                return { path, version, sizeBytes: 5 };
+            }),
+        );
+        expect((await recordStoredFiles(pool, { analysisId, indexRootId, folder: `out/${analysisId}` }, copies))._unsafeUnwrap()).toBe(40);
+        expect(await trigger(indexRootId)).toBe("started");
+        const second = await settled(indexRootId, await runningWorkflowOf(indexRootId));
+
+        expect(run.calls).toHaveLength(callsOfFirst);
+        expect(second.status).toBe("completed");
+        expect(second.result?.items.map((item) => item.id)).toEqual(first.result?.items.map((item) => item.id));
+        expect(second.result?.partition.keptFiles).toBe(first.result?.partition.keptFiles);
+        const { rows } = await pool.query("SELECT columns FROM cortex_items WHERE owner_id = $1 AND path LIKE 'out/%'", [indexRootId]);
+        expect(rows).toEqual(outputs.map(() => ({ columns: ["g", "p"] })));
+
+        const onlyOutputs = await newSource(stored);
+        const none = caseOf(onlyOutputs, []);
+        expect(await emptied(onlyOutputs)).toMatchObject({ status: "completed", result: null });
+        expect(none.calls).toHaveLength(0);
+        expect(none.leases.bindings).toHaveLength(0);
+    }, 30_000);
+
     it("gives one more attempt to a trigger during a profile, and the attempt covers the new file", async () => {
         const indexRootId = await newSource(READS);
         const held = gate();
@@ -421,60 +534,53 @@ describe("the profile of a source", () => {
         expect(next).toMatchObject({ status: "completed", requested: false });
         expect(presentFind(next.result?.items ?? [], (item) => item.id === "group/reads").facts.members).toBe(3);
         const status = await DBOS.getWorkflowStatus(next.workflowId ?? "");
-        expect(status?.input?.[0]).toMatchObject({ inputSummary: { count: 4 } });
         // A cancel or a delete of the ended attempt with its children must not reach the next attempt.
         expect(status?.parentWorkflowID).toBeUndefined();
     }, 40_000);
 
-    it("writes the rows of the profile under the source with no project, and a second profile replaces them", async () => {
+    it("writes the notes of the profile under the source, and a second profile replaces them", async () => {
         const indexRootId = await newSource(READS);
         caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
         expect(await trigger(indexRootId)).toBe("started");
         await settled(indexRootId, await runningWorkflowOf(indexRootId));
 
-        const first = await indexRowsOf(indexRootId);
-        expect(first.map((row) => [row.type, row.entry, row.owner_kind])).toEqual([
-            ["input", "meta/samples.csv", null],
-            ["input-dimension", "dimension/condition", null],
-            ["input-group", "group/reads", null],
+        const first = await notesOf(indexRootId);
+        expect(first).toEqual([
+            { target: "dimension", key: "dimension/condition", name: "condition" },
+            { target: "group", key: "group/reads", name: "reads" },
+            { target: "item", key: "meta/samples.csv", name: null },
         ]);
-        (
-            await upsertFileIndexRows(pool, { kind: "index_root", indexRootId }, [
-                { type: "input-group", entry: "group/gone", details: { name: "gone" }, embedding: [1, 0, 0] },
-            ])
-        )._unsafeUnwrap();
+        (await upsertNotes(pool, { kind: "index_root", indexRootId }, [groupNote("group/gone")]))._unsafeUnwrap();
 
         await stage(indexRootId, { "raw/s9.fastq": fastq("s9") });
         expect(await trigger(indexRootId)).toBe("started");
         await settled(indexRootId, await runningWorkflowOf(indexRootId));
 
-        expect(await indexRowsOf(indexRootId)).toEqual(first);
+        expect(await notesOf(indexRootId)).toEqual(first);
     }, 30_000);
 
-    it("deletes the rows of the sources in the file index at their removal, and keeps the rows of another source", async () => {
+    it("deletes the notes of the sources at their removal, and keeps the notes of another source", async () => {
         const indexRootId = await newSource(READS);
         const removedId = rig.nextWorkflowId("src-removed-");
         const otherId = rig.nextWorkflowId("src-other-");
         for (const id of [removedId, otherId]) {
             await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ($1, 'pending')", [id]);
-            (
-                await upsertFileIndexRows(pool, { kind: "index_root", indexRootId: id }, [{ type: "input-group", entry: "group/g", embedding: [1, 0, 0] }])
-            )._unsafeUnwrap();
+            (await upsertNotes(pool, { kind: "index_root", indexRootId: id }, [groupNote("group/g")]))._unsafeUnwrap();
         }
         caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
         expect(await trigger(indexRootId)).toBe("started");
         await settled(indexRootId, await runningWorkflowOf(indexRootId));
-        expect(await indexRowsOf(indexRootId)).not.toEqual([]);
+        expect(await notesOf(indexRootId)).not.toEqual([]);
 
         (await removeIndexRootProfiles({ pool, logger: silentLogger }, { indexRootIds: [indexRootId, removedId] }))._unsafeUnwrap();
 
-        expect(await indexRowsOf(indexRootId)).toEqual([]);
-        expect(await indexRowsOf(removedId)).toEqual([]);
+        expect(await notesOf(indexRootId)).toEqual([]);
+        expect(await notesOf(removedId)).toEqual([]);
         expect(await rowOf(indexRootId)).toBeUndefined();
-        expect(await indexRowsOf(otherId)).toHaveLength(1);
+        expect(await notesOf(otherId)).toHaveLength(1);
     }, 30_000);
 
-    it("writes no index row for an attempt after a removal that did not see it deleted the row of the source", async () => {
+    it("writes no note for an attempt after a removal that did not see it deleted the row of the source", async () => {
         const indexRootId = await newSource(READS);
         const held = gate();
         caseOf(indexRootId, [held.step(submission(indexRootId, await setIdOf(indexRootId, "raw/"))), reply([text("done")])]);
@@ -488,10 +594,10 @@ describe("the profile of a source", () => {
         await DBOS.retrieveWorkflow(workflowId).getResult();
 
         expect(await rowOf(indexRootId)).toBeUndefined();
-        expect(await indexRowsOf(indexRootId)).toEqual([]);
+        expect(await notesOf(indexRootId)).toEqual([]);
     }, 30_000);
 
-    it("leaves no index row of a source that a removal deletes while its profile writes the index", async () => {
+    it("leaves no note of a source that a removal deletes while its profile writes the notes", async () => {
         const indexRootId = await newSource(READS);
         caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
         const replace = holdNextEmbedding();
@@ -506,91 +612,61 @@ describe("the profile of a source", () => {
 
         expect((await DBOS.getWorkflowStatus(workflowId))?.status).toBe("CANCELLED");
         expect(await rowOf(indexRootId)).toBeUndefined();
-        expect(await indexRowsOf(indexRootId)).toEqual([]);
+        expect(await notesOf(indexRootId)).toEqual([]);
     }, 30_000);
 
-    it("leaves no index row without a profile row when the index delete of a removal fails", async () => {
+    it("leaves no note without a profile row when a separate delete of the notes fails", async () => {
         const indexRootId = rig.nextWorkflowId("src-removal-fails-");
         await indexedSource(indexRootId);
 
-        // A removal that sends a separate delete of the index rows fails there, after it deleted the row of the profile.
+        // A removal that sends a separate delete of the notes fails there, after it deleted the row of the profile.
         const removed = await removeIndexRootProfiles(
-            { pool: failingStatement("DELETE FROM cortex_file_index "), logger: silentLogger },
+            { pool: failingStatement("DELETE FROM cortex_file_notes "), logger: silentLogger },
             { indexRootIds: [indexRootId] },
         );
-        // Whether the removal fails or not, the rows of the index must not outlive the profile row.
+        // Whether the removal fails or not, the notes must not outlive the profile row.
         removed.match(
             () => undefined,
             () => undefined,
         );
 
         const { rows } = await pool.query<{ n: number }>(
-            "SELECT count(*)::int AS n FROM cortex_file_index f WHERE f.index_root_id = $1 AND NOT EXISTS (SELECT FROM cortex_index_root_profiles p WHERE p.index_root_id = f.index_root_id)",
+            "SELECT count(*)::int AS n FROM cortex_file_notes n WHERE n.owner_id = $1 AND NOT EXISTS (SELECT FROM cortex_index_root_profiles p WHERE p.index_root_id = n.owner_id)",
             [indexRootId],
         );
         expect(rows).toEqual([{ n: 0 }]);
     });
 
-    it("keeps the index rows of a profile that a trigger starts right after the completion of an empty source", async () => {
-        const indexRootId = await newSource({});
-        await indexedSource(indexRootId, "group/earlier");
-        let newer: Promise<void> = Promise.resolve();
-        const startNewer = (): void => {
-            // The trigger of a new file claims the row, and its profile writes the index. The claim waits for the commit of the completion.
-            newer = (async () => {
-                (await claimIndexRootProfile(pool, indexRootId, `${indexRootId}-newer`))._unsafeUnwrap();
-                (
-                    await replaceFileIndexProfile(pool, { kind: "index_root", indexRootId }, [
-                        [{ type: "input-group", entry: "group/newer", embedding: [1, 0, 0] }],
-                    ])
-                )._unsafeUnwrap();
-            })();
-        };
-
-        const outcome = await triggerIndexRootProfile({ ...triggerDeps, pool: afterEmptyCompletion(startNewer) }, { auth: makeLocalAuth(), indexRootId });
-        await newer;
-
-        expect(outcome._unsafeUnwrap()).toBe("completed");
-        expect((await indexRowsOf(indexRootId)).map((row) => row.entry)).toEqual(["group/newer"]);
-    });
-
-    it("deletes the index rows of the earlier profile when a trigger finds no staged file", async () => {
+    it("deletes the notes of the earlier profile when a trigger finds no file", async () => {
         const indexRootId = await newSource(READS);
         caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
         expect(await trigger(indexRootId)).toBe("started");
         await settled(indexRootId, await runningWorkflowOf(indexRootId));
-        expect(await indexRowsOf(indexRootId)).not.toEqual([]);
+        expect(await notesOf(indexRootId)).not.toEqual([]);
 
-        (await deleteIndexRootFiles(pool, indexRootId, Object.keys(READS)))._unsafeUnwrap();
+        await rm(join(indexRootPath(indexRootId), "files"), { recursive: true });
 
-        expect(await trigger(indexRootId)).toBe("completed");
-        expect(await indexRowsOf(indexRootId)).toEqual([]);
+        expect(await emptied(indexRootId)).toMatchObject({ status: "completed", result: null });
+        expect(await notesOf(indexRootId)).toEqual([]);
+        expect((await pool.query("SELECT path FROM cortex_items WHERE owner_id = $1", [indexRootId])).rows).toEqual([]);
     }, 30_000);
 
-    it("deletes the index rows of the earlier profile when the next attempt finds no staged file", async () => {
+    it("deletes the notes of the earlier profile when the next attempt finds no file", async () => {
         const indexRootId = await newSource(READS);
         const held = gate();
         caseOf(indexRootId, [held.step(submission(indexRootId, await setIdOf(indexRootId, "raw/"))), reply([text("done")])]);
         expect(await trigger(indexRootId)).toBe("started");
         const first = await runningWorkflowOf(indexRootId);
         await held.entered;
-        (await deleteIndexRootFiles(pool, indexRootId, Object.keys(READS)))._unsafeUnwrap();
+        await rm(join(indexRootPath(indexRootId), "files"), { recursive: true });
         expect(await trigger(indexRootId)).toBe("requested");
 
         held.open();
         await settled(indexRootId, first);
         await nextSettled(indexRootId, first);
 
-        expect(await indexRowsOf(indexRootId)).toEqual([]);
+        expect(await notesOf(indexRootId)).toEqual([]);
     }, 30_000);
-
-    it("completes a source with no staged file as empty, with no workflow", async () => {
-        const indexRootId = await newSource({});
-
-        expect(await trigger(indexRootId)).toBe("completed");
-
-        expect(await rowOf(indexRootId)).toMatchObject({ status: "completed", result: null, workflowId: null, requested: false });
-    });
 
     it("cancels a profile that a removal meets, and leaves no row", async () => {
         const indexRootId = await newSource(READS);
@@ -608,7 +684,7 @@ describe("the profile of a source", () => {
         expect(await rowOf(indexRootId)).toBeUndefined();
     }, 30_000);
 
-    it("removes sources of which one profile runs: cancels that profile only, and leaves no row and no index row of each", async () => {
+    it("removes sources of which one profile runs: cancels that profile only, and leaves no row and no note of each", async () => {
         const runningId = await newSource(READS);
         const completedId = await newSource(READS);
         caseOf(completedId, [submission(completedId, await setIdOf(completedId, "raw/")), reply([text("done")])]);
@@ -616,7 +692,8 @@ describe("the profile of a source", () => {
         const completedWorkflow = await runningWorkflowOf(completedId);
         await settled(completedId, completedWorkflow);
         const emptyId = await newSource({});
-        expect(await trigger(emptyId)).toBe("completed");
+        caseOf(emptyId, []);
+        await emptied(emptyId);
         const waiting = gate();
         caseOf(runningId, [waiting.step(submission(runningId, await setIdOf(runningId, "raw/"))), reply([text("done")])]);
         expect(await trigger(runningId)).toBe("started");
@@ -629,7 +706,7 @@ describe("the profile of a source", () => {
         await expect(DBOS.retrieveWorkflow(runningWorkflow).getResult()).rejects.toThrow("cancelled");
         expect((await DBOS.getWorkflowStatus(completedWorkflow))?.status).toBe("SUCCESS");
         expect((await readIndexRootProfiles(pool, [runningId, completedId, emptyId]))._unsafeUnwrap()).toEqual([]);
-        expect([...(await indexRowsOf(runningId)), ...(await indexRowsOf(completedId))]).toEqual([]);
+        expect([...(await notesOf(runningId)), ...(await notesOf(completedId))]).toEqual([]);
     }, 30_000);
 
     it("removes the profiles of a set of sources with two statements when no profile runs, refuses more ids than the bound, and counts a repeated id once", async () => {
@@ -639,9 +716,7 @@ describe("the profile of a source", () => {
             values: [indexRootIds],
         });
         for (const indexRootId of indexRootIds.slice(0, 3)) {
-            (
-                await upsertFileIndexRows(pool, { kind: "index_root", indexRootId }, [{ type: "input-group", entry: "group/g", embedding: [1, 0, 0] }])
-            )._unsafeUnwrap();
+            (await upsertNotes(pool, { kind: "index_root", indexRootId }, [groupNote("group/g")]))._unsafeUnwrap();
         }
         const counted = countingQuerier(pool);
 
@@ -656,7 +731,7 @@ describe("the profile of a source", () => {
 
         expect(counted.calls()).toBe(2);
         expect((await readIndexRootProfiles(pool, indexRootIds))._unsafeUnwrap()).toEqual([]);
-        expect(await indexRowsOf(presentAt(indexRootIds, 0, "the first source"))).toEqual([]);
+        expect(await notesOf(presentAt(indexRootIds, 0, "the first source"))).toEqual([]);
     });
 
     it("reuses the profile of a source that a second project attaches, and starts none", async () => {
@@ -726,7 +801,8 @@ describe("the refusals of the trigger", () => {
 describe("the work of an analysis", () => {
     it("holds no source profile", async () => {
         const indexRootId = await newSource({});
-        expect(await trigger(indexRootId)).toBe("completed");
+        caseOf(indexRootId, []);
+        await emptied(indexRootId);
 
         const { rows } = await pool.query<{ n: number }>("SELECT count(*)::int AS n FROM cortex_analysis_state");
         expect(rows).toEqual([{ n: 0 }]);

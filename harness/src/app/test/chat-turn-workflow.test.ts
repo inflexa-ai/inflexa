@@ -61,8 +61,7 @@ import { defaultKindRegistry } from "../../inbox/kinds.js";
 import { putItem } from "../../inbox/items.js";
 import { createSignalListener, sendSignal, type SignalListener } from "../../inbox/signals.js";
 import { createLocalRunAuthorizer } from "../../auth/local-run-authorizer.js";
-import { deleteFileIndexOfAnalysis, upsertFileIndexRows } from "../../state/file-index.js";
-import { fileIndexScopeMove } from "../../tasks/file-index-move.js";
+import { setAnalysisProject } from "../../state/items.js";
 import { AGENT_INSTANCES_PATCH, createAgentInstances, type AgentInstances } from "../../agents/instances.js";
 import { makeFakeWorkspaceFs } from "../../agents/sandbox/__fixtures__/deps.js";
 import { createInMemoryCatalog, testCatalogServices } from "../../catalog/memory.js";
@@ -556,13 +555,6 @@ const turns = registerChatTurns({
     get askWaitSeconds() {
         return askWaitSeconds;
     },
-    get moveFileIndexToScope() {
-        return fileIndexScopeMove({
-            pool: rig.pool,
-            runAuthorizer: createLocalRunAuthorizer(),
-            workflow: () => Promise.reject(new Error("no analysis of a turn test has an old index table")),
-        });
-    },
 });
 
 async function askOf(threadId: string): Promise<{ id: string; status: string } | undefined> {
@@ -676,7 +668,8 @@ describe("a chat turn as a workflow", () => {
         provider = scripted.provider;
         projectView = {
             project: { indexRoots: [{ indexRootId: "s1", name: "Raw reads", root: { hostPath: "/sources/s1" } }] },
-            siblings: [{ analysisId: "B", name: "Cohort B" }],
+            output: null,
+            siblings: [{ analysisId: "B", name: "Cohort B", output: null }],
         };
         try {
             await readAll(await startTurn(`thread-${rig.nextWorkflowId()}`));
@@ -702,20 +695,14 @@ describe("a chat turn as a workflow", () => {
         expect(system(first)).not.toContain("Cohort B");
     });
 
-    it("moves the analysis in the file index to the project of the scope of an open", async () => {
+    it("moves the analysis to the project of the scope of an open", async () => {
         provider = scriptedModel([reply([text("Moved.")])]).provider;
-        const owner = { kind: "analysis", analysisId: ANALYSIS, projectId: "p-earlier" } as const;
-        (await upsertFileIndexRows(rig.pool, owner, [{ type: "output", entry: "runs/r1/de/output/de.csv", embedding: [1, 0, 0] }]))._unsafeUnwrap();
-        try {
-            await readAll(await startTurn(`thread-${rig.nextWorkflowId()}`));
+        (await setAnalysisProject(rig.pool, ANALYSIS, "p-earlier"))._unsafeUnwrap();
 
-            const { rows } = await rig.pool.query<{ project_id: string }>("SELECT project_id FROM cortex_file_index_projects WHERE analysis_id = $1", [
-                ANALYSIS,
-            ]);
-            expect(rows).toEqual([{ project_id: "p1" }]);
-        } finally {
-            (await deleteFileIndexOfAnalysis(rig.pool, ANALYSIS))._unsafeUnwrap();
-        }
+        await readAll(await startTurn(`thread-${rig.nextWorkflowId()}`));
+
+        const { rows } = await rig.pool.query<{ project_id: string }>("SELECT project_id FROM cortex_analysis_projects WHERE analysis_id = $1", [ANALYSIS]);
+        expect(rows).toEqual([{ project_id: "p1" }]);
     });
 
     it("streams and stores no frame of a quiet memory write, and the write lands", async () => {

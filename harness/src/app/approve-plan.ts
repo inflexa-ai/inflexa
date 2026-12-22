@@ -23,13 +23,10 @@ import { conversationUIToChatMessages } from "../memory/conversation-display-sto
 import { conversationRecordTurn, createThreadHistory } from "../memory/thread-history.js";
 import { createThreadStore } from "../memory/thread-store.js";
 import { loadPlanRecord } from "../state/index.js";
-import type { MoveFileIndexToScope } from "../tasks/file-index-move.js";
+import { followScopeProject } from "./analysis-project.js";
 import { launchPlanRun, type LaunchPlanRunDeps, type LaunchPlanRunRefusal } from "../tools/execute-analysis.js";
 
-export type ApprovePlanDeps = LaunchPlanRunDeps & {
-    /** The file index of the analysis of a launch follows the project of its scope. */
-    readonly moveFileIndexToScope: MoveFileIndexToScope;
-};
+export type ApprovePlanDeps = LaunchPlanRunDeps;
 
 export type ApprovePlanInput = {
     analysisId: string;
@@ -86,13 +83,14 @@ async function approve(deps: ApprovePlanDeps, input: ApprovePlanInput): Promise<
     if (approvable.isErr()) return err(approvable.error);
 
     const approvedAtMs = Date.now();
+    const scope = { kind: "analysis", analysisId, projectId, threadId } as const;
     const session: AgentSession = {
         identity: input.identity,
         auth: input.auth,
-        scope: { kind: "analysis", analysisId, projectId, threadId },
+        scope,
         provenance: APPROVAL_PROVENANCE,
     };
-    await deps.moveFileIndexToScope(session);
+    await followScopeProject(deps.pool, scope, logger);
     const launched = await launchPlanRun(deps, { session, planId, newestRunId: input.newestRunId, approvedAtMs });
     if (launched.isErr()) return err(launched.error);
     const { runId, started } = launched.value;

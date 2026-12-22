@@ -4,6 +4,7 @@ import type { Pool } from "pg";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { upsertAnalysis } from "../../state/index.js";
+import { upsertStepItems, type ItemOf } from "../../state/items.js";
 import { syntheticUserMessage } from "../ai-sdk-message-storage.js";
 import type { MemoryLink } from "../port.js";
 import { appendAnalysisEntries, findQuotedUserTurn, findQuotedUserTurns, loadAnalysisEntries, type NewAnalysisEntryRow } from "../postgres-store.js";
@@ -20,6 +21,20 @@ const finding = {
     author: { kind: "agent", id: "fold" },
     links: [],
 } satisfies NewAnalysisEntryRow;
+
+function outputItem(path: string): ItemOf<"step"> {
+    const origin = {
+        by: "step",
+        runId: "r1",
+        stepId: "s1",
+        stepTitle: "Step",
+        role: "output",
+        hash: "sha256:h",
+        artifactType: "output",
+        template: null,
+    } as const;
+    return { path, sizeBytes: 1, format: null, columns: null, origin };
+}
 
 describe("Postgres analysis entries", () => {
     let pool: Pool;
@@ -73,15 +88,9 @@ describe("Postgres analysis entries", () => {
             { relation: "file", target: file },
             { relation: "deliverable", target: deliverable },
         ];
-        await pool.query(
-            `WITH projects AS (
-                 INSERT INTO cortex_file_index_projects (analysis_id, project_id) VALUES ($1, 'p1'), ($2, 'p1')
-             )
-             INSERT INTO cortex_file_index (analysis_id, type, entry, embedding)
-             VALUES ($1, 'output', $3, '[1,0,0]'), ($1, 'output', $4, '[1,0,0]'),
-                    ($2, 'output', 'results/foreign.tsv', '[1,0,0]')`,
-            [analysisId, otherAnalysisId, file, deliverable],
-        );
+        const project = { kind: "analysis", projectId: "p1" } as const;
+        unwrapOrThrow(await upsertStepItems(pool, { ...project, analysisId }, [outputItem(file), outputItem(deliverable)]));
+        unwrapOrThrow(await upsertStepItems(pool, { ...project, analysisId: otherAnalysisId }, [outputItem("results/foreign.tsv")]));
 
         const accepted = unwrapOrThrow(await appendAnalysisEntries(pool, { analysisId, entries: [{ ...finding, links }], validateRunIds: true }));
         expect(accepted).toEqual({ kind: "ok", entryIds: [finding.id], replayed: false });

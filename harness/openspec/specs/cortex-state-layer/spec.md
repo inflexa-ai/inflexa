@@ -4,20 +4,19 @@
 
 Define the harness execution-state layer — the `cortex_*` application tables that
 act as thin ledgers alongside the DBOS system database. The store runs on
-Postgres (the `pg` driver directly) with the pgvector extension for the workspace
-vector index; there is no SQLite path. App tables hold identity, status, and
-reconciliation keys only — rich data (summaries, findings, file descriptions)
-lives in workspace files and the vector index, not in DB columns. Schema is
+Postgres (the `pg` driver directly) with the pgvector extension for the embeddings
+of the notes; there is no SQLite path. App tables hold identity, status, and
+reconciliation keys only — rich data (summaries, findings) lives in workspace
+files, and the words of an agent about a file live in its note. Schema is
 created and evolved on startup via idempotent `CREATE TABLE IF NOT EXISTS` plus
 additive `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` / `DROP COLUMN IF EXISTS`
 migrations, serialized across replicas by a Postgres advisory lock so concurrent
 startups never race on DDL.
 
-This spec covers the two analysis-scoped tables the state layer owns:
-`cortex_analysis_state` (per-analysis singleton: status and the data-profile
-lifecycle) and `cortex_artifacts` (the cross-run file registry that
-carries the two reconciliation keys — `artifact_id` from provenance registration
-and `file_id` from upload sync).
+This spec covers `cortex_analysis_state` (per-analysis singleton: status and the
+data-profile lifecycle) and the items of an analysis in `cortex_items`, which
+carry the two reconciliation keys — `artifact_id` from provenance registration
+and `file_id` from upload sync.
 
 ## Requirements
 

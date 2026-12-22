@@ -66,7 +66,7 @@ export type Producer = z.infer<typeof ProducerSchema>;
 // ── InputRef ────────────────────────────────────────────────────────
 
 /**
- * What a read file is to the step that read it: an analysis input, a staged file of the project, an artifact that
+ * What a read file is to the step that read it: an analysis input, a file of the project, an artifact that
  * another step, another run, or another analysis made, or an earlier output of the step itself.
  */
 export const InputSourceSchema = z.enum(["input", "project", "artifact", "own"]);
@@ -80,9 +80,12 @@ export const InputRefSchema = z.object({
      * file of another analysis (/{analysisId}/...).
      */
     path: z.string(),
-    /** SHA-256 hash at read time. */
+    /**
+     * The identity of the read bytes, with its scheme: `sha256:{hex}`, or `version:{version}` for a file of the project.
+     * The version is the opaque text of the host. Empty until the reconcile sets it.
+     */
     hash: z.string(),
-    /** Size in bytes, from the stat of the reconcile that hashed the input. Absent until then. */
+    /** Size in bytes, from the stat or the item that gave the identity. Absent until then. */
     size: z.number().optional(),
     source: InputSourceSchema,
     /** Step ID that produced this input (absent for analysis inputs). */

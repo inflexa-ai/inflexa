@@ -6,7 +6,6 @@ import type { Pool } from "pg";
 
 import { withSchema } from "../../../__tests__/setup/postgres.js";
 import { writeDownloads } from "../../../state/downloads.js";
-import { writeIndexRootFiles } from "../../../state/index-root-files.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
@@ -47,6 +46,7 @@ describe("list_files", () => {
                             root: { hostPath: join(base, "sources", indexRootId) },
                         })),
                     },
+                    output: null,
                     siblings: [],
                 }),
         }),
@@ -98,16 +98,17 @@ describe("list_files", () => {
 
     it("gives the source of a file that a download gave, also in file_stat, and none for another file", async () => {
         const url = "https://ftp.ensembl.org/pub/x.fa.gz";
-        const sha256 = "a".repeat(64);
         await writeFile(join(base, "sources", "src1", "files", "raw", "x.fa.gz"), "x");
-        (await writeIndexRootFiles(pool, "src1", [{ path: "raw/x.fa.gz", versionTag: "v1", sizeBytes: 1, sha256 }]))._unsafeUnwrap();
+        const found = (await workspaceFs.stat({ session: ctx.session, path: "/project/src1/raw/x.fa.gz" }))._unsafeUnwrap();
+        if (found.kind !== "ok" || found.type !== "file") throw new Error("the file is not there");
         // Another analysis of the project asked for the file.
         (
             await writeDownloads(pool, [
                 {
                     indexRootId: "src1",
                     path: "raw/x.fa.gz",
-                    sha256,
+                    version: found.version,
+                    sizeBytes: 1,
                     requestKey: url,
                     requestPath: "raw/x.fa.gz",
                     requestFiles: 1,

@@ -143,7 +143,8 @@ describe("showFile", () => {
         const fs = createWorkspaceFilesystem(
             diskReads({
                 resolveWorkspaceRoot: (id) => Promise.resolve(`/roots/${id}`),
-                resolveProjectView: () => Promise.resolve({ project: { indexRoots: [] }, siblings: [{ analysisId: "B", name: "Cohort B" }] }),
+                resolveProjectView: () =>
+                    Promise.resolve({ project: { indexRoots: [] }, output: null, siblings: [{ analysisId: "B", name: "Cohort B", output: null }] }),
             }),
         );
         const tool = createShowFileTool(fs);

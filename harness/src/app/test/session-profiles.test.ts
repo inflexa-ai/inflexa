@@ -120,7 +120,7 @@ describe("the fallback to the analysis profile", () => {
         await completeProfileOfAnalysis(pool, "A", ANALYSIS_RESULT);
         await completeProfileOfSource(pool, "src1", sourceProfileResult("src1", 3));
 
-        const profiles = await read({ project: { indexRoots: [] }, siblings: [] });
+        const profiles = await read({ project: { indexRoots: [] }, output: null, siblings: [] });
 
         expect(profiles).toMatchObject({
             kind: "analysis",

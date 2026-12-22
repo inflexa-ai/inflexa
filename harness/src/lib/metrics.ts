@@ -359,7 +359,7 @@ export type LineageInputDropReason =
     | "symlink-escape"
     | "missing"
     | "directory"
-    | "project-record"
+    | "project-version"
     | "project-out-of-view"
     | "other-analysis-unread"
     | "other-analysis-changed";
