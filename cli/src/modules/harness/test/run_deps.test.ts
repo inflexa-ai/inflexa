@@ -64,7 +64,6 @@ function testComposition(overrides: { sandbox?: string; modelProvider?: string }
         // The REAL swappable holder stamped with the boot name — the same stable handles boot injects, so
         // `comp.sandboxEmitters.swap(...)` drives the exact live-switch path the snapshot-safety tests need.
         sandboxEmitters: createSwappableSandboxEmitters(`${modelProvider}/${sandboxModel}`),
-        refStorePath: "/tmp/refs",
         farmLockFile: (resource) => `/tmp/store/farms/${resource.resourceId}/inflexa.lock`,
         imagePackagesFile: "/tmp/store/image-packages.json",
         extendAnalysisFarm: () => okAsync([]),
@@ -290,7 +289,6 @@ describe("buildSandboxStepDeps", () => {
 
         expect(deps.agentDeps.provider).toBe(comp.sandbox.provider);
         expect(deps.agentDeps.model).toBe("sandbox-model");
-        expect(deps.agentDeps.refStorePath).toBe("/tmp/refs");
         expect(deps.agentDeps.imagePackagesFile).toBe("/tmp/store/image-packages.json");
     });
 });

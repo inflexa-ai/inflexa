@@ -3,13 +3,7 @@ import { errAsync, okAsync } from "neverthrow";
 
 import type { AgentInstance, ThreadStreamEvent } from "../../../api/conversation.ts";
 import { channelOf } from "../../../test_support/stream.ts";
-import {
-    agentViewEntries,
-    closeAgentView,
-    openAgentView,
-    viewedAgent,
-    type AgentViewOpts,
-} from "../agent_view.ts";
+import { agentViewEntries, closeAgentView, openAgentView, viewedAgent, type AgentViewOpts } from "../agent_view.ts";
 
 const AID = "a1";
 const planner: AgentInstance = {

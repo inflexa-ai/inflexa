@@ -24,7 +24,16 @@ import type { IndexRootFileRecord } from "@inflexa-ai/harness/state/index-root-f
 import { errAsync } from "neverthrow";
 
 import { addItems, clearProfilePending, createProject, removeItem } from "../../../db/primary_mutation.ts";
-import { getSourceState, listItems, listTombstones, listViewSources, TOMBSTONES_FROM_START, type ItemPageItem } from "../../../db/primary_query.ts";
+import {
+    getItemOverPath,
+    getSourceState,
+    listItems,
+    listTombstones,
+    listViewSources,
+    TOMBSTONES_FROM_START,
+    type HoldingItem,
+    type ItemPageItem,
+} from "../../../db/primary_query.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { db } from "../../../db/primary.ts";
 import { freshDb } from "../../../test_support/db.ts";
@@ -32,7 +41,7 @@ import { realTempDir } from "../../../test_support/temp_dir.ts";
 import { memorySourceStore, type MemorySourceStore } from "../../../test_support/source_store.ts";
 import type { ProjectId } from "../../../types/project.ts";
 import { DEFAULT_LINK, type LinkCall } from "../link.ts";
-import { runPass, type PassOpts, type PassOutcome, type PublishLock, type SourceRecords } from "../pass.ts";
+import { runPass, stageArrived, type ArrivedFile, type PassOpts, type PassOutcome, type PublishLock, type SourceRecords } from "../pass.ts";
 import { readProtectedFolders, type ProtectedFolders } from "../rules.ts";
 
 // A pass over real folders and a real SQLite. The records of Postgres are a store in memory with the order of
@@ -73,7 +82,7 @@ afterEach(() => {
 const noLock: PublishLock = (_sourceId, fn) => fn();
 
 function optsWith(overrides: Partial<PassOpts> = {}): PassOpts {
-    return { sourcesDir, records, link: DEFAULT_LINK, protectedFolders: () => readProtectedFolders(), publish: noLock, ...overrides };
+    return { sourcesDir, records, link: DEFAULT_LINK, protectedFolders: () => readProtectedFolders(), publish: noLock, arrived: () => false, ...overrides };
 }
 
 function newProject(): ProjectId {
@@ -1177,5 +1186,93 @@ describe("review regressions", () => {
                 ._unsafeUnwrap()
                 .map((s) => s.id),
         ).toEqual([sourceId]);
+    });
+});
+
+describe("stageArrived", () => {
+    const arrived = (below: string, text: string): ArrivedFile => ({
+        below,
+        sizeBytes: Buffer.byteLength(text),
+        sha256: createHash("sha256").update(text).digest("hex"),
+    });
+
+    function item(added: Added, path: string): HoldingItem {
+        const holding = getItemOverPath(added.projectId, path)._unsafeUnwrap();
+        if (holding === null) throw new Error("no item");
+        return holding;
+    }
+
+    test("the next pass finds an equal tag, and hashes no byte of the download", async () => {
+        const dir = join(tmp("inflexa-arrived-"), "trial");
+        mkdirSync(join(dir, "downloads"), { recursive: true });
+        writeFileSync(join(dir, "downloads", "a.csv"), "gene");
+        const added = add(dir);
+        // The hash is not the hash of the bytes: a pass that reads the file would write the real one.
+        const file = { ...arrived("downloads/a.csv", "gene"), sha256: "a".repeat(64) };
+
+        expect((await stageArrived(added.sourceId, item(added, dir), [file], optsWith()))._unsafeUnwrap()).toEqual([
+            { kind: "staged", rel: "trial/downloads/a.csv" },
+        ]);
+        const outcome = (await runPass(added.sourceId, "chat_open", optsWith()))._unsafeUnwrap();
+
+        expect(outcome).toMatchObject({ kind: "passed", report: { counts: { files: 1, unchanged: 1, staged: 0 } } });
+        expect(records.rows.get(`${added.sourceId}\0trial/downloads/a.csv`)?.sha256).toBe("a".repeat(64));
+    });
+
+    test("scenario: a file that the walk leaves out gets a reason, and the other files of the call are staged", async () => {
+        const dir = join(tmp("inflexa-arrived-"), "trial");
+        mkdirSync(join(dir, "node_modules"), { recursive: true });
+        mkdirSync(join(dir, ".inflexa"));
+        for (const path of ["node_modules/x.js", ".env", ".inflexa/id", "ok.csv"]) writeFileSync(join(dir, path), "1");
+        const added = add(dir);
+
+        const outcomes = (
+            await stageArrived(
+                added.sourceId,
+                item(added, dir),
+                [arrived("node_modules/x.js", "1"), arrived(".env", "1"), arrived(".inflexa/id", "1"), arrived("ok.csv", "1")],
+                optsWith(),
+            )
+        )._unsafeUnwrap();
+
+        expect(outcomes.map((outcome) => outcome.kind)).toEqual(["left_out", "left_out", "left_out", "staged"]);
+        expect(JSON.stringify(outcomes[0])).toContain("node_modules");
+        expect([...records.rows.keys()]).toEqual([`${added.sourceId}\0trial/ok.csv`]);
+    });
+
+    test("a file that needs a copy with no consent is not copied, and the reason names the consent", async () => {
+        const dir = join(tmp("inflexa-arrived-"), "trial");
+        mkdirSync(dir);
+        writeFileSync(join(dir, "a.csv"), "gene");
+        const noLink: LinkCall = () => Promise.reject(Object.assign(new Error("other volume"), { code: "EXDEV" }));
+        const refused = add(dir);
+        const allowed = add(dir, true, newProject(), true);
+
+        const [without] = (await stageArrived(refused.sourceId, item(refused, dir), [arrived("a.csv", "gene")], optsWith({ link: noLink })))._unsafeUnwrap();
+        const [copied] = (await stageArrived(allowed.sourceId, item(allowed, dir), [arrived("a.csv", "gene")], optsWith({ link: noLink })))._unsafeUnwrap();
+
+        expect(without?.kind).toBe("failed");
+        expect(JSON.stringify(without)).toContain("did not permit a copy");
+        expect(existsSync(join(sourcesDir, refused.sourceId, "files", "trial"))).toBe(false);
+        expect(copied).toEqual({ kind: "staged", rel: "trial/a.csv" });
+        expect(readFileSync(join(sourcesDir, allowed.sourceId, "files", "trial", "a.csv"), "utf8")).toBe("gene");
+    });
+
+    test("a file whose size is not the size of the transfer, and a file through a link, are not files of the project", async () => {
+        const base = tmp("inflexa-arrived-");
+        const dir = join(base, "trial");
+        mkdirSync(dir);
+        mkdirSync(join(base, "outside"));
+        writeFileSync(join(base, "outside", "secret.csv"), "1");
+        writeFileSync(join(dir, "a.csv"), "longer than the transfer");
+        symlinkSync(join(base, "outside"), join(dir, "linked"));
+        const added = add(dir);
+
+        const outcomes = (
+            await stageArrived(added.sourceId, item(added, dir), [arrived("a.csv", "gene"), arrived("linked/secret.csv", "1")], optsWith())
+        )._unsafeUnwrap();
+
+        expect(outcomes.map((outcome) => outcome.kind)).toEqual(["failed", "left_out"]);
+        expect(records.rows.size).toBe(0);
     });
 });

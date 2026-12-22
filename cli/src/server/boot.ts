@@ -24,6 +24,7 @@ import { resolveHarnessConfig, resolveModelConnection } from "../modules/harness
 import { bootHarnessRuntime, describeBootError, type HarnessBootError, type HarnessRuntime } from "../modules/harness/runtime.ts";
 import { ensureProxyReady } from "../modules/infra/setup.ts";
 import { collectStoreDebris } from "../modules/libs/store.ts";
+import type { SourceStage } from "../modules/project/folders.ts";
 import { sourceStoreOf, sourceWork } from "./source_queue.ts";
 
 /**
@@ -237,8 +238,11 @@ async function bootServerRuntime(progress: BootProgressOpts, startEngine: boolea
     const config = resolveHarnessConfig();
     if (config.configError) return err(fromHarnessBootError({ type: "harness_config_invalid", issues: config.configError.issues }));
 
-    const queueSourcePass = (sourceId: string): void => void sourceWork.pass(sourceId, "add");
-    return (await bootHarnessRuntime({ config, queueSourcePass })).mapErr(fromHarnessBootError);
+    const sourceStage: SourceStage = {
+        queuePass: (sourceId) => void sourceWork.pass(sourceId, "add"),
+        arrive: (sourceId, item, files) => sourceWork.arrive(sourceId, item, files),
+    };
+    return (await bootHarnessRuntime({ config, sourceStage })).mapErr(fromHarnessBootError);
 }
 
 /**

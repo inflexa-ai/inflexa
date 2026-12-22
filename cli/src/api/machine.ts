@@ -214,7 +214,6 @@ export type OpenFolderBody =
     | { target: "workspace"; analysisId: string; path: string }
     | { target: "item"; projectId: string; itemId: string }
     | { target: "logs_dir" }
-    | { target: "reference_store" }
     | { target: "package_store" };
 
 /** The answer of `POST /api/v1/open-directory`. `opened` is true when the server started the opener of the OS. */

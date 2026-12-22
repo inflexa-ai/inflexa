@@ -18,7 +18,7 @@ import { z } from "zod";
 
 import type { PassCause } from "../api/sources.ts";
 import { clearProfilePending } from "../db/primary_mutation.ts";
-import { getSourceState, listPendingProfiles, listSourceIds, listTombstonesOfAllSources, PASS_PAGE_SIZE } from "../db/primary_query.ts";
+import { getProjectSource, getSourceState, listSourceIds, listTombstonesOfAllSources, PASS_PAGE_SIZE, type WalkItem } from "../db/primary_query.ts";
 import { env } from "../lib/env.ts";
 import { getLogger } from "../lib/log.ts";
 import { runAfter } from "../lib/timer.ts";
@@ -26,9 +26,13 @@ import { farmIdOf } from "../modules/harness/runtime.ts";
 import { removeAnalysisFarm } from "../modules/libs/composition.ts";
 import { DEFAULT_LINK, type LinkCall } from "../modules/staging/link.ts";
 import {
+    arrivedDirOf,
     runPass,
     sourceRecordsOf,
+    stageArrived,
     trashEntry,
+    type ArrivedFile,
+    type ArrivedOutcome,
     type PassError,
     type PassOutcome,
     type PassProgress,
@@ -39,7 +43,7 @@ import { readProtectedFolders, type ProtectedFolders } from "../modules/staging/
 import { BACKGROUND_SANDBOX_GATE_OPTS, DEFAULT_SANDBOX_GATE_OPTS, sandboxRefusal } from "./sandbox_gate.ts";
 
 // The work of the sources in the server (project-sources, "One queue for each source, and passes only on an act of
-// the person"): each pass, each profile trigger, and each cleanup of one source runs in one queue for that source,
+// the person"): each pass, each refresh of the facts, each profile trigger, and each cleanup of one source runs in one queue for that source,
 // thus one writer changes its root and its records. At most 2 passes run at one time on the machine. The queues
 // start at the ready edge of the runtime, after the start sweep, because a pass needs the Postgres of the server.
 
@@ -64,7 +68,10 @@ export function sourceStoreOf(pool: Querier): SourceStore {
 }
 
 /** The profile of a source in the harness (contract H2). */
-export type SourceProfilePorts = Pick<CoreRuntime, "triggerIndexRootProfile" | "removeIndexRootProfiles" | "reconcileIndexRootProfiles">;
+export type SourceProfilePorts = Pick<
+    CoreRuntime,
+    "refreshIndexRootFacts" | "triggerIndexRootProfile" | "removeIndexRootProfiles" | "reconcileIndexRootProfiles"
+>;
 
 /** What the queues get at the ready edge of the runtime. */
 export type SourceWorkHandle = { readonly store: SourceStore; readonly profiles: SourceProfilePorts };
@@ -104,12 +111,20 @@ export const DEFAULT_SOURCE_WORK_OPTS: SourceWorkOpts = {
 /** The work of the sources of one server process. */
 export type SourceWork = {
     /**
-     * The ready edge of the runtime: the start sweep, then the queues and the trigger of each pending profile. A
-     * failed sweep logs its error, and the queues start in each case. The promise settles when the queues started.
+     * The ready edge of the runtime: the start sweep, then the queues. A failed sweep logs its error, and the queues
+     * start in each case. It triggers no profile: a pending mark waits for the next message of a person. The promise
+     * settles when the queues started.
      */
     start(handle: SourceWorkHandle): Promise<void>;
     /** Queue a pass of the source after each queued work of it. The promise settles when the pass ran. */
     pass(sourceId: string, cause: PassCause): Promise<Result<PassOutcome, PassError>>;
+    /**
+     * Stage the complete files of a download below `item`, with no wait for the queue: a first pass of a large folder can
+     * take minutes, and the agent that asked for the files waits. A pass that queues behind it counts them and refreshes the facts.
+     */
+    arrive(sourceId: string, item: WalkItem, files: readonly ArrivedFile[]): Promise<Result<ArrivedOutcome[], PassError>>;
+    /** A person sent a message in the project: trigger the profile of its source when it is pending, after each queued work of it. */
+    message(projectId: string): void;
     /** Queue the cleanup of a source whose row the delete of its project removed, after each queued pass of it. */
     remove(sourceId: string): Promise<void>;
     /** The publish lock of each source: a pass and the remove of an item share it. */
@@ -127,6 +142,9 @@ const TRIGGER_DEBOUNCE_MS = 500;
 
 /** How long a pending profile waits before it asks the sandbox gate again. No event tells the server that a download ended. */
 const SANDBOX_RETRY_MS = 30_000;
+
+/** How long the facts of a source wait while its profile runs. No event tells the server that the profile ended. */
+const FACTS_RETRY_MS = 30_000;
 
 /** How many passes run at one time on the machine. */
 const PASS_WIDTH = 2;
@@ -148,6 +166,15 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
     const passes = new PQueue({ concurrency: PASS_WIDTH });
     const running = new Map<string, PassProgress>();
     const armed = new Map<string, { cancel: () => void; byPerson: boolean }>();
+    // The sources that an add or a remove of a person changed after the last message. The next message takes a recorded farm failure for them.
+    const touched = new Set<string>();
+    // The sources with a queued refresh of the facts that has not started: it reads the files as they are at its start.
+    const factsQueued = new Set<string>();
+    // The record paths of the downloads that arrived while a pass of the source runs, and the count of the stages that run.
+    const arrivals = new Map<string, { readonly paths: Set<string>; staging: number }>();
+    // The sources whose profile trigger runs, and whether a stage of arrived files ended during it.
+    const triggering = new Map<string, { staged: boolean }>();
+    const passing = new Set<string>();
     // The newest pass of each source that waits in its queue and has not started.
     const waiting = new Map<string, Promise<Result<PassOutcome, PassError>>>();
     // The tail of the publish lock of each source. It is apart from the queue, because the remove of an item runs in a route.
@@ -202,9 +229,27 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
         armed.set(sourceId, { cancel, byPerson: person });
     }
 
+    /** Queue a refresh of the facts of the source: no model and no sandbox. */
+    function refreshFacts(sourceId: string): void {
+        if (factsQueued.has(sourceId)) return;
+        factsQueued.add(sourceId);
+        void serialize(sourceId, async () => {
+            factsQueued.delete(sourceId);
+            const { profiles } = await ready;
+            const facts = await profiles.refreshIndexRootFacts({ identity: { user: "local", org: "local" }, auth: makeLocalAuth(), indexRootId: sourceId });
+            if (facts.isErr()) log.warn({ refusal: facts.error, sourceId }, "the facts of a source were not refreshed");
+            else if (facts.value.kind === "running") opts.schedule(() => refreshFacts(sourceId), FACTS_RETRY_MS);
+        }).catch((cause: unknown) => log.error({ err: cause, sourceId }, "the refresh of the facts of a source threw"));
+    }
+
+    /** Forget the arrived paths when no pass can remove them and no stage adds to them. */
+    function settleArrivals(sourceId: string): void {
+        if (!passing.has(sourceId) && arrivals.get(sourceId)?.staging === 0) arrivals.delete(sourceId);
+    }
+
     /**
      * Trigger the profile of a pending source, and clear the mark when the harness started, requested, or completed
-     * it. A stop before the clear keeps the mark, and the start sweep arms it again.
+     * it. A stop before the clear keeps the mark for the next message.
      */
     async function fire(sourceId: string, byPerson: boolean): Promise<void> {
         const handle = await ready;
@@ -220,11 +265,16 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
             arm(sourceId, false, SANDBOX_RETRY_MS);
             return;
         }
+        const during = { staged: false };
+        triggering.set(sourceId, during);
         const triggered = await handle.profiles.triggerIndexRootProfile({ auth: makeLocalAuth(), indexRootId: sourceId });
+        triggering.delete(sourceId);
         if (triggered.isErr()) {
             log.warn({ refusal: triggered.error, sourceId }, "the profile of a source did not start, and its mark stays");
             return;
         }
+        // A stage is not in the queue of the source, thus the profile can start before the records of a file that arrives now.
+        if (during.staged || (arrivals.get(sourceId)?.staging ?? 0) > 0) return;
         const cleared = clearProfilePending(sourceId);
         if (cleared.isErr()) log.warn({ err: cleared.error, sourceId }, "the pending mark of a source was not cleared");
     }
@@ -310,13 +360,10 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
         }
     }
 
-    return {
+    const work: SourceWork = {
         async start(handle) {
             await sweep(handle).catch((cause: unknown) => log.error({ err: cause }, "the start sweep of the sources failed"));
             markReady(handle);
-            const pending = listPendingProfiles();
-            if (pending.isErr()) log.warn({ err: pending.error }, "the pending profiles were not read");
-            for (const sourceId of pending.unwrapOr([])) arm(sourceId, false);
         },
 
         pass(sourceId, cause) {
@@ -331,23 +378,75 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
                 // `waiting` when it runs. A call of `work` in the same tick would read `pass` before its assignment.
                 if (waiting.get(sourceId) === pass) waiting.delete(sourceId);
                 const handle = await ready;
-                const passOpts = { sourcesDir: opts.sourcesDir, records: handle.store, link: opts.link, protectedFolders: opts.protectedFolders, publish };
+                const passOpts = {
+                    sourcesDir: opts.sourcesDir,
+                    records: handle.store,
+                    link: opts.link,
+                    protectedFolders: opts.protectedFolders,
+                    publish,
+                    arrived: (rel: string) => arrivals.get(sourceId)?.paths.has(rel) === true,
+                };
                 // A throw of a file system call or of a store becomes the error of the pass: a route drops the promise,
                 // and an unhandled rejection ends the server.
-                const outcome = await passes.add(() =>
-                    runPass(sourceId, cause, passOpts, progress).catch((thrown: unknown) =>
-                        err<PassOutcome, PassError>({ type: "io_failed", op: "pass", cause: thrown }),
-                    ),
-                );
+                const outcome = await passes.add(async () => {
+                    passing.add(sourceId);
+                    try {
+                        // A server that stopped during a stage left its temp files.
+                        if (!arrivals.has(sourceId)) await rm(arrivedDirOf(opts.sourcesDir, sourceId), { recursive: true, force: true });
+                        return await runPass(sourceId, cause, passOpts, progress);
+                    } catch (thrown) {
+                        return err<PassOutcome, PassError>({ type: "io_failed", op: "pass", cause: thrown });
+                    } finally {
+                        passing.delete(sourceId);
+                        settleArrivals(sourceId);
+                    }
+                });
                 if (outcome.isErr()) log.warn({ err: outcome.error, sourceId }, "a pass of a source failed");
                 else if (outcome.value.kind === "gone") cancelTrigger(sourceId);
-                else if (outcome.value.pending) arm(sourceId, cause !== "chat_open");
+                else if (outcome.value.pending) {
+                    refreshFacts(sourceId);
+                    if (cause === "refresh") arm(sourceId, true);
+                    else if (cause !== "chat_open") touched.add(sourceId);
+                }
                 return outcome;
             }).finally(() => {
                 if (running.get(sourceId) === progress) running.delete(sourceId);
             });
             waiting.set(sourceId, pass);
             return pass;
+        },
+
+        async arrive(sourceId, item, files) {
+            const current = arrivals.get(sourceId) ?? { paths: new Set<string>(), staging: 0 };
+            arrivals.set(sourceId, current);
+            current.staging += 1;
+            for (const file of files) current.paths.add(`${item.entry}/${file.below}`);
+            try {
+                const { store } = await ready;
+                const staged = await stageArrived(sourceId, item, files, { sourcesDir: opts.sourcesDir, link: opts.link, publish, records: store });
+                // The pass counts the new files in the state of the source, and it refreshes the facts. As a pass of a chat open, it starts no model.
+                if (staged.isOk() && staged.value.some((outcome) => outcome.kind === "staged")) void work.pass(sourceId, "chat_open");
+                return staged;
+            } catch (cause) {
+                return err({ type: "io_failed", op: "stage a download", cause });
+            } finally {
+                current.staging -= 1;
+                const trigger = triggering.get(sourceId);
+                if (trigger !== undefined) trigger.staged = true;
+                settleArrivals(sourceId);
+            }
+        },
+
+        message(projectId) {
+            const source = getProjectSource(projectId);
+            if (source.isErr()) {
+                log.warn({ err: source.error, projectId }, "the source of a project was not read at a message");
+                return;
+            }
+            if (source.value === null) return;
+            const sourceId = source.value.source.id;
+            // A pass that waits or runs can set the mark after this read, and the trigger waits for it in the queue.
+            if (source.value.state?.profilePending === true || tails.has(sourceId)) arm(sourceId, touched.delete(sourceId));
         },
 
         remove(sourceId) {
@@ -373,6 +472,7 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
             return armed.has(sourceId) || tails.has(sourceId);
         },
     };
+    return work;
 }
 
 /** The work of the sources of this server process. */

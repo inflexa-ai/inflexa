@@ -1547,10 +1547,8 @@ describe("POST /api/v1/open-directory", () => {
     afterEach(() => {
         for (const home of homes) rmSync(home, { recursive: true, force: true });
         homes.length = 0;
-        assertTestSandbox(env.refsDir);
         assertTestSandbox(env.packageStoreDir);
         assertTestSandbox(env.logDir);
-        rmSync(env.refsDir, { recursive: true, force: true });
         rmSync(env.packageStoreDir, { recursive: true, force: true });
         rmSync(env.logDir, { recursive: true, force: true });
         mkdirSync(env.logDir, { recursive: true });
@@ -1903,37 +1901,15 @@ describe("POST /api/v1/open-directory", () => {
         expect(opened).toEqual([]);
     });
 
-    test("`reference_store` makes the absent folder, opens it, and answers `opened: true`", async () => {
-        rmSync(env.refsDir, { recursive: true, force: true });
-        expect(existsSync(env.refsDir)).toBe(false);
+    test("`package_store` makes the absent folder, opens it, and answers `opened: true`", async () => {
+        rmSync(env.packageStoreDir, { recursive: true, force: true });
+        expect(existsSync(env.packageStoreDir)).toBe(false);
         const { routes, opened } = opener();
-        const response = await routes.request("/open-directory", json("POST", { target: "reference_store" }));
+        const response = await routes.request("/open-directory", json("POST", { target: "package_store" }));
         expect(response.status).toBe(200);
         expect(await jsonBody(response)).toEqual({ opened: true });
-        expect(existsSync(env.refsDir)).toBe(true);
-        expect(opened).toEqual([env.refsDir]);
-    });
-
-    test("`reference_store` opens the folder of `refs.dir`", async () => {
-        const store = mkdtempSync(join(tmpdir(), "inflexa-refs-"));
-        homes.push(store);
-        writeFileSync(env.configPath, JSON.stringify({ telemetry: false, refs: { dir: store } }));
-        const { routes, opened } = opener();
-        const response = await routes.request("/open-directory", json("POST", { target: "reference_store" }));
-        expect(response.status).toBe(200);
-        expect(opened).toEqual([store]);
-        expect(existsSync(env.refsDir)).toBe(false);
-    });
-
-    test("a relative `refs.dir` is 409 `conflict` that names the key, and opens nothing", async () => {
-        writeFileSync(env.configPath, JSON.stringify({ telemetry: false, refs: { dir: "refs" } }));
-        const { routes, opened } = opener();
-        const response = await routes.request("/open-directory", json("POST", { target: "reference_store" }));
-        expect(response.status).toBe(409);
-        const body = await errorBody(response);
-        expect(body).toHaveProperty("error", "conflict");
-        expect(body).toHaveProperty("message", expect.stringContaining("`refs.dir`"));
-        expect(opened).toEqual([]);
+        expect(existsSync(env.packageStoreDir)).toBe(true);
+        expect(opened).toEqual([env.packageStoreDir]);
     });
 
     test("`package_store` opens the store folder and answers `opened: true`", async () => {
@@ -1954,11 +1930,11 @@ describe("POST /api/v1/open-directory", () => {
         expect(opened).toEqual([]);
     });
 
-    test("a make of the reference store that fails is 500 `internal_error`, and opens nothing", async () => {
+    test("a make of the package store that fails is 500 `internal_error`, and opens nothing", async () => {
         // A dangling symlink where the folder belongs: `pathExists` reads it as absent, and the make fails.
-        symlinkSync(join(env.dataDir, "nowhere"), env.refsDir);
+        symlinkSync(join(env.dataDir, "nowhere"), env.packageStoreDir);
         const { routes, opened } = opener();
-        const response = await routes.request("/open-directory", json("POST", { target: "reference_store" }));
+        const response = await routes.request("/open-directory", json("POST", { target: "package_store" }));
         expect(response.status).toBe(500);
         expect(await errorBody(response)).toHaveProperty("error", "internal_error");
         expect(opened).toEqual([]);

@@ -92,6 +92,7 @@ import { recordRunSeen } from "../../db/primary_mutation.ts";
 import { env } from "../../lib/env.ts";
 import { unknownRecordSchema } from "../../lib/json_record.ts";
 import { getLogger } from "../../lib/log.ts";
+import { holdProjectFolder } from "../../modules/project/folders.ts";
 import { sourceWork } from "../source_queue.ts";
 import { noteAnalysisActivity } from "../../modules/analysis/activity.ts";
 import { noteDataProfileState } from "../../modules/harness/agent_switch.ts";
@@ -183,7 +184,7 @@ export type RunRoutesOpts<R extends PoolRuntime = HarnessRuntime> = {
     /** Start the legacy move of the marked analyses of a project in the background. Real: `moveLegacySiblings`. */
     readonly moveLegacySiblings: (projectId: string) => void;
     /** Queue a pass of each source of a project that a sandbox mounts, at the open of a chat. Real: the queues of the sources. */
-    readonly passSources: (projectId: string) => void;
+    readonly passSources: (projectId: string) => Promise<void>;
     /** Approve a stored plan and start its run with no model call. Each outcome rides the `Result`. */
     readonly approvePlan: (runtime: R, input: ApprovePlanInput) => ResultAsync<PlanApproval, ApprovePlanRefusal>;
     /** The image, the store, and the farm verdict for a sandbox of the analysis. */
@@ -233,7 +234,10 @@ export const DEFAULT_RUN_ROUTES_OPTS = {
     healFarm: healAnalysisFarm,
     approvePlan: (runtime: Pick<HarnessRuntime, "approvePlan">, input) => runtime.approvePlan(input),
     moveLegacySiblings: (projectId) => void moveLegacySiblings(projectId),
-    passSources: (projectId) => {
+    passSources: async (projectId) => {
+        const held = await holdProjectFolder(projectId);
+        // A pass of the items that the project has is still correct.
+        if (held.isErr()) getLogger("server").warn({ err: held.error, projectId }, "the project folder was not made an item of the Local files");
         const source = getProjectSource(projectId);
         if (source.isErr()) {
             getLogger("server").warn({ err: source.error, projectId }, "the source of a project was not read at the open of a chat");
@@ -537,7 +541,7 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         // A sibling whose disk returned joins the view after its legacy move, and each source of the project gets a
         // pass. The chat waits for neither.
         opts.moveLegacySiblings(analysis.value.projectId);
-        opts.passSources(analysis.value.projectId);
+        void opts.passSources(analysis.value.projectId);
         const view = await loadProfileView(c.get("runtime").pool, analysisId, opts);
         if (view.isErr()) return internalError(c, view.error, "read the data profile");
         const body: ChatContext = { analysisId, agentId: CONVERSATION_AGENT_ID, dataProfile: view.value };

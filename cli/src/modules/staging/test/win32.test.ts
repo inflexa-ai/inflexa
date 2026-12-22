@@ -39,6 +39,17 @@ function sha256(text: string): string {
     return createHash("sha256").update(text).digest("hex");
 }
 
+function optsOf(sourcesDir: string): PassOpts {
+    return {
+        sourcesDir,
+        records: memorySourceStore(),
+        link: DEFAULT_LINK,
+        protectedFolders: () => readProtectedFolders(),
+        publish: (_id, fn) => fn(),
+        arrived: () => false,
+    };
+}
+
 describe.skipIf(process.platform !== "win32")("the facts of win32", () => {
     function scratch(): string {
         return realTempDir("inflexa-win32-");
@@ -120,15 +131,7 @@ describe.skipIf(process.platform !== "win32")("the facts of win32", () => {
             const added = addItems(projectId, [{ id: randomUUIDv7(), path: itemDir, isDir: true }], randomUUIDv7(), new Set())._unsafeUnwrap();
             if (added.sourceId === null) throw new Error("expected sourceId");
             const sourceId = added.sourceId;
-            const outcome = (
-                await runPass(sourceId, "add", {
-                    sourcesDir,
-                    records: memorySourceStore(),
-                    link: DEFAULT_LINK,
-                    protectedFolders: () => readProtectedFolders(),
-                    publish: (_id, fn) => fn(),
-                })
-            )._unsafeUnwrap();
+            const outcome = (await runPass(sourceId, "add", optsOf(sourcesDir)))._unsafeUnwrap();
 
             expect(outcome.kind).toBe("passed");
             if (outcome.kind !== "passed") return;
@@ -158,15 +161,7 @@ describe.skipIf(process.platform !== "win32")("the facts of win32", () => {
                 new Set([join(top, "trial")]),
             )._unsafeUnwrap();
             if (added.sourceId === null) throw new Error("expected sourceId");
-            const outcome = (
-                await runPass(added.sourceId, "add", {
-                    sourcesDir,
-                    records: memorySourceStore(),
-                    link: DEFAULT_LINK,
-                    protectedFolders: () => readProtectedFolders(),
-                    publish: (_id, fn) => fn(),
-                })
-            )._unsafeUnwrap();
+            const outcome = (await runPass(added.sourceId, "add", optsOf(sourcesDir)))._unsafeUnwrap();
 
             expect(outcome.kind).toBe("passed");
             if (outcome.kind !== "passed") return;
@@ -195,15 +190,7 @@ describe.skipIf(process.platform !== "win32")("the facts of win32", () => {
             const projectId = createProject({ name: asStr256(`win-${randomUUIDv7()}`), description: null, tags: [] })._unsafeUnwrap().id;
             const added = addItems(projectId, [{ id: randomUUIDv7(), path: join(top, "trial"), isDir: true }], randomUUIDv7(), new Set())._unsafeUnwrap();
             if (added.sourceId === null) throw new Error("expected sourceId");
-            const outcome = (
-                await runPass(added.sourceId, "add", {
-                    sourcesDir,
-                    records: memorySourceStore(),
-                    link: DEFAULT_LINK,
-                    protectedFolders: () => readProtectedFolders(),
-                    publish: (_id, fn) => fn(),
-                })
-            )._unsafeUnwrap();
+            const outcome = (await runPass(added.sourceId, "add", optsOf(sourcesDir)))._unsafeUnwrap();
 
             expect(outcome.kind).toBe("passed");
             if (outcome.kind !== "passed") return;
@@ -229,7 +216,14 @@ describe.skipIf(process.platform !== "win32")("the facts of win32", () => {
             const added = addItems(projectId, [{ id: randomUUIDv7(), path: join(top, "trial"), isDir: true }], randomUUIDv7(), new Set())._unsafeUnwrap();
             if (added.sourceId === null) throw new Error("expected sourceId");
             const sourceId = added.sourceId;
-            const opts: PassOpts = { sourcesDir, records, link: DEFAULT_LINK, protectedFolders: () => readProtectedFolders(), publish: (_id, fn) => fn() };
+            const opts: PassOpts = {
+                sourcesDir,
+                records,
+                link: DEFAULT_LINK,
+                protectedFolders: () => readProtectedFolders(),
+                publish: (_id, fn) => fn(),
+                arrived: () => false,
+            };
             const passOnce = async (): Promise<PassReport> => {
                 const outcome = (await runPass(sourceId, "refresh", opts))._unsafeUnwrap();
                 if (outcome.kind !== "passed") throw new Error(`the pass gave ${outcome.kind}`);

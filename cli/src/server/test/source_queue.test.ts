@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { randomUUIDv7 } from "bun";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { IndexRootProfileTrigger } from "@inflexa-ai/harness";
+import type { IndexRootFacts, IndexRootProfileTrigger } from "@inflexa-ai/harness";
 import { errAsync, okAsync, ResultAsync } from "neverthrow";
+import { z } from "zod";
 
 import { addItems, createProject, deleteProject, removeItem } from "../../db/primary_mutation.ts";
-import { getSource, getSourceState } from "../../db/primary_query.ts";
+import { getItemOverPath, getSource, getSourceState, type HoldingItem } from "../../db/primary_query.ts";
 import { asStr256 } from "../../lib/types.ts";
 import type { ProjectId } from "../../types/project.ts";
 import { DEFAULT_LINK } from "../../modules/staging/link.ts";
@@ -26,6 +28,9 @@ let sourcesDir = "";
 let store: MemorySourceStore;
 let timers: Timer[] = [];
 let triggers: string[] = [];
+/** The sources whose facts the server refreshed. */
+let facts: string[] = [];
+let factsOutcome: IndexRootFacts = { kind: "updated", undescribed: 1 };
 let removedProfiles: string[] = [];
 /** The count of ids of each call of the set removal of profiles. */
 let profileCalls: number[] = [];
@@ -46,6 +51,8 @@ beforeEach(() => {
     store = memorySourceStore();
     timers = [];
     triggers = [];
+    facts = [];
+    factsOutcome = { kind: "updated", undescribed: 1 };
     removedProfiles = [];
     profileCalls = [];
     removedFarms = [];
@@ -59,6 +66,10 @@ afterEach(() => {
 });
 
 const profiles: SourceProfilePorts = {
+    refreshIndexRootFacts: ({ indexRootId }) => {
+        facts.push(indexRootId);
+        return okAsync(factsOutcome);
+    },
     triggerIndexRootProfile: ({ indexRootId }) => {
         triggers.push(indexRootId);
         return okAsync(triggerOutcome);
@@ -129,11 +140,26 @@ function pending(sourceId: string): boolean {
 }
 
 describe("the profile trigger of a source", () => {
-    test("a pass that marks the profile triggers it after the debounce, and the trigger clears the mark", async () => {
+    test("scenario: an open starts no model, and refreshes the facts", async () => {
         const work = await started();
         const { id } = folderSource();
 
+        (await work.pass(id, "chat_open"))._unsafeUnwrap();
+        await fireTimers();
+
+        expect(facts).toEqual([id]);
+        expect(triggers).toEqual([]);
+        expect(gates).toEqual([]);
+        expect(pending(id)).toBe(true);
+    });
+
+    test("scenario: the first message starts the profile after the debounce, and the trigger clears the mark", async () => {
+        const work = await started();
+        const { id, projectId } = folderSource();
+
         (await work.pass(id, "add"))._unsafeUnwrap();
+        expect(timers).toEqual([]);
+        work.message(projectId);
         expect(triggers).toEqual([]);
         expect(timers.map((timer) => timer.ms)).toEqual([500]);
 
@@ -143,6 +169,49 @@ describe("the profile trigger of a source", () => {
         expect(triggers).toEqual([id]);
         expect(pending(id)).toBe(false);
         expect(work.pending(id)).toBe(false);
+    });
+
+    test("scenario: a message during a pass starts the profile after that pass", async () => {
+        const work = await started();
+        const { id, projectId } = folderSource();
+
+        const passed = work.pass(id, "chat_open");
+        work.message(projectId);
+        await fireTimers();
+        (await passed)._unsafeUnwrap();
+        await Promise.sleep(20);
+
+        expect(triggers).toEqual([id]);
+        expect(pending(id)).toBe(false);
+    });
+
+    test("a message with no pending profile, and a message of a project with no source, start nothing", async () => {
+        const work = await started();
+        const { id, projectId } = folderSource();
+        (await work.pass(id, "refresh"))._unsafeUnwrap();
+        await fireTimers();
+        triggers = [];
+
+        work.message(projectId);
+        work.message("no-such-project");
+
+        expect(timers.filter((timer) => !timer.cancelled)).toEqual([]);
+        expect(triggers).toEqual([]);
+    });
+
+    test("the facts wait while the profile runs, and refresh again after 30 s", async () => {
+        const work = await started();
+        const { id } = folderSource();
+        factsOutcome = { kind: "running" };
+        (await work.pass(id, "add"))._unsafeUnwrap();
+        await Promise.sleep(20);
+        expect(timers.map((timer) => timer.ms)).toEqual([30_000]);
+
+        factsOutcome = { kind: "updated", undescribed: 0 };
+        await fireTimers();
+
+        expect(facts).toEqual([id, id]);
+        expect(timers).toEqual([]);
     });
 
     test("a burst of passes gives one trigger", async () => {
@@ -161,7 +230,7 @@ describe("the profile trigger of a source", () => {
     test("scenario: an open with no change triggers nothing", async () => {
         const work = await started();
         const { id } = folderSource();
-        (await work.pass(id, "add"))._unsafeUnwrap();
+        (await work.pass(id, "refresh"))._unsafeUnwrap();
         await fireTimers();
         store.profiles.set(id, "completed");
         triggers = [];
@@ -172,22 +241,26 @@ describe("the profile trigger of a source", () => {
         expect(triggers).toEqual([]);
     });
 
-    test("scenario: a stop between the pass and the trigger starts the profile after the start sweep", async () => {
+    test("scenario: a stop between the pass and the trigger waits for the next message", async () => {
         const before = await started();
-        const { id } = folderSource();
+        const { id, projectId } = folderSource();
         (await before.pass(id, "add"))._unsafeUnwrap();
+        before.message(projectId);
         // The process stops here: its armed timer never fires.
         timers = [];
 
-        await started();
+        const after = await started();
         await fireTimers();
+        expect(triggers).toEqual([]);
 
+        after.message(projectId);
+        await fireTimers();
         expect(triggers).toEqual([id]);
         expect(pending(id)).toBe(false);
     });
 
-    test("scenario: a stop during a pass keeps the mark, and the profile starts after the start sweep", async () => {
-        const { id } = folderSource();
+    test("scenario: a stop during a pass keeps the mark for the next message", async () => {
+        const { id, projectId } = folderSource();
         // The write of the records fails after the mark, as a stop in the middle of a pass leaves it.
         const stopping: MemorySourceStore = { ...store, write: () => errAsync({ type: "mutation_failed", op: "sourceFiles.write", cause: new Error("stop") }) };
         const before = createSourceWork(optsWith());
@@ -195,9 +268,12 @@ describe("the profile trigger of a source", () => {
         expect((await before.pass(id, "add")).isErr()).toBe(true);
         expect(pending(id)).toBe(true);
 
-        await started();
+        const after = await started();
         await fireTimers();
+        expect(triggers).toEqual([]);
 
+        after.message(projectId);
+        await fireTimers();
         expect(triggers).toEqual([id]);
     });
 
@@ -224,7 +300,7 @@ describe("the profile trigger of a source", () => {
         const { id } = folderSource();
         refusal = "The sandbox image is not installed.";
 
-        (await work.pass(id, "add"))._unsafeUnwrap();
+        (await work.pass(id, "refresh"))._unsafeUnwrap();
         await fireTimers();
 
         expect(triggers).toEqual([]);
@@ -236,19 +312,21 @@ describe("the profile trigger of a source", () => {
         expect(triggers).toEqual([id]);
     });
 
-    test("an add or a refresh takes the recorded farm failure, and a chat open and a retry of the timer leave it for a person", async () => {
+    test("a refresh, and the first message after an add, take the recorded farm failure; a later message and a retry of the timer leave it", async () => {
         const work = await started();
-        const { id, dir } = folderSource();
+        const { id, projectId } = folderSource();
         refusal = "The package farm of the profile could not be composed.";
 
         (await work.pass(id, "add"))._unsafeUnwrap();
+        work.message(projectId);
         await fireTimers();
         await fireTimers();
-        writeFileSync(join(dir, "more.csv"), "b");
-        (await work.pass(id, "chat_open"))._unsafeUnwrap();
+        work.message(projectId);
+        await fireTimers();
+        (await work.pass(id, "refresh"))._unsafeUnwrap();
         await fireTimers();
 
-        expect(gates.map((gate) => gate.byPerson)).toEqual([true, false, false]);
+        expect(gates.map((gate) => gate.byPerson)).toEqual([true, false, false, true]);
     });
 
     test("a trigger that the harness refuses keeps the mark", async () => {
@@ -260,10 +338,126 @@ describe("the profile trigger of a source", () => {
         await work.start({ store, profiles: failing });
         const { id } = folderSource();
 
-        (await work.pass(id, "add"))._unsafeUnwrap();
+        (await work.pass(id, "refresh"))._unsafeUnwrap();
         await fireTimers();
 
         expect(pending(id)).toBe(true);
+    });
+});
+
+/** The live item of the source, as the download port reads it. */
+function itemOver(projectId: ProjectId, dir: string): HoldingItem {
+    const item = getItemOverPath(projectId, dir)._unsafeUnwrap();
+    if (item === null) throw new Error("no item");
+    return item;
+}
+
+function sha256(text: string): string {
+    return createHash("sha256").update(text).digest("hex");
+}
+
+/** The number of files in the report of the last pass of the source. */
+function filesOf(sourceId: string): number {
+    const report = JSON.parseWith(getSourceState(sourceId)._unsafeUnwrap()?.reportJson ?? "null", z.object({ counts: z.object({ files: z.number() }) }));
+    if (report === null) throw new Error("no report");
+    return report.counts.files;
+}
+
+describe("a download that arrives", () => {
+    test("scenario: a download during a long pass is staged at once, and the pass does not remove it", async () => {
+        let release = (): void => {};
+        const gate = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        let reached = (): void => {};
+        const atPage = new Promise<void>((resolve) => {
+            reached = resolve;
+        });
+        // The record read of the pass waits after the pass listed the folder, thus the listing is older than the download.
+        const held: MemorySourceStore = {
+            ...store,
+            page: (sourceId, after) => {
+                reached();
+                return ResultAsync.fromSafePromise(gate).andThen(() => store.page(sourceId, after));
+            },
+        };
+        const work = createSourceWork(optsWith());
+        await work.start({ store: held, profiles });
+        const { id, projectId, dir } = folderSource();
+
+        const passed = work.pass(id, "chat_open");
+        await atPage;
+        mkdirSync(join(dir, "downloads"));
+        writeFileSync(join(dir, "downloads", "z.csv"), "gene");
+        const outcome = await work.arrive(id, itemOver(projectId, dir), [{ below: "downloads/z.csv", sizeBytes: 4, sha256: sha256("gene") }]);
+
+        expect(outcome._unsafeUnwrap()).toEqual([{ kind: "staged", rel: "trial/downloads/z.csv" }]);
+        const staged = join(sourcesDir, id, "files", "trial", "downloads", "z.csv");
+        expect(readFileSync(staged, "utf8")).toBe("gene");
+        release();
+        const report = (await passed)._unsafeUnwrap();
+
+        expect(report).toMatchObject({ kind: "passed", report: { counts: { removed: 0 } } });
+        expect(readFileSync(staged, "utf8")).toBe("gene");
+        expect(store.rows.get(`${id}\0trial/downloads/z.csv`)?.sha256).toBe(sha256("gene"));
+        expect(existsSync(join(sourcesDir, id, ".arrived"))).toBe(true);
+
+        // No pass and no stage runs now, thus a pass removes the file when the person deletes it.
+        rmSync(join(dir, "downloads", "z.csv"));
+        (await work.pass(id, "refresh"))._unsafeUnwrap();
+        expect(existsSync(staged)).toBe(false);
+        expect(existsSync(join(sourcesDir, id, ".arrived"))).toBe(false);
+    });
+
+    test("it marks the profile, refreshes the facts, and starts no model", async () => {
+        const work = await started();
+        const { id, projectId, dir } = folderSource();
+        writeFileSync(join(dir, "a.csv"), "gene");
+
+        (await work.arrive(id, itemOver(projectId, dir), [{ below: "a.csv", sizeBytes: 4, sha256: sha256("gene") }]))._unsafeUnwrap();
+        await fireTimers();
+
+        expect(facts).toEqual([id]);
+        expect(triggers).toEqual([]);
+        expect(pending(id)).toBe(true);
+    });
+
+    test("a file that arrives during the trigger of the profile keeps the mark for the next message", async () => {
+        let work: SourceWork | null = null;
+        const { id, projectId, dir } = folderSource();
+        const arriving: SourceProfilePorts = {
+            ...profiles,
+            // The profile read the files before the download came.
+            triggerIndexRootProfile: ({ indexRootId }) => {
+                writeFileSync(join(dir, "a.csv"), "gene");
+                const arrived = work?.arrive(indexRootId, itemOver(projectId, dir), [{ below: "a.csv", sizeBytes: 4, sha256: sha256("gene") }]);
+                return ResultAsync.fromSafePromise(Promise.resolve(arrived)).map(() => "started" as const);
+            },
+        };
+        work = createSourceWork(optsWith());
+        await work.start({ store, profiles: arriving });
+        (await work.pass(id, "chat_open"))._unsafeUnwrap();
+        // A pass marks a source whose profile is absent, thus the profile must be there.
+        store.profiles.set(id, "completed");
+        work.message(projectId);
+        await fireTimers();
+        while (work.pending(id)) await Promise.sleep(1);
+
+        expect(store.rows.has(`${id}\0trial/a.csv`)).toBe(true);
+        expect(pending(id)).toBe(true);
+    });
+
+    test("the counts of the source hold the file with no other chat open", async () => {
+        const work = await started();
+        const { id, projectId, dir } = folderSource();
+        (await work.pass(id, "chat_open"))._unsafeUnwrap();
+        const before = filesOf(id);
+        writeFileSync(join(dir, "a.csv"), "gene");
+
+        (await work.arrive(id, itemOver(projectId, dir), [{ below: "a.csv", sizeBytes: 4, sha256: sha256("gene") }]))._unsafeUnwrap();
+        while (work.pending(id)) await Promise.sleep(1);
+
+        expect(filesOf(id)).toBe(before + 1);
     });
 });
 
@@ -351,7 +545,7 @@ describe("a throw in the work of a source", () => {
         );
         const { id } = folderSource();
 
-        (await work.pass(id, "add"))._unsafeUnwrap();
+        (await work.pass(id, "refresh"))._unsafeUnwrap();
         await fireTimers();
 
         expect(triggers).toEqual([]);
@@ -400,7 +594,7 @@ describe("the delete of a source", () => {
     test("the cleanup cancels the armed trigger of the source", async () => {
         const work = await started();
         const { id, projectId } = folderSource();
-        (await work.pass(id, "add"))._unsafeUnwrap();
+        (await work.pass(id, "refresh"))._unsafeUnwrap();
         deleteProject(projectId)._unsafeUnwrap();
 
         await work.remove(id);

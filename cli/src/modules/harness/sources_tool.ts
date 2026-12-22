@@ -128,7 +128,8 @@ export function createManageSourcesTool(
         id: "manage_sources",
         description:
             "List or add the Local files of this analysis's project DURING the chat: the folders and the files that each " +
-            "analysis of the project reads, at `/project/{sourceId}/{entry}`. Use `list` to see the items and their entries; " +
+            "analysis of the project reads, at `/project/{sourceId}/{entry}`. The project folder is always one of them, thus its " +
+            "files need no add. Use `list` to see the items and their entries; " +
             "`add` to add a folder or a file that the user named (discover candidates with list_launch_dir first). A relative " +
             "path is relative to the folder of the analysis. Each add asks the user, and shows the real path. A path that goes " +
             "through a link, a hidden path, the home folder, and the folders of Inflexa are refused. This tool cannot remove " +

@@ -1,6 +1,6 @@
 import { randomUUIDv7 } from "bun";
 import { appendFileSync, closeSync, existsSync, openSync, readSync, type BigIntStats } from "node:fs";
-import { chmod, lstat, mkdir, readdir, readlink, rename, rm, rmdir, stat, type FileHandle } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, readlink, realpath, rename, rm, rmdir, stat, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
@@ -82,11 +82,13 @@ export type PassOpts = {
     readonly link: LinkCall;
     readonly protectedFolders: () => Promise<ProtectedFolders>;
     readonly publish: PublishLock;
+    /** True for the record path of a download that arrived while the pass runs. The listing of the pass can be older than the file, thus the pass does not remove it. */
+    readonly arrived: (rel: string) => boolean;
 };
 
 /** The production {@link PassOpts} over the pool of the runtime. */
 export function passOptsOf(pool: Querier, place: { sourcesDir: string; publish: PublishLock }): PassOpts {
-    return { ...place, records: sourceRecordsOf(pool), link: DEFAULT_LINK, protectedFolders: () => readProtectedFolders() };
+    return { arrived: () => false, ...place, records: sourceRecordsOf(pool), link: DEFAULT_LINK, protectedFolders: () => readProtectedFolders() };
 }
 
 /** The progress of a pass, which the source view shows while the pass runs. */
@@ -579,6 +581,9 @@ type PassRun = {
     stagedBytes: number;
 };
 
+/** The part of a pass that the stage of a file uses. */
+type StageRun = Pick<PassRun, "sourceId" | "filesDir" | "stagingDir"> & { readonly opts: Pick<PassOpts, "publish" | "link"> };
+
 /** Set the pending mark before the first change of a record or a staged file. `false`: the source row is gone. */
 function ensureMarked(run: PassRun): Result<boolean, PassError> {
     if (run.marked) return ok(true);
@@ -656,7 +661,7 @@ type PrepareResult = { readonly kind: "prepared"; readonly prepared: PreparedFil
  * links whose post-rename baseline and hash run next.
  */
 async function publishBatch(
-    run: PassRun,
+    run: StageRun,
     prepared: readonly PreparedFile[],
 ): Promise<Result<{ results: { entry: StageEntry; result: StageResult }[]; publishedLinks: Extract<PreparedFile, { kind: "link" }>[] }, PassError>> {
     const results: { entry: StageEntry; result: StageResult }[] = [];
@@ -731,7 +736,7 @@ async function stageInPlace(handle: FileHandle, realPath: string, run: PassRun, 
  * prove that the link is the inode of the descriptor, or copy from the descriptor when a link is impossible. Publishing
  * into `files/` runs for the whole batch under one lock hold in {@link publishBatch}.
  */
-async function prepareNew(handle: FileHandle, realPath: string, run: PassRun, entry: StageEntry): Promise<PrepareResult> {
+async function prepareNew(handle: FileHandle, realPath: string, run: StageRun, entry: StageEntry): Promise<PrepareResult> {
     const before = await handle.stat({ bigint: true });
     const temp = join(run.stagingDir, randomUUIDv7());
     // On win32 the read-only attribute belongs to the file, thus a link carries it, and Windows refuses the remove and the replace of the entry.
@@ -855,12 +860,7 @@ async function applyBatch(run: PassRun, batch: Batch, last: boolean): Promise<Re
         ({ result }) =>
             result.kind === "unreadable" || result.kind === "copy_failed" || result.kind === "blocked" || result.kind === "gone" || result.kind === "link",
     );
-    const clear = [
-        ...replace.filter((entry) => entry.oldHash !== null).map((entry) => entry.rel),
-        ...unproven.map(({ entry }) => entry.rel),
-        ...clearOnly,
-        ...batch.remove.filter((r) => r.hadHash).map((r) => r.path),
-    ];
+    const clear = [...replace.filter((entry) => entry.oldHash !== null).map((entry) => entry.rel), ...unproven.map(({ entry }) => entry.rel), ...clearOnly];
     if (clear.length > 0) {
         const cleared = await records.clearHashes(run.sourceId, clear);
         if (cleared.isErr()) return storeFailed(cleared.error);
@@ -870,13 +870,18 @@ async function applyBatch(run: PassRun, batch: Batch, last: boolean): Promise<Re
         if (entry !== undefined) results.push({ entry: { ...entry, oldHash: null }, result: { kind: "unstable" } });
     }
     if (batch.remove.length > 0) {
-        for (const entry of batch.remove) await removeStaged(run.filesDir, entry.path);
-        const removed = await records.remove(
-            run.sourceId,
-            batch.remove.map((entry) => entry.path),
-        );
+        // The lock holds back the publish of a download. Thus a removed path is not one that a download gave after the listing.
+        const removed = await run.opts.publish(run.sourceId, async (): Promise<Result<number, HarnessDbError>> => {
+            const went = batch.remove.filter((entry) => !run.opts.arrived(entry.path));
+            const hashed = went.filter((entry) => entry.hadHash).map((entry) => entry.path);
+            const cleared = hashed.length === 0 ? ok(undefined) : await records.clearHashes(run.sourceId, hashed);
+            if (cleared.isErr()) return err(cleared.error);
+            for (const entry of went) await removeStaged(run.filesDir, entry.path);
+            const paths = went.map((entry) => entry.path);
+            return paths.length === 0 ? ok(0) : (await records.remove(run.sourceId, paths)).map(() => went.length);
+        });
         if (removed.isErr()) return storeFailed(removed.error);
-        run.report.counts.removed += batch.remove.length;
+        run.report.counts.removed += removed.value;
     }
 
     const prepOutcomes = await Promise.all(
@@ -972,10 +977,13 @@ async function applyBatch(run: PassRun, batch: Batch, last: boolean): Promise<Re
     return ok(again);
 }
 
-/** Make the root of the source, `files/` when it is absent, and an empty `.staging/`. */
-async function prepareRoot(sourcesDir: string, root: string): Promise<Result<{ filesDir: string; stagingDir: string; trashDir: string }, PassError>> {
+/** Make the root of the source, `files/` when it is absent, and an empty `stagingDir`. */
+async function prepareRoot(
+    sourcesDir: string,
+    root: string,
+    stagingDir = join(root, ".staging"),
+): Promise<Result<{ filesDir: string; stagingDir: string; trashDir: string }, PassError>> {
     const filesDir = join(root, "files");
-    const stagingDir = join(root, ".staging");
     const trashDir = join(root, ".trash");
     const posix = process.platform !== "win32";
     try {
@@ -989,7 +997,7 @@ async function prepareRoot(sourcesDir: string, root: string): Promise<Result<{ f
         if (posix) await chmod(filesDir, 0o755);
         // A partial stage of an earlier stop does not stay.
         await rm(stagingDir, { recursive: true, force: true });
-        await mkdir(stagingDir, { mode: 0o700 });
+        await mkdir(stagingDir, { recursive: true, mode: 0o700 });
         return ok({ filesDir, stagingDir, trashDir });
     } catch (cause) {
         return err({ type: "io_failed", op: "prepareRoot", cause });
@@ -1400,7 +1408,7 @@ async function mergeWalk(
             if (record.isErr()) return storeFailed(record.error);
             if (record.value === null || (path !== null && compareBytes(record.value.path, path) >= 0)) return ok(true);
             cursor.advance();
-            if (kept.covers(record.value.path)) keepRecord(record.value);
+            if (kept.covers(record.value.path) || run.opts.arrived(record.value.path)) keepRecord(record.value);
             else batch.remove.push({ path: record.value.path, hadHash: record.value.sha256 !== null });
             const flushed = await flushIfFull();
             if (flushed.isErr() || flushed.value === null) return flushed;
@@ -1496,4 +1504,174 @@ async function mergeWalk(
 async function stagedFile(filesDir: string, rel: string): Promise<BigIntStats | null> {
     const facts = await lstat(join(filesDir, rel), { bigint: true }).catch(() => null);
     return facts?.isFile() === true ? facts : null;
+}
+
+/** A complete file of a download: its path below the folder of its item, its size, and the hash of its transfer. */
+export type ArrivedFile = { readonly below: string; readonly sizeBytes: number; readonly sha256: string };
+
+/**
+ * What the stage of an arrived file did. `left_out`: a rule of the walk leaves the file out of the project, and a new
+ * download changes nothing. `failed`: a later stage can pass.
+ */
+export type ArrivedOutcome = { readonly kind: "staged"; readonly rel: string } | { readonly kind: "left_out" | "failed"; readonly reason: string };
+
+/** What {@link stageArrived} reads and writes beyond SQLite. */
+export type ArrivedOpts = Pick<PassOpts, "sourcesDir" | "link" | "publish"> & { readonly records: Pick<SourceRecords, "write"> };
+
+/** The folder in the root of a source for the temp files of the arrived files. A pass empties `.staging/` at its start, thus they stay out of it. */
+export function arrivedDirOf(sourcesDir: string, sourceId: string): string {
+    return join(sourcesDir, sourceId, ".arrived");
+}
+
+/** Why the walk leaves the file at `rel`, `below` the folder of its item, out of the project, or `null`. */
+function leftOutReason(rel: string, below: string): string | null {
+    const segments = below.split("/");
+    if (segments.some((segment) => segment.startsWith("."))) return "a hidden file or folder is not a file of the project";
+    const noise = segments.slice(0, -1).find((segment) => isIgnoredWalkDir(segment, process.platform));
+    if (noise !== undefined) return `a folder with the name "${noise}" is not read as data of the project`;
+    if (breaksPathRule(rel)) return "the path is too long, or a character of it is not permitted";
+    if (quarantineReason(below) !== undefined) return "a file with this name is a partial or a temporary file";
+    return null;
+}
+
+/** The text of a stage result that staged nothing. */
+function arrivedFailure(result: Exclude<StageResult, { kind: "staged" }>): Extract<ArrivedOutcome, { reason: string }> {
+    switch (result.kind) {
+        case "uncopied":
+            return { kind: "failed", reason: "the file needs a copy, because the disk cannot link it, and the user did not permit a copy for this project" };
+        case "link":
+            return { kind: "left_out", reason: "the path goes through a link" };
+        case "gone":
+            return { kind: "failed", reason: "the file is not there any more" };
+        case "item_removed":
+            return { kind: "failed", reason: "the user removed the folder from the project" };
+        case "blocked":
+            return { kind: "failed", reason: "another file of the project holds the place of the file, or the file is in use" };
+        case "in_place":
+        case "replace":
+        case "unstable":
+            return { kind: "failed", reason: "the file changed during its stage" };
+        case "unreadable":
+        case "copy_failed":
+            return { kind: "failed", reason: "the file could not be staged" };
+        default: {
+            const exhaustive: never = result;
+            throw new Error(`unhandled stage result: ${JSON.stringify(exhaustive)}`);
+        }
+    }
+}
+
+/**
+ * Stage the complete files of a download with no pass: link or copy each one as a pass does, and write its record with
+ * the hash of the transfer and the version tag that the file has after its link. Thus the next pass finds equal tags and
+ * reads no byte. It runs beside a pass of the source: the two share the publish lock, and the caller names the paths to
+ * the pass (`PassOpts.arrived`) before this call. The result has one outcome for each file, in the order of `files`.
+ */
+export async function stageArrived(
+    sourceId: string,
+    item: WalkItem,
+    files: readonly ArrivedFile[],
+    opts: ArrivedOpts,
+): Promise<Result<ArrivedOutcome[], PassError>> {
+    // The mark comes before the first change of a record, as in a pass. It also makes the state row that the view of the project reads.
+    const marked = markProfilePending(sourceId);
+    if (marked.isErr()) return err({ type: "store_failed", cause: marked.error });
+    const gone = (): ArrivedOutcome[] => files.map(() => arrivedFailure({ kind: "item_removed" }));
+    if (marked.value === 0) return ok(gone());
+    const stagingDir = join(arrivedDirOf(opts.sourcesDir, sourceId), randomUUIDv7());
+    const place = await prepareRoot(opts.sourcesDir, join(opts.sourcesDir, sourceId), stagingDir);
+    if (place.isErr()) return err(place.error);
+    const run: StageRun = { sourceId, opts, filesDir: place.value.filesDir, stagingDir };
+    const itemRun: ItemRun = {
+        item,
+        outcome: emptyOutcome(item.id),
+        openRoot: await realpath(item.path).catch(() => item.path),
+        openRel: (rel) => rel.slice(item.entry.length + 1),
+    };
+    try {
+        const outcomes: ArrivedOutcome[] = [];
+        for (let start = 0; start < files.length; start += INDEX_ROOT_FILE_PAGE_PATHS) {
+            const page = files.slice(start, start + INDEX_ROOT_FILE_PAGE_PATHS);
+            const staged = await stageArrivedPage(run, itemRun, page, opts.records);
+            if (staged.isErr()) return err(staged.error);
+            outcomes.push(...staged.value);
+        }
+        return ok(outcomes);
+    } finally {
+        await rm(stagingDir, { recursive: true, force: true });
+    }
+}
+
+async function stageArrivedPage(
+    run: StageRun,
+    item: ItemRun,
+    files: readonly ArrivedFile[],
+    records: Pick<SourceRecords, "write">,
+): Promise<Result<ArrivedOutcome[], PassError>> {
+    const width = new PQueue({ concurrency: COPY_WIDTH });
+    const relOf = (file: ArrivedFile): string => `${item.item.entry}/${file.below}`;
+    const outcomes = new Map<string, ArrivedOutcome>();
+    const given = new Map(files.map((file) => [relOf(file), file]));
+    const settle = (rel: string, result: StageResult): void => {
+        outcomes.set(rel, result.kind === "staged" ? { kind: "staged", rel } : arrivedFailure(result));
+    };
+
+    const prepared: PreparedFile[] = [];
+    await Promise.all(
+        [...given].map(([rel, file]) =>
+            width.add(async () => {
+                const reason = leftOutReason(rel, file.below) ?? ((await holdsOtherCase(run.filesDir, rel)) ? CASE_CLASH_REASON : null);
+                if (reason !== null) {
+                    outcomes.set(rel, { kind: "left_out", reason });
+                    return;
+                }
+                const entry: StageEntry = { rel, oldHash: null, item };
+                const outcome = await openItemFile(entry, ({ handle, realPath }) => prepareNew(handle, realPath, run, entry));
+                if (outcome.kind === "prepared") prepared.push(outcome.prepared);
+                else settle(rel, outcome);
+            }),
+        ),
+    );
+    const published = await publishBatch(run, prepared);
+    if (published.isErr()) return err(published.error);
+    const links = await Promise.all(
+        published.value.publishedLinks.map((link) =>
+            width.add(async () => ({ entry: link.entry, result: await tagPublishedLink(link, given.get(link.entry.rel)) })),
+        ),
+    );
+    const staged: StagedFile[] = [];
+    for (const { entry, result } of [...published.value.results, ...links]) {
+        const file = given.get(entry.rel);
+        const same = result.kind === "staged" && result.file.sha256 === file?.sha256;
+        if (result.kind === "staged" && same) staged.push(result.file);
+        settle(entry.rel, result.kind === "staged" && !same ? { kind: "unstable" } : result);
+    }
+    if (staged.length > 0) {
+        const written = await records.write(run.sourceId, staged);
+        if (written.isErr()) return err({ type: "store_failed", cause: written.error });
+    }
+    return ok(files.map((file) => outcomes.get(relOf(file)) ?? arrivedFailure({ kind: "gone" })));
+}
+
+const CASE_CLASH_REASON = "the project has a file or a folder whose name differs only in the case of its letters";
+
+/**
+ * True when a file system with no regard to case holds the place of `rel` under a name of another case (decision 3). Only a
+ * present place reads the names of its folder.
+ */
+async function holdsOtherCase(filesDir: string, rel: string): Promise<boolean> {
+    if ((await lstat(join(filesDir, rel)).catch(() => null)) === null) return false;
+    const names = await readdir(dirname(join(filesDir, rel))).catch((): string[] => []);
+    return !names.includes(basename(rel));
+}
+
+/** The record of a published link of a download: the tag of the file after its link and rename, and the hash of the transfer. No byte is read. */
+function tagPublishedLink(p: Extract<PreparedFile, { kind: "link" }>, file: ArrivedFile | undefined): Promise<StageResult> {
+    return openItemFile(p.entry, async ({ handle }): Promise<StageResult> => {
+        const facts = await handle.stat({ bigint: true });
+        if (file === undefined || facts.dev !== p.before.dev || facts.ino !== p.before.ino || Number(facts.size) !== file.sizeBytes) {
+            return { kind: "unstable" };
+        }
+        return { kind: "staged", copied: false, file: { path: p.entry.rel, versionTag: versionTag(facts), sizeBytes: file.sizeBytes, sha256: file.sha256 } };
+    });
 }

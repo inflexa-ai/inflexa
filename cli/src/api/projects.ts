@@ -35,3 +35,19 @@ export type ProjectList = ListEnvelope<"projects", ProjectSummary>;
 export type DeleteProjectResponse = {
     deleted: true;
 };
+
+/** The body of `GET` and `PUT /api/v1/projects/:projectId/download-folder`: where the downloads of the project go. */
+export type DownloadFolderView = {
+    path: string;
+    /** True when a person set the folder. False for the default folder, which the first download makes. */
+    set: boolean;
+};
+
+/** The body of `PUT /api/v1/projects/:projectId/download-folder`: the absolute path of an existing folder. */
+export type SetDownloadFolderRequest = { path: string };
+
+/** The body of `GET /api/v1/projects/:projectId/copy-question`: the copy warning that waits for an answer of a person, or `null`. */
+export type CopyQuestion = { copyWarning: string | null };
+
+/** The body of `PUT /api/v1/projects/:projectId/copy-answer`. A yes covers the project folder and the download folder. */
+export type CopyAnswerRequest = { copy: boolean };

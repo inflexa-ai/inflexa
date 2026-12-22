@@ -113,7 +113,12 @@ describe("skillItems", () => {
     test("the skills sit under Custom, Built-in and Not loaded, the newest custom skill first", () => {
         const items = skillItems(list, agents);
 
-        expect(items.map((item) => `${item.categoryLabel ?? ""}/${item.title}`)).toEqual(["Custom/new", "Custom/old", "Built-in/single-cell", "Not loaded//skills/broken"]);
+        expect(items.map((item) => `${item.categoryLabel ?? ""}/${item.title}`)).toEqual([
+            "Custom/new",
+            "Custom/old",
+            "Built-in/single-cell",
+            "Not loaded//skills/broken",
+        ]);
         expect(items[3]?.value).toEqual({ kind: "problem", directory: "/skills/broken", message: "The SKILL.md does not open with YAML frontmatter." });
     });
 

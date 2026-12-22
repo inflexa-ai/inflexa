@@ -91,13 +91,6 @@ export type RunEngineComposition = {
      */
     readonly sandboxEmitters: SwappableSandboxEmitters;
     /**
-     * Absolute reference-store path — the same bytes sandboxes mount at `/mnt/refs`.
-     * Passed unconditionally: the store may be populated mid-session by a reference
-     * download, and the tool re-reads it per call, so a boot-time existence gate here
-     * would freeze the cold-start state for the process lifetime.
-     */
-    readonly refStorePath: string;
-    /**
      * Host path of the farm `inflexa.lock` of each analysis, resolved with the resource of the
      * session. The tool re-reads the file per call, thus a farm that a link extended mid-session
      * answers the next call.
@@ -105,9 +98,8 @@ export type RunEngineComposition = {
     readonly farmLockFile: (resource: ResourceCoordinates) => string;
     /**
      * Host path of the image inventory record at the store root, which the catalog build packs
-     * beside the graph. Passed unconditionally, exactly as {@link RunEngineComposition.refStorePath}
-     * is: the tool re-reads the file per call, so a catalog download that lands mid-session reaches
-     * the next call. A store that carries no record merges nothing, and the inventory then reports
+     * beside the graph. Passed unconditionally: the tool re-reads the file per call, so a catalog
+     * download that lands mid-session reaches the next call. A store that carries no record merges nothing, and the inventory then reports
      * the farm tracks alone.
      */
     readonly imagePackagesFile: string;
@@ -169,7 +161,6 @@ export function buildSandboxStepDeps(comp: RunEngineComposition): CoreWorkflowDe
             workspaceFs: comp.workspaceFs,
             embedding: comp.embedding,
             model: comp.sandbox.model,
-            refStorePath: comp.refStorePath,
             farmLockFile: comp.farmLockFile,
             imagePackagesFile: comp.imagePackagesFile,
             extendAnalysisFarm: comp.extendAnalysisFarm,

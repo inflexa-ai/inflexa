@@ -295,6 +295,7 @@ function recordingSeams(calls: string[]): BootSeams {
                     approvePlan: () => errAsync({ type: "thread_not_found" }),
                     retryRun: () => errAsync({ type: "run_not_found", runId: "" }),
                     // The offline boot profiles no source.
+                    refreshIndexRootFacts: () => okAsync({ kind: "empty" }),
                     triggerIndexRootProfile: () => errAsync({ kind: "launch_failed", cause: new Error("the offline boot profiles no source") }),
                     removeIndexRootProfiles: () => okAsync(undefined),
                     reconcileIndexRootProfiles: () => okAsync([]),

@@ -32,7 +32,6 @@ import {
     getAgentPolicy,
     isExactGrantPolicy,
     isOwnAnalysisOnlyPolicy,
-    isTransferPolicy,
     isWorkspacePathPolicy,
     leavesWorkspace,
 } from "../../cli/agent_policy.ts";
@@ -56,10 +55,6 @@ const MAX_OUTPUT_CHARS = 60_000;
  * hung command hold the turn for just as long. Measuring the gap between output separates the two —
  * a command that is still reporting is still working, however long it takes, and one that has said
  * nothing for two minutes is not coming back.
- *
- * A transfer is the case where even that reading fails, because a captured download is legitimately
- * silent for the whole of one large file. Such a command carries `TransferTrait` and runs under neither
- * bound; its liveness is watched over the arriving bytes instead.
  */
 const DEFAULT_IDLE_TIMEOUT_MS = 120_000;
 
@@ -67,8 +62,7 @@ const DEFAULT_IDLE_TIMEOUT_MS = 120_000;
  * Default absolute ceiling, independent of how chatty the child is.
  *
  * The backstop for the case the idle timer cannot see: a command looping forever while printing.
- * Deliberately far above any real invocation — a large Series transfer is minutes, not tens of
- * minutes — so it never truncates honest work, and the user's own turn abort remains the fast path.
+ * Deliberately far above any real invocation, so it never truncates honest work, and the user's own turn abort remains the fast path.
  */
 const DEFAULT_TIMEOUT_MS = 30 * 60_000;
 
@@ -90,16 +84,6 @@ const KILL_GRACE_MS = 2_000;
 
 const SUBCOMMAND_GRANT_DETAIL = 'Approving "always" lets this inflexa subcommand run again in this analysis without asking each time.';
 const EXACT_GRANT_DETAIL = 'Approving "always" lets this exact command run again in this analysis without asking. A different argument asks again.';
-
-/**
- * What the approval prompt of a transfer command says before the standing-grant sentence.
- *
- * The user consents to a run with no deadline, which the argv line does not show, thus the prompt must
- * say it. It says only that. How the run ends is the downloader's mechanism, and a prompt that recited
- * it would ask the user to hold a number they can act on in no way, and would go stale the day the
- * mechanism changes.
- */
-const TRANSFER_DETAIL = "This command downloads data. It has no time limit. ";
 
 /**
  * What the tool should do with a classified `action` verdict, decided purely from
@@ -245,10 +229,6 @@ export type SubprocessResult = { readonly exitCode: number; readonly stdout: str
 /**
  * The subprocess seam — injectable so tests assert on the composed argv and working directory without
  * spawning a real process.
- *
- * `bounds` rides the call rather than the construction, because the deadlines belong to the COMMAND and
- * not to the tool: a transfer runs unbounded while every other command keeps the tool's own two bounds,
- * and one tool instance serves both.
  */
 export type RunSubprocess = (cmd: readonly string[], cwd: string | undefined, signal: AbortSignal, bounds: SpawnBounds) => Promise<SubprocessResult>;
 
@@ -285,7 +265,7 @@ function truncateOutput(text: string): string {
 /**
  * Render one argv element for the approval prompt. An element carrying
  * whitespace or a quote is wrapped in quotes — an unquoted join would show
- * `geo download my file` for a three-element argv whose one operand is
+ * `project new my file` for a three-element argv whose one operand is
  * "my file", and the user would approve word boundaries that are not the ones
  * spawning. Display-only: the spawn receives the raw array (no shell), so this
  * must be faithful to a reader, not a correct shell escaper; an element carrying
@@ -378,8 +358,7 @@ function collectCapped(
 export type SpawnBounds = {
     /**
      * Absolute ceiling on the run, however chatty the child is. Omitted means no ceiling, and then only
-     * `idleTimeoutMs` and the caller's own signal can end the child — the shape a transfer command runs
-     * under, where the downloader holds the liveness bound instead (see `TransferTrait`).
+     * `idleTimeoutMs` and the caller's own signal can end the child.
      */
     readonly timeoutMs?: number;
     /** Longest the child may produce NO output before it is abandoned. Omitted means only `timeoutMs` bounds it. */
@@ -394,8 +373,7 @@ export type SpawnBounds = {
  * and `idleTimeoutMs` for how long it stays silent (rearmed on every chunk either
  * stream produces — so a command that reports progress runs as long as it needs,
  * while a wedged one still dies promptly). Both are optional, and a `bounds` that
- * gives neither leaves the caller's `signal` as the only stop — which is what a
- * transfer command runs under. The deadlines and the caller's `signal` (chat
+ * gives neither leaves the caller's `signal` as the only stop. The deadlines and the caller's `signal` (chat
  * disconnect / turn abort) are merged — either aborts the child — and `endedBy`
  * reports which one fired (timeout wins a tie: the deadline elapsed either way),
  * so a user cancel is never mislabelled a timeout or a completed run.
@@ -613,7 +591,6 @@ export function createRunInflexaTool(deps: RunInflexaToolDeps = {}): Tool<{ argv
                 analysisTargetOf(c.argv, analysisScopeOf(session.scope).analysisId, analysisIdOf),
             );
             if (decision.kind !== "ask") return undefined;
-            const transfer = isTransferPolicy(c.policy);
             const exact = isExactGrantPolicy(c.policy);
             return {
                 title: "Run inflexa command",
@@ -621,10 +598,7 @@ export function createRunInflexaTool(deps: RunInflexaToolDeps = {}): Tool<{ argv
                 // executes, nothing hidden. Spaced elements render quoted so the word
                 // boundaries the user reads are the word boundaries that spawn.
                 command: ["inflexa", ...c.argv.map(displayArgvElement)].join(" "),
-                // The caveat leads, because it is what this approval buys that the argv line does not
-                // show: consent to a run with no deadline. It states the one condition that ends
-                // such a run, so "no time limit" cannot read as "no way out".
-                detail: `${transfer ? TRANSFER_DETAIL : ""}${exact ? EXACT_GRANT_DETAIL : SUBCOMMAND_GRANT_DETAIL}`,
+                detail: exact ? EXACT_GRANT_DETAIL : SUBCOMMAND_GRANT_DETAIL,
                 // Trade-off accepted here: the standing grant keys on the bare subcommand PATH, not this exact
                 // argv, so an "always" on a benign `inflexa X` also blesses a later, more dangerous flag variant
                 // (`inflexa X --destructive`) of the same subcommand without a fresh prompt. That is tolerable
@@ -647,10 +621,6 @@ export function createRunInflexaTool(deps: RunInflexaToolDeps = {}): Tool<{ argv
 
             // A rejected argv never reaches a process or a prompt — report it and let the model correct itself.
             if (c.kind === "malformed") return ok({ status: "invalid", message: c.message });
-
-            // Read once, and used twice: it decides the bounds the child runs under, and it decides what
-            // the approval says about them. Introspection (`--help`) carries no policy and is never one.
-            const transfer = c.kind === "action" && isTransferPolicy(c.policy);
 
             if (c.kind === "action") {
                 // The registration-declared policy is the floor. The check runs again here, after the approval of
@@ -702,9 +672,7 @@ export function createRunInflexaTool(deps: RunInflexaToolDeps = {}): Tool<{ argv
             // child then inherits this process's directory, and so does a session of a source scope.
             const scope = ctx.session.scope;
             const cwd = scope.kind === "analysis" ? await resolveAnalysisFolder(scope.analysisId) : undefined;
-            // A transfer runs with neither bound: `downloadToFile` ends it when the bytes stop, and a
-            // second deadline out here could only ever cut an honest download short (see `TransferTrait`).
-            const r = await runSubprocess(cmd, cwd, ctx.signal, transfer ? {} : { timeoutMs, idleTimeoutMs });
+            const r = await runSubprocess(cmd, cwd, ctx.signal, { timeoutMs, idleTimeoutMs });
             // truncateOutput re-bounds here because the seam is injectable: the real
             // spawn already caps at source, but the contract must hold for any seam.
             if (r.endedBy === "timeout") return ok({ status: "timed_out", stdout: truncateOutput(r.stdout), stderr: truncateOutput(r.stderr) });

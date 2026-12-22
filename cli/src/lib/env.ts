@@ -683,13 +683,8 @@ export const env = Object.freeze({
     licenseRecordPath: stackDirs.licenseRecordPath,
     guiDir: stackDirs.guiDir,
     /**
-     * The default reference-data store, when the `refs.dir` config key is absent. Read the store through
-     * `resolveRefsDir` (lib/config.ts). The download tool of the harness makes the folder at the first download.
-     */
-    refsDir: join(dataRoot.path, "refs"),
-    /**
      * Host package-store root: `<data root>/package-store`. The ONE location, a CLI-owned path,
-     * the peer of `refsDir`, with no config key and no user override. The store commands make the store
+     * with no config key and no user override. The store commands make the store
      * here and the catalog download installs it here, so the writers and the reader cannot disagree.
      * The harness bind-mounts this root read-only at the sandbox's `/mnt/libs` for every sandbox,
      * because the runtime image bakes no R library and no Python library.
@@ -697,7 +692,7 @@ export const env = Object.freeze({
     packageStoreDir: join(dataRoot.path, "package-store"),
     /**
      * Materialized skills/templates content: `<data root>/content/<contentHash>/{skills,templates}`.
-     * A peer of `refsDir`/`modelDir` — a runtime asset tree, not config — but sourced from the binary's
+     * A peer of `modelDir` — a runtime asset tree, not config — but sourced from the binary's
      * OWN embedded archive rather than a network download (see modules/harness/content.ts). The
      * `<contentHash>` segment (see {@link env.contentHash}) makes a new binary version extract a fresh
      * tree on first run, so updates ride the install. Only ever written/read in a release build; a dev
@@ -1053,12 +1048,6 @@ export const envDoc: Readonly<
         baseVar: dataRootVar,
     },
     guiDir: { kind: "path", label: "Inflexa Pro", description: "the bundle of Inflexa Pro that the server serves at /gui/", baseVar: dataRootVar },
-    refsDir: {
-        kind: "path",
-        label: "references",
-        description: "the default reference store, mounted read-only in sandboxes at /mnt/refs. The `refs.dir` config key moves it",
-        baseVar: dataRootVar,
-    },
     packageStoreDir: {
         kind: "path",
         label: "package store",

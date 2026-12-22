@@ -75,8 +75,7 @@ describe("agent_policy — a subcommand sees the options its ancestors parsed", 
 
     test("an ancestor option the subcommand does not declare is NOT injected into its handler", async () => {
         // The contract is "the flag this command offers reaches its handler", not "every ancestor flag is
-        // visible everywhere" — a command that deliberately declines an option (`geo download` and
-        // `--project`) must not be handed one anyway.
+        // visible everywhere" — a command that deliberately declines an option must not be handed one anyway.
         let seen: Record<string, unknown> = {};
         await tree((o) => (seen = o)).parseAsync(["go", "--project", "acme"], { from: "user" });
         expect(seen).not.toHaveProperty("project");

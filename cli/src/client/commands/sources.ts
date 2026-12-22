@@ -28,7 +28,7 @@ function failClient(e: ClientError): never {
 }
 
 /** The project of a command: `--project` by id or by name, else the project of the folder of the command. */
-async function commandProject(ref: string | undefined, opts: ClientOpts): Promise<{ id: string; name: string }> {
+export async function commandProject(ref: string | undefined, opts: ClientOpts): Promise<{ id: string; name: string }> {
     if (ref !== undefined) return (await fetchProject(ref, opts)).match((project) => project, failClient);
     return (await fetchProjectOfFolder(process.cwd(), opts)).match(
         (project) => project,

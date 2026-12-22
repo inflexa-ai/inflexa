@@ -1,6 +1,5 @@
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname } from "node:path";
 import { Result, ok, err } from "neverthrow";
 import { z } from "zod";
 
@@ -173,12 +172,10 @@ const configSchema = z.object({
         })
         .optional()
         .catch(undefined),
-    // The reference store. `dir` moves the store, for example to an external drive, and it is an absolute path or a
-    // `~/` path (see resolveRefsDir). `autoApproveHosts` adds hosts to the default auto-approve list of the harness
-    // download tool. Per-field `.catch(undefined)`, as the embedding block: a malformed field degrades to unset alone.
-    refs: z
+    // The downloads of the agents. `autoApproveHosts` adds hosts to the known hosts of the harness, which a download asks
+    // nothing for. A malformed field degrades to unset.
+    downloads: z
         .object({
-            dir: z.string().min(1).optional().catch(undefined),
             autoApproveHosts: z.array(z.string().min(1)).optional().catch(undefined),
         })
         .optional()
@@ -706,22 +703,6 @@ export function resolveConnectionMode(): "cliproxy" | "direct" {
     const parsed = modelsConfigSchema.safeParse(raw);
     if (!parsed.success) return "cliproxy";
     return parsed.data.connection?.mode ?? "cliproxy";
-}
-
-/** The `refs.dir` config value is a relative path that does not start with `~/`. */
-export type RefsDirError = { type: "refs_dir_relative"; value: string };
-
-/**
- * The host path of the reference store: the `refs.dir` config value, or `env.refsDir` when it is absent. A `~/`
- * value expands to the home folder. Each other relative value is an error, because a path relative to the folder of
- * the server has no meaning for the user. The resolver makes no directory: the download tool of the harness makes it
- * at the first download.
- */
-export function resolveRefsDir(config: Config = readConfig()): Result<string, RefsDirError> {
-    const dir = config.refs?.dir;
-    if (dir === undefined) return ok(env.refsDir);
-    if (dir.startsWith("~/")) return ok(join(homedir(), dir.slice(2)));
-    return isAbsolute(dir) ? ok(dir) : err({ type: "refs_dir_relative", value: dir });
 }
 
 // resolvePostgresConfig runs on nearly every boot path and is called repeatedly within one; latch so the

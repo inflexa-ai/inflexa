@@ -10,8 +10,8 @@ import { classifyInflexaArgv } from "../inflexa_classify.ts";
 describe("classifyInflexaArgv — introspection", () => {
     test.each([
         ["root --help", ["--help"]],
-        ["subgroup --help", ["geo", "--help"]],
-        ["leaf --help", ["geo", "download", "--help"]],
+        ["subgroup --help", ["project", "--help"]],
+        ["leaf --help", ["project", "new", "--help"]],
         ["--version", ["--version"]],
     ])("%s classifies as introspection", async (_label, argv) => {
         const result = await classifyInflexaArgv(argv);
@@ -19,49 +19,49 @@ describe("classifyInflexaArgv — introspection", () => {
     });
 
     test("a bare parent group (no action, prints its own help) is introspection", async () => {
-        const result = await classifyInflexaArgv(["geo"]);
+        const result = await classifyInflexaArgv(["project"]);
         expect(result.kind).toBe("introspection");
     });
 });
 
 describe("classifyInflexaArgv — action", () => {
     test("a real leaf command resolves to its argv + path + grantKey + policy + setOptions", async () => {
-        const argv = ["geo", "download", "GSE12345", "--max-size", "64GB"];
+        const argv = ["project", "new", "GSE12345", "--description", "64GB"];
         const result = await classifyInflexaArgv(argv);
         expect(result).toEqual({
             kind: "action",
             argv,
-            path: ["inflexa", "geo", "download"],
-            grantKey: "inflexa geo download",
-            policy: { kind: "approval", transfer: true },
-            // `--max-size` is explicitly set; the positional accession contributes nothing.
-            setOptions: ["maxSize"],
+            path: ["inflexa", "project", "new"],
+            grantKey: "inflexa project new",
+            policy: { kind: "approval" },
+            // `--description` is explicitly set; the positional accession contributes nothing.
+            setOptions: ["description"],
             operands: ["GSE12345"],
         });
     });
 
     test("a post-`--` `--help` is an operand, so the argv is an action, NOT introspection", async () => {
-        const argv = ["geo", "download", "--", "--help"];
+        const argv = ["project", "new", "--", "--help"];
         const result = await classifyInflexaArgv(argv);
         // The injection defense: `--help` after `--` never reaches the help path; it hits the action.
         // The post-`--` `--help` is an operand, never the option, so setOptions stays empty.
         expect(result).toEqual({
             kind: "action",
             argv,
-            path: ["inflexa", "geo", "download"],
-            grantKey: "inflexa geo download",
-            policy: { kind: "approval", transfer: true },
+            path: ["inflexa", "project", "new"],
+            grantKey: "inflexa project new",
+            policy: { kind: "approval" },
             setOptions: [],
             operands: ["--help"],
         });
     });
 
     test("different arguments of the same command collapse to one grantKey", async () => {
-        const first = await classifyInflexaArgv(["geo", "download", "GSE12345"]);
-        const second = await classifyInflexaArgv(["geo", "download", "GSE67890"]);
+        const first = await classifyInflexaArgv(["project", "new", "GSE12345"]);
+        const second = await classifyInflexaArgv(["project", "new", "GSE67890"]);
         if (first.kind !== "action" || second.kind !== "action") throw new Error("expected actions");
         expect(first.grantKey).toBe(second.grantKey);
-        expect(second.grantKey).toBe("inflexa geo download");
+        expect(second.grantKey).toBe("inflexa project new");
     });
 
     test("bare `inflexa` (empty argv) is the root action, keyed on the root name alone, carrying the root's blocked policy", async () => {
@@ -93,30 +93,30 @@ describe("classifyInflexaArgv — malformed", () => {
     });
 
     test("an unknown option is malformed", async () => {
-        const result = await classifyInflexaArgv(["geo", "--nope"]);
+        const result = await classifyInflexaArgv(["project", "--nope"]);
         expect(result.kind).toBe("malformed");
     });
 
     // The root carries a default `.action()`, which disables commander's implicit `help` command. The registered
     // `help [topic]` command takes its place, thus `help <command>` is an action of its own.
     test("`help <command>` is the registered help command", async () => {
-        const result = await classifyInflexaArgv(["help", "geo"]);
+        const result = await classifyInflexaArgv(["help", "project"]);
         expect(result).toMatchObject({ kind: "action", grantKey: "inflexa help", policy: { kind: "auto" } });
     });
 });
 
 describe("classifyInflexaArgv — defensive tokenization", () => {
     test("a single packed command string is split quote-awarely, and the verdict carries the tokenized argv", async () => {
-        const result = await classifyInflexaArgv(["geo download GSE12345 --max-size 64GB"]);
+        const result = await classifyInflexaArgv(["project new GSE12345 --description 64GB"]);
         // The verdict's argv IS the tokenized form — the single normalization a
         // caller may spawn; re-deriving it from the input would diverge.
         expect(result).toEqual({
             kind: "action",
-            argv: ["geo", "download", "GSE12345", "--max-size", "64GB"],
-            path: ["inflexa", "geo", "download"],
-            grantKey: "inflexa geo download",
-            policy: { kind: "approval", transfer: true },
-            setOptions: ["maxSize"],
+            argv: ["project", "new", "GSE12345", "--description", "64GB"],
+            path: ["inflexa", "project", "new"],
+            grantKey: "inflexa project new",
+            policy: { kind: "approval" },
+            setOptions: ["description"],
             operands: ["GSE12345"],
         });
     });
@@ -142,9 +142,9 @@ describe("classifyInflexaArgv — policy + setOptions", () => {
     });
 
     test("an approval command's verdict carries the approval policy", async () => {
-        const result = await classifyInflexaArgv(["geo", "download", "GSE12345"]);
+        const result = await classifyInflexaArgv(["project", "new", "GSE12345"]);
         if (result.kind !== "action") throw new Error("expected action");
-        expect(result.policy).toEqual({ kind: "approval", transfer: true });
+        expect(result.policy).toEqual({ kind: "approval" });
     });
 
     test("an auto command's verdict carries the auto policy and its safeFlags", async () => {
@@ -182,8 +182,8 @@ describe("classifyInflexaArgv — policy + setOptions", () => {
     });
 
     test("post-`--` operands contribute nothing to setOptions", async () => {
-        // Everything after `--` is an operand (the accession here), never parsed as the `--max-size` option.
-        const result = await classifyInflexaArgv(["geo", "download", "--", "--max-size"]);
+        // Everything after `--` is an operand (the accession here), never parsed as the `--description` option.
+        const result = await classifyInflexaArgv(["project", "new", "--", "--description"]);
         if (result.kind !== "action") throw new Error("expected action");
         expect(result.setOptions).toEqual([]);
     });

@@ -142,31 +142,17 @@ describe("run_inflexa — execute", () => {
         const ask = recordingAsk();
         const tool = makeTool(sub.fn);
 
-        const result = (await runCall(tool, { argv: ["geo", "download", "GSE12345"] }, ask.fn))._unsafeUnwrap();
+        const result = (await runCall(tool, { argv: ["project", "new", "GSE12345"] }, ask.fn))._unsafeUnwrap();
 
         expect(ask.calls.length).toBe(1);
         // The displayed command is the EXACT argv; the grant keys on the bare subcommand path.
-        expect(ask.calls[0]?.command).toBe("inflexa geo download GSE12345");
-        expect(ask.calls[0]?.grantKey).toBe("inflexa geo download");
+        expect(ask.calls[0]?.command).toBe("inflexa project new GSE12345");
+        expect(ask.calls[0]?.grantKey).toBe("inflexa project new");
         expect(sub.calls.length).toBe(1);
         expect(result.status).toBe("ran");
     });
 
-    test("a transfer command runs under neither bound, and its approval states that", async () => {
-        const sub = recordingSubprocess();
-        const ask = recordingAsk();
-        const tool = makeTool(sub.fn);
-
-        await awaitOk(runCall(tool, { argv: ["geo", "download", "GSE12345"] }, ask.fn));
-
-        // Neither key is present: a download outlives any ceiling worth setting, and it is silent for the
-        // whole of one large file, so either bound could only ever cut an honest transfer short.
-        expect(sub.bounds[0]).toEqual({});
-        // What the user consents to that the argv line cannot show, and nothing about the mechanism.
-        expect(ask.calls[0]?.detail).toContain("no time limit");
-    });
-
-    test("a command that is not a transfer keeps both of the tool's bounds and says nothing about them", async () => {
+    test("a command runs under both bounds of the tool", async () => {
         const sub = recordingSubprocess();
         const ask = recordingAsk();
         const tool = makeTool(sub.fn);
@@ -175,7 +161,6 @@ describe("run_inflexa — execute", () => {
 
         expect(sub.bounds[0]?.timeoutMs).toBeGreaterThan(0);
         expect(sub.bounds[0]?.idleTimeoutMs).toBeGreaterThan(0);
-        expect(ask.calls[0]?.detail).not.toContain("no time limit");
     });
 
     test("a packed single-string argv displays and spawns the SAME tokenized argv", async () => {
@@ -183,12 +168,12 @@ describe("run_inflexa — execute", () => {
         const ask = recordingAsk();
         const tool = makeTool(sub.fn);
 
-        const result = (await runCall(tool, { argv: ["geo download GSE12345"] }, ask.fn))._unsafeUnwrap();
+        const result = (await runCall(tool, { argv: ["project new GSE12345"] }, ask.fn))._unsafeUnwrap();
 
         // The classifier's verdict argv is the single normalization source: what the
         // user approves is what spawns — never the still-packed input element.
-        expect(ask.calls[0]?.command).toBe("inflexa geo download GSE12345");
-        expect(sub.calls[0]).toEqual(["/bin/bun", "/app/src/index.ts", "geo", "download", "GSE12345"]);
+        expect(ask.calls[0]?.command).toBe("inflexa project new GSE12345");
+        expect(sub.calls[0]).toEqual(["/bin/bun", "/app/src/index.ts", "project", "new", "GSE12345"]);
         expect(result.status).toBe("ran");
     });
 
@@ -197,11 +182,11 @@ describe("run_inflexa — execute", () => {
         const ask = recordingAsk();
         const tool = makeTool(sub.fn);
 
-        const result = (await runCall(tool, { argv: ["geo", "download", "my file"] }, ask.fn))._unsafeUnwrap();
+        const result = (await runCall(tool, { argv: ["project", "new", "my file"] }, ask.fn))._unsafeUnwrap();
 
         // Quoted for reading: the word boundaries the user approves are the ones that spawn.
-        expect(ask.calls[0]?.command).toBe('inflexa geo download "my file"');
-        expect(sub.calls[0]).toEqual(["/bin/bun", "/app/src/index.ts", "geo", "download", "my file"]);
+        expect(ask.calls[0]?.command).toBe('inflexa project new "my file"');
+        expect(sub.calls[0]).toEqual(["/bin/bun", "/app/src/index.ts", "project", "new", "my file"]);
         expect(result.status).toBe("ran");
     });
 
@@ -210,7 +195,7 @@ describe("run_inflexa — execute", () => {
         const reject = (_request: AskRequest): Promise<void> => Promise.reject(new DeniedError("no"));
         const tool = makeTool(sub.fn);
 
-        await expect(runCall(tool, { argv: ["geo", "download", "GSE12345"] }, reject)).rejects.toBeInstanceOf(DeniedError);
+        await expect(runCall(tool, { argv: ["project", "new", "GSE12345"] }, reject)).rejects.toBeInstanceOf(DeniedError);
         expect(sub.calls.length).toBe(0);
     });
 
@@ -232,7 +217,7 @@ describe("run_inflexa — execute", () => {
         const sub = recordingSubprocess();
         const tool = makeTool(sub.fn);
 
-        await expect(runCall(tool, { argv: ["geo", "download", "GSE12345"] })).rejects.toBeInstanceOf(DeniedError);
+        await expect(runCall(tool, { argv: ["project", "new", "GSE12345"] })).rejects.toBeInstanceOf(DeniedError);
         expect(sub.calls.length).toBe(0);
     });
 
@@ -424,10 +409,10 @@ describe("run_inflexa — the described surface tracks the registry", () => {
         expect(free).toBeGreaterThan(-1);
         expect(gated).toBeGreaterThan(free);
         expect(blocked).toBeGreaterThan(gated);
-        // `mcp ls` only reads the config; `geo download` fetches and writes. The agent
+        // `mcp ls` only reads the config; `project new` fetches and writes. The agent
         // reporting a dataset as unobtainable is exactly the failure this prevents.
         expect(description.slice(free, gated)).toContain("`mcp ls`");
-        expect(description.slice(gated, blocked)).toContain("`geo download`");
+        expect(description.slice(gated, blocked)).toContain("`project new`");
     });
 });
 
@@ -457,7 +442,7 @@ describe("decideAction — policy cascade", () => {
     });
 
     test("an approval policy always asks", () => {
-        expect(decideAction({ kind: "approval" }, "inflexa geo download", ["maxSize"])).toEqual({ kind: "ask" });
+        expect(decideAction({ kind: "approval" }, "inflexa project new", ["description"])).toEqual({ kind: "ask" });
     });
 });
 
@@ -734,7 +719,7 @@ describe("run_inflexa — the child's working directory", () => {
         const tool = toolWithFolder(sub.fn, { "an-abc": "/data/study-a", "an-other": "/data/study-b" });
 
         // The argv names a different analysis; the spawn directory must still be the session's.
-        await awaitOk(runCall(tool, { argv: ["geo", "download", "GSE12345", "--analysis", "an-other"] }, recordingAsk().fn, "an-abc"));
+        await awaitOk(runCall(tool, { argv: ["project", "new", "GSE12345", "--analysis", "an-other"] }, recordingAsk().fn, "an-abc"));
 
         expect(sub.cwds[0]).toBe("/data/study-a");
     });
@@ -803,7 +788,7 @@ describe("run_inflexa — describeCall", () => {
         // The joint property of the two surfaces. Asserting each against its own
         // hardcoded string would stay green if one surface changed its encoder or
         // read a different argv, thus this compares them against each other.
-        const argv = ["geo", "download", "my file"];
+        const argv = ["project", "new", "my file"];
         const sub = recordingSubprocess();
         const ask = recordingAsk();
         const tool = makeTool(sub.fn);

@@ -71,6 +71,7 @@ import { startPendingFlushChild } from "../../modules/libs/store.ts";
 import { lockProjectOfAnalysis } from "../../modules/project/project.ts";
 import type { ServerBoot } from "../boot.ts";
 import { listLiveTurns, type LiveTurn } from "../durable_work.ts";
+import { sourceWork } from "../source_queue.ts";
 import {
     apiError,
     DEFAULT_SSE_OPTS,
@@ -132,6 +133,8 @@ export type ConversationRouteOpts<P = Pool> = {
     readonly liveTurns: (pool: P, threadIds: readonly string[]) => ResultAsync<LiveTurn[], unknown>;
     /** One chat turn. Real: `runChatTurn` of `modules/harness/turn.ts`. */
     readonly runTurn: (args: RunChatTurnArgs) => Promise<TurnOutcome>;
+    /** A message of a person reached a thread of the project: its source can start its profile. Real: `message` of the queues of the sources. */
+    readonly messageSent: (projectId: string) => void;
     /** The model connection, for the remedy of a failed turn. Real: `resolveModelConnection`. */
     readonly connection: () => RemedyConnection;
     /** The credential state of the proxy after a failed `cliproxy` turn. Real: `readCredentialVerdict`. */
@@ -144,7 +147,7 @@ export type ConversationRouteOpts<P = Pool> = {
 };
 
 /** The members of {@link ConversationRouteOpts} that read no pool. */
-type TurnOpts = Pick<ConversationRouteOpts, "runTurn" | "connection" | "readCredentialVerdict" | "flushPendingAdds" | "sse">;
+type TurnOpts = Pick<ConversationRouteOpts, "runTurn" | "messageSent" | "connection" | "readCredentialVerdict" | "flushPendingAdds" | "sse">;
 
 /** The production {@link ConversationRouteOpts}. */
 export const DEFAULT_CONVERSATION_ROUTE_OPTS: ConversationRouteOpts = {
@@ -154,6 +157,7 @@ export const DEFAULT_CONVERSATION_ROUTE_OPTS: ConversationRouteOpts = {
     activeTurnId,
     liveTurns: listLiveTurns,
     runTurn: (args) => runChatTurn(args),
+    messageSent: (projectId) => sourceWork.message(projectId),
     connection: resolveModelConnection,
     readCredentialVerdict,
     flushPendingAdds: () => void startPendingFlushChild(),
@@ -642,10 +646,12 @@ async function openChatTurn<R extends Pick<ConversationRuntime, "chatTurns">>(
     if (typeof early !== "string") {
         releaseOpening();
         if (early.kind !== "queued") return refusalOf(c, early);
+        opts.messageSent(projectId);
         noteAnalysisActivity(analysisId, Date.now());
         return c.json<SendMessageResponse>({ messageId: body.messageId, turnId: early.turnId, disposition: "queued" }, 202);
     }
     const turnId = early;
+    opts.messageSent(projectId);
     // A refused turn ran nothing, thus it is no activity.
     noteAnalysisActivity(analysisId, Date.now());
     void settled.then((outcome) => closeTurn(turnId, analysisId, outcome, opts));

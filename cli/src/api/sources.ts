@@ -143,6 +143,8 @@ export type ItemView = {
     /** The canonical real path of the folder or the file. */
     path: string;
     isDir: boolean;
+    /** True for the project folder, which no person adds and no remove takes. */
+    standing: boolean;
     state: ItemStateView;
 };
 
