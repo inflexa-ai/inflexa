@@ -76,7 +76,7 @@ type GradedTrial = Extract<TrialResult, { kind: "graded" }>;
  */
 function trialRecord(result: TrialResult):
     | Extract<TrialResult, { kind: "error" }>
-    | (Pick<GradedTrial, "kind" | "pass" | "detail" | "finishReason" | "capped" | "usage"> & {
+    | (Pick<GradedTrial, "kind" | "pass" | "detail" | "finishReason" | "capped" | "usage" | "durationMs" | "answerChars"> & {
           readonly tools: readonly string[];
           readonly failedCalls?: readonly { readonly tool: string; readonly error: string }[];
       }) {
@@ -89,6 +89,8 @@ function trialRecord(result: TrialResult):
         finishReason: result.finishReason,
         capped: result.capped,
         usage: result.usage,
+        durationMs: result.durationMs,
+        answerChars: result.answerChars,
         tools: result.calls.map((call) => `${nameOf(call)}${call.ok === false ? "!" : ""}`),
         ...(failed.length === 0 ? {} : { failedCalls: failed }),
     };

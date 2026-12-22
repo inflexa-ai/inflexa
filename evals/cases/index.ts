@@ -4,6 +4,7 @@ import { cliHostToolCases } from "./cli-host-tools.js";
 import { conversationCases } from "./conversation.js";
 import { domainCases } from "./domain.js";
 import { drugCases } from "./drug.js";
+import { fileNoteCases } from "./file-notes.js";
 import { mdvCases } from "./mdv.js";
 import { plannerCases } from "./planner.js";
 import { projectFileCases } from "./project-files.js";
@@ -28,4 +29,5 @@ export const allCases: readonly EvalCase[] = [
     ...domainCases,
     ...drugCases,
     ...mdvCases,
+    ...fileNoteCases,
 ];

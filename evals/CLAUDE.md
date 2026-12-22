@@ -41,6 +41,11 @@ it.
   task does not run. The history of the case is the transcript of the task, and
   only the summary request runs. Use it when the scripted exec cannot give a
   result that the agent trusts.
+- A profiler case can read `orientation`, the text that a planner gets from the
+  accepted profile. Grade it with `orients`, not the words of the submission.
+- A sandbox case with `describe` runs only the request that describes the output
+  files of a step. The files of the setup are the outputs, and the history is the
+  transcript of the task. Grade the result with `describes`.
 - A conversation case with `observe` runs one pass of the observation log on
   the history of the case, with the model of the run as the observer, and not
   the turn. The reply of the trial is the new log. Run these cases with the
@@ -107,10 +112,10 @@ partial report. A partial report is not a baseline.
 
 A report is a JSON file, and it holds only what a reader of a commit needs. For
 each trial, it holds the grade with the reason of the grader, the token usage,
-and the names of the calls in `tools`. A name ends with `!` when its call gave an
-error result, and `failedCalls` gives the start of that error. A report holds no
-input, no return value, and no reply text. The prompt digest of a report
-identifies the prompt variant that ran.
+the time, the size of the answer, and the names of the calls in `tools`. A name
+ends with `!` when its call gave an error result, and `failedCalls` gives the
+start of that error. A report holds no input, no return value, and no reply
+text. The prompt digest of a report identifies the prompt variant that ran.
 
 A run writes the full record of each failed trial to a local file beside its
 report, with the ending `.failed.json`. The record holds the calls with their

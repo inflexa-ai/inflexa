@@ -139,6 +139,7 @@ describe("buildReport", () => {
             ],
             asks: [],
             text: "the reply",
+            durationMs: 1200,
             finishReason: "stop",
             stepFinishes: ["tool-calls", "stop"],
             capped: false,
@@ -155,6 +156,7 @@ describe("buildReport", () => {
             detail: pass ? "ok" : "no export",
             finishReason: "stop",
             capped: false,
+            durationMs: 1200,
             tools: ["read_table", "grep!", "skill_read(enrichment/SKILL.md)"],
             failedCalls: [{ tool: "grep", error: "e".repeat(300) }],
         });
@@ -195,6 +197,7 @@ describe("partialReport", () => {
             calls: [{ step: 1, tool: "read_table", input: { path: "a.csv" }, refused: false, ok: true, value: { rows: ["VALUE"] } }],
             asks: [],
             text: "the reply",
+            durationMs: 1200,
             finishReason: "stop",
             stepFinishes: ["stop"],
             capped: false,
