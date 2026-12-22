@@ -73,29 +73,33 @@ An unresolvable or non-writable workspace root MUST stop the command before the 
 - **THEN** it exits with a message that names the process that holds the analysis or the runtime
 - **AND** it staged nothing, persisted no plan, and launched no workflow
 
-### Requirement: Trigger semantics match the harness's own plan-execution flow
+### Requirement: The command launches through the shared launch of the harness
 
-The launch MUST obey the same sequence that the harness's `executePlan` tool does. It MUST use the harness's exported state functions and its run launcher.
+The command MUST start the run through `launchPlanRun` of the runtime. This is the launch that the `execute_analysis` tool and the approval of a plan use. The command MUST NOT write the row of a run, authorize a run, or start a workflow itself.
 
-The sequence has these steps:
+The session of the launch is the local person, with no thread. The label of its provenance names the command.
 
-1. Look for an active run of the same plan, to dedup against it. The partial-unique index is the race backstop, and a dedup collision resolves to the winner's run.
-2. Reserve the run row, before the authorization.
-3. Authorize through the local run authorizer.
-4. Build the workflow input from the plan. This is the per-step plan-step data, plus the agent, resource, and timeout maps, plus the plan summary from the title or the narrative. The harness composes each step's seed at dispatch, so the cli passes the step data and never a rendered prompt.
-5. Launch, with the workflow id equal to the run id.
-
-If the authorization or the launch fails, the command MUST mark the reserved row failed. It MUST also revoke the authorization when it issued one. Thus a retry can run again.
+The launch links the packages of the plan before it authorizes. The command MUST show each refusal of the launch as an actionable text. A refusal of a package names the package and the remedy command. A launch that starts nothing MUST leave no row of a run, thus the person can run the command again.
 
 #### Scenario: Active run dedups instead of double-launching
 
 - **WHEN** a launch is requested while a run for the same analysis and plan id is active
-- **THEN** the command reports the existing run (id and status) and does not authorize or launch a second workflow
+- **THEN** the command names the active run and waits for it, and it does not start a second workflow
 
 #### Scenario: Launch failure releases the dedup slot
 
-- **WHEN** the workflow dispatch fails after the run row was reserved
-- **THEN** the row is marked failed and a subsequent invocation can launch fresh
+- **WHEN** the start of the workflow fails
+- **THEN** no row of the run exists, and a subsequent invocation can launch fresh
+
+#### Scenario: A plan names a package that the pool does not hold
+
+- **WHEN** a step of the plan names a package that the pool does not hold
+- **THEN** the command exits non-zero with the package and its `inflexa store add` remedy, and no run exists
+
+#### Scenario: A plan names an agent that is not available
+
+- **WHEN** a step of the plan names an agent that the catalog does not hold
+- **THEN** the command exits non-zero with the step and the agent, and no run exists
 
 ### Requirement: The command blocks to a terminal state with live progress
 

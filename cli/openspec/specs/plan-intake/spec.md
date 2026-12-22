@@ -10,20 +10,17 @@ The protocol **replay** surface: loads an analysis plan from a user-supplied JSO
 Plan intake — loading an analysis plan from a user-supplied JSON file — SHALL be the
 protocol **replay** surface: the conversation-agent planner is the primary plan
 author, and hand-authoring a plan file is a supported dev workflow, not the product
-path. The intake module and the cli-side replicated trigger flow it feeds SHALL each
-carry a comment block stating this standing contract and its remaining evolution:
-the replicated trigger's internals are absorbed by the daemon's trigger endpoint
-(#33 M2, so chat-executed and file-replayed plans exercise one flow — no harness
-extraction is needed for that), and a deliberate `plan export` command (the inverse
+path. The intake module SHALL carry a comment block stating this standing contract and
+its remaining evolution: a deliberate `plan export` command (the inverse
 of intake, with canonical serialization and source-plan lineage) is a named follow-up
 change. Validation and persistence gates are unchanged: intake validates exactly as
-the harness's own trigger does and persists through the harness state layer under the
+the harness's own launch does and persists through the harness state layer under the
 deterministic content-derived id.
 
 #### Scenario: The standing contract is marked in code
 
-- **WHEN** the plan-intake module and the run trigger flow are inspected
-- **THEN** each carries a comment block naming intake as the replay surface, the planner as the primary author, #33 M2 as what absorbs the trigger replica, and `plan export` as the named follow-up
+- **WHEN** the plan-intake module is inspected
+- **THEN** it carries a comment block naming intake as the replay surface, the planner as the primary author, and `plan export` as the named follow-up
 
 #### Scenario: Replay of an unchanged protocol is idempotent
 

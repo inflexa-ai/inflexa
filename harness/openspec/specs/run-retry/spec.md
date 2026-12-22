@@ -46,6 +46,12 @@ A versioned migration MUST add a nullable `retried_from_run_id TEXT REFERENCES c
 - **AND** the result is `ok({ runId: "r-2", retriedFromRunId: "r-1", planId: "pln-0000000a" })`
 - **AND** no synthetic chat message is appended to `t1`
 
+#### Scenario: A person archives the thread during the authorization of a retry
+
+- **GIVEN** a retry whose thread is live at the start of the request
+- **WHEN** a person archives the thread before the run commits
+- **THEN** a retry that named the thread gives `thread_not_found` and starts nothing, and a retry that named no thread starts with `threadId: null`
+
 #### Scenario: Retrying a run without explicit threadId never subscribes another user's private thread
 
 - **GIVEN** a failed run `r-1` originally launched from user `u-1`'s thread `t-1`
@@ -58,7 +64,7 @@ A versioned migration MUST add a nullable `retried_from_run_id TEXT REFERENCES c
 - **GIVEN** a `RunAuthorizer` that refuses authorization
 - **WHEN** a person calls `retryRun` on a failed run `r-1`
 - **THEN** `retryRun` returns `not_authorized` (or `suspended`)
-- **AND** the reserved run row is marked `failed` so the active-plan slot is not leaked
+- **AND** no run row and no workflow exist, and the plan is free
 
 #### Scenario: Existing active run returns plan_already_running refusal
 
@@ -66,88 +72,6 @@ A versioned migration MUST add a nullable `retried_from_run_id TEXT REFERENCES c
 - **WHEN** a person calls `retryRun` on `r-1`
 - **THEN** the result is `err({ type: "plan_already_running", planId: "pln-0000000a", activeRunId: "r-active" })`
 - **AND** no third run row is inserted
-
-### Requirement: A retry attempt has one run
-
-A direct retry MUST require an `attemptId` UUID. At the launch boundary, the Harness MUST durably bind it to one run. A matching replay MUST recover that run after launch, including after the run ends. Dispatch recovery MUST use the same reservation and MUST NOT start another workflow for the attempt.
-
-#### Scenario: An accepted response is lost
-
-- **GIVEN** a retry attempt launched a run and the caller lost the response
-- **WHEN** the caller repeats the request after that run reaches a terminal state
-- **THEN** the result gives the original `runId`, `retriedFromRunId`, and `planId`
-- **AND** the attempt produces one run and one billable launch
-
-#### Scenario: Concurrent requests use the same reservation
-
-- **WHEN** requests for the same attempt overlap
-- **THEN** the requests use one run reservation
-- **AND** a request while the first dispatch is in progress returns `retry_attempt_pending`
-- **AND** a matching replay after acceptance returns that run
-
-#### Scenario: Dispatch is interrupted after reservation
-
-- **GIVEN** a retry attempt reserved a run and its host stopped before the workflow started
-- **WHEN** the caller repeats the request inside the repair grace
-- **THEN** it gets `retry_attempt_pending`
-- **WHEN** the caller repeats the request after the repair grace
-- **THEN** the repeated request starts the workflow of the reserved run
-- **AND** if the workflow had already started before the host stopped, each replay returns that run without another launch
-
-#### Scenario: A replay follows an authorization refusal
-
-- **GIVEN** the authorization of a reserved attempt was refused, and its run failed
-- **WHEN** the caller repeats the request
-- **THEN** the Harness authorizes the current request again and starts the reserved run, or gives the new refusal
-- **AND** the attempt still has one run
-
-#### Scenario: The start of a retry is ambiguous
-
-- **GIVEN** the launcher of a reserved attempt failed, and the workflow can exist
-- **THEN** the request gets `retry_attempt_pending`, and the run and its mandate stay
-- **WHEN** the caller repeats the request after the repair grace and no workflow exists
-- **THEN** the repeated request starts the workflow of the reserved run
-
-#### Scenario: A late dispatcher cannot fail a reopened run
-
-- **GIVEN** a replay reopened a reserved run after the repair grace
-- **WHEN** the first dispatcher of the attempt gets an authorization refusal later
-- **THEN** the run stays `running`
-
-#### Scenario: A replay follows the archive of a thread
-
-- **GIVEN** a retry attempt reserved a run for a thread, and the thread is archived
-- **WHEN** the caller repeats the request
-- **THEN** a started run is returned, and a reserved run starts with its saved thread
-
-#### Scenario: A saved thread ID names a thread of another user
-
-- **GIVEN** a reserved run saved a thread, and the thread ID now names a thread of another user or analysis
-- **WHEN** a replay reopens the run
-- **THEN** the run starts with no thread, and the thread gets no subscription
-
-#### Scenario: A replay writes nothing
-
-- **GIVEN** the run of a retry attempt started
-- **WHEN** the caller repeats the request
-- **THEN** the replay returns the run, and it moves no file index
-
-#### Scenario: A person intentionally starts a new retry
-
-- **GIVEN** the accepted run of a retry attempt ended
-- **WHEN** a caller uses a new attempt ID to retry an eligible source run
-- **THEN** the existing launch rules apply and can start a new run
-
-### Requirement: An attempt binds to the original caller scope and request
-
-The Harness MUST compare the caller's user, organization, analysis, project, source run, and optional requested thread with the saved attempt before it uses the reservation. A mismatch MUST return `retry_attempt_conflict` with no run information. The host MUST check current execute access before each retry request.
-
-#### Scenario: An attempt ID is replayed with different inputs
-
-- **GIVEN** a retry request reserved a run
-- **WHEN** a request repeats the ID with a different caller scope or changes the requested thread
-- **THEN** it gets a conflict
-- **AND** it gets no private run result and starts no work
 
 ### Requirement: `cortex_step_executions` records the run that ran a reused step
 
@@ -222,70 +146,41 @@ Each reader of a summary, an artifact, or the methods of a step MUST resolve the
 - **WHEN** a person calls `retryRun`
 - **THEN** the launch resolves the executors, the templates, and the packages of the unfinished steps only, and the retry starts
 
-### Requirement: Each dispatch of a plan run holds a token
-Each reservation of a plan run MUST write a new dispatch token on the run row: a new run, a rerun of the same launch call, an ad hoc redelivery, and a reopen of a retry. The authorization of the dispatch MUST carry that token. The mandate reference of a run MUST change only under the current token, and the write MUST tell the caller whether it changed the row.
+### Requirement: The attempt id of a retry is the id of its run
 
-#### Scenario: A late dispatcher with a stale token cannot write the mandate reference
-- **GIVEN** a run whose first dispatcher holds token A, and a reopen that wrote token B
-- **WHEN** the first dispatcher writes its mandate reference with token A
-- **THEN** the write changes nothing, and it tells the caller so
-- **AND** a write with token B changes the reference
+A direct retry MUST require an `attemptId` UUID. The run of the retry MUST have that id, in lower case, as its `run_id` and thus as its workflow id. A replay of the attempt MUST give that run, also after the run ended, and it MUST NOT authorize, start, or write anything. An attempt that started nothing MUST leave nothing, thus a replay of it is a new launch.
 
-### Requirement: A failed start frees the plan slot
-When the workflow start of a dispatch fails and DBOS holds no workflow of the run, the dispatch MUST fail the run at once while it holds the current token, and revoke its mandate. Then a new attempt for the same plan MUST get a new run with no restart of the host. When DBOS holds the workflow, the run MUST stay as it is.
+#### Scenario: An accepted response is lost
 
-#### Scenario: A new attempt after a failed start gets a new run
-- **GIVEN** a retry whose launcher throws before DBOS writes the workflow
-- **WHEN** a person retries the same plan with a new attempt id
-- **THEN** the new attempt starts a new run, and no restart and no boot repair runs between the two
+- **GIVEN** a retry that started a run, and the caller lost the response
+- **WHEN** the caller repeats the request after that run ended
+- **THEN** the result gives the original `runId`, `retriedFromRunId`, and `planId`
+- **AND** the attempt has one run, one workflow, and one authorization that stays
 
-#### Scenario: A start that DBOS holds keeps its run
-- **GIVEN** a retry whose launcher throws after DBOS wrote the workflow
-- **THEN** the run stays `running`, and a replay of the attempt gives `retry_attempt_pending` or the run
+#### Scenario: Concurrent requests of one attempt
 
-### Requirement: The workflow of a run works only under the current token
-The workflow input of a plan run MUST carry the token of its dispatch. Before any work, the workflow MUST claim the run row in one statement under that token. When the run is no longer `running`, the workflow MUST end with no work, keep the row, and revoke its own mandate. When the run is `running` under a different token, or when the claim fails each attempt, the workflow MUST fail the run with no work and revoke its own mandate.
+- **WHEN** two requests of the same attempt overlap
+- **THEN** the two requests give the same run, and one workflow exists
+- **AND** the authorization of the request that committed nothing is revoked
 
-#### Scenario: A late start of a failed dispatch does no work
-- **GIVEN** a dispatch that failed its run after a launcher throw
-- **WHEN** DBOS starts the workflow of that dispatch later
-- **THEN** the workflow opens no charge and writes no step row, and the run keeps its failure
+#### Scenario: A replay follows an authorization refusal
 
-#### Scenario: A start of a replaced dispatch ends the run
-- **GIVEN** a run whose row holds token B, and a workflow whose input holds token A
-- **WHEN** the workflow starts
-- **THEN** the workflow opens no charge and writes no step row, the run is `failed`, and the mandate of each dispatch is revoked
+- **GIVEN** a retry whose authorization was refused
+- **WHEN** the caller repeats the request with the same attempt id
+- **THEN** the harness authorizes the request again, and starts the run or gives the new refusal
 
-### Requirement: A claimed run takes no dispatch write
-After the claim, a renewal, a reopen, a fail of a dispatch, and the boot repair MUST refuse the run under the row lock.
+#### Scenario: A person starts a new retry
 
-#### Scenario: A dispatch write in flight decides the claim
-- **GIVEN** a renewal, a fail, or a reopen of the run that holds the row lock and did not commit
-- **WHEN** the workflow claims the run
-- **THEN** the claim waits for the commit, and the workflow does no work
+- **GIVEN** the run of a retry attempt that ended
+- **WHEN** a caller uses a new attempt id for an eligible source run
+- **THEN** the launch rules apply, and a new run can start
 
-#### Scenario: A claimed run takes no dispatch write
-- **GIVEN** a run that its workflow claimed
-- **WHEN** a renewal, a fail, a reopen, or the boot repair meets the run
-- **THEN** each one leaves the run as it is
+### Requirement: A replay of an attempt matches its run
 
-### Requirement: A new dispatch revokes the mandate that it replaces
-A renewal and a reopen MUST give the mandate reference of the earlier dispatch to the new dispatch, and the row MUST keep it until the new dispatch writes its own. The new dispatch MUST revoke it with its own credential after its reservation commits, and it MUST authorize and start only after that revoke succeeds. When the revoke fails, the dispatch MUST fail the run and keep the reference. A revoke of a mandate that is stopped already MUST succeed. The credential that a revoke by mandate id carries can be revoked already, thus a host MUST then stop the mandate under its own identity.
+The harness MUST compare the analysis, the person, and the source run of the request with the run that has the attempt id. When the request names a thread and the run has one, the two MUST be equal. A mismatch MUST give `retry_attempt_conflict` with no information about the run. The host MUST check the execute access before each retry request.
 
-#### Scenario: A stalled dispatch loses its mandate
-- **GIVEN** a dispatch that wrote its mandate and stalled before its start
-- **WHEN** a replay of the attempt reopens the run
-- **THEN** the replay revokes the mandate of the stalled dispatch, and the row names the mandate of the replay
+#### Scenario: An attempt id is replayed with different inputs
 
-#### Scenario: The revoke of a replaced mandate fails
-- **GIVEN** a run row that names the mandate of an earlier dispatch
-- **WHEN** the host cannot revoke that mandate for a new dispatch
-- **THEN** the new dispatch authorizes nothing, the run is `failed`, and the row still names the mandate of the earlier dispatch
-
-### Requirement: The boot repair ends a run whose workflow did no work
-The boot repair MUST fail a `running` run that holds a dispatch token and no claim, when its workflow ended. A claimed run MUST stay.
-
-#### Scenario: A workflow that ended before its claim
-- **GIVEN** an unclaimed `running` run with a token, whose workflow ended with an error
-- **WHEN** the host boots
-- **THEN** the run is `failed`, and its plan slot is free
+- **GIVEN** a retry that started a run
+- **WHEN** a request repeats the id with a different analysis, person, source run, or thread
+- **THEN** it gets `retry_attempt_conflict`, and it starts no work

@@ -29,8 +29,8 @@ Each trial in the step-boundary battery MUST run in its own isolated temporary h
 - **THEN** the first process exits with signal `SIGKILL`, the restarted host process recovers the workflow under the original `runId`, and the run reaches a terminal status
 
 #### Scenario: A kill directly after the commit of a run resumes
-- **WHEN** the suite sends `SIGKILL` after the run row is reserved in `cortex_runs` and before the DBOS workflow row exists in `dbos.workflow_status`
-- **THEN** the trial records `inLaunchWindow = true`, restarts the host process, observes whether the run resumes within the bounded wait, and reports the non-resumption and provenance divergence explicitly
+- **WHEN** the suite sends `SIGKILL` directly after the row of the run and its workflow commit, and before a step starts
+- **THEN** the restarted host process starts the run under the original `runId`, and the run completes with the PROV document of the baseline
 
 #### Scenario: Multi-step execution exercises file tools, sandbox commands, and cross-step lineage
 - **WHEN** the uninterrupted baseline completes
@@ -60,7 +60,7 @@ The suite MUST compare each recovered run's stored SQLite PROV-JSON document aga
 - **THEN** the comparator reports canonical byte equality as `true` and raw-order normalized byte equality as `false`
 
 ### Requirement: Suite measures and aggregates durability and cost metrics
-The suite MUST measure and report per-trial and aggregate resumption rate, PROV QName-set and canonical byte equality rates, repeated LLM calls and repeated LLM tokens, wall-clock overhead relative to the uninterrupted baseline, and the fraction of kills landing in an uncheckpointed launch window.
+The suite MUST measure and report per-trial and aggregate resumption rate, PROV QName-set and canonical byte equality rates, repeated LLM calls and repeated LLM tokens, and wall-clock overhead relative to the uninterrupted baseline.
 
 #### Scenario: Mid-flight LLM kill records repeated token cost
 - **WHEN** `SIGKILL` terminates the host process while a model HTTP request is in flight before its durable step checkpoints
@@ -68,7 +68,7 @@ The suite MUST measure and report per-trial and aggregate resumption rate, PROV 
 
 #### Scenario: Aggregate metrics cover the whole battery
 - **WHEN** the step-boundary battery finishes
-- **THEN** the summary reports overall resumption rate, checkpointed-boundary resumption rate, QName-set equality rate, canonical byte equality rate, raw-order equality rate, total and per-trial repeated LLM tokens, wall-clock overhead in milliseconds and percent, and the fraction of kills that landed in an uncheckpointed launch window
+- **THEN** the summary reports the resumption rate, QName-set equality rate, canonical byte equality rate, raw-order equality rate, total and per-trial repeated LLM tokens, and wall-clock overhead in milliseconds and percent
 
 ### Requirement: Approval-pause arm verifies pending ask expiry and standing grant survival across SIGKILL
 The approval-pause arm MUST spawn real child processes backed by Postgres, record a standing `always` grant before crashing, send `SIGKILL` while a separate tool-approval ask is `pending` in `cortex_asks`, restart the host process, and verify both post-crash outcomes.
@@ -82,16 +82,15 @@ The approval-pause arm MUST spawn real child processes backed by Postgres, recor
 - **THEN** after restarting the host process, a new turn raising an ask for the same grant key and user executes the guarded tool without pausing, records a `resolved` ask row with reply `always`, and retains the row in `cortex_ask_grants`
 
 ### Requirement: Structured summary table states all outcomes and permitted differences
-The suite MUST emit a structured summary table covering every step-boundary trial, the aggregate metrics, the approval-pause arm checks, and the explicit list of permitted PROV differences normalized during comparison. The command MUST exit non-zero on any unexpected divergence, while permitting explicitly listed known divergences annotated with their tracking issue (such as `known (#623)`) to be shown in full without failing the exit code.
+The suite MUST emit a structured summary table covering every step-boundary trial, the aggregate metrics, the approval-pause arm checks, and the explicit list of permitted PROV differences normalized during comparison. The command MUST exit non-zero on any divergence.
 
 #### Scenario: Summary output includes per-trial rows, aggregates, approval arm, and permitted differences
 - **WHEN** the command completes
 - **THEN** stdout contains a Markdown table with one row per boundary trial, an aggregate metrics section with all required measurements, an approval-pause verification table, and a permitted-differences disclosure section
 
 #### Scenario: A divergence fails the exit code
-- **WHEN** a trial diverges and matches both the trial id and the expected failure signature of an entry in the explicit known-divergence list
-- **THEN** the summary table displays the full divergence details annotated as `known (#<issue>)` and the command exits 0 if no unexpected divergence or approval-arm failure occurred
-- **AND** when a trial exhibits any discrepancy outside its known-divergence signature, or any unlisted trial diverges, or the approval-pause arm fails, the command exits non-zero
+- **WHEN** a trial diverges from the baseline
+- **THEN** the report shows its verdict as `DIVERGED` with each reason and each missing QName, and the command exits non-zero
 
 ### Requirement: Child processes and ephemeral infrastructure are bounded and cleaned up
 Every spawned child process MUST run under a bounded timeout watchdog, and the suite MUST kill any surviving child process with `SIGKILL` and clean up temporary homes and ephemeral databases or containers on normal exit, failure, or `SIGINT`/`SIGTERM`.
