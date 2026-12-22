@@ -8,7 +8,7 @@ import { Hono, type Context } from "hono";
 import { err, ok, ResultAsync, type Result } from "neverthrow";
 import { z } from "zod";
 
-import type { ExportReportResult, ReportDraftView } from "../../api/reports.ts";
+import type { ExportReportResult, ReportDraftView, ReportRecordedView } from "../../api/reports.ts";
 import { getAnalysis } from "../../db/primary_query.ts";
 import { isOnThisMachine } from "../../lib/paths.ts";
 import { workspaceRootForAnalysisId } from "../../modules/analysis/output.ts";
@@ -30,8 +30,8 @@ const exportBody = z
 type ReportRuntime = { readonly reports: Pick<CoreRuntime["reports"], "draftView" | "versionView" | "html" | "docx"> };
 
 /**
- * The routes under `{A}/report-sessions/:threadId`: the view of the last finished draft for a web client, and the export
- * that writes the recorded version or the draft as one HTML file or one Word file. Each reads the harness runtime.
+ * The routes under `{A}/report-sessions/:threadId`: the views of the last finished draft and of the recorded version for
+ * a web client, and the export that writes one of them as one HTML file or one Word file. Each reads the harness runtime.
  */
 export function reportRoutes<R extends ReportRuntime>(boot: ServerBoot<R>): Hono<ServerEnv<R>> {
     const routes = new Hono<ServerEnv<R>>();
@@ -46,6 +46,15 @@ export function reportRoutes<R extends ReportRuntime>(boot: ServerBoot<R>): Hono
         );
     });
 
+    routes.get("/:threadId/recorded", runtime, async (c) => {
+        holdConnection(c);
+        const recorded = await recordedVersion(c, c.get("runtime").reports, c.req.param("analysisId") ?? "", c.req.param("threadId"));
+        return recorded.match(
+            (version) => c.json(version),
+            (response) => response,
+        );
+    });
+
     routes.post("/:threadId/export", runtime, async (c) => {
         const body = await readBody(c, exportBody);
         if (body.isErr()) return body.error;
@@ -54,7 +63,10 @@ export function reportRoutes<R extends ReportRuntime>(boot: ServerBoot<R>): Hono
         const threadId = c.req.param("threadId");
         const { reports } = c.get("runtime");
         holdConnection(c);
-        const read = await (draft === true ? finishedDraft : recordedVersion)(c, reports, analysisId, threadId);
+        const read =
+            draft === true
+                ? await finishedDraft(c, reports, analysisId, threadId)
+                : (await recordedVersion(c, reports, analysisId, threadId)).map(({ view }) => ({ view, current: true }));
         if (read.isErr()) return read.error;
         const { view, current } = read.value;
 
@@ -117,13 +129,12 @@ async function finishedDraft(c: Context, reports: ReportRuntime["reports"], anal
 }
 
 /** The recorded version of a report session, which never changes under its view. */
-async function recordedVersion(c: Context, reports: ReportRuntime["reports"], analysisId: string, threadId: string): Read<ReportDraftView> {
+async function recordedVersion(c: Context, reports: ReportRuntime["reports"], analysisId: string, threadId: string): Read<ReportRecordedView> {
     const session = sessionOf(c, analysisId, threadId);
     if (session.isErr()) return err(session.error);
     const read = await reports.versionView(session.value);
     if (read.isErr()) return err(internalError(c, read.error.detail, "read the report"));
-    if (read.value === null) return err(apiError(c, "not_found", "This report has no recorded version yet. Export its draft instead."));
-    return ok({ view: read.value.view, current: true });
+    return read.value === null ? err(apiError(c, "not_found", "This report has no recorded version yet. Export its draft instead.")) : ok(read.value);
 }
 
 /** The session of the read of one report thread, with no agent behind it. */

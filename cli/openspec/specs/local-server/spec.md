@@ -3859,6 +3859,22 @@ The answer MUST be 200 `{ "opened": boolean }`. `opened` is true when the server
 - **WHEN** a client requests the view of a session whose draft never finished
 - **THEN** the server answers 404 `not_found`
 
+### Requirement: The server gives the recorded version of a report
+
+`GET {A}/report-sessions/{threadId}/recorded` MUST answer 200 with `{view, versionId}`: the report view of the recorded version, and the id of that version. A later draft MUST NOT change the answer. It MUST answer 404 `not_found` for a session with no recorded version, for a thread of a different analysis, and for an id that cannot name a thread. A recorded version that cannot show MUST give 500 `internal_error`, never 404. Until the runtime is ready it MUST answer 503 `unavailable`.
+
+#### Scenario: A client reads the recorded version
+
+- **GIVEN** a report session `t1` with the recorded version `v-1`, and a later draft
+- **WHEN** a client requests `GET {A}/report-sessions/t1/recorded`
+- **THEN** the server answers 200 with the view of `v-1` and `versionId` `v-1`
+
+#### Scenario: No recorded version
+
+- **GIVEN** a report session with a finished draft and no record
+- **WHEN** a client requests its recorded version
+- **THEN** the server answers 404 `not_found`
+
 ### Requirement: The server exports a report
 
 `POST {A}/report-sessions/{threadId}/export` MUST take `{format, draft?, output?, preview?}`, with the format `html` or `docx`, and write one file. The export MUST write the recorded version of the report. With `draft` true, it MUST write the last finished draft instead. The server MUST answer 200 with `{path, current}`. `current` MUST be false when the agent changed the draft after the view that the file shows, and it MUST be true for a recorded version.
@@ -3900,7 +3916,7 @@ The routes MUST be under `/api/v1`, in these groups:
 - the paused work (`/api/v1/paused-work`): the paused work of each analysis
 - one analysis `{A}` (`/api/v1/analyses/:analysisId`): the analysis itself and its output folder
 - the conversation of `{A}`: the threads, the chat, the thread stream, the inbox, and the background calls
-- the agents, the turns, and the asks of `{A}`: the agent instances of a thread, the turns, the asks, and the view and the export of a report
+- the agents, the turns, and the asks of `{A}`: the agent instances of a thread, the turns, the asks, and the view, the recorded version, and the export of a report
 - the work of `{A}` (`/api/v1/analyses/:analysisId/work`): the stop of one active work
 - the runs of `{A}`: the runs, one run, its stream, its synthesis, its cancel, its seen mark, the plans, one plan, and its approval
 - the profile of `{A}`: the chat context, the data profile, the sandbox readiness, and the farm heal and link
