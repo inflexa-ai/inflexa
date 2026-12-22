@@ -43,9 +43,8 @@ function printIdentity(auth: StoredAuth): void {
 /**
  * The email of the signed-in identity, or `null` when the cli cannot name a person.
  *
- * The single answer to "who is the user" for the cli: the provenance recorder attributes a user
- * action to this value, and the chat turn engine stamps it as the author of a message. One rule
- * keeps a transcript and a provenance document on the same person.
+ * For the surfaces that stay on this machine or name the account: the author of a chat message and the
+ * license. A provenance document is signed and leaves the machine, thus it uses {@link currentUserSubject}.
  *
  * Absence rides the ok channel, because a signed-out cli is a normal condition and not a fault.
  * Every failure of the read collapses to `null`: no stored session, an unreadable file, a file that
@@ -53,10 +52,22 @@ function printIdentity(auth: StoredAuth): void {
  * is `null` too, because an empty name identifies nobody.
  */
 export function currentUserEmail(): string | null {
+    return signedInClaim("email");
+}
+
+/**
+ * The OIDC subject of the signed-in identity, or `null` under the same rules as {@link currentUserEmail}. An
+ * enterprise login can put an email inside it, thus it is personal data: a document gets only its hash.
+ */
+export function currentUserSubject(): string | null {
+    return signedInClaim("sub");
+}
+
+function signedInClaim(claim: "email" | "sub"): string | null {
     return loadAuth()
-        .map((auth) => decodeIdTokenClaims(auth.idToken)?.email)
+        .map((auth) => decodeIdTokenClaims(auth.idToken)?.[claim])
         .match(
-            (email) => email || null,
+            (value) => value || null,
             () => null,
         );
 }

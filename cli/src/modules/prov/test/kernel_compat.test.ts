@@ -125,17 +125,6 @@ describe("kernel adoption — continuity against the pre-kernel fixture", () => 
         expect(normalizeBlankIds(reserialized)).toEqual(normalizeBlankIds(fixture.document));
     });
 
-    test("user-agent identity: the kernel derives the historical QName from id = email", () => {
-        const doc = provModel.freshDocument(subject);
-        applyProvEvent(provModel, doc, {
-            type: "analysis_created",
-            analysisId: subject.analysisId,
-            actor: { kind: "user", id: "alice@example.org", email: "alice@example.org" },
-        });
-        const json = parsedJson(doc.serialize("json"), sectionsSchema);
-        expect(Object.keys(present(json.agent))).toContain("inflexa:agent-user-alice_example_org");
-    });
-
     test("accepted forward delta: a fresh kernel document omits inflexa:args when args is empty", () => {
         const doc = provModel.freshDocument(subject);
         for (const event of executionEvents) applyProvEvent(provModel, doc, event);

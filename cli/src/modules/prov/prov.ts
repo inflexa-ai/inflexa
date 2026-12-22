@@ -13,7 +13,7 @@ import { findAnalysesByRef, findAnalysesByRefWithAnchor, getAnalysisIntegrity } 
 import { updateAnalysisProvenance } from "../../db/primary_mutation.ts";
 import { provModel, provSubject } from "./document.ts";
 import { damagedKeyMessage, loadOrGenerateKeypair } from "./signing.ts";
-import { currentUserEmail } from "../auth/whoami.ts";
+import { currentUserSubject } from "../auth/whoami.ts";
 import pkg from "../../../package.json";
 import { WaitGroup } from "@/lib/wg.ts";
 import { runAfter } from "@/lib/timer.ts";
@@ -25,17 +25,17 @@ import { runAfter } from "@/lib/timer.ts";
 // --- Actors ---
 
 /**
- * The agent responsible for a user-initiated action: the logged-in user's email, or an anonymous
- * person when unauthenticated. Absence rides the ok channel — a failed/empty auth means anonymous,
- * never an error (the action still happened and must be recorded).
+ * The agent responsible for a user-initiated action: an opaque id of the logged-in user, or an
+ * anonymous person when unauthenticated. Absence rides the ok channel — a failed/empty auth means
+ * anonymous, never an error (the action still happened and must be recorded).
  *
- * `id` is the SAME email value the cli has always keyed user agents by — the kernel derives the
- * `agent-user-…` QName from `id`, so this keeps the derived QNames byte-identical on existing
- * documents (see `types/prov.ts`).
+ * The id is a pseudonym of one account, not a secret: the hash has no salt, so that each machine gives the same
+ * agent. Thus a reader who has the subject, or who can guess it, can confirm that it matches.
  */
 export function currentUserActor(): ProvActor {
-    const email = currentUserEmail();
-    return email ? { kind: "user", id: email, email } : { kind: "anonymous" };
+    const subject = currentUserSubject();
+    if (subject === null) return { kind: "anonymous" };
+    return { kind: "user", id: `u-${new Bun.CryptoHasher("sha256").update(subject).digest("hex").slice(0, 16)}` };
 }
 
 /** The agent for a change inflexa makes autonomously: the CLI itself, stamped with its version and source commit. */
