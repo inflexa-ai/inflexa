@@ -38,7 +38,7 @@ export async function buildStepAgent(
         model: setup.model,
         templateSource: createTemplateRouter({ knowledge: deps.templateSource, custom: pinned.owned.catalog.templates }),
     };
-    const equipment = await equipAttachments(services, pinned.owned, pinned.resolved, setup.attachments, "executor");
+    const equipment = await equipAttachments(services, pinned.owned, pinned.resolved, setup.attachments);
     const { id, prompt } = setup.identity;
     const live = pinned.resolved.agents.get(id);
     return builtOrNeed(equipment, () =>

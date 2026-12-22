@@ -63,7 +63,6 @@ describe("the sandbox agents of the catalog", () => {
             "skill_search",
             "skill_read",
             "list_available_packages",
-            "list_available_refs",
         ];
         for (const id of SANDBOX_AGENT_IDS) {
             const def = presentGet(agents, id);

@@ -1,12 +1,10 @@
 /**
  * The environment join of a procedure: where the package of each step stands,
- * at which version, and which collection of the reference store the
- * enrichment step names. The service knows the methods and the collections
- * by name; the host knows what is installed. Joined here, the answer of
- * `knowledge_recommend` carries the environment, and a planner has no reason
- * to call the listing tools for the packages and the collection it was told
- * to use. A model that hunts for what it already has was the cost of the
- * Phase 0 campaigns on a small model.
+ * and at which version. The service knows the methods by name; the host knows
+ * what is installed. Joined here, the answer of `knowledge_recommend` carries
+ * the environment, and a planner has no reason to call the listing tool for
+ * the packages it was told to use. A model that hunts for what it already has
+ * was the cost of the Phase 0 campaigns on a small model.
  *
  * The installed packages come from two records the host reads, never from a
  * list in the code: the `inflexa.lock` of the farm names the packages the
@@ -23,9 +21,8 @@
  * named, thus the farm alone cannot tell "absent" from "not linked yet".
  *
  * Absence is data, and an unknown is not an absence: a package that no
- * record names gets no state when the host could not read the store, and a
- * collection the store lacks reads `present: false`. The join never fills a
- * gap and never names a path it did not read.
+ * record names gets no state when the host could not read the store. The join
+ * never fills a gap.
  */
 
 import type { EnvironmentStorePaths, PoolInventoryRead, PoolInventorySection } from "../../config/environment-stores.js";
@@ -33,7 +30,6 @@ import { readFarmLockFile } from "../../sandbox/farm.js";
 import { readImagePackagesFile } from "../../sandbox/image-packages.js";
 import { formatQuery, identityOf, type Track } from "../../sandbox/package-identity.js";
 import { bothTrackNames, DEFAULT_IMAGE_PACKAGES_FILE, queryPackages, trackOfLockSubtree } from "../sandbox/list-available-packages.js";
-import { readReferenceInventory, type ReferenceInventoryEntry } from "../sandbox/list-available-refs.js";
 import type { FarmPackage, RecommendResponse } from "./client.js";
 
 export type EnvironmentPaths = {
@@ -45,8 +41,6 @@ export type EnvironmentPaths = {
      * `list_available_packages` does, and `installedPackages` reads none.
      */
     readonly imagePackagesFile?: string;
-    /** Host path of the reference store. Absent, the collection reads as unknown. */
-    readonly refStorePath?: string;
     /**
      * The pool-scope inventory of the package store: what a launch can link
      * into the farm. Absent or unavailable, a package that the sandbox does
@@ -70,7 +64,6 @@ export type StepEnvironment = {
          */
         readonly entry?: string;
     };
-    readonly collection?: { readonly name: string; readonly present: boolean; readonly path?: string };
 };
 
 /** Where each fact of the environment came from: a record the host read, or nothing. */
@@ -80,7 +73,6 @@ export type EnvironmentSource = {
     readonly image: "record" | "unknown";
     /** `inventory` when the host read the pool-scope inventory of the package store. */
     readonly pool: "inventory" | "unknown";
-    readonly references: "store" | "unknown";
 };
 
 /** The recommend answer with an `environment` per step. */
@@ -121,40 +113,6 @@ export function installedPackages(paths: Pick<EnvironmentPaths, "farmLockFile" |
         packages.push({ name: pkg.name, version: pkg.version });
     }
     return { packages, farm: lock ? "lock" : "unknown", image: record ? "record" : "unknown" };
-}
-
-function tokens(text: string): string[] {
-    const tokens: string[] = [];
-    let token = "";
-    const flush = (): void => {
-        if (token.length > 1) tokens.push(token);
-        token = "";
-    };
-    for (const char of text.toLowerCase()) {
-        if ((char >= "a" && char <= "z") || (char >= "0" && char <= "9")) token += char;
-        else flush();
-    }
-    flush();
-    return tokens;
-}
-
-/** The text of an entry that a collection term matches: its path, and the look at the start of a file. */
-function entryText(entry: ReferenceInventoryEntry): string {
-    if (entry.kind !== "file" || entry.look === undefined) return entry.path;
-    const { format, columns = [], lines = [] } = entry.look;
-    return [entry.path, format, ...columns, ...lines].join(" ");
-}
-
-/** A collection term of the tree (`msigdb_hallmark_human`) matches an entry whose path and look hold every token of the term. */
-function findCollection(term: string, entries: readonly ReferenceInventoryEntry[]): ReferenceInventoryEntry | undefined {
-    const wanted = tokens(term);
-    if (wanted.length === 0) return undefined;
-    const candidates = entries.filter((entry) => {
-        const haystack = tokens(entryText(entry));
-        return wanted.every((token) => haystack.includes(token));
-    });
-    // A directory entry names the dataset; a file inside it is the concrete artifact. Prefer the file.
-    return candidates.find((entry) => entry.kind === "file") ?? candidates[0];
 }
 
 /** The sections of the pool, or none when the host binds no reader or the reader cannot answer. */
@@ -213,11 +171,9 @@ export async function joinEnvironment(answer: RecommendResponse, paths: Environm
     const queries = [...new Set(answer.procedure.flatMap((step) => (step.package ? [packageQuery(step.package)] : [])))];
     const stored = pool ? poolHolds(pool, queries) : undefined;
     const bothTracks = pool ? bothTrackNames(pool) : undefined;
-    const inventory = paths.refStorePath ? await readReferenceInventory(paths.refStorePath).catch(() => undefined) : undefined;
-    const entries = inventory?.available ? inventory.entries : undefined;
 
     const procedure = answer.procedure.map((step) => {
-        const environment: { package?: StepEnvironment["package"]; collection?: StepEnvironment["collection"] } = {};
+        const environment: { package?: StepEnvironment["package"] } = {};
         const pkg = step.package;
         if (pkg) {
             const track = trackOf(pkg);
@@ -231,16 +187,11 @@ export async function joinEnvironment(answer: RecommendResponse, paths: Environm
             // A bare name that both tracks hold names no one package, thus it gets no state.
             else if (stored && hold === undefined) environment.package = { name: pkg.name, state: "absent" };
         }
-        const collection = step.parameters?.find((parameter) => parameter.name === "gene_set_collection");
-        if (collection && typeof collection.value === "string" && entries) {
-            const found = findCollection(collection.value, entries);
-            environment.collection = { name: collection.value, present: found !== undefined, path: found?.path };
-        }
         return Object.keys(environment).length > 0 ? { ...step, environment } : step;
     });
     return {
         ...answer,
         procedure,
-        environment_source: { farm: installed.farm, image: installed.image, pool: pool ? "inventory" : "unknown", references: entries ? "store" : "unknown" },
+        environment_source: { farm: installed.farm, image: installed.image, pool: pool ? "inventory" : "unknown" },
     };
 }

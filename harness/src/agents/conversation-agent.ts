@@ -77,8 +77,7 @@ import { showUserTool } from "../tools/display/index.js";
 import { createRecallMemoryTool, createRememberTool } from "../tools/memory/index.js";
 import type { EnvironmentStorePaths } from "../config/environment-stores.js";
 import { createListAvailablePackagesTool } from "../tools/sandbox/list-available-packages.js";
-import { createListAvailableRefsTool } from "../tools/sandbox/list-available-refs.js";
-import { createDownloadRefTool } from "../tools/sandbox/download-ref.js";
+import { createDownloadTool, type DownloadToolBase } from "../tools/downloads/download.js";
 import { createExecuteAnalysisTool } from "../tools/execute-analysis.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import type { RunLauncher } from "../execution/run-launcher.js";
@@ -126,6 +125,8 @@ export type HostToolTurn = {
 };
 
 export type ConversationAgentDeps = EnvironmentStorePaths & {
+    /** What the `download` tool needs. The assembly gives it when the host binds a download folder. Absent: no agent downloads. */
+    readonly downloads?: DownloadToolBase;
     /** Operational logging seam; omitted falls back to no-op. */
     readonly logger?: Logger;
     /**
@@ -278,12 +279,10 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
         runAuthorizer,
         runLauncher,
         hostTools,
-        refStorePath,
-        resolveRefStores,
         farmLockFile,
         imagePackagesFile,
         readPoolInventory,
-        referenceDownloads,
+        downloads,
         usageRecorder,
         toolOutputStore,
         services,
@@ -332,12 +331,10 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             scriptRuntime: deps.scriptRuntime,
             knowledge: deps.knowledge,
             instances: deps.instances,
-            refStorePath,
-            resolveRefStores,
             farmLockFile,
             imagePackagesFile,
             readPoolInventory,
-            referenceDownloads,
+            canDownload: downloads !== undefined,
             logger: deps.logger,
         },
         deps.registerSubAgent,
@@ -404,12 +401,11 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
 
         // The lookups and the light work on tables run in a script (`run_script`). Each tool asks no approval.
         const scriptTools: Tool[] = [
-            // Tables of the workspace and of the reference stores in, derived files and chart files out.
+            // Tables of the workspace in, derived files and chart files out.
             ...createScriptFileTools({
                 workspaceFs,
                 resolveWorkspaceRoot: deps.resolveWorkspaceRoot,
                 scratch: scriptScratch,
-                refStores: { refStorePath, resolveRefStores },
             }),
             writeFileTool,
             // The attached connectors: by default the identifier, annotation, network, structure, literature, web,
@@ -419,20 +415,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
         ];
 
         const tools: Tool[] = [
-            // What reference data this install actually holds. The conversation agent is
-            // where provisioning is decided — an embedder may give it a way to install more,
-            // and a host that does asks the user to approve the download. Deciding that
-            // blind is how a user gets asked to download something already installed, or
-            // told nothing is missing when it is; this is the only tool that can tell.
-            createListAvailableRefsTool({ refStorePath, resolveRefStores, canDownload: referenceDownloads !== undefined }),
-            ...(referenceDownloads
-                ? [
-                      createDownloadRefTool({
-                          ...referenceDownloads,
-                          resolveRefStores: referenceDownloads.resolveRefStores ?? (referenceDownloads.storePath === undefined ? resolveRefStores : undefined),
-                      }),
-                  ]
-                : []),
+            ...(downloads === undefined ? [] : [createDownloadTool({ ...downloads, githubToken: equipment.githubToken })]),
             // What the STORE holds, pool-scope where the embedder binds the reader:
             // the ask flow of this agent marks the packages the pool does not hold,
             // and the farm of a new analysis is empty — a farm view here would read
@@ -470,8 +453,8 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             // Workspace semantic search + raw read/grep over the read seam.
             createWorkspaceSearchTool(pool, embedding, workspaceFs.readAccess, { logger: deps.logger }),
             createReadFileTool(workspaceFs),
-            createListFilesTool(workspaceFs),
-            createFileStatTool(workspaceFs),
+            createListFilesTool(workspaceFs, pool),
+            createFileStatTool(workspaceFs, pool),
             createGrepTool(workspaceFs),
             ...(toolOutputStore ? [createReadToolOutputTool(toolOutputStore)] : []),
             // The test render of a template directory that the agent wrote.

@@ -166,8 +166,11 @@ export type { InMemoryTemplateCatalog } from "./catalog/memory.js";
 export type { ScannedSkill, SkillFrontmatterProblem, SkillRootProblem } from "./catalog/skill-files.js";
 export { CONNECTOR_IDS, describeConnectors } from "./connectors/registry.js";
 export { CONNECTOR_METADATA } from "./contracts/connectors.js";
-export { CLONE_GITHUB_REPO_TOOL_ID, DEFAULT_GITHUB_CLONE_LIMITS } from "./tools/research/clone-github-repo.js";
-export type { GithubCloneLimits } from "./tools/research/clone-github-repo.js";
+// The download port: a host gives the folder and makes the complete files project files.
+export { DOWNLOAD_TOOL_ID } from "./tools/downloads/download.js";
+export { KNOWN_DOWNLOAD_HOSTS } from "./downloads/known-hosts.js";
+export type { CompletedFile, CompletedPlace, DownloadFolder, ProjectDownloadOptions, ProjectDownloads } from "./downloads/port.js";
+export type { DownloadSource } from "./downloads/source.js";
 export { RunSetupSnapshotSchema, StepSetupSnapshotSchema } from "./catalog/snapshot.js";
 export type { AgentSetup, RunModels, RunSetupSnapshot, StepSetupSnapshot } from "./catalog/snapshot.js";
 export type { ConnectorCategory, ConnectorLinks, ConnectorMetadata, CredentialSlot } from "./contracts/connectors.js";
@@ -729,6 +732,9 @@ export type {
 // `CoreRuntime.removeIndexRootProfiles`, and `CoreRuntime.reconcileIndexRootProfiles`. A removal takes at most
 // `INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS` ids, thus an embedder with more index roots to remove sends them in chunks of that size.
 export { INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS } from "./tasks/index-root-profile.js";
+// The free facts of an index root: `CoreRuntime.refreshIndexRootFacts` after each stage, and the test for a trigger.
+export { indexRootNeedsProfile } from "./tasks/index-root-facts.js";
+export type { IndexRootFacts, IndexRootFactsParams, IndexRootFactsRefusal } from "./tasks/index-root-facts.js";
 export type {
     IndexRootProfileRemovalRefusal,
     IndexRootProfileTrigger,
@@ -942,16 +948,7 @@ export type { FarmLock, FarmLockError } from "./sandbox/farm.js";
 export { IMAGE_PACKAGES_FILE } from "./sandbox/image-packages.js";
 // The pool-scope inventory seam: an embedder that binds `readPoolInventory`
 // builds these sections, and `list_available_packages` renders them.
-export type {
-    EnvironmentStorePaths,
-    PoolInventoryPackage,
-    PoolInventoryRead,
-    PoolInventorySection,
-    RefStoreMount,
-    ReferenceDownloadOptions,
-    ResolvedRefStores,
-    ResolveRefStores,
-} from "./config/environment-stores.js";
+export type { EnvironmentStorePaths, PoolInventoryPackage, PoolInventoryRead, PoolInventorySection } from "./config/environment-stores.js";
 export { MachineBudgetSchema, ResourceLimitsSchema, ResourcePolicySchema, ResourceSpecSchema, parseResourcePolicy } from "./config/resource-limits.js";
 export type { MachineBudget, ResourceLimits, ResourcePolicy, ResourceSpec } from "./config/resource-limits.js";
 export { createWorkspaceFilesystem } from "./workspace/filesystem.js";

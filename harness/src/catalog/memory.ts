@@ -122,6 +122,7 @@ export function equipmentOf(
     return {
         connectorIds: content.connectorIds ?? [],
         connectorTools: content.connectorTools ?? [],
+        githubToken: () => Promise.resolve(undefined),
         skills: skills.map((skill) => skill.name),
         skillIndex: skillIndex(
             skills,
@@ -151,12 +152,9 @@ export function ownedCatalogOf(catalog: AgentCatalog, owner: CatalogOwner = { ki
 /** The MCP side of the services of a test: no server starts. */
 export const NO_MCP_SERVERS: McpToolSource = { toolsFor: () => Promise.resolve({ direct: [], script: [], unavailable: [] }) };
 
-/** The connector base of a test: a clone has no workspace, thus a test that clones gives its own base. */
-export const TEST_CONNECTOR_BASE: ConnectorBase = { githubClone: { resolveWorkspaceRoot: () => Promise.reject(new Error("a test clones nothing")) } };
-
-/** The services of a test over one catalog: no MCP server, the connector base of a test with `base` over it, and each local server permitted. */
-export function testCatalogServices(catalog: AgentCatalog = createInMemoryCatalog(), base: Partial<ConnectorBase> = {}): CatalogServices {
-    return { catalogs: singleCatalog(catalog), connectorBase: { ...TEST_CONNECTOR_BASE, ...base }, mcp: NO_MCP_SERVERS, resolve: { stdio: "allow" } };
+/** The services of a test over one catalog: no MCP server, the given connector base, and each local server permitted. */
+export function testCatalogServices(catalog: AgentCatalog = createInMemoryCatalog(), connectorBase: ConnectorBase = {}): CatalogServices {
+    return { catalogs: singleCatalog(catalog), connectorBase, mcp: NO_MCP_SERVERS, resolve: { stdio: "allow" } };
 }
 
 /** The setup of a step of a test: an executor with no attachment and no pinned version, on the model of a test. */

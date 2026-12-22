@@ -34,8 +34,15 @@ export type CompletedPlace =
 /** The download folder of a project, which the host gives, and the notice that files are complete. The host makes them files of the project. */
 export type ProjectDownloads = {
     readonly folderOf: (session: AgentSession) => ResultAsync<DownloadFolder, GateFailure>;
-    /** One place for each file, in the order of `files`. The files are staged with the given hash when the promise settles. */
-    readonly filesComplete: (session: AgentSession, files: readonly CompletedFile[]) => ResultAsync<readonly CompletedPlace[], GateFailure>;
+    /**
+     * One place for each file, in the order of `files`. `folder` is the value that `folderOf` gave to the call, because the
+     * setting of the project can change during a download. The files are staged with the given hash when the promise settles.
+     */
+    readonly filesComplete: (
+        session: AgentSession,
+        folder: DownloadFolder,
+        files: readonly CompletedFile[],
+    ) => ResultAsync<readonly CompletedPlace[], GateFailure>;
 };
 
 /** The downloads of an embedder: its port, and the hosts and the limits that it changes. */

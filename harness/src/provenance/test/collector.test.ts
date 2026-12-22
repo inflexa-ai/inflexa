@@ -81,10 +81,6 @@ describe("classifyReadPath", () => {
         return result.context;
     }
 
-    test("a read under imports classifies as artifact with no step or run", () => {
-        expect(contextOf(classifyReadPath("imports/github/acme/pipelines@0a1b2c/rnaseq/de.R", OWN_STEP, OWN_RUN, DEPS))).toEqual({ source: "artifact" });
-    });
-
     test("a read of a project file classifies as project, with no step, no run, and no analysis", () => {
         expect(contextOf(classifyReadPath("/project/src1/raw/a.fastq", OWN_STEP, OWN_RUN, DEPS))).toEqual({ source: "project" });
     });

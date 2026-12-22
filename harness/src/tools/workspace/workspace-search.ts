@@ -29,8 +29,9 @@ import {
     type FileIndexType,
 } from "../../state/file-index.js";
 import type { ProjectViewFailure } from "../../workspace/project-view.js";
-import { PROJECT_ROOT, type FromAnalysis, type ReadAccess, type ReadDecision } from "../../workspace/read-access.js";
+import { PROJECT_ROOT, type FromAnalysis, type ReadAccess, type ReadTarget } from "../../workspace/read-access.js";
 import { defineTool, type Tool } from "../define-tool.js";
+import { downloadSourcesOf, projectFileOf } from "./download-sources.js";
 
 /** The types whose rows describe a pattern over many files, never one file. */
 const PATTERN_TYPES: ReadonlySet<FileIndexType> = new Set(["input-group", "input-dimension", "input-kind"]);
@@ -54,11 +55,16 @@ export type WorkspaceSearchHit = {
     readonly sizeBytes?: number;
     readonly dataType?: string;
     readonly format?: string;
+    /** Where a downloaded file came from. */
+    readonly source?: string;
     /** Present on a hit of another analysis. */
     readonly fromAnalysis?: FromAnalysis;
     /** The facts of a pattern: its count, its path pattern, its slots. */
     readonly facts?: Readonly<Record<string, unknown>>;
 };
+
+/** A hit that the view holds, with its decision. */
+type DecidedHit = { readonly hit: FileIndexHit; readonly decided: ReadTarget };
 
 type WorkspaceSearchOutput = { results: WorkspaceSearchHit[] };
 
@@ -102,7 +108,7 @@ function decidedPathOf(hit: FileIndexHit): string {
     return PATTERN_TYPES.has(hit.type) ? root : `${root}/${hit.entry}`;
 }
 
-function hitView(hit: FileIndexHit, decided: Extract<ReadDecision, { kind: "ok" }>): WorkspaceSearchHit {
+function hitView({ hit, decided }: DecidedHit, source: string | undefined): WorkspaceSearchHit {
     const pattern = PATTERN_TYPES.has(hit.type);
     const place: Pick<WorkspaceSearchHit, "path" | "pattern" | "analysisId" | "indexRootId"> = !pattern
         ? { path: decided.canonical }
@@ -122,6 +128,7 @@ function hitView(hit: FileIndexHit, decided: Extract<ReadDecision, { kind: "ok" 
         sizeBytes: hit.sizeBytes ?? undefined,
         dataType: hit.dataType ?? undefined,
         format: hit.format ?? undefined,
+        source,
         fromAnalysis: decided.fromAnalysis,
         facts: pattern ? (hit.details ?? undefined) : undefined,
     };
@@ -144,6 +151,13 @@ export function createWorkspaceSearchTool(
 ): Tool<z.infer<typeof WorkspaceSearchInputSchema>, WorkspaceSearchOutput> {
     const logger = (opts.logger ?? createNoopLogger()).named("workspace-search");
     const rowBound = opts.rowBound ?? FILE_INDEX_SEARCH_BOUND;
+    const viewsOf = async (hits: readonly DecidedHit[]): Promise<WorkspaceSearchHit[]> => {
+        const sources = await downloadSourcesOf(
+            pool,
+            hits.map(({ hit, decided }) => (PATTERN_TYPES.has(hit.type) ? undefined : projectFileOf(decided))),
+        );
+        return hits.map((decidedHit, index) => hitView(decidedHit, sources[index]));
+    };
     return defineTool({
         id: "workspace_search",
         concurrent: true,
@@ -152,7 +166,7 @@ export function createWorkspaceSearchTool(
             "A query that is a part of a path (`match`: `path`) or a column name of a table (`match`: `column`) comes first, then the nearest entries by meaning (`match`: `semantic`), up to `limit`. " +
             "Each hit gives the facts of a file: its description, type, size, and the run and step that made it; read the file separately to see its contents. " +
             "`score` is the cosine similarity, and a low score on a semantic hit is a weak match, not a hit. An empty result means that nothing of that type is indexed yet. " +
-            "A hit with `fromAnalysis` is an output of another analysis. Raw files are left out unless you set `includeRaw`. " +
+            "A hit with `fromAnalysis` is an output of another analysis, and `source` names where a downloaded file came from. Raw files are left out unless you set `includeRaw`. " +
             "A hit with a `path` is a file. A hit without one is a pattern over many files (a group, a dimension): use its facts, then list the tree for its members. " +
             "Most input files have no entry of their own: find them through their group and the listing tools.",
         inputSchema: WorkspaceSearchInputSchema,
@@ -174,14 +188,14 @@ export function createWorkspaceSearchTool(
                 logger.warn(`a search ranks more rows than the bound of ${rowBound}`, { rows: first.ranked, ...reachFields(reach) });
             }
             const firstDecisions = unwrapOrThrow(await readAccess.allows(ctx.session, first.hits.map(decidedPathOf)));
-            const firstResults: WorkspaceSearchHit[] = [];
+            const firstResults: DecidedHit[] = [];
             const unavailableSiblings = new Set<string>();
             for (let index = 0; index < first.hits.length; index++) {
                 const hit = first.hits[index];
                 const decided = firstDecisions[index];
                 if (hit === undefined) continue;
                 if (decided?.kind === "ok") {
-                    firstResults.push(hitView(hit, decided));
+                    firstResults.push({ hit, decided });
                 } else if (
                     decided?.kind === "out_of_scope" &&
                     hit.owner.kind === "analysis" &&
@@ -192,19 +206,18 @@ export function createWorkspaceSearchTool(
                 }
             }
             if (firstResults.length === first.hits.length || first.hits.length < limit || unavailableSiblings.size === 0) {
-                return ok({ results: firstResults });
+                return ok({ results: await viewsOf(firstResults) });
             }
             // At most one refill excluding unavailable sibling analyses so a single search stays bounded to two queries.
             const refilled = unwrapOrThrow(
                 await searchFileIndex(pool, { reach, vector, text: query, limit, includeRaw, types, excludeAnalysisIds: [...unavailableSiblings] }),
             );
             const refilledDecisions = unwrapOrThrow(await readAccess.allows(ctx.session, refilled.hits.map(decidedPathOf)));
-            return ok({
-                results: refilled.hits.flatMap((hit, index) => {
-                    const decided = refilledDecisions[index];
-                    return decided?.kind === "ok" ? [hitView(hit, decided)] : [];
-                }),
+            const refilledResults = refilled.hits.flatMap((hit, index): DecidedHit[] => {
+                const decided = refilledDecisions[index];
+                return decided?.kind === "ok" ? [{ hit, decided }] : [];
             });
+            return ok({ results: await viewsOf(refilledResults) });
         },
     });
 }

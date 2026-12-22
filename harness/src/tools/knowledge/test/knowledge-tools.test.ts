@@ -198,7 +198,7 @@ describe("knowledge_recommend — the environment and the skeleton", () => {
         rmSync(base, { recursive: true, force: true });
     });
 
-    it("joins the farm lock and the reference store into each step, and folds the procedure into a plan skeleton", async () => {
+    it("joins the farm lock and the pool inventory into each step, and folds the procedure into a plan skeleton", async () => {
         const lockPath = join(base, "inflexa.lock");
         await Bun.write(
             lockPath,
@@ -210,8 +210,6 @@ describe("knowledge_recommend — the environment and the skeleton", () => {
                 packages: [{ name: "DESeq2", version: "1.52.0", track: "bioconductor", store_dir: "x", hash: "y", requested: true }],
             }),
         );
-        const store = join(base, "refs");
-        await Bun.write(join(store, "managed", "msigdb-hallmark-human", "2026.1", "h.all.v2026.1.Hs.symbols.gmt"), "HALLMARK_X\tna\tA\tB\n");
         const { client } = fakeKnowledgeClient();
         // The pool holds fgsea, and the farm of the analysis does not link it yet.
         const readPoolInventory = (): Promise<PoolInventoryRead> =>
@@ -228,11 +226,11 @@ describe("knowledge_recommend — the environment and the skeleton", () => {
                     },
                 ],
             });
-        const tool = createKnowledgeRecommendTool({ shelf: createClaimShelf(), client, farmLockFile: lockPath, refStorePath: store, readPoolInventory });
+        const tool = createKnowledgeRecommendTool({ shelf: createClaimShelf(), client, farmLockFile: lockPath, readPoolInventory });
         const { ctx } = makeToolContext();
         const out = (await tool.execute(tool.inputSchema.parse(SITUATION), ctx))._unsafeUnwrap();
         if (out.match !== "applicable") throw new Error(out.match);
-        expect(out.environment_source).toEqual({ farm: "lock", image: "unknown", pool: "inventory", references: "store" });
+        expect(out.environment_source).toEqual({ farm: "lock", image: "unknown", pool: "inventory" });
 
         const skeleton = out.plan_skeleton;
         expect(skeleton.map((step) => step.id)).toEqual(["T1S1", "T1S2", "T2S1"]);
@@ -259,8 +257,6 @@ describe("knowledge_recommend — the environment and the skeleton", () => {
         expect(gsea.depends_on).toEqual(["T1S2"]);
         expect(gsea.caveats).toEqual(["Few DE genes: ORA has no power."]);
         expect(gsea.environment?.package).toEqual({ name: "fgsea", state: "in_store", version: "1.36.0" });
-        expect(gsea.environment?.collection?.present).toBe(true);
-        expect(gsea.environment?.collection?.path).toContain("msigdb-hallmark-human");
         expect(gsea.grounding.settings).toEqual([{ step: "enrichment", name: "gene_set_collection", value: "msigdb_hallmark_human" }]);
         // The planner copies the grounding as it is, thus each one must validate on the plan schema.
         for (const step of skeleton) expect(GroundingSchema.safeParse(step.grounding).success).toBe(true);
@@ -377,7 +373,7 @@ describe("knowledge_recommend — the environment and the skeleton", () => {
         const out = (await tool.execute(tool.inputSchema.parse(SITUATION), ctx))._unsafeUnwrap();
         if (out.match !== "applicable") throw new Error(out.match);
         expect(out.plan_skeleton.every((step) => step.environment === undefined)).toBe(true);
-        expect(out.environment_source).toEqual({ farm: "unknown", image: "unknown", pool: "unknown", references: "unknown" });
+        expect(out.environment_source).toEqual({ farm: "unknown", image: "unknown", pool: "unknown" });
         expect(out.plan_skeleton.length).toBe(3);
     });
 
@@ -1000,7 +996,7 @@ describe("joinEnvironment", () => {
                     }),
             };
             const joined = await joinEnvironment(answer, { farmLockFile: lockPath, imagePackagesFile: recordPath, ...pool });
-            expect(joined.environment_source).toEqual({ farm: "lock", image: "record", pool: "inventory", references: "unknown" });
+            expect(joined.environment_source).toEqual({ farm: "lock", image: "record", pool: "inventory" });
             expect(joined.procedure[0]?.environment?.package).toEqual({ name: "survival", state: "installed", version: "3.8-6" });
             // The farm does not link it, and the store holds it: the launch links it.
             expect(joined.procedure[1]?.environment?.package).toEqual({ name: "ConsensusClusterPlus", state: "in_store", version: "1.74.0" });
@@ -1011,7 +1007,7 @@ describe("joinEnvironment", () => {
 
             // The record is the ONE source of the R runtime packages: with no record, survival is absent.
             const withoutRecord = await joinEnvironment(answer, { farmLockFile: lockPath, ...pool });
-            expect(withoutRecord.environment_source).toEqual({ farm: "lock", image: "unknown", pool: "inventory", references: "unknown" });
+            expect(withoutRecord.environment_source).toEqual({ farm: "lock", image: "unknown", pool: "inventory" });
             expect(withoutRecord.procedure[0]?.environment?.package).toEqual({ name: "survival", state: "absent" });
         } finally {
             rmSync(base, { recursive: true, force: true });
@@ -1044,7 +1040,7 @@ describe("joinEnvironment", () => {
 
             const joined = await joinEnvironment(answer, { imagePackagesFile: recordPath });
 
-            expect(joined.environment_source).toEqual({ farm: "unknown", image: "record", pool: "unknown", references: "unknown" });
+            expect(joined.environment_source).toEqual({ farm: "unknown", image: "record", pool: "unknown" });
             expect(joined.procedure[0]?.environment?.package).toEqual({ name: "stats", state: "installed", version: "4.6.0" });
         } finally {
             rmSync(base, { recursive: true, force: true });
@@ -1124,7 +1120,7 @@ describe("joinEnvironment", () => {
 
             for (const readPoolInventory of readers) {
                 const joined = await joinEnvironment(answer, { farmLockFile: lockPath, readPoolInventory });
-                expect(joined.environment_source).toEqual({ farm: "lock", image: "unknown", pool: "unknown", references: "unknown" });
+                expect(joined.environment_source).toEqual({ farm: "lock", image: "unknown", pool: "unknown" });
                 expect(joined.procedure[0]?.environment?.package).toEqual({ name: "DESeq2", state: "installed", version: "1.52.0" });
                 // The farm alone cannot tell "absent" from "not linked yet", thus the step carries no state.
                 expect(joined.procedure[1]?.environment).toBeUndefined();

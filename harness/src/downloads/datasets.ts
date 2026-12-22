@@ -1276,7 +1276,7 @@ export const CURATED_DATASETS: readonly CuratedDataset[] = [
                 path: "Mus_musculus.GRCm39.dna.toplevel.fa.gz.fai",
                 url: "https://ftp.ensembl.org/pub/release-116/fasta/mus_musculus/dna_index/Mus_musculus.GRCm39.dna.toplevel.fa.gz.fai",
                 contents:
-                    "Faidx index over the BGZF FASTA. Must sit beside it and is never opened directly. Staged rather than generated because the reference store is read-only and readers write a missing index next to the source file, failing with EACCES.",
+                    "Faidx index over the BGZF FASTA. Must sit beside it and is never opened directly. Staged rather than generated because the project files are read-only in a sandbox and readers write a missing index next to the source file, failing with EACCES.",
             },
             {
                 path: "Mus_musculus.GRCm39.dna.toplevel.fa.gz.gzi",

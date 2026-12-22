@@ -23,8 +23,8 @@ export type ReadSurfaceDeps = {
 export function createReadSurfaceTools(deps: ReadSurfaceDeps): Tool[] {
     return [
         createReadFileTool(deps.workspaceFs),
-        createListFilesTool(deps.workspaceFs),
-        createFileStatTool(deps.workspaceFs),
+        createListFilesTool(deps.workspaceFs, deps.pool),
+        createFileStatTool(deps.workspaceFs, deps.pool),
         createGrepTool(deps.workspaceFs),
         ...(deps.embedding ? [createWorkspaceSearchTool(deps.pool, deps.embedding, deps.workspaceFs.readAccess, { logger: deps.logger })] : []),
         createInspectDataProfileTool(deps.pool, deps.workspaceFs.readAccess),

@@ -29,7 +29,8 @@ import { sandboxOrientCorePromptFor, sandboxAnalysisStepStandardsPrompt } from "
 import { composeSystemPrompt } from "../system-prompt.js";
 
 // Sandbox-environment introspection, plus the farm-extension seam face.
-import { createDownloadRefTool, createLinkPackagesTool, createListAvailablePackagesTool, createListAvailableRefsTool } from "../../tools/sandbox/index.js";
+import { createLinkPackagesTool, createListAvailablePackagesTool } from "../../tools/sandbox/index.js";
+import { createDownloadTool, type DownloadToolBase } from "../../tools/downloads/download.js";
 
 // Data-profile retrieval (dependency-bearing) — always-on, see `createSandboxAgent`.
 import { createInspectDataProfileTool } from "../../tools/research/inspect-data-profile.js";
@@ -72,6 +73,8 @@ export type SandboxStepCoords = {
 
 /** The shared dependency graph every sandbox agent draws from. */
 export type SandboxAgentDeps = EnvironmentStorePaths & {
+    /** What the `download` tool needs. The assembly gives it when the host binds a download folder. Absent: no agent downloads. */
+    readonly downloads?: DownloadToolBase;
     /** Operational logging seam; omitted falls back to no-op. */
     readonly logger?: Logger;
     readonly provider: ChatProvider;
@@ -197,8 +200,8 @@ function buildWorkspaceTools(deps: SandboxAgentDeps, readOnly: boolean, readLine
         ...mutateTools,
         ...runTemplate,
         createReadFileTool(workspaceFs, hostWorkingDir, readLineage),
-        createListFilesTool(workspaceFs, hostWorkingDir),
-        createFileStatTool(workspaceFs, hostWorkingDir),
+        createListFilesTool(workspaceFs, pool, hostWorkingDir),
+        createFileStatTool(workspaceFs, pool, hostWorkingDir),
         createGrepTool(workspaceFs, hostWorkingDir, readLineage),
         ...(embedding ? [createWorkspaceSearchTool(pool, embedding, workspaceFs.readAccess, { logger: deps.logger })] : []),
     ];
@@ -254,8 +257,6 @@ export function createSandboxAgent(deps: SandboxAgentDeps, spec: SandboxAgentSpe
         ? createWorkspaceReadLineage({ collector: deps.lineageCollector, analysisId: deps.step.analysisId, logger: deps.logger })
         : undefined;
     const workspaceTools = buildWorkspaceTools(deps, opts.readOnly ?? false, readLineage);
-    // The profiler describes the input data, and it never needs a reference, thus only a step agent downloads.
-    const downloads = deps.referenceDownloads !== undefined && spec.role === "executor";
     const tools: Tool[] = [
         ...workspaceTools,
         ...(deps.toolOutputStore ? [createReadToolOutputTool(deps.toolOutputStore)] : []),
@@ -277,16 +278,8 @@ export function createSandboxAgent(deps: SandboxAgentDeps, spec: SandboxAgentSpe
             // the listing must then stop at "absent", not at "missing".
             linkToolPresent: deps.extendAnalysisFarm !== undefined,
         }),
-        createListAvailableRefsTool({ refStorePath: deps.refStorePath, resolveRefStores: deps.resolveRefStores, canDownload: downloads }),
-        ...(deps.referenceDownloads && downloads
-            ? [
-                  createDownloadRefTool({
-                      ...deps.referenceDownloads,
-                      resolveRefStores:
-                          deps.referenceDownloads.resolveRefStores ?? (deps.referenceDownloads.storePath === undefined ? deps.resolveRefStores : undefined),
-                  }),
-              ]
-            : []),
+        // The profiler describes the input data, thus only a step agent downloads.
+        ...(deps.downloads !== undefined && spec.role === "executor" ? [createDownloadTool({ ...deps.downloads, githubToken: equipment.githubToken })] : []),
         ...(spec.role === "profiler"
             ? [createScanInputsTool({ workspaceFs: deps.workspaceFs, analysisId: deps.step.analysisId, lease: deps.step.lease })]
             : []),

@@ -19,6 +19,7 @@ import { computeSha256File, fileSystemNowMs } from "../../lib/fs-helpers.js";
 import { textOf } from "../../lib/unknown-text.js";
 import { ProvenanceCollector } from "../../provenance/collector.js";
 import { feedExecFrame } from "../../provenance/exec-frame.js";
+import { writeDownloads, type DownloadRow } from "../../state/downloads.js";
 import { clearIndexRootFileHashes, writeIndexRootFiles } from "../../state/index-root-files.js";
 import { insertStepExecution } from "../../state/step-executions.js";
 import type { ProjectView } from "../../workspace/project-view.js";
@@ -149,6 +150,47 @@ describe("the reconcile of a project read", () => {
         expect(inputs).toEqual([]);
         expect(logger.records.filter((record) => record.fields.dropSite === "project-out-of-view").map((record) => textOf(record.fields.path))).toEqual([
             "/project/s2/raw/b.fastq",
+        ]);
+    });
+});
+
+describe("the reconcile of a read of a downloaded file", () => {
+    const row = (path: string, sha256: string, url: string): DownloadRow => ({
+        indexRootId: "s1",
+        path,
+        sha256,
+        requestKey: url,
+        requestPath: path,
+        requestFiles: 1,
+        source: { kind: "url", url },
+        analysisId: "B",
+    });
+
+    it("names the source, also for a file that the step downloaded, and no source for a file that changed after its download", async () => {
+        (
+            await writeIndexRootFiles(pool, "s1", [
+                { path: "web/before.fa", versionTag: "v1", sizeBytes: 11, sha256: hex(11) },
+                { path: "web/edited.fa", versionTag: "v2", sizeBytes: 13, sha256: hex(13) },
+            ])
+        )._unsafeUnwrap();
+        await Bun.sleep(5);
+        (await insertStepExecution(pool, { runId: RUN, stepId: "fetch", analysisId: "A", wave: 0, agentId: "step-agent" }))._unsafeUnwrap();
+        await Bun.sleep(5);
+        (await writeIndexRootFiles(pool, "s1", [{ path: "web/during.fa", versionTag: "v1", sizeBytes: 12, sha256: hex(12) }]))._unsafeUnwrap();
+        (
+            await writeDownloads(pool, [
+                row("web/before.fa", hex(11), "https://example.org/before.fa"),
+                row("web/during.fa", hex(12), "https://example.org/during.fa"),
+                row("web/edited.fa", hex(99), "https://example.org/edited.fa"),
+            ])
+        )._unsafeUnwrap();
+
+        const { inputs } = await reconcileReads(["/project/s1/web/before.fa", "/project/s1/web/during.fa", "/project/s1/web/edited.fa"], Date.now(), "fetch");
+
+        expect(inputs.map(({ path, hash, size, download }) => ({ path, hash, size, download }))).toEqual([
+            { path: "/project/s1/web/before.fa", hash: `sha256:${hex(11)}`, size: 11, download: { kind: "url", url: "https://example.org/before.fa" } },
+            { path: "/project/s1/web/during.fa", hash: `sha256:${hex(12)}`, size: 12, download: { kind: "url", url: "https://example.org/during.fa" } },
+            { path: "/project/s1/web/edited.fa", hash: `sha256:${hex(13)}`, size: 13, download: undefined },
         ]);
     });
 });

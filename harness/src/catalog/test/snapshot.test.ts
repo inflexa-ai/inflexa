@@ -62,7 +62,7 @@ async function stepEquipment(catalog: AgentCatalog, run: RunSetupSnapshot) {
     const services: CatalogServices = testCatalogServices(catalog);
     const setup = agentSnapshotOf(run, run.agents["lab-analyst"] ?? run.runAgent);
     const pinned = await pinnedCatalog(catalogOf(services, { kind: "analysis", analysisId: "a1", runId: "r1" }, testCatalogSession("a1")), setup);
-    return { pinned, equipment: await equipAttachments(services, pinned.owned, pinned.resolved, setup.attachments, "executor") };
+    return { pinned, equipment: await equipAttachments(services, pinned.owned, pinned.resolved, setup.attachments) };
 }
 
 describe("the snapshot of a run", () => {

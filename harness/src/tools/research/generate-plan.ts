@@ -76,9 +76,9 @@ import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToo
 import { createReadPlanTool } from "../workspace/read-plan.js";
 import { createReadToolOutputTool } from "../read-tool-output.js";
 import type { EnvironmentStorePaths } from "../../config/environment-stores.js";
+import { CURATED_DATASETS } from "../../downloads/datasets.js";
 import { censusResolver, createListAvailablePackagesTool, readInventorySections } from "../sandbox/list-available-packages.js";
 import { formatQuery, parseQuery, type PackageQuery, type QueryResolution } from "../../sandbox/package-identity.js";
-import { createListAvailableRefsTool } from "../sandbox/list-available-refs.js";
 import { blockerOf, createReportBlockerToolFor, REPORT_TOOL_ID } from "../sandbox/report-blocker.js";
 import { createKnowledgeTools, type KnowledgeClient, type KnowledgeRecommendAnswer, type SkeletonStep } from "../knowledge/index.js";
 import { buildTemplateDiscovery, pinCustomTemplates, validateCustomTemplates } from "./custom-templates.js";
@@ -1373,6 +1373,8 @@ const OUTCOME_LEVEL: Record<OutcomeKind, "info" | "warn" | "error"> = {
 // ── Outer tool ──────────────────────────────────────────────────────
 
 export type GeneratePlanDeps = EnvironmentStorePaths & {
+    /** True when a step agent has the tool `download`. The seed tells the planner. */
+    readonly canDownload?: boolean;
     /**
      * The conversation-role backend the planner is pinned to. Keeping the
      * provider and its model label in one value prevents composition roots from
@@ -1416,7 +1418,7 @@ export type GeneratePlanDeps = EnvironmentStorePaths & {
  * The set answers the two questions that a seed cannot. "What did a study of
  * this kind do before?" reaches the public dataset records and the literature.
  * "What does this package actually give me?" reaches the developer docs. The
- * planner reads its reference and package inventories from the seed, thus the
+ * planner reads its package inventory from the seed, thus the
  * docs pair is what turns a package name into a real function.
  *
  * A tool here never writes and never computes. Thus the worst outcome of a
@@ -1431,16 +1433,9 @@ export function buildPlannerSearchTools(
         // The attached connectors: by default the comparable public studies (GEO), the prior methods in three
         // corpora that do not overlap, the published pipelines, and the API of a staged package.
         ...equipment.connectorTools,
-        // The environment itself. The seed already carries a rendered census of
-        // both stores. These two tools are for the narrow second look: one
-        // collection of the reference store, or one batch of the package names
-        // that the census leaves unclear.
-        createListAvailableRefsTool({
-            refStorePath: deps.refStorePath,
-            resolveRefStores: deps.resolveRefStores,
-            canDownload: deps.referenceDownloads !== undefined,
-        }),
-        // The planner is a conversation surface, thus the pool-scope reader binds
+        // The seed already carries a rendered census of the package store. This tool
+        // is for the narrow second look: one batch of the package names that the
+        // census leaves unclear. The planner is a conversation surface, thus the pool-scope reader binds
         // when the embedder gives one, and the answer names what the store HOLDS.
         createListAvailablePackagesTool({
             farmLockFile: deps.farmLockFile,
@@ -1455,7 +1450,6 @@ export function buildPlannerSearchTools(
                   client: deps.knowledge,
                   farmLockFile: deps.farmLockFile,
                   imagePackagesFile: deps.imagePackagesFile,
-                  refStorePath: deps.refStorePath,
                   readPoolInventory: deps.readPoolInventory,
                   onRecommend: hooks.onRecommend,
                   onCheck: hooks.onCheck,
@@ -1466,8 +1460,8 @@ export function buildPlannerSearchTools(
 }
 
 /**
- * The seed of the planner: the prior plan when the call revises one, the data context, the two censuses, and then
- * what the caller gave. Each block is optional where the call holds none.
+ * The seed of the planner: the prior plan when the call revises one, the data context, the census of the packages,
+ * and then what the caller gave. Each block is optional where the call holds none.
  */
 export function composePlannerSeed(parts: {
     readonly priorPlanBlock: string | null;
@@ -1485,6 +1479,16 @@ export function composePlannerSeed(parts: {
         renderPlannerBudget(budget),
         "",
         composePlannerRequest(input),
+    ].join("\n");
+}
+
+/** What a step can download: the block of the seed. A planner has no download tool, thus the seed names each curated dataset. */
+export function renderDownloads(canDownload: boolean): string {
+    if (!canDownload) return "## Downloads\nNo agent of this environment can download a file. A step uses the files of the project.";
+    return [
+        "## Downloads",
+        "A step agent can download files into the project: a URL, a GEO Series, a GitHub repository, or a curated reference dataset. The curated datasets:",
+        ...CURATED_DATASETS.map(({ name, title }) => `- ${name}: ${title}`),
     ].join("\n");
 }
 
@@ -1525,7 +1529,7 @@ type PlannerSeed =
           /** The request that the plan stores: the question of the call, else the request of the plan that it revises. */
           readonly request: string;
           readonly grounding: DataGrounding["kind"];
-          readonly chars: { readonly priorPlan: number; readonly dataContext: number; readonly referenceData: number; readonly packages: number };
+          readonly chars: { readonly priorPlan: number; readonly dataContext: number; readonly packages: number; readonly downloads: number };
       };
 
 /** The planner role of `start_agent`, bound to its provider and pool. */
@@ -1674,29 +1678,17 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
                 const grounding = groundingOf(profiles);
                 const dataContextBlock = renderDataContext(grounding, analysisId);
 
-                // Reference data and package availability are mandatory grounding,
-                // not optional planner lookups. Read both inventories host-side before
-                // the loop and put their rendered content in the planner's seed.
-                const listAvailableRefs = createListAvailableRefsTool({
-                    refStorePath: deps.refStorePath,
-                    resolveRefStores: deps.resolveRefStores,
-                    canDownload: deps.referenceDownloads !== undefined,
-                });
+                // Package availability is mandatory grounding, not an optional planner
+                // lookup. Read the inventory host-side before the loop and put its
+                // rendered content in the planner's seed.
                 const listAvailablePackages = createListAvailablePackagesTool({
                     farmLockFile: deps.farmLockFile,
                     imagePackagesFile: deps.imagePackagesFile,
                     readPoolInventory: deps.readPoolInventory,
                 });
-                // A path-separator query matches every reference path and selects the
-                // tool's recursive leaf scan, so the seed contains usable file paths,
-                // not only top-level directory summaries.
-                const [refsResult, packagesResult] = await Promise.all([
-                    listAvailableRefs.execute({ query: "/" }, ctx),
-                    listAvailablePackages.execute({}, ctx),
-                ]);
-                const refsBlock = inventoryContent("Available Reference Data", refsResult, logger);
-                const packagesBlock = inventoryContent("Available Packages", packagesResult, logger);
-                const groundingBlock = [refsBlock, packagesBlock].join("\n\n");
+                const packagesBlock = inventoryContent("Available Packages", await listAvailablePackages.execute({}, ctx), logger);
+                const downloadsBlock = renderDownloads(deps.canDownload ?? false);
+                const groundingBlock = [packagesBlock, downloadsBlock].join("\n\n");
 
                 const prompt = composePlannerSeed({
                     priorPlanBlock,
@@ -1712,8 +1704,8 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
                     chars: {
                         priorPlan: priorPlanBlock?.length ?? 0,
                         dataContext: dataContextBlock.length,
-                        referenceData: refsBlock.length,
                         packages: packagesBlock.length,
+                        downloads: downloadsBlock.length,
                     },
                 };
             });
@@ -1733,9 +1725,7 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
             // Opens the invocation. Two things are only knowable here and both are
             // first-order suspects when a planner runs long and returns nothing: the size
             // of the seed it was handed, and which of its blocks made it that size. The
-            // reference inventory in particular is a recursive leaf scan of whatever this
-            // install has staged — a quantity the harness does not control and no other
-            // record reports. The census is sizes only: the seed carries the user's
+            // census is sizes only: the seed carries the user's
             // research question and dataset facts, which belong in the model's context and
             // not in a log file.
             logger.info("plan generation started", {
@@ -1913,7 +1903,7 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
     return {
         kind: "planner",
         purpose:
-            "the planner makes an analysis plan, a graph of steps, and saves it. It reads the data profile, the reference data, and the packages itself. " +
+            "the planner makes an analysis plan, a graph of steps, and saves it. It reads the data profile and the packages itself. " +
             "Give it `request` and a brief. Its report gives the planId and the outline of the plan. Show the plan to the user with show_plan. " +
             "A plan runs only through execute_analysis, after the approval of the user. Send a change of a plan to the planner that made it.",
         refuseStart: (start) => (start.request === undefined ? "A planner needs request: the request of the user in the words of the user." : undefined),

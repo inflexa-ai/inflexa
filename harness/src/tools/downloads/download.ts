@@ -6,19 +6,22 @@
  * when each of them is complete, and gives them to the host, which makes them files of the project.
  */
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { lstat, mkdir, readdir, realpath, rename, rm, stat } from "node:fs/promises";
+import { link, lstat, mkdir, open, readdir, realpath, rename, rm, stat, unlink } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
 import { createGunzip } from "node:zlib";
 
+import { DBOS } from "@dbos-inc/dbos-sdk";
 import { err, ok, type Result } from "neverthrow";
+import type { Pool } from "pg";
 import { z } from "zod";
 
 import { analysisScopeOf } from "../../auth/types.js";
 import { CURATED_DATASETS, unknownDatasetError, type CuratedDataset } from "../../downloads/datasets.js";
 import { listSeries, parseSeriesAccession, seriesBytes, type SeriesListing } from "../../downloads/geo.js";
 import {
+    commitOf,
     copyRepository,
     DEFAULT_GITHUB_LIMITS,
     GITHUB_HOST,
@@ -29,7 +32,7 @@ import {
     type RepositorySelection,
 } from "../../downloads/github.js";
 import { isKnownHost, KNOWN_DOWNLOAD_HOSTS } from "../../downloads/known-hosts.js";
-import type { CompletedPlace, ProjectDownloadOptions } from "../../downloads/port.js";
+import type { CompletedPlace, DownloadFolder, ProjectDownloadOptions } from "../../downloads/port.js";
 import {
     ByteAllowance,
     DEFAULT_NETWORK_OPTS,
@@ -37,6 +40,7 @@ import {
     firstHeader,
     hostOf,
     isSafeSegment,
+    shownUrl,
     transferFile,
     withFolderListing,
     type NetworkOpts,
@@ -46,12 +50,11 @@ import { formatBytes } from "../../input-scan/scan.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { computeSha256File } from "../../lib/fs-helpers.js";
-import { isAbsent } from "../../lib/fs-result.js";
+import { errnoOf, isAbsent } from "../../lib/fs-result.js";
 import { passGate } from "../../lib/hooks.js";
 import type { Logger } from "../../lib/logger.js";
 import { errorMessageOf } from "../../lib/thrown.js";
 import { bindSessionEmit, type ProvenanceSeam } from "../../provenance/seam.js";
-import type { Querier } from "../../state/db.js";
 import { findDownload, writeDownloads } from "../../state/downloads.js";
 import { resolveProjectViewOf, type ResolveProjectView, type ViewSession } from "../../workspace/project-view.js";
 import { toIndexRootFilePath } from "../../workspace/read-access.js";
@@ -121,18 +124,24 @@ export type DownloadedItem = {
 
 export type DownloadOutput = { readonly downloads: readonly DownloadedItem[] };
 
-export type DownloadToolDeps = {
+/** What the tool of each agent shares. The assembly makes it one time. */
+export type DownloadToolBase = {
     readonly options: ProjectDownloadOptions;
-    readonly pool: Querier;
+    readonly pool: Pool;
     readonly resolveProjectView: ResolveProjectView;
-    readonly githubToken: GithubToken;
     readonly provenance?: ProvenanceSeam;
     readonly logger?: Logger;
     /** A test gives a local network, a fixed clock, and its own datasets. */
     readonly network?: NetworkOpts;
     readonly now?: () => number;
     readonly datasets?: readonly CuratedDataset[];
+    readonly publish?: PublishFile;
 };
+
+/** Move a complete file to its target. A file that is at the target already rejects with `EEXIST`. */
+export type PublishFile = (from: string, to: string) => Promise<void>;
+
+export type DownloadToolDeps = DownloadToolBase & { readonly githubToken: GithubToken };
 
 /** A file that a job wrote into its partial folder, with its place in the download folder. */
 type ArrivedFile = {
@@ -192,7 +201,8 @@ function describeRepository({ repository, ref, directory }: RepositoryRequest): 
     return `${repository}${ref === undefined ? "" : `@${ref}`}${directory === undefined ? "" : ` ${directory}`}`;
 }
 
-type CheckedUrl = { readonly url: URL; readonly key: string; readonly folder: readonly string[]; readonly name: string };
+/** `shown` is the URL with no credential. `key` separates two URLs that differ only in a credential parameter, because its value can also name the file. */
+type CheckedUrl = { readonly url: URL; readonly shown: string; readonly key: string; readonly folder: readonly string[]; readonly name: string };
 
 /** A segment that a listing and a sandbox show: with no leading dot. */
 function visibleSegment(segment: string): string {
@@ -208,23 +218,26 @@ function checkUrl(raw: string): Result<CheckedUrl, string> {
     } catch {
         return err(`${raw} is not a valid URL`);
     }
-    if (url.protocol !== "https:") return err(`${raw} does not use HTTPS`);
-    if (url.username !== "" || url.password !== "") return err(`${raw} carries credentials`);
+    if (url.protocol !== "https:") return err(`${shownUrl(url)} does not use HTTPS`);
     url.hash = "";
+    const shown = shownUrl(url);
+    if (url.username !== "" || url.password !== "") return err(`${shown} was given with a user name or a password, and a download sends none`);
     const segments: string[] = [];
     for (const encoded of url.pathname.split("/").slice(1)) {
         let segment: string;
         try {
             segment = visibleSegment(decodeURIComponent(encoded));
         } catch {
-            return err(`${raw} has a path segment that does not decode`);
+            return err(`${shown} has a path segment that does not decode`);
         }
-        if (!isSafeSegment(segment)) return err(`${raw} has a path segment that gives no file name`);
+        if (!isSafeSegment(segment)) return err(`${shown} has a path segment that gives no file name`);
         segments.push(segment);
     }
     const name = segments.pop();
-    if (name === undefined) return err(`${raw} names no file`);
-    return ok({ url, key: url.toString(), folder: [hostOf(url), ...segments], name });
+    if (name === undefined) return err(`${shown} names no file`);
+    const full = url.toString();
+    const key = shown === full ? shown : `${shown}#${createHash("sha256").update(full).digest("hex")}`;
+    return ok({ url, shown, key, folder: [hostOf(url), ...segments], name });
 }
 
 /** The checked URLs of a call, or the reason that the call is refused before any request. */
@@ -325,12 +338,21 @@ async function alone<T>(key: string, work: () => Promise<T>): Promise<T> {
     }
 }
 
+/** The partial folders that a call of this process writes now. */
+const livePartials = new Set<string>();
+
+/** The folder belongs to a person, thus a name with the prefix alone is not enough to remove it. */
+function isPartialName(name: string): boolean {
+    return name.startsWith(PARTIAL_PREFIX) && z.uuid().safeParse(name.slice(PARTIAL_PREFIX.length)).success;
+}
+
 /** Remove the partial folders that a stop of the process left. */
 async function removeOldPartials(folder: string, now: number): Promise<void> {
     for (const name of await readdir(folder)) {
-        if (!name.startsWith(PARTIAL_PREFIX)) continue;
-        const facts = await stat(join(folder, name)).catch(() => null);
-        if (facts !== null && now - facts.mtimeMs > PARTIAL_MAX_AGE_MS) await rm(join(folder, name), { recursive: true, force: true });
+        const partial = join(folder, name);
+        if (!isPartialName(name) || livePartials.has(partial)) continue;
+        const facts = await stat(partial).catch(() => null);
+        if (facts !== null && now - facts.mtimeMs > PARTIAL_MAX_AGE_MS) await rm(partial, { recursive: true, force: true });
     }
 }
 
@@ -345,36 +367,95 @@ async function nearestRealPath(path: string): Promise<string> {
     }
 }
 
+function isInside(realFolder: string, realPath: string): boolean {
+    return realPath === realFolder || realPath.startsWith(realFolder + sep);
+}
+
+function leavesFolder(shown: string): string {
+    return `the folder of ${shown} is a link that leaves the download folder`;
+}
+
+function holdsAnother(shown: string): string {
+    return `the download folder holds another file at ${shown}. A download never replaces a file: move that file, or remove it.`;
+}
+
 /** `true` when an equal file is at the target already, `false` when the target is free, or the reason that the file cannot land. */
 async function targetHolds(realFolder: string, host: string, file: ArrivedFile): Promise<Result<boolean, string>> {
     const shown = file.target.join("/");
     const parent = await nearestRealPath(dirname(host));
-    if (parent !== realFolder && !parent.startsWith(realFolder + sep)) return err(`the folder of ${shown} is a link that leaves the download folder`);
+    if (!isInside(realFolder, parent)) return err(leavesFolder(shown));
     try {
         const facts = await lstat(host);
         const equal = facts.isFile() && facts.size === file.sizeBytes && (await computeSha256File(host)) === `sha256:${file.sha256}`;
-        return equal ? ok(true) : err(`the download folder holds another file at ${shown}. A download never replaces a file: move that file, or remove it.`);
+        return equal ? ok(true) : err(holdsAnother(shown));
     } catch (cause) {
         if (isAbsent(cause)) return ok(false);
         throw cause;
     }
 }
 
-/** Move each file of a job to its target. A conflict of one file leaves each of them out. */
-async function land(folder: string, files: readonly ArrivedFile[]): Promise<Result<void, string>> {
+/** What a disk with no hard links answers to a link. */
+const NO_LINK_CODES = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EMLINK"]);
+
+/**
+ * A rename alone would replace a file that came to the target after the check. A link refuses in the disk itself. On a disk
+ * with no links, an empty file that only this call can make takes the target, and the rename then replaces that file.
+ */
+export const publishFile = async (from: string, to: string, linkFile: PublishFile = link): Promise<void> => {
+    try {
+        await linkFile(from, to);
+    } catch (cause) {
+        if (!NO_LINK_CODES.has(errnoOf(cause) ?? "")) throw cause;
+        await (await open(to, "wx")).close();
+        try {
+            await rename(from, to);
+        } catch (failure) {
+            await rm(to, { force: true });
+            throw failure;
+        }
+        return;
+    }
+    // The change time of a file moves with its count of links, and the host reads it, thus the second name goes first.
+    await unlink(from);
+};
+
+/** Move each file of a job to its target. The check before the first move leaves each file out when one has a conflict. */
+async function land(folder: string, files: readonly ArrivedFile[], publish: PublishFile): Promise<Result<void, string>> {
     const realFolder = await realpath(folder);
-    const moves: { readonly from: string; readonly to: string }[] = [];
+    const moves: { readonly from: string; readonly to: string; readonly shown: string }[] = [];
     for (const file of files) {
         const to = join(folder, ...file.target);
         const held = await targetHolds(realFolder, to, file);
         if (held.isErr()) return err(held.error);
-        if (!held.value) moves.push({ from: file.temp, to });
+        if (!held.value) moves.push({ from: file.temp, to, shown: file.target.join("/") });
     }
-    for (const { from, to } of moves) {
+    for (const { from, to, shown } of moves) {
         await mkdir(dirname(to), { recursive: true });
-        await rename(from, to);
+        // A link can take the place of a folder after the first check.
+        if (!isInside(realFolder, await realpath(dirname(to)))) return err(leavesFolder(shown));
+        try {
+            await publish(from, to);
+        } catch (cause) {
+            if (errnoOf(cause) === "EEXIST") return err(holdsAnother(shown));
+            throw cause;
+        }
     }
     return ok(undefined);
+}
+
+/**
+ * The commit of an ask is a step of the workflow that waits for the answer. A recovery gets the saved answer, thus it must
+ * also get the commit that the person saw, and not the one that the branch has then.
+ */
+function checkpointed(resolve: () => Promise<Result<string, string>>): Promise<Result<string, string>> {
+    return DBOS.isInWorkflow() ? DBOS.runStep(resolve, { name: "download.commit" }) : resolve();
+}
+
+const NEEDS_APPROVAL = "the download needs the approval of the user, and this call did not ask for it. Call the tool again.";
+
+/** The job of a call that can only give the files that the project has, because no person approved a transfer. */
+function heldOnly({ label, requestKey, notes }: Pick<Job, "label" | "requestKey" | "notes">): Job {
+    return { label, requestKey, notes, run: () => Promise.resolve(err(NEEDS_APPROVAL)) };
 }
 
 export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, DownloadOutput> {
@@ -411,7 +492,7 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
     };
 
     const urlJob = (checked: CheckedUrl, extract: boolean): Job => ({
-        label: checked.key,
+        label: checked.shown,
         requestKey: extract ? `extract:${checked.key}` : checked.key,
         run: async (ctx) => {
             const temp = join(ctx.partial, "file");
@@ -426,7 +507,7 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
             const { sizeBytes, sha256, headers } = done.value;
             const named = visibleSegment(dispositionName(firstHeader(headers, "content-disposition")) ?? checked.name);
             const name = named === "" ? checked.name : named;
-            const source: DownloadSource = { kind: "url", url: checked.key };
+            const source: DownloadSource = { kind: "url", url: checked.shown };
             const file: ArrivedFile = { temp, target: [...checked.folder, name], sizeBytes, sha256, source };
             if (!extract) return ok({ files: [file], notes: [] });
             const kind = archiveKindOf(name);
@@ -455,13 +536,10 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
         return ok(arrived);
     };
 
-    const seriesJob = (accession: string, planned: SeriesListing | undefined): Job => ({
+    const seriesJob = (accession: string, listing: SeriesListing): Job => ({
         label: accession,
         requestKey: `geo:${accession}`,
         run: async (ctx) => {
-            const listed = planned === undefined ? await listSeries(accession, network, ctx.signal) : ok(planned);
-            if (listed.isErr()) return err(listed.error);
-            const listing = listed.value;
             const visible = listing.files.filter((file) => !file.name.startsWith("."));
             const skipped = [...listing.skipped, ...listing.files.filter((file) => file.name.startsWith(".")).map((file) => file.name)];
             const files = visible.map((file) => ({
@@ -505,7 +583,13 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
                 ctx.progress(`Copying ${repository}`, true);
                 const refusal = ctx.allowance.refusal(0, selection.bytes);
                 if (refusal !== undefined) return err(refusal);
-                const copied = await copyRepository(selection, ctx.partial, deps.githubToken, githubLimits, network, ctx.signal);
+                for (const [path, bytes] of selection.files) {
+                    const fileRefusal = ctx.allowance.refusal(bytes);
+                    if (fileRefusal !== undefined) return err(`${path}: ${fileRefusal}`);
+                }
+                const copied = await copyRepository(selection, ctx.partial, deps.githubToken, githubLimits, network, ctx.signal, (fileBytes, bytes) =>
+                    ctx.allowance.refusal(fileBytes, bytes),
+                );
                 return copied.map(({ files, clashes }) => ({
                     folder: isFile ? undefined : [...base, ...parent],
                     files: files.map((file) => {
@@ -545,7 +629,7 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
                     jobs,
                     ask: {
                         title: `Download from ${host} into the project`,
-                        command: urls.map((url) => url.key).join("\n"),
+                        command: urls.map((url) => url.shown).join("\n"),
                         detail: `An "always" answer lets each later download from ${host} run with no question, in each analysis.`,
                         grantKey: `download:${host}`,
                         grantScope: "user",
@@ -555,7 +639,8 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
             case "geo": {
                 const accession = parseSeriesAccession(source.accession);
                 if (accession === undefined) return err(`"${source.accession}" is not a GEO Series. A Series is GSE and digits, for example GSE12345.`);
-                if ((await inProject(session, `geo:${accession}`)) !== undefined) return ok({ jobs: [seriesJob(accession, undefined)] });
+                const requestKey = `geo:${accession}`;
+                if ((await inProject(session, requestKey)) !== undefined) return ok({ jobs: [heldOnly({ label: accession, requestKey })] });
                 const listing = await listSeries(accession, network, signal);
                 if (listing.isErr()) return err(listing.error);
                 const bytes = await seriesBytes(listing.value.files, network, signal);
@@ -572,7 +657,9 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
                 });
             }
             case "github": {
-                const selected = await selectRepository(source, deps.githubToken, githubLimits, network, signal);
+                const named = await checkpointed(() => commitOf(source, deps.githubToken, network, signal));
+                if (named.isErr()) return err(named.error);
+                const selected = await selectRepository(source, named.value, deps.githubToken, githubLimits, network, signal);
                 if (selected.isErr()) return err(selected.error);
                 const { repository, commit, directory, files, bytes } = selected.value;
                 return ok({
@@ -599,12 +686,13 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
     };
 
     /** Give the files of a job to the host, and record what an agent can read. */
-    const publish = async (job: Job, arrived: Arrived, ctx: ToolContext): Promise<Result<DownloadedItem, string>> => {
+    const publish = async (job: Job, folder: DownloadFolder, arrived: Arrived, ctx: ToolContext): Promise<Result<DownloadedItem, string>> => {
         const files = arrived.files.map((file) => ({ ...file, path: file.target.join("/") }));
         const gate = await passGate(
             "ProjectDownloads.filesComplete",
             port.filesComplete(
                 ctx.session,
+                folder,
                 files.map(({ path, sizeBytes, sha256 }) => ({ path, sizeBytes, sha256 })),
             ),
         );
@@ -676,23 +764,25 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
         });
     };
 
-    const runJob = async (job: Job, folder: string, allowance: ByteAllowance, ctx: ToolContext, progress: ReportProgress): Promise<DownloadedItem> => {
+    const runJob = async (job: Job, folder: DownloadFolder, allowance: ByteAllowance, ctx: ToolContext, progress: ReportProgress): Promise<DownloadedItem> => {
         const held = await inProject(ctx.session, job.requestKey);
         if (held !== undefined) return { ...held, source: job.label, notes: job.notes };
-        const partial = join(folder, `${PARTIAL_PREFIX}${randomUUID()}`);
+        const partial = join(folder.hostPath, `${PARTIAL_PREFIX}${randomUUID()}`);
+        livePartials.add(partial);
         try {
             await mkdir(partial);
             const failed = (error: string): DownloadedItem => ({ source: job.label, status: "failed", error });
             const arrived = await job.run({ partial, allowance, signal: ctx.signal, progress });
             if (arrived.isErr()) return failed(arrived.error);
-            const landed = await land(folder, arrived.value.files);
+            const landed = await land(folder.hostPath, arrived.value.files, deps.publish ?? publishFile);
             if (landed.isErr()) return failed(landed.error);
-            return (await publish(job, arrived.value, ctx)).match((item) => item, failed);
+            return (await publish(job, folder, arrived.value, ctx)).match((item) => item, failed);
         } catch (cause) {
             if (ctx.signal.aborted) throw cause;
             return { source: job.label, status: "failed", error: errorMessageOf(cause) ?? "the download failed" };
         } finally {
             await rm(partial, { recursive: true, force: true });
+            livePartials.delete(partial);
         }
     };
 
@@ -711,8 +801,11 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
         view: "none",
         describeCall: ({ source }) => {
             switch (source.kind) {
-                case "urls":
-                    return source.urls.length === 1 ? source.urls[0] : `${source.urls.length} files, first ${source.urls[0] ?? ""}`;
+                case "urls": {
+                    const [raw = ""] = source.urls;
+                    const first = URL.canParse(raw) ? shownUrl(new URL(raw)) : raw;
+                    return source.urls.length === 1 ? first : `${source.urls.length} files, first ${first}`;
+                }
                 case "geo":
                     return source.accession;
                 case "github":
@@ -743,16 +836,18 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
             if (plan.isErr()) return err({ error: plan.error, retryable: false });
             const gate = await passGate("ProjectDownloads.folderOf", port.folderOf(ctx.session));
             if (gate.isErr()) return err({ error: gate.error.reason, retryable: gate.error.kind === "failed" && gate.error.transient });
-            const { hostPath, maxFileBytes, maxCallBytes } = gate.value;
+            const folder = gate.value;
+            const { hostPath, maxFileBytes, maxCallBytes } = folder;
             await removeOldPartials(hostPath, now());
             const allowance = new ByteAllowance(maxFileBytes, maxCallBytes);
             const report = progressReporter(ctx, now);
-            const { jobs } = plan.value;
+            // The plan of an ask waits from the ask to its call. With no such plan, no person saw the question.
+            const jobs = approved === undefined && plan.value.ask !== undefined ? plan.value.jobs.map(heldOnly) : plan.value.jobs;
             const downloads: DownloadedItem[] = [];
             for (const [index, job] of jobs.entries()) {
                 const position = jobs.length > 1 ? `, file ${index + 1} of ${jobs.length}` : "";
                 const progress: ReportProgress = (text, force) => report(`${text}${position}`, force);
-                downloads.push(await alone(`${hostPath}\0${job.requestKey}`, () => runJob(job, hostPath, allowance, ctx, progress)));
+                downloads.push(await alone(`${hostPath}\0${job.requestKey}`, () => runJob(job, folder, allowance, ctx, progress)));
             }
             const [only] = downloads;
             // Each URL has its own result, and each other source is one download that fails as a whole.

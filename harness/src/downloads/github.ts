@@ -87,9 +87,22 @@ function apiFailure(repository: string, what: string, failure: RequestFailure): 
     return `GitHub gave no ${what} of ${repository}: ${failure.reason}.`;
 }
 
-/** The commit of the ref, and each file under the directory, checked against the limits. */
+/** The commit that the ref of a request names now. */
+export async function commitOf(request: RepositoryRequest, token: GithubToken, network: NetworkOpts, signal: AbortSignal): Promise<Result<string, string>> {
+    const checked = checkRepository(request);
+    if (checked.isErr()) return err(checked.error);
+    const { repository, ref } = checked.value;
+    const url = new URL(`${API}/repos/${repository}/commits/${encodeURIComponent(ref)}`);
+    const commit = await readText(url, 1024, network, signal, apiHeaders(await token(), "application/vnd.github.sha"));
+    if (commit.isErr()) return err(apiFailure(repository, "commit", commit.error));
+    const sha = commit.value.text.trim();
+    return isRepoSegment(sha) ? ok(sha) : err(`GitHub gave no commit of ${repository} for "${ref}".`);
+}
+
+/** Each file under the directory at the commit, checked against the limits. */
 export async function selectRepository(
     request: RepositoryRequest,
+    commit: string,
     token: GithubToken,
     limits: GithubLimits,
     network: NetworkOpts,
@@ -97,15 +110,9 @@ export async function selectRepository(
 ): Promise<Result<RepositorySelection, string>> {
     const checked = checkRepository(request);
     if (checked.isErr()) return err(checked.error);
-    const { repository, directory, ref } = checked.value;
+    const { repository, directory } = checked.value;
     const secret = await token();
-    const commitUrl = new URL(`${API}/repos/${repository}/commits/${encodeURIComponent(ref)}`);
-    const commit = await readText(commitUrl, 1024, network, signal, apiHeaders(secret, "application/vnd.github.sha"));
-    if (commit.isErr()) return err(apiFailure(repository, "commit", commit.error));
-    const sha = commit.value.text.trim();
-    if (!isRepoSegment(sha)) return err(`GitHub gave no commit of ${repository} for "${ref}".`);
-
-    const treeUrl = new URL(`${API}/repos/${repository}/git/trees/${sha}?recursive=1`);
+    const treeUrl = new URL(`${API}/repos/${repository}/git/trees/${commit}?recursive=1`);
     const page = await readText(treeUrl, TREE_MAX_BYTES, network, signal, apiHeaders(secret, "application/vnd.github+json"));
     if (page.isErr()) return err(apiFailure(repository, "tree", page.error));
     const tree = safeParseJsonAs(page.value.text, TreeSchema);
@@ -134,7 +141,7 @@ export async function selectRepository(
     if (files.size === 0) return err(`The directory "${directory}" of ${repository} holds no file.`);
     if (files.size > limits.maxFiles) return err(`The selection holds ${files.size} files, and the limit is ${limits.maxFiles}.`);
     if (bytes > limits.maxBytes) return err(`The selection holds ${formatBytes(bytes)}, and the limit is ${formatBytes(limits.maxBytes)}.`);
-    return ok({ repository, commit: sha, directory, files, bytes, hidden });
+    return ok({ repository, commit, directory, files, bytes, hidden });
 }
 
 /** Copy each file of the selection into `dest`, at its path in the repository. Gives also the count of the files whose name clashes on this disk. */
@@ -145,6 +152,8 @@ export async function copyRepository(
     limits: GithubLimits,
     network: NetworkOpts,
     signal: AbortSignal,
+    /** The reason that a file of `fileBytes`, after `bytes` of this copy, breaks a limit of the host, or `undefined`. */
+    hostRefusal: (fileBytes: number, bytes: number) => string | undefined,
 ): Promise<Result<{ readonly files: readonly ExtractedFile[]; readonly clashes: number }, string>> {
     const url = new URL(`${API}/repos/${selection.repository}/tarball/${selection.commit}`);
     const body = await openStream(url, apiHeaders(await token(), "application/vnd.github+json"), network, signal);
@@ -157,7 +166,9 @@ export async function copyRepository(
             place: ([, ...segments]) => (selection.files.has(segments.join("/")) ? segments : null),
             maxFiles: limits.maxFiles,
             byteRefusal: (bytes, fileBytes) =>
-                bytes + fileBytes > limits.maxBytes || fileBytes > limits.maxFileBytes ? "The tarball is larger than the tree of the commit." : undefined,
+                bytes + fileBytes > limits.maxBytes || fileBytes > limits.maxFileBytes
+                    ? "The tarball is larger than the tree of the commit."
+                    : hostRefusal(fileBytes, bytes),
         });
         if (extracted.isErr()) return err(`The copy of ${selection.repository} failed: ${describeExtractRefusal(extracted.error)}.`);
         const { files, clashes } = extracted.value;

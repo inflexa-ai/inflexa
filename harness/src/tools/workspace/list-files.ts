@@ -1,7 +1,7 @@
 /**
  * `list_files` tool — directory listing over the workspace read seam.
  *
- * Dependency-bearing factory (see the harness-durable-runtime spec): captures the `WorkspaceFilesystem`
+ * Dependency-bearing factory (see the harness-durable-runtime spec): captures the `WorkspaceFilesystem`, the pool of the download ledger,
  * and the optional working directory relative paths resolve against (see the harness-workspace-tools spec).
  * Expected outcomes are data variants — a missing path is `not_found`, a path
  * escaping the analysis tree is `out_of_scope`.
@@ -12,11 +12,13 @@ import { z } from "zod";
 
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 import { unwrapOrThrow } from "../../lib/result.js";
+import type { Querier } from "../../state/db.js";
+import { downloadSourcesOf, projectFileOf } from "./download-sources.js";
 import type { ListEntry, WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { FromAnalysis } from "../../workspace/read-access.js";
 
 type ListFilesOutput =
-    | { status: "ok"; path: string; entries: readonly ListEntry[]; fromAnalysis?: FromAnalysis }
+    | { status: "ok"; path: string; entries: readonly (ListEntry & { source?: string })[]; fromAnalysis?: FromAnalysis }
     | { status: "not_found"; path: string }
     | { status: "out_of_scope"; path: string };
 
@@ -30,7 +32,7 @@ const ListFilesInputSchema = z.object({
         ),
 });
 
-export function createListFilesTool(fs: WorkspaceFilesystem, workingDir?: string): Tool<z.infer<typeof ListFilesInputSchema>, ListFilesOutput> {
+export function createListFilesTool(fs: WorkspaceFilesystem, pool: Querier, workingDir?: string): Tool<z.infer<typeof ListFilesInputSchema>, ListFilesOutput> {
     return defineTool({
         id: "list_files",
         concurrent: true,
@@ -39,7 +41,7 @@ export function createListFilesTool(fs: WorkspaceFilesystem, workingDir?: string
             "of the project files at '/project', or of another analysis that the project map names. It reads the directory directly and runs no sandbox " +
             "command. It does not recurse. Its scope is those roots and nothing else: it never reaches another directory, including the host process's " +
             "current working directory. Missing and out-of-scope paths return a data variant, not an error. A listing of another analysis carries " +
-            "`fromAnalysis`. A relative path resolves against your working directory; a file that you did not make in this step has an absolute '/<analysisId>/...' path.",
+            "`fromAnalysis`, and a file that a download gave carries its `source`. A relative path resolves against your working directory; a file that you did not make in this step has an absolute '/<analysisId>/...' path.",
         inputSchema: ListFilesInputSchema,
         view: {
             input: (input) => input,
@@ -51,8 +53,14 @@ export function createListFilesTool(fs: WorkspaceFilesystem, workingDir?: string
         execute: async ({ path }, ctx): Promise<Result<ListFilesOutput, ToolError>> => {
             const result = unwrapOrThrow(await fs.list({ session: ctx.session, path, workingDir }));
             switch (result.kind) {
-                case "ok":
-                    return ok({ status: "ok" as const, path, entries: result.entries, fromAnalysis: result.target?.fromAnalysis });
+                case "ok": {
+                    const sources = await downloadSourcesOf(
+                        pool,
+                        result.entries.map((entry) => (entry.type === "file" ? projectFileOf(result.target, entry.name) : undefined)),
+                    );
+                    const entries = result.entries.map((entry, index) => ({ ...entry, source: sources[index] }));
+                    return ok({ status: "ok" as const, path, entries, fromAnalysis: result.target?.fromAnalysis });
+                }
                 case "not_found":
                     return ok({ status: "not_found" as const, path });
                 case "out_of_scope":

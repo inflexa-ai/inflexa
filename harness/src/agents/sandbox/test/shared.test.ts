@@ -2,15 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { errAsync, okAsync } from "neverthrow";
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { SOULExecutionCore, SOULIdentity, SOULConversationalPrompt } from "../../../prompts/SOUL.js";
 import { sandboxOrientCorePrompt, sandboxOrientCorePromptFor, sandboxAnalysisStepStandardsPrompt } from "../../../prompts/sandbox-standards.js";
 import type { ToolOutputStore } from "../../../loop/tool-output.js";
-import type { SandboxClient } from "../../../sandbox/client.js";
-import type { ExecRequest } from "../../../sandbox/types.js";
 import { makeToolContext } from "../../../tools/__fixtures__/tool-context.js";
 import { createFileMetadataCell } from "../../../tools/sandbox/submit-file-metadata.js";
 import { createStepReportTool, REPORT_TOOL_ID } from "../../../tools/sandbox/report-blocker.js";
@@ -20,9 +17,8 @@ import { equipAttachments } from "../../../catalog/equip.js";
 import { createInMemoryCatalog, ownedCatalogOf, createInMemorySkillStore, equipmentOf, testCatalogServices } from "../../../catalog/memory.js";
 import { resolveCatalog } from "../../../catalog/resolve.js";
 
-import { makeFakeSandboxAgentDeps, makeFakeSandboxClient } from "../__fixtures__/deps.js";
-import { leaseOverClient } from "../../../sandbox/__fixtures__/leases.js";
-import { createSandboxAgent, type SandboxAgentSpec } from "../shared.js";
+import { makeFakeSandboxAgentDeps } from "../__fixtures__/deps.js";
+import { createSandboxAgent, type SandboxAgentDeps, type SandboxAgentSpec } from "../shared.js";
 import { SANDBOX_AGENT_DEFAULT_MAX_ITERATIONS } from "../types.js";
 import type { CitationResolver } from "../../../citations/types.js";
 import { presentFind, presentLast } from "../../../lib/present.js";
@@ -31,6 +27,7 @@ import { ProvenanceCollector } from "../../../provenance/collector.js";
 import { feedExecFrame } from "../../../provenance/exec-frame.js";
 import { readToolCallRecord } from "../../../tools/define-tool.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
+import { UNUSED_DOWNLOADS } from "../../../downloads/__fixtures__/unused.js";
 import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 
 const body = "# Test Agent\n\nDo testy things.";
@@ -118,7 +115,6 @@ describe("createSandboxAgent", () => {
         expect(toolIds).toContain("read_file");
         expect(toolIds).toContain("grep");
         expect(toolIds).toContain("list_available_packages");
-        expect(toolIds).toContain("list_available_refs");
         // A step runs inside its own run, and the run inspection gives step
         // paths only for a finished run, thus a sandbox agent has no use for it.
         expect(toolIds).not.toContain("inspect_run");
@@ -151,28 +147,14 @@ describe("createSandboxAgent", () => {
         expect(withSkill.systemPrompt).toContain("- `enrichment`: Functional enrichment with GSEA and ORA");
     });
 
-    // Reference discovery reads the store the host already has on disk, so it needs no
-    // sandbox and no exec — the same reason it can be attached to the planner, which has
-    // no sandbox at all.
-    it("wires list_available_refs over the host reference store, issuing no sandbox exec", async () => {
-        const submits: ExecRequest[] = [];
-        const fake = makeFakeSandboxClient();
-        const sandboxClient: SandboxClient = {
-            ...fake,
-            async exec(sandbox, request, emit, deadline) {
-                submits.push(request);
-                return fake.exec(sandbox, request, emit, deadline);
-            },
-        };
-        const root = await mkdtemp(join(tmpdir(), "shared-refs-"));
-        const base = makeFakeSandboxAgentDeps();
-        const lease = leaseOverClient(sandboxClient, { sandboxId: "sb-test", host: "127.0.0.1", port: 8765, backend: "docker" });
-        const def = createSandboxAgent({ ...base, step: { ...base.step, lease }, refStorePath: root }, spec);
-        const tool = presentFind(def.tools, (candidate) => candidate.id === "list_available_refs");
+    it("gives download to an executor of a host with a download folder, and never to the profiler", () => {
+        const holds = (deps: SandboxAgentDeps, role: SandboxAgentSpec["role"]) =>
+            createSandboxAgent(deps, { ...spec, role }).tools.some((tool) => tool.id === "download");
+        const bound = { ...makeFakeSandboxAgentDeps(), downloads: UNUSED_DOWNLOADS };
 
-        const result = (await tool.execute({}, makeToolContext().ctx))._unsafeUnwrap();
-        expect(result).toMatchObject({ available: true, state: "empty" });
-        expect(submits).toHaveLength(0);
+        expect(holds(bound, "executor")).toBe(true);
+        expect(holds(bound, "profiler")).toBe(false);
+        expect(holds(makeFakeSandboxAgentDeps(), "executor")).toBe(false);
     });
 
     it("wires inspect_data_profile as always-on substrate — no attachment gives it", () => {
@@ -253,7 +235,6 @@ describe("createSandboxAgent", () => {
                 ownedCatalogOf(catalog),
                 resolved,
                 attachments,
-                "executor",
             );
             return (createSandboxAgent(makeFakeSandboxAgentDeps(), { ...spec, equipment }).scriptTools ?? []).map((tool) => tool.id);
         };
@@ -264,17 +245,11 @@ describe("createSandboxAgent", () => {
 
     it("attaching the same connector twice does not duplicate its tool", async () => {
         const catalog = createInMemoryCatalog();
-        const equipment = await equipAttachments(
-            testCatalogServices(catalog),
-            ownedCatalogOf(catalog),
-            await resolveCatalog(catalog),
-            {
-                connectors: ["pubmed", "pubmed"],
-                mcp: [],
-                skills: [],
-            },
-            "executor",
-        );
+        const equipment = await equipAttachments(testCatalogServices(catalog), ownedCatalogOf(catalog), await resolveCatalog(catalog), {
+            connectors: ["pubmed", "pubmed"],
+            mcp: [],
+            skills: [],
+        });
         const def = createSandboxAgent(makeFakeSandboxAgentDeps(), { ...spec, equipment });
         const matches = (def.scriptTools ?? []).filter((t) => t.id === "pubmed");
         expect(matches).toHaveLength(1);

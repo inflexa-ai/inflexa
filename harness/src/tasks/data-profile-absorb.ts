@@ -90,6 +90,14 @@ type ReplayContext = {
     readonly kept: ReadonlySet<string>;
 };
 
+function replayContext(groups: readonly DataProfileGroup[], detected: DetectedSets, menu: SetMenu): ReplayContext {
+    return {
+        setsByTemplate: new Map(menu.sets.map((set) => [set.pathTemplate, set])),
+        groupsById: new Map(groups.map((group) => [group.id, group])),
+        kept: keptPaths(detected),
+    };
+}
+
 class StrandedRecipe extends Error {}
 
 function requireSet(ctx: ReplayContext, template: string, op: string): DetectedSet {
@@ -215,11 +223,7 @@ function namedGroupIds(steps: readonly DataProfileRecipeStep[]): string[] {
 export function absorbRecipe(prior: DataProfileResult | null | undefined, detected: DetectedSets, menu: SetMenu): AbsorbOutcome {
     if (!prior?.recipe?.length || !prior.groups?.length) return { kind: "none" };
 
-    const ctx: ReplayContext = {
-        setsByTemplate: new Map(menu.sets.map((set) => [set.pathTemplate, set])),
-        groupsById: new Map(prior.groups.map((group) => [group.id, group])),
-        kept: keptPaths(detected),
-    };
+    const ctx = replayContext(prior.groups, detected, menu);
 
     const authored = prior.recipe.filter((step) => step.op !== "unclassified");
     const sweep = prior.recipe.find((step) => step.op === "unclassified");
@@ -261,6 +265,44 @@ export function absorbRecipe(prior: DataProfileResult | null | undefined, detect
     const delta = resolution.unclaimed.filter((path) => !swept.has(path));
     if (delta.length === 0) return { kind: "full", operations, resolution };
     return { kind: "partial", operations, resolution, delta };
+}
+
+/** What a fresh scan keeps of a described profile. */
+export type DescribedPart = {
+    readonly prior: DataProfileResult;
+    readonly operations: readonly MenuOperationInput[];
+    readonly resolution: ProfileResolution;
+    /** The files that the profile left unclassified on purpose. */
+    readonly swept: readonly string[];
+};
+
+/**
+ * Replay each step of a recipe that still resolves, and leave out each step that does not. {@link absorbRecipe} strands
+ * the whole recipe for one such step, because a profile then runs. A refresh of the facts runs no profile, thus one
+ * deleted file must not take the description of each other group.
+ */
+export function absorbDescribed(prior: DataProfileResult | null, detected: DetectedSets, menu: SetMenu): DescribedPart | null {
+    if (!prior?.recipe?.length || !prior.groups?.length) return null;
+    const ctx = replayContext(prior.groups, detected, menu);
+    const resolves = (replay: () => unknown): boolean => {
+        try {
+            return replay() !== undefined;
+        } catch (err) {
+            if (err instanceof StrandedRecipe) return false;
+            throw err;
+        }
+    };
+    const recipe = prior.recipe.filter((step) => step.op === "unclassified" || resolves(() => replayStep(ctx, step)));
+    const dimensions = (prior.dimensions ?? []).filter((dimension) => resolves(() => replayDimension(ctx, dimension)));
+    // A dimension can still name a file that is gone, and only the resolution finds it.
+    for (const kept of [dimensions, []]) {
+        const absorb = absorbRecipe({ ...prior, recipe, dimensions: kept }, detected, menu);
+        if (absorb.kind === "full" || absorb.kind === "partial") {
+            const swept = prior.recipe.find((step) => step.op === "unclassified")?.paths ?? [];
+            return { prior, operations: absorb.operations, resolution: absorb.resolution, swept: swept.filter((path) => ctx.kept.has(path)) };
+        }
+    }
+    return null;
 }
 
 /** A carried-forward group in full, so resubmitting it verbatim needs no recall. */

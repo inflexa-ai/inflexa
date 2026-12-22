@@ -142,8 +142,8 @@ export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgen
     const tools: Tool[] = [
         // The read surface toward the analysis. It roams the tree read-only.
         createReadFileTool(workspaceFs),
-        createListFilesTool(workspaceFs),
-        createFileStatTool(workspaceFs),
+        createListFilesTool(workspaceFs, pool),
+        createFileStatTool(workspaceFs, pool),
         createGrepTool(workspaceFs),
         ...(deps.toolOutputStore ? [createReadToolOutputTool(deps.toolOutputStore)] : []),
         createWorkspaceSearchTool(pool, embedding, workspaceFs.readAccess, { logger }),

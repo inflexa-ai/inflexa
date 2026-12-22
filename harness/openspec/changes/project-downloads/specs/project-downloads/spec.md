@@ -345,3 +345,19 @@ While a call runs, the tool MUST emit transient `data-tool-progress` parts under
 
 - **WHEN** an agent downloads `a.txt` of 1 byte and `b.txt` of 2 bytes in one call
 - **THEN** the call emits a line for each file with its place `1 of 2` and `2 of 2`, under one id
+
+### Requirement: The seed of the planner names the downloads
+
+The planner SHALL hold no `download` tool. Its seed SHALL state if a step agent can download files, and when it can, the seed SHALL name each curated dataset.
+
+#### Scenario: A host with downloads
+
+- **GIVEN** a host that binds the port
+- **WHEN** a planner starts
+- **THEN** its seed names the sources that a step agent can download, and each curated dataset by its name
+
+#### Scenario: A host with no downloads
+
+- **GIVEN** a host that binds no port
+- **WHEN** a planner starts
+- **THEN** its seed says that no agent of the environment can download a file

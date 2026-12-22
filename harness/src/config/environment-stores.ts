@@ -1,6 +1,5 @@
 /**
- * The two host paths that describe what an analysis environment can actually do:
- * the reference data staged for it, and the packages installed in its sandbox.
+ * The host paths that describe what an analysis environment can do: the packages installed in its sandbox.
  *
  * They are declared once, here, because every agent-facing deps bag that carries
  * them means the same thing by them — and when each bag documented them itself,
@@ -9,38 +8,19 @@
  * this interface keeps one description of a field that has one meaning.
  */
 
-import type { AgentSession, ResourceCoordinates } from "../auth/types.js";
+import type { ResourceCoordinates } from "../auth/types.js";
 import type { Track } from "../sandbox/package-identity.js";
 
-/** One reference store mount exposed read-only to sandboxes at `/mnt/refs` (when `mountName` is `""`) or `/mnt/refs/<mountName>`. */
-export type RefStoreMount = {
-    readonly mountName: string;
-    readonly hostPath: string;
-    readonly pvc?: string;
-    readonly subPath?: string;
-    readonly maxFileBytes?: number;
-    readonly maxStoreBytes?: number;
-};
-
-/** The reference stores resolved for one session: an optional writable target alongside read-only pre-staged stores. */
-export type ResolvedRefStores = {
-    readonly writable?: RefStoreMount;
-    readonly readOnly: readonly RefStoreMount[];
-};
-
-/** Per-session resolver for reference store mounts. */
-export type ResolveRefStores = (session: AgentSession) => Promise<ResolvedRefStores>;
-
 /**
- * Host paths of the environment's two read-only stores.
+ * Host paths of the read-only package store of the environment.
  *
- * Both are HOST paths, deliberately: reading them host-side is what lets the
+ * They are HOST paths, deliberately: reading them host-side is what lets the
  * conversation agent and the planner answer "what does this environment hold?"
  * before any sandbox exists, and they are the same bytes a sandbox agent sees
  * through its mounts — so every agent gets one answer rather than a per-vantage
- * one. Neither store is ever written through these paths.
+ * one. The store is never written through these paths.
  *
- * Both are optional, and absence is a NORMAL state rather than an error: an
+ * Each is optional, and absence is a NORMAL state rather than an error: an
  * omitted path falls back to the store's container mountpoint — correct for a
  * host whose own process sees the store the way a sandbox does, and harmless for
  * one that does not, because every consumer stats the root before it reports
@@ -51,19 +31,6 @@ export type ResolveRefStores = (session: AgentSession) => Promise<ResolvedRefSto
  * reported as a failure.
  */
 export type EnvironmentStorePaths = {
-    /**
-     * Host path of the reference store — the same bytes sandboxes mount at
-     * `/mnt/refs`. Omit when the host's own process sees the store at that same
-     * path, as a K8s pod holding the ref-store PVC does; set it when the host
-     * reads the store somewhere else, as a native process bind-mounting a host
-     * directory into Docker does.
-     */
-    readonly refStorePath?: string;
-    /**
-     * Per-session reference store resolver returning `{ writable?, readOnly[] }`.
-     * When set, supersedes `refStorePath` for discovery and downloads.
-     */
-    readonly resolveRefStores?: ResolveRefStores;
     /**
      * Host path of the `inflexa.lock` of the farm — the inventory of what is
      * importable inside a sandbox. Omit when the host mounts the farm at the
@@ -100,29 +67,6 @@ export type EnvironmentStorePaths = {
      * transient.
      */
     readonly readPoolInventory?: () => Promise<PoolInventoryRead>;
-    /**
-     * The downloads of reference data. Bound, the conversation agent and each
-     * step agent get `download_ref`, and the reference listing tells an agent
-     * that it can download a missing reference. Absent, no agent can download,
-     * which is correct for a host that mounts the store read-only.
-     */
-    readonly referenceDownloads?: ReferenceDownloadOptions;
-};
-
-/** Where `download_ref` writes, and which hosts it downloads from with no question. */
-export type ReferenceDownloadOptions = {
-    /**
-     * Static host path of the reference store, writable by the host process.
-     * Used for single-store local embedders when `resolveRefStores` is absent.
-     */
-    readonly storePath?: string;
-    /**
-     * Per-session reference store resolver. When set, `download_ref` resolves
-     * the session's `writable` mount per call and refuses when none is configured.
-     */
-    readonly resolveRefStores?: ResolveRefStores;
-    /** Hosts added to the default auto-approve list. A host matches an entry when it is the entry or a subdomain of it. */
-    readonly autoApproveHosts?: readonly string[];
 };
 
 /**

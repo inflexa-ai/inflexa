@@ -18,7 +18,6 @@ import type { EmbeddingProvider } from "../providers/types.js";
 import { upsertSessionArtifact, type SessionFileOwner } from "../state/artifacts.js";
 import type { Querier } from "../state/db.js";
 import { analysisIndexOwner, fileFormatOf, fileIndexTier, tableColumnsOf, writeFileIndexRows, type FileIndexFacts } from "./file-index-writes.js";
-import { IMPORTS_ROOT } from "./paths.js";
 
 export type { SessionFileOwner } from "../state/artifacts.js";
 
@@ -63,9 +62,7 @@ function sessionFileRow(write: SessionFileWrite): FileIndexFacts {
  * the write, then the row of the file in the file index of the project, then it calls the notice of the host when one
  * is bound. A failed upsert or index write goes to the log and the next record still lands, because the ledger, the
  * index, and the copy of the host are independent records of one write. A write never changes the ledger row or the
- * index row of a file of a run. A copy under {@link IMPORTS_ROOT} is an import that each thread of the analysis shares,
- * not the output of one session, thus it gets no row: a row would move to the thread of each later clone of the same
- * commit, at one statement for each file.
+ * index row of a file of a run.
  */
 export function withSessionLedger(deps: SessionLedgerDeps, host: SyncSessionFile | undefined): SyncSessionFile {
     const log = deps.logger.named("session-ledger");
@@ -77,7 +74,6 @@ export function withSessionLedger(deps: SessionLedgerDeps, host: SyncSessionFile
             }),
         ).map(() => undefined);
     return (write) => {
-        if (write.path.startsWith(`${IMPORTS_ROOT}/`)) return notifyHost(write);
         const { analysisId } = analysisScopeOf(write.session.scope);
         return upsertSessionArtifact(deps.pool, {
             analysisId,

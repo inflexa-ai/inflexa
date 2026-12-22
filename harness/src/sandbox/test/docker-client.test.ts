@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -36,10 +36,6 @@ async function writeUsableFarm(root: string, analysisId: string): Promise<string
     await writeFile(join(farm, "inflexa.lock"), JSON.stringify({ schema: 1, arch: "arm64", packages: [], languages: {} }));
     return farm;
 }
-// The ref store has no harness-known interior — the Docker client re-checks only that
-// `refStorePath` is, at createSandbox time, a real (non-symlink) directory, so a bare
-// temp dir already models a usable store.
-let refsRoot: string;
 // A real parent of a workspace root. The Docker client writes the cpu files of a
 // sandbox into `<parent>/.cpu/<sandboxId>/`, and it makes `.cpu` only when the
 // parent exists. The `/sessions` root of the other tests is not on disk, thus
@@ -49,12 +45,10 @@ beforeEach(async () => {
     libRoot = await mkdtemp(join(tmpdir(), "harness-libstore-"));
     farmDir = await writeUsableFarm(libRoot, "an-1");
     farmSource = { kind: "fixed", location: { farmPath: farmDir } };
-    refsRoot = await mkdtemp(join(tmpdir(), "harness-refstore-"));
     wsRoot = await mkdtemp(join(tmpdir(), "harness-workspace-"));
 });
 afterEach(async () => {
     await rm(libRoot, { recursive: true, force: true });
-    await rm(refsRoot, { recursive: true, force: true });
     await rm(wsRoot, { recursive: true, force: true });
 });
 
@@ -291,7 +285,6 @@ describe("docker createSandbox — confinement", () => {
             image: "sandbox-base:latest",
             farmSource,
             libStorePath: libRoot,
-            refStorePath: refsRoot,
             docker,
             fetch: okFetch,
         });
@@ -308,14 +301,12 @@ describe("docker createSandbox — confinement", () => {
         expect(env.R_LIBS_SITE).toContain("/mnt/libs/current/r/");
 
         expect(sandbox.workingDir).toBe("/an-1/runs/run-1/step-a/work");
-        // The farm bind comes after the store bind, and a present ref-store
-        // directory is bound read-only at /mnt/refs (existing behavior).
+        // The farm bind comes after the store bind.
         expect(sandbox.binds).toEqual([
             "/sessions/an-1:/an-1:ro",
             "/sessions/an-1/runs/run-1/step-a/work:/an-1/runs/run-1/step-a/work:rw",
             `${libRoot}:/mnt/libs:ro`,
             `${farmDir}:/mnt/libs/current:ro`,
-            `${refsRoot}:/mnt/refs:ro`,
             recordsBind("/sessions/an-1"),
         ]);
     });
@@ -1162,75 +1153,6 @@ describe("docker createSandbox — the sources and the sibling analyses", () => 
 
         expect(sandbox.binds).toContain("/sessions/an-3:/an-3:ro");
         expect(sandbox.tmpfs).toEqual({ "/an-2/.sandbox": "ro,size=4k" });
-    });
-});
-
-describe("docker createSandbox — ref store re-check", () => {
-    test("skips the /mnt/refs mount, creates no directory, and logs nothing when the configured store is missing at create time", async () => {
-        const { docker, created } = stubDocker();
-        // refsRoot exists; the configured path under it does not — the normal cold state.
-        const missing = join(refsRoot, "not-installed-yet");
-        const logger = createCapturingLogger();
-
-        const ops = createDockerSandboxOps({
-            image: "sandbox-base:latest",
-            farmSource,
-            refStorePath: missing,
-            docker,
-            fetch: okFetch,
-            logger,
-        });
-
-        (await ops.createSandbox(...splitSpawn(META, wsRoot), keyedSandboxIdentity("run-1", "lease#1"), {}))._unsafeUnwrap();
-
-        expect(sandboxOfCreated(created).binds.some((b) => b.includes("/mnt/refs"))).toBe(false);
-        // The harness must never materialize the bind source: a real bind would make Docker
-        // auto-create a root-owned dir here, bricking a later reference download.
-        expect(existsSync(missing)).toBe(false);
-        // A missing ref store is the cold state, not a degradation — unlike libs, it warns nothing.
-        expect(logger.records.filter((r) => r.level === "warn")).toHaveLength(0);
-    });
-
-    test("mounts a store created after the ops were built — a mid-session install without a restart", async () => {
-        const { docker, created } = stubDocker();
-        // Absent when the ops are constructed; a reference download creates it before the create.
-        const installedLater = join(refsRoot, "installed-mid-session");
-
-        const ops = createDockerSandboxOps({
-            image: "sandbox-base:latest",
-            farmSource,
-            refStorePath: installedLater,
-            docker,
-            fetch: okFetch,
-        });
-
-        await mkdir(installedLater, { recursive: true });
-
-        (await ops.createSandbox(...splitSpawn(META), keyedSandboxIdentity("run-1", "lease#1"), {}))._unsafeUnwrap();
-
-        expect(sandboxOfCreated(created).binds).toContain(`${installedLater}:/mnt/refs:ro`);
-    });
-
-    test("skips the /mnt/refs mount when the configured path is a symlink, even to a real directory", async () => {
-        const { docker, created } = stubDocker();
-        // The bind authority must itself be the store directory, not an indirection that
-        // could later be repointed — so a symlink is rejected though it resolves to a dir.
-        const target = join(refsRoot, "real-store");
-        const link = join(refsRoot, "store-link");
-        await mkdir(target, { recursive: true });
-        await symlink(target, link);
-
-        const ops = createDockerSandboxOps({
-            image: "sandbox-base:latest",
-            farmSource,
-            refStorePath: link,
-            docker,
-            fetch: okFetch,
-        });
-
-        (await ops.createSandbox(...splitSpawn(META), keyedSandboxIdentity("run-1", "lease#1"), {}))._unsafeUnwrap();
-
-        expect(sandboxOfCreated(created).binds.some((b) => b.includes("/mnt/refs"))).toBe(false);
     });
 });
 

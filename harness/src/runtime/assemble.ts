@@ -36,7 +36,9 @@ import { createRunCanceler, type RunCanceler } from "../execution/run-canceler.j
 import { createReportSessionRuntime, type ReportSessionRuntime } from "../app/report-session-runtime.js";
 import { createNoopUsageRecorder } from "../billing/noop-usage-recorder.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
-import type { ReferenceDownloadOptions, ResolveRefStores } from "../config/environment-stores.js";
+import type { ProjectDownloadOptions } from "../downloads/port.js";
+import { refreshIndexRootFacts, type IndexRootFacts, type IndexRootFactsParams, type IndexRootFactsRefusal } from "../tasks/index-root-facts.js";
+import type { DownloadToolBase } from "../tools/downloads/download.js";
 import type { ResolveProjectView } from "../workspace/project-view.js";
 import type { ResourcePolicy } from "../config/resource-limits.js";
 import { registerSubAgent, type SubAgentPauses, type SubAgentRegistrar } from "../loop/sub-agent.js";
@@ -80,7 +82,6 @@ import { createAskGateway, type AskGateway } from "../tools/approval/gateway.js"
 import type { ResolveReportAsset } from "../report-render/assets.js";
 import { createReportReads, type ReportReads } from "../app/report-reads.js";
 import type { CatalogServices, McpServerFailure } from "../catalog/equip.js";
-import type { GithubCloneLimits } from "../tools/research/clone-github-repo.js";
 import type { RunModels } from "../catalog/snapshot.js";
 import type { AgentCatalogs, CatalogOwner } from "../catalog/types.js";
 import type { TurnAgent } from "../agents/turn-agent.js";
@@ -111,10 +112,10 @@ export type CoreWorkflowDeps = {
         SandboxStepDeps,
         "usageRecorder" | "services" | "toolOutputStore" | "runAuthorizer" | "leases" | "askGateway" | "agentDeps" | "instances"
     > & {
-        readonly agentDeps: Omit<SandboxStepDeps["agentDeps"], "referenceDownloads">;
+        readonly agentDeps: Omit<SandboxStepDeps["agentDeps"], "downloads">;
     };
     readonly buildExecuteAnalysis: (sandboxStep: SandboxStepCallable) => Omit<ExecuteAnalysisDeps, "memory" | "runItems" | "catalogs">;
-    readonly dataProfile: Omit<DataProfileDeps, "usageRecorder" | "toolOutputStore" | "leases" | "services" | "referenceDownloads" | "profileItems">;
+    readonly dataProfile: Omit<DataProfileDeps, "usageRecorder" | "toolOutputStore" | "leases" | "services" | "profileItems">;
 };
 
 /** The sandboxes of the runtime. The assembly builds the one sandbox module over the client. */
@@ -155,7 +156,7 @@ export type ConversationAssemblyDeps = Omit<
     | "toolOutputStore"
     | "registerSubAgent"
     | "syncSessionFile"
-    | "referenceDownloads"
+    | "downloads"
     | "inbox"
     | "instances"
     | "resolveProjectView"
@@ -200,8 +201,6 @@ export type CoreRuntimeDeps = {
      * no tenant code runs in the process of the host. `maxConnections` bounds the idle connections of the pool.
      */
     readonly mcp: McpRuntimeOptions;
-    /** Lower limits of the GitHub clone than the defaults of the harness. */
-    readonly githubClone?: Partial<GithubCloneLimits>;
     readonly conversation: ConversationAssemblyDeps;
     readonly workflows: CoreWorkflowDeps;
     readonly sandbox: CoreSandboxDeps;
@@ -283,15 +282,10 @@ export type CoreRuntimeDeps = {
     /** The delays of the timer of an outage, for each kind of work. Absent: the default of the pause. */
     readonly pauseRetryDelaysMs?: readonly number[];
     /**
-     * The downloads of reference data. The assembly gives the one value to the conversation agent and to each step
-     * agent, thus a planner never tells a step that it can download when the step cannot. Absent, no agent can download.
+     * The download folder of a project, and the notice that files are complete. The conversation agent and each step
+     * agent then have the tool `download`. Absent: no agent downloads.
      */
-    readonly referenceDownloads?: ReferenceDownloadOptions;
-    /**
-     * Per-session reference store resolver. When set here, the assembly threads it to the conversation agent,
-     * step agents, data profiler, and `referenceDownloads` (unless overridden there).
-     */
-    readonly resolveRefStores?: ResolveRefStores;
+    readonly projectDownloads?: ProjectDownloadOptions;
     /** The wait of an ask of a run agent with a fallback before the fallback applies, in seconds. Absent: 24 hours. */
     readonly runAskFallbackSeconds?: number;
     /** Optional swappable memory port realization. Omitted defaults to `createPostgresMemory`. */
@@ -427,7 +421,13 @@ export type CoreRuntime = {
         }) => Promise<RunAskAnswerOutcome>;
     };
     /**
-     * Trigger the profile of an index root after a change of its staged files that a person made (contract H2). `auth` is
+     * Write the facts of the staged files of an index root as its profile, with no model and no sandbox (contract H2). The
+     * embedder calls it after each stage that changed a file, one call at a time for each index root.
+     */
+    readonly refreshIndexRootFacts: (params: IndexRootFactsParams) => ResultAsync<IndexRootFacts, IndexRootFactsRefusal>;
+    /**
+     * Trigger the profile of an index root (contract H2). It calls a model, thus the embedder calls it only after a person
+     * sent a message or asked for it, and only when `indexRootNeedsProfile` says so for the row. `auth` is
      * the auth of the background work of the embedder for the index root. A profile that runs gets one more attempt, and
      * an index root with no staged file completes empty with no workflow.
      */
@@ -495,12 +495,6 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
             toolOutputStore,
             webSearch: conversation.webSearch,
             logger: conversation.logger,
-            githubClone: {
-                resolveWorkspaceRoot: conversation.resolveWorkspaceRoot,
-                syncSessionFile,
-                provenance: deps.provenance,
-                limits: deps.githubClone,
-            },
         },
         mcp,
         resolve: { stdio: deps.mcp.stdio },
@@ -543,19 +537,21 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     const signals = (): SignalListener => (signalListener ??= createSignalListener(conversation.pool, { logger: conversation.logger }));
     const threadWatches = createThreadWatches(signals);
     const instances = createAgentInstances({ pool: conversation.pool, kinds: inboxKinds, watches: threadWatches, wake, logger: conversation.logger });
-    const referenceDownloads: ReferenceDownloadOptions | undefined =
-        deps.referenceDownloads === undefined
+    const downloads: DownloadToolBase | undefined =
+        deps.projectDownloads === undefined
             ? undefined
             : {
-                  ...deps.referenceDownloads,
-                  resolveRefStores: deps.referenceDownloads.resolveRefStores ?? deps.resolveRefStores,
+                  options: deps.projectDownloads,
+                  pool: conversation.pool,
+                  resolveProjectView: deps.resolveProjectView,
+                  provenance: deps.provenance,
+                  logger: conversation.logger,
               };
     const sandboxStep = registerSandboxStep({
         ...wf.sandboxStep,
         agentDeps: {
             ...wf.sandboxStep.agentDeps,
-            resolveRefStores: deps.resolveRefStores ?? wf.sandboxStep.agentDeps.resolveRefStores,
-            referenceDownloads,
+            downloads,
         },
         askGateway,
         leases,
@@ -621,7 +617,6 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     const runAgentTurns = registerRunAgentTurns(runAgentDeps);
     const dataProfile = registerDataProfileWorkflow({
         ...wf.dataProfile,
-        resolveRefStores: deps.resolveRefStores ?? wf.dataProfile.resolveRefStores,
         leases,
         services,
         usageRecorder,
@@ -631,7 +626,6 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     });
     const indexRootProfile = registerIndexRootProfileWorkflow({
         ...wf.dataProfile,
-        resolveRefStores: deps.resolveRefStores ?? wf.dataProfile.resolveRefStores,
         leases,
         services,
         usageRecorder,
@@ -672,8 +666,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         provenance: deps.provenance,
         syncSessionFile,
         registerSubAgent: registerPausingSubAgent,
-        resolveRefStores: deps.resolveRefStores ?? conversation.resolveRefStores,
-        referenceDownloads,
+        downloads,
         inbox: { kinds: inboxKinds, watches: threadWatches },
         instances,
         resolveProjectView: deps.resolveProjectView,
@@ -834,6 +827,16 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
             dataProfile,
             indexRootProfile,
         },
+        refreshIndexRootFacts: (params) =>
+            refreshIndexRootFacts(
+                {
+                    pool: conversation.pool,
+                    logger: conversation.logger,
+                    workspaceFs: conversation.workspaceFs,
+                    resolveProjectView: deps.resolveProjectView,
+                },
+                params,
+            ),
         triggerIndexRootProfile: (params) =>
             triggerIndexRootProfile(
                 {
