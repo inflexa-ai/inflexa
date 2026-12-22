@@ -16,6 +16,7 @@ import { toChatFrame } from "../../../contracts/chat-frame.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
 import { callTools, reply, scriptedModel, text, toolCall } from "../../../testing.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
+import { createReportAuthoringTools } from "../../report-authoring/authoring-tools.js";
 import { defineTool, withToolResultImage, type Tool } from "../../define-tool.js";
 import { createRunScriptTool, RUN_SCRIPT_TOOL_ID, type RunScriptOutput } from "../run-script.js";
 import { readToolCallRecord, withToolCallRecord, type ToolContext } from "../../define-tool.js";
@@ -200,6 +201,80 @@ describe("run_script", () => {
 
         expect(result.value).toContain("Batch up to 200 identifiers.");
         expect(result.value).toContain("identifiers: Array<string>");
+    });
+
+    /** The real edit tools of a report session. `describe` runs no tool, thus the gateway stays out of reach. */
+    const reportTools = (): Tool[] => {
+        const unused = (): never => {
+            throw new Error("describe reaches no gateway");
+        };
+        const { add_block, change_block } = createReportAuthoringTools({ load: unused, persist: unused, saveRenderedView: unused, stampSeenChart: unused });
+        return [add_block, change_block];
+    };
+
+    test.each(["add_block", "change_block"])("describe of the large tool %s gives each field with its short meaning", async (name) => {
+        const value = z.string().parse((await run(`return await describe("${name}");`, reportTools())).value);
+
+        expect(value).not.toContain("args: unknown");
+        expect(value).toContain(`await describe("${name}.<path>")`);
+        expect(value).toContain("- block.encoding.risk: The number of subjects at risk at the time of the row.\n");
+        expect(value).toContain("- block.chartType: The quick path.\n");
+        expect(value).not.toContain("The number-at-risk table under the plot");
+        expect(value.length).toBeLessThan(16_000);
+    });
+
+    test("describe of one field of a large tool gives its full meaning", async () => {
+        const risk = await run(`return await describe("add_block.block.encoding.risk");`, reportTools());
+        const chartType = await run(`return await describe("add_block.block.chartType");`, reportTools());
+
+        expect(risk.value).toContain("\n  risk?: string | {");
+        expect(chartType.value).toContain("chartType?: ");
+        expect((await run(`return await describe("add_block.block.id");`, reportTools())).value).toContain("\n  id: string;");
+        expect(risk.value).toContain("The number-at-risk table under the plot reads it at each tick of the time axis.");
+        expect(chartType.value).toContain("`km` (x time, y survival, group arm, low, high, censor, risk)");
+        expect(chartType.value).toContain('"oncoprint"');
+    });
+
+    test("describe of a field that block kinds define in different ways gives each definition", async () => {
+        const { value } = await run(`return await describe("add_block.block.binding");`, reportTools());
+
+        for (const meaning of ["The whole-table artifact to render.", "The whole-table artifact to plot.", "The image artifact."])
+            expect(value).toContain(meaning);
+    });
+
+    test("describe of a field that is itself too long gives the fields of that field", async () => {
+        const { value } = await run(`return await describe("add_block.block.encoding");`, reportTools());
+
+        expect(value).toContain("- block.encoding.risk: ");
+        expect(value).not.toContain("- block.chartType");
+    });
+
+    test("describe of a path that names no field lists the fields of the last part that it reaches", async () => {
+        const { ok: passed, error } = await run(`return await describe("add_block.block.axis");`, reportTools());
+
+        expect(passed).toBe(false);
+        expect(error).toContain('add_block has no field "block.axis"; the fields of "block" are ');
+        expect(error).toContain("chartType");
+    });
+
+    test("describe says how many fields it leaves out when the list itself is too long", async () => {
+        const wide = defineTool({
+            id: "wide",
+            description: "A tool with many fields.",
+            inputSchema: z.object(
+                Object.fromEntries(Array.from({ length: 900 }, (_, i) => [`field_${String(i)}`, z.string().describe(`The meaning of field ${String(i)}.`)])),
+            ),
+            view: "none",
+            describeCall: "none",
+            execute: () => Promise.resolve(ok({})),
+        });
+        const value = z.string().parse((await run(`return await describe("wide");`, [wide])).value);
+        const shown = value.split("\n").filter((line) => line.startsWith("- field_")).length;
+
+        expect(value.length).toBeLessThan(17_000);
+        expect(shown).toBeGreaterThan(100);
+        expect(value).toContain(`${String(900 - shown)} more fields`);
+        expect(createRunScriptTool([wide]).description).toContain('wide(args: unknown /* too long to show: await describe("wide") gives the fields */)');
     });
 
     test("a nested call that outlasts the interval shows live before it ends", async () => {
