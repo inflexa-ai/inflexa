@@ -6,6 +6,7 @@
  * answer, and the authoring tools land each block.
  */
 
+import { isUnknownArray } from "@inflexa-ai/harness/lib/unknown-array.js";
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 import { pagePicture } from "@inflexa-ai/harness/report-render/block-picture.js";
 import { deriveChart } from "@inflexa-ai/harness/report-render/chart.js";
@@ -162,9 +163,13 @@ const COMPOSE_TOOLS: Readonly<Record<string, ToolScript>> = {
     finish_draft: { ok: { valid: true, warnings: [] } },
     preview_report: { ok: { outcome: "rendered", blocks: [], chartsToLookAt: [], warnings: [] } },
     look_at_block: (input) => {
-        const looked = { outcome: "looked", blockId: String(parseUnknownRecord(input)?.blockId ?? "") };
-        const picture = PICTURES.get(looked.blockId);
-        return { ok: picture === undefined ? looked : withToolResultImages(looked, [picture]) };
+        const ids = parseUnknownRecord(input)?.blockIds;
+        const blockIds = isUnknownArray(ids) ? ids.map(String) : [];
+        const pictures = blockIds.flatMap((label) => {
+            const picture = PICTURES.get(label);
+            return picture === undefined ? [] : [{ ...picture, label }];
+        });
+        return { ok: withToolResultImages({ outcome: "looked", blocks: blockIds.map((blockId) => ({ blockId, shown: true })) }, pictures) };
     },
     record_report_version: { ok: { outcome: "recorded", versionId: "v-1", replaced: false, warnings: [] } },
     render_chart: (input) => ({ ok: { path: `report-sessions/thread-r/derived/${String(parseUnknownRecord(input)?.name ?? "chart")}.svg`, bytes: 18_204 } }),

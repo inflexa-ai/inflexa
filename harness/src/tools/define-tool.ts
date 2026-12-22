@@ -64,11 +64,12 @@ export function isToolError(value: unknown): value is ToolError {
  * the bytes, and `mediaType` names the IANA type, for example "image/png". The
  * loop splits each picture out of the JSON text, and it rides the tool result as
  * an image content block. Thus the model sees the picture, and the JSON text
- * holds no bytes.
+ * holds no bytes. `label` goes to the model as a text before the picture, thus a tool of many pictures names each one.
  */
 export type ToolResultImage = {
     readonly base64: string;
     readonly mediaType: string;
+    readonly label?: string | undefined;
 };
 
 /**

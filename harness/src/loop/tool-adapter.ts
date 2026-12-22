@@ -57,7 +57,7 @@ import { excerptOf, keptTextOf, TOOL_RESULT_CAP, toolOutputRef, type ToolOutputS
 import { errorToolValue, makeToolCallValue } from "./tool-value.js";
 import type { EmitFn, EventSource } from "./types.js";
 
-const ToolResultImageSchema = z.object({ base64: z.string(), mediaType: z.string() });
+const ToolResultImageSchema = z.object({ base64: z.string(), mediaType: z.string(), label: z.string().optional() });
 
 const JsonSchema = z.json();
 
@@ -255,7 +255,10 @@ export function modelViewOf(output: ToolCallOutput): ToolResultOutput {
                     type: "content",
                     value: [
                         { type: "text", text: output.excerpt ?? JSON.stringify(output.value ?? null) },
-                        ...images.map((image) => ({ type: "file" as const, mediaType: image.mediaType, data: { type: "data" as const, data: image.base64 } })),
+                        ...images.flatMap(({ base64, mediaType, label }) => [
+                            ...(label === undefined ? [] : [{ type: "text" as const, text: label }]),
+                            { type: "file" as const, mediaType, data: { type: "data" as const, data: base64 } },
+                        ]),
                     ],
                 };
             }
@@ -549,7 +552,7 @@ function okOutput(toolId: string, value: unknown, run: ToolRunContext): ToolCall
     const images = readToolResultImages(value);
     if (images.length > 0) {
         if (run.capabilities.imageToolResults === true) {
-            output.images = images.map((image: ToolResultImage) => ({ base64: image.base64, mediaType: image.mediaType }));
+            output.images = images.map(({ base64, mediaType, label }: ToolResultImage) => ({ base64, mediaType, label }));
         } else {
             run.log.warn("the wired provider carries no picture in a tool result, thus the pictures are dropped", {
                 toolName: toolId,
