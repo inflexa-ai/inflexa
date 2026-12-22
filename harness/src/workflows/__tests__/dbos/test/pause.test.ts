@@ -368,6 +368,7 @@ describe("the pause of a loop inside a workflow", () => {
         const row = await waitForPause(workId, "paused");
         expect(row).toMatchObject({ state: "paused", cause: { kind: "outage" }, attempt: 0 });
         expect(row.retryAt).toBeUndefined();
+        await waitFor(() => current.parts.at(-1)?.state === "paused");
         expect(current.parts.map((part) => part.state)).toEqual(["retrying", "paused"]);
         expect(current.parts[1]).toMatchObject({ waiter: WAITER, pausedAt: current.parts[0]?.pausedAt });
         expect(row.waiter).toEqual(WAITER);
