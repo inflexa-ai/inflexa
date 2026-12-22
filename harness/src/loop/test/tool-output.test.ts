@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+
 import { hasLoneHighSurrogate, hasLoneLowSurrogate, isToolOutputRef, referencedToolOutput } from "../../lib/test/text-shapes.js";
 import type { ModelMessage, ToolResultPart } from "ai";
 import { errAsync, ok, okAsync } from "neverthrow";
@@ -8,7 +9,7 @@ import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { presentAt, presentFirst } from "../../lib/present.js";
 import type { AgentSession } from "../../auth/types.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
-import { defineTool, withToolResultImage, type Tool } from "../../tools/define-tool.js";
+import { defineTool, withToolResultImage, withToolResultImages, type Tool } from "../../tools/define-tool.js";
 import { createReadToolOutputTool } from "../../tools/read-tool-output.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../testing.js";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
@@ -231,6 +232,30 @@ describe("runLoop — long tool results", () => {
         if (first === undefined || !("text" in first)) throw new Error("the first part is not text");
         expect(first.text.startsWith("[Tool result cut: ")).toBe(true);
         expect(parts[1]).toEqual({ type: "file", mediaType: "image/png", data: { type: "data", data: "PNGBYTES" } });
+    });
+
+    it("puts the label of a picture before it, thus the model names each picture of a list", async () => {
+        const images = [
+            { base64: "ONE", mediaType: "image/png", label: "volcano" },
+            { base64: "TWO", mediaType: "image/png" },
+        ];
+        const eyes = defineTool({
+            id: "eyes",
+            description: "Give two pictures.",
+            inputSchema: z.object({}),
+            view: "none",
+            describeCall: "none",
+            execute: () => Promise.resolve(ok(withToolResultImages({}, images))),
+        });
+        const { provider } = scriptedModel([callTools(toolCall("tu-1", "eyes", {})), reply([text("done")])], { capabilities: { imageToolResults: true } });
+
+        const { messages } = await runLoop(agentDef([eyes]), GO, makeSession(), opts([], { provider }));
+
+        const file = (data: string) => ({ type: "file", mediaType: "image/png", data: { type: "data", data } });
+        expect(onlyResult(messages).output).toMatchObject({
+            type: "content",
+            value: [{ type: "text", text: "{}" }, { type: "text", text: "volcano" }, file("ONE"), file("TWO")],
+        });
     });
 
     it("puts the analysis id, a short reference, the whole text, and its length in the store", async () => {

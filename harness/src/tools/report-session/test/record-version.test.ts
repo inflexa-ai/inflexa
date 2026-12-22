@@ -181,7 +181,7 @@ function ctxForThread(threadId: string): ToolContext {
 /** Look at the chart of `docWithChart`. */
 async function look(gateway: ReportSessionStateGateway, threadId: string, root: string): Promise<void> {
     const tool = createLookAtBlockTool({ gateway, makeResolver: () => Promise.resolve(createFixtureResolver()), readAccess: readAccessOver(root) });
-    const looked = (await tool.execute({ blockId: "ch1" }, ctxForThread(threadId)))._unsafeUnwrap();
+    const looked = (await tool.execute({ blockIds: ["ch1"] }, ctxForThread(threadId)))._unsafeUnwrap();
     if (looked.outcome !== "looked") throw new Error(looked.outcome);
 }
 

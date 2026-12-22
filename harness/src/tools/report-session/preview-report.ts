@@ -77,7 +77,7 @@ export function createPreviewReportTool(deps: PreviewReportToolDeps): Tool<Previ
             "and render-problems names each block that cannot draw. " +
             "The outcome resolver-unavailable means that this host gives no reference resolver, and a repeat gives the same outcome. " +
             `A rendered report carries blocks: the text of each metric, the first ${PRINTED_ROWS} rows of each table in the printed notation, ` +
-            "and the series and the point count of each chart. chartsToLookAt names each chart that look_at_block did not show since its last change.",
+            "and the series and the point count of each chart. chartsToLookAt names each chart that look_at_block did not show since its last change: give the whole list to one look_at_block call, up to its limit.",
         inputSchema: previewReportInput,
         view: "none",
         describeCall: "none",

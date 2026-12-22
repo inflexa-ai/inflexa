@@ -207,8 +207,10 @@ gives the text of each metric and of each table as the report prints it. When th
 reports that the reference resolver is absent, a look and a record cannot work either:
 tell the user, and stop.
 
-\`look_at_block\` shows the picture of one chart or of one figure. The preview names in
-\`chartsToLookAt\` each chart that changed after your last look.
+\`look_at_block\` shows the pictures of a list of charts and figures. The preview names in
+\`chartsToLookAt\` each chart that changed after your last look: look at all of them in
+one call, or in calls of 20 blocks when the list is longer. A block that the result does not
+show needs a new look.
 
 \`record_report_version\` runs the whole gate, and it refuses while a chart has no look
 since its last change. A thread holds one version, and each record replaces it.

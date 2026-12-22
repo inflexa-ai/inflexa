@@ -3,6 +3,7 @@
 import { err, ok, type Result } from "neverthrow";
 
 import { ownBuffer, runHostTask } from "../lib/host-workers.js";
+import { errorMessageOf } from "../lib/thrown.js";
 import { resolveReportAssetFromInstallation } from "./asset-lookup.js";
 import { PICTURE_FONT_ASSETS, PICTURE_WASM_ASSET, type ResolveReportAsset } from "./assets.js";
 
@@ -11,13 +12,14 @@ export type DrawSvg = (svg: Uint8Array, widthPx: number, signal?: AbortSignal) =
 
 export function createDrawSvg(resolveAsset: ResolveReportAsset = resolveReportAssetFromInstallation): DrawSvg {
     return async (svg, widthPx, signal) => {
-        const task = {
-            kind: "svg-png",
-            bytes: ownBuffer(svg),
-            widthPx,
-            wasm: resolveAsset(PICTURE_WASM_ASSET.specifier),
-            fonts: PICTURE_FONT_ASSETS.map((asset) => resolveAsset(asset.specifier)),
-        } as const;
+        let library: { readonly wasm: string; readonly fonts: string[] };
+        try {
+            library = { wasm: resolveAsset(PICTURE_WASM_ASSET.specifier), fonts: PICTURE_FONT_ASSETS.map((asset) => resolveAsset(asset.specifier)) };
+        } catch (cause) {
+            // The lookup belongs to the host, and it throws for an absent file.
+            return err(`the picture library did not load: ${errorMessageOf(cause) ?? "unknown cause"}`);
+        }
+        const task = { kind: "svg-png", bytes: ownBuffer(svg), widthPx, ...library } as const;
         const drawn = await runHostTask(task, { signal });
         if (drawn.isErr()) return err(`the picture did not draw (${drawn.error.kind.replaceAll("_", " ")})`);
         return drawn.value.kind === "png" ? ok(drawn.value.png) : err(drawn.value.detail);
