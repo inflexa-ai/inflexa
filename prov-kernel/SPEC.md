@@ -224,7 +224,7 @@ PROV-JSON attribute values encode per JSON type of the supplied value:
 
 | Value type | Encoding | Dialect attributes |
 |-|-|-|
-| string | plain JSON string | `inflexa:path`, `inflexa:hash`, `inflexa:name`, `inflexa:slug`, `inflexa:command`, `inflexa:args`, `inflexa:tool`, `inflexa:source`, `inflexa:fileId`, `inflexa:analysisId`, `inflexa:status`, `inflexa:runId`, `inflexa:stepId`, `inflexa:planSummary`, `inflexa:unresolvedScript`, `inflexa:invocationId`, `inflexa:email`, `inflexa:version`, `inflexa:commit`, `inflexa:model`, `inflexa:threadId`, `inflexa:parentThreadId`, `inflexa:sessionKind`, `inflexa:blockId`, `inflexa:blockKind`, `inflexa:title`, `inflexa:outputPath`, `inflexa:outputHash`, `inflexa:scriptHash`, `inflexa:pagePath`, `inflexa:documentHash`, `inflexa:versionId`, `prov:label`, `prov:type` (the type name is a plain string) |
+| string | plain JSON string | `inflexa:path`, `inflexa:hash`, `inflexa:name`, `inflexa:slug`, `inflexa:command`, `inflexa:args`, `inflexa:tool`, `inflexa:source`, `inflexa:fileId`, `inflexa:analysisId`, `inflexa:status`, `inflexa:runId`, `inflexa:stepId`, `inflexa:planSummary`, `inflexa:unresolvedScript`, `inflexa:invocationId`, `inflexa:email`, `inflexa:version`, `inflexa:commit`, `inflexa:model`, `inflexa:threadId`, `inflexa:parentThreadId`, `inflexa:sessionKind`, `inflexa:blockId`, `inflexa:blockKind`, `inflexa:title`, `inflexa:outputPath`, `inflexa:outputHash`, `inflexa:scriptHash`, `inflexa:documentHash`, `inflexa:versionId`, `prov:label`, `prov:type` (the type name is a plain string) |
 | boolean | plain JSON boolean | `inflexa:isDir`, `inflexa:replaced`, `inflexa:ok` |
 | integral number | `{"$": n, "type": "xsd:int"}` | `inflexa:size`, `inflexa:exitCode`, `inflexa:durationMs` |
 | non-integral number | `{"$": n, "type": "xsd:double"}` | none in the dialect |
@@ -567,7 +567,7 @@ and the data of the act rides that activity as attributes.
 | `report_block_moved` | `inflexa:MoveReportBlock` | `inflexa:blockId`, `inflexa:blockKind` |
 | `report_title_set` | `inflexa:SetReportTitle` | `inflexa:title` |
 | `report_derivation_run` | `inflexa:RunReportDerivation` | `inflexa:outputPath`, `inflexa:outputHash`, `inflexa:scriptHash`, repeated `inflexa:source` |
-| `report_previewed` | `inflexa:PreviewReport` | `inflexa:pagePath`, `inflexa:documentHash` |
+| `report_previewed` | `inflexa:PreviewReport` | `inflexa:documentHash` |
 | `report_version_recorded` | `inflexa:RecordReportVersion` | `inflexa:versionId`, `inflexa:replaced` |
 
 `inflexa:threadId` is the first attribute of every act. `inflexa:blockKind` is

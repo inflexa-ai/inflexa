@@ -1008,10 +1008,9 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         });
     }
 
-    /** Append the records of a rendered preview: the page and the draft document it came from. */
+    /** Append the records of a preview: the draft document that it shows. */
     function appendReportPreviewed(doc: ProvDocument, analysisId: string, actor: ProvActor, preview: ProvReportPreviewRef, model: ProvModelId): void {
         appendReportAct(doc, analysisId, actor, model, "inflexa:PreviewReport", preview.threadId, {
-            "inflexa:pagePath": preview.pagePath,
             "inflexa:documentHash": preview.documentHash,
         });
     }

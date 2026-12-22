@@ -137,7 +137,7 @@ export function buildGoldenDocument(m: ProvDocumentModelInternal): ProvDocument 
         },
         model,
     );
-    m.appendReportPreviewed(doc, "a-golden", user, { threadId: "t-report", pagePath: "reports/t-report/preview.html", documentHash: "sha256:333" }, model);
+    m.appendReportPreviewed(doc, "a-golden", user, { threadId: "t-report", documentHash: "sha256:333" }, model);
     m.appendReportVersionRecorded(doc, "a-golden", user, { threadId: "t-report", versionId: "v-1", replaced: false }, model);
     m.appendPlanApproved(doc, "a-golden", user, { threadId: "t-chat", planId: "pln-0000000a", runId: "r1", approvedAtMs: 1_699_999_999_900 });
     m.appendRepositoryCloned(
