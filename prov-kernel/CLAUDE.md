@@ -86,8 +86,8 @@ These invariants are load-bearing. Read them before you change `src/`.
 1. **Identifiers are deterministic.** Each execution QName and each execution
    relation id derives from content, not from randomness or a clock. A durable
    host re-emits the same records on recovery, and `unified()` collapses them
-   by identifier. An anonymous relation never merges — thus each execution
-   relation carries an explicit id.
+   by identifier. Two anonymous relations merge only when they are equal in each
+   attribute — thus each execution relation carries an explicit id.
 2. **The digest is injectable and identity-load-bearing.** Every file, input,
    command, and model-agent QName embeds the digest output. A producer with
    existing documents must keep its own digest function, or its identifier

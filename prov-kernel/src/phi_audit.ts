@@ -96,7 +96,8 @@ const provLiteralSchema = z.object({
 const provScalarSchema = z.union([z.string(), z.number(), z.boolean(), z.null(), provLiteralSchema]);
 const provAttrValueSchema = z.union([provScalarSchema, z.array(provScalarSchema)]);
 const provRecordSchema = z.record(z.string(), provAttrValueSchema);
-const provSectionSchema = z.record(z.string(), provRecordSchema);
+// tsprov 0.6.0 stored equal anonymous relations as an array below one blank id.
+const provSectionSchema = z.record(z.string(), z.union([provRecordSchema, z.array(provRecordSchema).min(1)]));
 const provPrefixMapSchema = z.record(z.string(), z.string());
 const provDocumentSchema = z.record(z.string(), z.union([provPrefixMapSchema, provSectionSchema]));
 
@@ -178,7 +179,29 @@ const PATH_ATTRS = new Set(["inflexa:path", "inflexa:unresolvedScript", "inflexa
 /** Report derivation source attribute holding `"<path>|<hash>"` strings. */
 const SOURCE_PATH_ATTR = "inflexa:source";
 
+/** The types of a numeric literal. tsprov 0.6.0 stored its value as a JSON number, and 0.7.0 stores it as text. */
+const NUMERIC_LITERAL_TYPES = new Set(["xsd:int", "xsd:long", "xsd:integer", "xsd:double"]);
+
+/** The lexical form of a number. `Number()` also accepts an empty text, white space, and `0x12`. */
+const NUMBER_TEXT_RE = /^[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/;
+const SPECIAL_DOUBLES = new Set(["INF", "-INF", "NaN"]);
+
 // --- Helpers ---
+
+/**
+ * True for a number that tsprov 0.6.0 stored as a JSON number. The two conditions are necessary: digits in a plain
+ * string can be a patient id, and the type is only a claim of the document, thus it can stand on any text.
+ */
+function isNumericLiteral(text: string, type: string | undefined): boolean {
+    if (type === undefined || !NUMERIC_LITERAL_TYPES.has(type)) return false;
+    return NUMBER_TEXT_RE.test(text) || (type === "xsd:double" && SPECIAL_DOUBLES.has(text));
+}
+
+/** The different records below one id. An equal copy counts one time, as `unified()` of tsprov 0.7.0 keeps it. */
+function distinctRecords(entry: ProvSectionMap[string]): ProvRecordMap[] {
+    if (!Array.isArray(entry)) return [entry];
+    return [...new Map(entry.map((record) => [JSON.stringify(record), record])).values()];
+}
 
 function sha256Hex(text: string): string {
     const bytes = sha256(new TextEncoder().encode(text));
@@ -238,7 +261,7 @@ function extractStrings(value: ProvAttrValue): { text: string; index: number | n
     const scalarText = (item: ProvScalar): string | null => {
         if (typeof item === "string") return item;
         if (item !== null && typeof item !== "number" && typeof item !== "boolean" && typeof item.$ === "string") {
-            return item.$;
+            return isNumericLiteral(item.$, item.type) ? null : item.$;
         }
         return null;
     };
@@ -366,7 +389,9 @@ export function auditProvPhi(provJson: string, options: PhiAuditOptions = {}): R
         const parsedSection = provSectionSchema.safeParse(sectionValue);
         if (!parsedSection.success) continue;
 
-        for (const [recordId, record] of Object.entries(parsedSection.data)) {
+        for (const [recordId, record] of Object.entries(parsedSection.data).flatMap(([id, entry]) =>
+            distinctRecords(entry).map((rec): [string, ProvRecordMap] => [id, rec]),
+        )) {
             inspectedRecords += 1;
 
             if (section === "agent" && recordId.startsWith(USER_AGENT_PREFIX)) {
@@ -516,7 +541,7 @@ export function deidentifyProvDocument(provJson: string, options: DeidentifyProv
     }
 
     const userAgentIds = Object.entries(parsedAgents.data)
-        .filter(([id, rec]) => isUserAgentRecord(id, rec))
+        .filter(([id, entry]) => distinctRecords(entry).some((rec) => isUserAgentRecord(id, rec)))
         .map(([id]) => id);
 
     if (userAgentIds.length === 0) {
@@ -547,23 +572,17 @@ export function deidentifyProvDocument(provJson: string, options: DeidentifyProv
         }
 
         const nextSection: ProvSectionMap = {};
-        for (const [recordId, record] of Object.entries(parsedSection.data)) {
-            if (section === "agent" && qnameMap.has(recordId)) {
-                const newId = qnameMap.get(recordId) ?? recordId;
-                const cleanedRecord: ProvRecordMap = {};
+        for (const [recordId, entry] of Object.entries(parsedSection.data)) {
+            const agentId = section === "agent" ? qnameMap.get(recordId) : undefined;
+            const rewriteRecord = (record: ProvRecordMap): ProvRecordMap => {
+                const next: ProvRecordMap = {};
                 for (const [attrName, attrValue] of Object.entries(record)) {
-                    if (isEmailAttributeName(attrName)) continue;
-                    cleanedRecord[attrName] = attrValue;
+                    if (agentId === undefined) next[attrName] = rewriteAttrValue(attrValue, qnameMap);
+                    else if (!isEmailAttributeName(attrName)) next[attrName] = attrValue;
                 }
-                nextSection[newId] = cleanedRecord;
-                continue;
-            }
-
-            const nextRecord: ProvRecordMap = {};
-            for (const [attrName, attrValue] of Object.entries(record)) {
-                nextRecord[attrName] = rewriteAttrValue(attrValue, qnameMap);
-            }
-            nextSection[recordId] = nextRecord;
+                return next;
+            };
+            nextSection[agentId ?? recordId] = Array.isArray(entry) ? entry.map(rewriteRecord) : rewriteRecord(entry);
         }
         rewritten[section] = nextSection;
     }

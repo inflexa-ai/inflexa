@@ -202,10 +202,9 @@ function qnameSafe(s: string): string {
  * files are entities.
  *
  * The RELATIONS the builders emit carry deterministic identifiers too — a subtler requirement than
- * the element QNames. `unified()` dedups by identifier ONLY: an anonymous relation never enters
- * tsprov's `_idMap`, so a re-emitted anonymous relation DUPLICATES instead of merging, even when
- * byte-identical. Each id is derived from the relation's FULL formal endpoint tuple — the
- * run/step/file key, plus a hash of the AGENT QName for agent-bearing relations (whose agent
+ * the element QNames. `unified()` collapses anonymous relations only when they are equal in every
+ * attribute, so a re-emission that differs in one of them DUPLICATES instead of merging. Each id
+ * is derived from the relation's FULL formal endpoint tuple — the run/step/file key, plus a hash of the AGENT QName for agent-bearing relations (whose agent
  * endpoint can differ when a recovery re-derives the actor, e.g. across a host upgrade). The
  * `time` argument is omitted from every identified relation: two same-id relations with differing
  * formal times throw on merge, and the occurrence times already live on the run/step activities.
@@ -967,10 +966,9 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
             "inflexa:parentThreadId": parentThreadId,
         });
         if (kind !== "report") return;
-        // The generation edge and the attribution are anonymous, and the generation lands on a fresh
-        // action id, thus `unified()` — which dedups by identifier alone — cannot collapse a second
-        // copy. Write the pair only on the first declaration of the entity, so a re-emitted session
-        // start adds no duplicate. Read the record count BEFORE the declaration below.
+        // The generation edge is anonymous and lands on a fresh action id, thus a second copy is not
+        // equal to the first and `unified()` cannot collapse it. Write the pair only on the first
+        // declaration of the entity, so a re-emitted session start adds no duplicate. Read the record count BEFORE the declaration below.
         const firstDeclaration = doc.getRecord(reportQName(threadId)).length === 0;
         const reportQn = appendReportEntity(doc, threadId, parentThreadId);
         if (!firstDeclaration) return;
@@ -1045,9 +1043,9 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
             "inflexa:replaced": version.replaced,
         });
         const versionQn = reportVersionQName(version.versionId);
-        // tsprov gives `specializationOf` no identifier, and the generation edge lands on a fresh
-        // action id, thus `unified()` cannot collapse a second copy of either. The first-declaration
-        // guard is the dedup. Read the record count BEFORE the declaration below.
+        // The generation edge is anonymous and lands on a fresh action id, thus a second copy is not
+        // equal to the first and `unified()` cannot collapse it. The first-declaration guard
+        // is the dedup. Read the record count BEFORE the declaration below.
         const firstDeclaration = doc.getRecord(versionQn).length === 0;
         doc.entity(versionQn, {
             "prov:type": "inflexa:ReportVersion",

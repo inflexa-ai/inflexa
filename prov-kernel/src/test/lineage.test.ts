@@ -59,8 +59,8 @@ describe("deriveLineageModel — golden fixture", () => {
         ]);
         expect(model.nodes.filter((n) => n.kind === "report" || n.kind === "report_version").map((n) => n.qn)).toEqual([reportQn, reportVersionQn]);
         // 9 execution and lifecycle activities, the 11 action activities of the report family and the plan approval,
-        // and the download.
-        expect(model.nodes.filter((n) => n.kind === "activity")).toHaveLength(21);
+        // the download, and the removal and the second add of the input.
+        expect(model.nodes.filter((n) => n.kind === "activity")).toHaveLength(23);
         expect(model.nodes.filter((n) => n.kind === "agent")).toHaveLength(3);
     });
 
@@ -275,9 +275,9 @@ describe("deriveLineageModel — golden fixture", () => {
     });
 
     test("derives exactly the seven edge kinds with no dangling endpoint; delegation is not an edge", () => {
-        // 37 associations + 13 usages + 11 generations + 10 attributions + 9 derivations +
-        // 5 communications; the model delegation is skipped.
-        expect(model.edges).toHaveLength(85);
+        // 39 associations + 14 usages + 11 generations + 10 attributions + 9 derivations +
+        // 5 communications + 1 invalidation; the model delegation is skipped.
+        expect(model.edges).toHaveLength(89);
         expect(model.edges.some((e) => e.id.startsWith("inflexa:delegation-"))).toBe(false);
         const nodeQns = new Set(qns(model));
         for (const edge of model.edges) {
