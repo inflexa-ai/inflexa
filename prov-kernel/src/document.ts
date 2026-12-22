@@ -455,16 +455,13 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
     }
 
     /**
-     * The occurrence time to stamp into an execution activity's `startTime`/`endTime` slot: the
-     * wall clock the first time, but `undefined` once that slot is already populated under this
-     * QName.
+     * The time to stamp into the `slot` of an execution activity: `now` the first time, but
+     * `undefined` once that slot is already populated under this QName.
      *
-     * tsprov's `unified()` THROWS when it merges two same-QName activities that set the same
-     * single-valued formal time attribute to *different* values. A durable runtime re-executes the
-     * workflow body on recovery, so each execution builder can be invoked twice for one logical
-     * event with a *fresh* observer clock; a naive re-stamp would therefore crash the flush's
-     * `unified()`. Omitting the already-recorded time keeps re-emission's record mergeable (the
-     * surviving activity retains the first-recorded time).
+     * {@link PROV_UNIFY_OPTIONS} keeps the LAST value when two same-QName activities set the same
+     * formal time attribute to *different* values. A replay repeats the time of the payload, so the
+     * two values agree. If a writer defect sends a different time, the omission makes the surviving
+     * activity retain the first one.
      */
     function occurrenceTime(doc: ProvDocument, activityQn: string, slot: "prov:startTime" | "prov:endTime", now: string): string | undefined {
         for (const rec of doc.getRecord(activityQn)) {

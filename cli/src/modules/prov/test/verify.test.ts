@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -204,8 +204,24 @@ describe("runVerifyFile (file-based verification, no DB)", () => {
         const provPath = join(present(tempDir), "no-attestation.json");
         writeFileSync(provPath, '{"entity":{}}');
 
-        const { output } = await captureConsole(() => runVerifyFile(provPath));
+        const { output, exitCode } = await captureConsole(() => runVerifyFile(provPath));
         expect(output).toContain("No attestation found");
+        expect(exitCode ?? 0).toBe(0);
+    });
+
+    test("missing provenance file: the command exits 1 and names the file", async () => {
+        const missing = join(tmpdir(), `no-such-provenance-${randomUUIDv7()}.json`);
+        const exit = spyOn(process, "exit").mockImplementation((code): never => {
+            throw new Error(`exit ${String(code)}`);
+        });
+        const stderr = spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            await expect(runVerifyFile(missing)).rejects.toThrow("exit 1");
+            expect(stderr.mock.calls[0]?.[0]).toBe(`File not found: ${missing}`);
+        } finally {
+            exit.mockRestore();
+            stderr.mockRestore();
+        }
     });
 });
 

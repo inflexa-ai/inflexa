@@ -95,9 +95,8 @@ describe("feedExecFrame", () => {
 
     test("a read outside the mount keeps its own name on the ref", () => {
         // A path no hook should have let through. Prepending the mount root
-        // would forge the in-tree name `/a1/etc/passwd` and reconcile would
-        // fail the step over a missing file; verbatim, reconcile recognizes
-        // it as out-of-tree and drops it.
+        // would forge the in-tree name `/a1/etc/passwd`, and reconcile
+        // (`fillInputHashesFromDisk`) would judge the wrong path.
         const collector = new ProvenanceCollector({ stepId: "s", runId: "r" });
         feedExecFrame({
             collector,

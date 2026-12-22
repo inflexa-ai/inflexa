@@ -275,7 +275,7 @@ export function summarizeIndexRootFiles(querier: Querier, indexRootId: string): 
  * reconcile of that step. The files can belong to different index roots, and one statement reads each page of at most
  * {@link INDEX_ROOT_FILE_PAGE_PATHS} files: one lookup of the key for each file. The statement reads the start from the row
  * of the step, thus the compare runs on the database clock and no time passes through the host. A file with no record,
- * with no hash, or staged at or after the start is absent, and the reconcile drops its edge. A step with no row, or
+ * with no hash, or staged at or after the start is absent. A step with no row, or
  * with no start, gives no record.
  */
 export function readIndexRootFilesStagedBefore(
