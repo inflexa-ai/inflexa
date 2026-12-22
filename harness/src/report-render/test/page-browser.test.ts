@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 
 import { pageBundle } from "../../../scripts/bundle-page.js";
+import { readPdfText } from "../../lib/pdf-text.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { textOf } from "../../lib/unknown-text.js";
 import type { ChartBlock } from "../../contracts/report-blocks.js";
@@ -18,7 +19,8 @@ import type { ReportView } from "../../contracts/report-view.js";
 import { resolveReportAssetFromInstallation } from "../asset-lookup.js";
 import { PAGE_SCRIPT_ASSET } from "../assets.js";
 import { buildReportView } from "../build-view.js";
-import { createReportFiles } from "../export-files.js";
+import { DARK_CHART_STYLE, LIGHT_CHART_STYLE } from "../design.js";
+import { createReportFiles, type ReportFiles } from "../export-files.js";
 import { readFixtureFigure } from "../fixture.js";
 
 /** A browser that starts for the first time on a machine of the CI reads some hundred megabytes from a cold disk. */
@@ -191,7 +193,7 @@ type ChartName = keyof typeof CHARTS;
 
 /** The expression that gives the card of one chart in the page. */
 function chartOf(name: ChartName): string {
-    return `document.querySelectorAll(".report-chart-card")[${String(CHARTS[name])}]`;
+    return `document.querySelectorAll(".report-chart")[${String(CHARTS[name])}]`;
 }
 
 async function stop(browser: Bun.Subprocess, profile: string): Promise<void> {
@@ -268,11 +270,12 @@ describe.skipIf(CHROME === undefined)("the HTML file in a browser", () => {
     const dir = mkdtempSync(join(tmpdir(), "report-page-"));
     const file = join(dir, "report.html");
     let tab: Tab;
+    let files: ReportFiles;
 
     beforeAll(async () => {
         const script = join(dir, PAGE_SCRIPT_ASSET.file);
         writeFileSync(script, await pageBundle());
-        const files = createReportFiles((name) => (name === PAGE_SCRIPT_ASSET.specifier ? script : resolveReportAssetFromInstallation(name)));
+        files = createReportFiles((name) => (name === PAGE_SCRIPT_ASSET.specifier ? script : resolveReportAssetFromInstallation(name)));
         writeFileSync(file, (await files.html(await pageView()))._unsafeUnwrap());
         tab = await Tab.open(chrome, file);
     });
@@ -323,7 +326,7 @@ describe.skipIf(CHROME === undefined)("the HTML file in a browser", () => {
         await tab.zoom("locus", { x: 0.4, y: 0.3 }, { x: 0.6, y: 0.5 });
         await tab.send("Emulation.setEmulatedMedia", { media: "print" });
         expect(await tab.read(`[...document.querySelectorAll("tbody td")].map((e) => e.textContent)`)).toEqual(["1e-9", "0.02", "0.5"]);
-        expect(await tab.read(`[...document.querySelectorAll(".report-chart-card")].every((card) => card.querySelector("img").offsetWidth > 0)`)).toBe(true);
+        expect(await tab.read(`[...document.querySelectorAll(".report-chart")].every((card) => card.querySelector("img").offsetWidth > 0)`)).toBe(true);
         expect(await tab.read(`[...document.querySelectorAll(".report-chart-live")].every((live) => live.offsetWidth === 0)`)).toBe(true);
         await tab.send("Emulation.setEmulatedMedia", { media: "" });
         await tab.control("locus", 2);
@@ -360,11 +363,60 @@ describe.skipIf(CHROME === undefined)("the HTML file in a browser", () => {
         );
     });
 
+    it("follows the color setting of the reader, keeps each chart, and prints the light look", async () => {
+        const setting = (value: "light" | "dark", media = ""): Promise<unknown> =>
+            tab.send("Emulation.setEmulatedMedia", { media, features: [{ name: "prefers-color-scheme", value }] });
+        const sheet = (): Promise<unknown> => tab.read(`getComputedStyle(document.querySelector(".report-sheet")).backgroundColor`);
+        const ink = (): Promise<unknown> =>
+            tab.read(`echarts.getInstanceByDom(${chartOf("curves")}.querySelector(".report-chart-live"))?.getOption().legend[0].textStyle.color`);
+        await tab.chart("curves");
+        expect([await sheet(), await ink()]).toEqual(["rgb(255, 255, 255)", LIGHT_CHART_STYLE.quiet]);
+        await setting("dark");
+        await until(async () => (await ink()) === DARK_CHART_STYLE.quiet);
+        expect(await sheet()).toBe("rgb(21, 22, 26)");
+        await setting("dark", "print");
+        expect(await sheet()).toBe("rgb(255, 255, 255)");
+        expect(await tab.read(`${chartOf("curves")}.querySelector("img").offsetWidth > 0`)).toBe(true);
+        await setting("light");
+        await until(async () => (await ink()) === LIGHT_CHART_STYLE.quiet);
+    });
+
+    it("opens the entry of a pressed reference number, and prints each chain", async () => {
+        const open = `[...document.querySelectorAll("details")].map((entry) => entry.open)`;
+        expect(await tab.read(open)).toEqual([false, false, false, false, false]);
+        await tab.read(`document.querySelectorAll(".report-marker a")[1].click()`);
+        expect(await tab.read(open)).toEqual([false, true, false, false, false]);
+        await tab.send("Emulation.setEmulatedMedia", { media: "print" });
+        await until(async () => (await tab.read(`[...document.querySelectorAll(".report-chain")].every((chain) => chain.checkVisibility())`)) === true);
+        await tab.send("Emulation.setEmulatedMedia", { media: "" });
+    });
+
+    it("prints the header of a long table again on each page", async () => {
+        const rows = Array.from({ length: 90 }, (_, index) => ({ measured: index }));
+        const document = {
+            title: "Long",
+            sections: [{ kind: "section" as const, id: "s", title: "S", blocks: [{ kind: "table" as const, id: "t", binding: binding("t.csv") }] }],
+        };
+        const view = (await buildReportView({ document, values: { t: { type: "table", rows } }, readFigure: readFixtureFigure }))._unsafeUnwrap();
+        const long = join(dir, "long.html");
+        writeFileSync(long, (await files.html(view))._unsafeUnwrap());
+        const page = await Tab.open(chrome, long);
+        try {
+            const { data } = z.object({ data: z.string() }).parse(await page.send("Page.printToPDF"));
+            const text = await readPdfText(Buffer.from(data, "base64"), { first: 2, last: 2 });
+            expect(JSON.stringify(text)).toContain("measured");
+        } finally {
+            await page.close();
+        }
+    });
+
     it("shows the pictures to a reader with no script, and hides the controls on a narrow screen", async () => {
         const [still, narrow] = await Promise.all([Tab.open(chrome, file, { script: false }), Tab.open(chrome, file, { width: 480 })]);
         try {
-            expect(await still.read(`[...document.querySelectorAll(".report-chart-card img")].every((e) => e.offsetWidth > 0)`)).toBe(true);
+            expect(await still.read(`[...document.querySelectorAll(".report-chart img")].every((e) => e.offsetWidth > 0)`)).toBe(true);
             expect(await still.read(`document.querySelectorAll(".report-chart-live, th button").length`)).toBe(0);
+            expect(await narrow.read(`document.documentElement.scrollWidth <= innerWidth`)).toBe(true);
+            expect(await still.read(`document.querySelector(".report-sheet").offsetWidth`)).toBe(740);
             await narrow.chart("locus");
             const live = `${chartOf("locus")}.querySelector(".report-chart-live")`;
             expect(await narrow.read(`echarts.getInstanceByDom(${live}).getOption().toolbox[0].show`)).toBe(false);

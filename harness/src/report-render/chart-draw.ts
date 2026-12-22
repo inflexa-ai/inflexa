@@ -3,7 +3,7 @@
  *
  * The option of a view is JSON, thus a custom series and the formatter of a genome axis are names in it. A caller
  * registers the themes and the named renderers with its own chart runtime one time, and it draws the option that
- * `drawableOption` gives. The module imports no Node module, thus a browser loads it.
+ * `drawableOption` gives for the style of its theme. The module imports no Node module, thus a browser loads it.
  */
 
 import type * as Echarts from "echarts";
@@ -12,8 +12,8 @@ import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { textOf } from "../lib/unknown-text.js";
 import type { EchartOption } from "./chart.js";
-import { CHART_RENDERERS, type RenderApi } from "./chart-renderers.js";
-import { CHART_THEMES, chartTheme } from "./design.js";
+import { CHART_RENDERERS, type RenderApi, type RenderPaint } from "./chart-renderers.js";
+import { CHART_FONT_STACK, CHART_THEMES, chartTheme, GUIDE_LINE_COLOR, styledColor, type ChartStyle } from "./design.js";
 
 /** The part of the chart runtime that holds the registries of the themes and of the named renderers. */
 export type ChartRegistries = Pick<typeof Echarts, "registerTheme" | "registerCustomSeries">;
@@ -36,20 +36,46 @@ const GENOME_POSITION_DIGITS = 3;
 
 /** Register each theme and each named renderer. A second registration of one name gives the same value. */
 export function registerChartParts(runtime: ChartRegistries): void {
-    for (const theme of CHART_THEMES) runtime.registerTheme(theme.name, chartTheme(theme.textPx));
+    for (const theme of CHART_THEMES) runtime.registerTheme(theme.name, chartTheme(theme.textPx, theme.style));
     for (const { name, render } of CHART_RENDERERS) {
         runtime.registerCustomSeries(name, (params, api) => render({ itemPayload: params.itemPayload }, rendererApi(api)));
     }
 }
 
-/** The option that the chart runtime draws: each named axis formatter is its function. The input stays as it is. */
-export function drawableOption(option: Readonly<EchartOption>): EchartOption {
-    const drawable = { ...option };
+/**
+ * The option that the chart runtime draws in one style: each named axis formatter is its function, and each color and each
+ * font is the one of the style. The input stays as it is.
+ */
+export function drawableOption(option: Readonly<EchartOption>, style: ChartStyle): EchartOption {
+    const drawable = Object.fromEntries(Object.entries(option).map(([key, part]) => [key, styledPart(part, key, style)]));
     for (const key of ["xAxis", "yAxis"]) {
-        const axes = option[key];
+        const axes = drawable[key];
         if (axes !== undefined) drawable[key] = isUnknownArray(axes) ? axes.map(boundAxis) : boundAxis(axes);
     }
+    if (isUnknownArray(drawable.series)) drawable.series = drawable.series.map((series) => paintedSeries(series, style));
     return drawable;
+}
+
+/** The members of an option that hold a color, or a list of colors. Each other text is data or a name. */
+const COLOR_MEMBERS: ReadonlySet<string> = new Set(["color", "colors", "borderColor", "textBorderColor", "backgroundColor", "fill", "stroke", "ground"]);
+
+/** One part of an option with the colors and the font of the style. `member` is the nearest member that holds the part. */
+function styledPart(part: unknown, member: string, style: ChartStyle): unknown {
+    if (typeof part === "string") {
+        if (member === "fontFamily") return part === CHART_FONT_STACK ? style.fontFamily : part;
+        return COLOR_MEMBERS.has(member) ? styledColor(part, style) : part;
+    }
+    if (isUnknownArray(part)) return part.map((entry) => styledPart(entry, member, style));
+    const fields = parseUnknownRecord(part);
+    return fields === undefined ? part : Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, styledPart(value, key, style)]));
+}
+
+/** A custom series with the colors that its renderer draws with, because a renderer reads no theme. */
+function paintedSeries(series: unknown, style: ChartStyle): unknown {
+    const fields = parseUnknownRecord(series);
+    if (fields?.type !== "custom") return series;
+    const paint: RenderPaint = { ink: style.ink, guide: styledColor(GUIDE_LINE_COLOR, style), ground: style.ground };
+    return { ...fields, itemPayload: { ...parseUnknownRecord(fields.itemPayload), paint } };
 }
 
 function boundAxis(axis: unknown): unknown {

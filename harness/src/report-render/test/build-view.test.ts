@@ -123,6 +123,31 @@ describe("the report view", () => {
         expect({ ...view.citations }).toEqual({ "pmid:1": { citation: "Doe 2020" } });
     });
 
+    it("names the script of a derived table and the step of a file of a run, where the evidence holds the name", async () => {
+        const file = (path: string) => ({ ...TABLE, path });
+        const paths = [
+            "report-sessions/t/derived/top.csv",
+            "runs/r1/T1S1/output/de.csv",
+            "runs/r1/T1S9/output/x.csv",
+            "runs/__proto__/T1S1/y.csv",
+            "data/z.csv",
+        ];
+        const blocks = paths.map((path, index): Block => ({ kind: "table", id: `t${String(index)}`, binding: file(path) }));
+        const view = await viewOf(
+            inputOf(blocks, Object.fromEntries(blocks.map(({ id }) => [id, { type: "table" as const, rows: [{ a: 1 }] }])), {
+                stepNames: { r1: { T1S1: "Differential expression" } },
+                derivations: [{ outputPath: paths[0] ?? "", script: "return 1", scriptName: "Top 20 genes by padj", scriptHash: "sha256:ee", sources: [] }],
+            }),
+        );
+        expect(view.sources.map(({ step, derivation }) => [step, derivation?.scriptName])).toEqual([
+            [undefined, "Top 20 genes by padj"],
+            [{ id: "T1S1", name: "Differential expression" }, undefined],
+            [undefined, undefined],
+            [undefined, undefined],
+            [undefined, undefined],
+        ]);
+    });
+
     it("names each block with no value or a wrong value", async () => {
         const blocks: Block[] = [
             { kind: "table", id: "t", binding: TABLE },

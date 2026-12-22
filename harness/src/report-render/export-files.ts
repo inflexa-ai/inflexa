@@ -7,13 +7,13 @@ import { err, ok, type Result } from "neverthrow";
 import type { ReportView, ReportViewChart } from "../contracts/report-view.js";
 import { allWithConcurrency } from "../lib/async-utils.js";
 import { resolveReportAssetFromInstallation } from "./asset-lookup.js";
-import { CHART_RUNTIME_ASSET, PAGE_SCRIPT_ASSET, type ResolveReportAsset } from "./assets.js";
+import { CHART_RUNTIME_ASSET, DOCUMENT_FONT_ASSETS, PAGE_SCRIPT_ASSET, type ResolveReportAsset } from "./assets.js";
 import { chartPng, chartSvg, PICTURE_SCALE } from "./block-picture.js";
 import { plottedPoints } from "./chart-export.js";
-import { CHART_EXPORT_SIZES, chartPageSize, exportSizeFor, SCATTER_CROWD_ROWS } from "./design.js";
+import { chartDocumentSize, chartPageSize, SCATTER_CROWD_ROWS } from "./design.js";
 import { WORD_COLUMN_PX, writeDocx, type DocumentPicture } from "./docx.js";
 import { figureImage, imageBox, imageDataUrl } from "./figure-image.js";
-import { fontFace, PAGE_FONTS } from "./page-css.js";
+import { fontFace, NO_CONTEXTUAL_FORMS, PAGE_FONT, PAGE_FONTS } from "./page-css.js";
 import { createDrawSvg, type DrawSvg } from "./picture.js";
 import { renderReportPage, type ChartImage } from "./report-page.js";
 
@@ -31,11 +31,19 @@ const DRAWS_AT_ONCE = 2;
 export function createReportFiles(resolveAsset: ResolveReportAsset = resolveReportAssetFromInstallation): ReportFiles {
     const draw = createDrawSvg(resolveAsset);
     const fontFaces = once(() => pageFontFaces(resolveAsset));
+    const chartFont = once(async () => fontFace(PAGE_FONT, await readFile(resolveAsset(PAGE_FONT.asset.specifier))));
     const chartRuntime = once(() => readFile(resolveAsset(CHART_RUNTIME_ASSET.specifier), "utf8"));
     const pageScript = once(() => readFile(resolveAsset(PAGE_SCRIPT_ASSET.specifier), "utf8"));
+    const documentFonts = once(async () => {
+        const [regular, bold] = await Promise.all(
+            [DOCUMENT_FONT_ASSETS.regular, DOCUMENT_FONT_ASSETS.bold].map(({ specifier }) => readFile(resolveAsset(specifier))),
+        );
+        if (regular === undefined || bold === undefined) throw new Error("the fonts of the Word file did not load");
+        return { regular, bold };
+    });
     return {
         async html(view) {
-            const charts = await drawn(chartsOf(view), (chart) => pageImage(draw, chart));
+            const charts = await drawn(chartsOf(view), (chart) => pageImage(draw, chart, chartFont));
             if (charts.isErr()) return err(charts.error);
             const scripts = await Promise.all(charts.value.size > 0 ? [chartRuntime(), pageScript()] : [pageScript()]);
             return ok(renderReportPage(view, { charts: charts.value, fontFaces: await fontFaces(), scripts }));
@@ -45,7 +53,7 @@ export function createReportFiles(resolveAsset: ResolveReportAsset = resolveRepo
             if (charts.isErr()) return err(charts.error);
             const figures = await drawn(figuresOf(view), (src) => wordFigure(draw, src));
             if (figures.isErr()) return err(figures.error);
-            return ok(writeDocx(view, new Map([...charts.value, ...figures.value])));
+            return ok(writeDocx(view, new Map([...charts.value, ...figures.value]), await documentFonts()));
         },
     };
 }
@@ -99,18 +107,27 @@ async function drawn<T, P>(
 }
 
 /** The image of a chart on the page: its SVG, or a PNG for a cloud of points whose SVG takes many megabytes. */
-async function pageImage(draw: DrawSvg, chart: ReportViewChart): Promise<Result<ChartImage, string>> {
+async function pageImage(draw: DrawSvg, chart: ReportViewChart, font: () => Promise<string>): Promise<Result<ChartImage, string>> {
     const size = chartPageSize(chart.heightPx, chart.widthPx);
     const { widthPx, heightPx } = size;
     if (plottedPoints(chart.option) <= SCATTER_CROWD_ROWS) {
-        return (await chartSvg(chart, size)).map((svg) => ({ src: imageDataUrl("image/svg+xml", svg), widthPx, heightPx }));
+        const svg = await chartSvg(chart, size);
+        if (svg.isErr()) return err(svg.error);
+        return ok({ src: imageDataUrl("image/svg+xml", withFont(svg.value, await font())), widthPx, heightPx });
     }
     return (await chartPng(draw, chart, size)).map((bytes) => ({ src: imageDataUrl("image/png", bytes), widthPx, heightPx }));
 }
 
+/** The SVG with the font inside it, because a picture in an image element reads no font of the page. */
+function withFont(svg: Uint8Array, font: string): Uint8Array {
+    const text = new TextDecoder().decode(svg);
+    const root = text.indexOf(">") + 1;
+    return new TextEncoder().encode(`${text.slice(0, root)}<style>${font} text { ${NO_CONTEXTUAL_FORMS} }</style>${text.slice(root)}`);
+}
+
 /** The picture of a chart in the Word file: the double journal column. */
 async function wordChart(draw: DrawSvg, chart: ReportViewChart): Promise<Result<DocumentPicture, string>> {
-    const size = exportSizeFor(CHART_EXPORT_SIZES.double, chart.heightPx);
+    const size = chartDocumentSize(chart.heightPx);
     return (await chartPng(draw, chart, size)).map((bytes) => ({ mediaType: "image/png", bytes, widthPx: size.widthPx, heightPx: size.heightPx }));
 }
 

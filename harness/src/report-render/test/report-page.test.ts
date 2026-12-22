@@ -23,6 +23,7 @@ import { compileFunction } from "node:vm";
 import * as echarts from "echarts";
 import { parseHTML } from "linkedom";
 
+import type { Reference } from "../../contracts/report-reference.js";
 import type { ReportView } from "../../contracts/report-view.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { buildReportView } from "../build-view.js";
@@ -31,12 +32,12 @@ import { resolveReportAssetFromInstallation } from "../asset-lookup.js";
 import { CHART_RUNTIME_ASSET, PAGE_SCRIPT_ASSET } from "../assets.js";
 import { registerChartParts } from "../chart-draw.js";
 import { watchZoom, zoomToolbox } from "../chart-zoom.js";
-import { ECHARTS_THEME_NAME } from "../design.js";
+import { ECHARTS_THEME_NAME, LIGHT_CHART_STYLE } from "../design.js";
 import { createReportFiles, type ReportFiles } from "../export-files.js";
 import { chartDataOf } from "../page-tooltip.js";
 import { FIXTURE_DOCUMENT, FIXTURE_VALUES, readFixtureFigure } from "../fixture.js";
 import { PAGE_CSS } from "../page-css.js";
-import { FILE_TABLE_ROW_LIMIT } from "../report-text.js";
+import { FILE_TABLE_ROW_LIMIT, sourceEntry } from "../report-text.js";
 import { optionList, optionOf } from "./options.js";
 
 /**
@@ -150,6 +151,46 @@ async function hostileView(): Promise<ReportView> {
     return view._unsafeUnwrap();
 }
 
+/** A chart, an image, and a chart with no caption, over a derived table, a file of a step, and a paper. */
+async function figuresView(): Promise<ReportView> {
+    const binding = { kind: "artifact-table", path: "report-sessions/t/top.csv", hash: "sha256:aa" } as const;
+    const scheme = { kind: "artifact-file", path: "runs/r1/T1S2/figures/scheme.svg", hash: "sha256:cc" } as const;
+    const chart = { kind: "chart", binding, chartType: "bar", encoding: { x: "gene", y: "n" } } as const;
+    const table = { type: "table", rows: [{ gene: "TP53", n: 5 }] } as const;
+    const view = await buildReportView({
+        document: {
+            title: "Figures",
+            sections: [
+                { kind: "section", id: "s1", title: "One", blocks: [{ ...chart, id: "a", title: "Bars", caption: "Counts." }] },
+                {
+                    kind: "section",
+                    id: "s2",
+                    title: "Two",
+                    blocks: [
+                        { kind: "section", id: "s3", title: "Three", blocks: [{ kind: "figure", id: "b", caption: "The scheme.", binding: scheme }] },
+                        { ...chart, id: "c" },
+                        { kind: "citation", id: "p", binding: { kind: "citation", idKind: "pmid", id: "1", raw: "Doe" } },
+                    ],
+                },
+            ],
+        },
+        values: { a: { ...table, rows: [...table.rows] }, b: { type: "file", path: scheme.path }, c: { ...table, rows: [...table.rows] } },
+        citationRecords: { "pmid:1": { citation: "Doe et al. 2020", description: "A trial." } },
+        stepNames: { r1: { T1S2: "Pathway analysis" } },
+        derivations: [
+            {
+                outputPath: binding.path,
+                script: "return 1",
+                scriptName: "Top 20 genes by padj",
+                scriptHash: "sha256:ee",
+                sources: [{ path: "runs/r1/T1S1/output/de.csv", hash: "sha256:bb" }],
+            },
+        ],
+        readFigure: () => Promise.resolve({ outcome: "read", mediaType: "image/svg+xml", bytes: Buffer.from("<svg/>") }),
+    });
+    return view._unsafeUnwrap();
+}
+
 describe("the HTML file of a report", () => {
     it("is valid HTML with each block kind, and it holds only its own scripts and no address that a browser loads", async () => {
         const view = (await buildReportView({ document: FIXTURE_DOCUMENT, values: FIXTURE_VALUES, readFigure: readFixtureFigure }))._unsafeUnwrap();
@@ -211,6 +252,65 @@ describe("the HTML file of a report", () => {
         expect(html.split("&lt;script&gt;alert(1)&lt;/script&gt;").length).toBeGreaterThan(10);
     });
 
+    it("numbers the charts and the images in one sequence, and puts the reference numbers behind each caption", async () => {
+        const view = await figuresView();
+        const { document } = parseHTML(await pageOf(view));
+        expect([...document.querySelectorAll("figcaption")].map(({ textContent }) => textContent)).toEqual([
+            "Figure 1. Counts.[1]",
+            "Figure 2. The scheme.[2]",
+            "Figure 3.[1]",
+        ]);
+        expect(document.querySelectorAll("a[download], .report-footer").length).toBe(0);
+    });
+
+    it("gives each source one line, and its chain inside it", async () => {
+        const view = await figuresView();
+        const { document } = parseHTML(await pageOf(view));
+        const [table, image, paper] = [...document.querySelectorAll("details")].map((entry) => ({
+            line: entry.querySelector("summary")?.textContent,
+            chain: [...entry.querySelectorAll(".report-chain div")].map((row) => [...row.children].map(({ textContent }) => textContent)),
+        }));
+        expect(table).toEqual({
+            line: "[1] top.csv",
+            chain: [
+                ["input", "runs/r1/T1S1/output/de.csv · bb"],
+                ["script", "Top 20 genes by padj · ee"],
+                ["output", "report-sessions/t/top.csv · aa"],
+            ],
+        });
+        expect(image).toEqual({ line: "[2] scheme.svg — Pathway analysis · T1S2", chain: [["output", "runs/r1/T1S2/figures/scheme.svg · cc"]] });
+        expect(paper).toEqual({
+            line: "[3] Doe et al. 2020 · PMID 1",
+            chain: [
+                ["paper", "https://pubmed.ncbi.nlm.nih.gov/1/"],
+                ["about", "A trial."],
+            ],
+        });
+    });
+
+    it("gives the address of a paper with a DOI and of a preprint, and the hash of each input of a computed value", () => {
+        const input = { kind: "artifact-value", run: "r1", path: "runs/r1/s1/a.csv", hash: "sha256:ab", locator: { column: "n", row: 0 } } as const;
+        const chainOf = (reference: Reference): unknown => sourceEntry({ reference }, {}).chain;
+        expect(chainOf({ kind: "citation", idKind: "doi", id: "10.1038/s41586-020-2922-4", raw: "x" })).toEqual([
+            { part: "paper", value: "https://doi.org/10.1038/s41586-020-2922-4", url: "https://doi.org/10.1038/s41586-020-2922-4" },
+        ]);
+        expect(chainOf({ kind: "citation", idKind: "arxiv", id: "2101.00001", raw: "x" })).toEqual([
+            { part: "paper", value: "https://arxiv.org/abs/2101.00001", url: "https://arxiv.org/abs/2101.00001" },
+        ]);
+        const row = { part: "input", value: "runs/r1/s1/a.csv · column n, row 0 · ab" };
+        expect(chainOf({ kind: "derivation", op: "ratio", inputs: [input, input] })).toEqual([row, row]);
+    });
+
+    it("keeps the anchor of a section apart from the anchor of a source", async () => {
+        const view = await figuresView();
+        const [first, ...rest] = view.document.sections;
+        if (first === undefined) throw new Error("the view holds no section");
+        const { document } = parseHTML(await pageOf({ ...view, document: { ...view.document, sections: [{ ...first, id: "ref-1" }, ...rest] } }));
+        const target = (link: Element | null): string | undefined => document.getElementById(link?.getAttribute("href")?.slice(1) ?? "")?.localName;
+        expect(target(document.querySelector(".report-marker a"))).toBe("details");
+        expect(target(document.querySelector(".report-nav a"))).toBe("section");
+    });
+
     it("prints a bounded count of rows, and states the count of the artifact", async () => {
         const html = await pageOf(await hostileView());
         expect(html.split("<tr>").length - 2).toBe(FILE_TABLE_ROW_LIMIT);
@@ -221,8 +321,9 @@ describe("the HTML file of a report", () => {
 type Drawn = { option: Record<string, unknown>; live: Element };
 
 /** Run the page script over the parsed page. `init` stands for the canvas of a browser, which the test has not. */
-function openPage(html: string, init: (live: Element) => unknown): Document {
-    const { document } = parseHTML(html);
+async function openPage(html: string, init: (live: Element) => unknown): Promise<Document> {
+    const { document, Element, HTMLElement } = parseHTML(html);
+    Object.assign(document, { fonts: { load: () => Promise.resolve([]) } });
     const runtime = { init, registerTheme: () => undefined, registerCustomSeries: () => undefined };
     class SizeObserver {
         observe(): void {}
@@ -236,14 +337,26 @@ function openPage(html: string, init: (live: Element) => unknown): Document {
         }
         unobserve(): void {}
     }
-    const globals = { document, echarts: runtime, ResizeObserver: SizeObserver, IntersectionObserver: WindowObserver, console: { error: () => undefined } };
+    const matchMedia = (): unknown => ({ matches: false, addEventListener: () => undefined });
+    const globals = {
+        document,
+        Element,
+        HTMLDetailsElement: HTMLElement,
+        matchMedia,
+        echarts: runtime,
+        ResizeObserver: SizeObserver,
+        IntersectionObserver: WindowObserver,
+        console: { error: () => undefined },
+    };
     compileFunction(pageScript, Object.keys(globals)).call(undefined, ...Object.values(globals));
+    // The charts draw after the font loaded.
+    await Bun.sleep(0);
     return document;
 }
 
-function openLive(html: string): { document: Document; drawn: Drawn[] } {
+async function openLive(html: string): Promise<{ document: Document; drawn: Drawn[] }> {
     const drawn: Drawn[] = [];
-    const document = openPage(html, (live) => ({
+    const document = await openPage(html, (live) => ({
         setOption: (option: Record<string, unknown>) => drawn.push({ option, live }),
         on: () => undefined,
         dispose: () => undefined,
@@ -264,14 +377,14 @@ async function pageOfTable(rows: Array<Record<string, string | number>>): Promis
 describe("the live page", () => {
     it("draws each chart from the option of the view beside its picture", async () => {
         const view = await hostileView();
-        const { document, drawn } = openLive(await pageOf(view));
+        const { document, drawn } = await openLive(await pageOf(view));
         expect(drawn).toHaveLength(1);
         const chart = view.values.b;
         if (chart?.type !== "chart") throw new Error("the view holds no chart");
         expect(drawn[0]?.option.series).toEqual(chart.option.series);
         expect(drawn[0]?.option.tooltip).toMatchObject({ trigger: "item" });
         expect(drawn[0]?.option.toolbox).toBeUndefined();
-        const card = document.querySelector(".report-chart-card");
+        const card = document.querySelector(".report-chart");
         expect(card?.classList.contains("report-chart-drawn")).toBe(true);
         expect(card?.querySelector("img")).not.toBeNull();
     });
@@ -284,12 +397,12 @@ describe("the live page", () => {
         if (section === undefined || block === undefined || value === undefined) throw new Error("the view holds no chart");
         const sections = [{ ...section, blocks: [...section.blocks, { ...block, id: "b2" }] }];
         let draws = 0;
-        const document = openPage(await pageOf({ ...view, document: { ...view.document, sections }, values: { ...view.values, b2: value } }), () => {
+        const document = await openPage(await pageOf({ ...view, document: { ...view.document, sections }, values: { ...view.values, b2: value } }), () => {
             draws += 1;
             if (draws === 1) throw new Error("no canvas");
             return { setOption: () => undefined, on: () => undefined, dispose: () => undefined };
         });
-        const [card, neighbor] = document.querySelectorAll(".report-chart-card");
+        const [card, neighbor] = document.querySelectorAll(".report-chart");
         expect(neighbor?.classList.contains("report-chart-drawn")).toBe(true);
         expect(card?.classList.contains("report-chart-drawn")).toBe(false);
         expect(card?.querySelector(".report-chart-live")).toBeNull();
@@ -307,7 +420,7 @@ describe("the live page", () => {
             { gene: "chrX", p: 0.03 },
             { gene: "chrY", p: "Infinity" },
         ]);
-        const { document } = openLive(html);
+        const { document } = await openLive(html);
         const genes = (): string[] => [...document.querySelectorAll("tbody tr")].map((row) => row.querySelector("td")?.textContent ?? "");
         const [geneHeader, pHeader] = document.querySelectorAll("th");
         const click = (header: Element | undefined): void => void header?.querySelector("button")?.dispatchEvent(new (parseHTML("").Event)("click"));
@@ -344,7 +457,7 @@ describe("the zoom of a chart", () => {
                 { type: "scatter", name: "chromosomes", data: [[50, 0]], label: { show: true } },
             ],
         };
-        const option = { ...drawn, toolbox: zoomToolbox(drawn) };
+        const option = { ...drawn, toolbox: zoomToolbox(drawn, LIGHT_CHART_STYLE) };
         chart.setOption(option);
         watchZoom(chart, option);
         const shown = (): unknown[] => {
@@ -420,7 +533,7 @@ describe("the tooltip of a chart of lines", () => {
         if (value?.type !== "chart") throw new Error("the view holds no chart");
         let hide: (event: unknown) => void = () => undefined;
         let formatter: unknown;
-        openPage(await pageOf({ ...view, values: { ...view.values, b: { ...value, option } } }), () => ({
+        await openPage(await pageOf({ ...view, values: { ...view.values, b: { ...value, option } } }), () => ({
             setOption: (drawn: unknown) => (formatter = optionOf(optionOf(drawn).tooltip).formatter),
             getVisual: () => "#000000",
             on: (_: string, handler: (event: unknown) => void) => (hide = handler),

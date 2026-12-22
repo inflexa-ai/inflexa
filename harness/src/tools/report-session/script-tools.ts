@@ -219,6 +219,7 @@ function createWriteDerivedTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeo
                 sources,
                 scriptHash: computeSha256(Buffer.from(ctx.script.code, "utf8")),
                 script: ctx.script.code,
+                scriptName: ctx.script.description,
                 toolCallId: ctx.invocationId,
             };
             const appended = await deps.derivations.appendDerivation(threadId, record);

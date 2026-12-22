@@ -10,6 +10,7 @@ import { computeSha256 } from "../../../lib/fs-helpers.js";
 import type { DraftBlock, DraftDocument } from "../../../report-model/draft.js";
 import { createFixtureResolver } from "../../../report-model/fixture-resolver.js";
 import type { ReportSnapshot } from "../../../report-model/reference-resolver.js";
+import { CHART_PAGE_WIDTH_PX } from "../../../report-render/design.js";
 import { imageBox } from "../../../report-render/figure-image.js";
 import { readAccessOver } from "../../../workspace/__fixtures__/read-access.js";
 import { readToolResultImages } from "../../define-tool.js";
@@ -87,7 +88,7 @@ describe("the look at a block", () => {
         expect(result).toMatchObject({ outcome: "looked", blockId: "c" });
         const [image, ...rest] = readToolResultImages(result);
         expect([image?.mediaType, rest.length]).toEqual(["image/png", 0]);
-        expect(imageBox({ mediaType: "image/png", bytes: Buffer.from(image?.base64 ?? "", "base64") })?.widthPx).toBe(900);
+        expect(imageBox({ mediaType: "image/png", bytes: Buffer.from(image?.base64 ?? "", "base64") })?.widthPx).toBe(CHART_PAGE_WIDTH_PX);
         expect(await chartsToLookAt(session)).toEqual([]);
 
         session.amend(draft(chart, { kind: "text", id: "prose", content: { prose: "It falls." } }));
@@ -99,7 +100,10 @@ describe("the look at a block", () => {
     it("draws an SVG figure to a PNG, and gives a raster figure as it is", async () => {
         const session = memorySession("t1", DRAFT, snapshot);
         const [svg] = readToolResultImages(await look(session, "svg"));
-        expect(imageBox({ mediaType: "image/png", bytes: Buffer.from(svg?.base64 ?? "", "base64") })).toEqual({ widthPx: 900, heightPx: 300 });
+        expect(imageBox({ mediaType: "image/png", bytes: Buffer.from(svg?.base64 ?? "", "base64") })).toEqual({
+            widthPx: CHART_PAGE_WIDTH_PX,
+            heightPx: CHART_PAGE_WIDTH_PX / 3,
+        });
         expect(readToolResultImages(await look(session, "webp"))).toEqual([{ mediaType: "image/webp", base64: Buffer.from("WEBP").toString("base64") }]);
     });
 

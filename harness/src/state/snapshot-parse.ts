@@ -43,6 +43,9 @@ const CitationsSchema = z.array(z.string()).optional();
  */
 const CitationRecordsSchema = z.record(z.string(), z.object({ citation: z.string(), description: z.string().optional() })).optional();
 
+/** The step names of a stored snapshot, by the run id and the step id. A pin that found none stores no map. */
+const StepNamesSchema = z.record(z.string(), z.record(z.string(), z.string())).optional();
+
 /** Reduce a zod error to the dotted path and the message of each issue. */
 export function reduceIssues(error: z.ZodError): SchemaIssue[] {
     return error.issues.map((issue) => ({
@@ -96,6 +99,10 @@ export function parseSnapshot(stored: unknown): Result<ReportSnapshot, SchemaIss
     if (!citationRecords.success) {
         return err(prefixIssues("citationRecords", reduceIssues(citationRecords.error)));
     }
+    const stepNames = StepNamesSchema.safeParse(stored.stepNames);
+    if (!stepNames.success) {
+        return err(prefixIssues("stepNames", reduceIssues(stepNames.error)));
+    }
     const artifacts = nullProtoRecord<ArtifactSnapshot>();
     const issues: SchemaIssue[] = [];
     for (const [path, value] of Object.entries(stored.artifacts)) {
@@ -110,11 +117,12 @@ export function parseSnapshot(stored: unknown): Result<ReportSnapshot, SchemaIss
         return err(issues);
     }
     // An absent part comes back as an own key that holds `undefined`, because the literal below always
-    // sets the three keys. An equality that ignores `undefined` members holds across the round trip; a
+    // sets each key. An equality that ignores `undefined` members holds across the round trip; a
     // check that counts the own keys does not.
     return ok({
         artifacts,
         citations: citations.data,
         citationRecords: citationRecords.data,
+        stepNames: stepNames.data,
     });
 }

@@ -10,6 +10,7 @@ import { upsertArtifacts, upsertSessionArtifact, type RegisterArtifactInput } fr
 import { upsertAnalysis } from "../../state/analyses.js";
 import { insertPlan } from "../../state/plans.js";
 import { insertRun } from "../../state/runs.js";
+import { parseSnapshot } from "../../state/snapshot-parse.js";
 import { createFixtureResolver } from "../fixture-resolver.js";
 import { pinReportSnapshot } from "../pin-snapshot.js";
 import type { CitationRecords } from "../reference-resolver.js";
@@ -394,7 +395,11 @@ describe("the citation evidence of the pin", () => {
                 analysisId: ANALYSIS,
                 plan: {
                     steps: [
-                        { id: "T1S2", grounding: { status: "grounded", snapshot: "sha256:71ac", claims: ["R-0028@d560"], reason: "edgeR per R-0028" } },
+                        {
+                            id: "T1S2",
+                            name: "Differential expression",
+                            grounding: { status: "grounded", snapshot: "sha256:71ac", claims: ["R-0028@d560"], reason: "edgeR per R-0028" },
+                        },
                         { id: "T1S3" },
                     ],
                     claims: [
@@ -412,6 +417,16 @@ describe("the citation evidence of the pin", () => {
         )._unsafeUnwrap();
         (await insertRun(pool, { runId, analysisId: ANALYSIS, workflowName: "executeAnalysis", planId }))._unsafeUnwrap();
     }
+
+    it("names the steps of a run from its plan, also with no workspace root, and leaves out a step with no name and a run with no plan", async () => {
+        await seedGroundedRun("run-named");
+        (await insertRun(pool, { runId: "run-bare", analysisId: ANALYSIS, workflowName: "executeAnalysis", planId: null }))._unsafeUnwrap();
+
+        const snapshot = (await pinReportSnapshot(pool, ANALYSIS))._unsafeUnwrap();
+
+        expect({ ...snapshot.stepNames }).toEqual({ "run-named": { T1S2: "Differential expression" } });
+        expect(parseSnapshot(snapshot)._unsafeUnwrap().stepNames).toEqual({ "run-named": { T1S2: "Differential expression" } });
+    });
 
     it("pins each DOI and PubMed id of the methods of a run, also with no synthesis", async () => {
         await seedGroundedRun("run-methods", [

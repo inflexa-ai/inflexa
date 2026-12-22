@@ -168,6 +168,7 @@ function issuesOf(error: z.ZodError): string {
 /** What the nested calls of one script collect: the calls, and the files that the calls read and wrote. */
 type ScriptState = {
     readonly code: string;
+    readonly description: string | undefined;
     readonly reserveCall: () => { readonly index: number; readonly invocationId: string };
     readonly recordCall: (index: number, call: ScriptCall) => void;
     readonly recordEffect: (index: number, reads: readonly ScriptRead[], writes: readonly ScratchFile[]) => void;
@@ -361,7 +362,7 @@ async function runNestedCall(
                     ...ctx,
                     invocationId,
                     signal: callSignal,
-                    script: { code: state.code },
+                    script: { code: state.code, description: state.description },
                 });
             };
             let result: Awaited<ReturnType<Tool["execute"]>>;
@@ -777,6 +778,7 @@ function buildRunScriptTool(
             };
             const state: ScriptState = {
                 code,
+                description,
                 reserveCall: () => {
                     const index = started;
                     started += 1;

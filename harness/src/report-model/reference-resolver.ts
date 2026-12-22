@@ -106,6 +106,12 @@ export type CitationRecord = {
 export type CitationRecords = Record<string, CitationRecord>;
 
 /**
+ * The name of each step of each run, by the run id and the step id. A stored snapshot can lack it, and a run with no plan
+ * names no step.
+ */
+export type StepNames = Record<string, Record<string, string>>;
+
+/**
  * The pinned evidence that a resolver reads. The `artifacts` map is keyed by the analysis-relative path,
  * the same path that an artifact reference names and the same key as `cortex_artifacts.path`. That path
  * is unique across the analysis, thus one map holds the artifacts of every run without a collision.
@@ -119,6 +125,7 @@ export type ReportSnapshot = {
     artifacts: Record<string, ArtifactSnapshot>;
     citations?: string[];
     citationRecords?: CitationRecords;
+    stepNames?: StepNames;
 };
 
 /**
