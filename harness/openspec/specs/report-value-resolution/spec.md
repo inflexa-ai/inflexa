@@ -30,7 +30,7 @@ The realization MUST compare membership and the content hash before any read of 
 - **THEN** resolution fails with `hash-mismatch`, and no parser runs
 
 ### Requirement: The host fast path under the cap
-The realization MUST parse CSV, TSV, JSON, and parquet on the host for a file at or under the cap, in a bounded decode worker. The parquet read MUST use a pure-JavaScript reader, thus no native library enters the package. The cap MUST be a composition-root value with a 16 MiB default. The host arm MUST parse a strict dialect only. A table whose cells pass 1,000,000 MUST NOT decode on the host.
+The realization MUST parse CSV, TSV, JSON, and parquet on the host for a file at or under the cap, in a bounded decode worker. The parquet read MUST use a pure-JavaScript reader, thus no native library enters the package. It MUST read pages that are uncompressed or use snappy, gzip, brotli, or zstd. The cap MUST be a composition-root value with a 16 MiB default. The host arm MUST parse a strict dialect only. A table whose cells pass 1,000,000 MUST NOT decode on the host.
 
 #### Scenario: A small CSV resolves in process
 - **WHEN** a reference addresses a cell in a 2 MiB CSV
@@ -39,6 +39,11 @@ The realization MUST parse CSV, TSV, JSON, and parquet on the host for a file at
 #### Scenario: The embedder tunes the cap
 - **WHEN** the composition root sets a 4 MiB cap
 - **THEN** a 10 MiB file takes the fall-through
+
+#### Scenario: A parquet file with zstd pages resolves in process
+
+- **WHEN** a reference addresses a cell of a parquet file with zstd pages, under the cap
+- **THEN** the host arm gives the cell
 
 ### Requirement: The fall-through takes every doubt
 An over-cap file, a table over the cell budget, a decode that ran out of memory, an unknown format, and a host parse fault MUST take the fall-through. The host arm MUST NOT give a partial or guessed answer. Thus correctness never depends on the host parser. The realization has no sandbox arm, thus the fall-through gives a typed failure and no value.
