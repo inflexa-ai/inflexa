@@ -566,6 +566,11 @@ function delimitedText(rows: readonly Record<string, Cell>[], delimiter: string)
     return `${lines.join("\n")}\n`;
 }
 
+/** The file name of a derived table: a name with no extension takes `.csv`. */
+export function tableFileName(name: string): string {
+    return name.includes(".") ? name : `${name}.csv`;
+}
+
 /** The text of `rows` in the format that the extension of `name` names, or `undefined` for another extension. */
 export function rowsText(name: string, rows: readonly Record<string, Cell>[]): string | undefined {
     const lower = name.toLowerCase();
@@ -576,7 +581,10 @@ export function rowsText(name: string, rows: readonly Record<string, Cell>[]): s
 }
 
 const writeDerivedInput = z.object({
-    name: z.string().min(1).describe("One file name, for example 'de_top50.csv'. With `rows`, the extension picks the format: .csv, .tsv, or .json."),
+    name: z
+        .string()
+        .min(1)
+        .describe("One file name, for example 'de_top50.csv'. With `rows`, the extension picks the format: .csv, .tsv, or .json. No extension gives .csv."),
     content: z.string().optional().describe("The text of the file. Give `content` or `rows`."),
     rows: z
         .array(z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])))
@@ -602,8 +610,10 @@ function createWriteDerivedTool(deps: ScriptFileToolsDeps): Tool<z.infer<typeof 
         view: "none",
         describeCall: ({ name }) => name,
         describeResult: (_input, result) => result.path,
-        execute: async ({ name, content, rows }, ctx): Promise<Result<WrittenOutput, ToolError>> => {
+        execute: async (input, ctx): Promise<Result<WrittenOutput, ToolError>> => {
+            const { content, rows } = input;
             if ((content === undefined) === (rows === undefined)) return refused("give exactly one of `content` and `rows`");
+            const name = rows === undefined ? input.name : tableFileName(input.name);
             const text = rows === undefined ? content : rowsText(name, rows);
             if (text === undefined) return refused(`${name} names no table format: with rows, end the name in .csv, .tsv, or .json`);
             const write = await deps.scratch.writeDerived({ session: ctx.session, invocationId: ctx.invocationId, name, content: text });
