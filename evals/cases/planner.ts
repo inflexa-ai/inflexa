@@ -666,7 +666,7 @@ const ROUTING_REFERENCES: ProjectFiles = {
         bytes: 48_211_340,
     },
 };
-const ROUTING_R = [...R_BASE, "immunedeconv", "GSVA"];
+const ROUTING_R = [...R_BASE, "MCPcounter", "mMCPcounter", "xCell", "GSVA"];
 const ROUTING_PACKAGES = [
     "## Available Packages",
     "",
@@ -685,8 +685,8 @@ const ROUTING_TOOLS: Readonly<Record<string, ToolScript>> = {
     list_available_packages: {
         ok: {
             available: true,
-            total: 17,
-            returned: 17,
+            total: ROUTING_R.length + PYTHON_BASE.length,
+            returned: ROUTING_R.length + PYTHON_BASE.length,
             hasMore: false,
             content: ROUTING_PACKAGES.split("\n").slice(2).join("\n"),
         },

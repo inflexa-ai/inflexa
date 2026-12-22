@@ -206,7 +206,7 @@ r:
         # would put it in packages.txt, and packages.txt is the only thing that
         # tells an agent a capability exists.
         #
-        # It stays INSTALLED regardless: DMRcate, Gviz, immunedeconv and txdbmaker
+        # It stays INSTALLED regardless: DMRcate, Gviz and txdbmaker
         # all depend on it, so the resolver pulls it in. Dropping the entry does not
         # remove the package, it stops advertising it — which is the correct state
         # for something that is a dependency rather than a capability. Offline gene
@@ -355,8 +355,28 @@ r:
             in each sample. The package is in the BayesPrism folder of the
             repository, and the repository has no tag, thus the entry pins a commit.
 
-        # Immune deconvolution
-        - omnideconv/immunedeconv
+        # Immune cell composition of bulk expression. Each method is an entry of
+        # its own, not the immunedeconv wrapper: the wrapper requires EPIC and
+        # ConsensusTME, which stay out because of their license terms.
+        - name: grst/MCPcounter@7ea6e040af68d8e0641d80ddf6b0d06226752b87
+          reason: >
+            Marker-based abundance scores of immune and stromal populations in
+            human bulk expression. MCPcounter.estimate downloads its marker table
+            when the caller gives none, thus an offline caller passes the table.
+            This fork has the package at its root. The original repository keeps it
+            in a folder, and the coverage gate reads the name of the package from
+            the end of the entry. No tag exists, thus the entry pins a commit.
+        - name: grst/mMCPcounter@cec69714e0028a0b46f19b3192c48d26f8eaa177
+          reason: >
+            The mouse version of MCP-counter, with mouse signatures in the
+            package. It scores mouse data without an ortholog mapping. The
+            pin is the commit after tag v1.1.0 that repairs the DESCRIPTION.
+        - name: dviraran/xCell@20e2919eefd37e15af35f29f4944e30697098a28
+          reason: >
+            Enrichment scores of 64 immune and stromal cell types in human bulk
+            expression, with the signatures in the package. The last tag
+            calls the gsva() signature that GSVA 1.52 removed, thus the entry
+            pins the later commit that uses ssgseaParam.
 
         # CyTOF batch correction
         - saeyslab/CytoNorm
