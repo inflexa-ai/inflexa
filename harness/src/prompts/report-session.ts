@@ -1,3 +1,5 @@
+import { ChartBlockSchema } from "../contracts/report-blocks.js";
+
 export const reportSessionPrompt = `# Report Builder
 
 You compose a scientific report for the user from typed blocks, and you ground
@@ -88,8 +90,8 @@ exists for that shape.
 
 A figure block is the last choice. It serves a picture that no table can carry:
 a microscopy image, a schematic, or a genome browser track. Each other plot of a
-run is a chart block over the table that made it, and the block schema of \`add_block\`
-names each chart type and each preset that the chart grammar draws. When the pinned
+run is a chart block over the table that made it, and the section Chart Types gives
+each chart type and each preset that the chart grammar draws. When the pinned
 evidence holds the table of such a plot, or a derivation can give it, bind the chart
 and leave the run figure out of the report.
 
@@ -127,6 +129,10 @@ When the pinned evidence gives fewer, name the reason to the user.
 
 The card set carries its own contrast, thus a value reads against its neighbor and
 the label does not do all the work.
+
+## Chart Types
+
+The \`chartType\` of a chart. ${ChartBlockSchema.shape.chartType.description ?? ""}
 
 ## Ground Every Claim
 

@@ -10,6 +10,7 @@ import { createReportSessionAgent, REPORT_SESSION_AGENT_ID, REPORT_SESSION_PROVI
 import { runLoop } from "../../loop/run-loop.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import { reply, scriptedModel, text } from "../../testing.js";
+import { ChartBlockSchema } from "../../contracts/report-blocks.js";
 import { reportSessionPrompt } from "../../prompts/report-session.js";
 import { createRegistry } from "../../tools/registry.js";
 import type { EmbeddingProvider } from "../../providers/types.js";
@@ -226,6 +227,12 @@ describe("createReportSessionAgent", () => {
         expect(reportSessionPrompt).toContain("never from memory");
     });
 
+    test("the prompt holds the chart guide of the block contract", async () => {
+        const guide = ChartBlockSchema.shape.chartType.description ?? "";
+        expect(guide).toContain("`km` (x time, y survival, group arm, low, high, censor, risk)");
+        expect((await buildAgent()).systemPrompt).toContain(guide);
+    });
+
     test("the prompt teaches the zero-p rule and the notation agreement", () => {
         // The fault, its honest phrasing, and the page that renders the bound are
         // stable substrings, thus the assertion does not couple to the full prose.
@@ -263,15 +270,13 @@ describe("createReportSessionAgent", () => {
         expect(reportSessionPrompt).toContain("a busy category set is not an exemption");
     });
 
-    test("the prompt makes the figure block the last choice, and names the chart plots through the block schema", () => {
+    test("the prompt makes the figure block the last choice, and names the chart plots through the chart guide", () => {
         expect(reportSessionPrompt).toContain("A figure block is the last choice");
         // The permitted uses are pictures that no table can carry.
         for (const use of ["a microscopy image", "a schematic", "a genome browser track"]) {
             expect(reportSessionPrompt).toContain(use);
         }
-        // The block schema lists each chart type and each preset, thus the prompt keeps no list of its own that
-        // can drift from the schema.
-        expect(collapseWhitespace(reportSessionPrompt)).toContain("the block schema of `add_block` names each chart type and each preset");
+        expect(collapseWhitespace(reportSessionPrompt)).toContain("the section Chart Types gives each chart type and each preset");
         for (const plot of ["a volcano", "a dot plot", "an embedding", "a forest plot", "a radar"]) {
             expect(reportSessionPrompt).not.toContain(plot);
         }
