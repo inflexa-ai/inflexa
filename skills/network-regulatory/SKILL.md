@@ -78,8 +78,8 @@ Choose the method based on your data type and analytical goal:
 
 ## Output Conventions
 
-- Save module assignments as TSV: gene, module_id, module_color, kME.
-- Save network edges as TSV: source, target, weight, type (co-expression/PPI/regulatory).
+- Save module assignments: gene, module_id, module_color, kME.
+- Save network edges: source, target, weight, type (co-expression/PPI/regulatory).
 - Export networks in GML or GraphML format for external visualization tools.
 
 ## Anti-Patterns

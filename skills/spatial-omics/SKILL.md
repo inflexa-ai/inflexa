@@ -121,7 +121,7 @@ For more than one tissue section, coordinate transformations, or image analysis,
 ## Output Conventions
 
 - Save processed data as AnnData .h5ad with `adata.obsm["spatial"]` coordinates preserved.
-- Spatial autocorrelation results as CSV: gene, morans_I, pval_norm, padj.
+- Spatial autocorrelation results: gene, morans_I, pval_norm, padj.
 
 ## Anti-Patterns
 

@@ -51,7 +51,7 @@ The goal is a differential expression (DE) table for the contrast that the step 
 - Make sure that the library sizes are not very different before the DE test. An extreme outlier can control the result.
 - If a batch is known, keep the batch as a term of the design, or correct it with ComBat_seq on the raw counts. Correct after the gene filter and before the DE test.
 - Add the surrogate variables from svaseq to the design formula as covariates. Do not adjust the counts with them.
-- Write the DE table as CSV with the columns gene, log2FoldChange, pvalue, padj, and baseMean (or logCPM).
+- Write the DE table with the columns gene, log2FoldChange, pvalue, padj, and baseMean (or logCPM).
 
 ## Contrast Specification
 

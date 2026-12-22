@@ -121,8 +121,8 @@ The goal is a DE table of the proteins or the sites, from a matrix that you norm
 
 ## Output Conventions
 
-- Save processed protein matrix as CSV: rows = proteins (UniProt ID + gene symbol), columns = samples.
-- DE results as CSV: protein, gene, log2FoldChange, pvalue, padj, avg_intensity.
+- Save the processed protein matrix: rows = proteins (UniProt ID + gene symbol), columns = samples.
+- DE results: protein, gene, log2FoldChange, pvalue, padj, avg_intensity.
 - Protein ID mapping table: UniProt accession to gene symbol.
 
 ## Anti-Patterns

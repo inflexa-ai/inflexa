@@ -166,8 +166,8 @@ M-values + phenotype + covariates
 ## Output Conventions
 
 - Methylation matrices: AnnData (.h5ad) with CpGs as `var`, samples as `obs`, beta-values as `X`, M-values in a layer.
-- DMP results: CSV with `cpg_id`, `chromosome`, `position`, `gene`, `delta_beta`, `logFC_M`, `pvalue`, `padj`.
-- DMR results: CSV with `chr`, `start`, `end`, `n_cpgs`, `mean_delta_beta`, `pvalue`, `padj`, `overlapping_genes`.
+- DMP results: `cpg_id`, `chromosome`, `position`, `gene`, `delta_beta`, `logFC_M`, `pvalue`, `padj`.
+- DMR results: `chr`, `start`, `end`, `n_cpgs`, `mean_delta_beta`, `pvalue`, `padj`, `overlapping_genes`.
 - Clock results: table of predicted ages per sample with clock name and residuals.
 
 ## Additional Available Packages

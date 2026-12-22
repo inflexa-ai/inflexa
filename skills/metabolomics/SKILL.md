@@ -114,7 +114,7 @@ Normalized, log2-transformed feature matrix
 ## Output Conventions
 
 - Feature tables: AnnData (.h5ad) with m/z, RT, and annotation metadata in `var`.
-- Statistical results: CSV with columns `feature_id`, `log2FC`, `pvalue`, `padj`, `annotation`.
+- Statistical results: the columns `feature_id`, `log2FC`, `pvalue`, `padj`, `annotation`.
 - All intensity values reported as log2-transformed unless stated otherwise.
 - Annotation tables: include MSI confidence level, adduct, m/z error (ppm), spectral score.
 

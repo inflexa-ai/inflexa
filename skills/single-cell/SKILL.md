@@ -260,7 +260,7 @@ CyTOF uses a different stack from scRNA-seq. Write native R scripts with **CATAL
 ### scRNA-seq / snRNA-seq
 
 - Processed AnnData as .h5ad: raw counts in `adata.layers["counts"]`, log-normalized in `adata.X`.
-- DE results as CSV: gene, log2FoldChange, pvalue, padj, cluster/comparison.
+- DE results: gene, log2FoldChange, pvalue, padj, cluster/comparison.
 
 ### CyTOF
 
