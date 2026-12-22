@@ -28,6 +28,7 @@ import { parsedJson } from "../../../test_support/json.ts";
 // no-op and the stored column is what the routes read. A test that computes on a body parses the fields that it reads.
 const treeLineage = z.looseObject({ format: z.literal("tree"), text: z.string() });
 const jsonLineage = z.looseObject({ format: z.literal("json"), lineage: z.looseObject({ nodes: z.record(z.string(), z.looseObject({ kind: z.string() })) }) });
+const runList = z.object({ runs: z.array(z.looseObject({ runId: z.string() })) });
 const app = new Hono<ServerEnv>().route("/api/v1/analyses/:analysisId/provenance", provenanceRoutes());
 
 const ANALYSIS: Analysis = {
@@ -49,8 +50,8 @@ async function seedAnalysis(): Promise<void> {
     insertTestAnalysis(ANALYSIS);
 }
 
-/** A stored document in which one command of a step wrote `runs/r1/s1/out.csv`. The chain columns are placeholders: the lineage reads only the document. */
-function storeLineageDocument(): void {
+/** A stored document in which one command of a step wrote `runs/r1/s1/out.csv`. Each of `laterRuns` only started. The chain columns are placeholders: the lineage reads only the document. */
+function storeLineageDocument(laterRuns: readonly string[] = []): void {
     const system: ProvActor = { kind: "system", label: "inflexa cli", version: "0.0.1", commit: "abc1234" };
     const step: ProvStepRef = { runId: "r1", stepId: "s1" };
     const out = { path: "runs/r1/s1/out.csv", hash: "hashOut0001" };
@@ -68,6 +69,9 @@ function storeLineageDocument(): void {
         generation: "command",
         step,
     });
+    for (const runId of laterRuns) {
+        applyProvEvent(provModel, doc, { type: "run_started", analysisId: ANALYSIS.id, actor: system, run: { runId, startedAtMs: 2 } });
+    }
     updateAnalysisProvenance(ANALYSIS.id, doc.unified(PROV_UNIFY_OPTIONS).serialize("json"), "chain", "signature")._unsafeUnwrap();
 }
 
@@ -276,5 +280,76 @@ describe("GET {A}/provenance/lineage", () => {
         const response = await get("lineage?ref=x&depth=0");
 
         expect(await response.json()).toMatchObject({ error: "validation_error", message: '`depth` must be a positive integer, got "0".' });
+    });
+});
+
+describe("GET {A}/provenance/runs", () => {
+    test("lists empty runs when no provenance exists, and lists recorded runs when stored", async () => {
+        const emptyRes = await get("runs");
+        expect(emptyRes.status).toBe(200);
+        expect(runList.parse(await jsonBody(emptyRes))).toEqual({ runs: [] });
+
+        storeLineageDocument(["run-beta"]);
+        const res = await get("runs");
+        expect(res.status).toBe(200);
+        const parsed = runList.parse(await jsonBody(res));
+        expect(parsed.runs.map((r) => r.runId)).toEqual(["r1", "run-beta"]);
+    });
+
+    test("summarizes a run in tree, json, dot, and mermaid formats", async () => {
+        storeLineageDocument();
+
+        const tree = await jsonBody(get("runs/r1"));
+        expect(tree).toMatchObject({ format: "tree" });
+        expect(z.object({ text: z.string() }).parse(tree).text).toContain("python make.py");
+
+        const json = await jsonBody(get("runs/r1?format=json"));
+        expect(json).toMatchObject({ format: "json", summary: { run: { runId: "r1" } } });
+
+        const dot = await jsonBody(get("runs/r1?format=dot"));
+        expect(dot).toMatchObject({ format: "dot" });
+        expect(z.object({ text: z.string() }).parse(dot).text).toContain("digraph run_provenance");
+
+        const mermaid = await jsonBody(get("runs/r1?format=mermaid"));
+        expect(mermaid).toMatchObject({ format: "mermaid" });
+        expect(z.object({ text: z.string() }).parse(mermaid).text).toContain("flowchart LR");
+    });
+
+    test("returns 404 with knownRuns on miss, 409 on ambiguous prefix, and 400 on bad format", async () => {
+        storeLineageDocument(["run-alpha", "run-amber"]);
+
+        const runRefEntry = z.object({ runId: z.string() });
+        const missing = await get("runs/no-such-run");
+        expect(missing.status).toBe(404);
+        const missingBody = z.object({ error: z.literal("not_found"), details: z.object({ knownRuns: z.array(runRefEntry) }) }).parse(await jsonBody(missing));
+        expect(missingBody.details.knownRuns.map((r) => r.runId)).toEqual(["r1", "run-alpha", "run-amber"]);
+
+        const ambiguous = await get("runs/run-a");
+        expect(ambiguous.status).toBe(409);
+        const ambiguousBody = z
+            .object({ error: z.literal("conflict"), details: z.object({ candidates: z.array(runRefEntry) }) })
+            .parse(await jsonBody(ambiguous));
+        expect(ambiguousBody.details.candidates.map((r) => r.runId)).toEqual(["run-alpha", "run-amber"]);
+
+        const badFmt = await get("runs/r1?format=yaml");
+        expect(badFmt.status).toBe(400);
+        expect(await jsonBody(badFmt)).toMatchObject({ error: "validation_error" });
+    });
+
+    test("a run of an analysis with no provenance is 404, and a document that does not parse is 500", async () => {
+        const none = await get("runs/r1");
+        expect(none.status).toBe(404);
+        expect(await jsonBody(none)).toMatchObject({ error: "not_found", message: 'No provenance recorded for "Prov Analysis" yet — run an analysis first.' });
+
+        insertTestAnalysis({ ...ANALYSIS, id: "ana-2", slug: "hostile", name: asStr256("li\u001b[2Jver") });
+        const hostile = await app.request("/api/v1/analyses/ana-2/provenance/runs/r1");
+        expect(await jsonBody(hostile)).toMatchObject({ message: 'No provenance recorded for "li[2Jver" yet — run an analysis first.' });
+
+        updateAnalysisProvenance(ANALYSIS.id, "{not json", "chain", "signature")._unsafeUnwrap();
+        for (const path of ["runs", "runs/r1"]) {
+            const corrupt = await get(path);
+            expect(corrupt.status).toBe(500);
+            expect(await jsonBody(corrupt)).toMatchObject({ error: "internal_error" });
+        }
     });
 });

@@ -127,7 +127,7 @@ export type LineageRefError =
 export type LineageWalk = KernelWalk & { roots: string[] };
 
 /** The QName's localpart, for example `file-18bvqsvo19q9p` from `inflexa:file-…`. */
-function localpart(qn: string): string {
+export function localpart(qn: string): string {
     const colon = qn.indexOf(":");
     return colon === -1 ? qn : qn.slice(colon + 1);
 }
@@ -421,7 +421,7 @@ function buildRootTree(
  * The first 12 digest chars of `hash`, with no scheme, for display — a copied label resolves as a
  * prefix. Full hashes are for `--format json` and exact addressing.
  */
-function shortHash(hash: string | null): string {
+export function shortHash(hash: string | null): string {
     return hash === null ? "?" : splitHash(hash).digest.slice(0, 12);
 }
 
@@ -621,7 +621,7 @@ export function formatJson(walk: LineageWalk): LineageJson {
  * backslash survives the first pass. Node ids go through this too — a prefixed QName carries `:`,
  * which a bare dot ID disallows, so every id must be quoted.
  */
-function dotQuoted(s: string): string {
+export function dotQuoted(s: string): string {
     return `"${s.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 }
 
@@ -657,8 +657,29 @@ export function formatDot(walk: LineageWalk): string {
 }
 
 /** A Mermaid quoted label: embedded double quotes become Mermaid's entity escape, so any command line survives inside the quotes. */
-function mermaidLabel(label: string): string {
+export function mermaidLabel(label: string): string {
     return `"${label.replaceAll('"', "#quot;")}"`;
+}
+
+/** Map each QName to a grammar-safe Mermaid id that no other QName gets. */
+export function mermaidIds(): (qn: string) => string {
+    // QName → grammar-safe id. The sanitize is injective over realistic QNames; the suffix loop
+    // makes uniqueness airtight rather than assumed.
+    const ids = new Map<string, string>();
+    const taken = new Set<string>();
+    return (qn: string): string => {
+        const existing = ids.get(qn);
+        if (existing !== undefined) return existing;
+        const base = qn
+            .split("")
+            .map((unit) => (QNAME_SAFE_CHARS.includes(unit) ? unit : "_"))
+            .join("");
+        let id = base;
+        for (let n = 2; taken.has(id); n++) id = `${base}_${n}`;
+        ids.set(qn, id);
+        taken.add(id);
+        return id;
+    };
 }
 
 /**
@@ -676,23 +697,7 @@ function mermaidLabel(label: string): string {
  */
 export function formatMermaid(walk: LineageWalk): string {
     const flat = formatJson(walk);
-    // QName → grammar-safe id. The sanitize is injective over realistic QNames; the suffix loop
-    // makes uniqueness airtight rather than assumed.
-    const ids = new Map<string, string>();
-    const taken = new Set<string>();
-    const idOf = (qn: string): string => {
-        const existing = ids.get(qn);
-        if (existing !== undefined) return existing;
-        const base = qn
-            .split("")
-            .map((unit) => (QNAME_SAFE_CHARS.includes(unit) ? unit : "_"))
-            .join("");
-        let id = base;
-        for (let n = 2; taken.has(id); n++) id = `${base}_${n}`;
-        ids.set(qn, id);
-        taken.add(id);
-        return id;
-    };
+    const idOf = mermaidIds();
     const lines: string[] = ["flowchart LR"];
     for (const [qn, node] of Object.entries(flat.nodes)) {
         if (node.kind === "file") {

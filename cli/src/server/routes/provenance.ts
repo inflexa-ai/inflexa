@@ -4,13 +4,14 @@ import { Hono, type Context } from "hono";
 import { err, ok, ResultAsync, type Result } from "neverthrow";
 import { z } from "zod";
 
-import type { ExportProvenanceResult, LineageFormat } from "../../api/provenance.ts";
+import type { ExportProvenanceResult, LineageFormat, ProvRunList } from "../../api/provenance.ts";
 import { getAnalysis } from "../../db/primary_query.ts";
 import { getLogger } from "../../lib/log.ts";
 import { isMember } from "../../lib/types.ts";
 import { DEFAULT_EXPORT_PROVENANCE_OPTS, exportAnalysisProvenance } from "../../modules/prov/export.ts";
 import { walkAnalysisLineage } from "../../modules/prov/lineage.ts";
 import { flushProvenanceAsync } from "../../modules/prov/prov.ts";
+import { listAnalysisRuns, summarizeAnalysisRun } from "../../modules/prov/run_summary.ts";
 import { damagedKeyMessage } from "../../modules/prov/signing.ts";
 import { verifyAnalysisIntegrity } from "../../modules/prov/verify.ts";
 import type { Analysis } from "../../types/analysis.ts";
@@ -128,6 +129,45 @@ export function provenanceRoutes(): Hono<ServerEnv> {
                     default: {
                         const exhaustive: never = e;
                         throw new Error(`unhandled lineage error: ${JSON.stringify(exhaustive)}`);
+                    }
+                }
+            },
+        );
+    });
+
+    routes.get("/runs", async (c) => {
+        const analysis = analysisOf(c);
+        if (analysis.isErr()) return analysis.error;
+        await flushRecorder();
+        return listAnalysisRuns(analysis.value).match(
+            (runs) => c.json({ runs } satisfies ProvRunList),
+            (e) => (e.type === "no_provenance" ? c.json({ runs: [] } satisfies ProvRunList) : internalError(c, e.cause, "read the stored provenance")),
+        );
+    });
+
+    routes.get("/runs/:runId", async (c) => {
+        const rawFormat = c.req.query("format") ?? "tree";
+        const format = rawFormat.toLowerCase();
+        if (!isLineageFormat(format)) return apiError(c, "validation_error", `Unknown format "${rawFormat}". Use "tree", "json", "dot", or "mermaid".`);
+        const analysis = analysisOf(c);
+        if (analysis.isErr()) return analysis.error;
+        await flushRecorder();
+        return summarizeAnalysisRun(analysis.value, c.req.param("runId"), format).match(
+            (view) => c.json(view),
+            (e) => {
+                switch (e.type) {
+                    case "no_provenance":
+                        return apiError(c, "not_found", e.message);
+                    case "ref":
+                        return e.error.type === "not_found"
+                            ? apiError(c, "not_found", e.message, { knownRuns: e.error.knownRuns })
+                            : apiError(c, "conflict", e.message, { candidates: e.error.candidates });
+                    case "corrupt":
+                    case "storage":
+                        return internalError(c, e.cause, "read the stored provenance");
+                    default: {
+                        const exhaustive: never = e;
+                        throw new Error(`unhandled run summary error: ${JSON.stringify(exhaustive)}`);
                     }
                 }
             },

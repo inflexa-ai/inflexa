@@ -1344,6 +1344,22 @@ export function buildProgram(): Command {
         },
     );
 
+    // Read-only: a projection of the stored document (run_summary.ts). `--format` only shapes the output.
+    registerAction(
+        prov
+            .command("run")
+            .description("Show what the provenance records of one run, or list the recorded runs when no run is given")
+            .argument("<analysis>", "Analysis whose provenance to read, by id or name")
+            .argument("[runId]", "Run id, or a unique prefix or suffix of it (default: list the runs)")
+            .option("--format <format>", "tree (human), json (structured), dot (Graphviz), or mermaid (flowchart source)", "tree"),
+        "instance",
+        { kind: "auto", safeFlags: ["format"] },
+        async (analysisRef: string, runId: string | undefined, options: { format?: string }) => {
+            const { provRun } = await import("../client/commands/prov.ts");
+            await provRun(await provAnalysis(analysisRef), runId, options);
+        },
+    );
+
     // Read-only: chain/signature check; fs imports are `readFileSync`/`existsSync` only (verify.ts).
     registerAction(
         prov
