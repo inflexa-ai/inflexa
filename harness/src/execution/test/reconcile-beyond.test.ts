@@ -1,7 +1,6 @@
 /**
- * The reconcile of the reads of a step beyond its own tree: a staged file of the project takes the hash of its
- * staging record, and a file of another analysis takes the hash of its bytes, when nothing changed it after the start
- * of the step. Each other such read loses its edge with a warning, and the step does not fail.
+ * The reconcile of the reads of a step beyond its own tree: the files of the project and of other analyses. The
+ * comment on `fillInputHashesFromDisk` gives the outcome of each read.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";

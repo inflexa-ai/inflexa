@@ -161,38 +161,46 @@ export async function reconcileManifestWithDisk(input: ReconcileManifestInput): 
 }
 
 /**
- * Content-attest the step's inputs (see the artifact-manifest spec). The path-only provenance frame
- * gives every input ref an empty hash; inputs are immutable for the step (the
- * analysis tree is mounted read-only, the step writes only under its own
- * `runs/{runId}/{stepId}`), so a hash from disk now equals the bytes the script
- * read. Mutates the live refs in place — they are shared with the records the
- * registration payload reads.
+ * Content-attest the step's inputs (see the artifact-manifest spec). Mutates the live refs in
+ * place — they are shared with the records the registration payload reads.
  *
- * `artifacts`-source reads are the step's OWN files (mutating, dropped by the
- * registration translator), so they are not attested and not hashed here.
+ * This table is the one description of what happens to each read. Other comments point here.
+ * "Drop" removes the edge from the lineage, writes a log record, and continues. "Throw" fails the
+ * reconcile.
  *
- * The invariant is that no hashless edge is ever registered; a ref that cannot
- * be hashed is therefore dropped from lineage, whatever put it out of reach:
- * a read resolving to a directory (an `ls` of a mount), one resolving OUTSIDE
- * the analysis tree (the sandbox can legitimately open paths above its mount —
- * `/{resourceId}/..` is the container root), and one naming a path that is not
- * there at all. None of the three is drift, and failing the step over any of
- * them killed real analyses in the field.
+ * | Read | Outcome |
+ * | --- | --- |
+ * | `own` source, or a ref that has a hash and a size | skip |
+ * | Own tree: outside the tree, by its path or through a symlink | drop |
+ * | Own tree: `ENOENT` at the stat | drop |
+ * | Own tree: not a regular file, for example a directory | drop |
+ * | Own tree: a different fault of the stat, or a fault of the hash | throw, with a log record |
+ * | Own tree: a fault of `realpath` that {@link classifyWithinRoot} rethrows | throw, with no log record here |
+ * | Own tree: each other | the size of the stat, and the hash of the disk when the ref has none |
+ * | Project: an index root outside the read view of the start of the step | drop |
+ * | Project: no hash staged before the start of the step, and no download of the staged bytes | drop |
+ * | Project: a failed query of the records or the downloads | throw, with a log record |
+ * | Project: each other | the hash and the size of the record |
+ * | Other analysis: {@link openOtherAnalysisFile} gives no file, or a fault of the read | drop |
+ * | Other analysis: a change time at or after the start of the step | drop |
+ * | Other analysis: each other | the hash and the size of the disk |
  *
- * A missing path in particular is far likelier to be a read that never happened
- * than an artifact that vanished: the capture layers report *attempted* opens,
- * not completed ones — the Python audit hook fires ahead of the open, R's
- * `trace()` at call entry — so every failed open is reported exactly like a
- * successful one. Nothing was consumed, so there is no edge to attest.
+ * Thus each ref that is left has a hash, except an `own` ref.
  *
- * Fail-fast is retained for a `stat` that fails any OTHER way: the file is there
- * and cannot be read, which says something is wrong with the tree itself.
+ * The reasons:
+ * - Own tree: a missing path, a directory, or a path outside the tree is not drift, and failing the
+ *   step over one killed real analyses in the field. The sandbox can legitimately open paths above
+ *   its mount. The capture layers report *attempted* opens, not completed ones — the Python audit
+ *   hook fires ahead of the open, R's `trace()` at call entry — so a missing path is far likelier a
+ *   read that never happened than a file that vanished.
+ * - A throw is each other fault of the file system in the own tree, also `ENOTDIR` and `ELOOP`, or a
+ *   failed query.
  *
- * The checks and the stats run one ref at a time, in ref order, thus the drops keep that
- * order. The hashes run after them in a queue of {@link INPUT_HASH_WIDTH}, and each one
- * first asks {@link inputHashCache}: a step reads the same inputs as the steps before it.
- * The first failure in ref order is the one thrown: a hash failure, or the stat failure
- * that ended the checks. Each ref that gets a hash also gets the size of its stat.
+ * The checks and the stats run one ref at a time, in ref order, thus their drops keep that order.
+ * The hashes of the own tree run last, in a queue of {@link INPUT_HASH_WIDTH}, and each one first asks
+ * {@link inputHashCache}: a step reads the same inputs as the steps before it. When more than one
+ * read throws, the `realpath` fault comes first, then the query, then the first stat or hash fault in
+ * ref order. A stat fault ends the checks. A fault that a different throw hides has no log record.
  */
 async function fillInputHashesFromDisk(
     collector: ProvenanceCollector,
@@ -214,11 +222,10 @@ async function fillInputHashesFromDisk(
         if (ref.source === "own") continue;
         if (hasValidContentHash(ref.hash) && ref.size !== undefined) continue;
 
-        // Every drop is logged as it happens, and the one remaining throw is
-        // logged before it is raised. The thrown message reaches `failStep` as one
-        // opaque string and everything downstream of that is scrubbed, so naming
-        // the site and the offending ref HERE is the only account of why a step
-        // died — or of which edge its lineage lost. The read's `source` in
+        // The thrown message reaches `failStep` as one opaque string and
+        // everything downstream of that is scrubbed, so a log record that names
+        // the site and the offending ref HERE is the only one that says which read
+        // ended the step — or which edge its lineage lost. The read's `source` in
         // particular says whether the step declared this input at all.
         const attestation = { path: ref.path, source: ref.source, refRunId: ref.runId, refStepId: ref.stepId, refAnalysisId: ref.analysisId };
 
@@ -234,9 +241,6 @@ async function fillInputHashesFromDisk(
         // `ref.path` is the absolute container path `/{resourceId}/...`; strip the
         // mount segment and map the tail onto the host workspace root. `path.join`
         // normalizes any `..`, and the bound confines the read to the analysis tree.
-        // An out-of-tree resolution is dropped, not thrown: it is not an attestable
-        // lineage edge, but it is also not drift — mirrors the out-of-bounds output
-        // skip in `reconcileManifestWithDisk` and the directory drop below.
         const containerPrefix = `/${resourceId}`;
         if (ref.path !== containerPrefix && !ref.path.startsWith(containerPrefix + "/")) {
             logger.warn("dropping out-of-tree input from lineage", { ...attestation, boundSite: "container-prefix" });
@@ -253,10 +257,8 @@ async function fillInputHashesFromDisk(
         }
         // Physical bound: the two checks above compare path strings, and a
         // symlink at `hostPath` turns an in-tree string into an out-of-tree
-        // target that `stat`/`computeSha256File` would follow. An escaping
-        // target is not an attestable edge — drop it from lineage exactly like
-        // the lexical out-of-tree reads above; it is not drift. An `absent`
-        // verdict (a dangling link) falls through to the ENOENT drop below.
+        // target that `stat`/`computeSha256File` would follow. An `absent`
+        // verdict (a dangling link) falls through to the stat below.
         if ((await classifyWithinRoot(resourceRoot, hostPath)) === "escaped") {
             logger.warn("dropping out-of-tree input from lineage", { ...attestation, hostPath, boundSite: "realpath" });
             recordLineageInputDropped({ agentId, reason: "symlink-escape" });
@@ -281,11 +283,7 @@ async function fillInputHashesFromDisk(
             break;
         }
         if (!info.isFile()) {
-            // A directory read (e.g. `ls` / `list.files` of a mount) is tracked by
-            // the inotify frame but is not a content-attestable file artifact. Drop
-            // it from lineage rather than failing the step — mirrors the output-side
-            // non-file drop above. A genuinely missing FILE (ENOENT) still fails fast
-            // as drift; a directory is not drift.
+            // The inotify frame tracks an `ls` / `list.files` of a mount as an open.
             logger.debug("dropping non-file input from lineage", attestation);
             recordLineageInputDropped({ agentId, reason: "directory" });
             collector.dropInput(ref);
@@ -350,7 +348,7 @@ type BeyondRead = { readonly ref: InputRef; readonly attestation: Record<string,
 
 /**
  * The project reads whose source the read view of the start of the step holds. A record of a source outside the view
- * must not give its hash to the step, thus each other read loses its edge with a warning.
+ * must not give its hash to the step. {@link fillInputHashesFromDisk} owns the outcome of each other read.
  */
 function projectReadsInView(reads: readonly BeyondRead[], view: ProjectView, collector: ProvenanceCollector, agentId: string, logger: Logger): BeyondRead[] {
     const held = new Set(view.project.indexRoots.map((indexRoot) => indexRoot.indexRootId));
@@ -368,9 +366,8 @@ function projectReadsInView(reads: readonly BeyondRead[], view: ProjectView, col
  * Attest each read of a project file with the staging record of its path, and read no byte of the file. A record
  * names the bytes at its path only when it has a hash and it was staged before the start of the step, on the clock of
  * the database. A file that the download ledger names with the hash of its record also has an edge when it was staged
- * during the step, because a download never replaces a file, thus the step read no other bytes at that path. Each other
- * read loses its edge with a warning: no record, a staging in flight, or a staging during the step. A failed query of
- * the records or the ledger fails the reconcile, the same as a failed stat of an input of the own tree.
+ * during the step, because a download never replaces a file, thus the step read no other bytes at that path.
+ * {@link fillInputHashesFromDisk} owns the outcome of each other read.
  */
 async function attestProjectReads(
     reads: readonly BeyondRead[],
@@ -413,8 +410,8 @@ async function attestProjectReads(
 /**
  * Attest each read of a file of another analysis from the bytes at its canonical path, opened below the tree of that
  * analysis with no block, then the change time of the same descriptor. A change time at or after the start of the step
- * means that no hash names the bytes that the step read. Such a read, a file that is gone or not regular, and a path that
- * the view of the start of the step does not hold lose their edge with a warning, and the step does not fail.
+ * means that no hash names the bytes that the step read. {@link fillInputHashesFromDisk} owns the outcome of each other
+ * read.
  */
 async function attestOtherAnalysisReads(
     reads: readonly BeyondRead[],

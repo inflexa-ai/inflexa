@@ -429,10 +429,11 @@ stash, the producer-to-consumer order is a type constraint, and
 
 **An integrity stage fails fast, and an enrichment stage degrades**
 ([artifact-manifest](openspec/specs/artifact-manifest/spec.md)). Artifact
-**registration** and **sync** are content-attested lineage: a drift, a
-whole-activity rejection, or an input that cannot be hashed is terminal, and it
-fails the step loudly. A transient registry error throws, and DBOS retries it. A
-registry that is not available is a skip. The **metadata, summary, and
+**registration** and **sync** are content-attested lineage: a drift or a
+whole-activity rejection is terminal, and it fails the step loudly. The comment
+on `fillInputHashesFromDisk` (`src/execution/reconcile-manifest.ts`) gives the
+outcome of each input read. A transient registry error throws, and DBOS retries
+it. A registry that is not available is a skip. The **metadata, summary, and
 vector-index** stages stay best-effort (`safeRun` and `safeRunValue` log and
 degrade), thus a flaky LLM describer never sinks a run of many hours.
 

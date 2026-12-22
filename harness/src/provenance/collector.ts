@@ -138,7 +138,7 @@ export function classifyReadPath(relativePath: string, ownStepId: string, ownRun
 /**
  * A read under another root keeps its canonical path. A path under `/project` names a staged file of the project. A
  * path under another safe id names a file of another analysis, with its run and its step under `runs/`. The reconcile
- * resolves each of them through the read view of the step, thus a path that the view does not hold gives no edge.
+ * (`fillInputHashesFromDisk`) owns the outcome of each of them.
  */
 function classifyRootedRead(path: string): ReadClassification {
     const [root = "", ...rest] = path.slice(1).split("/");
@@ -258,8 +258,8 @@ export class ProvenanceCollector {
         // A still-absolute `relativePath` is a report the caller could not
         // relativize — it names somewhere outside the mount. It rides verbatim:
         // prepending the mount root would forge an in-tree name for a foreign
-        // path, and reconcile would then see phantom drift (a missing file,
-        // which fails the step) instead of an out-of-tree read (which it drops).
+        // path, and reconcile (`fillInputHashesFromDisk`) would then judge the
+        // wrong path.
         const fullPath = relativePath.startsWith("/") ? relativePath : `${mountPath}/${relativePath}`;
 
         // Resolve fileId for analysis inputs via materialized file metadata map
@@ -440,14 +440,8 @@ export class ProvenanceCollector {
     /**
      * Drop an input ref from lineage entirely — removes it from the tracked-input
      * map and from every record's `inputs` array (identity match, since the refs
-     * are shared objects). `reconcileManifestWithDisk` calls this for a read that
-     * is not a content-attestable file of this analysis: one resolving to a
-     * directory (e.g. an `ls` / `list.files` of a mount, which the inotify frame
-     * tracks as an open), one resolving outside the analysis tree (e.g.
-     * `/{resourceId}/..`, the container root), or one naming a path that is not
-     * there at reconcile (a capture layer reports attempted opens, so a read
-     * that failed is reported like one that succeeded). None may reach
-     * registration. Mirrors the output-side non-file and out-of-bounds drops.
+     * are shared objects). `fillInputHashesFromDisk` in
+     * `execution/reconcile-manifest.ts` owns which reads it drops.
      */
     dropInput(ref: InputRef): void {
         for (const [key, val] of this.inputAccesses) {

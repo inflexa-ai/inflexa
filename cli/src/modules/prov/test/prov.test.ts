@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Buffer } from "node:buffer";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { randomUUIDv7 } from "bun";
 import { ProvDocument } from "@inflexa-ai/tsprov";
 import { z } from "zod";
 
@@ -1168,7 +1170,7 @@ describe("provenance recorder handles execution events (bus → flush → signed
 
     // The flush-poison retirement. A same-QName formal-time conflict (a defect upstream of the
     // builders' determinism) must NOT throw out of the flush and leave the analysis permanently
-    // unpersistable — the last-write-wins policy (PROV_UNIFY_OPTIONS) degrades it to keep-last-plus-log,
+    // unpersistable — the last-write-wins policy (PROV_UNIFY_OPTIONS) degrades it to keep-last,
     // the same merge that lets a resumed run's newer terminal outcome supersede the earlier one.
     test("a formal-time conflict at flush keeps the last value and still persists — not a throw", async () => {
         const { mkdirSync, rmSync } = await import("node:fs");
@@ -1205,6 +1207,31 @@ describe("provenance recorder handles execution events (bus → flush → signed
         const integrity = getAnalysisIntegrity("a1")._unsafeUnwrap();
         expect(present(integrity).chainHash).not.toBe("seedhash");
         expect(present(integrity).signature).not.toBe("seedsig");
+
+        resetSigningForTests(null);
+        rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    test("a second run start with a different time keeps the first start time", async () => {
+        const tmpDir = join(tmpdir(), `prov-first-start-${randomUUIDv7()}`);
+        mkdirSync(tmpDir, { recursive: true });
+        resetSigningForTests(join(tmpDir, "prov_key.json"));
+        insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis(analysis);
+
+        Bus.emit("inflexa", { type: "prov.run_started", analysisId: "a1", actor: system, run: runRef });
+        await flushProvenanceAsync();
+        const first = present(getAnalysisIntegrity("a1")._unsafeUnwrap());
+        // As after a restart of the process: the second start reads the stored document.
+        resetProvenanceRecorderForTests();
+        Bus.emit("inflexa", { type: "prov.run_started", analysisId: "a1", actor: system, run: { ...runRef, startedAtMs: runRef.startedAtMs + 98_000 } });
+        await flushProvenanceAsync();
+
+        // The second flush landed, thus the document below is not the first one.
+        expect(present(getAnalysisIntegrity("a1")._unsafeUnwrap()).prevChainHash).toBe(first.chainHash);
+
+        const json = parsedJson(present(getAnalysisProvenance("a1")._unsafeUnwrap()), provJsonSchema);
+        expect(Date.parse(present(present(present(json.activity)["inflexa:run-run-001"])["prov:startTime"]))).toBe(runRef.startedAtMs);
 
         resetSigningForTests(null);
         rmSync(tmpDir, { recursive: true, force: true });

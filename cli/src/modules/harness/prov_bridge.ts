@@ -134,9 +134,8 @@ function inputRef<S extends ProvCommandInputRef["source"]>(path: string, hash: s
  * `runs/{runId}/{stepId}/…` form and included as `source: "own"` ONLY when that path names a file THIS
  * registration produces. The edge is keyed on the SURVIVING output hash (`producedHashByPath`), NOT the
  * read's own `ref.hash`: the collector is last-write-wins per path, so a self-read recorded against an
- * earlier revision of the file (or with no hash at all — `fillInputHashesFromDisk` skips own
- * reads) would otherwise point its `used` edge at a `(path, hash)` entity this registration never
- * registers. Resolving to the registered hash makes the edge land on a real entity by construction; a
+ * earlier revision of the file (or with no hash at all) would otherwise point its `used` edge at a
+ * `(path, hash)` entity this registration never registers. Resolving to the registered hash makes the edge land on a real entity by construction; a
  * read of a written-then-deleted phantom (path absent from the map) is dropped. Deduped by
  * `(path, hash)` so a repeated open or a script re-read collapses to one edge.
  */
@@ -235,8 +234,9 @@ function callOf(producer: Extract<CollectorProducer, { type: "file_tool" }>): Pr
  *  1. The harness's post-step pipeline fails a step ONLY when `failedCount > 0`
  *     (`execution/post-step-pipeline.ts`). So a hash-less entry OR a hash-less input ref reported in
  *     `failed` will fail the step — which is intended (fail-fast attestation), because reconcile
- *     rehashes entries and `fillInputHashesFromDisk` attests every input, so a missing hash is an
- *     upstream defect that must surface, not be papered over with a sentinel.
+ *     rehashes entries, and every tracked input that reaches here, except an `"own"` one, has a hash
+ *     (the harness's `fillInputHashesFromDisk` owns that rule). A missing hash is an upstream defect
+ *     that must surface, not be papered over with a sentinel.
  *  2. The harness writes each `registered[].externalId` back onto its `cortex_artifacts` row keyed
  *     by `registered[].path`, and it only matches rows it upserted under the analysis-scoped path
  *     `runs/{runId}/{stepId}/…` (`execution/artifact-registration.ts`). The manifest entries arrive
@@ -383,12 +383,12 @@ export function createBusArtifactRegistry(model: ProvModelId): ArtifactRegistry 
 
             const path = readPath(ref, input.resourceId);
 
-            // `fillInputHashesFromDisk` fails the step on an unattestable input, so a hash-less ref
-            // here is an upstream defect — fail registration rather than record a non-attested read.
+            // The harness's `fillInputHashesFromDisk` guarantees a hash here, so a hash-less ref is an
+            // upstream defect — fail registration rather than record a non-attested read.
             if (!ref.hash) {
                 failed.push({
                     path,
-                    error: `missing content hash for input ${path} — fillInputHashesFromDisk attests every input upstream, so its absence is an upstream defect`,
+                    error: `missing content hash for input ${path} — reconcile guarantees one, so its absence is an upstream defect`,
                 });
                 continue;
             }

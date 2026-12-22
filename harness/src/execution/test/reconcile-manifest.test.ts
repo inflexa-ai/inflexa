@@ -1,9 +1,6 @@
 /**
- * Reconcile content-attests inputs (see the artifact-manifest spec): the path-only provenance frame
- * leaves every input ref hashless; reconcile fills the hash from the immutable
- * on-disk bytes, and drops from lineage every ref it cannot hash — a directory,
- * a resolution outside the analysis tree, a path that is not there — so no
- * hashless edge is ever registered and no step dies over one.
+ * The reconcile of the reads of a step in its own analysis tree. The comment on `fillInputHashesFromDisk` gives the
+ * outcome of each read.
  */
 
 import { describe, expect, test } from "bun:test";
