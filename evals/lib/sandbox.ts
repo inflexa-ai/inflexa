@@ -35,10 +35,14 @@ import { DATA_PROFILE_RUN_LITERAL } from "@inflexa-ai/harness/contracts/data-pro
 import { buildSetMenu } from "@inflexa-ai/harness/input-scan/menu.js";
 import { scanInputTree } from "@inflexa-ai/harness/input-scan/scan.js";
 import { detectSets } from "@inflexa-ai/harness/input-scan/detect-sets.js";
-import { readHeaders } from "@inflexa-ai/harness/input-scan/enrich.js";
+import { decodesInSandbox, readHeaders } from "@inflexa-ai/harness/input-scan/enrich.js";
 import { readoutTargets } from "@inflexa-ai/harness/input-scan/readout-budget.js";
 import { makeSession } from "@inflexa-ai/harness/providers/__fixtures__/session.js";
-import { composeProfilerSeed, createSubmitProfileTool } from "@inflexa-ai/harness/tasks/data-profile.js";
+import { buildDataProfileOrientation } from "@inflexa-ai/harness/app/data-profile-orientation.js";
+import { DATA_PROFILE_RESOURCES } from "@inflexa-ai/harness/sandbox/estimate-data-profile-resources.js";
+import { ProfileSubmissionSchema } from "@inflexa-ai/harness/schemas/data-profile-schemas.js";
+import { resolveProfileSubmission } from "@inflexa-ai/harness/tasks/data-profile-resolve.js";
+import { buildDataProfileResult, composeProfilerSeed, createSubmitProfileTool } from "@inflexa-ai/harness/tasks/data-profile.js";
 import { createWorkspaceFilesystem } from "@inflexa-ai/harness/workspace/filesystem.js";
 import { INDEX_ROOT_FILES_DIR } from "@inflexa-ai/harness/workspace/read-access.js";
 
@@ -100,7 +104,7 @@ export type SandboxSetup = {
     readonly template?: { readonly step: StepTemplate; readonly source: Partial<TemplateSource> };
     /**
      * A Python program that writes the binary inputs of a real trial under the working directory of the program,
-     * which is the root of the staged files of the source. A scripted trial reads the stub text of `files` in their place.
+     * which is the root of the staged files of the source, or the root of the analysis for the data profiler. A scripted trial reads the stub text of `files` in their place.
      */
     readonly generate?: string;
     /**
@@ -136,6 +140,8 @@ export type SandboxTrial = {
     readonly agent: AgentDefinition;
     /** The first message of a profiler trial, which the scan of the tree of the trial composes. */
     readonly seed?: string;
+    /** A profiler trial: the orientation that a planner or a step reads from a submission of the profiler. */
+    readonly orientationOf?: (submission: unknown) => string;
     readonly unscripted: readonly string[];
     /** The cell of `submit_file_metadata` of a step agent, for the file-metadata request after the task. */
     readonly fileMetadata?: FileMetadataCell;
@@ -541,7 +547,7 @@ export async function openSandboxTrial(
 
     let real: RealSandbox | undefined;
     if (options.exec === "docker" && setup.scriptedOnly !== true) {
-        if (setup.generate !== undefined) await generateInputs(setup.generate, sourceFiles);
+        if (setup.generate !== undefined) await generateInputs(setup.generate, profiler ? root : sourceFiles);
         real = await openRealSandbox({
             analysisId: ANALYSIS_ID,
             runId: profiler ? DATA_PROFILE_RUN_LITERAL : RUN_ID,
@@ -760,14 +766,19 @@ export async function openSandboxTrial(
             : await buildStepAgent(services, owned, deps, await evalStepSetup(owned, setup.agentId, deps.model)),
     );
     let seed: string | undefined;
+    let orientationOf: SandboxTrial["orientationOf"];
     if (profiler) {
-        // The profile body scans the inputs and reads their headers on the host before the agent starts, and it
-        // composes the seed from the menu of the scan. The body leases no sandbox, thus the seed names none.
+        // The profile body scans the inputs and reads their headers before the agent starts, and it composes the seed
+        // from the menu of the scan. It leases a sandbox only for a header that the host cannot read.
         const session = makeSession({ scope: analysisScope });
         const scan = await scanInputTree({ session, fs: deps.workspaceFs, root: "data/inputs" });
         const detected = detectSets(scan.files);
+        const targets = readoutTargets(detected);
+        const leased = real !== undefined && targets.some(decodesInSandbox);
+        if (leased) await deps.step.lease.acquire(DATA_PROFILE_RESOURCES);
         const headers = await readHeaders({
-            targets: readoutTargets(detected),
+            targets,
+            lease: leased ? deps.step.lease : undefined,
             session,
             fs: deps.workspaceFs,
             mountRoot: `/${ANALYSIS_ID}`,
@@ -777,16 +788,23 @@ export async function openSandboxTrial(
         seed = composeProfilerSeed({
             analysisId: ANALYSIS_ID,
             workingDir: workingDirOf(setup),
-            resources: undefined,
+            resources: leased ? DATA_PROFILE_RESOURCES : undefined,
             maxRequests: agent.maxIterations,
             menu,
             absorb: { kind: "none" },
         });
         agent = { ...agent, tools: [...agent.tools, createSubmitProfileTool(detected, menu)] };
+        orientationOf = (input) => {
+            const submission = ProfileSubmissionSchema.parse(input);
+            const resolution = resolveProfileSubmission(submission, detected, menu);
+            const signature = { count: detected.fileCount, digest: "eval" };
+            return buildDataProfileOrientation(buildDataProfileResult(submission, resolution, signature, "2026-12-22T08:00:00.000Z"), ANALYSIS_ID);
+        };
     }
     return {
         agent,
         seed,
+        orientationOf,
         unscripted,
         fileMetadata: deps.fileMetadata,
         files: () => textsUnder(workingDir),

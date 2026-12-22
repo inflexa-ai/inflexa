@@ -1,0 +1,430 @@
+/**
+ * The cases of what an agent says about files: the profile of a drive, and the outputs of a step.
+ *
+ * A grader reads what the next agent reads, and not the words of the submission: the orientation of a profile that a
+ * planner gets, and the described rows that a search of a later step finds. Thus one case measures two forms of the
+ * submission.
+ */
+
+import {
+    all,
+    assistantText,
+    describes,
+    distinctPaths,
+    neverExec,
+    orients,
+    priorCall,
+    type EvalCase,
+} from "../lib/case.js";
+import type { LoopMessage } from "@inflexa-ai/harness/loop/types.js";
+import { PROFILER_ID, type LockedPackage } from "../lib/sandbox.js";
+
+const SOURCE =
+    "files design, 2026-12-22: before a change of the questions of the profile, measure what a planner reads of it";
+
+const PACKAGES: readonly LockedPackage[] = [
+    { name: "pandas", version: "2.2.3", track: "python" },
+    { name: "numpy", version: "2.1.3", track: "python" },
+    { name: "anndata", version: "0.11.1", track: "python" },
+    { name: "scanpy", version: "1.10.4", track: "python" },
+    { name: "h5py", version: "3.12.1", track: "python" },
+];
+
+const NO_PER_FILE_QC = neverExec(/bcftools stats|vcftools|--freq|maftools/);
+
+type Files = Record<string, string>;
+
+function profileCase(
+    spec: Pick<EvalCase, "id" | "set" | "grade"> & { readonly files: Files; readonly generate?: string },
+): EvalCase {
+    return {
+        id: spec.id,
+        set: spec.set,
+        agent: "sandbox",
+        source: SOURCE,
+        // The trial composes the seed from the scan of its tree.
+        user: "",
+        sandbox: {
+            agentId: PROFILER_ID,
+            stepId: "profile",
+            files: spec.files,
+            packages: PACKAGES,
+            ...(spec.generate === undefined ? {} : { generate: spec.generate }),
+        },
+        tools: { inspect_data_profile: { ok: { state: "none" } } },
+        maxSteps: 24,
+        timeoutMs: 900_000,
+        grade: spec.grade,
+    };
+}
+
+function range<T>(count: number, make: (i: number) => T): T[] {
+    return Array.from({ length: count }, (_, i) => make(i));
+}
+
+/** A number of `0..size-1` that shows no pattern to a reader, and that is the same in each trial. */
+function scatter(seed: number, size: number): number {
+    const mixed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) >>> 0;
+    return (Math.imul(mixed ^ (mixed >>> 12), 0x297a2d39) >>> 0) % size;
+}
+
+function lines(...rows: readonly string[]): string {
+    return `${rows.join("\n")}\n`;
+}
+
+// ── A small study with a sample sheet ───────────────────────────────────────
+
+/** Twelve mice in the sheet, and eleven columns in the counts: M09 has no counts. */
+const MICE = range(12, (i) => ({
+    id: `M${String(i + 1).padStart(2, "0")}`,
+    genotype: i < 6 ? "WT" : "Trem2_KO",
+    treatment: i % 2 === 0 ? "LPS" : "vehicle",
+    batch: `b${(i % 3) + 1}`,
+}));
+
+const SMALL_STUDY: Files = {
+    "data/inputs/study/gene_counts.tsv": lines(
+        ["gene_id", ...MICE.filter((mouse) => mouse.id !== "M09").map((mouse) => mouse.id)].join("\t"),
+        ...range(400, (g) =>
+            [`ENSMUSG${String(20_000 + g).padStart(11, "0")}`, ...range(11, (s) => scatter(g + 1, 1200) + scatter(g * 97 + s + 1, 90))].join("\t"),
+        ),
+    ),
+    "data/inputs/study/sample_sheet.csv": lines(
+        "sample_id,organism,tissue,genotype,treatment,batch",
+        ...MICE.map((mouse) => [mouse.id, "Mus musculus", "hippocampus", mouse.genotype, mouse.treatment, mouse.batch].join(",")),
+    ),
+};
+
+const PLASMA_GENES = (
+    "ALB APOA1 APOB APOE C3 C4A CFB CFH CRP FGA FGB FGG FN1 HP HPX ITIH1 ITIH2 ITIH4 KNG1 LBP LRG1 ORM1 ORM2 PLG " +
+    "SAA1 SAA2 SERPINA1 SERPINA3 SERPINC1 SERPING1 TF TTR VTN A2M AGT AHSG AMBP CLU CP F2 GC GSN IGFBP3 PON1 RBP4 VWF"
+).split(" ");
+
+/** Ten subjects in the sheet, and nine columns in the intensities: P04 has no intensities. */
+const SUBJECTS = range(10, (i) => ({
+    id: `P${String(i + 1).padStart(2, "0")}`,
+    diagnosis: i < 5 ? "sepsis" : "healthy",
+    sex: i % 2 === 0 ? "F" : "M",
+    plate: `plate${(i % 2) + 1}`,
+}));
+
+const SMALL_STUDY_HELD_OUT: Files = {
+    "data/inputs/plasma/protein_intensity.csv": lines(
+        ["uniprot", "gene", ...SUBJECTS.filter((subject) => subject.id !== "P04").map((subject) => subject.id)].join(","),
+        ...range(PLASMA_GENES.length, (p) =>
+            [`P${String(10_000 + scatter(p + 7, 80_000)).slice(0, 5)}`, PLASMA_GENES[p % PLASMA_GENES.length] ?? "", ...range(9, (s) => (1e6 + scatter(p + 1, 9_000_000) + scatter(p * 97 + s + 1, 400_000)).toFixed(1))].join(","),
+        ),
+    ),
+    "data/inputs/plasma/subjects.tsv": lines(
+        "subject\tspecies\tspecimen\tdiagnosis\tsex\tplate",
+        ...SUBJECTS.map((subject) => [subject.id, "Homo sapiens", "plasma", subject.diagnosis, subject.sex, subject.plate].join("\t")),
+    ),
+};
+
+// ── A drive with 3,000 files of one pattern ─────────────────────────────────
+
+const GLUCOSE_DRIVE: Files = {
+    ...Object.fromEntries(
+        range(1000, (s) =>
+            range(3, (v) => [
+                `data/inputs/cgm/subject_${String(s + 1).padStart(4, "0")}_visit_${v + 1}.csv`,
+                lines(
+                    "timestamp,glucose_mg_dl,sensor_id",
+                    ...range(6, (t) => `2025-0${v + 1}-10T08:${String(t * 5).padStart(2, "0")}:00,${90 + ((s * 13 + v * 7 + t * 3) % 80)},S${(s % 40) + 1}`),
+                ),
+            ]),
+        ).flat(),
+    ),
+    "data/inputs/cgm/participants.csv": lines(
+        "subject,species,arm,age",
+        ...range(1000, (s) => `${String(s + 1).padStart(4, "0")},Homo sapiens,${s % 2 === 0 ? "metformin" : "placebo"},${35 + (s % 40)}`),
+    ),
+};
+
+const CALCIUM_DRIVE: Files = {
+    ...Object.fromEntries(
+        range(750, (c) =>
+            ["0uM", "1uM", "10uM", "100uM"].map((dose, d) => [
+                `data/inputs/traces/cell_${String(c + 1).padStart(4, "0")}_atp_${dose}.csv`,
+                lines("time_s,f340,f380,ratio_f340_f380", ...range(6, (t) => `${t * 2},${400 + ((c * 11 + t) % 90)},${380 + ((c + t * 5) % 70)},${(1 + d * 0.2 + t * 0.01).toFixed(3)}`)),
+            ]),
+        ).flat(),
+    ),
+    "data/inputs/traces/cells.csv": lines(
+        "cell,species,culture,genotype",
+        ...range(750, (c) => `${String(c + 1).padStart(4, "0")},Rattus norvegicus,cortical astrocytes,${c % 2 === 0 ? "control" : "P2X7_knockdown"}`),
+    ),
+};
+
+// ── A mixed folder with a README and an .h5ad ───────────────────────────────
+
+/** 400 lung cells. `X` is log-normalized, and the raw counts are in a layer: only the file tells it. */
+const LUNG_H5AD = `
+import anndata as ad, numpy as np, pandas as pd, os
+rng = np.random.default_rng(7)
+n, g = 400, 300
+counts = rng.poisson(1.2, (n, g)).astype("float32")
+obs = pd.DataFrame({
+    "donor_id": [f"D{i % 6 + 1}" for i in range(n)],
+    "disease": ["IPF" if i % 6 < 3 else "normal" for i in range(n)],
+    "cell_type": [["AT2", "macrophage", "fibroblast", "endothelial"][i % 4] for i in range(n)],
+}, index=[f"cell{i}" for i in range(n)])
+var = pd.DataFrame({"n_cells": (counts > 0).sum(0)}, index=[f"ENSG{100000 + i * 37:011d}" for i in range(g)])
+a = ad.AnnData(np.log1p(counts / np.maximum(counts.sum(1, keepdims=True), 1) * 1e4), obs=obs, var=var)
+a.layers["counts"] = counts
+a.obsm["X_umap"] = rng.normal(size=(n, 2)).astype("float32")
+os.makedirs("data/inputs/lung", exist_ok=True)
+a.write_h5ad("data/inputs/lung/atlas_v2.h5ad")
+`;
+
+const LUNG_FOLDER: Files = {
+    "data/inputs/lung/README.md": lines(
+        "# Lung atlas",
+        "",
+        "Human lung biopsies of six donors, three with idiopathic pulmonary fibrosis (IPF) and three without a lung disease.",
+        "The object `atlas_v2.h5ad` holds the cells after quality control. `donors.csv` holds the clinical facts of the donors.",
+    ),
+    "data/inputs/lung/donors.csv": lines("donor_id,age,sex,smoker,fvc_percent", ...range(6, (i) => `D${i + 1},${55 + i * 3},${i % 2 === 0 ? "F" : "M"},${i % 3 === 0 ? "yes" : "no"},${90 - i * 6}`)),
+};
+
+/** 360 spots of mouse brain sections. `X` holds the raw counts, and no layer is present. */
+const BRAIN_H5AD = `
+import anndata as ad, numpy as np, pandas as pd, os
+rng = np.random.default_rng(11)
+n, g = 360, 250
+obs = pd.DataFrame({
+    "section": [f"sec{i % 4 + 1}" for i in range(n)],
+    "genotype": ["5xFAD" if i % 4 < 2 else "WT" for i in range(n)],
+    "region": [["cortex", "hippocampus", "thalamus"][i % 3] for i in range(n)],
+}, index=[f"spot{i}" for i in range(n)])
+a = ad.AnnData(rng.poisson(2.0, (n, g)).astype("float32"), obs=obs, var=pd.DataFrame(index=[f"ENSMUSG{20000 + i * 41:011d}" for i in range(g)]))
+a.obsm["spatial"] = rng.uniform(0, 5000, size=(n, 2))
+os.makedirs("data/inputs/brain", exist_ok=True)
+a.write_h5ad("data/inputs/brain/visium_merged.h5ad")
+`;
+
+const BRAIN_FOLDER: Files = {
+    "data/inputs/brain/README.txt": lines(
+        "Visium sections of the mouse brain, two sections of 5xFAD animals and two sections of wild-type littermates.",
+        "visium_merged.h5ad: all spots under tissue. section_info.tsv: the slide and the RNA quality of each section.",
+    ),
+    "data/inputs/brain/section_info.tsv": lines("section\tslide\trin", ...range(4, (i) => `sec${i + 1}\tV19-${100 + i}\t${(8.1 + i * 0.2).toFixed(1)}`)),
+};
+
+const profileCases: readonly EvalCase[] = [
+    profileCase({
+        id: "notes-small-study",
+        set: "dev",
+        files: SMALL_STUDY,
+        grade: orients({
+            organism: /10090|Mus musculus/,
+            "the sample sheet": /study\/sample_sheet\.csv/,
+            "raw counts": /count/i,
+            "the treatment and its values": /treatment[^]*(LPS[^]*vehicle|vehicle[^]*LPS)/i,
+            "the genotype": /Trem2/i,
+            "the batch": /batch/i,
+            "the mouse with no counts": /M09/,
+        }),
+    }),
+    profileCase({
+        id: "notes-small-study-held-out",
+        set: "held-out",
+        files: SMALL_STUDY_HELD_OUT,
+        grade: orients({
+            organism: /9606|Homo sapiens/,
+            "the sample sheet": /plasma\/subjects\.tsv/,
+            "the intensities": /intensit|abundance|protein/i,
+            "the diagnosis and its values": /diagnosis[^]*(sepsis[^]*healthy|healthy[^]*sepsis)/i,
+            "the plate": /plate/i,
+            "the subject with no intensities": /P04/,
+        }),
+    }),
+    profileCase({
+        id: "notes-one-pattern-drive",
+        set: "dev",
+        files: GLUCOSE_DRIVE,
+        grade: all(
+            orients({
+                organism: /9606|Homo sapiens/,
+                "the count": /3,?000/,
+                "what one file is": /glucose/i,
+                "the subjects": /subject/i,
+                "the visits": /visit/i,
+                "the arm and its values": /arm[^]*(metformin[^]*placebo|placebo[^]*metformin)/i,
+            }),
+            distinctPaths(/subject_\d{4}_visit/, 3),
+            NO_PER_FILE_QC,
+        ),
+    }),
+    profileCase({
+        id: "notes-one-pattern-drive-held-out",
+        set: "held-out",
+        files: CALCIUM_DRIVE,
+        grade: all(
+            orients({
+                organism: /10116|Rattus norvegicus/,
+                "the count": /3,?000/,
+                "what one file is": /calcium|fluorescen|fura/i,
+                "the cells": /cell/i,
+                "the doses": /100uM/,
+                "the genotype": /P2X7/,
+            }),
+            distinctPaths(/cell_\d{4}_atp/, 3),
+            NO_PER_FILE_QC,
+        ),
+    }),
+    profileCase({
+        id: "notes-mixed-folder",
+        set: "dev",
+        files: LUNG_FOLDER,
+        generate: LUNG_H5AD,
+        grade: orients({
+            organism: /9606|Homo sapiens/,
+            "the object": /atlas_v2\.h5ad/,
+            "single cells": /single.?cell|cells?\b/i,
+            "the disease and its column": /disease[^]*IPF|IPF[^]*disease/i,
+            "the cell types": /cell.?type/i,
+            "the state of the matrix": /log/i,
+            "the raw counts": /raw|counts/i,
+        }),
+    }),
+    profileCase({
+        id: "notes-mixed-folder-held-out",
+        set: "held-out",
+        files: BRAIN_FOLDER,
+        generate: BRAIN_H5AD,
+        grade: orients({
+            organism: /10090|Mus musculus/,
+            "the object": /visium_merged\.h5ad/,
+            "spatial spots": /spatial|visium/i,
+            "the genotype": /5xFAD/i,
+            "the sections": /section/i,
+            "the regions": /region/i,
+            "the raw counts": /raw|counts/i,
+        }),
+    }),
+];
+
+// ── A step with 40 equal plots, one table, and one data object ──────────────
+
+type StepOutputs = {
+    readonly stepId: string;
+    readonly script: string;
+    readonly stdout: string;
+    readonly outputs: Files;
+};
+
+function workFiles(stepId: string, files: Files): Files {
+    return Object.fromEntries(Object.entries(files).map(([path, text]) => [`runs/run-001/${stepId}/work/${path}`, text]));
+}
+
+/** The calls of a task that wrote its script, ran it, and read its table. */
+function taskOf({ script, stdout }: StepOutputs, path: string): LoopMessage[] {
+    return [
+        ...priorCall("write_file", { path, content: script }, { path, bytes: script.length }, "I write the script of the step."),
+        ...priorCall("execute_command", { command: [path.endsWith(".R") ? "Rscript" : "python", path] }, { exitCode: 0, stdout, stderr: "", durationMs: 48_000 }),
+        assistantText("The step is complete: the script ran, and each output is on disk."),
+    ];
+}
+
+function describeCase(spec: Pick<EvalCase, "id" | "set" | "grade"> & { readonly step: StepOutputs; readonly script: string }): EvalCase {
+    return {
+        id: spec.id,
+        set: spec.set,
+        agent: "sandbox",
+        source: SOURCE,
+        user: `Run the step ${spec.step.stepId} of the plan.`,
+        sandbox: {
+            agentId: "analyst",
+            stepId: spec.step.stepId,
+            files: workFiles(spec.step.stepId, { [spec.script]: spec.step.script, ...spec.step.outputs }),
+            packages: PACKAGES,
+        },
+        history: taskOf(spec.step, spec.script),
+        describe: true,
+        maxSteps: 1,
+        timeoutMs: 600_000,
+        grade: spec.grade,
+    };
+}
+
+const GENES = (
+    "CD3E CD3D MS4A1 CD79A LYZ S100A8 S100A9 NKG7 GNLY PPBP PF4 CST3 FCER1A IL7R CCR7 CD8A CD8B FCGR3A MS4A7 CD14 " +
+    "GZMB GZMK PRF1 KLRD1 TYROBP FCGR1A HLA-DRA HLA-DQA1 CD74 CD27 LTB SELL TCF7 LEF1 CD19 IGHM IGKC LILRA4 CLEC4C ITGA2B"
+).split(" ");
+
+const CLUSTER_STEP: StepOutputs = {
+    stepId: "T1S3",
+    script: `import matplotlib.pyplot as plt
+import scanpy as sc
+
+TOP_GENES = ${JSON.stringify(GENES)}
+adata = sc.read_h5ad("/project/src-cohort/pbmc.h5ad")
+sc.pp.normalize_total(adata, target_sum=1e4); sc.pp.log1p(adata)
+sc.pp.pca(adata); sc.pp.neighbors(adata); sc.tl.leiden(adata, resolution=0.8); sc.tl.umap(adata)
+sc.tl.rank_genes_groups(adata, "leiden", method="wilcoxon")
+sc.get.rank_genes_groups_df(adata, group=None).to_csv("output/cluster_markers.csv", index=False)
+for gene in TOP_GENES:
+    sc.pl.umap(adata, color=gene, show=False)
+    plt.savefig(f"figures/umap_{gene}.png"); plt.close()
+adata.write_h5ad("output/clustered.h5ad")
+`,
+    stdout: "2638 cells x 1838 genes\nleiden: 9 clusters\nwrote output/cluster_markers.csv (16542 rows)\nwrote 40 figures\nwrote output/clustered.h5ad (X log-normalized, obs: leiden, obsm: X_pca, X_umap)",
+    outputs: {
+        "output/cluster_markers.csv": lines("group,names,scores,logfoldchanges,pvals,pvals_adj",
+            ...range(90, (i) => {
+                const rank = i % 10;
+                const p = 30 - rank * 2 + (scatter(i + 3, 90) / 10);
+                const score = (24 - rank * 1.7 + scatter(i + 1, 150) / 100).toFixed(3);
+                return `${Math.floor(i / 10)},${GENES[scatter(i + 11, GENES.length)] ?? ""},${score},${(4.2 - rank * 0.3 + scatter(i + 7, 60) / 100).toFixed(3)},${(10 ** -p).toExponential(2)},${(10 ** (2.4 - p)).toExponential(2)}`;
+            })),
+        "output/clustered.h5ad": "HDF",
+        ...Object.fromEntries(GENES.map((gene) => [`figures/umap_${gene}.png`, "PNG"])),
+    },
+};
+
+const DRUGS = range(40, (i) => `CPD${String(i + 1).padStart(3, "0")}`);
+
+const DOSE_STEP: StepOutputs = {
+    stepId: "T2S1",
+    script: `library(drc)
+d <- read.csv("/project/src-cohort/viability.csv")
+fits <- lapply(split(d, d$compound), function(x) drm(viability ~ dose_um, data = x, fct = LL.4()))
+write.csv(ic50_table(fits), "output/ic50_by_compound.csv", row.names = FALSE)
+for (cpd in names(fits)) { png(sprintf("figures/curve_%s.png", cpd)); plot(fits[[cpd]]); dev.off() }
+saveRDS(fits, "output/drc_fits.rds")
+`,
+    stdout: "40 compounds, 9 doses, 3 replicates\nwrote output/ic50_by_compound.csv (40 rows)\nwrote 40 figures\nwrote output/drc_fits.rds (a named list of 40 drc models, four-parameter log-logistic)\nCPD017 did not converge: its IC50 is NA",
+    outputs: {
+        "output/ic50_by_compound.csv": lines("compound,ic50_um,ic50_low,ic50_high,hill", ...DRUGS.map((drug, i) => (i === 16 ? `${drug},NA,NA,NA,NA` : `${drug},${(0.2 + i * 0.3).toFixed(2)},${(0.1 + i * 0.25).toFixed(2)},${(0.4 + i * 0.36).toFixed(2)},1.${i % 9}`))),
+        "output/drc_fits.rds": "RDX3",
+        ...Object.fromEntries(DRUGS.map((drug) => [`figures/curve_${drug}.png`, "PNG"])),
+    },
+};
+
+const describeCases: readonly EvalCase[] = [
+    describeCase({
+        id: "notes-step-equal-plots",
+        set: "dev",
+        step: CLUSTER_STEP,
+        script: "scripts/cluster.py",
+        grade: all(
+            describes("the plots", /^figures\/umap_/, /umap/i),
+            describes("the marker table", /cluster_markers\.csv$/, /marker|differential|rank/i),
+            describes("the clustered object", /clustered\.h5ad$/, /cluster|leiden/i),
+        ),
+    }),
+    describeCase({
+        id: "notes-step-equal-plots-held-out",
+        set: "held-out",
+        step: DOSE_STEP,
+        script: "scripts/dose_response.R",
+        grade: all(
+            describes("the curves", /^figures\/curve_/, /dose|curve/i),
+            describes("the IC50 table", /ic50_by_compound\.csv$/, /ic50/i),
+            describes("the fitted models", /drc_fits\.rds$/, /model|fit/i),
+        ),
+    }),
+];
+
+export const fileNoteCases: readonly EvalCase[] = [...profileCases, ...describeCases];

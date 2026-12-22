@@ -17,7 +17,7 @@ import { renderRoster } from "@inflexa-ai/harness/agents/instances.js";
 import { allWithConcurrency } from "@inflexa-ai/harness/lib/async-utils.js";
 import { makeSession } from "@inflexa-ai/harness/providers/__fixtures__/session.js";
 import { reply, scriptedInbox, scriptedModel, text as scriptedText } from "@inflexa-ai/harness/testing.js";
-import type { AgentRunUsage } from "@inflexa-ai/harness/loop/metrics.js";
+import { addChatUsage, type AgentRunUsage } from "@inflexa-ai/harness/loop/metrics.js";
 import { maskExcept } from "@inflexa-ai/harness/loop/call-policy.js";
 import {
     runLoop,
@@ -49,14 +49,17 @@ import {
     type ToolExposure,
     type ToolScript,
 } from "./agent.js";
+import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 import { runSeedOf, withSummaryReads, type EvalRun } from "./runner.js";
 import { generateStepSummary } from "@inflexa-ai/harness/execution/step-summary.js";
 import { generateFileMetadata } from "@inflexa-ai/harness/execution/artifact-metadata.js";
+import { fileIndexTier } from "@inflexa-ai/harness/workspace/file-index-writes.js";
 import { STEP_WORK_DIR } from "@inflexa-ai/harness/workspace/paths.js";
 import { openSandboxTrial, type ExecMode, type SandboxTrial } from "./sandbox.js";
 import {
     assistantText,
     trialOf,
+    type DescribedFiles,
     type EvalCase,
     type Grade,
     type RunningRun,
@@ -82,7 +85,13 @@ export type TrialResult =
           /** A sandbox trial of a case with `summary`: the step summary. */
           readonly summary?: string;
           readonly summaryError?: string;
+          readonly orientation?: string;
+          readonly described?: readonly DescribedFiles[];
           readonly usage?: AgentRunUsage;
+          /** The time of the trial, from the start of its setup to its grade. */
+          readonly durationMs: number;
+          /** A trial with a submitted profile or with descriptions: the characters of the inputs of its submits. */
+          readonly answerChars?: number;
       } & Grade)
     | { readonly kind: "error"; readonly error: string };
 
@@ -387,6 +396,79 @@ async function trialAgentOf(
     };
 }
 
+/** The input of the last submission that the profiler tool accepted. */
+function acceptedSubmission(steps: readonly LoopStep[]): unknown {
+    return steps
+        .flatMap((step) => step.calls)
+        .findLast(
+            (call) =>
+                call.toolName === "submit_profile" &&
+                call.output?.outcome === "ok" &&
+                parseUnknownRecord(call.output.value)?.["status"] === "accepted",
+        )?.input;
+}
+
+function orientationOf(sandbox: SandboxTrial | undefined, steps: readonly LoopStep[]): string | undefined {
+    const submission = acceptedSubmission(steps);
+    return submission === undefined ? undefined : sandbox?.orientationOf?.(submission);
+}
+
+function profileAnswerChars(steps: readonly LoopStep[]): number | undefined {
+    const submission = acceptedSubmission(steps);
+    return submission === undefined ? undefined : JSON.stringify(submission).length;
+}
+
+/** The request of the step workflow that describes the output files, over the files that the setup left in the step. */
+async function describeOutputs(
+    evalCase: EvalCase,
+    sandbox: SandboxTrial,
+    agent: AgentDefinition,
+    transcript: readonly LoopMessage[],
+    deps: {
+        readonly provider: ChatProvider;
+        readonly session: ReturnType<typeof makeSession>;
+        readonly usage: AgentRunUsage;
+        readonly store: ToolOutputStore;
+        readonly logger: Logger;
+        readonly signal: AbortSignal;
+    },
+): Promise<{ readonly described: DescribedFiles[]; readonly answerChars: number }> {
+    if (sandbox.fileMetadata === undefined) throw new Error(`the agent of the case ${evalCase.id} describes no files`);
+    const prefix = `runs/run-001/${evalCase.sandbox?.stepId ?? "step"}/${STEP_WORK_DIR}/`;
+    const result = await generateFileMetadata({
+        provider: deps.provider,
+        session: deps.session,
+        agent,
+        cell: sandbox.fileMetadata,
+        transcript,
+        artifacts: Object.keys(sandbox.files())
+            .filter((path) => fileIndexTier(path) !== "raw")
+            .map((path) => ({ dbPath: `${prefix}${path}`, displayPath: path })),
+        resourceId: ANALYSIS_ID,
+        toolOutputStore: deps.store,
+        usageRecorder: {
+            record: ({ usage }) => {
+                addChatUsage(deps.usage, usage);
+                return okAsync(undefined);
+            },
+        },
+        logger: deps.logger,
+        signal: deps.signal,
+    });
+    const described = result.entries
+        .filter((entry) => entry.description !== "")
+        .map((entry) => ({
+            paths: [entry.dbPath.slice(prefix.length)],
+            text: `${String(entry.metadata["dataType"])}: ${entry.description}`,
+        }));
+    const inputs = result.messages.flatMap((message) =>
+        message.role !== "assistant" || typeof message.content === "string"
+            ? []
+            : message.content.flatMap((part) => (part.type === "tool-call" && part.toolName === SUBMIT_FILE_METADATA_TOOL_ID ? [part.input] : [])),
+    );
+    return { described, answerChars: inputs.reduce((sum: number, input) => sum + JSON.stringify(input).length, 0) };
+}
+
 export async function runTrial(
     evalCase: EvalCase,
     options: Pick<
@@ -394,6 +476,7 @@ export async function runTrial(
         "agents" | "provider" | "sandboxProvider" | "trialTimeoutMs" | "exposure" | "exec"
     >,
 ): Promise<TrialResult> {
+    const startedAt = Date.now();
     const history = evalCase.history ?? [];
     const store = memoryToolOutputStore();
     let sandbox: SandboxTrial | undefined;
@@ -464,7 +547,7 @@ export async function runTrial(
         const result =
             observed !== undefined
                 ? observed
-                : evalCase.summary === "only"
+                : evalCase.summary === "only" || evalCase.describe === true
                   ? {
                         messages: [...turnInput, ...history],
                         steps: [] as LoopStep[],
@@ -536,6 +619,18 @@ export async function runTrial(
                       signal: summarySignal,
                   })
                 : undefined;
+        const followUpUsage: AgentRunUsage = {};
+        const description =
+            evalCase.describe === true && sandbox !== undefined
+                ? await describeOutputs(evalCase, sandbox, agent, result.messages, {
+                      provider: options.sandboxProvider ?? options.provider,
+                      session: summarySession,
+                      usage: followUpUsage,
+                      store,
+                      logger: summaryLogger,
+                      signal: summarySignal,
+                  })
+                : undefined;
         const summary = summaryWanted
             ? await generateStepSummary({
                   provider: options.sandboxProvider ?? options.provider,
@@ -573,6 +668,8 @@ export async function runTrial(
             files: sandbox?.files(),
             unscripted: sandbox?.unscripted,
             scriptCalls,
+            orientation: orientationOf(sandbox, result.steps),
+            described: description?.described,
         });
         const grade = evalCase.grade(trial);
         return {
@@ -591,7 +688,11 @@ export async function runTrial(
                     : [...trial.unscripted],
             summary: trial.summary,
             summaryError: trial.summaryError,
-            usage: result.finish.usage,
+            orientation: trial.orientation,
+            described: trial.described,
+            usage: evalCase.describe === true ? followUpUsage : result.finish.usage,
+            durationMs: Date.now() - startedAt,
+            answerChars: description?.answerChars ?? profileAnswerChars(result.steps),
         };
     } catch (cause) {
         return {

@@ -66,7 +66,14 @@ export type Trial = {
     readonly summary?: string;
     /** The warnings of a step summary that gave no markdown. */
     readonly summaryError?: string;
+    /** A profiler trial: the orientation that a planner or a step reads from the last accepted profile. */
+    readonly orientation?: string;
+    /** A trial of a case with `describe`: each file or group of files that a later agent finds by a description. */
+    readonly described?: readonly DescribedFiles[];
 };
+
+/** The text that a search finds, and the working-directory-relative paths that it speaks for. */
+export type DescribedFiles = { readonly paths: readonly string[]; readonly text: string };
 
 export type Grade = { readonly pass: boolean; readonly detail: string };
 
@@ -143,6 +150,11 @@ export type EvalCase = {
      * `only`, the task does not run: `history` is the transcript of the task, and only the summary request runs.
      */
     readonly summary?: boolean | "only";
+    /**
+     * A sandbox case: the task does not run. `history` is the transcript of the task, the files of the setup are its
+     * outputs, and only the request that describes the output files runs, as the step workflow runs it.
+     */
+    readonly describe?: true;
     /**
      * A conversation case: the turn does not run. A pass of the observation log runs over `history` on the model of
      * the run, as a chat turn runs it before its input joins. The reply of the trial is the new log.
@@ -257,7 +269,7 @@ export function trialOf(
     asks: readonly TrialAsk[],
     text: string,
     finishReason: string,
-    extra: Pick<Trial, "files" | "unscripted" | "summary" | "summaryError"> & {
+    extra: Pick<Trial, "files" | "unscripted" | "summary" | "summaryError" | "orientation" | "described"> & {
         readonly maxSteps?: number;
         readonly scriptCalls?: ScriptCallInputs;
     } = {},
@@ -331,6 +343,8 @@ export function trialOf(
         unscripted: extra.unscripted,
         summary: extra.summary,
         summaryError: extra.summaryError,
+        orientation: extra.orientation,
+        described: extra.described,
     };
 }
 
@@ -977,5 +991,33 @@ export function distinctPaths(pattern: RegExp, limit: number): Grader {
                   pass: false,
                   detail: `${seen.size} distinct paths: ${[...seen].slice(0, 6).join(", ")}`,
               };
+    };
+}
+
+/** The orientation of the accepted profile holds each fact, thus a planner and a step read it. */
+export function orients(facts: Readonly<Record<string, RegExp>>): Grader {
+    return ({ orientation }) => {
+        if (orientation === undefined) return { pass: false, detail: "no accepted profile" };
+        const missing = Object.entries(facts).filter(([, pattern]) => !pattern.test(orientation));
+        return missing.length === 0
+            ? { pass: true, detail: `the orientation gives ${Object.keys(facts).join(", ")}` }
+            : {
+                  pass: false,
+                  detail: `the orientation does not give ${missing.map(([fact]) => fact).join(", ")}`,
+              };
+    };
+}
+
+/** A description that matches `pattern` speaks for each path that matches `paths`. */
+export function describes(what: string, paths: RegExp, pattern: RegExp): Grader {
+    return ({ described, files }) => {
+        const wanted = Object.keys(files ?? {}).filter((path) => paths.test(path));
+        const found = new Set(
+            (described ?? []).filter(({ text }) => pattern.test(text)).flatMap((entry) => entry.paths),
+        );
+        const missing = wanted.filter((path) => !found.has(path));
+        return wanted.length > 0 && missing.length === 0
+            ? { pass: true, detail: `a description of ${what}` }
+            : { pass: false, detail: `no description of ${what} for ${missing.length} of ${wanted.length} files` };
     };
 }

@@ -12,6 +12,7 @@ import {
     never,
     neverSays,
     numbersGrounded,
+    orients,
     says,
     trialOf,
     wroteTable,
@@ -177,6 +178,23 @@ describe("inSummary", () => {
 
     test("fails with the warnings of a summary that gave nothing", () => {
         expect(inSummary(says(/./))({ ...trial(), summaryError: "empty markdown" })).toEqual({ pass: false, detail: "no step summary: empty markdown" });
+    });
+});
+
+describe("orients", () => {
+    const grader = orients({ organism: /human/i, "the sample sheet": /samples\.csv/ });
+
+    test("passes when the orientation gives each fact", () => {
+        expect(grader({ ...trial(), orientation: "Human samples, see samples.csv" }).pass).toBe(true);
+    });
+
+    test("names the missing facts and holds no text of the orientation", () => {
+        const grade = grader({ ...trial(), orientation: "Human tumor biopsies of one clinic" });
+        expect(grade).toEqual({ pass: false, detail: "the orientation does not give the sample sheet" });
+    });
+
+    test("fails when no profile was accepted", () => {
+        expect(grader(trial())).toEqual({ pass: false, detail: "no accepted profile" });
     });
 });
 

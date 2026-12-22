@@ -222,7 +222,8 @@ async function toolsOf(c: EvalCase): Promise<readonly Tool[]> {
     }
     if (kind !== "sandbox") return [...agents[kind].tools, ...(agents[kind].scriptTools ?? [])];
     if (c.sandbox === undefined) throw new Error(`the sandbox case ${c.id} has no setup`);
-    const trial = await openSandboxTrial(c.sandbox, { toolOutputStore: { put: () => okAsync(undefined), get: () => okAsync(null) }, label: "tools" });
+    // The files of a case change no tool, and a case can hold thousands of them.
+    const trial = await openSandboxTrial({ ...c.sandbox, files: {} }, { toolOutputStore: { put: () => okAsync(undefined), get: () => okAsync(null) }, label: "tools" });
     await trial.dispose();
     return [...trial.agent.tools, ...(trial.agent.scriptTools ?? [])];
 }
