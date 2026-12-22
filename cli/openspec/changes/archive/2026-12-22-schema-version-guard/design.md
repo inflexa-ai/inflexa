@@ -43,6 +43,7 @@
 | R9. The person sees the reason when the refusal comes at a later use, and a response to a request with no credential does not hold it | `src/server/app.ts` (`newerDatabaseGate`, before each data route), `describeDbError` of `store_flight.ts` | `app.test.ts`, `store_flight.test.ts` | X6, T2, S9, S12, L3, R11, U1, U3, N2, M5 |
 | R10. `setup` changes nothing before its answers are valid | `src/modules/infra/setup.ts` (`setup`) | `setup.test.ts` | L2 |
 | R11. An approved package add is not lost before its acquisition starts | `flushPendingStoreAdds`, `deleteDeadStoreFlight` | `store_flight.test.ts` | M2, F1, V1, Q1, P2, F2, Y1, R1, W1 |
+| R12. A live reclamation starts no flush child, and an add starts one after its end | `startPendingFlushChild` | `store_flight.test.ts` | Q2, P1 |
 
 Route groups:
 
@@ -62,6 +63,7 @@ Concurrency:
 | A newer CLI migrates, an older process opens | The older process is refused at the first read, or after its wait for the lock. |
 | A newer CLI migrates, an older process has the database open | The next `db()` call of the older process is refused. A single write whose `db()` call came before the commit of the migration can still land. A transaction cannot, because it reads the version under its write lock. |
 | Two processes of one version write | Each waits for the lock up to 5 s. |
+| A reclamation runs, the gate or a turn end starts a flush | No child starts. The next window of the gate after the reclamation starts one. |
 
 Questions for the user: none.
 
