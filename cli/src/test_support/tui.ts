@@ -40,6 +40,21 @@ export function spanFg(setup: RenderSetup, needle: string): RGBA | undefined {
 }
 
 /**
+ * Render until `done` holds, and report whether it held before `limitMs` passed. Use it to wait for work that has no
+ * promise in the test, for example a server call or a folder read behind a key press. `beforePass` runs before each render.
+ */
+export async function renderUntil(setup: RenderSetup, done: () => boolean, limitMs: number, beforePass?: () => void): Promise<boolean> {
+    const start = Date.now();
+    for (;;) {
+        beforePass?.();
+        await setup.renderOnce();
+        if (done()) return true;
+        if (Date.now() - start > limitMs) return false;
+        await Promise.sleep(10);
+    }
+}
+
+/**
  * Render `node` and poll rendered frames until `needle` paints, and report whether it arrived before
  * the wait ran out.
  *
@@ -59,14 +74,8 @@ export async function renderUntilPainted(
     refocus?: () => void,
 ): Promise<{ setup: RenderSetup; rendered: boolean }> {
     const setup = await testRender(node, size);
-    const start = Date.now();
-    for (;;) {
-        refocus?.();
-        await setup.renderOnce();
-        if (setup.captureCharFrame().includes(needle)) return { setup, rendered: true };
-        if (Date.now() - start > timeoutMs) return { setup, rendered: false };
-        await Promise.sleep(10);
-    }
+    const rendered = await renderUntil(setup, () => setup.captureCharFrame().includes(needle), timeoutMs, refocus);
+    return { setup, rendered };
 }
 
 /**

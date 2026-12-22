@@ -17,6 +17,7 @@ import { DEFAULT_LINK } from "../../modules/staging/link.ts";
 import { readProtectedFolders } from "../../modules/staging/rules.ts";
 import { freshDb } from "../../test_support/db.ts";
 import { memorySourceStore, type MemorySourceStore } from "../../test_support/source_store.ts";
+import { until } from "../../test_support/until.ts";
 import {
     createSourceWork,
     modelConnectionWorks,
@@ -269,11 +270,11 @@ describe("the profile trigger of a source", () => {
         (await work.pass(id, "chat_open"))._unsafeUnwrap();
         await fireTimers();
 
-        const later = await Promise.race([work.pass(id, "add"), Promise.sleep(1_000)]);
-        expect(later?.isOk()).toBe(true);
+        // A pass that waits for the check never ends, because the test answers the check only after it.
+        (await work.pass(id, "add"))._unsafeUnwrap();
         expect(work.pending(id)).toBe(true);
         answer(true);
-        await Promise.sleep(20);
+        await until(() => triggers.length > 0);
         expect(triggers).toEqual([id]);
     });
 
@@ -658,6 +659,8 @@ describe("a download that arrives", () => {
         writeFileSync(join(dir, "a.csv"), "gene");
 
         (await work.arrive(id, itemOver(projectId, dir), [{ below: "a.csv", sizeBytes: 4, sha256: sha256("gene") }]))._unsafeUnwrap();
+        // The arrival queues a pass that no caller awaits. The pass ends with the refresh of the facts.
+        await until(() => facts.length > 0, 4_000);
         await fireTimers();
 
         expect(facts).toEqual([id]);

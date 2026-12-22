@@ -33,9 +33,9 @@ import {
     type SandboxExecutorProbes,
 } from "../container.ts";
 import { runAfter } from "../timer.ts";
-import { processesOf } from "../../test_support/processes.ts";
+import { processesOf, watchNextPipe } from "../../test_support/processes.ts";
 import { awaitOk } from "../../test_support/result.ts";
-import { until } from "../../test_support/until.ts";
+import { runPastLimit, until, untilUnderFakeClock } from "../../test_support/until.ts";
 
 describe("runtime mountArg", () => {
     test("docker uses the bare host:container form", () => {
@@ -671,8 +671,7 @@ describe("resolveImageTotalBytes", () => {
         const resolving = resolveImageTotalBytes({ ...runtimes.podman, bin }, "postgres:16").finally(() => {
             settled = true;
         });
-        // The fake timers also hold `Bun.sleep`, thus the wait polls with a blocking sleep.
-        for (let i = 0; i < 400 && !existsSync(started); i++) Bun.sleepSync(5);
+        await untilUnderFakeClock(() => existsSync(started));
         jest.advanceTimersByTime(ENGINE_QUERY_TIMEOUT_MS - 1);
         for (let i = 0; i < 50; i++) await Promise.resolve();
         expect(settled).toBe(false);
@@ -707,7 +706,13 @@ describe("capture with a deadline", () => {
         const child = ownSleep();
         const started = Date.now();
 
-        const result = await capture(shell, ["-c", `echo Starting >&2; ${child} & wait`], { timeoutMs: 300 });
+        const stderr = watchNextPipe("stderr");
+
+        const result = await runPastLimit(
+            () => capture(shell, ["-c", `echo Starting >&2; ${child} & wait`], { timeoutMs: 300 }),
+            300,
+            () => stderr() === "Starting\n" && processesOf(`^${child}`).length > 0,
+        );
 
         expect(result.code).toBe(CAPTURE_TIMEOUT_CODE);
         expect(result.stderr).toStartWith("Starting\n");
@@ -732,7 +737,11 @@ describe("capture with a deadline", () => {
         const child = ownSleep();
         const started = Date.now();
 
-        const result = await DEFAULT_ENGINE_START_OPTS.run(["/bin/sh", "-c", `${child} & wait`], 300);
+        const result = await runPastLimit(
+            () => DEFAULT_ENGINE_START_OPTS.run(["/bin/sh", "-c", `${child} & wait`], 300),
+            300,
+            () => processesOf(`^${child}`).length > 0,
+        );
 
         expect(result.code).toBe(CAPTURE_TIMEOUT_CODE);
         expect(Date.now() - started).toBeLessThan(10_000);
