@@ -214,29 +214,29 @@ The harness SHALL give `refreshIndexRootFacts` for an index root. It SHALL scan 
 - **WHEN** the embedder calls `refreshIndexRootFacts`
 - **THEN** the call changes nothing
 
-### Requirement: The embedder triggers the profile after a message of a person
+### Requirement: The embedder selects the moment of the profile
 
-The embedder SHALL call `refreshIndexRootFacts` after each stage that changed the files of an index root. It SHALL trigger the profile of the index root only after a person sent a message in the project or asked for a refresh of the index root, and only when files changed after the last profile or the last profile failed. The trigger SHALL NOT hold the reply to the message. A stage with no message after it SHALL trigger nothing, and its change SHALL wait for the next message, also over a stop of the embedder.
+The embedder SHALL call `refreshIndexRootFacts` after each stage that changed the files of an index root. The harness SHALL start no profile by itself, except the next attempt after a profile during which a trigger set the request flag. The embedder SHALL call `triggerIndexRootProfile` at a moment that it selects, for example at the end of the first scan of a folder, at the open of a chat, at a message of a person, or at a refresh. It SHALL trigger only when files changed after the last profile or the last profile failed. The trigger SHALL NOT hold an open or a reply. A stage alone SHALL trigger nothing, thus a folder that changes all the time does not start a profile for each change, and its change SHALL wait for the next moment that the embedder selects, also over a stop of the embedder.
 
-#### Scenario: An upload with no message starts no model
+#### Scenario: A stage alone starts no model
 
-- **WHEN** a person uploads a file to `src1`, the embedder stages it, and no person sends a message
+- **WHEN** a person uploads a file to `src1`, the embedder stages it and refreshes the facts, and triggers nothing
 - **THEN** the facts of `src1` hold the file, and no profile workflow starts
 
-#### Scenario: The first message starts the profile
+#### Scenario: The embedder starts the profile before the first message
 
-- **GIVEN** facts of `src1` with undescribed groups
-- **WHEN** a person sends a message in an analysis of the project
-- **THEN** the profile of `src1` starts, and the reply does not wait for it
+- **GIVEN** facts of `src1` with undescribed groups, and no message in the project
+- **WHEN** the embedder triggers the profile of `src1`
+- **THEN** the profile of `src1` starts, and no reply waits for it
 
 #### Scenario: A message with no change starts nothing
 
 - **GIVEN** a completed profile of `src1`, and no change after it
 - **WHEN** a person sends a message
-- **THEN** no profile starts
+- **THEN** the embedder triggers nothing, and no profile starts
 
 #### Scenario: A change waits over a stop
 
 - **GIVEN** a change of `src1` that the embedder staged before it stopped
-- **WHEN** the embedder starts again, and a person sends a message
+- **WHEN** the embedder starts again, and a person opens a chat or sends a message
 - **THEN** the profile of `src1` starts

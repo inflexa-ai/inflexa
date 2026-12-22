@@ -3506,10 +3506,10 @@ Each thread of `GET {A}/threads` MUST carry `reportPage`. It MUST be `null` for 
 The server MUST keep these items, because the harness does not enforce them and a client breaks without them:
 
 - The passes of each source run one at a time, in a queue for each source. An arrival queues and does not drop.
-- A message of a person arms the trigger of the pending profile of the source of the project (`project-sources`, "A pending profile waits for a message of a person").
+- The pass of a chat open and a message of a person arm the trigger of the pending profile of the source of the project (`project-sources`, "An open of a chat or a message starts a pending profile").
 - The oldest pending package add starts the flush after 10 s, also with no client.
 
-After a message of a person or a refresh, a source with a pending profile MUST arm a 500 ms timer. When the timer fires before the runtime is ready, it MUST arm again, thus the trigger runs at the first fire after the ready edge. When the sandbox gate refuses, the timer MUST arm again after 30 s, because no event tells the server that a download ended. The source view MUST give `workPending: true` while the server holds work of the source that the ledger of the harness does not show yet: a timer that waits, or a pass that is queued or runs. While a pass runs, the source view MUST give `state: "staging"` with `{ done, total }`, where `total` is the file count of the last pass or `null` (`project-sources`), and the TUI MUST show it on the line of the source.
+After the pass of a chat open that found a staged file, a message of a person, or a refresh, a source with a pending profile MUST arm a 500 ms timer. When the timer fires before the runtime is ready, it MUST arm again, thus the trigger runs at the first fire after the ready edge. When the sandbox gate refuses, or the model connection does not work (`project-sources`, "The profile of a source waits for the model connection"), the timer MUST arm again after 30 s, because no event tells the server that a download ended or that a login came back. The source view MUST give `workPending: true` while the server holds work of the source that the ledger of the harness does not show yet: a timer that waits, or a pass that is queued or runs. While a pass runs, the source view MUST give `state: "staging"` with `{ done, total }`, where `total` is the file count of the last pass or `null` (`project-sources`), and the TUI MUST show it on the line of the source.
 
 The server MUST NOT keep a write queue for each thread, because the harness locks each write of a thread. It MUST NOT write a run outcome into the transcript, because no harness code writes that record.
 
@@ -3527,7 +3527,7 @@ The server MUST NOT keep a write queue for each thread, because the harness lock
 
 ### Requirement: Each profile trigger of a source asks the sandbox gate first
 
-Before each trigger of the profile of a source, the server MUST ask why a sandbox of that source cannot start now. The drives are a message of a person (`POST {T}/chat`, for the source of the project of the analysis), the refresh of a source (`POST /api/v1/projects/:projectId/sources/:sourceId/refresh`), and the timer that waits for the sandbox after a refusal (`local-server`, "The server keeps the coordination of the sources that one process needs"). The gate MUST give one line for a person with the command that repairs the machine, or nothing:
+Before each trigger of the profile of a source, the server MUST ask why a sandbox of that source cannot start now. The drives are the open of a chat (`GET {A}/chat-context`), a message of a person (`POST {T}/chat`, for the source of the project of the analysis), the refresh of a source (`POST /api/v1/projects/:projectId/sources/:sourceId/refresh`), and the timer that waits for the sandbox after a refusal (`local-server`, "The server keeps the coordination of the sources that one process needs"). The gate MUST give one line for a person with the command that repairs the machine, or nothing:
 
 - A catalog transfer in its `unpacking` phase MUST refuse, and name `inflexa sandbox status`. That phase merges into the store root.
 - A live image transfer over an absent image MUST refuse, and name `inflexa sandbox status`. A live catalog transfer over an absent or incomplete store MUST refuse in the same way. Each other live transfer MUST NOT refuse.
@@ -3536,7 +3536,7 @@ A sandbox that starts in the download phase can run during the merge of the cata
 - A container engine that does not answer MUST refuse with the message of the engine.
 - An image that the engine cannot find MUST refuse, and name `inflexa sandbox pull`, or the build of a custom image.
 - An absent or incomplete store MUST refuse, and name `inflexa store download`. A declined or canceled catalog transfer gives the reason.
-- A recorded failure of the composition of the farm of the source (`source-{sourceId}`) MUST refuse with its reason. The gate of a message and of a refresh clears the record when it reads the machine, thus the next drive composes again. The gate of that timer MUST NOT clear the record, because no person sees its refusal. Thus that trigger waits until a drive of a person names the failure.
+- A recorded failure of the composition of the farm of the source (`source-{sourceId}`) MUST refuse with its reason. The gate of a message and of a refresh clears the record when it reads the machine, thus the next drive composes again. The gate of a chat open and of that timer MUST NOT clear the record, because no person sees its refusal. Thus that trigger waits until a drive of a person names the failure.
 
 The gate MUST NOT count the staged files of the source. A source with no staged file completes its profile as empty (harness H2).
 
@@ -3553,8 +3553,8 @@ The read of the sandbox readiness (`GET {A}/sandbox-readiness`) MUST give a reco
 #### Scenario: A chat open during a transfer
 
 - **GIVEN** a live catalog transfer in its `unpacking` phase
-- **WHEN** a client sends `GET {A}/chat-context` for an analysis whose project has a source with a pending profile, and then a message
-- **THEN** the open starts no profile, the message gets its answer, and the profile starts after the transfer ends
+- **WHEN** a client sends `GET {A}/chat-context` for an analysis whose project has a source with a pending profile
+- **THEN** the open gets its answer, no profile starts during the transfer, and the profile starts after the transfer ends with no message
 
 #### Scenario: A catalog update over a complete store
 

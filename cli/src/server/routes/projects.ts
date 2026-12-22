@@ -125,7 +125,8 @@ export function projectRoutes(opts: ProjectRouteOpts): Hono<ServerEnv> {
         if (stored.value === 0) return apiError(c, "not_found", "Project not found.");
         const source = getProjectSource(projectId);
         if (source.isErr()) return internalError(c, source.error, "read the source of the project");
-        if (body.value.copy && source.value !== null) void opts.work.pass(source.value.source.id, "add");
+        // The open of the chat asked the question, thus its pass continues here and the first profile needs no message.
+        if (body.value.copy && source.value !== null) void opts.work.pass(source.value.source.id, "chat_open");
         return c.json({ copyWarning: null } satisfies CopyQuestion);
     });
 

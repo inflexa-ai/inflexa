@@ -788,9 +788,9 @@ In `retrying`, the pause prompt MUST offer `h` hold, between `r` retry now and `
 
 The TUI MUST keep the Local files source of the project of the open analysis at parity with the files of its items. The local server runs each pass. The TUI MUST ask the server for the chat context (`GET {A}/chat-context`), which runs a pass of the source of the project of the analysis (`project-sources`), at one edge:
 
-- when the boot store reaches `ready` with an analysis open, and again when the open analysis changes in place. The ask is de-duplicated by the analysis id, thus a repaint, a settled boot phase, or a refresh of the sidebar does not ask again.
+- when the boot store reaches `ready` with an analysis open, and again when the open analysis changes in place. The ask is de-duplicated by the analysis id while one server stays ready, thus a repaint or a refresh of the sidebar does not ask again. When another server becomes ready, for example after a change of the model connection, the TUI MUST ask again, because that server knows no open of the chat.
 
-The TUI MUST keep this ask, also with no data profile on screen, because the ask starts the pass that stages the files of the items. A pass MUST NOT wait for a transfer. The ask starts no profile. After an add, a remove, or a refresh of this client, the TUI MUST read the sidebar again. The sidebar MUST show the Local files of the project with the state of the source and of each item, and no input list of the analysis. The TUI MUST show no data profile, the same as the graphical clients.
+The TUI MUST keep this ask, also with no data profile on screen, because the ask starts the pass that stages the files of the items. A pass MUST NOT wait for a transfer. After the pass, the server starts a pending profile in the background, and the TUI MUST NOT wait for it. After an add, a remove, or a refresh of this client, the TUI MUST read the sidebar again. The sidebar MUST show the Local files of the project with the state of the source and of each item, and no input list of the analysis. The TUI MUST show no data profile, the same as the graphical clients.
 
 #### Scenario: Opening a chat runs the pass
 
@@ -803,6 +803,12 @@ The TUI MUST keep this ask, also with no data profile on screen, because the ask
 - **GIVEN** an open analysis whose chat context the TUI asked for
 - **WHEN** the sidebar reads its data again at its poll
 - **THEN** the TUI does not ask for the chat context again
+
+#### Scenario: Another server becomes ready
+
+- **GIVEN** an open analysis whose chat context the TUI asked for
+- **WHEN** a change of the model connection restarts the server, and the new server becomes ready
+- **THEN** the TUI asks for the chat context one more time
 
 ### Requirement: The user can refresh the Local files
 

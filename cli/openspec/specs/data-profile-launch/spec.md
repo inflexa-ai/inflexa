@@ -99,7 +99,7 @@ server.
 
 The command `inflexa source refresh` MUST be the text command that profiles the Local files of a project: the Local files source of the project of its folder, or of the project that `--project` names. The command is a client of the local server. It asks the server for a refresh of that source, and the server runs a pass of the source and triggers its profile in its own runtime when the pass changed a file or when the profile is absent or `failed` (`project-sources`). The command `inflexa profile` MUST be absent.
 
-A pass of a source MUST occur only on a deliberate action. A trigger of a profile workflow MUST occur only after this command, a refresh, or a message of a person (`project-sources`, "A pending profile waits for a message of a person"). The two MUST occur only in a process that runs the harness runtime. These are the deliberate actions that run a pass:
+A pass of a source MUST occur only on a deliberate action. A trigger of a profile workflow MUST occur only after this command, a refresh, the open of an analysis chat, or a message of a person (`project-sources`, "An open of a chat or a message starts a pending profile"). The two MUST occur only in a process that runs the harness runtime. These are the deliberate actions that run a pass:
 
 - this command
 - the add or the remove of an item, from a route, or the add from the `manage_sources` tool of the agent inside a turn
@@ -123,7 +123,7 @@ The runtime boot MUST belong to the local server, which boots at its own start. 
 #### Scenario: Opening an analysis chat runs a pass of the source of its project
 
 - **WHEN** the TUI opens an analysis chat of a project whose Local files source was never profiled
-- **THEN** the local server runs a pass of that source, per `tui-harness-chat`, and no profile starts before a message of the person
+- **THEN** the local server runs a pass of that source, per `tui-harness-chat`, and the profile of the source then starts in the background with no message of the person
 
 #### Scenario: A pass with no change triggers nothing
 

@@ -53,6 +53,7 @@ async function startedWork(link: LinkCall = DEFAULT_LINK): Promise<SourceWork> {
         link,
         protectedFolders: () => readProtectedFolders(),
         sandboxRefusal: () => Promise.resolve(null),
+        modelConnectionWorks: () => Promise.resolve(true),
         removeFarm: () => Promise.resolve(),
         schedule: () => () => undefined,
     });

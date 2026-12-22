@@ -721,7 +721,7 @@ A project MUST have a download folder. With no setting, it MUST be `downloads` i
 
 ### Requirement: A completed download is a project file at once
 
-The server MUST stage each completed file of a download when the harness gives it, with no wait for a pass of the source. It MUST link the file as a pass does, MUST write its record with the hash that the harness gives, and MUST NOT read the file to compute a hash. It MUST apply the rules of the walk to the path of the file, and MUST give the harness the reason of each file that they leave out. A pass that runs at the same time MUST NOT remove a file that arrived after the pass listed its folder. When a file needs a copy and the project has no consent to one, the server MUST stage nothing for it, and the reason MUST name the missing consent. After it staged a file, the server MUST queue a pass of the source, thus the state of the source counts the file with no other chat open, and that pass MUST start no model.
+The server MUST stage each completed file of a download when the harness gives it, with no wait for a pass of the source. It MUST link the file as a pass does, MUST write its record with the hash that the harness gives, and MUST NOT read the file to compute a hash. It MUST apply the rules of the walk to the path of the file, and MUST give the harness the reason of each file that they leave out. A pass that runs at the same time MUST NOT remove a file that arrived after the pass listed its folder. When a file needs a copy and the project has no consent to one, the server MUST stage nothing for it, and the reason MUST name the missing consent. After it staged a file, the server MUST queue a pass of the source, thus the state of the source counts the file with no other chat open, and that pass MUST start no model. The profile of the file waits for the next message or the next open.
 
 #### Scenario: A download during a long pass
 
@@ -742,7 +742,7 @@ The server MUST stage each completed file of a download when the harness gives i
 
 ### Requirement: A project has one answer about a copy
 
-When the sources dir cannot link the files of the project folder or of the download folder, the server MUST NOT copy them before the person answered for the project. `GET /api/v1/projects/:projectId/copy-question` MUST give the copy warning while the project has no answer and a file needs a copy, and `null` in each other case. `PUT /api/v1/projects/:projectId/copy-answer` with `{ copy }` MUST store the answer. `copy: true` MUST give the consent to the standing item and to the nearest live item that holds the download folder, also when that item comes later. The grant MUST use the stored answer of its moment, thus an older `copy: true` MUST NOT work against a newer `copy: false`. `copy: true` MUST also queue a pass. With `copy: false`, the files stay uncopied, and the question MUST NOT come again. A later add of the folder with a consent MUST still permit the copy.
+When the sources dir cannot link the files of the project folder or of the download folder, the server MUST NOT copy them before the person answered for the project. `GET /api/v1/projects/:projectId/copy-question` MUST give the copy warning while the project has no answer and a file needs a copy, and `null` in each other case. `PUT /api/v1/projects/:projectId/copy-answer` with `{ copy }` MUST store the answer. `copy: true` MUST give the consent to the standing item and to the nearest live item that holds the download folder, also when that item comes later. The grant MUST use the stored answer of its moment, thus an older `copy: true` MUST NOT work against a newer `copy: false`. `copy: true` MUST also queue the pass of a chat open, thus the first profile of the files needs no message. With `copy: false`, the files stay uncopied, and the question MUST NOT come again. A later add of the folder with a consent MUST still permit the copy.
 
 #### Scenario: The question comes one time
 
@@ -756,9 +756,9 @@ When the sources dir cannot link the files of the project folder or of the downl
 - **WHEN** the person answers `yes`
 - **THEN** a pass copies the files of the project folder, and a later download into it is a copy with no new question
 
-### Requirement: A pending profile waits for a message of a person
+### Requirement: An open of a chat or a message starts a pending profile
 
-A pass MUST mark the profile of its source pending in a committed write before it changes a record or a staged file: at its start when it is the first pass of the source, when the profile of the source is absent, or when the profile is `failed` and the pass comes from an add, a remove, or a refresh, and else before its first clear of a hash of a file that changed, appeared, or went. Thus a stop during a pass never leaves a changed record with no mark. A pass of a chat open MUST NOT retry a failed profile. After each pass that changed a file, and after each staged download, the server MUST call `refreshIndexRootFacts` of the harness, which starts no model and no sandbox. The server MUST call `triggerIndexRootProfile` of the harness for a pending source only after a message of a person in an analysis of the project, or after a refresh that a person asks for. The trigger MUST run in the queue of the source, thus after a pass that runs, when the runtime is ready and the sandbox gate passes, with the local auth of its background work. The reply to the message MUST NOT wait for it. It MUST clear the mark when the harness gives `started`, `requested`, or `completed`. A start of the server MUST trigger no profile: the mark waits for the next message. The profile of the source covers each item; the harness absorbs again only the files that changed (harness decision 9).
+A pass MUST mark the profile of its source pending in a committed write before it changes a record or a staged file: at its start when it is the first pass of the source, when the profile of the source is absent, or when the profile is `failed` and the pass comes from an add, a remove, or a refresh, and else before its first clear of a hash of a file that changed, appeared, or went. Thus a stop during a pass never leaves a changed record with no mark. A pass of a chat open MUST NOT retry a failed profile. After each pass that changed a file, and after each staged download, the server MUST call `refreshIndexRootFacts` of the harness, which starts no model and no sandbox. The server MUST call `triggerIndexRootProfile` of the harness for a pending source only after the pass of a chat open that found a staged file, after a message of a person in an analysis of the project, or after a refresh that a person asks for. Thus the first profile of a project folder starts by itself when its first scan ends, and an empty folder starts nothing. A later change MUST refresh the facts at once, and its profile MUST wait for the next message or the next open, thus a folder that changes all the time does not start a profile for each change. The trigger MUST run in the queue of the source, thus after a pass that runs, when the runtime is ready, the sandbox gate passes, and the model connection works, with the local auth of its background work. The open of the chat and the reply to the message MUST NOT wait for it. It MUST clear the mark when the harness gives `started`, `requested`, or `completed`. A start of the server MUST trigger no profile: the mark waits for the next message or the next open. The profile of the source covers each item; the harness absorbs again only the files that changed (harness decision 9).
 
 #### Scenario: An open with no change triggers nothing
 
@@ -766,13 +766,25 @@ A pass MUST mark the profile of its source pending in a committed write before i
 - **WHEN** a person opens an analysis chat of the project
 - **THEN** a pass runs, and no profile starts
 
-#### Scenario: An open starts no model
+#### Scenario: An open starts the profile with no message
 
-- **GIVEN** a new project folder with files
+- **GIVEN** a new project folder with files, and a model connection that works
 - **WHEN** a person opens its chat, and sends no message
-- **THEN** the facts of the source name the files, and no model call and no sandbox runs
+- **THEN** the open answers with no wait, the facts of the source name the files after the pass, and the profile of the source then starts in the background
 
-#### Scenario: The first message starts the profile
+#### Scenario: The open of an empty folder starts nothing
+
+- **GIVEN** a new project folder with no file
+- **WHEN** a person opens its chat
+- **THEN** no profile, no model call, and no sandbox starts
+
+#### Scenario: A later change waits for the next message or the next open
+
+- **GIVEN** a source with a completed profile
+- **WHEN** a pass that no chat open asked for finds a new file, for example the pass of a download or of an add
+- **THEN** the facts of the source name the file, and the profile of the file starts only after the next message of a person or the next open of a chat
+
+#### Scenario: A message starts a pending profile
 
 - **GIVEN** a source with a pending profile
 - **WHEN** a person sends a message in an analysis of the project
@@ -788,13 +800,13 @@ A pass MUST mark the profile of its source pending in a committed write before i
 
 - **GIVEN** a pass that changed a file and set the mark
 - **WHEN** the server stops before the trigger, and starts again
-- **THEN** no profile starts, and the next message of a person starts it
+- **THEN** no profile starts, and the next message of a person or the next open of a chat starts it
 
 #### Scenario: A stop during a pass keeps the mark
 
 - **GIVEN** a pass that wrote the hash of a changed file
 - **WHEN** the server stops before the end of the pass, and starts again
-- **THEN** no profile starts, and the next message of a person starts it
+- **THEN** no profile starts, and the next message of a person or the next open of a chat starts it
 
 #### Scenario: A refresh retries a failed profile
 
@@ -807,3 +819,19 @@ A pass MUST mark the profile of its source pending in a committed write before i
 - **GIVEN** a source whose profile is `failed`, with no change on disk
 - **WHEN** a person opens an analysis chat of the project, two times
 - **THEN** a pass runs each time, and no profile starts
+
+### Requirement: The profile of a source waits for the model connection
+
+Before a trigger of a chat open or of a message, and at each fire of the timer, the server MUST make sure that the model connection works. It MUST make no model call for this: it reads the list of the models of the connection, and in `cliproxy` mode also the credential state of the proxy. The connection does not work when the credential is absent or refused, when the endpoint does not answer, or when the login of the proxy is dead, absent, or past its limit. A credential state of the proxy that does not read MUST NOT hold the profile. The check MUST NOT hold a pass of the source. A direct endpoint with no route that lists models MUST count as a connection that works. When the connection does not work, the server MUST start no profile, MUST show no error, MUST keep the mark, and MUST ask again after 30 s. Thus the profile starts when the connection comes, with no restart by a person. One open or one message starts one profile, and that profile covers the files of the source at its start, also the files that came during the wait. A refresh that a person asks for MUST NOT wait for the connection, because the failure of its profile names the cause.
+
+#### Scenario: The connection comes later
+
+- **GIVEN** a project folder with files, an open chat, and a login of the proxy that is dead
+- **WHEN** the pass of the open ends, and the person later signs in
+- **THEN** no profile and no error comes before the sign-in, and the profile starts after it with no message and no second open
+
+#### Scenario: An endpoint with no list of models
+
+- **GIVEN** a direct endpoint that answers 404 to the list of the models
+- **WHEN** a person opens the chat of a project folder with files
+- **THEN** the profile of the source starts

@@ -5,18 +5,27 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { IndexRootFacts, IndexRootProfileTrigger } from "@inflexa-ai/harness";
-import { errAsync, okAsync, ResultAsync } from "neverthrow";
+import { err, errAsync, ok, okAsync, ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import { addItems, createProject, deleteProject, removeItem } from "../../db/primary_mutation.ts";
 import { getItemOverPath, getSource, getSourceState, type HoldingItem } from "../../db/primary_query.ts";
 import { asStr256 } from "../../lib/types.ts";
 import type { ProjectId } from "../../types/project.ts";
+import type { ListModelsError } from "../../modules/harness/model_listing.ts";
 import { DEFAULT_LINK } from "../../modules/staging/link.ts";
 import { readProtectedFolders } from "../../modules/staging/rules.ts";
 import { freshDb } from "../../test_support/db.ts";
 import { memorySourceStore, type MemorySourceStore } from "../../test_support/source_store.ts";
-import { createSourceWork, trashTombstonesAtStart, type SourceProfilePorts, type SourceWork, type SourceWorkOpts } from "../source_queue.ts";
+import {
+    createSourceWork,
+    modelConnectionWorks,
+    trashTombstonesAtStart,
+    type ModelConnectionOpts,
+    type SourceProfilePorts,
+    type SourceWork,
+    type SourceWorkOpts,
+} from "../source_queue.ts";
 
 // The queues of the sources over real folders, a real SQLite, the records in memory, and the profile ports of the
 // harness as a recorder. The timers are a list that a test fires, thus no test waits for a debounce.
@@ -37,6 +46,7 @@ let profileCalls: number[] = [];
 let removedFarms: string[] = [];
 let gates: { sourceId: string; byPerson: boolean }[] = [];
 let refusal: string | null = null;
+let connected = true;
 let triggerOutcome: IndexRootProfileTrigger = "started";
 
 function tmp(prefix: string): string {
@@ -58,6 +68,7 @@ beforeEach(() => {
     removedFarms = [];
     gates = [];
     refusal = null;
+    connected = true;
     triggerOutcome = "started";
 });
 
@@ -94,6 +105,7 @@ function optsWith(over: Partial<SourceWorkOpts> = {}): SourceWorkOpts {
             gates.push({ sourceId, byPerson });
             return Promise.resolve(refusal);
         },
+        modelConnectionWorks: () => Promise.resolve(connected),
         removeFarm: (sourceId) => {
             removedFarms.push(sourceId);
             return Promise.resolve();
@@ -140,17 +152,216 @@ function pending(sourceId: string): boolean {
 }
 
 describe("the profile trigger of a source", () => {
-    test("scenario: an open starts no model, and refreshes the facts", async () => {
-        const work = await started();
+    test("scenario: an open starts the profile with no message, after the facts", async () => {
+        const order: string[] = [];
+        const work = createSourceWork(optsWith());
+        await work.start({
+            store,
+            profiles: {
+                ...profiles,
+                refreshIndexRootFacts: (params) => {
+                    order.push("facts");
+                    return profiles.refreshIndexRootFacts(params);
+                },
+                triggerIndexRootProfile: (params) => {
+                    order.push("profile");
+                    return profiles.triggerIndexRootProfile(params);
+                },
+            },
+        });
         const { id } = folderSource();
+
+        (await work.pass(id, "chat_open"))._unsafeUnwrap();
+        expect(timers.map((timer) => timer.ms)).toEqual([500]);
+        await fireTimers();
+
+        expect(order).toEqual(["facts", "profile"]);
+        expect(triggers).toEqual([id]);
+        expect(gates).toEqual([{ sourceId: id, byPerson: false }]);
+        expect(pending(id)).toBe(false);
+    });
+
+    test("scenario: the open of an empty folder starts nothing", async () => {
+        const work = await started();
+        const { id, dir } = folderSource();
+        rmSync(join(dir, "counts.csv"));
 
         (await work.pass(id, "chat_open"))._unsafeUnwrap();
         await fireTimers();
 
-        expect(facts).toEqual([id]);
-        expect(triggers).toEqual([]);
         expect(gates).toEqual([]);
+        expect(triggers).toEqual([]);
+    });
+
+    test("scenario: a later change waits for the next message or the next open", async () => {
+        const work = await started();
+        const { id, projectId, dir } = folderSource();
+        (await work.pass(id, "chat_open"))._unsafeUnwrap();
+        await fireTimers();
+        store.profiles.set(id, "completed");
+        triggers = [];
+
+        const added = join(tmp("inflexa-queue-more-"), "more");
+        mkdirSync(added);
+        writeFileSync(join(added, "meta.csv"), "m");
+        addItems(projectId, [{ id: randomUUIDv7(), path: added, isDir: true }], randomUUIDv7(), new Set())._unsafeUnwrap();
+        (await work.pass(id, "add"))._unsafeUnwrap();
+        await fireTimers();
+        expect(facts).toEqual([id, id]);
+        expect(triggers).toEqual([]);
+
+        (await work.pass(id, "chat_open"))._unsafeUnwrap();
+        await fireTimers();
+        expect(triggers).toEqual([id]);
+
+        writeFileSync(join(dir, "more.csv"), "b");
+        (await work.pass(id, "remove"))._unsafeUnwrap();
+        await fireTimers();
+        expect(triggers).toEqual([id]);
+        work.message(projectId);
+        await fireTimers();
+        expect(triggers).toEqual([id, id]);
+    });
+
+    test("scenario: with no model connection nothing starts, and the profile starts when the connection comes", async () => {
+        const work = await started();
+        const { id } = folderSource();
+        connected = false;
+
+        (await work.pass(id, "chat_open"))._unsafeUnwrap();
+        await fireTimers();
+        expect(triggers).toEqual([]);
         expect(pending(id)).toBe(true);
+        expect(timers.map((timer) => timer.ms)).toEqual([30_000]);
+
+        connected = true;
+        await fireTimers();
+        expect(triggers).toEqual([id]);
+        expect(pending(id)).toBe(false);
+    });
+
+    test("a message during the wait for the connection starts the profile one time", async () => {
+        const work = await started();
+        const { id, projectId } = folderSource();
+        connected = false;
+        (await work.pass(id, "chat_open"))._unsafeUnwrap();
+        await fireTimers();
+
+        connected = true;
+        work.message(projectId);
+        await fireTimers();
+        await fireTimers();
+
+        expect(triggers).toEqual([id]);
+    });
+
+    test("a slow check of the connection holds no pass of the source", async () => {
+        let answer = (_works: boolean): void => {};
+        const work = await started(
+            optsWith({
+                modelConnectionWorks: () =>
+                    new Promise((resolve) => {
+                        answer = resolve;
+                    }),
+            }),
+        );
+        const { id } = folderSource();
+        (await work.pass(id, "chat_open"))._unsafeUnwrap();
+        await fireTimers();
+
+        const later = await Promise.race([work.pass(id, "add"), Promise.sleep(1_000)]);
+        expect(later?.isOk()).toBe(true);
+        expect(work.pending(id)).toBe(true);
+        answer(true);
+        await Promise.sleep(20);
+        expect(triggers).toEqual([id]);
+    });
+
+    test("the delete of a source during the check of its connection starts no profile", async () => {
+        let answer = (_works: boolean): void => {};
+        const work = await started(
+            optsWith({
+                modelConnectionWorks: () =>
+                    new Promise((resolve) => {
+                        answer = resolve;
+                    }),
+            }),
+        );
+        const { id, projectId } = folderSource();
+        (await work.pass(id, "chat_open"))._unsafeUnwrap();
+        await fireTimers();
+        deleteProject(projectId)._unsafeUnwrap();
+        await work.remove(id);
+        answer(false);
+        await Promise.sleep(20);
+
+        expect(timers).toEqual([]);
+        expect(triggers).toEqual([]);
+        expect(work.pending(id)).toBe(false);
+    });
+
+    test("a refresh that waited for the sandbox still runs the profile with no model connection", async () => {
+        const work = await started();
+        const { id } = folderSource();
+        connected = false;
+        refusal = "The sandbox image is not installed.";
+        (await work.pass(id, "refresh"))._unsafeUnwrap();
+        await fireTimers();
+        expect(triggers).toEqual([]);
+
+        refusal = null;
+        await fireTimers();
+        expect(triggers).toEqual([id]);
+        expect(gates.map((gate) => gate.byPerson)).toEqual([true, false]);
+    });
+
+    test("an open that joins the newest of the queued passes starts the profile of what that pass finds", async () => {
+        let release = (): void => {};
+        const held = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        let holds = false;
+        const holding: MemorySourceStore = {
+            ...store,
+            page: (sourceId, after) => (holds ? ResultAsync.fromSafePromise(held).andThen(() => store.page(sourceId, after)) : store.page(sourceId, after)),
+        };
+        const work = createSourceWork(optsWith());
+        const { id, projectId } = folderSource();
+        await work.start({ store: holding, profiles });
+        (await work.pass(id, "chat_open"))._unsafeUnwrap();
+        await fireTimers();
+        store.profiles.set(id, "completed");
+        triggers = [];
+
+        holds = true;
+        const running = work.pass(id, "remove");
+        const unchanged = work.pass(id, "remove");
+        const newest = work.pass(id, "remove");
+        const open = work.pass(id, "chat_open");
+        release();
+        (await running)._unsafeUnwrap();
+        (await unchanged)._unsafeUnwrap();
+        const added = join(tmp("inflexa-queue-more-"), "more");
+        mkdirSync(added);
+        writeFileSync(join(added, "meta.csv"), "m");
+        addItems(projectId, [{ id: randomUUIDv7(), path: added, isDir: true }], randomUUIDv7(), new Set())._unsafeUnwrap();
+        (await newest)._unsafeUnwrap();
+        (await open)._unsafeUnwrap();
+        await fireTimers();
+
+        expect(pending(id)).toBe(false);
+        expect(triggers).toEqual([id]);
+    });
+
+    test("a refresh with no model connection runs the profile, whose failure names the cause", async () => {
+        const work = await started();
+        const { id } = folderSource();
+        connected = false;
+
+        (await work.pass(id, "refresh"))._unsafeUnwrap();
+        await fireTimers();
+
+        expect(triggers).toEqual([id]);
     });
 
     test("scenario: the first message starts the profile after the debounce, and the trigger clears the mark", async () => {
@@ -241,7 +452,7 @@ describe("the profile trigger of a source", () => {
         expect(triggers).toEqual([]);
     });
 
-    test("scenario: a stop between the pass and the trigger waits for the next message", async () => {
+    test("scenario: a stop between the pass and the trigger waits for the next message or open", async () => {
         const before = await started();
         const { id, projectId } = folderSource();
         (await before.pass(id, "add"))._unsafeUnwrap();
@@ -280,7 +491,7 @@ describe("the profile trigger of a source", () => {
     test("scenario: a refresh retries a failed profile, and a chat open does not", async () => {
         const work = await started();
         const { id } = folderSource();
-        (await work.pass(id, "add"))._unsafeUnwrap();
+        (await work.pass(id, "refresh"))._unsafeUnwrap();
         await fireTimers();
         store.profiles.set(id, "failed");
         triggers = [];
@@ -342,6 +553,38 @@ describe("the profile trigger of a source", () => {
         await fireTimers();
 
         expect(pending(id)).toBe(true);
+    });
+});
+
+describe("the model connection of a profile that no person asked for", () => {
+    const request = (status: number | null) => ({ method: "GET" as const, path: "/v1/models", status });
+    const served: ModelConnectionOpts = {
+        mode: () => "direct",
+        listModels: () => Promise.resolve(ok([{ id: "m", efforts: [], releasedAt: null }])),
+        credentialVerdict: () => Promise.resolve(ok({ kind: "unknown" })),
+    };
+    const failing = (error: ListModelsError): Pick<ModelConnectionOpts, "listModels"> => ({ listModels: () => Promise.resolve(err(error)) });
+    const refused = (status: number | null) => failing({ type: "unreachable", detail: "x", request: request(status) });
+    const proxy = { mode: () => "cliproxy" as const };
+
+    test.each<[string, Partial<ModelConnectionOpts>, boolean]>([
+        ["a direct endpoint that lists its models", {}, true],
+        ["a direct endpoint that refuses the key", refused(401), false],
+        ["a direct endpoint that does not answer", refused(null), false],
+        ["a direct endpoint with no key", failing({ type: "key_missing" }), false],
+        ["a direct endpoint with no listing route", refused(404), true],
+        ["a direct endpoint that lists nothing", failing({ type: "no_models", request: request(200) }), true],
+        ["the proxy with a live login", proxy, true],
+        ["the proxy with a dead login that still lists models", { ...proxy, credentialVerdict: () => Promise.resolve(ok({ kind: "login_dead" })) }, false],
+        [
+            "the proxy whose account waits for its limit",
+            { ...proxy, credentialVerdict: () => Promise.resolve(ok({ kind: "rate_limited", retryAt: new Date(0) })) },
+            false,
+        ],
+        ["the proxy with no login", { ...proxy, ...failing({ type: "no_models", request: request(200) }) }, false],
+        ["the proxy whose credential state does not read", { ...proxy, credentialVerdict: () => Promise.resolve(err({ type: "no_key" })) }, true],
+    ])("%s", async (_name, over, works) => {
+        expect(await modelConnectionWorks({ ...served, ...over })).toBe(works);
     });
 });
 
@@ -447,10 +690,27 @@ describe("a download that arrives", () => {
         expect(pending(id)).toBe(true);
     });
 
+    test("an open that takes the queued pass of a download starts the profile", async () => {
+        const work = createSourceWork(optsWith());
+        const { id, projectId, dir } = folderSource();
+        writeFileSync(join(dir, "a.csv"), "gene");
+        // The first pass holds the queue, thus the pass of the download waits when the open comes.
+        const first = work.pass(id, "add");
+        const arrived = work.arrive(id, itemOver(projectId, dir), [{ below: "a.csv", sizeBytes: 4, sha256: sha256("gene") }]);
+        await work.start({ store, profiles });
+        (await arrived)._unsafeUnwrap();
+        const opened = work.pass(id, "chat_open");
+        (await first)._unsafeUnwrap();
+        (await opened)._unsafeUnwrap();
+        await fireTimers();
+
+        expect(triggers).toEqual([id]);
+    });
+
     test("the counts of the source hold the file with no other chat open", async () => {
         const work = await started();
         const { id, projectId, dir } = folderSource();
-        (await work.pass(id, "chat_open"))._unsafeUnwrap();
+        (await work.pass(id, "add"))._unsafeUnwrap();
         const before = filesOf(id);
         writeFileSync(join(dir, "a.csv"), "gene");
 
