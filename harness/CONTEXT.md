@@ -83,16 +83,16 @@ harness. The hard decisions and their reasons are in the OpenSpec specs under
 - **Lease** — How a consumer holds a sandbox (`sandbox/leases.ts`). The consumer
   binds a lease key (a tool gives the id of its workflow), acquires a size, runs
   its execs on the lease, and releases it. One key holds at most one active
-  lease. The lease table `cortex_sandbox_leases` has one row for each generation
-  of a lease: the request, the grant, the current machine, and the release.
-- **Lease workflow** — The one detached DBOS workflow of a generation of a lease,
-  with the id `sandboxlease:{analysisId}:{leaseKey}:{generation}`. The consumer
-  enqueues it through a `DBOSClient`, thus it is not a child of the consumer, and a
-  cancel of the consumer does not stop it. It takes the grant against the one
-  budget, runs the label gate and the spawn, removes the machine of an idle lease,
-  gives a new machine after a death, and removes the machine at the release or at
-  the end of its owner. A refused spawn with the suspend flag pauses it under the
-  work of the consumer.
+  lease. The lease table `cortex_sandbox_leases` has one row for each lease: the
+  request, the grant, and the current machine. Each request makes a new lease.
+- **Lease object** — The durable object `sandboxlease`, which guards the row of a
+  lease. Its id is `{analysisId}:{leaseKey}:{uuid}`. The method `start` runs the label gate
+  and the spawn, `release` removes the machine and the exec records, and `tick`
+  removes the machine of an idle lease. No method lives as long as the lease. The
+  consumer calls the methods through the mailbox, thus they are not children of the
+  consumer, and a cancel of the consumer does not stop them. The consumer waits for
+  the grant against the one budget. A refused spawn with the suspend flag pauses
+  `start` under the work of the consumer, and a release cancels such a `start`.
 - **Replaceable machine** — A machine of a lease holds no state of the work. The
   state is the files, the exec records in the records directory of the lease
   (`.sandbox/exec-records/` under the workspace root, which no workspace tool
@@ -108,11 +108,13 @@ harness. The hard decisions and their reasons are in the OpenSpec specs under
   and it denies each egress. There is no gateway sidecar and no `--internal`
   network.
 - **Sandbox reconciler** — A `@DBOS.scheduled` workflow (`sandbox/reconciler.ts`)
-  that each 5 minutes covers the ends that a lease workflow cannot see. It removes
-  each managed machine whose lease workflow is terminal, marks `released` each
-  lease row whose lease workflow ended, and cancels each lease workflow whose owner
-  ended. A machine whose owner does not resolve goes away only when a liveness
-  probe finds it dead ([sandbox-leases](openspec/specs/sandbox-leases/spec.md)).
+  that each minute compares the machines of the backend with the lease rows. It
+  removes each machine that is not the current one of a granted lease. It releases
+  each lease whose owner ended, and it sends a `tick` to each lease that no exec
+  used for the idle period. It deletes the row of a released lease when the backend
+  has no machine of it. A machine whose lease has no row goes away only when a
+  liveness probe finds it dead
+  ([sandbox-leases](openspec/specs/sandbox-leases/spec.md)).
 - **Workspace** — The analysis file tree and the vector index under one consistent
   path model that each agent shares (refer to **Workspace path model** below). The
   host root of the tree comes from the `resolveWorkspaceRoot(resourceId)` seam of
@@ -472,6 +474,32 @@ one line. The agent describes what a later step or a person will open. A file
 with no note keeps its facts and its own row in the file index. A note on a group
 is one row, thus 40 equal plots give one hit.
 
+### Durable objects
+
+An entity of the harness has one of three shapes
+([durable-objects](openspec/specs/durable-objects/spec.md)):
+
+| Shape | Use it for | Examples |
+| --- | --- | --- |
+| Durable object | An entity whose changes must occur one at a time | A sandbox lease |
+| Workflow | A process with a start and an end | A run, a chat turn, a data profile |
+| SQL table | Data that a query compares, lists, joins, or deletes together | Transcripts, runs, files, the rows of the leases |
+
+DBOS puts no lock on an object. Thus each call goes through the **mailbox** of the
+object (`runtime/mailbox.ts`): a queue with one partition for each object id, which
+runs one method at a time. A lint rule refuses a call around the mailbox. Obey these
+rules:
+
+- An object is the smallest thing whose changes must occur one at a time. An
+  analysis is a namespace of objects, not one object.
+- An object can guard a row in SQL. It never holds a copy of the row.
+- A method is short. A wait for capacity is in the caller. A wait for a person can
+  be in a method only when another caller can end it.
+- A call comes from a step or from outside a workflow. A call from a body would make
+  the method a child of the caller, and a cancel of the caller would stop it.
+- The id of an object starts with the id of its analysis, thus a purge finds its
+  methods by one prefix.
+
 ### Workflow recovery
 
 There is no standing component (the harness-durable-runtime spec). The embedder
@@ -497,7 +525,7 @@ Two distinct lifetimes. Do not conflate them:
 - **Sandbox machine** — the machine of a lease. The sandbox-agent loop issues many
   commands into the *same* machine. Its concerns are machine-level: did it
   **start**, and is it still **alive** (not crashed, not OOMKilled, not
-  node-lost). The lease workflow has the lifecycle (the spawn, the replacement,
+  node-lost). The lease has the lifecycle (the spawn, the replacement,
   and the teardown), and the step agent acquires and releases the lease with
   `acquire_sandbox` and `release_sandbox`.
 
@@ -542,13 +570,13 @@ Other facts:
 - **A cancel reaches the exec step through a status read.** A DBOS step does not
   see a cancel of its workflow. Thus the exec step reads the status of its
   workflow each 10 s, and it throws on `CANCELLED`. The command in the sandbox
-  runs on until the lease ends: the lease workflow finds its owner terminal at
-  its next tick.
-- **The spawn is keyed, and the lease workflow cleans up.** The name of a machine
-  comes from the lease workflow id and the machine generation. Thus a rerun of the
+  runs on until the lease ends: the sweep of the reconciler finds its owner
+  terminal.
+- **The spawn is keyed, and the lease cleans up.** The name of a machine comes
+  from the workflow id of the `start` that spawns it. Thus a rerun of the
   spawn step adopts the existing machine, and it does not leak a second one
   ([harness-sandbox-exec](openspec/specs/harness-sandbox-exec/spec.md)). The
-  lease workflow removes its machine at each normal end, and the **sandbox
+  lease removes its machine at each normal end, and the **sandbox
   reconciler** covers each other end. Refer to its glossary entry above.
 
 ### Stream model
@@ -1069,8 +1097,8 @@ not fail ([work-pause](openspec/specs/work-pause/spec.md)).
   or a data profile in each state. Only a client resumes paused work.
 - A paused step keeps its run `running`, and the other steps go on. Its lease
   stays, and the idle removal takes the machine of a long pause. A refused spawn
-  pauses the lease workflow under the work of the consumer, and the wait of the
+  pauses the start of the machine under the work of the consumer, and the wait of the
   `acquire_sandbox` call writes the pause part to the stream of the step.
-- DBOS runs with patching enabled, thus a host that gives no version keeps one
+- The harness gives DBOS one constant version, thus a host that gives none keeps one
   version across upgrades, and paused work recovers after an upgrade. A change
   of the operations of a workflow body goes behind `DBOS.patch`.

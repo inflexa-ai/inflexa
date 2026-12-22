@@ -1527,7 +1527,7 @@ async function bootHarnessRuntimeOnce(
                 conversation,
                 workflows,
                 // The one backend client of the runtime. The harness builds its sandbox module over it: the leases,
-                // the lease workflow, and the reconciler.
+                // their mailbox, and the reconciler.
                 sandbox: { client: sandboxClient, idlePeriodMs: env.sandboxIdlePeriodMs },
                 resourcePolicy,
                 usageRecorder,

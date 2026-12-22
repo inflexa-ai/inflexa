@@ -45,6 +45,9 @@ export async function makeWorkflowTable(pool: Pool): Promise<void> {
             workflow_uuid TEXT PRIMARY KEY,
             status TEXT,
             name TEXT,
+            object_name TEXT,
+            object_id TEXT,
+            deduplication_id TEXT,
             parent_workflow_id TEXT,
             updated_at BIGINT NOT NULL DEFAULT 0
         )`);

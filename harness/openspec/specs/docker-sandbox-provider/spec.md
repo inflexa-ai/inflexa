@@ -533,7 +533,7 @@ Each container that the Docker backend makes MUST carry the host labels, the har
 - **THEN** the container carries `example.com/tenant=acme` and `cortex/analysis-id=an-1`
 - **AND** `listManagedSandboxes()` returns the container, because it carries `app.kubernetes.io/managed-by=cortex`
 
-#### Scenario: The reconciler removes a machine whose lease workflow ended
+#### Scenario: The reconciler removes a machine whose lease ended
 
 - **GIVEN** a managed sandbox whose `cortex/owner-workflow-id` names a terminal lease workflow
 - **WHEN** the reconciler runs

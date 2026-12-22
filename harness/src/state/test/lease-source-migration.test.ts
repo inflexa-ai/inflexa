@@ -10,7 +10,7 @@ import type { Pool } from "pg";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { initCortexState } from "../init.js";
 import { queryPauses } from "../paused-work.js";
-import { openLeases, readLease, requestLease } from "../sandbox-leases.js";
+import { allLeases, readLease, requestLease } from "../sandbox-leases.js";
 import { forgetMigrationsFrom, renameIndexRootsBack } from "./migration-replay.js";
 
 const MIGRATION_NAME = "20261216120300_give_the_leases_and_the_pauses_a_source";
@@ -81,10 +81,10 @@ describe("the migration of the leases and the pauses to an owner", () => {
 
         await migrate();
 
-        expect((await readLease(pool, "lw-granted"))._unsafeUnwrap()).toMatchObject({ analysisId: "a1", state: "granted", machine: { sandboxId: "sbx-1" } });
-        const open = (await openLeases(pool))._unsafeUnwrap().sort((a, b) => a.leaseWorkflowId.localeCompare(b.leaseWorkflowId));
-        expect(open.map((lease) => [lease.leaseWorkflowId, lease.analysisId, lease.indexRootId])).toEqual([
+        const leases = (await allLeases(pool))._unsafeUnwrap().sort((a, b) => a.leaseId.localeCompare(b.leaseId));
+        expect(leases.map((lease) => [lease.leaseId, lease.analysisId, lease.indexRootId])).toEqual([
             ["lw-granted", "a1", undefined],
+            ["lw-released", "a2", undefined],
             ["lw-requested", "a1", undefined],
         ]);
         expect((await queryPauses(pool))._unsafeUnwrap().map((pause) => [pause.workflowId, pause.analysisId])).toEqual([["wf-1", "a1"]]);
@@ -94,20 +94,15 @@ describe("the migration of the leases and the pauses to an owner", () => {
         for (const name of PAUSE_CHECKS) await pool.query(`ALTER TABLE cortex_paused_work VALIDATE CONSTRAINT ${name}`);
     });
 
-    it("takes a write of the earlier release and a lease of an index root after it, and refuses a row with two owners or an index root row with no root", async () => {
-        await leaseAsAnOldReplica("lw-before", "granted", "a1");
-
+    it("takes a lease of an index root after it, and refuses a row with two owners or an index root row with no root", async () => {
         await migrate();
-        await leaseAsAnOldReplica("lw-after", "requested", "a1");
         await pauseAsAnOldReplica("wf-after", "a1");
 
-        expect((await readLease(pool, "lw-after"))._unsafeUnwrap()).toMatchObject({ analysisId: "a1", state: "requested" });
         expect((await queryPauses(pool, "a1"))._unsafeUnwrap().map((pause) => pause.workflowId)).toEqual(["wf-after"]);
         (
             await requestLease(pool, {
-                leaseWorkflowId: "lw-source",
+                leaseId: "lw-source",
                 leaseKey: "lw-source",
-                generation: 1,
                 indexRootId: "s1",
                 rootPath: "/r/s1/profile",
                 ownerWorkflowId: "w",
@@ -118,12 +113,12 @@ describe("the migration of the leases and the pauses to an owner", () => {
         )._unsafeUnwrap();
         expect((await readLease(pool, "lw-source"))._unsafeUnwrap()).toMatchObject({ indexRootId: "s1", rootPath: "/r/s1/profile" });
         await expect(
-            pool.query(`INSERT INTO cortex_sandbox_leases (lease_workflow_id, lease_key, generation, analysis_id, index_root_id, root_path, owner_workflow_id, work_kind, work_id, requested, state)
-                        VALUES ('lw-x', 'lw-x', 1, 'a1', 's1', '/r/s1/profile', 'w', 'profile', 'p', '{}', 'requested')`),
+            pool.query(`INSERT INTO cortex_sandbox_leases (lease_id, lease_key, analysis_id, index_root_id, root_path, owner_workflow_id, work_kind, work_id, requested, state)
+                        VALUES ('lw-x', 'lw-x', 'a1', 's1', '/r/s1/profile', 'w', 'profile', 'p', '{}', 'requested')`),
         ).rejects.toMatchObject({ constraint: "cortex_sandbox_leases_owner_check" });
         await expect(
-            pool.query(`INSERT INTO cortex_sandbox_leases (lease_workflow_id, lease_key, generation, index_root_id, owner_workflow_id, work_kind, work_id, requested, state)
-                        VALUES ('lw-y', 'lw-y', 1, 's1', 'w', 'profile', 'p', '{}', 'requested')`),
+            pool.query(`INSERT INTO cortex_sandbox_leases (lease_id, lease_key, index_root_id, owner_workflow_id, work_kind, work_id, requested, state)
+                        VALUES ('lw-y', 'lw-y', 's1', 'w', 'profile', 'p', '{}', 'requested')`),
         ).rejects.toMatchObject({ constraint: "cortex_sandbox_leases_root_path_check" });
     });
 
@@ -133,12 +128,12 @@ describe("the migration of the leases and the pauses to an owner", () => {
 
         await migrate();
 
-        expect((await openLeases(pool))._unsafeUnwrap().map((lease) => lease.leaseWorkflowId)).toEqual(["lw-1"]);
+        expect((await allLeases(pool))._unsafeUnwrap().map((lease) => lease.leaseId)).toEqual(["lw-1"]);
         expect(await checksOf("cortex_sandbox_leases")).toEqual(LEASE_CHECKS.map((name) => ({ name, valid: false })));
         const { rows } = await pool.query<{ indexname: string }>(
             "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND indexname ~ '^idx_cortex_(sandbox_leases|paused_work)_(source|index_root)$' ORDER BY indexname",
         );
-        expect(rows.map((row) => row.indexname)).toEqual(["idx_cortex_paused_work_index_root", "idx_cortex_sandbox_leases_index_root"]);
+        expect(rows.map((row) => row.indexname)).toEqual(["idx_cortex_paused_work_index_root"]);
         const columns = await pool.query<{ table_name: string }>(
             "SELECT table_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name IN ('cortex_sandbox_leases', 'cortex_paused_work') AND column_name = 'source_id'",
         );

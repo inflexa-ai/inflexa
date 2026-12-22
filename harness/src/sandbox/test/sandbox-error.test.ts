@@ -142,11 +142,11 @@ describe("sandbox-error", () => {
                 [{ type: "container_create_failed", op: "docker.create", cause: 1 }, "sandbox create failed (docker.create)"],
                 [
                     { type: "name_conflict", op: "docker.create", sandboxId: "s1", owner: "alice", cause: 1 },
-                    "sandbox name collision (docker.create: s1 owned by alice)",
+                    "sandbox name collision (docker.create: s1 belongs to another lease)",
                 ],
                 [
                     { type: "name_conflict", op: "docker.create", sandboxId: "s1", owner: null },
-                    "sandbox name collision (docker.create: s1 owned by <unlabeled>)",
+                    "sandbox name collision (docker.create: s1 belongs to no lease)",
                 ],
                 [{ type: "not_found", op: "docker.inspect", sandboxId: "s1" }, "sandbox not found (docker.inspect: s1)"],
                 [{ type: "not_found", op: "docker.inspect" }, "sandbox not found (docker.inspect)"],

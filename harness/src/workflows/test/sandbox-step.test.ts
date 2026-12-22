@@ -286,6 +286,7 @@ function makeSandboxClient(spawns: Array<{ session: SpawnSession; spec: SandboxS
         isAliveById: () => Promise.resolve({ alive: true, oomKilled: false }),
         teardown: () => Promise.resolve(undefined),
         teardownById: () => Promise.resolve(undefined),
+        waitUntilGone: () => Promise.resolve(undefined),
         listManagedSandboxes: () => Promise.resolve([]),
         toolchainSource: "store",
         resourceLimits: { maxCpu: 4, maxMemoryGb: 16, maxGpuCount: 0 },

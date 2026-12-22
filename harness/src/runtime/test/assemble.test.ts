@@ -1,3 +1,4 @@
+import { takeRegistrations } from "../../__tests__/setup/registrations.js";
 import { testTurnScope, createInMemoryCatalog } from "../../catalog/memory.js";
 import { singleCatalog } from "../../catalog/owner.js";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -150,10 +151,7 @@ describe("the tool output store of the composition", () => {
     }
 
     it("gives the conversation agent and the report agent read_tool_output", async () => {
-        const dbos = await import("@dbos-inc/dbos-sdk");
-        const register = dbos.DBOS.registerWorkflow.bind(dbos.DBOS);
-        // The registry of DBOS is global to the process, and a launched engine refuses a registration.
-        Reflect.set(dbos.DBOS, "registerWorkflow", (workflow: unknown) => workflow);
+        const registrations = takeRegistrations();
         try {
             const runtime = assembleCoreRuntime(coreDeps());
 
@@ -162,16 +160,14 @@ describe("the tool output store of the composition", () => {
                 expect(agent.tools.map((tool) => tool.id)).toContain("read_tool_output");
             }
         } finally {
-            Reflect.set(dbos.DBOS, "registerWorkflow", register);
+            registrations.restore();
         }
     });
 });
 
 describe("the catalogs of the composition", () => {
-    it("reads no catalog and no credential at the assembly, thus a host needs no session at the boot", async () => {
-        const dbos = await import("@dbos-inc/dbos-sdk");
-        const register = dbos.DBOS.registerWorkflow.bind(dbos.DBOS);
-        Reflect.set(dbos.DBOS, "registerWorkflow", (workflow: unknown) => workflow);
+    it("reads no catalog and no credential at the assembly, thus a host needs no session at the boot", () => {
+        const registrations = takeRegistrations();
         try {
             const runtime = assembleCoreRuntime({
                 mcp: { stdio: "allow" },
@@ -187,7 +183,7 @@ describe("the catalogs of the composition", () => {
             });
             expect(runtime.agents.forThread("conversation").isOk()).toBe(true);
         } finally {
-            Reflect.set(dbos.DBOS, "registerWorkflow", register);
+            registrations.restore();
         }
     });
 });
@@ -204,20 +200,13 @@ describe("the chat turns of the composition", () => {
         };
     }
 
-    it("registers the turn workflow and one workflow for each sub-agent kind, and gives the host the turn and pause surfaces", async () => {
-        const dbos = await import("@dbos-inc/dbos-sdk");
-        const register = dbos.DBOS.registerWorkflow.bind(dbos.DBOS);
-        const registered: string[] = [];
-        // The registry of DBOS is global to the process, and a launched engine refuses a registration.
-        Reflect.set(dbos.DBOS, "registerWorkflow", (workflow: unknown, config?: { readonly name?: string }) => {
-            if (config?.name !== undefined) registered.push(config.name);
-            return workflow;
-        });
+    it("registers the turn workflow and one workflow for each sub-agent kind, and gives the host the turn and pause surfaces", () => {
+        const registrations = takeRegistrations();
         try {
             const runtime = assembleCoreRuntime(chatDeps());
 
             for (const name of ["chat-turn", "sub-agent.planner", "sub-agent.analogical-reasoner", "sub-agent.runner", "run-agent-turn"]) {
-                expect(registered).toContain(name);
+                expect(registrations.names).toContain(name);
             }
             // A host open of a run or a step thread gives agent_unresolved: only a wake turn or a call runs those agents.
             expect(runtime.agents.forThread("run").isErr()).toBe(true);
@@ -240,7 +229,7 @@ describe("the chat turns of the composition", () => {
             ]);
             expect(Object.keys(runtime.work).sort()).toEqual(["attention", "hold", "list", "listByAnalyses", "resume", "stop", "threadsWaitingForPerson"]);
         } finally {
-            Reflect.set(dbos.DBOS, "registerWorkflow", register);
+            registrations.restore();
         }
     });
 });
@@ -334,10 +323,7 @@ describe("the approval of the composition", () => {
             sandbox: constructionSandbox(),
             catalogs: singleCatalog(createInMemoryCatalog()),
         };
-        const dbos = await import("@dbos-inc/dbos-sdk");
-        const register = dbos.DBOS.registerWorkflow.bind(dbos.DBOS);
-        // The registry of DBOS is global to the process, and a launched engine refuses a registration.
-        Reflect.set(dbos.DBOS, "registerWorkflow", (workflow: unknown) => workflow);
+        const registrations = takeRegistrations();
         try {
             const runtime = assembleCoreRuntime(deps);
 
@@ -356,7 +342,7 @@ describe("the approval of the composition", () => {
             expect(approval.started).toBe(true);
             expect(launched).toEqual([approval.runId]);
         } finally {
-            Reflect.set(dbos.DBOS, "registerWorkflow", register);
+            registrations.restore();
         }
     });
 });
@@ -368,9 +354,7 @@ describe("the ledger of the session files of the composition", () => {
     it("writes the ledger row of a derived table of the assembled report agent with no host notice, owned by the report thread", async () => {
         const { pool, drop } = await withSchema("assemble-report-ledger");
         const root = await mkdtemp(join(tmpdir(), "assemble-report-ledger-"));
-        const dbos = await import("@dbos-inc/dbos-sdk");
-        const register = dbos.DBOS.registerWorkflow.bind(dbos.DBOS);
-        Reflect.set(dbos.DBOS, "registerWorkflow", (workflow: unknown) => workflow);
+        const registrations = takeRegistrations();
         try {
             const analysisId = "analysis-report-ledger";
             const threadId = "thread-report-ledger";
@@ -403,7 +387,7 @@ describe("the ledger of the session files of the composition", () => {
             );
             expect(rows).toEqual([{ path: `report-sessions/${threadId}/derived/by_group.csv`, role: "step_output", owner_kind: "thread", owner_id: threadId }]);
         } finally {
-            Reflect.set(dbos.DBOS, "registerWorkflow", register);
+            registrations.restore();
             await rm(root, { recursive: true, force: true });
             await drop();
         }
@@ -412,9 +396,7 @@ describe("the ledger of the session files of the composition", () => {
     it("writes the ledger row of a write_file write of the assembled conversation agent, and the host notice gets the file", async () => {
         const { pool, drop } = await withSchema("assemble-session-ledger");
         const root = await mkdtemp(join(tmpdir(), "assemble-ledger-"));
-        const dbos = await import("@dbos-inc/dbos-sdk");
-        const register = dbos.DBOS.registerWorkflow.bind(dbos.DBOS);
-        Reflect.set(dbos.DBOS, "registerWorkflow", (workflow: unknown) => workflow);
+        const registrations = takeRegistrations();
         try {
             const synced: string[] = [];
             const runtime = assembleCoreRuntime({
@@ -449,7 +431,7 @@ describe("the ledger of the session files of the composition", () => {
             );
             expect(indexed.rows).toEqual([{ entry: "notes/summary.md", project_id: "p1", owner_kind: "analysis" }]);
         } finally {
-            Reflect.set(dbos.DBOS, "registerWorkflow", register);
+            registrations.restore();
             await rm(root, { recursive: true, force: true });
             await drop();
         }

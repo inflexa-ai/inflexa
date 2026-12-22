@@ -158,7 +158,7 @@ A lease workflow cannot write to the stream of its consumer. Thus the `acquire` 
 - **WHEN** the user resumes the run
 - **THEN** the row of the step is gone, and the latest `data-pause` part of the step has the state `running`
 
-#### Scenario: A paused lease workflow shows under its step
+#### Scenario: The pause of a lease shows under its step
 
 - **GIVEN** a sandbox step whose lease workflow pauses at the label gate
 - **WHEN** the `acquire` of the step reads the row of the lease workflow

@@ -346,6 +346,7 @@ export function createSandboxClient(config: CreateSandboxClientConfig): SandboxC
         isAliveById: async (sandboxId) => unwrapOrThrow((await ops.isAliveById(sandboxId)).mapErr(failing)),
         teardown,
         teardownById: async (sandboxId) => unwrapOrThrow((await ops.teardownById(sandboxId)).mapErr(failing)),
+        waitUntilGone: async (sandboxId) => unwrapOrThrow((await ops.waitUntilGone(sandboxId)).mapErr(failing)),
         listManagedSandboxes: async () => unwrapOrThrow((await ops.listManagedSandboxes()).mapErr(failing)),
     };
 }

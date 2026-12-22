@@ -31,12 +31,17 @@
 --     starts no such workflow.
 --   - It ends the rows of the work the same as a stop: a running run fails, its running steps end as canceled,
 --     a running analysis profile fails, a turn releases its thread, and the items of a turn go back to the inbox.
+--   - It sets to CANCELLED each PENDING, ENQUEUED, or DELAYED method of the object sandboxlease whose object id is
+--     the id of a lease row of the schema.
 --   - It deletes each row of cortex_paused_work.
---   - It fails each running source profile, and it deletes each lease row of a source. The machine sweep of the
---     earlier release removes the machines of those leases, because their lease workflows are canceled.
+--   - It fails each running source profile.
+--   - It deletes each lease row, and it gives cortex_sandbox_leases the columns that the earlier release writes.
 --   - It deletes the record of each migration of this release and of each later release from cortex_migration.
 --     The tables and the columns of those migrations stay. The earlier release does not read them, and a later
 --     start of this release adds nothing twice.
+--
+-- CAUTION: The earlier release does not remove a live sandbox machine of this release, because no workflow has the
+-- id that is in the label of the machine. Remove those containers or Jobs by hand.
 --
 -- CAUTION: The rollback loses the search index of each analysis whose old search table this release moved. The
 -- workflow file-index-move copies the rows of the table search_<analysisId> into cortex_file_index, deletes the rows
@@ -57,6 +62,16 @@ BEGIN;
 
 SET LOCAL lock_timeout = '5s';
 
+-- The statements below read the lease table with the columns of the earlier release.
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM information_schema.columns
+               WHERE table_schema = current_schema() AND table_name = 'cortex_sandbox_leases' AND column_name = 'lease_id') THEN
+        ALTER TABLE cortex_sandbox_leases RENAME COLUMN lease_id TO lease_workflow_id;
+    END IF;
+END
+$$;
+
 DO $$
 BEGIN
     IF to_regclass('dbos.workflow_status') IS NOT NULL THEN
@@ -69,13 +84,15 @@ BEGIN
                   'executeAnalysis',
                   'file-index-move',
                   'index-root-profile',
+                  'release',
                   'run-agent-turn',
-                  'sandbox-lease',
                   'sandbox-reconciler',
                   'sandbox-step',
+                  'start',
                   'sub-agent.analogical-reasoner',
                   'sub-agent.planner',
-                  'sub-agent.runner'
+                  'sub-agent.runner',
+                  'tick'
               ])
         ), chain AS (
             SELECT workflow_uuid AS running_id, workflow_uuid AS ancestor_id, parent_workflow_id, name AS ancestor_name FROM running
@@ -84,7 +101,7 @@ BEGIN
             FROM chain JOIN dbos.workflow_status parent ON parent.workflow_uuid = chain.parent_workflow_id
         )
         UPDATE dbos.workflow_status AS w
-        SET status = 'CANCELLED', updated_at = (extract(epoch FROM clock_timestamp()) * 1000)::bigint
+        SET status = 'CANCELLED', deduplication_id = NULL, updated_at = (extract(epoch FROM clock_timestamp()) * 1000)::bigint
         WHERE w.workflow_uuid IN (
                 SELECT running_id FROM chain
                 WHERE chain.ancestor_name = ANY (ARRAY['sandbox-reconciler'])
@@ -97,7 +114,9 @@ BEGIN
                    OR chain.ancestor_id IN (SELECT active_turn_id FROM cortex_analysis_threads WHERE active_turn_id IS NOT NULL)
                    OR chain.ancestor_id IN (SELECT turn_id FROM cortex_thread_turns WHERE status = 'open' AND turn_id IS NOT NULL))
            OR (w.name = 'file-index-move' AND (w.status = 'PENDING' OR w.status = 'ENQUEUED' OR w.status = 'DELAYED')
-               AND EXISTS (SELECT FROM cortex_file_index_projects p WHERE starts_with(w.workflow_uuid, 'file-index-move:' || p.analysis_id || ':')));
+               AND EXISTS (SELECT FROM cortex_file_index_projects p WHERE starts_with(w.workflow_uuid, 'file-index-move:' || p.analysis_id || ':')))
+           OR (w.object_name = 'sandboxlease' AND (w.status = 'PENDING' OR w.status = 'ENQUEUED' OR w.status = 'DELAYED')
+               AND EXISTS (SELECT FROM cortex_sandbox_leases l WHERE l.lease_workflow_id = w.object_id));
     END IF;
 END
 $$;
@@ -175,7 +194,22 @@ UPDATE cortex_index_root_profiles
 SET status = 'failed', error = 'The work stopped at an upgrade of the harness.', completed_at = clock_timestamp(), requested = false
 WHERE status = 'running';
 
-DELETE FROM cortex_sandbox_leases WHERE index_root_id IS NOT NULL;
+-- The earlier release reads no lease of this release, and each workflow that held one is canceled.
+DELETE FROM cortex_sandbox_leases;
+
+ALTER TABLE cortex_sandbox_leases
+    DROP CONSTRAINT IF EXISTS cortex_sandbox_leases_state_check,
+    DROP CONSTRAINT IF EXISTS cortex_sandbox_leases_grant_check,
+    DROP CONSTRAINT IF EXISTS cortex_sandbox_leases_machine_check,
+    DROP COLUMN IF EXISTS sandbox_id,
+    ADD COLUMN IF NOT EXISTS generation INTEGER NOT NULL,
+    ADD COLUMN IF NOT EXISTS machine_generation INTEGER NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS release_reason TEXT,
+    ADD COLUMN IF NOT EXISTS granted_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS released_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS exec_salt TEXT NOT NULL DEFAULT gen_random_uuid()::text,
+    ALTER COLUMN last_used_at DROP NOT NULL,
+    ALTER COLUMN last_used_at DROP DEFAULT;
 
 DO $$
 DECLARE

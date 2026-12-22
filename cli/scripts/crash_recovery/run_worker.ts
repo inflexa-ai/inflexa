@@ -112,6 +112,7 @@ function createDeterministicSandbox(analysisRoot: string, analysisId: string, ru
         isAliveById: () => Promise.resolve({ alive: true, oomKilled: false }),
         teardown: () => Promise.resolve(),
         teardownById: () => Promise.resolve(),
+        waitUntilGone: () => Promise.resolve(),
         listManagedSandboxes: () => Promise.resolve([]),
     };
 }

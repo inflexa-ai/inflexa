@@ -15,8 +15,7 @@ import { readIndexRootProfiles } from "../index-root-profiles.js";
 import { initCortexState } from "../init.js";
 import { renameSourcesToIndexRoots } from "../migrations/20261217130000_rename_sources_to_index_roots.js";
 import { queryPausesOfWork } from "../paused-work.js";
-import { readLease } from "../sandbox-leases.js";
-import { forgetMigrationsForReplay, renameIndexRootsBack } from "./migration-replay.js";
+import { forgetMigrationsForReplay, renameIndexRootsBack, restoreTheLeaseColumns } from "./migration-replay.js";
 
 const MIGRATION_NAME = "20261217130000_rename_sources_to_index_roots";
 
@@ -58,6 +57,7 @@ async function runUp(): Promise<void> {
 
 /** Run the migration as a host start runs it: through `initCortexState`, in the migrator transaction. */
 async function migrate(): Promise<void> {
+    await restoreTheLeaseColumns(pool);
     // The migrator refuses a history in which a recorded migration sorts after an unrecorded one, thus each later record goes too.
     await pool.query("DELETE FROM cortex_migration WHERE name >= $1", [MIGRATION_NAME]);
     await initCortexState(pool);
@@ -141,7 +141,8 @@ async function expectTheRowsOfTheIndexRoots(): Promise<void> {
     expect((await readIndexRootFiles(pool, "s1", ["raw/a.csv"]))._unsafeUnwrap()).toEqual([
         { path: "raw/a.csv", versionTag: "v1", sizeBytes: 10, sha256: HASH, stagedAt: "2026-12-16T09:00:00.000Z" },
     ]);
-    expect((await readLease(pool, "lw-1"))._unsafeUnwrap()).toMatchObject({ indexRootId: "s1", rootPath: "/r/s1/profile", workKind: "profile" });
+    const leases = await pool.query("SELECT index_root_id, root_path, work_kind FROM cortex_sandbox_leases WHERE lease_workflow_id = 'lw-1'");
+    expect(leases.rows).toEqual([{ index_root_id: "s1", root_path: "/r/s1/profile", work_kind: "profile" }]);
     expect((await queryPausesOfWork(pool, { indexRootId: "s1" }, "profile-s1"))._unsafeUnwrap()).toEqual([]);
     const searched = (
         await searchFileIndex(pool, { reach: { kind: "index_root", indexRootId: "s1" }, vector: [1, 0, 0], text: "", limit: 10 })
@@ -239,13 +240,14 @@ describe("the rename of the sources to index roots", () => {
     it("keeps each row through its down and a second up", async () => {
         await writeRowsOfTheSources();
         await runUp();
+        const first = await catalog();
 
         await renameIndexRootsBack(pool);
         expect((await pool.query("SELECT source_id FROM cortex_source_files")).rows).toEqual([{ source_id: "s1" }]);
         await runUp();
 
         await expectTheRowsOfTheIndexRoots();
-        expect(await catalog()).toEqual(renamed);
+        expect(await catalog()).toEqual(first);
     });
 });
 

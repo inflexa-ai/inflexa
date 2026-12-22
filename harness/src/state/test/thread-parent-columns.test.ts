@@ -200,6 +200,7 @@ describe("initCortexState and an open transaction on cortex_analysis_threads", (
             "20261222120000_report_view",
             "20261222130000_record_the_downloads",
             "20261222140000_clear_the_old_data_profiles",
+            "20261222150000_guard_the_leases_with_an_object",
         ]);
     }, 20_000);
 });

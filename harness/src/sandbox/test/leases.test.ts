@@ -2,7 +2,7 @@
  * The sandbox module inside DBOS (sandbox-leases spec), over a fake backend client.
  *
  * A test-registered consumer workflow runs one case: it binds a lease and acquires, runs, and releases through it.
- * The lease workflow, the grant, the label gate, the idle removal, and the owner test are the real ones.
+ * The lease object with its mailbox, the grant, the label gate, and the sweep of the reconciler are the real ones.
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
@@ -12,10 +12,11 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
-import { errAsync, okAsync } from "neverthrow";
+import { errAsync, ResultAsync } from "neverthrow";
 import type { Pool, QueryConfig, QueryResultRow } from "pg";
 import { z } from "zod";
 
+import { executionLeft } from "../../__tests__/setup/dbos-crash.js";
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
 import { createCapturingLogger, silentLogger } from "../../__tests__/setup/logger.js";
 import { createWork } from "../../app/work.js";
@@ -25,14 +26,15 @@ import type { SpawnSession } from "../../auth/types.js";
 import type { PausePart } from "../../contracts/chat-parts.js";
 import { dbosClientFor } from "../../execution/dbos-workflow-purger.js";
 import type { Connectable } from "../../lib/db-result.js";
+import { applyWorkflowSchedules } from "../../runtime/dbos.js";
 import type { Querier } from "../../state/db.js";
 import { queryPausesOfWork, type PauseRecord } from "../../state/paused-work.js";
-import { activeLease, openLeases, readLease, type LeaseRecord } from "../../state/sandbox-leases.js";
+import { activeLease, allLeases, readLease, requestLease, type LeaseRecord } from "../../state/sandbox-leases.js";
 import { presentAt } from "../../lib/present.js";
 import { tailWritePrefix } from "../../workspace/paths.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../workspace/project-view.js";
 import type { SandboxClient } from "../client.js";
-import { leaseRecordTail } from "../lease-names.js";
+import { leaseRecordTail, newLeaseId } from "../lease-names.js";
 import { createSandboxLeases, type BoundLease, type LeaseBinding } from "../leases.js";
 import type { ExecRequest, ExecResult, SandboxRef, SandboxSpec } from "../types.js";
 
@@ -58,6 +60,20 @@ const lazyPool: Querier & Connectable = {
 type Backend = {
     readonly spawned: { session: SpawnSession; spec: SandboxSpec; sandboxId: string }[];
     readonly torn: string[];
+    /** The machines that the backend had at each spawn. */
+    readonly standingAtSpawn: string[][];
+    /** The lease of each machine that the backend has, by the name of the machine. */
+    readonly machines: Map<string, string>;
+    /** An operation of the backend that a test stops: it waits, and then it fails as at a crash of the host. */
+    crash: { readonly at: "spawn" | "teardown" | "health"; readonly entered: () => void; readonly left: Promise<void> } | undefined;
+    /** What each spawn waits for, after the backend has its machine. */
+    spawnHeld: { readonly entered: () => void; readonly left: Promise<void> } | undefined;
+    /** The machines that do not go within the limit of the wait. */
+    readonly lingering: Set<string>;
+    /** The teardowns that fail. */
+    failedTeardowns: number;
+    /** The failure of the next spawn. */
+    spawnFailure: ((spec: SandboxSpec) => Error) | undefined;
     readonly refusals: { reason: string; suspend: boolean }[];
     readonly execIds: (string | undefined)[];
     exec: (ref: SandboxRef, request: ExecRequest) => Promise<ExecResult>;
@@ -67,12 +83,40 @@ type Backend = {
 
 const backend: Backend = {
     spawned: [],
+    standingAtSpawn: [],
     torn: [],
+    machines: new Map(),
+    crash: undefined,
+    spawnHeld: undefined,
+    lingering: new Set(),
+    spawnFailure: undefined,
+    failedTeardowns: 0,
     refusals: [],
     execIds: [],
     exec: (_ref, request) => Promise.resolve({ execId: request.command.join(" "), exitCode: 0, stdout: "ok", stderr: "", durationMs: 1, timedOut: false }),
     runningExecs: 1,
 };
+
+async function crashAt(operation: "spawn" | "teardown" | "health"): Promise<void> {
+    const { crash } = backend;
+    if (crash?.at !== operation) return;
+    backend.crash = undefined;
+    crash.entered();
+    await crash.left;
+    throw new Error("the host stopped");
+}
+
+async function teardown(sandboxId: string): Promise<void> {
+    await crashAt("teardown");
+    if (backend.failedTeardowns > 0) {
+        backend.failedTeardowns -= 1;
+        throw new Error("the backend does not answer");
+    }
+    // A teardown of a machine that is gone does nothing.
+    if (backend.machines.delete(sandboxId)) backend.torn.push(sandboxId);
+}
+
+const EXEC_TOKEN = "exec-token-of-the-test";
 
 const client: SandboxClient = {
     toolchainSource: "store",
@@ -80,8 +124,15 @@ const client: SandboxClient = {
     createSandbox: (session, spec, identity) => {
         const refusal = backend.refusals.shift();
         if (refusal !== undefined) return errAsync({ type: "labels_refused", op: "createSandbox", reason: refusal.reason, suspend: refusal.suspend });
+        if (backend.spawnFailure !== undefined) {
+            return errAsync({ type: "container_create_failed", op: "createSandbox", cause: backend.spawnFailure(spec) });
+        }
+        backend.standingAtSpawn.push([...backend.machines.keys()]);
         backend.spawned.push({ session, spec, sandboxId: identity.sandboxId });
-        return okAsync({ sandboxId: identity.sandboxId, host: "127.0.0.1", port: 8765, backend: "docker" });
+        backend.machines.set(identity.sandboxId, spec.leaseId);
+        const ref: SandboxRef = { sandboxId: identity.sandboxId, host: "127.0.0.1", port: 8765, backend: "docker", execToken: EXEC_TOKEN };
+        backend.spawnHeld?.entered();
+        return ResultAsync.fromSafePromise(Promise.all([crashAt("spawn"), backend.spawnHeld?.left])).map(() => ref);
     },
     exec: (ref, request, _emit, _deadline, execId) => {
         backend.execIds.push(execId);
@@ -89,15 +140,10 @@ const client: SandboxClient = {
     },
     isAlive: () => Promise.resolve({ alive: true, oomKilled: false }),
     isAliveById: () => Promise.resolve({ alive: true, oomKilled: false }),
-    teardown: (ref) => {
-        backend.torn.push(ref.sandboxId);
-        return Promise.resolve();
-    },
-    teardownById: (sandboxId) => {
-        backend.torn.push(sandboxId);
-        return Promise.resolve();
-    },
-    listManagedSandboxes: () => Promise.resolve([]),
+    teardown: (ref) => teardown(ref.sandboxId),
+    teardownById: teardown,
+    waitUntilGone: (sandboxId) => (backend.lingering.has(sandboxId) ? Promise.reject(new Error("the machine still ends")) : Promise.resolve()),
+    listManagedSandboxes: () => Promise.resolve([...backend.machines].map(([sandboxId, leaseId]) => ({ sandboxId, leaseId, createdAtMs: Date.now() }))),
 };
 
 /** The records of the module, thus a test reads what an operator sees. */
@@ -114,10 +160,12 @@ const leases = createSandboxLeases({
     resolveProjectView: () => Promise.resolve(projectView),
     runAuthorizer: createLocalRunAuthorizer(),
     idlePeriodMs: 1_000,
-    tickSeconds: 1,
     logger: logs,
     dbosClient: () => dbosClientFor(livePool(), silentLogger),
-    fetch: () => Promise.resolve(Response.json({ status: "ok", runningExecs: backend.runningExecs })),
+    fetch: async () => {
+        await crashAt("health");
+        return Response.json({ status: "ok", runningExecs: backend.runningExecs });
+    },
 });
 
 // ── The consumer ──────────────────────────────────────────────────
@@ -201,33 +249,58 @@ async function leaseOf(caseId: string): Promise<LeaseRecord | undefined> {
     return (await activeLease(livePool(), caseId))._unsafeUnwrap();
 }
 
-async function leaseRow(leaseWorkflowId: string): Promise<LeaseRecord | undefined> {
-    return (await readLease(livePool(), leaseWorkflowId))._unsafeUnwrap();
+async function leaseRow(leaseId: string): Promise<LeaseRecord | undefined> {
+    return (await readLease(livePool(), leaseId))._unsafeUnwrap();
+}
+
+/** Run one sweep now, and not at the next minute. */
+async function sweep(): Promise<void> {
+    await (await DBOS.triggerSchedule("sandbox-reconciler")).getResult();
+}
+
+/** Sweep until the read gives a value. */
+function untilSwept<T>(read: () => Promise<T | undefined>, what: string): Promise<T> {
+    return until(async () => {
+        await sweep();
+        return read();
+    }, what);
+}
+
+/** The methods of a lease in the ledger of the workflows, the oldest first. */
+async function methodsOf(leaseId: string): Promise<{ workflowID: string; workflowName: string; status: string }[]> {
+    return DBOS.listWorkflows({ workflow_id_prefix: `sandboxlease:${leaseId}:` });
+}
+
+/** A gate that a test opens. */
+function gate(): { readonly opened: Promise<void>; readonly open: () => void } {
+    let open = (): void => {};
+    const opened = new Promise<void>((resolve) => {
+        open = resolve;
+    });
+    return { opened, open };
 }
 
 const SMALL = { cpu: 1, memoryGb: 2 };
+const LARGER = { cpu: 2, memoryGb: 2 };
 
-async function openLeasesOf(pool: Querier): Promise<LeaseRecord[]> {
-    return (await openLeases(pool))._unsafeUnwrap();
+/** Write the next request of the key of a lease, as its consumer does. */
+async function requestAgain(lease: LeaseRecord): Promise<void> {
+    if (lease.analysisId === undefined) throw new Error("the lease of an index root has no analysis");
+    const { analysisId, leaseKey, ownerWorkflowId, workKind, workId, requested } = lease;
+    const leaseId = newLeaseId({ analysisId }, leaseKey);
+    (await requestLease(livePool(), { analysisId, leaseId, leaseKey, ownerWorkflowId, workKind, workId, requested }))._unsafeUnwrap();
 }
 
 /** Each lease row of a source, the released ones too. */
-async function readLeasesOfSource(pool: Pool, indexRootId: string): Promise<LeaseRecord[]> {
-    const { rows } = await pool.query<{ lease_workflow_id: string }>("SELECT lease_workflow_id FROM cortex_sandbox_leases WHERE index_root_id = $1", [
-        indexRootId,
-    ]);
-    const leases: LeaseRecord[] = [];
-    for (const row of rows) {
-        const lease = (await readLease(pool, row.lease_workflow_id))._unsafeUnwrap();
-        if (lease !== undefined) leases.push(lease);
-    }
-    return leases;
+async function leasesOfSource(indexRootId: string): Promise<LeaseRecord[]> {
+    return (await allLeases(livePool()))._unsafeUnwrap().filter((lease) => lease.indexRootId === indexRootId);
 }
 
 beforeAll(async () => {
     rig = await setupDbosForTests("sandbox_leases");
     root = await mkdtemp(join(tmpdir(), "harness-leases-"));
     if (!DBOS.isInitialized()) await DBOS.launch();
+    await applyWorkflowSchedules();
 });
 
 afterAll(async () => {
@@ -237,7 +310,14 @@ afterAll(async () => {
 
 beforeEach(() => {
     backend.spawned.length = 0;
+    backend.standingAtSpawn.length = 0;
     backend.torn.length = 0;
+    backend.machines.clear();
+    backend.crash = undefined;
+    backend.spawnHeld = undefined;
+    backend.lingering.clear();
+    backend.spawnFailure = undefined;
+    backend.failedTeardowns = 0;
     backend.refusals.length = 0;
     backend.execIds.length = 0;
     backend.runningExecs = 1;
@@ -269,9 +349,9 @@ describe("a lease", () => {
         expect(backend.execIds).toHaveLength(1);
         expect(z.hash("sha256").safeParse(backend.execIds[0]).success).toBe(true);
         expect(backend.torn).toEqual([presentAt(backend.spawned, 0).sandboxId]);
-        expect(presentAt(backend.spawned, 0).spec.recordTail).toBe(leaseRecordTail(run.caseId));
+        expect(presentAt(backend.spawned, 0).spec.recordTail).toBe(leaseRecordTail(presentAt(backend.spawned, 0).spec.leaseId));
         expect(await leaseOf(run.caseId)).toBeUndefined();
-        const records = tailWritePrefix({ workspaceRoot: join(root, analysisId), tail: leaseRecordTail(run.caseId) });
+        const records = tailWritePrefix({ workspaceRoot: join(root, analysisId), tail: presentAt(backend.spawned, 0).spec.recordTail });
         expect(
             await stat(records).then(
                 () => "present",
@@ -304,11 +384,8 @@ describe("a lease", () => {
             "unused",
             async (lease) => {
                 const granted = await lease.acquire(SMALL);
-                const row = presentAt(
-                    (await openLeasesOf(livePool())).filter((each) => each.indexRootId === indexRootId),
-                    0,
-                );
-                records = tailWritePrefix({ workspaceRoot: indexRootPath, tail: leaseRecordTail(row.leaseKey) });
+                const row = presentAt(await leasesOfSource(indexRootId), 0);
+                records = tailWritePrefix({ workspaceRoot: indexRootPath, tail: leaseRecordTail(row.leaseId) });
                 await mkdir(records, { recursive: true });
                 await lease.release();
                 return { granted, row };
@@ -342,18 +419,17 @@ describe("a lease", () => {
                 () => "absent",
             ),
         ).toBe("present");
-        const [released] = (await readLeasesOfSource(livePool(), indexRootId)).filter((each) => each.state === "released");
-        expect(released?.leaseWorkflowId.startsWith(`sandboxlease-index-root:${indexRootId}:`)).toBe(true);
+        const [ended, ...others] = await leasesOfSource(indexRootId);
+        expect(others).toEqual([]);
+        expect(ended?.state).toBe("released");
+        expect(ended?.leaseId.startsWith(`index-root/${indexRootId}:${run.caseId}:`)).toBe(true);
     }, 60_000);
 
     it("ends the leases of an owner that a host cancels, while the owner still runs", async () => {
-        let resume = (): void => {};
-        const gate = new Promise<void>((resolve) => {
-            resume = resolve;
-        });
+        const { opened, open } = gate();
         const run = start(rig.nextWorkflowId("an-"), async (lease) => {
             await lease.acquire(SMALL);
-            await gate;
+            await opened;
             return "done";
         });
         await until(async () => ((await leaseOf(run.caseId))?.machine === undefined ? undefined : true), "the machine of the lease");
@@ -362,7 +438,7 @@ describe("a lease", () => {
 
         await until(() => Promise.resolve(backend.torn.length === 1 ? true : undefined), "the teardown of the machine");
         expect(await leaseOf(run.caseId)).toBeUndefined();
-        resume();
+        open();
         expect(await run.result).toBe("done");
     }, 60_000);
 
@@ -376,7 +452,7 @@ describe("a lease", () => {
         expect(backend.spawned).toHaveLength(0);
     }, 60_000);
 
-    it("replaces the lease at a different size, with the next generation", async () => {
+    it("replaces the machine at a different size", async () => {
         const run = start(rig.nextWorkflowId("an-"), async (lease) => {
             await lease.acquire(SMALL);
             const larger = await lease.acquire({ cpu: 2, memoryGb: 4 });
@@ -417,7 +493,7 @@ describe("the budget", () => {
         });
         const waiting = await until(async () => leaseOf(waiter.caseId), "the request of the waiter");
         await sleep(1_500);
-        expect((await leaseRow(waiting.leaseWorkflowId))?.state).toBe("requested");
+        expect((await leaseRow(waiting.leaseId))?.state).toBe("requested");
 
         await DBOS.send(holder.caseId, "go", "go");
         expect(await holder.result).toBe("released");
@@ -431,7 +507,7 @@ describe("the label gate", () => {
         return rows.find((row) => row.state === "paused");
     }
 
-    it("pauses the lease workflow under the work of the consumer, mirrors the pause, and a resume of the work spawns", async () => {
+    it("pauses the start of the machine under the work of the consumer, mirrors the pause, and a resume of the work spawns", async () => {
         const analysisId = rig.nextWorkflowId("an-");
         backend.refusals.push({ reason: "account_frozen", suspend: true });
         const run = start(analysisId, async (lease) => {
@@ -440,8 +516,8 @@ describe("the label gate", () => {
             return outcome;
         });
 
-        const pause = await until(() => pauseOf(analysisId), "the pause of the lease workflow");
-        expect(pause.workflowId.startsWith("sandboxlease:")).toBe(true);
+        const pause = await until(() => pauseOf(analysisId), "the pause of the lease");
+        expect(pause.workflowId.startsWith(`sandboxlease:${analysisId}:${run.caseId}:`)).toBe(true);
         expect(pause).toMatchObject({
             workId: RUN_ID,
             workKind: "run",
@@ -479,8 +555,7 @@ describe("the label gate", () => {
 
         expect(await run.result).toEqual({ kind: "refused", reason: "no_quota" });
         expect(backend.spawned).toHaveLength(0);
-        // The lease sends the refusal before it releases its row, thus the release lands after the reply.
-        await until(async () => ((await leaseOf(run.caseId)) === undefined ? true : undefined), "the release of the refused lease");
+        expect(await leaseOf(run.caseId)).toBeUndefined();
         expect(run.parts).toEqual([]);
     }, 60_000);
 
@@ -501,10 +576,7 @@ describe("the label gate", () => {
         expect(outcome).toEqual({ kind: "refused", reason: "account_frozen" });
         expect(backend.spawned).toHaveLength(0);
         expect((await queryPausesOfWork(livePool(), { indexRootId }, run.caseId))._unsafeUnwrap()).toEqual([]);
-        await until(
-            async () => ((await readLeasesOfSource(livePool(), indexRootId)).every((each) => each.state === "released") ? true : undefined),
-            "the release of the lease",
-        );
+        expect((await leasesOfSource(indexRootId)).map((each) => each.state)).toEqual(["released"]);
     }, 60_000);
 });
 
@@ -542,11 +614,11 @@ describe("the machine of a lease", () => {
             {
                 level: "warn",
                 msg: "[sandbox-leases] the machine of a lease was lost during an exec",
-                fields: { sandboxId: presentAt(backend.spawned, 0).sandboxId, machineGeneration: 1, cause: "sandbox-oom-killed" },
+                fields: { sandboxId: presentAt(backend.spawned, 0).sandboxId, cause: "sandbox-oom-killed" },
             },
         ]);
         expect(lost[0]?.fields).toHaveProperty("leaseKey");
-        expect(lost[0]?.fields).toHaveProperty("leaseWorkflowId");
+        expect(lost[0]?.fields).toHaveProperty("leaseId");
         expect(execs).toBe(2);
         expect(backend.spawned).toHaveLength(2);
         expect(backend.torn).toContain(presentAt(backend.spawned, 0).sandboxId);
@@ -606,8 +678,8 @@ describe("the machine of a lease", () => {
             return row?.state === "granted" && row.machine !== undefined ? row : undefined;
         }, "the first machine");
 
-        await until(async () => ((await leaseRow(lease.leaseWorkflowId))?.state === "idle" ? true : undefined), "the idle removal");
-        expect((await leaseRow(lease.leaseWorkflowId))?.machine).toBeUndefined();
+        await untilSwept(async () => ((await leaseRow(lease.leaseId))?.state === "idle" ? true : undefined), "the idle removal");
+        expect((await leaseRow(lease.leaseId))?.machine).toBeUndefined();
         expect(backend.torn).toEqual([presentAt(backend.spawned, 0).sandboxId]);
 
         backend.runningExecs = 1;
@@ -627,7 +699,7 @@ describe("the machine of a lease", () => {
             await lease.release();
             return exec;
         });
-        const idleLease = await until(async () => {
+        const idleLease = await untilSwept(async () => {
             const row = await leaseOf(idle.caseId);
             return row?.state === "idle" ? row : undefined;
         }, "the idle removal of the first lease");
@@ -644,7 +716,7 @@ describe("the machine of a lease", () => {
 
         // The exec of the idle lease waits: the second lease holds the whole budget.
         await DBOS.send(idle.caseId, "go", "go");
-        await until(async () => ((await leaseRow(idleLease.leaseWorkflowId))?.state === "requested" ? true : undefined), "the wake of the idle lease");
+        await until(async () => ((await leaseRow(idleLease.leaseId))?.state === "requested" ? true : undefined), "the wake of the idle lease");
         const third = start(rig.nextWorkflowId("an-"), async (lease) => {
             const outcome = await lease.acquire(SMALL);
             await lease.release();
@@ -652,16 +724,16 @@ describe("the machine of a lease", () => {
         });
         await until(async () => leaseOf(third.caseId), "the request of the third lease");
         await sleep(1_500);
-        expect((await leaseRow(idleLease.leaseWorkflowId))?.state).toBe("requested");
+        expect((await leaseRow(idleLease.leaseId))?.state).toBe("requested");
 
         await DBOS.send(holder.caseId, "go", "go");
         expect(await holder.result).toEqual({ kind: "granted", size: FULL });
         expect(await idle.result).toMatchObject({ exitCode: 0 });
         expect(await third.result).toEqual({ kind: "granted", size: SMALL });
         // The idle lease kept its place at the front: its new machine starts before the machine of the later request.
-        const owners = backend.spawned.map((entry) => entry.spec.ownerWorkflowId);
+        const owners = backend.spawned.map((entry) => entry.spec.leaseId);
         const thirdLease = presentAt(owners, owners.length - 1);
-        expect(owners.lastIndexOf(idleLease.leaseWorkflowId)).toBeLessThan(owners.indexOf(thirdLease));
+        expect(owners.lastIndexOf(idleLease.leaseId)).toBeLessThan(owners.indexOf(thirdLease));
     }, 60_000);
 
     it("moves a lease whose machine died to idle after the idle period, thus a paused step holds no grant", async () => {
@@ -684,7 +756,7 @@ describe("the machine of a lease", () => {
         });
         const lease = await until(async () => leaseOf(run.caseId), "the lease");
 
-        await until(async () => ((await leaseRow(lease.leaseWorkflowId))?.state === "idle" ? true : undefined), "the idle removal of the dead lease");
+        await untilSwept(async () => ((await leaseRow(lease.leaseId))?.state === "idle" ? true : undefined), "the idle removal of the dead lease");
 
         await DBOS.send(run.caseId, "go", "go");
         expect(await run.result).toMatchObject({ syntheticFailure: { reason: "sandbox-dead" } });
@@ -698,23 +770,409 @@ describe("the machine of a lease", () => {
             await lease.release();
             return "released";
         });
-        const lease = await until(async () => {
+        const lease = await untilSwept(async () => {
             const row = await leaseOf(run.caseId);
             return row?.state === "idle" ? row : undefined;
         }, "the idle removal");
 
         await DBOS.send(run.caseId, "go", "go");
         expect(await run.result).toBe("released");
-        expect((await leaseRow(lease.leaseWorkflowId))?.state).toBe("released");
+        expect((await leaseRow(lease.leaseId))?.state).toBe("released");
     }, 60_000);
 
     it("releases the lease of an owner that ended without a release", async () => {
         const run = start(rig.nextWorkflowId("an-"), (lease) => lease.acquire(SMALL));
         await run.result;
-        const lease = await until(async () => leaseOf(run.caseId), "the lease").catch(() => undefined);
+        expect((await leaseOf(run.caseId))?.state).toBe("granted");
+
+        await sweep();
 
         await until(async () => ((await leaseOf(run.caseId)) === undefined ? true : undefined), "the release at the owner end");
-        if (lease !== undefined) expect((await leaseRow(lease.leaseWorkflowId))?.releaseReason).toBe("owner-ended");
         expect(backend.torn).toEqual([presentAt(backend.spawned, 0).sandboxId]);
+    }, 60_000);
+});
+
+describe("the mailbox of a lease", () => {
+    it("starts one machine for concurrent acquires of one key", async () => {
+        const run = start(rig.nextWorkflowId("an-"), (lease) =>
+            DBOS.runStep(async () => {
+                await Promise.all([lease.acquire(SMALL), lease.acquire(SMALL), lease.acquire(SMALL)]);
+                const spawnedOnce = backend.spawned.length;
+                await Promise.all([lease.release(), lease.release()]);
+                return spawnedOnce;
+            }),
+        );
+
+        expect(await run.result).toBe(1);
+        expect(backend.machines.size).toBe(0);
+        const rows = (await allLeases(livePool()))._unsafeUnwrap().filter((lease) => lease.leaseKey === run.caseId);
+        expect(rows).toHaveLength(1);
+    }, 60_000);
+
+    it("leaves no machine after concurrent acquires and releases of one key and a last release", async () => {
+        let failed = 0;
+        const run = start(rig.nextWorkflowId("an-"), (lease) =>
+            DBOS.runStep(async () => {
+                const outcomes = await Promise.all([lease.acquire(SMALL), lease.release(), lease.acquire(SMALL), lease.release(), lease.acquire(SMALL)]);
+                await lease.release();
+                failed = outcomes.filter((outcome) => outcome?.kind === "failed").length;
+            }),
+        );
+
+        await run.result;
+        expect(failed).toBe(0);
+        expect(await leaseOf(run.caseId)).toBeUndefined();
+        expect(backend.machines.size).toBe(0);
+    }, 60_000);
+
+    it("releases a lease that waits for capacity, and the release does not wait", async () => {
+        const holder = start(rig.nextWorkflowId("an-"), async (lease) => {
+            await lease.acquire({ cpu: 4, memoryGb: 8 });
+            await DBOS.recv<string>("go", 60);
+            await lease.release();
+        });
+        await until(async () => ((await leaseOf(holder.caseId))?.state === "granted" ? true : undefined), "the grant of the holder");
+        const waiter = start(rig.nextWorkflowId("an-"), (lease) => lease.acquire(SMALL));
+        await until(async () => leaseOf(waiter.caseId), "the request of the waiter");
+
+        await leases.release(waiter.caseId);
+
+        expect(await waiter.result).toEqual({ kind: "refused", reason: "released" });
+        expect((await leaseOf(holder.caseId))?.state).toBe("granted");
+        await DBOS.send(holder.caseId, "go", "go");
+        await holder.result;
+    }, 60_000);
+
+    it("ends a pause at the label gate with a release, and no row of the pause stays", async () => {
+        const analysisId = rig.nextWorkflowId("an-");
+        backend.refusals.push({ reason: "account_frozen", suspend: true });
+        const run = start(analysisId, (lease) => lease.acquire(SMALL));
+        const pauses = async (): Promise<PauseRecord[]> => (await queryPausesOfWork(livePool(), { analysisId }, RUN_ID))._unsafeUnwrap();
+        await until(async () => ((await pauses()).length === 1 ? true : undefined), "the pause of the lease");
+
+        await leases.releaseOwnedBy([run.caseId]);
+
+        expect(await run.result).toEqual({ kind: "refused", reason: "released" });
+        await until(async () => ((await leaseOf(run.caseId)) === undefined ? true : undefined), "the release of the lease");
+        expect(await pauses()).toEqual([]);
+        expect(backend.spawned).toHaveLength(0);
+    }, 60_000);
+
+    it("ends the paused starts of two owners with one call", async () => {
+        const analysisId = rig.nextWorkflowId("an-");
+        backend.refusals.push({ reason: "account_frozen", suspend: true }, { reason: "account_frozen", suspend: true });
+        const runs = [start(analysisId, (lease) => lease.acquire(SMALL)), start(analysisId, (lease) => lease.acquire(SMALL))];
+        const pauses = async (): Promise<PauseRecord[]> => (await queryPausesOfWork(livePool(), { analysisId }, RUN_ID))._unsafeUnwrap();
+        await until(async () => ((await pauses()).length === 2 ? true : undefined), "the pauses of the leases");
+
+        await leases.releaseOwnedBy(runs.map((run) => run.caseId));
+
+        const refused = { kind: "refused", reason: "released" };
+        expect(await Promise.all(runs.map((run) => run.result))).toEqual([refused, refused]);
+        expect(await pauses()).toEqual([]);
+    }, 60_000);
+
+    it("ends a start that waits at the label gate when a cancel already deleted the row of its pause", async () => {
+        const analysisId = rig.nextWorkflowId("an-");
+        backend.refusals.push({ reason: "account_frozen", suspend: true });
+        const run = start(analysisId, (lease) => lease.acquire(SMALL));
+        const pauses = async (): Promise<PauseRecord[]> => (await queryPausesOfWork(livePool(), { analysisId }, RUN_ID))._unsafeUnwrap();
+        await until(async () => ((await pauses()).length === 1 ? true : undefined), "the pause of the lease");
+        await livePool().query("DELETE FROM cortex_paused_work WHERE analysis_id = $1", [analysisId]);
+
+        await leases.releaseOwnedBy([run.caseId]);
+
+        await until(async () => ((await leaseOf(run.caseId)) === undefined ? true : undefined), "the release of the lease", 8_000);
+        expect(await run.result).toEqual({ kind: "refused", reason: "released" });
+    }, 60_000);
+
+    it("refuses an acquire whose lease a purge released during the spawn, and the new machine goes", async () => {
+        const analysisId = rig.nextWorkflowId("an-");
+        const entered = gate();
+        const left = gate();
+        backend.spawnHeld = { entered: entered.open, left: left.opened };
+        const run = start(analysisId, (lease) => lease.acquire(SMALL));
+        await entered.opened;
+        await livePool().query("UPDATE cortex_sandbox_leases SET state = 'released', machine = NULL WHERE analysis_id = $1", [analysisId]);
+        left.open();
+
+        expect(await run.result).toEqual({ kind: "refused", reason: "released" });
+        expect(backend.machines.size).toBe(0);
+    }, 60_000);
+
+    it("removes the machine of an earlier request before the next one starts, when its first teardown failed", async () => {
+        const run = start(rig.nextWorkflowId("an-"), async (lease) => {
+            await lease.acquire(SMALL);
+            backend.failedTeardowns = 1;
+            return lease.acquire(LARGER);
+        });
+
+        expect(await run.result).toEqual({ kind: "granted", size: LARGER });
+        expect(backend.standingAtSpawn).toEqual([[], []]);
+        expect([...backend.machines.keys()]).toEqual([presentAt(backend.spawned, 1).sandboxId]);
+        await leases.release(run.caseId);
+    }, 60_000);
+
+    it("fails an acquire while the machine of an earlier request cannot be removed, and starts no second machine", async () => {
+        const run = start(rig.nextWorkflowId("an-"), async (lease) => {
+            await lease.acquire(SMALL);
+            backend.failedTeardowns = 2;
+            return lease.acquire(LARGER);
+        });
+
+        const outcome = await run.result;
+
+        const { sandboxId } = presentAt(backend.spawned, 0);
+        expect(outcome).toEqual({
+            kind: "failed",
+            detail: `the earlier sandbox ${sandboxId} could not be removed, and two sandboxes must not share the same files`,
+        });
+        expect(backend.spawned).toHaveLength(1);
+        expect([...backend.machines.keys()]).toEqual([sandboxId]);
+        expect(await leaseOf(run.caseId)).toBeUndefined();
+    }, 60_000);
+
+    it("fails an acquire while the machine of an earlier request still ends, and starts no second machine", async () => {
+        const run = start(rig.nextWorkflowId("an-"), async (lease) => {
+            await lease.acquire(SMALL);
+            backend.lingering.add(presentAt(backend.spawned, 0).sandboxId);
+            return lease.acquire(LARGER);
+        });
+
+        const outcome = z.object({ kind: z.literal("failed"), detail: z.string() }).parse(await run.result);
+        expect(outcome.detail).toContain(presentAt(backend.spawned, 0).sandboxId);
+        expect(backend.spawned).toHaveLength(1);
+    }, 60_000);
+
+    it("gives no lease id in the detail of a failed acquire, because an agent reads it", async () => {
+        const run = start(rig.nextWorkflowId("an-"), (lease) => {
+            backend.spawnFailure = (spec) => new Error(`the engine refused ${spec.leaseId} twice: ${spec.leaseId}`);
+            return lease.acquire(SMALL);
+        });
+
+        const outcome = z.object({ kind: z.literal("failed"), detail: z.string() }).parse(await run.result);
+
+        const [method] = await methodsOf(`${presentAt([...cases.values()].slice(-1), 0).analysisId}:${run.caseId}`);
+        const secret = method?.workflowID.split(":")[3] ?? "";
+        expect(z.uuid().safeParse(secret).success).toBe(true);
+        expect(outcome.detail).toContain("the engine refused");
+        expect(outcome.detail).not.toContain(secret);
+    }, 60_000);
+
+    it("does not change the next request when a spawn that a cancel left behind ends late", async () => {
+        const analysisId = rig.nextWorkflowId("an-");
+        const entered = gate();
+        const left = gate();
+        backend.spawnHeld = { entered: entered.open, left: left.opened };
+        const done = gate();
+        const run = start(analysisId, async (lease) => {
+            const outcomes = [await lease.acquire(SMALL), await lease.acquire(LARGER)];
+            await done.opened;
+            return outcomes;
+        });
+        await entered.opened;
+        backend.spawnHeld = undefined;
+        const first = presentAt(await methodsOf(`${analysisId}:${run.caseId}`), 0).workflowID;
+        await leases.release(run.caseId);
+        const next = await until(async () => {
+            const lease = await leaseOf(run.caseId);
+            return lease?.machine === undefined ? undefined : lease;
+        }, "the machine of the next request");
+        expect(backend.machines.size).toBe(1);
+
+        backend.machines.set(presentAt(backend.spawned, 0).sandboxId, presentAt(backend.spawned, 0).spec.leaseId);
+        left.open();
+        await executionLeft(first, 15_000);
+
+        expect(await leaseOf(run.caseId)).toEqual(next);
+        expect([...backend.machines.keys()]).toEqual([next.sandboxId ?? ""]);
+        done.open();
+        expect(await run.result).toEqual([
+            { kind: "refused", reason: "released" },
+            { kind: "granted", size: LARGER },
+        ]);
+        await leases.release(run.caseId);
+    }, 60_000);
+
+    it("gives no_lease to an exec while the next request of the key has no machine", async () => {
+        const run = start(rig.nextWorkflowId("an-"), async (lease) => {
+            await lease.acquire(SMALL);
+            const ended = presentAt(
+                [await leaseOf(DBOS.workflowID ?? "")].flatMap((row) => row ?? []),
+                0,
+            );
+            await lease.release();
+            await requestAgain(ended);
+            const result = await lease.exec({ command: ["ls"], cwd: "/" }, () => Promise.resolve());
+            return result.isErr() ? result.error : "ran";
+        });
+
+        expect(await run.result).toEqual({ kind: "no_lease" });
+        await leases.release(run.caseId);
+    }, 60_000);
+
+    it("keeps each change of the lease when a host cancels the consumer with its children", async () => {
+        const analysisId = rig.nextWorkflowId("an-");
+        const { opened, open } = gate();
+        const run = start(analysisId, async (lease) => {
+            await lease.acquire(SMALL);
+            await opened;
+        });
+        run.result.catch(() => {});
+        await until(async () => ((await leaseOf(run.caseId))?.machine === undefined ? undefined : true), "the machine of the lease");
+
+        await DBOS.cancelWorkflow(run.caseId, { cancelChildren: true });
+        await leases.releaseOwnedBy([run.caseId]);
+        open();
+
+        await until(async () => ((await leaseOf(run.caseId)) === undefined ? true : undefined), "the release of the lease");
+        expect((await methodsOf(`${analysisId}:${run.caseId}`)).map((method) => [method.workflowName, method.status]).sort()).toEqual([
+            ["release", "SUCCESS"],
+            ["start", "SUCCESS"],
+        ]);
+    }, 60_000);
+
+    it("writes nothing to the ledger for a quiet lease, and no exec token at all", async () => {
+        const analysisId = rig.nextWorkflowId("an-");
+        const run = start(analysisId, async (lease) => {
+            await lease.acquire(SMALL);
+            await DBOS.recv<string>("go", 60);
+            await lease.release();
+        });
+        const lease = await until(async () => ((await leaseOf(run.caseId))?.machine === undefined ? undefined : leaseOf(run.caseId)), "the machine");
+        await livePool().query("UPDATE cortex_sandbox_leases SET last_used_at = now() + interval '1 hour' WHERE lease_id = $1", [lease.leaseId]);
+
+        await sweep();
+        await sweep();
+
+        expect((await methodsOf(lease.leaseId)).map((method) => method.workflowName)).toEqual(["start"]);
+        await DBOS.send(run.caseId, "go", "go");
+        await run.result;
+        const methods = await methodsOf(lease.leaseId);
+        const steps = await Promise.all([...methods.map((method) => method.workflowID), run.caseId].map((id) => DBOS.listWorkflowSteps(id)));
+        expect(JSON.stringify([methods, steps])).not.toContain(EXEC_TOKEN);
+    }, 60_000);
+});
+
+describe("a crash in a method", () => {
+    /** Stop the host in an operation of the backend, and recover the method that ran it. */
+    async function crashIn(
+        at: "spawn" | "teardown" | "health",
+        method: string,
+        leaseIdOfCase: string,
+        trigger: () => Promise<unknown>,
+        beforeRecovery: () => Promise<unknown> = () => Promise.resolve(),
+    ): Promise<void> {
+        const entered = gate();
+        const left = gate();
+        backend.crash = { at, entered: entered.open, left: left.opened };
+        await trigger();
+        await entered.opened;
+        const running = presentAt(
+            (await methodsOf(leaseIdOfCase)).filter((each) => each.workflowName === method && each.status === "PENDING"),
+            0,
+        );
+        await DBOS.cancelWorkflow(running.workflowID);
+        left.open();
+        await executionLeft(running.workflowID, 15_000);
+        await beforeRecovery();
+        await (await DBOS.resumeWorkflow(running.workflowID)).getResult();
+    }
+
+    it("continues a start with the machine that the row named before the spawn", async () => {
+        const analysisId = rig.nextWorkflowId("an-");
+        const done = gate();
+        const run = start(analysisId, async (lease) => {
+            await lease.acquire(SMALL);
+            await done.opened;
+        });
+        const { caseId } = run;
+
+        await crashIn("spawn", "start", `${analysisId}:${caseId}`, () => Promise.resolve());
+
+        expect(backend.spawned.map((each) => each.sandboxId)).toEqual([presentAt(backend.spawned, 0).sandboxId, presentAt(backend.spawned, 0).sandboxId]);
+        expect((await leaseOf(caseId))?.machine?.sandboxId).toBe(presentAt(backend.spawned, 0).sandboxId);
+        done.open();
+        await run.result;
+        await leases.release(caseId);
+        expect(backend.machines.size).toBe(0);
+    }, 60_000);
+
+    it("continues a release, and the machine goes", async () => {
+        const analysisId = rig.nextWorkflowId("an-");
+        const run = start(analysisId, (lease) => lease.acquire(SMALL));
+        await run.result;
+
+        await crashIn("teardown", "release", `${analysisId}:${run.caseId}`, () => leases.releaseOwnedBy([run.caseId]));
+
+        expect(await leaseOf(run.caseId)).toBeUndefined();
+        expect(backend.machines.size).toBe(0);
+    }, 60_000);
+
+    it("continues a release, and does not end the lease that the consumer requested in the meantime", async () => {
+        const analysisId = rig.nextWorkflowId("an-");
+        const run = start(analysisId, (lease) => lease.acquire(SMALL));
+        await run.result;
+        const ended = presentAt(
+            [await leaseOf(run.caseId)].flatMap((lease) => lease ?? []),
+            0,
+        );
+
+        await crashIn(
+            "teardown",
+            "release",
+            ended.leaseId,
+            () => leases.releaseOwnedBy([run.caseId]),
+            () => requestAgain(ended),
+        );
+
+        expect((await leaseOf(run.caseId))?.state).toBe("requested");
+        expect(backend.machines.size).toBe(0);
+        await leases.release(run.caseId);
+    }, 60_000);
+
+    it("continues a tick, and the idle machine goes", async () => {
+        backend.runningExecs = 0;
+        const analysisId = rig.nextWorkflowId("an-");
+        const run = start(analysisId, async (lease) => {
+            await lease.acquire(SMALL);
+            await DBOS.recv<string>("go", 60);
+            await lease.release();
+        });
+        await until(async () => ((await leaseOf(run.caseId))?.machine === undefined ? undefined : true), "the machine of the lease");
+        await sleep(1_100);
+
+        await crashIn("health", "tick", `${analysisId}:${run.caseId}`, sweep);
+
+        expect((await leaseOf(run.caseId))?.state).toBe("idle");
+        expect(backend.machines.size).toBe(0);
+        await DBOS.send(run.caseId, "go", "go");
+        await run.result;
+    }, 60_000);
+});
+
+describe("the answer whether a sandbox still lives", () => {
+    it("is true for a machine that runs and for one whose teardown failed, and false after the sweep removed it", async () => {
+        const analysisId = rig.nextWorkflowId("an-");
+        const run = start(analysisId, (lease) => lease.acquire(SMALL));
+        await run.result;
+        expect(await leases.hasLiveSandbox({ analysisId })).toBe(true);
+        expect(await leases.hasLiveSandbox({ analysisId, leaseKey: run.caseId })).toBe(true);
+        expect(await leases.hasLiveSandbox({ analysisId, leaseKey: "another-step" })).toBe(false);
+        expect(await leases.hasLiveSandbox({ analysisId: "another-analysis" })).toBe(false);
+
+        backend.failedTeardowns = 1;
+        await leases.release(run.caseId);
+        expect(await leaseOf(run.caseId)).toBeUndefined();
+        expect(await leases.hasLiveSandbox({ analysisId })).toBe(true);
+        await livePool().query("DELETE FROM cortex_sandbox_leases WHERE analysis_id = $1", [analysisId]);
+        expect(await leases.hasLiveSandbox({ analysisId })).toBe(true);
+        expect(await leases.hasLiveSandbox({ analysisId, leaseKey: run.caseId })).toBe(true);
+        expect(await leases.hasLiveSandbox({ analysisId, leaseKey: "another-step" })).toBe(false);
+        backend.machines.clear();
+
+        await sweep();
+        expect(await leases.hasLiveSandbox({ analysisId })).toBe(false);
+        expect(backend.machines.size).toBe(0);
     }, 60_000);
 });

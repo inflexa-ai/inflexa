@@ -1,6 +1,6 @@
 /**
- * The rows of `cortex_sandbox_leases`: one row for each generation of a sandbox lease and its lease workflow. The
- * sandbox module writes them, and the reconciler and the purge read them.
+ * The rows of `cortex_sandbox_leases`: one row for each request of a lease. The sandbox module and the purge write
+ * them, and the reconciler reads them. A released row never starts again.
  *
  * The grant is the one place that compares a request against the budget. It runs under one transaction-scoped
  * advisory lock, thus two grants never read the same free capacity.
@@ -30,29 +30,29 @@ export type LeaseOwner =
     | { readonly analysisId: string; readonly indexRootId?: undefined; readonly rootPath?: undefined }
     | { readonly indexRootId: string; readonly rootPath: string; readonly analysisId?: undefined };
 
-/** One generation of a lease, as its row records it. */
+/** A lease, as its row records it. */
 export type LeaseRecord = LeaseOwner & {
-    readonly leaseWorkflowId: string;
+    /**
+     * `{owner}:{leaseKey}:{uuid}`, which the caller makes. The last part is random and no machine receives the id, thus
+     * a command cannot derive a later exec id.
+     */
+    readonly leaseId: string;
     readonly leaseKey: string;
-    readonly generation: number;
     readonly ownerWorkflowId: string;
     readonly workKind: WorkKind;
     readonly workId: string;
     readonly requested: ResourceSpec;
     readonly granted?: ResourceSpec;
     readonly state: LeaseState;
-    readonly releaseReason?: string;
+    /** The name of the current or the last machine. It is in the row before the spawn, thus it can name a machine that does not exist. */
+    readonly sandboxId?: string;
     readonly machine?: PersistedSandboxRef;
-    readonly machineGeneration: number;
-    /** The random value of the exec ids of the lease. No machine receives it, thus a command cannot derive a later exec id. */
-    readonly execSalt: string;
 };
 
 /** What a request writes. The row starts in `requested`, and the time of the insert orders the queue. */
 export type LeaseRequest = LeaseOwner & {
-    readonly leaseWorkflowId: string;
+    readonly leaseId: string;
     readonly leaseKey: string;
-    readonly generation: number;
     readonly ownerWorkflowId: string;
     readonly workKind: WorkKind;
     readonly workId: string;
@@ -60,9 +60,8 @@ export type LeaseRequest = LeaseOwner & {
 };
 
 const LeaseRowSchema = z.object({
-    lease_workflow_id: z.string(),
+    lease_id: z.string(),
     lease_key: z.string(),
-    generation: z.number(),
     analysis_id: z.string().nullable(),
     index_root_id: z.string().nullable(),
     root_path: z.string().nullable(),
@@ -72,14 +71,12 @@ const LeaseRowSchema = z.object({
     requested: ResourceSpecSchema,
     granted: ResourceSpecSchema.nullable(),
     state: z.enum(["requested", "granted", "idle", "released"]),
-    release_reason: z.string().nullable(),
+    sandbox_id: z.string().nullable(),
     machine: PersistedSandboxRefSchema.nullable(),
-    machine_generation: z.number(),
-    exec_salt: z.string(),
 });
 
 const COLUMNS =
-    "lease_workflow_id, lease_key, generation, analysis_id, index_root_id, root_path, owner_workflow_id, work_kind, work_id, requested, granted, state, release_reason, machine, machine_generation, exec_salt";
+    "lease_id, lease_key, analysis_id, index_root_id, root_path, owner_workflow_id, work_kind, work_id, requested, granted, state, sandbox_id, machine";
 
 /** The one key of the advisory lock of the grant. Any constant works; it only has to be the same for each grant. */
 const GRANT_LOCK_KEY = 74_210_031;
@@ -88,44 +85,40 @@ const GRANT_LOCK_KEY = 74_210_031;
 function ownerOf(row: z.infer<typeof LeaseRowSchema>): LeaseOwner {
     if (row.analysis_id !== null) return { analysisId: row.analysis_id };
     if (row.index_root_id !== null && row.root_path !== null) return { indexRootId: row.index_root_id, rootPath: row.root_path };
-    throw new Error(`the lease ${row.lease_workflow_id} names no analysis and no index root with its root`);
+    throw new Error(`the lease ${row.lease_id} names no analysis and no index root with its root`);
 }
 
 function recordOf(row: unknown): LeaseRecord {
     const parsed = LeaseRowSchema.parse(row);
     return {
         ...ownerOf(parsed),
-        leaseWorkflowId: parsed.lease_workflow_id,
+        leaseId: parsed.lease_id,
         leaseKey: parsed.lease_key,
-        generation: parsed.generation,
         ownerWorkflowId: parsed.owner_workflow_id,
         workKind: parsed.work_kind,
         workId: parsed.work_id,
         requested: parsed.requested,
         granted: parsed.granted ?? undefined,
         state: parsed.state,
-        releaseReason: parsed.release_reason ?? undefined,
+        sandboxId: parsed.sandbox_id ?? undefined,
         machine: parsed.machine ?? undefined,
-        machineGeneration: parsed.machine_generation,
-        execSalt: parsed.exec_salt,
     };
 }
 
 /**
- * Write the request of a new generation. A key that holds a lease that is not released keeps it: the insert does
- * nothing, and the caller reads the active lease again.
+ * Write the request of a lease as a new row. A key that holds a lease takes no second one: the insert then writes
+ * nothing, and the caller reads the active lease.
  */
 export function requestLease(pool: Querier, request: LeaseRequest): ResultAsync<void, DbError> {
     return tryMutation("sandboxLeases.request", async () => {
         await pool.query({
             text: `INSERT INTO cortex_sandbox_leases
-                (lease_workflow_id, lease_key, generation, analysis_id, index_root_id, root_path, owner_workflow_id, work_kind, work_id, requested, state)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, 'requested')
-                ON CONFLICT DO NOTHING`,
+                (lease_id, lease_key, analysis_id, index_root_id, root_path, owner_workflow_id, work_kind, work_id, requested, state)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, 'requested')
+                ON CONFLICT (lease_key) WHERE state <> 'released' DO NOTHING`,
             values: [
-                request.leaseWorkflowId,
+                request.leaseId,
                 request.leaseKey,
-                request.generation,
                 request.analysisId ?? null,
                 request.indexRootId ?? null,
                 request.rootPath ?? null,
@@ -149,24 +142,13 @@ export function activeLease(pool: Querier, leaseKey: string): ResultAsync<LeaseR
     });
 }
 
-export function readLease(pool: Querier, leaseWorkflowId: string): ResultAsync<LeaseRecord | undefined, DbError> {
+export function readLease(pool: Querier, leaseId: string): ResultAsync<LeaseRecord | undefined, DbError> {
     return tryQuery("sandboxLeases.read", async () => {
         const { rows } = await pool.query({
-            text: `SELECT ${COLUMNS} FROM cortex_sandbox_leases WHERE lease_workflow_id = $1`,
-            values: [leaseWorkflowId],
+            text: `SELECT ${COLUMNS} FROM cortex_sandbox_leases WHERE lease_id = $1`,
+            values: [leaseId],
         });
         return rows.length === 0 ? undefined : recordOf(rows[0]);
-    });
-}
-
-/** The highest generation of the key, or 0 for a key with no lease. */
-export function latestGeneration(pool: Querier, leaseKey: string): ResultAsync<number, DbError> {
-    return tryQuery("sandboxLeases.latestGeneration", async () => {
-        const { rows } = await pool.query<{ generation: number | null }>({
-            text: `SELECT max(generation) AS generation FROM cortex_sandbox_leases WHERE lease_key = $1`,
-            values: [leaseKey],
-        });
-        return rows[0]?.generation ?? 0;
     });
 }
 
@@ -176,10 +158,11 @@ function fits(budget: MachineBudget, held: { cpu: number; memoryGb: number }, re
     return held.cpu + request.cpu <= budget.cpu && held.memoryGb + request.memoryGb <= budget.memoryGb;
 }
 
-function grantIn(client: TransactionQuerier, leaseWorkflowId: string, budget: MachineBudget | undefined): ResultAsync<GrantOutcome, DbError> {
+function grantIn(client: TransactionQuerier, leaseId: string, budget: MachineBudget | undefined): ResultAsync<GrantOutcome, DbError> {
     return tryMutation("sandboxLeases.grant", async (): Promise<GrantOutcome> => {
         await client.query({ text: "SELECT pg_advisory_xact_lock($1)", values: [GRANT_LOCK_KEY] });
-        const own = await client.query({ text: `SELECT ${COLUMNS} FROM cortex_sandbox_leases WHERE lease_workflow_id = $1`, values: [leaseWorkflowId] });
+        // A release takes no advisory lock. The row lock keeps a release from landing between this read and the grant.
+        const own = await client.query({ text: `SELECT ${COLUMNS} FROM cortex_sandbox_leases WHERE lease_id = $1 FOR UPDATE`, values: [leaseId] });
         const lease = own.rows.length === 0 ? undefined : recordOf(own.rows[0]);
         if (lease === undefined || lease.state === "released") return { kind: "released" };
         if (lease.state === "granted") return { kind: "granted", size: lease.granted ?? lease.requested };
@@ -187,10 +170,10 @@ function grantIn(client: TransactionQuerier, leaseWorkflowId: string, budget: Ma
         if (lease.state === "idle") return { kind: "waiting" };
         if (budget !== undefined) {
             // The strict order of the requests: only the oldest waiting request can take a grant.
-            const head = await client.query<{ lease_workflow_id: string }>(
-                `SELECT lease_workflow_id FROM cortex_sandbox_leases WHERE state = 'requested' ORDER BY requested_at, lease_workflow_id LIMIT 1`,
+            const head = await client.query<{ lease_id: string }>(
+                `SELECT lease_id FROM cortex_sandbox_leases WHERE state = 'requested' ORDER BY requested_at, lease_id LIMIT 1`,
             );
-            if (head.rows[0]?.lease_workflow_id !== leaseWorkflowId) return { kind: "waiting" };
+            if (head.rows[0]?.lease_id !== leaseId) return { kind: "waiting" };
             const sums = await client.query<{ cpu: string | null; memory_gb: string | null }>(
                 `SELECT sum((granted->>'cpu')::numeric) AS cpu, sum((granted->>'memoryGb')::numeric) AS memory_gb
                  FROM cortex_sandbox_leases WHERE state = 'granted'`,
@@ -199,90 +182,75 @@ function grantIn(client: TransactionQuerier, leaseWorkflowId: string, budget: Ma
             if (!fits(budget, held, lease.requested)) return { kind: "waiting" };
         }
         await client.query({
-            text: `UPDATE cortex_sandbox_leases SET state = 'granted', granted = requested, granted_at = now(), last_used_at = now()
-                   WHERE lease_workflow_id = $1`,
-            values: [leaseWorkflowId],
+            text: `UPDATE cortex_sandbox_leases SET state = 'granted', granted = requested, last_used_at = now() WHERE lease_id = $1`,
+            values: [leaseId],
         });
         return { kind: "granted", size: lease.requested };
     });
 }
 
 /** Grant the lease when it is the oldest waiting request and it fits the budget. With no budget, grant at once. */
-export function tryGrant(pool: Connectable, leaseWorkflowId: string, budget: MachineBudget | undefined): ResultAsync<GrantOutcome, DbError> {
-    return withTransaction(pool, "sandboxLeases.tryGrant", (client) => grantIn(client, leaseWorkflowId, budget));
+export function tryGrant(pool: Connectable, leaseId: string, budget: MachineBudget | undefined): ResultAsync<GrantOutcome, DbError> {
+    return withTransaction(pool, "sandboxLeases.tryGrant", (client) => grantIn(client, leaseId, budget));
 }
 
-/** The lease workflow of the oldest waiting request, the next one that a free capacity can wake. */
-export function oldestWaiting(pool: Querier): ResultAsync<string | undefined, DbError> {
-    return tryQuery("sandboxLeases.oldestWaiting", async () => {
-        const { rows } = await pool.query<{ lease_workflow_id: string }>(
-            `SELECT lease_workflow_id FROM cortex_sandbox_leases WHERE state = 'requested' ORDER BY requested_at, lease_workflow_id LIMIT 1`,
-        );
-        return rows[0]?.lease_workflow_id;
+/**
+ * Write the name of the next machine of a granted lease, before its spawn, and drop the machine of the row. Gives
+ * `false` when the lease is not granted.
+ */
+export function nameMachine(pool: Querier, leaseId: string, sandboxId: string): ResultAsync<boolean, DbError> {
+    return tryMutation("sandboxLeases.nameMachine", async () => {
+        const { rowCount } = await pool.query({
+            text: `UPDATE cortex_sandbox_leases SET sandbox_id = $2, machine = NULL WHERE lease_id = $1 AND state = 'granted'`,
+            values: [leaseId, sandboxId],
+        });
+        return (rowCount ?? 0) > 0;
     });
 }
 
-/** Record the machine of a machine generation. */
-export function setMachine(pool: Querier, leaseWorkflowId: string, machine: PersistedSandboxRef, machineGeneration: number): ResultAsync<void, DbError> {
+/**
+ * Record the spawned machine of a granted lease, and give `true` when the row took it. A lease that is not granted, or
+ * a row that names a different machine, records nothing and gives `false`: a purge can release the row while the machine
+ * starts, and then no row holds that machine.
+ */
+export function setMachine(pool: Querier, leaseId: string, machine: PersistedSandboxRef): ResultAsync<boolean, DbError> {
     return tryMutation("sandboxLeases.setMachine", async () => {
-        await pool.query({
-            text: `UPDATE cortex_sandbox_leases SET machine = $2::jsonb, machine_generation = $3, last_used_at = now()
-                   WHERE lease_workflow_id = $1 AND state = 'granted'`,
-            values: [leaseWorkflowId, JSON.stringify(machine), machineGeneration],
+        const { rowCount } = await pool.query({
+            text: `UPDATE cortex_sandbox_leases SET machine = $3::jsonb, last_used_at = now()
+                   WHERE lease_id = $1 AND state = 'granted' AND sandbox_id = $2`,
+            values: [leaseId, machine.sandboxId, JSON.stringify(machine)],
         });
+        return (rowCount ?? 0) > 0;
     });
 }
 
 /**
- * Clear the machine of one machine generation, and give the machine that the row held. A row whose generation
- * moved on keeps its machine, thus a late report of an old death clears nothing.
+ * Clear a lost machine. A row that names a different machine keeps its machine, thus a late report of an old death
+ * clears nothing. The name stays, thus the next start removes the lost machine.
  */
-export function clearMachine(pool: Querier, leaseWorkflowId: string, machineGeneration: number): ResultAsync<PersistedSandboxRef | undefined, DbError> {
+export function clearMachine(pool: Querier, leaseId: string, sandboxId: string): ResultAsync<boolean, DbError> {
     return tryMutation("sandboxLeases.clearMachine", async () => {
-        const { rows } = await pool.query({
-            text: `WITH old AS (
-                       SELECT lease_workflow_id, machine FROM cortex_sandbox_leases
-                       WHERE lease_workflow_id = $1 AND machine_generation = $2 AND machine IS NOT NULL
-                       FOR UPDATE
-                   )
-                   UPDATE cortex_sandbox_leases AS l SET machine = NULL FROM old
-                   WHERE l.lease_workflow_id = old.lease_workflow_id
-                   RETURNING old.machine`,
-            values: [leaseWorkflowId, machineGeneration],
+        const { rowCount } = await pool.query({
+            text: `UPDATE cortex_sandbox_leases SET machine = NULL WHERE lease_id = $1 AND sandbox_id = $2 AND machine IS NOT NULL`,
+            values: [leaseId, sandboxId],
         });
-        return rows.length === 0 ? undefined : PersistedSandboxRefSchema.parse(rows[0]?.machine);
+        return (rowCount ?? 0) > 0;
     });
 }
 
 /**
- * Clear the machine of an idle lease, and move the lease to `idle`: no exec used the lease for `idleMs`. The grant
- * then leaves the capacity sum, thus a paused consumer holds no capacity. A granted lease whose machine died has no
- * machine, and it goes to `idle` by the same rule, thus a dead machine does not hold the grant either. Gives the
- * machine that the row held, or `undefined` when the lease did not move. An exec writes `last_used_at` before it
- * submits, under the same row lock, thus an exec that starts can never lose its machine to this clear.
+ * Move a granted lease that no exec used for `idleMs` to `idle`, with no machine. An idle lease is not in the capacity
+ * sum, thus a paused consumer holds no capacity, and neither does a dead machine. An exec writes `last_used_at` before
+ * it submits, and the update reads it again under the row lock, thus an exec that starts keeps its machine.
  */
-export function clearIdleMachine(
-    pool: Querier,
-    leaseWorkflowId: string,
-    machineGeneration: number,
-    idleMs: number,
-): ResultAsync<{ readonly machine?: PersistedSandboxRef } | undefined, DbError> {
+export function clearIdleMachine(pool: Querier, leaseId: string, idleMs: number): ResultAsync<boolean, DbError> {
     return tryMutation("sandboxLeases.clearIdleMachine", async () => {
-        const { rows } = await pool.query({
-            text: `WITH old AS (
-                       SELECT lease_workflow_id, machine FROM cortex_sandbox_leases
-                       WHERE lease_workflow_id = $1 AND machine_generation = $2 AND state = 'granted'
-                         AND last_used_at < now() - make_interval(secs => $3::double precision / 1000)
-                       FOR UPDATE
-                   )
-                   UPDATE cortex_sandbox_leases AS l SET machine = NULL, state = 'idle' FROM old
-                   WHERE l.lease_workflow_id = old.lease_workflow_id
-                   RETURNING old.machine`,
-            values: [leaseWorkflowId, machineGeneration, idleMs],
+        const { rowCount } = await pool.query({
+            text: `UPDATE cortex_sandbox_leases SET machine = NULL, state = 'idle'
+                   WHERE lease_id = $1 AND state = 'granted' AND last_used_at < now() - make_interval(secs => $2::double precision / 1000)`,
+            values: [leaseId, idleMs],
         });
-        if (rows.length === 0) return undefined;
-        const machine = PersistedSandboxRefSchema.nullable().parse(rows[0]?.machine);
-        return { machine: machine ?? undefined };
+        return (rowCount ?? 0) > 0;
     });
 }
 
@@ -290,51 +258,50 @@ export function clearIdleMachine(
  * Move an idle lease back to `requested` for its next exec. The row keeps its first request time, thus it goes to the
  * front of the queue. Gives `false` when the lease is not idle.
  */
-export function wakeIdleLease(pool: Querier, leaseWorkflowId: string): ResultAsync<boolean, DbError> {
+export function wakeIdleLease(pool: Querier, leaseId: string): ResultAsync<boolean, DbError> {
     return tryMutation("sandboxLeases.wakeIdle", async () => {
         const { rowCount } = await pool.query({
-            text: `UPDATE cortex_sandbox_leases SET state = 'requested', last_used_at = now() WHERE lease_workflow_id = $1 AND state = 'idle'`,
-            values: [leaseWorkflowId],
+            text: `UPDATE cortex_sandbox_leases SET state = 'requested', last_used_at = now() WHERE lease_id = $1 AND state = 'idle'`,
+            values: [leaseId],
         });
         return (rowCount ?? 0) > 0;
     });
 }
 
 /** Mark the lease used now, and give its machine. A lease that is not granted gives `undefined`. */
-export function touchLease(
-    pool: Querier,
-    leaseWorkflowId: string,
-): ResultAsync<{ machine?: PersistedSandboxRef; machineGeneration: number } | undefined, DbError> {
+export function touchLease(pool: Querier, leaseId: string): ResultAsync<{ readonly machine?: PersistedSandboxRef } | undefined, DbError> {
     return tryMutation("sandboxLeases.touch", async () => {
         const { rows } = await pool.query({
-            text: `UPDATE cortex_sandbox_leases SET last_used_at = now()
-                   WHERE lease_workflow_id = $1 AND state = 'granted'
-                   RETURNING machine, machine_generation`,
-            values: [leaseWorkflowId],
+            text: `UPDATE cortex_sandbox_leases SET last_used_at = now() WHERE lease_id = $1 AND state = 'granted' RETURNING machine`,
+            values: [leaseId],
         });
         if (rows.length === 0) return undefined;
-        const row = z.object({ machine: PersistedSandboxRefSchema.nullable(), machine_generation: z.number() }).parse(rows[0]);
-        return { machine: row.machine ?? undefined, machineGeneration: row.machine_generation };
+        const { machine } = z.object({ machine: PersistedSandboxRefSchema.nullable() }).parse(rows[0]);
+        return { machine: machine ?? undefined };
     });
 }
 
-/** Mark the lease released, and give the machine that it still held. A second release gives `undefined`. */
-export function releaseLease(pool: Querier, leaseWorkflowId: string, reason: string): ResultAsync<{ machine?: PersistedSandboxRef } | undefined, DbError> {
+/** Mark the lease released. A second release changes nothing. */
+export function releaseLease(pool: Querier, leaseId: string): ResultAsync<void, DbError> {
     return tryMutation("sandboxLeases.release", async () => {
-        const { rows } = await pool.query({
-            text: `WITH old AS (
-                       SELECT lease_workflow_id, machine FROM cortex_sandbox_leases
-                       WHERE lease_workflow_id = $1 AND state <> 'released'
-                       FOR UPDATE
-                   )
-                   UPDATE cortex_sandbox_leases AS l SET state = 'released', release_reason = $2, released_at = now(), machine = NULL
-                   FROM old WHERE l.lease_workflow_id = old.lease_workflow_id
-                   RETURNING old.machine`,
-            values: [leaseWorkflowId, reason],
+        await pool.query({
+            text: `UPDATE cortex_sandbox_leases SET state = 'released', machine = NULL, last_used_at = now() WHERE lease_id = $1 AND state <> 'released'`,
+            values: [leaseId],
         });
-        if (rows.length === 0) return undefined;
-        const machine = PersistedSandboxRefSchema.nullable().parse(rows[0]?.machine);
-        return { machine: machine ?? undefined };
+    });
+}
+
+/**
+ * The name of each machine that a lease of the key had, the released rows included. A start removes these machines
+ * first, because the teardown of one can have failed, and two machines must not share the files of a key.
+ */
+export function machineNamesOfKey(pool: Querier, leaseKey: string): ResultAsync<string[], DbError> {
+    return tryQuery("sandboxLeases.machineNamesOfKey", async () => {
+        const { rows } = await pool.query({
+            text: `SELECT sandbox_id FROM cortex_sandbox_leases WHERE lease_key = $1 AND sandbox_id IS NOT NULL`,
+            values: [leaseKey],
+        });
+        return rows.map((row) => z.object({ sandbox_id: z.string() }).parse(row).sandbox_id);
     });
 }
 
@@ -349,10 +316,39 @@ export function leasesOwnedBy(pool: Querier, ownerWorkflowIds: readonly string[]
     });
 }
 
-/** Each lease that is not released, for the sweep of the reconciler. */
-export function openLeases(pool: Querier): ResultAsync<LeaseRecord[], DbError> {
-    return tryQuery("sandboxLeases.open", async () => {
-        const { rows } = await pool.query(`SELECT ${COLUMNS} FROM cortex_sandbox_leases WHERE state <> 'released'`);
-        return rows.map(recordOf);
+/** Each lease, for the sweep of the reconciler. `unusedMs` is the time since its last use, on the database clock. */
+export function allLeases(pool: Querier): ResultAsync<(LeaseRecord & { readonly unusedMs: number })[], DbError> {
+    return tryQuery("sandboxLeases.all", async () => {
+        const { rows } = await pool.query(
+            `SELECT ${COLUMNS}, (extract(epoch FROM now() - last_used_at) * 1000)::double precision AS unused_ms FROM cortex_sandbox_leases`,
+        );
+        return rows.map((row) => ({ ...recordOf(row), unusedMs: z.object({ unused_ms: z.number() }).parse(row).unused_ms }));
+    });
+}
+
+/** Delete each released row that is older than `olderThanMs` and not in `keep`. Gives the count. */
+export function deleteReleasedLeases(pool: Querier, keep: readonly string[], olderThanMs: number): ResultAsync<number, DbError> {
+    return tryMutation("sandboxLeases.deleteReleased", async () => {
+        const { rowCount } = await pool.query({
+            text: `DELETE FROM cortex_sandbox_leases
+                   WHERE state = 'released' AND lease_id <> ALL($1::text[]) AND last_used_at < now() - make_interval(secs => $2::double precision / 1000)`,
+            values: [[...keep], olderThanMs],
+        });
+        return rowCount ?? 0;
+    });
+}
+
+/** Each lease of an analysis, or each of one key of it. The released rows are included. */
+export function leasesOfAnalysis(pool: Querier, analysisId: string, leaseKey?: string): ResultAsync<{ leaseId: string; state: LeaseState }[], DbError> {
+    return tryQuery("sandboxLeases.ofAnalysis", async () => {
+        const { rows } = await pool.query({
+            text: `SELECT lease_id, state FROM cortex_sandbox_leases WHERE analysis_id = $1 AND ($2::text IS NULL OR lease_key = $2)`,
+            values: [analysisId, leaseKey ?? null],
+        });
+        const shape = LeaseRowSchema.pick({ lease_id: true, state: true });
+        return rows.map((row) => {
+            const { lease_id, state } = shape.parse(row);
+            return { leaseId: lease_id, state };
+        });
     });
 }

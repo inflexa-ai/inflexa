@@ -167,6 +167,11 @@ export function sandboxStatusOf(cause: unknown): number | undefined {
     return typeof e.response?.statusCode === "number" ? e.response.statusCode : undefined;
 }
 
+/** Read the originating HTTP status off any `SandboxError` variant that carries one. */
+export function statusOf(e: SandboxError): number | undefined {
+    return "status" in e ? e.status : undefined;
+}
+
 /**
  * The bound on the appended cause line — the same 200 characters the profile
  * ledger keeps (`tasks/data-profile.ts`), because a description reaches that
@@ -225,7 +230,7 @@ function describeVariant(e: SandboxError): string {
         case "container_create_failed":
             return `sandbox create failed (${e.op}${e.sandboxId ? `: ${e.sandboxId}` : ""})`;
         case "name_conflict":
-            return `sandbox name collision (${e.op}: ${e.sandboxId} owned by ${e.owner ?? "<unlabeled>"})`;
+            return `sandbox name collision (${e.op}: ${e.sandboxId} belongs to ${e.owner === null ? "no lease" : "another lease"})`;
         case "not_found":
             return `sandbox not found (${e.op}${e.sandboxId ? `: ${e.sandboxId}` : ""})`;
         case "submit_failed":

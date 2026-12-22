@@ -68,8 +68,8 @@ export type SandboxClient = {
      * same step gets the same id, and the sandbox gives it the result of the
      * first. Outside a workflow it throws.
      *
-     * `execId` replaces that id. The sandbox leases give an id under the salt
-     * of the lease (`sandbox/leases.ts`).
+     * `execId` replaces that id. The sandbox leases give an id that also
+     * comes from the lease (`sandbox/leases.ts`).
      *
      * A recovered step submits again under the same id. The sandbox dedups the
      * submit on the id, thus the poll attaches to the exec that already ran or
@@ -108,6 +108,12 @@ export type SandboxClient = {
      * Idempotent: "already gone" is success.
      */
     teardownById(sandboxId: string): Promise<void>;
+
+    /**
+     * Wait until the backend has no machine of the id. A teardown is only a request, and the machine can write files until
+     * it ends. Rejects when the machine does not end within one minute.
+     */
+    waitUntilGone(sandboxId: string): Promise<void>;
 
     /**
      * Enumerate every Cortex-managed sandbox machine the backend is running,

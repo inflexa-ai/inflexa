@@ -866,7 +866,7 @@ export async function runProfileBody(
             try {
                 await lease.release();
             } catch (releaseErr) {
-                // The owner test of the lease workflow releases a lease that this release missed.
+                // The sweep of the leases releases a lease that this release missed.
                 logger.warn("release failed (non-fatal)", { executionId, ...logger.errorFields(releaseErr) });
             }
         }

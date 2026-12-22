@@ -5,6 +5,7 @@ import { withSchema } from "../../__tests__/setup/postgres.js";
 import { upsertAnalysis } from "../analyses.js";
 import { initCortexState } from "../init.js";
 import { citedSnapshot, validDocument } from "./__fixtures__/report-docs.js";
+import { forgetMigrationsFrom } from "./migration-replay.js";
 
 const MIGRATION_NAME = "20261222120000_report_view";
 
@@ -29,8 +30,7 @@ afterEach(async () => {
 });
 
 async function replay(): Promise<void> {
-    // The migrator refuses a history in which a recorded migration sorts after an unrecorded one, thus each later record goes too.
-    await pool.query("DELETE FROM cortex_migration WHERE name >= $1", [MIGRATION_NAME]);
+    await forgetMigrationsFrom(pool, MIGRATION_NAME);
     await initCortexState(pool);
 }
 

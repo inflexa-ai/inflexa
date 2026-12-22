@@ -26,7 +26,7 @@
  * with a cause of a pause, or a refusal with the suspend flag of the register
  * gate. The child waits in place, and the run row stays `running`. The other
  * steps go on, and each one pauses at its own failure. A refused spawn pauses
- * the lease workflow under the run, not this child.
+ * the start of the machine under the run, not this child.
  */
 
 import { join } from "node:path";
@@ -976,7 +976,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
     await emitActivity("indexing", "Indexing outputs for search");
     await safeRun(logger, () => vectorIndexStepOutputs(deps, postCtx, postArtifacts), "post-step.vector-index");
 
-    // (9) release — the lease workflow removes the machine of the step, and the step instance ends its turn.
+    // (9) release — the lease removes the machine of the step, and the step instance ends its turn.
     await deps.leases.release(childWorkflowId);
     await releaseInstance();
 
@@ -1152,7 +1152,7 @@ async function safeRunValue<T>(logger: Logger, fn: () => Promise<T>, label: stri
     }
 }
 
-/** Release the lease of a step that failed or blocked. The owner test of the lease workflow covers a failed release. */
+/** Release the lease of a step that failed or blocked. The sweep of the leases covers a failed release. */
 async function tryRelease(logger: Logger, deps: SandboxStepDeps, leaseKey: string): Promise<void> {
     try {
         await deps.leases.release(leaseKey);

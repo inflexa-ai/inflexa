@@ -111,7 +111,6 @@ type Instruments = {
     readonly sandboxLeaseWait: Histogram;
     readonly sandboxMachineStart: Histogram;
     readonly sandboxMachineReplaced: Counter;
-    readonly sandboxLeaseWorkflows: UpDownCounter;
     readonly workPaused: UpDownCounter;
     readonly artifactReconcileDropped: Counter;
     readonly lineageInputDropped: Counter;
@@ -175,10 +174,6 @@ function getInstruments(): Instruments {
             sandboxMachineReplaced: meter.createCounter("cortex.sandbox.machine.replaced", {
                 description: "Machines of a lease that went away. Tagged by cause.",
                 unit: "{machine}",
-            }),
-            sandboxLeaseWorkflows: meter.createUpDownCounter("cortex.sandbox.lease.workflows", {
-                description: "Lease workflows that run in this process. Each one waits in memory for the life of its lease.",
-                unit: "{workflow}",
             }),
             workPaused: meter.createUpDownCounter("cortex.work.paused", {
                 description: "Workflow bodies that wait in a pause in this process. Tagged by work_kind.",
@@ -346,11 +341,6 @@ function track(counter: UpDownCounter, attributes?: Record<string, string>): () 
         open = false;
         counter.add(-1, attributes);
     };
-}
-
-/** Count one lease workflow that runs in this process, until the returned function runs. */
-export function trackLeaseWorkflow(): () => void {
-    return track(getInstruments().sandboxLeaseWorkflows);
 }
 
 /** Count one workflow body that waits in a pause in this process, until the returned function runs. */

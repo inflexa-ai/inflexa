@@ -56,7 +56,7 @@ work-pause spec).
 - **AND** the variant carries the reason `no_funds` and the suspend flag `true`
 - **AND** the client makes no step tree and calls no backend
 
-#### Scenario: A refusal with the suspend flag pauses the lease workflow
+#### Scenario: A refusal with the suspend flag pauses the start of the machine
 
 - **GIVEN** a hook that gives `err({ reason: "no_funds", suspend: true })` for the spawn of a lease of a run step
 - **WHEN** the lease workflow spawns the machine

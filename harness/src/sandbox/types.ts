@@ -288,10 +288,10 @@ export type SubmitExecBody = {
 
 /** What a spawn needs beside its session. */
 export type SandboxSpec = {
-    /** The id of the lease workflow that owns the machine. Recorded verbatim on the
-     *  machine under `cortex/owner-workflow-id`, thus the reconciler maps a machine
-     *  back to its lease workflow. */
-    ownerWorkflowId: string;
+    /** The id of the lease of the machine. Recorded verbatim on the machine under
+     *  `cortex/owner-workflow-id`, thus the reconciler maps a machine back to its
+     *  lease. */
+    leaseId: string;
     /** The workspace-relative directory of the exec records of the lease. */
     recordTail: string;
     /** Backend-specific extras carried through to the per-backend impl. */
@@ -340,9 +340,9 @@ export type SandboxLabels = Readonly<Record<string, string>>;
 export type ResolveSandboxLabels = (session: RunSession) => ResultAsync<SandboxLabels, GateFailure>;
 
 /**
- * The name of a sandbox machine. It comes from the lease workflow and the machine
- * generation, thus a rerun of the spawn step adopts the machine of the earlier
- * attempt instead of a second one.
+ * The name of a sandbox machine. It comes from the workflow id of the method that
+ * spawns the machine, thus a rerun of the spawn step adopts the machine of the
+ * earlier attempt instead of a second one.
  */
 export type SandboxIdentity = {
     /** `sbx-{run8}-{hash12}`. */
@@ -352,13 +352,13 @@ export type SandboxIdentity = {
 /**
  * A sandbox machine the backend is running that Cortex *manages*
  * (`app.kubernetes.io/managed-by=cortex`), enumerated by the reconciler.
- * `ownerWorkflowId` is the id of the lease workflow as given, so it is usable as
- * a DBOS lookup key; null means the machine records no owner, and such a machine
- * is removed only past a creation-time grace and only when observably dead.
+ * `leaseId` is the id of its lease as given; null means that the machine records
+ * no lease, and such a machine is removed only past a creation-time grace and
+ * only when observably dead.
  */
 export type ManagedSandbox = {
     sandboxId: string;
-    ownerWorkflowId: string | null;
+    leaseId: string | null;
     createdAtMs: number | null;
 };
 
