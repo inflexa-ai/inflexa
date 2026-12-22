@@ -4,8 +4,8 @@
 // resolves under bun but not Node, a dependency that throws at import time —
 // and bun (the dev/test runtime here) is more permissive than the Node
 // resolver consumers actually use. This loads the exact file the `exports`
-// map's `.` entry points at, derives one QName, and runs one sign/verify
-// roundtrip, exiting non-zero so `prepublishOnly` and the release workflow
+// map's `.` entry points at, derives one QName, runs one sign/verify
+// roundtrip, and appends one log entry, exiting non-zero so `prepublishOnly` and the release workflow
 // refuse to publish a broken build.
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
@@ -26,6 +26,10 @@ try {
     "computeChainHash",
     "buildAttestation",
     "verifyAttestation",
+    "signStatement",
+    "openStatement",
+    "trustedKey",
+    "parseTrustFile",
   ];
   const missing = required.filter((name) => typeof mod[name] !== "function");
   if (missing.length > 0) {
@@ -52,7 +56,19 @@ try {
     throw new Error(`attestation roundtrip did not verify: ${JSON.stringify(verdict)}`);
   }
 
-  console.log(`smoke: OK — barrel loads under node, QName derivation and sign/verify roundtrip pass.`);
+  // One log entry through the in-memory log, at its own import path.
+  const { createMemoryLog } = await import(pathToFileURL(join(dirname(distEsm), "memory_log.js")).href);
+  const authorKey = (await mod.trustedKey((await signer.exportPublicKeyJwk())._unsafeUnwrap()))._unsafeUnwrap();
+  const origin = "inflexa.ai/prov/org/smoke";
+  const analysisId = "00000000-0000-7000-8000-000000000001";
+  const entry = { kind: "entry", predicate: { origin, analysisId, eventId: "e1", scope: "run:r1", order: 0, delta: {} } };
+  const envelope = (await mod.signStatement(signer, entry))._unsafeUnwrap();
+  const appended = await createMemoryLog({ origin, authorKeys: [authorKey] }).append(analysisId, [envelope]);
+  if (appended.isErr() || appended.value.results[0].leafIndex !== 0) {
+    throw new Error(`the log entry roundtrip failed: ${JSON.stringify(appended)}`);
+  }
+
+  console.log(`smoke: OK — barrel loads under node, and the QName derivation, the sign/verify roundtrip, and the log entry roundtrip pass.`);
 } catch (err) {
   console.error("smoke: FAILED —", err?.stack ?? err);
   process.exit(1);

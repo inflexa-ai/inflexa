@@ -2,39 +2,60 @@
   "subjectKeys": {
     "accept": [
       {
-        "name": "an analysis id",
+        "name": "an analysis",
         "rule": "Leaf record format, subject key",
         "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-        "subjectId": "0b9f8a3e-6f1c-4d1e-9a7a-6f0d6c1e2b3a",
-        "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d"
+        "subjectId": "analysis:7d2c51f0-3b7e-4a55-8c0e-1f9a2b3c4d5e",
+        "subjectKey": "dfd8a7e4d4a739fcef98c55f35a89e98738b8b0d147faee652c6897a61401e9a"
       },
       {
         "name": "the same id under another salt",
         "rule": "Leaf record format, subject key",
         "saltHex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
-        "subjectId": "0b9f8a3e-6f1c-4d1e-9a7a-6f0d6c1e2b3a",
-        "subjectKey": "c9173f9531bea11913cc8ea1d975ba2a1416560f4b5473822682f68d2015b42e"
+        "subjectId": "analysis:7d2c51f0-3b7e-4a55-8c0e-1f9a2b3c4d5e",
+        "subjectKey": "e8767a9ab8887110fddf20a9d5b9bc29f46d31e545938eb68ec54a02af96ed82"
+      },
+      {
+        "name": "a key",
+        "rule": "Leaf record format, subject key",
+        "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "subjectId": "key:urn:ietf:params:oauth:jwk-thumbprint:sha-256:FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk",
+        "subjectKey": "9f84127b2f00efcb5fedc389d75e9c51b576240ef3bf50dee7da3a3d710d1c4a"
+      },
+      {
+        "name": "a log",
+        "rule": "Leaf record format, subject key",
+        "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "subjectId": "log:inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11",
+        "subjectKey": "e5371b862b155b75395b1d3a4e8d4e5c1c35e417a3b7c36d67c0cf359840972f"
       },
       {
         "name": "an id in uppercase is another id",
         "rule": "Leaf record format, subject key",
         "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-        "subjectId": "0B9F8A3E-6F1C-4D1E-9A7A-6F0D6C1E2B3A",
-        "subjectKey": "c49acf658bf1a5f4b5e66d62b3a3ed88dcd18a80ebbf70b516af0b39b8994e16"
+        "subjectId": "ANALYSIS:7D2C51F0-3B7E-4A55-8C0E-1F9A2B3C4D5E",
+        "subjectKey": "02bf53d53f5411428f31ee30504d5c5e72661cc0930cccd2d65d5f419942c6b9"
       },
       {
         "name": "an id with a character outside ASCII",
         "rule": "Leaf record format, subject key",
         "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-        "subjectId": "caf\u00e9",
-        "subjectKey": "cefce96aa570b020ceccd54392bd23dbd76722a9bdc643d4998319b9d20e69b0"
+        "subjectId": "café",
+        "subjectKey": "bea762173b587e1989bc149054ac90be83a9c83c1334b056b8f3a451aa064fde"
       },
       {
         "name": "the same text in another Unicode normal form is another id",
         "rule": "Leaf record format, subject key",
         "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-        "subjectId": "cafe\u0301",
-        "subjectKey": "680e54924b786099669d33eee13aa20332bf933aadf8df3b99f378581abc778f"
+        "subjectId": "café",
+        "subjectKey": "863fbf1683ec278af9972b33e37adb98bb7881a9d36c8eff44e083aa7b80e5b3"
+      },
+      {
+        "name": "the bytes of a commitment vector",
+        "rule": "Leaf record format, the two tags",
+        "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "subjectId": "one text",
+        "subjectKey": "9ae56bfd8da6cddde1a83049cd8f5a9fa1f23af045d8d37db2e4df42c0a133a8"
       }
     ],
     "refuse": [
@@ -43,14 +64,21 @@
         "rule": "Leaf record format, subject key",
         "reason": "salt",
         "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e",
-        "subjectId": "0b9f8a3e-6f1c-4d1e-9a7a-6f0d6c1e2b3a"
+        "subjectId": "analysis:7d2c51f0-3b7e-4a55-8c0e-1f9a2b3c4d5e"
       },
       {
         "name": "a salt of 33 bytes that gives the digest of a valid pair",
         "rule": "Leaf record format, subject key",
         "reason": "salt",
-        "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f30",
-        "subjectId": "b9f8a3e-6f1c-4d1e-9a7a-6f0d6c1e2b3a"
+        "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f61",
+        "subjectId": "nalysis:7d2c51f0-3b7e-4a55-8c0e-1f9a2b3c4d5e"
+      },
+      {
+        "name": "a salt with no bytes",
+        "rule": "Leaf record format, subject key",
+        "reason": "salt",
+        "saltHex": "",
+        "subjectId": "analysis:7d2c51f0-3b7e-4a55-8c0e-1f9a2b3c4d5e"
       },
       {
         "name": "an empty id",
@@ -67,29 +95,29 @@
         "name": "an envelope",
         "rule": "Leaf record format, commitment",
         "nonceHex": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
-        "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJvbmUifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"1aEs7OZuSKLN+Bz/m9ea3hYCpyKyT5UKk7QnogNS8rzGo3vIeVLSrvYMA187I2w4FZEfpzD7QkImRNsfeIupAA==\"}]}",
-        "commitment": "4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294"
+        "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYW5hbHlzaXNJZCI6IjAxOGYzYTVlLTdjMWItN2QyYS05YjFlLTJmNmMwZDlhNGU1NSIsImRlbHRhIjp7ImFjdGl2aXR5Ijp7ImEiOnt9fX0sImV2ZW50SWQiOiJydW4tMS9zdGFydGVkIiwib3JkZXIiOjAsIm9yaWdpbiI6ImluZmxleGEuYWkvcHJvdi9vcmcvNWIwYzFhNTItNmQwYy00YTUzLTlkM2UtMGE0YjdmNmYyYzExIiwic2NvcGUiOiJydW46cnVuLTEifSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vaW5mbGV4YS5haS9wcm92L2VudHJ5L3YxIiwic3ViamVjdCI6W3siZGlnZXN0Ijp7InNoYTI1NiI6IjJkYjk1NjgzNDgzNmQ2Y2FjZjcxYmIzMWU3ZDc5YmYwMDFhMTY5MzdkOTVkNWM3MTA5ODEyZmU5YzJlNDI3ZTIifSwibmFtZSI6ImVudHJ5In1dfQ==\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k\",\"sig\":\"7sCxkAEBJ61jEza55ZdP3pryS//rrY7TAwGjw/c5gVKXUbbhxflcUhscX8HvEMDeqrnh7F8TpGTPbZbEkxxvBQ==\"}]}",
+        "commitment": "32fd3a54a77b07db8e96613571ff250c205f1d2a520135d1b498a21c1c0bd67b"
       },
       {
         "name": "the same envelope under another nonce",
         "rule": "Leaf record format, commitment",
         "nonceHex": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
-        "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJvbmUifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"1aEs7OZuSKLN+Bz/m9ea3hYCpyKyT5UKk7QnogNS8rzGo3vIeVLSrvYMA187I2w4FZEfpzD7QkImRNsfeIupAA==\"}]}",
-        "commitment": "30defb426e695cbb7737a0cf80120e257995d7b218c98085b2a191cef9ff711f"
-      },
-      {
-        "name": "the same JSON values in other bytes",
-        "rule": "Leaf record format, commitment",
-        "nonceHex": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
-        "envelope": "{ \"signatures\" : [ {\"sig\":\"1aEs7OZuSKLN+Bz/m9ea3hYCpyKyT5UKk7QnogNS8rzGo3vIeVLSrvYMA187I2w4FZEfpzD7QkImRNsfeIupAA==\",\"keyid\":\"key-1\"} ],\n  \"payload\" : \"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJvbmUifX0=\",\n  \"payloadType\" : \"application\\/vnd.in-toto\\u002bjson\" }\n",
-        "commitment": "66b48c11671ba1f3b7aac480eb245c13506c5b56dd54259729627ebb19687a73"
+        "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYW5hbHlzaXNJZCI6IjAxOGYzYTVlLTdjMWItN2QyYS05YjFlLTJmNmMwZDlhNGU1NSIsImRlbHRhIjp7ImFjdGl2aXR5Ijp7ImEiOnt9fX0sImV2ZW50SWQiOiJydW4tMS9zdGFydGVkIiwib3JkZXIiOjAsIm9yaWdpbiI6ImluZmxleGEuYWkvcHJvdi9vcmcvNWIwYzFhNTItNmQwYy00YTUzLTlkM2UtMGE0YjdmNmYyYzExIiwic2NvcGUiOiJydW46cnVuLTEifSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vaW5mbGV4YS5haS9wcm92L2VudHJ5L3YxIiwic3ViamVjdCI6W3siZGlnZXN0Ijp7InNoYTI1NiI6IjJkYjk1NjgzNDgzNmQ2Y2FjZjcxYmIzMWU3ZDc5YmYwMDFhMTY5MzdkOTVkNWM3MTA5ODEyZmU5YzJlNDI3ZTIifSwibmFtZSI6ImVudHJ5In1dfQ==\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k\",\"sig\":\"7sCxkAEBJ61jEza55ZdP3pryS//rrY7TAwGjw/c5gVKXUbbhxflcUhscX8HvEMDeqrnh7F8TpGTPbZbEkxxvBQ==\"}]}",
+        "commitment": "e485e056fc1f3dbd7bb0182536bb2eb42c24a6d475e6c42d6576a1b2d5c6fdb7"
       },
       {
         "name": "the same envelope after a space",
         "rule": "Leaf record format, commitment",
         "nonceHex": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
-        "envelope": " {\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJvbmUifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"1aEs7OZuSKLN+Bz/m9ea3hYCpyKyT5UKk7QnogNS8rzGo3vIeVLSrvYMA187I2w4FZEfpzD7QkImRNsfeIupAA==\"}]}",
-        "commitment": "a2c2822ea8fb7101d1ee15ac797aa7ee6c82e56a7089ab0de1db1323e9382ed4"
+        "envelope": " {\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYW5hbHlzaXNJZCI6IjAxOGYzYTVlLTdjMWItN2QyYS05YjFlLTJmNmMwZDlhNGU1NSIsImRlbHRhIjp7ImFjdGl2aXR5Ijp7ImEiOnt9fX0sImV2ZW50SWQiOiJydW4tMS9zdGFydGVkIiwib3JkZXIiOjAsIm9yaWdpbiI6ImluZmxleGEuYWkvcHJvdi9vcmcvNWIwYzFhNTItNmQwYy00YTUzLTlkM2UtMGE0YjdmNmYyYzExIiwic2NvcGUiOiJydW46cnVuLTEifSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vaW5mbGV4YS5haS9wcm92L2VudHJ5L3YxIiwic3ViamVjdCI6W3siZGlnZXN0Ijp7InNoYTI1NiI6IjJkYjk1NjgzNDgzNmQ2Y2FjZjcxYmIzMWU3ZDc5YmYwMDFhMTY5MzdkOTVkNWM3MTA5ODEyZmU5YzJlNDI3ZTIifSwibmFtZSI6ImVudHJ5In1dfQ==\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k\",\"sig\":\"7sCxkAEBJ61jEza55ZdP3pryS//rrY7TAwGjw/c5gVKXUbbhxflcUhscX8HvEMDeqrnh7F8TpGTPbZbEkxxvBQ==\"}]}",
+        "commitment": "89c4547d3b0bdfcac194fac2fd7f9d98d45e89cd2e12c53a90961e250138ff82"
+      },
+      {
+        "name": "the bytes of a subject key vector",
+        "rule": "Leaf record format, the two tags",
+        "nonceHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "envelope": "one text",
+        "commitment": "117001ef139ea994a187f3130681bd20fbf767ca9f68f9f79ebdc1a5e0f85fce"
       }
     ],
     "refuse": [
@@ -98,112 +126,112 @@
         "rule": "Leaf record format, commitment",
         "reason": "nonce",
         "nonceHex": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
-        "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJvbmUifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"1aEs7OZuSKLN+Bz/m9ea3hYCpyKyT5UKk7QnogNS8rzGo3vIeVLSrvYMA187I2w4FZEfpzD7QkImRNsfeIupAA==\"}]}"
+        "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYW5hbHlzaXNJZCI6IjAxOGYzYTVlLTdjMWItN2QyYS05YjFlLTJmNmMwZDlhNGU1NSIsImRlbHRhIjp7ImFjdGl2aXR5Ijp7ImEiOnt9fX0sImV2ZW50SWQiOiJydW4tMS9zdGFydGVkIiwib3JkZXIiOjAsIm9yaWdpbiI6ImluZmxleGEuYWkvcHJvdi9vcmcvNWIwYzFhNTItNmQwYy00YTUzLTlkM2UtMGE0YjdmNmYyYzExIiwic2NvcGUiOiJydW46cnVuLTEifSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vaW5mbGV4YS5haS9wcm92L2VudHJ5L3YxIiwic3ViamVjdCI6W3siZGlnZXN0Ijp7InNoYTI1NiI6IjJkYjk1NjgzNDgzNmQ2Y2FjZjcxYmIzMWU3ZDc5YmYwMDFhMTY5MzdkOTVkNWM3MTA5ODEyZmU5YzJlNDI3ZTIifSwibmFtZSI6ImVudHJ5In1dfQ==\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k\",\"sig\":\"7sCxkAEBJ61jEza55ZdP3pryS//rrY7TAwGjw/c5gVKXUbbhxflcUhscX8HvEMDeqrnh7F8TpGTPbZbEkxxvBQ==\"}]}"
       },
       {
         "name": "a nonce of 33 bytes that gives the digest of a valid pair",
         "rule": "Leaf record format, commitment",
         "reason": "nonce",
-        "nonceHex": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a020",
-        "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJvbmUifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"1aEs7OZuSKLN+Bz/m9ea3hYCpyKyT5UKk7QnogNS8rzGo3vIeVLSrvYMA187I2w4FZEfpzD7QkImRNsfeIupAA==\"}]}"
+        "nonceHex": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a07b",
+        "envelope": "\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYW5hbHlzaXNJZCI6IjAxOGYzYTVlLTdjMWItN2QyYS05YjFlLTJmNmMwZDlhNGU1NSIsImRlbHRhIjp7ImFjdGl2aXR5Ijp7ImEiOnt9fX0sImV2ZW50SWQiOiJydW4tMS9zdGFydGVkIiwib3JkZXIiOjAsIm9yaWdpbiI6ImluZmxleGEuYWkvcHJvdi9vcmcvNWIwYzFhNTItNmQwYy00YTUzLTlkM2UtMGE0YjdmNmYyYzExIiwic2NvcGUiOiJydW46cnVuLTEifSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vaW5mbGV4YS5haS9wcm92L2VudHJ5L3YxIiwic3ViamVjdCI6W3siZGlnZXN0Ijp7InNoYTI1NiI6IjJkYjk1NjgzNDgzNmQ2Y2FjZjcxYmIzMWU3ZDc5YmYwMDFhMTY5MzdkOTVkNWM3MTA5ODEyZmU5YzJlNDI3ZTIifSwibmFtZSI6ImVudHJ5In1dfQ==\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k\",\"sig\":\"7sCxkAEBJ61jEza55ZdP3pryS//rrY7TAwGjw/c5gVKXUbbhxflcUhscX8HvEMDeqrnh7F8TpGTPbZbEkxxvBQ==\"}]}"
       }
     ]
   },
   "chains": {
     "accept": [
       {
-        "name": "a log with two subjects",
+        "name": "a log with two analyses",
         "rule": "Leaf record format, chain; RFC 6962 section 2.1",
         "leaves": [
           {
             "leafIndex": 0,
+            "saltHex": "1010101010101010101010101010101010101010101010101010101010101010",
+            "subjectId": "analysis:018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55",
+            "nonceHex": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+            "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYW5hbHlzaXNJZCI6IjAxOGYzYTVlLTdjMWItN2QyYS05YjFlLTJmNmMwZDlhNGU1NSIsImRlbHRhIjp7ImFjdGl2aXR5Ijp7ImEwIjp7fX19LCJldmVudElkIjoiZXZlbnQtMCIsIm9yZGVyIjowLCJvcmlnaW4iOiJpbmZsZXhhLmFpL3Byb3Yvb3JnLzViMGMxYTUyLTZkMGMtNGE1My05ZDNlLTBhNGI3ZjZmMmMxMSIsInNjb3BlIjoicnVuOjEifSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vaW5mbGV4YS5haS9wcm92L2VudHJ5L3YxIiwic3ViamVjdCI6W3siZGlnZXN0Ijp7InNoYTI1NiI6IjhjOTQ2NDg3NTcwNzc1ZmRiNTc4NGViMmMwZWYwYTdiYzNiMzRmZmMzZTkwOTk3NTkwZjZlYThlZWFmY2IxOWEifSwibmFtZSI6ImVudHJ5In1dfQ==\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk\",\"sig\":\"uQVouBV9a8CUZxvdJBMxPh4vewJefQ1fBLFeydPzG13lcdLF+0+YInVEq47RHztKsavaw4Q34luuA69PCElRBA==\"}]}",
             "kind": "entry",
-            "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-            "subjectId": "0b9f8a3e-6f1c-4d1e-9a7a-6f0d6c1e2b3a",
-            "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+            "subjectKey": "c7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472",
             "subjectSeq": 0,
             "prevLeafIndex": -1,
             "prevLeafHash": "0000000000000000000000000000000000000000000000000000000000000000",
-            "nonceHex": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
-            "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJsZWFmIDAifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"6evzGd8BOPCN+67ksUtMsO7NP4nAwZDDepm6BJVVBiyoGcsoy1u+SGty3v3SghNc4CXpc/3AIL/1y/O+U7stAg==\"}]}",
-            "commitment": "0add9bcb0e0adf60e74f03df18d5b8d2d3b30072a8212dbfd75de3e752c70b34",
-            "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n0add9bcb0e0adf60e74f03df18d5b8d2d3b30072a8212dbfd75de3e752c70b34\n",
-            "leafHash": "79193d7d8150f5072ac40e3542ef8cf6f27e47f9d8f09ad8c6d6dbd539e4f4a4"
+            "commitment": "5b3d92bc473c8e728de5093aa074d4c5a7bc09cdf26951e354f32ff60392138c",
+            "record": "inflexa.ai/prov/leaf/v1\nentry\nc7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n5b3d92bc473c8e728de5093aa074d4c5a7bc09cdf26951e354f32ff60392138c\n",
+            "leafHash": "6d81bb50c484f9ac753c674f99a01c97f990659014d54386597145c95e22365b"
           },
           {
             "leafIndex": 1,
+            "saltHex": "1010101010101010101010101010101010101010101010101010101010101010",
+            "subjectId": "analysis:018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55",
+            "nonceHex": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYW5hbHlzaXNJZCI6IjAxOGYzYTVlLTdjMWItN2QyYS05YjFlLTJmNmMwZDlhNGU1NSIsImRlbHRhIjp7ImFjdGl2aXR5Ijp7ImExIjp7fX19LCJldmVudElkIjoiZXZlbnQtMSIsIm9yZGVyIjoxLCJvcmlnaW4iOiJpbmZsZXhhLmFpL3Byb3Yvb3JnLzViMGMxYTUyLTZkMGMtNGE1My05ZDNlLTBhNGI3ZjZmMmMxMSIsInNjb3BlIjoicnVuOjEifSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vaW5mbGV4YS5haS9wcm92L2VudHJ5L3YxIiwic3ViamVjdCI6W3siZGlnZXN0Ijp7InNoYTI1NiI6IjQ2NGVhOGE4OTNlZTlhZDNmMWYzYTExMTcxNzYyZTJkZDczY2Y1ZGJkNmIzMmNiNDQ4ZWNjOTUxMzRmMjkxYWEifSwibmFtZSI6ImVudHJ5In1dfQ==\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk\",\"sig\":\"H37ua7YvBlcZaDegs29doDIwWSAnQsswl+4wrtlEh9gduFiPS6EV7QXz8kIGt2NrZHfYq9HTWPDTMjnBIr7gBQ==\"}]}",
             "kind": "entry",
-            "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-            "subjectId": "0b9f8a3e-6f1c-4d1e-9a7a-6f0d6c1e2b3a",
-            "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+            "subjectKey": "c7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472",
             "subjectSeq": 1,
             "prevLeafIndex": 0,
-            "prevLeafHash": "79193d7d8150f5072ac40e3542ef8cf6f27e47f9d8f09ad8c6d6dbd539e4f4a4",
-            "nonceHex": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
-            "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJsZWFmIDEifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"kGYuCrR+ixTZ0K2L9EXj3u/nVBG7cNIithgfaz2b6ENJpRhpzZ4bL9XSnhR5CnGuWmc1xE+j2cqyXT9fmh8BCg==\"}]}",
-            "commitment": "b0dbb965efad6830e466e51186c88e8397c41e20386786a0e7c27c94f6d57d8f",
-            "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n1\n0\n79193d7d8150f5072ac40e3542ef8cf6f27e47f9d8f09ad8c6d6dbd539e4f4a4\nb0dbb965efad6830e466e51186c88e8397c41e20386786a0e7c27c94f6d57d8f\n",
-            "leafHash": "9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748"
+            "prevLeafHash": "6d81bb50c484f9ac753c674f99a01c97f990659014d54386597145c95e22365b",
+            "commitment": "862c77f47dc3d58e71769a02e63d3f0523326ab23f82524571ea8f00d580af94",
+            "record": "inflexa.ai/prov/leaf/v1\nentry\nc7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472\n1\n0\n6d81bb50c484f9ac753c674f99a01c97f990659014d54386597145c95e22365b\n862c77f47dc3d58e71769a02e63d3f0523326ab23f82524571ea8f00d580af94\n",
+            "leafHash": "6f113270e56d01410e6d80f105f212f2a00486c8c55e4b53fa3ef266a710ce51"
           },
           {
             "leafIndex": 2,
+            "saltHex": "1111111111111111111111111111111111111111111111111111111111111111",
+            "subjectId": "analysis:7d2c51f0-3b7e-4a55-8c0e-1f9a2b3c4d5e",
+            "nonceHex": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+            "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYW5hbHlzaXNJZCI6IjdkMmM1MWYwLTNiN2UtNGE1NS04YzBlLTFmOWEyYjNjNGQ1ZSIsImRlbHRhIjp7ImFjdGl2aXR5Ijp7ImEwIjp7fX19LCJldmVudElkIjoiZXZlbnQtMCIsIm9yZGVyIjowLCJvcmlnaW4iOiJpbmZsZXhhLmFpL3Byb3Yvb3JnLzViMGMxYTUyLTZkMGMtNGE1My05ZDNlLTBhNGI3ZjZmMmMxMSIsInNjb3BlIjoicnVuOjEifSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vaW5mbGV4YS5haS9wcm92L2VudHJ5L3YxIiwic3ViamVjdCI6W3siZGlnZXN0Ijp7InNoYTI1NiI6IjFkOTVhMTM5OTA5NTg3Yjg3YTllODA1ZGQ0MmRkY2QwNWNlMTgyYjVhNGIxOTJlOTU2ZGM2MTZmNDBhYjZmMjIifSwibmFtZSI6ImVudHJ5In1dfQ==\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk\",\"sig\":\"4I3Fvgr1JMX90C1VsROjeAVUkbNkTLEQIjeLgMtgFtbO0zQNObEAXZHlrQl7smPbPnmDyaI0SHHwyR2emlMQAw==\"}]}",
             "kind": "entry",
-            "saltHex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
-            "subjectId": "7d2c51f0-3b7e-4a55-8c0e-1f9a2b3c4d5e",
-            "subjectKey": "f5b2a3ed5e919abb0fa8ea5bffe76478e6070e9518b03f63c1c76c711b641f74",
+            "subjectKey": "38c96dad2e1aa672ebfa9c8e8c065811b5b25b6e28cf7b58620c997639bc4fcb",
             "subjectSeq": 0,
             "prevLeafIndex": -1,
             "prevLeafHash": "0000000000000000000000000000000000000000000000000000000000000000",
-            "nonceHex": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
-            "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJsZWFmIDIifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"cLohTIKcfP9wW1N4V9jM9+7p53hDidD7DRvKq3IsbhlEF9yJE51WoCrH5pwu25+kHjGrQOPo0MNbjG5O1+ZEDA==\"}]}",
-            "commitment": "b8631177172f7e17d3ebe543942bc4f6c524958f85ca7f80487a1a17660c155d",
-            "record": "inflexa.ai/prov/leaf/v1\nentry\nf5b2a3ed5e919abb0fa8ea5bffe76478e6070e9518b03f63c1c76c711b641f74\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\nb8631177172f7e17d3ebe543942bc4f6c524958f85ca7f80487a1a17660c155d\n",
-            "leafHash": "42d56a96c480cdd99db64395485e39978ea97cc9b1a841e8e55c5947de656263"
+            "commitment": "f70495b030023958aec6ee99f368f00b868c412f9d0c0dfb1f3cd86069762805",
+            "record": "inflexa.ai/prov/leaf/v1\nentry\n38c96dad2e1aa672ebfa9c8e8c065811b5b25b6e28cf7b58620c997639bc4fcb\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\nf70495b030023958aec6ee99f368f00b868c412f9d0c0dfb1f3cd86069762805\n",
+            "leafHash": "f819c85a0209c1d7f5efd295056321802f7a9036615fcb1131a252f606e2e8d7"
           },
           {
             "leafIndex": 3,
+            "saltHex": "1010101010101010101010101010101010101010101010101010101010101010",
+            "subjectId": "analysis:018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55",
+            "nonceHex": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+            "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYW5hbHlzaXNJZCI6IjAxOGYzYTVlLTdjMWItN2QyYS05YjFlLTJmNmMwZDlhNGU1NSIsImV2ZW50SWQiOiJldmVudC0yIiwiZXZlbnRJZHMiOlsiZXZlbnQtMiJdLCJvcmRlcnMiOlsyXSwib3JpZ2luIjoiaW5mbGV4YS5haS9wcm92L29yZy81YjBjMWE1Mi02ZDBjLTRhNTMtOWQzZS0wYTRiN2Y2ZjJjMTEiLCJyZWFzb24iOiJ0b28tbGFyZ2UiLCJzY29wZSI6InJ1bjoxIn0sInByZWRpY2F0ZVR5cGUiOiJodHRwczovL2luZmxleGEuYWkvcHJvdi9nYXAvdjEiLCJzdWJqZWN0IjpbeyJkaWdlc3QiOnsic2hhMjU2IjoiMTA1YmMwZTUyYTYzOTAxZmE2M2ZiOGMxMmQ3NzE0NjNiNzI5NzBmYWYyYmZlZmZhMWQ5ODRkYWFjZDg4NGQzOCJ9LCJuYW1lIjoiZ2FwIn1dfQ==\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk\",\"sig\":\"Z+nKv5OiEE4g7xt60/b5wz2Hipi5+ubmo3jauJXqUj8ticNlEPoChNs4jKnzhMg9V7ysPQeWKkMF7Es4PoxYAQ==\"}]}",
             "kind": "gap",
-            "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-            "subjectId": "0b9f8a3e-6f1c-4d1e-9a7a-6f0d6c1e2b3a",
-            "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+            "subjectKey": "c7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472",
             "subjectSeq": 2,
             "prevLeafIndex": 1,
-            "prevLeafHash": "9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748",
-            "nonceHex": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
-            "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJsZWFmIDMifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"H64zDYOburJTYscbJ/ZeuBeX/qCRUYClGb+IoO8PjixwQo/o117IaT8pO6FuLpS01+h3drdZXzJxBH47wGzxAA==\"}]}",
-            "commitment": "51a772abec2a96142a177e84c49b77fc44663f6493703a84d15547e52e70ee2e",
-            "record": "inflexa.ai/prov/leaf/v1\ngap\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n2\n1\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n51a772abec2a96142a177e84c49b77fc44663f6493703a84d15547e52e70ee2e\n",
-            "leafHash": "2fb1cab0c26468dcfd064984eae689ec31da781f17746441a224a1ca28e337e8"
+            "prevLeafHash": "6f113270e56d01410e6d80f105f212f2a00486c8c55e4b53fa3ef266a710ce51",
+            "commitment": "0d23c55bf47bdd23f417f9cf985c9e6ff53afed2b5556cf8b5812f1af773488f",
+            "record": "inflexa.ai/prov/leaf/v1\ngap\nc7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472\n2\n1\n6f113270e56d01410e6d80f105f212f2a00486c8c55e4b53fa3ef266a710ce51\n0d23c55bf47bdd23f417f9cf985c9e6ff53afed2b5556cf8b5812f1af773488f\n",
+            "leafHash": "33e93a8b0fbbc44e4ec57145a9ccd4bef56409f1e42084d4fa6bd2a0a5dbe734"
           },
           {
             "leafIndex": 4,
+            "saltHex": "1111111111111111111111111111111111111111111111111111111111111111",
+            "subjectId": "analysis:7d2c51f0-3b7e-4a55-8c0e-1f9a2b3c4d5e",
+            "nonceHex": "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
+            "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYW5hbHlzaXNJZCI6IjdkMmM1MWYwLTNiN2UtNGE1NS04YzBlLTFmOWEyYjNjNGQ1ZSIsImRpYWxlY3QiOiIwLjEyLjAiLCJldmVudElkIjoic25hcHNob3QtMSIsImZvbGQiOiJpbmZsZXhhLmFpL3Byb3YvZm9sZC92MSIsIm9yaWdpbiI6ImluZmxleGEuYWkvcHJvdi9vcmcvNWIwYzFhNTItNmQwYy00YTUzLTlkM2UtMGE0YjdmNmYyYzExIiwic2hhMjU2IjoiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYiIsInRocm91Z2hMZWFmSGFzaCI6ImY4MTljODVhMDIwOWMxZDdmNWVmZDI5NTA1NjMyMTgwMmY3YTkwMzY2MTVmY2IxMTMxYTI1MmY2MDZlMmU4ZDciLCJ0aHJvdWdoU2VxIjowLCJ0cmFuc2Zvcm0iOiJub25lIn0sInByZWRpY2F0ZVR5cGUiOiJodHRwczovL2luZmxleGEuYWkvcHJvdi9zbmFwc2hvdC92MSIsInN1YmplY3QiOlt7ImRpZ2VzdCI6eyJzaGEyNTYiOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIn0sIm5hbWUiOiJzbmFwc2hvdCJ9XX0=\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk\",\"sig\":\"xXOvS2rC2/gZ1EAADYCTiYSf7UG71LvGebFHU8H/QZ3ez2wlWQV9RHFi/x8iVVVK3HQstfrpMgVC/MuHvg9ECw==\"}]}",
             "kind": "snapshot",
-            "saltHex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
-            "subjectId": "7d2c51f0-3b7e-4a55-8c0e-1f9a2b3c4d5e",
-            "subjectKey": "f5b2a3ed5e919abb0fa8ea5bffe76478e6070e9518b03f63c1c76c711b641f74",
+            "subjectKey": "38c96dad2e1aa672ebfa9c8e8c065811b5b25b6e28cf7b58620c997639bc4fcb",
             "subjectSeq": 1,
             "prevLeafIndex": 2,
-            "prevLeafHash": "42d56a96c480cdd99db64395485e39978ea97cc9b1a841e8e55c5947de656263",
-            "nonceHex": "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
-            "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJsZWFmIDQifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"2z89d+SGZnt/2WMg+CDb/wAbs3811ACKBWj1Uj/a7yNBonkyy9VW3TnZcai9hg00O2Cp2GDdmGrzFjK8CskxBA==\"}]}",
-            "commitment": "cdba51ae97f9b7a57fc84bd9d2cb52352203ed1a886c654e24007ec0e6ad3899",
-            "record": "inflexa.ai/prov/leaf/v1\nsnapshot\nf5b2a3ed5e919abb0fa8ea5bffe76478e6070e9518b03f63c1c76c711b641f74\n1\n2\n42d56a96c480cdd99db64395485e39978ea97cc9b1a841e8e55c5947de656263\ncdba51ae97f9b7a57fc84bd9d2cb52352203ed1a886c654e24007ec0e6ad3899\n",
-            "leafHash": "79b59ed2a8c646e85db353d269b4d3d7a8535e77494cc40b46f6730579e40acf"
+            "prevLeafHash": "f819c85a0209c1d7f5efd295056321802f7a9036615fcb1131a252f606e2e8d7",
+            "commitment": "97ac80c01aac771cb346b6a778088c1e24d85c6bb8a43ec16a7d6ab91656d014",
+            "record": "inflexa.ai/prov/leaf/v1\nsnapshot\n38c96dad2e1aa672ebfa9c8e8c065811b5b25b6e28cf7b58620c997639bc4fcb\n1\n2\nf819c85a0209c1d7f5efd295056321802f7a9036615fcb1131a252f606e2e8d7\n97ac80c01aac771cb346b6a778088c1e24d85c6bb8a43ec16a7d6ab91656d014\n",
+            "leafHash": "273b4a9732157c6dbe1250b3f562c970ac51d6888f25e340e3f4dbacd09cf84d"
           },
           {
             "leafIndex": 5,
+            "saltHex": "1010101010101010101010101010101010101010101010101010101010101010",
+            "subjectId": "analysis:018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55",
+            "nonceHex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+            "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYW5hbHlzaXNJZCI6IjAxOGYzYTVlLTdjMWItN2QyYS05YjFlLTJmNmMwZDlhNGU1NSIsImRlbHRhIjp7ImFjdGl2aXR5Ijp7ImEzIjp7fX19LCJldmVudElkIjoiZXZlbnQtMyIsIm9yZGVyIjozLCJvcmlnaW4iOiJpbmZsZXhhLmFpL3Byb3Yvb3JnLzViMGMxYTUyLTZkMGMtNGE1My05ZDNlLTBhNGI3ZjZmMmMxMSIsInNjb3BlIjoicnVuOjEifSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vaW5mbGV4YS5haS9wcm92L2VudHJ5L3YxIiwic3ViamVjdCI6W3siZGlnZXN0Ijp7InNoYTI1NiI6IjRkM2U2MGUxZmJhMjVlNmMxMmU5MTc0MjdjMzMzYmVkZTgzZTkxNjU2OTlmNmZmMjFmMDM0MDFmOTk0MWMyNjcifSwibmFtZSI6ImVudHJ5In1dfQ==\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk\",\"sig\":\"xUiGjJPM5LTvlDvJrrzSnbXPTgRtkcOxlFzsyLYPKyW8LINTJswUZd9HmSwT8TWszn2uTPuMQKFZpCqPv5AICA==\"}]}",
             "kind": "entry",
-            "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-            "subjectId": "0b9f8a3e-6f1c-4d1e-9a7a-6f0d6c1e2b3a",
-            "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+            "subjectKey": "c7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472",
             "subjectSeq": 3,
             "prevLeafIndex": 3,
-            "prevLeafHash": "2fb1cab0c26468dcfd064984eae689ec31da781f17746441a224a1ca28e337e8",
-            "nonceHex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
-            "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJsZWFmIDUifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"6iIOFuwkkr54FEJbvxHbF/PJEdESLn7f0GJk2ewfxPqLosZb050E/Oe9fAxk+qJQjmRNTKTJdsAJld3HzDV3BA==\"}]}",
-            "commitment": "ea90111f67809774aa2d4c1b489247fccaafff9ed86a6222446dce9aa757d3cd",
-            "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n3\n2fb1cab0c26468dcfd064984eae689ec31da781f17746441a224a1ca28e337e8\nea90111f67809774aa2d4c1b489247fccaafff9ed86a6222446dce9aa757d3cd\n",
-            "leafHash": "1ce4dcd534af25dcb31ec8060aa1891854f6e7dd37068a3e46c22e0aba52e3cc"
+            "prevLeafHash": "33e93a8b0fbbc44e4ec57145a9ccd4bef56409f1e42084d4fa6bd2a0a5dbe734",
+            "commitment": "6176ae2d0bc00fb46ae10334fd4226b90ba47060679107913a37a116ca3594e8",
+            "record": "inflexa.ai/prov/leaf/v1\nentry\nc7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472\n3\n3\n33e93a8b0fbbc44e4ec57145a9ccd4bef56409f1e42084d4fa6bd2a0a5dbe734\n6176ae2d0bc00fb46ae10334fd4226b90ba47060679107913a37a116ca3594e8\n",
+            "leafHash": "89bde8e8941d57fc1f5d02fbff7eff7d58b9050f7d737f524335fddde79010d2"
           }
         ]
       },
@@ -213,48 +241,225 @@
         "leaves": [
           {
             "leafIndex": 0,
+            "saltHex": "1010101010101010101010101010101010101010101010101010101010101010",
+            "subjectId": "analysis:018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55",
+            "nonceHex": "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6",
+            "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYW5hbHlzaXNJZCI6IjAxOGYzYTVlLTdjMWItN2QyYS05YjFlLTJmNmMwZDlhNGU1NSIsImRlbHRhIjp7ImFjdGl2aXR5Ijp7ImEwIjp7fX19LCJldmVudElkIjoiZXZlbnQtMCIsIm9yZGVyIjowLCJvcmlnaW4iOiJpbmZsZXhhLmFpL3Byb3Yvb3JnLzViMGMxYTUyLTZkMGMtNGE1My05ZDNlLTBhNGI3ZjZmMmMxMSIsInNjb3BlIjoicnVuOjEifSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vaW5mbGV4YS5haS9wcm92L2VudHJ5L3YxIiwic3ViamVjdCI6W3siZGlnZXN0Ijp7InNoYTI1NiI6IjhjOTQ2NDg3NTcwNzc1ZmRiNTc4NGViMmMwZWYwYTdiYzNiMzRmZmMzZTkwOTk3NTkwZjZlYThlZWFmY2IxOWEifSwibmFtZSI6ImVudHJ5In1dfQ==\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk\",\"sig\":\"uQVouBV9a8CUZxvdJBMxPh4vewJefQ1fBLFeydPzG13lcdLF+0+YInVEq47RHztKsavaw4Q34luuA69PCElRBA==\"}]}",
             "kind": "entry",
-            "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-            "subjectId": "0b9f8a3e-6f1c-4d1e-9a7a-6f0d6c1e2b3a",
-            "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+            "subjectKey": "c7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472",
             "subjectSeq": 0,
             "prevLeafIndex": -1,
             "prevLeafHash": "0000000000000000000000000000000000000000000000000000000000000000",
-            "nonceHex": "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6",
-            "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJsZWFmIDYifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"oFF5kG1Cbr9H+dBMB9rdPJmYZFhsfDLWUfTrhMO+wmFEQs9k1sEiNE6AWCwvVBD6WVjM6SpPweeupkk8/MRPDA==\"}]}",
-            "commitment": "31b57705c9a418b7f497933a5d3b031c7f3e973b07e83db874a659b22d1b570f",
-            "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n31b57705c9a418b7f497933a5d3b031c7f3e973b07e83db874a659b22d1b570f\n",
-            "leafHash": "dc95c075e1017617c5510663ae645f6ac7bfd24673ca6b83eb7f2aec0e7a0c01"
+            "commitment": "ce6952ec68ea836d60ac66506e411b1430a78d35fc5d22a6b464d2db573c1dc0",
+            "record": "inflexa.ai/prov/leaf/v1\nentry\nc7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\nce6952ec68ea836d60ac66506e411b1430a78d35fc5d22a6b464d2db573c1dc0\n",
+            "leafHash": "43747e18917280e3a7e1630378b3a2c74d5c33ea5428bedae4d244852c876b50"
           },
           {
             "leafIndex": 1,
+            "saltHex": "1010101010101010101010101010101010101010101010101010101010101010",
+            "subjectId": "analysis:018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55",
+            "nonceHex": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+            "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsibm90ZSI6ImEga2luZCBvZiBhIGxhdGVyIHZlcnNpb24ifSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vaW5mbGV4YS5haS9wcm92L3dpdG5lc3Mtbm90ZS92MSIsInN1YmplY3QiOlt7ImRpZ2VzdCI6eyJzaGEyNTYiOiI1MmM1YjljNjc1ODIyMTZhODQ2OGU2ZmJhYTBhMjE1MGM2MjI1MTAwMjJjOWQyY2FlNGEwYzBkYzJlNjA4ZWM1In0sIm5hbWUiOiJ3aXRuZXNzLW5vdGUifV19\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk\",\"sig\":\"fhfsmTWg/nRRSBS2HY8MZWXOHUhJBGgjK+KRzVCrlqaqpVu8luDfDUEEDbQl2pGUj/EqLOcnxyzAxRuq8ekrCg==\"}]}",
             "kind": "witness-note",
-            "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-            "subjectId": "0b9f8a3e-6f1c-4d1e-9a7a-6f0d6c1e2b3a",
-            "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+            "subjectKey": "c7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472",
             "subjectSeq": 1,
             "prevLeafIndex": 0,
-            "prevLeafHash": "dc95c075e1017617c5510663ae645f6ac7bfd24673ca6b83eb7f2aec0e7a0c01",
-            "nonceHex": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
-            "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJsZWFmIDcifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"Rj1AyVTw5GS+5BQPlSICcLAUow8OYD573fn+UGrHfD6GB3s4Q+QOak9AZzAp/+q6RIipbf23ehc/67wn1xtSAA==\"}]}",
-            "commitment": "edf86fae6c0ab59eda703c47090521eb566b1fd90b24f9c2f203a9df08410449",
-            "record": "inflexa.ai/prov/leaf/v1\nwitness-note\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n1\n0\ndc95c075e1017617c5510663ae645f6ac7bfd24673ca6b83eb7f2aec0e7a0c01\nedf86fae6c0ab59eda703c47090521eb566b1fd90b24f9c2f203a9df08410449\n",
-            "leafHash": "4e4d309bd447e1ffa02719e1e513696ed0b9c760349cc7a93b22faeeefcb8913"
+            "prevLeafHash": "43747e18917280e3a7e1630378b3a2c74d5c33ea5428bedae4d244852c876b50",
+            "commitment": "854fa292efd228da6399b714c6f64e660c8e9051994712df77b99ecfa1334d21",
+            "record": "inflexa.ai/prov/leaf/v1\nwitness-note\nc7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472\n1\n0\n43747e18917280e3a7e1630378b3a2c74d5c33ea5428bedae4d244852c876b50\n854fa292efd228da6399b714c6f64e660c8e9051994712df77b99ecfa1334d21\n",
+            "leafHash": "5243d54d73e5ca3fe0d86bd7145ac57b25ef2918b8f55967470acac9d24b9cd1"
           },
           {
             "leafIndex": 2,
+            "saltHex": "1010101010101010101010101010101010101010101010101010101010101010",
+            "subjectId": "analysis:018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55",
+            "nonceHex": "a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8",
+            "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYW5hbHlzaXNJZCI6IjAxOGYzYTVlLTdjMWItN2QyYS05YjFlLTJmNmMwZDlhNGU1NSIsImRlbHRhIjp7ImFjdGl2aXR5Ijp7ImExIjp7fX19LCJldmVudElkIjoiZXZlbnQtMSIsIm9yZGVyIjoxLCJvcmlnaW4iOiJpbmZsZXhhLmFpL3Byb3Yvb3JnLzViMGMxYTUyLTZkMGMtNGE1My05ZDNlLTBhNGI3ZjZmMmMxMSIsInNjb3BlIjoicnVuOjEifSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vaW5mbGV4YS5haS9wcm92L2VudHJ5L3YxIiwic3ViamVjdCI6W3siZGlnZXN0Ijp7InNoYTI1NiI6IjQ2NGVhOGE4OTNlZTlhZDNmMWYzYTExMTcxNzYyZTJkZDczY2Y1ZGJkNmIzMmNiNDQ4ZWNjOTUxMzRmMjkxYWEifSwibmFtZSI6ImVudHJ5In1dfQ==\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk\",\"sig\":\"H37ua7YvBlcZaDegs29doDIwWSAnQsswl+4wrtlEh9gduFiPS6EV7QXz8kIGt2NrZHfYq9HTWPDTMjnBIr7gBQ==\"}]}",
             "kind": "entry",
-            "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-            "subjectId": "0b9f8a3e-6f1c-4d1e-9a7a-6f0d6c1e2b3a",
-            "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+            "subjectKey": "c7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472",
             "subjectSeq": 2,
             "prevLeafIndex": 1,
-            "prevLeafHash": "4e4d309bd447e1ffa02719e1e513696ed0b9c760349cc7a93b22faeeefcb8913",
-            "nonceHex": "a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8",
-            "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJsZWFmIDgifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"uWG37k/qRGWV+jQ9KX3QKKJHPdyuMKUnz1rtLzTTxPHNJQd5iVfrIQlv9MGX1lxVRlGjliUpPI5C84gdHsL3CQ==\"}]}",
-            "commitment": "87018b57de49dba9c6cdff0ff04e9bd630019ac08ae3ecf0d88a9f002153a05a",
-            "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n2\n1\n4e4d309bd447e1ffa02719e1e513696ed0b9c760349cc7a93b22faeeefcb8913\n87018b57de49dba9c6cdff0ff04e9bd630019ac08ae3ecf0d88a9f002153a05a\n",
-            "leafHash": "8d507fe77168bf1814ad580fdf79e53541621edacf884134f0eabefc64a9a63f"
+            "prevLeafHash": "5243d54d73e5ca3fe0d86bd7145ac57b25ef2918b8f55967470acac9d24b9cd1",
+            "commitment": "8d0e87cd7d31c4accef122d706ee51f73e78df45c8c1c5b158c4996e9959cf25",
+            "record": "inflexa.ai/prov/leaf/v1\nentry\nc7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472\n2\n1\n5243d54d73e5ca3fe0d86bd7145ac57b25ef2918b8f55967470acac9d24b9cd1\n8d0e87cd7d31c4accef122d706ee51f73e78df45c8c1c5b158c4996e9959cf25\n",
+            "leafHash": "df6939dbca1aa17206231d47f0594c6b2ef7ff90cd2fa2edf6693e24ceb1e0ac"
+          }
+        ]
+      },
+      {
+        "name": "a leaf of each kind, and a redact at the end of its chain",
+        "rule": "Leaf record format, chain; The predicates, redact",
+        "leaves": [
+          {
+            "leafIndex": 0,
+            "saltHex": "1010101010101010101010101010101010101010101010101010101010101010",
+            "subjectId": "key:urn:ietf:params:oauth:jwk-thumbprint:sha-256:FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk",
+            "nonceHex": "a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9",
+            "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYWN0aW9uIjoiYmluZCIsInB1YmxpY0tleSI6eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6IlBVQVh3LWhEaVZxU3R3cW5UUnQtdkp5WUxNOHV4SmFNd00xVjhTcjBaZ3cifSwicm9sZSI6ImNvcnRleCJ9LCJwcmVkaWNhdGVUeXBlIjoiaHR0cHM6Ly9pbmZsZXhhLmFpL3Byb3Yva2V5L3YxIiwic3ViamVjdCI6W3siZGlnZXN0Ijp7InNoYTI1NiI6ImEyNDgyMjJiZjdlOTNmY2RiZDFlYjAzYWMxNWRkNTNiZmEwN2UyMTg4YTkwYjNiZjliMTNhOTM0ZjdiZDFiZDIifSwibmFtZSI6ImtleSJ9XX0=\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k\",\"sig\":\"TkO3eJ3ZEqeUmmLPhBm3h/watQTsE4azigtH9gp7bE3gBIPierJztUOEBJPwFQ9ALE8On3DxcZjHu7oNBabwCw==\"}]}",
+            "kind": "key",
+            "subjectKey": "37e2ac55fe76838fc87059c864aa16792a9c42f2c69f6a23cfef46eb2dfb1405",
+            "subjectSeq": 0,
+            "prevLeafIndex": -1,
+            "prevLeafHash": "0000000000000000000000000000000000000000000000000000000000000000",
+            "commitment": "9b79c0ab291ae2ef0983ebbc45a78eba6ed4c3a0047b498e477dfa2c2296451d",
+            "record": "inflexa.ai/prov/leaf/v1\nkey\n37e2ac55fe76838fc87059c864aa16792a9c42f2c69f6a23cfef46eb2dfb1405\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n9b79c0ab291ae2ef0983ebbc45a78eba6ed4c3a0047b498e477dfa2c2296451d\n",
+            "leafHash": "cf83d95f33fa13de624231d9a869373356a5ec86e639e53f184ac867b33e4e39"
+          },
+          {
+            "leafIndex": 1,
+            "saltHex": "1111111111111111111111111111111111111111111111111111111111111111",
+            "subjectId": "log:inflexa.ai/prov/org/5b0c1a52-6d0c-4a53-9d3e-0a4b7f6f2c11",
+            "nonceHex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiaW5jaWRlbnQiOiJJTkMtMSIsIm9yaWdpbiI6ImluZmxleGEuYWkvcHJvdi9vcmcvNWIwYzFhNTItNmQwYy00YTUzLTlkM2UtMGE0YjdmNmYyYzExIiwidHlwZSI6ImluY2lkZW50In0sInByZWRpY2F0ZVR5cGUiOiJodHRwczovL2luZmxleGEuYWkvcHJvdi9vcGVyYXRvci92MSIsInN1YmplY3QiOlt7ImRpZ2VzdCI6eyJzaGEyNTYiOiJlOGFhNmIwZDRhMGYyOTA3NzJkYjMxMTJjM2E4M2JmZWMxNjgzMjhmYzUwYjE1ZmM4ZjE1ZjlhNmVmNjU5YTgyIn0sIm5hbWUiOiJvcGVyYXRvciJ9XX0=\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k\",\"sig\":\"cNZgtSl5O5uh5z6JTn4ogmIoKTV7CQ0YpgEYz2xPhpHqL4S+fARxXgzIXodtgRRFQ6QemhY2ahBZdP2JLcq7DQ==\"}]}",
+            "kind": "operator",
+            "subjectKey": "0bf9ff6ffc6e42a63e30b33597dd7c5f1e8a452829af89c24592169187fc1d6e",
+            "subjectSeq": 0,
+            "prevLeafIndex": -1,
+            "prevLeafHash": "0000000000000000000000000000000000000000000000000000000000000000",
+            "commitment": "8fe730f08db7c4f4b50b837be1f57a171cd971c370de3b11e346097e3df39e90",
+            "record": "inflexa.ai/prov/leaf/v1\noperator\n0bf9ff6ffc6e42a63e30b33597dd7c5f1e8a452829af89c24592169187fc1d6e\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n8fe730f08db7c4f4b50b837be1f57a171cd971c370de3b11e346097e3df39e90\n",
+            "leafHash": "fa9cb66b5346cb49119fead027ede9e28c36bd81164ed3df0d57083e2981c8bb"
+          },
+          {
+            "leafIndex": 2,
+            "saltHex": "1212121212121212121212121212121212121212121212121212121212121212",
+            "subjectId": "analysis:018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55",
+            "nonceHex": "abababababababababababababababababababababababababababababababab",
+            "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYW5hbHlzaXNJZCI6IjAxOGYzYTVlLTdjMWItN2QyYS05YjFlLTJmNmMwZDlhNGU1NSIsImRlbHRhIjp7ImFjdGl2aXR5Ijp7ImEwIjp7fX19LCJldmVudElkIjoiZXZlbnQtMCIsIm9yZGVyIjowLCJvcmlnaW4iOiJpbmZsZXhhLmFpL3Byb3Yvb3JnLzViMGMxYTUyLTZkMGMtNGE1My05ZDNlLTBhNGI3ZjZmMmMxMSIsInBhcnQiOiIxLzIiLCJzY29wZSI6InJ1bjoxIn0sInByZWRpY2F0ZVR5cGUiOiJodHRwczovL2luZmxleGEuYWkvcHJvdi9lbnRyeS92MSIsInN1YmplY3QiOlt7ImRpZ2VzdCI6eyJzaGEyNTYiOiI1OTljNGY1ZDliOGFiZWRmNDkyMWE5NzgxMTNkYjc1ODRhMGJjMDBlMGYwODg5ZmExOWUzNTZhNjBhOGFhMTk4In0sIm5hbWUiOiJlbnRyeSJ9XX0=\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk\",\"sig\":\"Jk2tM8l/EaO5AtKS3+3NpDKt+NbobcEfukoA4N4hPsTOhJmzc+JvQy9IJfCzuaswASlGauPFbI+01oyKEvdvBA==\"}]}",
+            "kind": "entry",
+            "subjectKey": "1cc0be9055d3a7bc863ff54f07991837faf5d66b68a7e86298d99d7e690d3e39",
+            "subjectSeq": 0,
+            "prevLeafIndex": -1,
+            "prevLeafHash": "0000000000000000000000000000000000000000000000000000000000000000",
+            "commitment": "d4a80c472dce48941631ac2b379da74b530865d212164021a06318414fed9d2b",
+            "record": "inflexa.ai/prov/leaf/v1\nentry\n1cc0be9055d3a7bc863ff54f07991837faf5d66b68a7e86298d99d7e690d3e39\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\nd4a80c472dce48941631ac2b379da74b530865d212164021a06318414fed9d2b\n",
+            "leafHash": "e91f906cd8527b88721e0a0ada177fea3a7a085c32ad11a0f1cac04b2847d513"
+          },
+          {
+            "leafIndex": 3,
+            "saltHex": "1313131313131313131313131313131313131313131313131313131313131313",
+            "subjectId": "analysis:7d2c51f0-3b7e-4a55-8c0e-1f9a2b3c4d5e",
+            "nonceHex": "acacacacacacacacacacacacacacacacacacacacacacacacacacacacacacacac",
+            "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYW5hbHlzaXNJZCI6IjdkMmM1MWYwLTNiN2UtNGE1NS04YzBlLTFmOWEyYjNjNGQ1ZSIsImRlbHRhIjp7ImFjdGl2aXR5Ijp7ImEwIjp7fX19LCJldmVudElkIjoiZXZlbnQtMCIsIm9yZGVyIjowLCJvcmlnaW4iOiJpbmZsZXhhLmFpL3Byb3Yvb3JnLzViMGMxYTUyLTZkMGMtNGE1My05ZDNlLTBhNGI3ZjZmMmMxMSIsInNjb3BlIjoicnVuOjEifSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vaW5mbGV4YS5haS9wcm92L2VudHJ5L3YxIiwic3ViamVjdCI6W3siZGlnZXN0Ijp7InNoYTI1NiI6IjFkOTVhMTM5OTA5NTg3Yjg3YTllODA1ZGQ0MmRkY2QwNWNlMTgyYjVhNGIxOTJlOTU2ZGM2MTZmNDBhYjZmMjIifSwibmFtZSI6ImVudHJ5In1dfQ==\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk\",\"sig\":\"4I3Fvgr1JMX90C1VsROjeAVUkbNkTLEQIjeLgMtgFtbO0zQNObEAXZHlrQl7smPbPnmDyaI0SHHwyR2emlMQAw==\"}]}",
+            "kind": "entry",
+            "subjectKey": "54bd66a32765e36d676cc13e1dd59584a3b13a41c8a1ca284de34bcef3abe532",
+            "subjectSeq": 0,
+            "prevLeafIndex": -1,
+            "prevLeafHash": "0000000000000000000000000000000000000000000000000000000000000000",
+            "commitment": "53cf3e1528afacfee92bf353809a38287ce931b36bf44f2e94949e7eb0ad8a25",
+            "record": "inflexa.ai/prov/leaf/v1\nentry\n54bd66a32765e36d676cc13e1dd59584a3b13a41c8a1ca284de34bcef3abe532\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n53cf3e1528afacfee92bf353809a38287ce931b36bf44f2e94949e7eb0ad8a25\n",
+            "leafHash": "888af95e98b6bfb8ca0820d579801a0f609731f02e9cd78271725216a6746c5e"
+          },
+          {
+            "leafIndex": 4,
+            "saltHex": "1212121212121212121212121212121212121212121212121212121212121212",
+            "subjectId": "analysis:018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55",
+            "nonceHex": "adadadadadadadadadadadadadadadadadadadadadadadadadadadadadadadad",
+            "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYW5hbHlzaXNJZCI6IjAxOGYzYTVlLTdjMWItN2QyYS05YjFlLTJmNmMwZDlhNGU1NSIsImRlbHRhIjp7ImFjdGl2aXR5Ijp7ImEwIjp7fX19LCJldmVudElkIjoiZXZlbnQtMCIsIm9yZGVyIjowLCJvcmlnaW4iOiJpbmZsZXhhLmFpL3Byb3Yvb3JnLzViMGMxYTUyLTZkMGMtNGE1My05ZDNlLTBhNGI3ZjZmMmMxMSIsInBhcnQiOiIyLzIiLCJzY29wZSI6InJ1bjoxIn0sInByZWRpY2F0ZVR5cGUiOiJodHRwczovL2luZmxleGEuYWkvcHJvdi9lbnRyeS92MSIsInN1YmplY3QiOlt7ImRpZ2VzdCI6eyJzaGEyNTYiOiIwZTM5YzY5OGYwOWYyYzA4YTExODhjMWJkMWM3YTY2NmFmNmU5MDEzMzJmMzZmOThhZWJiZTg0ODk3YjBlZDFjIn0sIm5hbWUiOiJlbnRyeSJ9XX0=\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk\",\"sig\":\"A9c6VmRZaYuBHjltHAPig2kpKfqiyN3ZX80dUR0duf4Yc3t81w5JTu1tmHmgq4PXrkQekpEhQInIW/YmJf/WCA==\"}]}",
+            "kind": "entry",
+            "subjectKey": "1cc0be9055d3a7bc863ff54f07991837faf5d66b68a7e86298d99d7e690d3e39",
+            "subjectSeq": 1,
+            "prevLeafIndex": 2,
+            "prevLeafHash": "e91f906cd8527b88721e0a0ada177fea3a7a085c32ad11a0f1cac04b2847d513",
+            "commitment": "b8602c1383586464eb6d881cef72393a09aa245f99b5f180a2943d6b7b65f333",
+            "record": "inflexa.ai/prov/leaf/v1\nentry\n1cc0be9055d3a7bc863ff54f07991837faf5d66b68a7e86298d99d7e690d3e39\n1\n2\ne91f906cd8527b88721e0a0ada177fea3a7a085c32ad11a0f1cac04b2847d513\nb8602c1383586464eb6d881cef72393a09aa245f99b5f180a2943d6b7b65f333\n",
+            "leafHash": "f43ffbb00a6cea44c77c9fefe2174ae33dd52a503b2f943316df2414315f2e59"
+          },
+          {
+            "leafIndex": 5,
+            "saltHex": "1212121212121212121212121212121212121212121212121212121212121212",
+            "subjectId": "analysis:018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55",
+            "nonceHex": "aeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeae",
+            "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYW5hbHlzaXNJZCI6IjAxOGYzYTVlLTdjMWItN2QyYS05YjFlLTJmNmMwZDlhNGU1NSIsImRpYWxlY3QiOiIwLjEyLjAiLCJldmVudElkIjoic25hcHNob3QtMSIsImZvbGQiOiJpbmZsZXhhLmFpL3Byb3YvZm9sZC92MSIsIm9yaWdpbiI6ImluZmxleGEuYWkvcHJvdi9vcmcvNWIwYzFhNTItNmQwYy00YTUzLTlkM2UtMGE0YjdmNmYyYzExIiwic2hhMjU2IjoiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYiIsInRocm91Z2hMZWFmSGFzaCI6ImY0M2ZmYmIwMGE2Y2VhNDRjNzdjOWZlZmUyMTc0YWUzM2RkNTJhNTAzYjJmOTQzMzE2ZGYyNDE0MzE1ZjJlNTkiLCJ0aHJvdWdoU2VxIjoxLCJ0cmFuc2Zvcm0iOiJub25lIn0sInByZWRpY2F0ZVR5cGUiOiJodHRwczovL2luZmxleGEuYWkvcHJvdi9zbmFwc2hvdC92MSIsInN1YmplY3QiOlt7ImRpZ2VzdCI6eyJzaGEyNTYiOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIn0sIm5hbWUiOiJzbmFwc2hvdCJ9XX0=\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk\",\"sig\":\"iPjAvszK1sgBsmRYmo3nhOQsr92kJMaHVsJsNAh/bs6LSyAaf1zSU67aq+gHVAbpgUY569sJOEjliuQa05WnCg==\"}]}",
+            "kind": "snapshot",
+            "subjectKey": "1cc0be9055d3a7bc863ff54f07991837faf5d66b68a7e86298d99d7e690d3e39",
+            "subjectSeq": 2,
+            "prevLeafIndex": 4,
+            "prevLeafHash": "f43ffbb00a6cea44c77c9fefe2174ae33dd52a503b2f943316df2414315f2e59",
+            "commitment": "9537190b293744829beeadd38dd48238e4a27e29269e8df604c69e0b7f36d8fe",
+            "record": "inflexa.ai/prov/leaf/v1\nsnapshot\n1cc0be9055d3a7bc863ff54f07991837faf5d66b68a7e86298d99d7e690d3e39\n2\n4\nf43ffbb00a6cea44c77c9fefe2174ae33dd52a503b2f943316df2414315f2e59\n9537190b293744829beeadd38dd48238e4a27e29269e8df604c69e0b7f36d8fe\n",
+            "leafHash": "4ed8aa264bf6f46d2b97406e18d562c68fecb4f3ac8ddff3dff7f18595953044"
+          },
+          {
+            "leafIndex": 6,
+            "saltHex": "1212121212121212121212121212121212121212121212121212121212121212",
+            "subjectId": "analysis:018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55",
+            "nonceHex": "afafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafaf",
+            "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsib3JpZ2luIjoiaW5mbGV4YS5haS9wcm92L29yZy81YjBjMWE1Mi02ZDBjLTRhNTMtOWQzZS0wYTRiN2Y2ZjJjMTEiLCJyZWFzb24iOiJlcmFzdXJlLXJlcXVlc3QiLCJzdWJqZWN0S2V5IjoiMWNjMGJlOTA1NWQzYTdiYzg2M2ZmNTRmMDc5OTE4MzdmYWY1ZDY2YjY4YTdlODYyOThkOTlkN2U2OTBkM2UzOSIsInRocm91Z2hMZWFmSGFzaCI6IjRlZDhhYTI2NGJmNmY0NmQyYjk3NDA2ZTE4ZDU2MmM2OGZlY2I0ZjNhYzhkZGZmM2RmZjdmMTg1OTU5NTMwNDQiLCJ0aHJvdWdoU2VxIjoyfSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vaW5mbGV4YS5haS9wcm92L3JlZGFjdC92MSIsInN1YmplY3QiOlt7ImRpZ2VzdCI6eyJzaGEyNTYiOiI5YjQzOGY1NjRjYWRhZjkzNTBiNDcwYTA1YWU1ZDQ4MDZhODcyN2QwZjg3MmUyMjk4MjcyZWQ2MTE0MTNhYzYzIn0sIm5hbWUiOiJyZWRhY3QifV19\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k\",\"sig\":\"wBrCUg4ZWM92Yr4ZKNFDyc2fx1BUZ1WRGX3FycaxxjaEIWy1eouda2IOrsbHUmRbTciPUw2lIJ3dMvg5+2paDw==\"}]}",
+            "kind": "redact",
+            "subjectKey": "1cc0be9055d3a7bc863ff54f07991837faf5d66b68a7e86298d99d7e690d3e39",
+            "subjectSeq": 3,
+            "prevLeafIndex": 5,
+            "prevLeafHash": "4ed8aa264bf6f46d2b97406e18d562c68fecb4f3ac8ddff3dff7f18595953044",
+            "commitment": "8d3d0086cb77478b33082408d3b56c03080c51c027b198054b84e1f10c68c41b",
+            "record": "inflexa.ai/prov/leaf/v1\nredact\n1cc0be9055d3a7bc863ff54f07991837faf5d66b68a7e86298d99d7e690d3e39\n3\n5\n4ed8aa264bf6f46d2b97406e18d562c68fecb4f3ac8ddff3dff7f18595953044\n8d3d0086cb77478b33082408d3b56c03080c51c027b198054b84e1f10c68c41b\n",
+            "leafHash": "b6a443ed76c5987c997e8e9e508c9326624de2b1270bc50875d6b93ff2c94c37"
+          },
+          {
+            "leafIndex": 7,
+            "saltHex": "1313131313131313131313131313131313131313131313131313131313131313",
+            "subjectId": "analysis:7d2c51f0-3b7e-4a55-8c0e-1f9a2b3c4d5e",
+            "nonceHex": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+            "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYW5hbHlzaXNJZCI6IjdkMmM1MWYwLTNiN2UtNGE1NS04YzBlLTFmOWEyYjNjNGQ1ZSIsImRlbHRhIjp7ImFjdGl2aXR5Ijp7ImExIjp7fX19LCJldmVudElkIjoiZXZlbnQtMSIsIm9yZGVyIjoxLCJvcmlnaW4iOiJpbmZsZXhhLmFpL3Byb3Yvb3JnLzViMGMxYTUyLTZkMGMtNGE1My05ZDNlLTBhNGI3ZjZmMmMxMSIsInNjb3BlIjoicnVuOjEifSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vaW5mbGV4YS5haS9wcm92L2VudHJ5L3YxIiwic3ViamVjdCI6W3siZGlnZXN0Ijp7InNoYTI1NiI6ImY3NTEzNWM4ZDUxYzljMDdjMzUyOTUxYWI4NDdhNGI5ZmY0YTE2OTRmM2JjYTVmOGU4NTdjN2FmY2QzYzgxNjYifSwibmFtZSI6ImVudHJ5In1dfQ==\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk\",\"sig\":\"n14RgzhshCG5qZEl1555beqqRln5VVEKdnoE9KXNQ0IOPMYl+Qx9KP2/atcFmjtqaIs9KweqN600gxlkq3gbDw==\"}]}",
+            "kind": "entry",
+            "subjectKey": "54bd66a32765e36d676cc13e1dd59584a3b13a41c8a1ca284de34bcef3abe532",
+            "subjectSeq": 1,
+            "prevLeafIndex": 3,
+            "prevLeafHash": "888af95e98b6bfb8ca0820d579801a0f609731f02e9cd78271725216a6746c5e",
+            "commitment": "fa14241a29199a6d4848e5b23e9248f5503b24cc5f998eb8f229ced5a7c5c2ee",
+            "record": "inflexa.ai/prov/leaf/v1\nentry\n54bd66a32765e36d676cc13e1dd59584a3b13a41c8a1ca284de34bcef3abe532\n1\n3\n888af95e98b6bfb8ca0820d579801a0f609731f02e9cd78271725216a6746c5e\nfa14241a29199a6d4848e5b23e9248f5503b24cc5f998eb8f229ced5a7c5c2ee\n",
+            "leafHash": "d90057d32fb4d7f16d40647b7887bee9da9365b1289c352fdcb0c27e32b1438f"
+          },
+          {
+            "leafIndex": 8,
+            "saltHex": "1010101010101010101010101010101010101010101010101010101010101010",
+            "subjectId": "key:urn:ietf:params:oauth:jwk-thumbprint:sha-256:FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk",
+            "nonceHex": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+            "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYWN0aW9uIjoicmV2b2tlIiwicHVibGljS2V5Ijp7ImNydiI6IkVkMjU1MTkiLCJrdHkiOiJPS1AiLCJ4IjoiUFVBWHctaERpVnFTdHdxblRSdC12SnlZTE04dXhKYU13TTFWOFNyMFpndyJ9LCJyZWFzb24iOiJyZXRpcmVkIn0sInByZWRpY2F0ZVR5cGUiOiJodHRwczovL2luZmxleGEuYWkvcHJvdi9rZXkvdjEiLCJzdWJqZWN0IjpbeyJkaWdlc3QiOnsic2hhMjU2IjoiMmEyYTczMWE1NDZkNjI3NDE3YWI3NzIwNDQ4MTYyNjVhNTFmYjcxYjJmMzgyM2M1ZTVlYTI3YmFlOGMxYTgzZiJ9LCJuYW1lIjoia2V5In1dfQ==\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k\",\"sig\":\"iIX9n98C9sEyLiUhlDzpfW/teDra/ACabzwKlf5I14/izU0RQlFzPv/UWasTl66MiSb4eB2HUBps0g4Ttq+rDA==\"}]}",
+            "kind": "key",
+            "subjectKey": "37e2ac55fe76838fc87059c864aa16792a9c42f2c69f6a23cfef46eb2dfb1405",
+            "subjectSeq": 1,
+            "prevLeafIndex": 0,
+            "prevLeafHash": "cf83d95f33fa13de624231d9a869373356a5ec86e639e53f184ac867b33e4e39",
+            "commitment": "1e1b965555a4f58c4a92d28f2631add39a7c51a7d0f70bf13c2df4ff933f3db8",
+            "record": "inflexa.ai/prov/leaf/v1\nkey\n37e2ac55fe76838fc87059c864aa16792a9c42f2c69f6a23cfef46eb2dfb1405\n1\n0\ncf83d95f33fa13de624231d9a869373356a5ec86e639e53f184ac867b33e4e39\n1e1b965555a4f58c4a92d28f2631add39a7c51a7d0f70bf13c2df4ff933f3db8\n",
+            "leafHash": "ca73e410b0cf8bbdaf8e102cb553542c8ba4f7bae692737820a9e0ecb2a1603d"
+          }
+        ]
+      },
+      {
+        "name": "a redact of a chain with one leaf",
+        "rule": "Leaf record format, chain; The predicates, redact",
+        "leaves": [
+          {
+            "leafIndex": 0,
+            "saltHex": "1010101010101010101010101010101010101010101010101010101010101010",
+            "subjectId": "analysis:018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55",
+            "nonceHex": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYW5hbHlzaXNJZCI6IjAxOGYzYTVlLTdjMWItN2QyYS05YjFlLTJmNmMwZDlhNGU1NSIsImRlbHRhIjp7ImFjdGl2aXR5Ijp7ImEwIjp7fX19LCJldmVudElkIjoiZXZlbnQtMCIsIm9yZGVyIjowLCJvcmlnaW4iOiJpbmZsZXhhLmFpL3Byb3Yvb3JnLzViMGMxYTUyLTZkMGMtNGE1My05ZDNlLTBhNGI3ZjZmMmMxMSIsInNjb3BlIjoicnVuOjEifSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vaW5mbGV4YS5haS9wcm92L2VudHJ5L3YxIiwic3ViamVjdCI6W3siZGlnZXN0Ijp7InNoYTI1NiI6IjhjOTQ2NDg3NTcwNzc1ZmRiNTc4NGViMmMwZWYwYTdiYzNiMzRmZmMzZTkwOTk3NTkwZjZlYThlZWFmY2IxOWEifSwibmFtZSI6ImVudHJ5In1dfQ==\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk\",\"sig\":\"uQVouBV9a8CUZxvdJBMxPh4vewJefQ1fBLFeydPzG13lcdLF+0+YInVEq47RHztKsavaw4Q34luuA69PCElRBA==\"}]}",
+            "kind": "entry",
+            "subjectKey": "c7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472",
+            "subjectSeq": 0,
+            "prevLeafIndex": -1,
+            "prevLeafHash": "0000000000000000000000000000000000000000000000000000000000000000",
+            "commitment": "50afda1b3f10897ba19795d5e1fe4a4a76e5ac8385e9cfc479addb515c58b830",
+            "record": "inflexa.ai/prov/leaf/v1\nentry\nc7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n50afda1b3f10897ba19795d5e1fe4a4a76e5ac8385e9cfc479addb515c58b830\n",
+            "leafHash": "e10a9c92f359434874cfb29423627dfc32e3bd3a5d3a5a0f567df46e7bfd7bd6"
+          },
+          {
+            "leafIndex": 1,
+            "saltHex": "1010101010101010101010101010101010101010101010101010101010101010",
+            "subjectId": "analysis:018f3a5e-7c1b-7d2a-9b1e-2f6c0d9a4e55",
+            "nonceHex": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
+            "envelope": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsib3JpZ2luIjoiaW5mbGV4YS5haS9wcm92L29yZy81YjBjMWE1Mi02ZDBjLTRhNTMtOWQzZS0wYTRiN2Y2ZjJjMTEiLCJyZWFzb24iOiJlcmFzdXJlLXJlcXVlc3QiLCJzdWJqZWN0S2V5IjoiYzc4NTBhNmQ2ZGM5YmMwMzdhNTUyZjZiNzNiNDY4OWZhZTFhNmQ0MmY1MjZhNTgwNTFkOWI2OGUyZGQ3NDQ3MiIsInRocm91Z2hMZWFmSGFzaCI6ImUxMGE5YzkyZjM1OTQzNDg3NGNmYjI5NDIzNjI3ZGZjMzJlM2JkM2E1ZDNhNWEwZjU2N2RmNDZlN2JmZDdiZDYiLCJ0aHJvdWdoU2VxIjowfSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vaW5mbGV4YS5haS9wcm92L3JlZGFjdC92MSIsInN1YmplY3QiOlt7ImRpZ2VzdCI6eyJzaGEyNTYiOiI0YjU1NWZmMzY2MWZmZjgyZTIwN2I0MWRiN2E2ZWRmZTMxOWVlYjZjMWRlZDZmZDk3MjkwOTlmOWMwM2M0MTE0In0sIm5hbWUiOiJyZWRhY3QifV19\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"urn:ietf:params:oauth:jwk-thumbprint:sha-256:kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k\",\"sig\":\"YIxPhgZo+KKE25eJcONNZ8MvTdKuXnYlfxPk/OzNdxoVzYDHsXBwDIxsvrL+NjEavFySXyztaL9K8VDwCgo8BA==\"}]}",
+            "kind": "redact",
+            "subjectKey": "c7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472",
+            "subjectSeq": 1,
+            "prevLeafIndex": 0,
+            "prevLeafHash": "e10a9c92f359434874cfb29423627dfc32e3bd3a5d3a5a0f567df46e7bfd7bd6",
+            "commitment": "68bf752d587d8fc75026ffadc4281dafc7a1cb5a6e98b23fd5ab1bbbaae2a6ea",
+            "record": "inflexa.ai/prov/leaf/v1\nredact\nc7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472\n1\n0\ne10a9c92f359434874cfb29423627dfc32e3bd3a5d3a5a0f567df46e7bfd7bd6\n68bf752d587d8fc75026ffadc4281dafc7a1cb5a6e98b23fd5ab1bbbaae2a6ea\n",
+            "leafHash": "10a886af8ad6d36f28fd402049fc1ce1b57c4644f0f32d600ac92fc2bfe1d838"
           }
         ]
       }
@@ -326,6 +531,34 @@
           "inflexa.ai/prov/leaf/v1\nentry\nf5b2a3ed5e919abb0fa8ea5bffe76478e6070e9518b03f63c1c76c711b641f74\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
           "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n1\n0\n6d9792e40f7c76038b24dc0e50c7a433d034ecdb1135bbafeededd44d482787e\n30defb426e695cbb7737a0cf80120e257995d7b218c98085b2a191cef9ff711f\n"
         ]
+      },
+      {
+        "name": "an entry after a redact",
+        "rule": "Leaf record format, chain; The predicates, redact",
+        "reason": "chain",
+        "records": [
+          "inflexa.ai/prov/leaf/v1\nentry\nc7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\nf18a0ab6d9fdeb9d6446ed362e70c3765958f69b8f22e8e01792856aee36e961\n",
+          "inflexa.ai/prov/leaf/v1\nredact\nc7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472\n1\n0\n3b3dfe1a1fa23a623d85d865ae5b73f59a6ee835414a8a48b0f0fea8b39bc036\nddc683a4c2d8a8543cd1a5f663a70da4d1bf2f62f16594bd16ee6f85c7b2c396\n",
+          "inflexa.ai/prov/leaf/v1\nentry\nc7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472\n2\n1\n61fc7db3d4b16c46a82b1d1aafec1b1e2f6891922ed2f919dbe9b3d569ef9571\nc755781b6e4716ecdc5d3a852cbde7ccfaa35f3424c0d340df243b8497192af6\n"
+        ]
+      },
+      {
+        "name": "a second redact",
+        "rule": "Leaf record format, chain; The predicates, redact",
+        "reason": "chain",
+        "records": [
+          "inflexa.ai/prov/leaf/v1\nentry\nc7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\nd063c6f3119b37d886ba2dfdc040d01b040c90b284ba124f236f67737b7c1634\n",
+          "inflexa.ai/prov/leaf/v1\nredact\nc7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472\n1\n0\n20a6486e654ee38e2a09f893161576eaf3f0e310fe0ba7da3dbfdb55efab1e31\n47eff8e7844386bb605133d1a9b1f2c93edf9947fa12065692e478f8addb7910\n",
+          "inflexa.ai/prov/leaf/v1\nredact\nc7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472\n2\n1\n7626435f8c6fa91324ad669b2764560f0f5f3ccbba12e8b5e71ce69f0d726dfe\n40866c97788a11cca512e3227f388c7e6ca59f77af652e8486cc941da85273d1\n"
+        ]
+      },
+      {
+        "name": "a redact as the first leaf",
+        "rule": "Leaf record format, chain; The predicates, redact",
+        "reason": "chain",
+        "records": [
+          "inflexa.ai/prov/leaf/v1\nredact\nc7850a6d6dc9bc037a552f6b73b4689fae1a6d42f526a58051d9b68e2dd74472\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n4b673ffef774f69bb2db79a86bcaf45a19b068f81b328ff56998f15a1fd7eb22\n"
+        ]
       }
     ]
   },
@@ -387,7 +620,7 @@
         "name": "the kind install-head",
         "rule": "Leaf record format, kind",
         "kind": "install-head",
-        "kindKnown": true,
+        "kindKnown": false,
         "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
         "subjectSeq": 3,
         "prevLeafIndex": 41,
@@ -400,7 +633,7 @@
         "name": "the kind legacy",
         "rule": "Leaf record format, kind",
         "kind": "legacy",
-        "kindKnown": true,
+        "kindKnown": false,
         "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
         "subjectSeq": 3,
         "prevLeafIndex": 41,
@@ -593,7 +826,7 @@
         "name": "a byte order mark at the start",
         "rule": "Leaf record format, header",
         "reason": "header",
-        "record": "\ufeffinflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+        "record": "﻿inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
       },
       {
         "name": "a carriage return before each line feed",
@@ -647,7 +880,7 @@
         "name": "a kind with a letter outside ASCII",
         "rule": "Leaf record format, kind",
         "reason": "kind",
-        "record": "inflexa.ai/prov/leaf/v1\nentr\u00e9\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+        "record": "inflexa.ai/prov/leaf/v1\nentré\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
       },
       {
         "name": "a kind with a carriage return",
@@ -660,168 +893,6 @@
         "rule": "Leaf record format, kind",
         "reason": "kind",
         "record": "inflexa.ai/prov/leaf/v1\nkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "uppercase hex in the subject key",
-        "rule": "Leaf record format, hashes",
-        "reason": "hash",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nFAE837B758342965B9E0F964F5CEADF1706A43C5E3BB6CF44B33F537333D340D\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "uppercase hex in the previous leaf hash",
-        "rule": "Leaf record format, hashes",
-        "reason": "hash",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9D34100B62C621768D9895A984E0B589F1462FA9D2E67290DF3FDD75E6C92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "uppercase hex in the commitment",
-        "rule": "Leaf record format, hashes",
-        "reason": "hash",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4FA7BE7B188E1ABA48D91654BE10E70D7EE8CD84A43B886AB6BFBE6A78A3D294\n"
-      },
-      {
-        "name": "a hash of 63 digits",
-        "rule": "Leaf record format, hashes",
-        "reason": "hash",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d29\n"
-      },
-      {
-        "name": "a hash of 65 digits",
-        "rule": "Leaf record format, hashes",
-        "reason": "hash",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d2940\n"
-      },
-      {
-        "name": "a hash with a letter that is not hex",
-        "rule": "Leaf record format, hashes",
-        "reason": "hash",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\ngfa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "a hash with a prefix",
-        "rule": "Leaf record format, hashes",
-        "reason": "hash",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\nsha256:4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "an empty subject sequence",
-        "rule": "Leaf record format, numbers",
-        "reason": "number",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "an empty previous leaf index",
-        "rule": "Leaf record format, numbers",
-        "reason": "number",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n1\n\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "a leading zero",
-        "rule": "Leaf record format, numbers",
-        "reason": "number",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n03\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "a plus sign",
-        "rule": "Leaf record format, numbers",
-        "reason": "number",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n+3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "a space before a number",
-        "rule": "Leaf record format, numbers",
-        "reason": "number",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n 3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "a space after a number",
-        "rule": "Leaf record format, numbers",
-        "reason": "number",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3 \n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "a decimal point",
-        "rule": "Leaf record format, numbers",
-        "reason": "number",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3.0\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "an exponent",
-        "rule": "Leaf record format, numbers",
-        "reason": "number",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3e0\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "a hexadecimal number",
-        "rule": "Leaf record format, numbers",
-        "reason": "number",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n0x3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "a digit outside ASCII",
-        "rule": "Leaf record format, numbers",
-        "reason": "number",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n\u0663\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "a digit separator",
-        "rule": "Leaf record format, numbers",
-        "reason": "number",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n4_1\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "a leading zero in the previous leaf index",
-        "rule": "Leaf record format, numbers",
-        "reason": "number",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n041\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "a negative subject sequence",
-        "rule": "Leaf record format, numbers",
-        "reason": "number",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n-1\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "minus zero",
-        "rule": "Leaf record format, numbers",
-        "reason": "number",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n1\n-0\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "minus zero as a subject sequence",
-        "rule": "Leaf record format, numbers",
-        "reason": "number",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n-0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "a previous leaf index of -2",
-        "rule": "Leaf record format, numbers",
-        "reason": "number",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n-2\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "a previous leaf index of -01",
-        "rule": "Leaf record format, numbers",
-        "reason": "number",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n0\n-01\n0000000000000000000000000000000000000000000000000000000000000000\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "a subject sequence of 2^53",
-        "rule": "Leaf record format, numbers",
-        "reason": "number",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n9007199254740992\n9007199254740991\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "a previous leaf index of 2^53",
-        "rule": "Leaf record format, numbers",
-        "reason": "number",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n9007199254740992\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
-      },
-      {
-        "name": "a previous leaf index of 2^64 + 41",
-        "rule": "Leaf record format, numbers",
-        "reason": "number",
-        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n18446744073709551657\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
       },
       {
         "name": "the sequence 0 with a previous leaf",
@@ -858,6 +929,318 @@
         "rule": "Leaf record format, fields that agree",
         "reason": "fields",
         "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n6\n4\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectSeq: no digit",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectSeq: a leading zero",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n041\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectSeq: a plus sign",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n+41\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectSeq: a space before it",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n 41\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectSeq: a space after it",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n41 \n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectSeq: a decimal point",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n41.0\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectSeq: an exponent",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n4e1\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectSeq: a hexadecimal number",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n0x29\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectSeq: a digit outside ASCII",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n٤١\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectSeq: a digit separator",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n4_1\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectSeq: minus zero",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n-0\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectSeq: -2",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n-2\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectSeq: -01",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n-01\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectSeq: 2^53",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n9007199254740992\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectSeq: 2^64 + 41",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n18446744073709551657\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectSeq: -1",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n-1\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "prevLeafIndex: no digit",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "prevLeafIndex: a leading zero",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n041\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "prevLeafIndex: a plus sign",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n+41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "prevLeafIndex: a space before it",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n 41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "prevLeafIndex: a space after it",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41 \n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "prevLeafIndex: a decimal point",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41.0\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "prevLeafIndex: an exponent",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n4e1\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "prevLeafIndex: a hexadecimal number",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n0x29\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "prevLeafIndex: a digit outside ASCII",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n٤١\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "prevLeafIndex: a digit separator",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n4_1\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "prevLeafIndex: minus zero",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n-0\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "prevLeafIndex: -2",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n-2\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "prevLeafIndex: -01",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n-01\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "prevLeafIndex: 2^53",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n9007199254740992\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "prevLeafIndex: 2^64 + 41",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n18446744073709551657\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectKey: 63 digits",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectKey: 65 digits",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d0\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectKey: uppercase digits",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nFAE837B758342965B9E0F964F5CEADF1706A43C5E3BB6CF44B33F537333D340D\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectKey: a letter that is not hex",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\ngae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectKey: a prefix",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nsha256:fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectKey: no digit",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\n\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "subjectKey: a space at the end",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d \n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "prevLeafHash: 63 digits",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\nd34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "prevLeafHash: 65 digits",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c927480\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "prevLeafHash: uppercase digits",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9D34100B62C621768D9895A984E0B589F1462FA9D2E67290DF3FDD75E6C92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "prevLeafHash: a letter that is not hex",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\ngd34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "prevLeafHash: a prefix",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\nsha256:9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "prevLeafHash: no digit",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "prevLeafHash: a space at the end",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748 \n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "commitment: 63 digits",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\nfa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "commitment: 65 digits",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d2940\n"
+      },
+      {
+        "name": "commitment: uppercase digits",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4FA7BE7B188E1ABA48D91654BE10E70D7EE8CD84A43B886AB6BFBE6A78A3D294\n"
+      },
+      {
+        "name": "commitment: a letter that is not hex",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\ngfa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "commitment: a prefix",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\nsha256:4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "commitment: no digit",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n\n"
+      },
+      {
+        "name": "commitment: a space at the end",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294 \n"
       }
     ]
   }

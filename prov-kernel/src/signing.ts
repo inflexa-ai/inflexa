@@ -25,8 +25,8 @@ export type ProvSigningError =
 
 /**
  * The signing seam a host fills at its composition root. `sign` receives a hex-encoded digest
- * (the chain hash at flush time, the payload digest at export time) and returns the hex-encoded
- * Ed25519 signature; `exportPublicKeyJwk` supplies the public half for attestations and verification,
+ * (the chain hash at flush time, the payload digest at export time), or the hex-encoded message of a
+ * log entry, which has no fixed length, and returns the hex-encoded Ed25519 signature; `exportPublicKeyJwk` supplies the public half for attestations and verification,
  * or `null` when no key exists yet.
  *
  * `exportPublicKeyJwk` may be called before any `sign` — the attestation builder exports the public

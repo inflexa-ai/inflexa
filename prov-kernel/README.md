@@ -6,10 +6,11 @@ injectable digest, and the `appendLifecycleAction` extension primitive), the
 lineage read model (`deriveLineageModel`, `computeLineage`, `computeReachable`,
 `findFileEntity`),
 the chain-hash and Ed25519 sign/verify primitives, the signed-attestation
-schema, and the actor and ref value types that the events carry.
+schema, the formats of the provenance log, and the actor and ref value types
+that the events carry.
 [`SPEC.md`](SPEC.md) gives the exact wire format, sufficient for an independent
 implementation. The [log vectors](https://github.com/inflexa-ai/inflexa/tree/main/prov-kernel/vectors)
-give the formats of the provenance log.
+give the rules of the log formats.
 
 The package is a kernel, not a recorder. The three-layer rule divides the work:
 
@@ -56,6 +57,29 @@ The digest that derives every QName suffix is injectable, because it is
 identity-load-bearing: a host with existing documents must inject its
 historical digest function, or its identifier space forks. The default digest
 is canonical for new documents.
+
+### An entry of the provenance log
+
+```ts
+import { openStatement, signStatement, trustedKey } from "@inflexa-ai/prov-kernel";
+
+const signed = await signStatement(signer, {
+    kind: "entry",
+    predicate: { origin, analysisId, eventId: "run-1/started", scope: "run:run-1", order: 0, delta: JSON.parse(json) },
+});
+const key = await trustedKey(publicKeyJwk); // refuses a weak key
+if (signed.isErr() || key.isErr()) throw new Error("no entry");
+
+const envelope = new TextEncoder().encode(signed.value);
+const opened = await openStatement(envelope, [key.value]); // the content comes out only under a trusted key
+```
+
+Each call gives a `Result` of neverthrow. A test of a recorder can use the
+in-memory log in place of the log service:
+`import { createMemoryLog } from "@inflexa-ai/prov-kernel/memory_log"`. It
+has the bounds and the identity rule of the service, and the refusal codes for
+an entry and for a request. It has no code for the state of a log or of a key,
+for example a revoked key.
 
 ## License
 
