@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Pool } from "pg";
 
+import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { createThreadStore } from "../../memory/thread-store.js";
 import type { DraftDocument } from "../../report-model/draft.js";
@@ -21,9 +22,10 @@ import { readAccessOver } from "../../workspace/__fixtures__/read-access.js";
 import { createReportReads, type ReportReads } from "../report-reads.js";
 import { createReportSessionRuntime, type ReportSessionRuntime } from "../report-session-runtime.js";
 
-const SNAPSHOT: ReportSnapshot = { artifacts: { "data/x.csv": { hash: "sha256:aa", rows: [{ n: 42 }] } } };
+const SNAPSHOT: ReportSnapshot = { artifacts: { "data/x.csv": { hash: "sha256:aa", rows: [{ n: 42, gene: "TP53" }] } } };
 
-function draftWith(title: string): DraftDocument {
+/** A finished draft of one metric. The table holds the row 0 only. */
+function draftWith(title: string, row = 0): DraftDocument {
     return {
         title,
         sections: [
@@ -36,7 +38,7 @@ function draftWith(title: string): DraftDocument {
                         kind: "metric",
                         id: "m1",
                         label: "count",
-                        value: { kind: "artifact-value", path: "data/x.csv", hash: "sha256:aa", locator: { column: "n", row: 0 } },
+                        value: { kind: "artifact-value", path: "data/x.csv", hash: "sha256:aa", locator: { column: "n", row } },
                     },
                 ],
             },
@@ -49,6 +51,7 @@ let drop: () => Promise<void>;
 let root: string;
 let runtime: ReportSessionRuntime;
 let reads: ReportReads;
+const logger = createCapturingLogger();
 /** The resolver of each read. A case swaps it for one that finds no evidence. */
 let resolverOf = createFixtureResolver;
 
@@ -65,6 +68,7 @@ beforeAll(async () => {
         versions: createReportVersionStore({ pool }),
         makeResolver,
         readAccess: readAccessOver(root),
+        logger,
     });
 });
 
@@ -122,6 +126,35 @@ describe("the draft of a report", () => {
         expect((await reads.draftView(sessionOf("t-new")))._unsafeUnwrap()).toMatchObject({ current: true, view: { values: { m1: { text: "42" } } } });
         await seed("t-gap", { title: "Gap", sections: [] });
         expect((await reads.draftView(sessionOf("t-gap")))._unsafeUnwrap()).toBeNull();
+    });
+});
+
+describe("a finished draft whose view does not build", () => {
+    const unavailable = { type: "report_unavailable" as const, detail: "the draft of the report is finished, but it cannot show now" };
+    const warnings = (threadId: string) => logger.records.filter(({ level, fields }) => level === "warn" && fields.threadId === threadId);
+
+    it("refuses with a sentence, and the log names the block of a reference that does not resolve", async () => {
+        await seed("t-lost", draftWith("Lost", 9));
+        expect((await reads.draftView(sessionOf("t-lost")))._unsafeUnwrapErr()).toEqual(unavailable);
+        expect(warnings("t-lost")).toMatchObject([
+            { msg: "[report-reads] a finished draft gives no view", fields: { outcome: "unresolved-references", blocks: [{ blockId: "m1" }] } },
+        ]);
+    });
+
+    it("names the block that does not draw", async () => {
+        const draft = draftWith("Empty chart");
+        const [section] = draft.sections;
+        if (section?.kind !== "section") throw new Error("the draft opens with a section");
+        section.blocks.push({
+            kind: "chart",
+            id: "c1",
+            chartType: "bar",
+            encoding: { x: "n", y: "gene" },
+            binding: { kind: "artifact-table", path: "data/x.csv", hash: "sha256:aa" },
+        });
+        await seed("t-chart", draft);
+        expect((await reads.draftView(sessionOf("t-chart")))._unsafeUnwrapErr()).toEqual(unavailable);
+        expect(warnings("t-chart")).toMatchObject([{ fields: { outcome: "render-problems", blocks: [{ blockId: "c1", cause: "invalid-chart-input" }] } }]);
     });
 });
 
