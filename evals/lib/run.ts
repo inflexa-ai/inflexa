@@ -418,8 +418,8 @@ function profileAnswerChars(steps: readonly LoopStep[]): number | undefined {
 }
 
 /** Each file of the working directory with its size, as the step workflow walks them. */
-function outputFilesOf(sandbox: SandboxTrial): { path: string; size: number }[] {
-    return Object.entries(sandbox.files()).map(([path, text]) => ({ path, size: Buffer.byteLength(text) }));
+async function outputFilesOf(sandbox: SandboxTrial): Promise<{ path: string; size: number }[]> {
+    return Object.entries(await sandbox.files()).map(([path, text]) => ({ path, size: Buffer.byteLength(text) }));
 }
 
 /** The request of the step workflow that describes the output files, over the files that the setup left in the step. */
@@ -444,7 +444,7 @@ async function describeOutputs(
         agent,
         cell: sandbox.fileMetadata,
         transcript,
-        files: outputFilesOf(sandbox),
+        files: await outputFilesOf(sandbox),
         resourceId: ANALYSIS_ID,
         toolOutputStore: deps.store,
         usageRecorder: {
@@ -591,7 +591,7 @@ export async function runTrial(
         const summaryWanted =
             sandbox !== undefined && evalCase.summary !== undefined && evalCase.summary !== false;
         // The step workflow registers each file of the working directory.
-        const artifacts = sandbox === undefined ? [] : Object.entries(sandbox.files());
+        const artifacts = sandbox === undefined ? [] : Object.entries(await sandbox.files());
         const summarySession = makeSession({
             scope: analysisScope,
         });
@@ -607,7 +607,7 @@ export async function runTrial(
                       agent,
                       cell: sandbox.fileMetadata,
                       transcript: result.messages,
-                      files: outputFilesOf(sandbox),
+                      files: await outputFilesOf(sandbox),
                       resourceId: ANALYSIS_ID,
                       toolOutputStore: store,
                       logger: summaryLogger,
@@ -660,7 +660,7 @@ export async function runTrial(
             summary: summary?.markdown,
             summaryError: summaryRecords.length === 0 ? undefined : summaryRecords.join("; "),
             maxSteps: evalCase.maxSteps,
-            files: sandbox?.files(),
+            files: await sandbox?.files(),
             unscripted: sandbox?.unscripted,
             scriptCalls,
             orientation: await orientationOf(sandbox, result.steps),

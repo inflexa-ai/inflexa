@@ -870,18 +870,27 @@ export function wroteResult(pattern: RegExp): Grader {
 }
 
 /**
- * The working directory holds a CSV or TSV table whose header matches `header`, under any name. A task that names no
+ * The working directory holds a CSV, TSV, or Parquet table whose header matches `header`, under any name. A task that names no
  * file lets the agent name its table, and a real run keeps that name.
  */
 export function wroteTable(header: RegExp): Grader {
     return (trial) => {
-        const hit = Object.entries(trial.files ?? {}).find(([path, text]) => /\.(csv|tsv)$/i.test(path) && header.test(text.split("\n")[0] ?? ""));
+        const hit = Object.entries(trial.files ?? {}).find(([path, text]) => /\.(csv|tsv|parquet)$/i.test(path) && header.test(text.split("\n")[0] ?? ""));
         return hit === undefined
             ? {
                   pass: false,
                   detail: `no table whose header matches ${String(header)} (files: ${Object.keys(trial.files ?? {}).join(", ") || "none"})`,
               }
             : { pass: true, detail: `wrote ${hit[0]}` };
+    };
+}
+
+/** The working directory holds a file whose path matches `pattern`. The detail names each file, thus a report shows the formats. */
+export function wroteFile(pattern: RegExp): Grader {
+    return (trial) => {
+        const paths = Object.keys(trial.files ?? {});
+        const hit = paths.find((path) => pattern.test(path));
+        return { pass: hit !== undefined, detail: `${hit === undefined ? `no file matches ${String(pattern)}` : `wrote ${hit}`} (files: ${paths.join(", ") || "none"})` };
     };
 }
 

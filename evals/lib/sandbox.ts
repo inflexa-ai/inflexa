@@ -8,7 +8,7 @@
  */
 
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, posix, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, posix, resolve, sep } from "node:path";
 
 import { okAsync } from "neverthrow";
 import { z } from "zod";
@@ -29,6 +29,7 @@ import { createFileMetadataCell, type FileMetadataCell } from "@inflexa-ai/harne
 import type { PackageQuery } from "@inflexa-ai/harness/sandbox/package-identity.js";
 import type { TemplateSource } from "@inflexa-ai/harness/tools/knowledge/client.js";
 import type { StepTemplate } from "@inflexa-ai/harness/tools/knowledge/run-template.js";
+import { decodeTable } from "@inflexa-ai/harness/report-model/production-resolver.js";
 import { STEP_WORK_DIR } from "@inflexa-ai/harness/workspace/paths.js";
 import type { ExecRequest, ExecResult, PackageRequestOutcome } from "@inflexa-ai/harness/sandbox/types.js";
 import { DATA_PROFILE_RUN_LITERAL } from "@inflexa-ai/harness/contracts/data-profile.js";
@@ -150,7 +151,7 @@ export type SandboxTrial = {
     /** The cell of `submit_file_metadata` of a step agent, for the file-metadata request after the task. */
     readonly fileMetadata?: FileMetadataCell;
     /** The text of each file under the working directory, by working-directory-relative path. */
-    files(): Readonly<Record<string, string>>;
+    files(): Promise<Readonly<Record<string, string>>>;
     /** The agent with each file of its `download` written into the project of the trial, when the setup gives `downloads`. */
     landDownloads(agent: AgentDefinition): AgentDefinition;
     dispose(): Promise<void>;
@@ -481,17 +482,27 @@ function writeTree(root: string, files: Readonly<Record<string, string>>): void 
     }
 }
 
-function textsUnder(root: string): Record<string, string> {
+/** The rows of a Parquet file that its text shows. */
+const PARQUET_TEXT_ROWS = 200;
+
+/** The text of a file for a grader. A Parquet table reads as CSV text, thus one grader reads a table of each format. */
+async function textOf(path: string): Promise<string> {
+    const bytes = readFileSync(path);
+    if (/\.parquet$/i.test(path)) {
+        const table = await decodeTable("parquet", bytes, { limit: PARQUET_TEXT_ROWS, cellBudget: 100_000, numericText: false, cutAtBudget: true });
+        if (table.kind !== "rows") return `[a Parquet file that does not decode: ${table.kind}]`;
+        return [table.columns.join(","), ...table.rows.map((row) => table.columns.map((column) => row[column] ?? "").join(","))].join("\n");
+    }
+    return bytes.toString("utf8");
+}
+
+async function textsUnder(root: string): Promise<Record<string, string>> {
     const out: Record<string, string> = {};
     if (!existsSync(root)) return out;
-    const walk = (dir: string): void => {
-        for (const entry of readdirSync(dir)) {
-            const path = join(dir, entry);
-            if (statSync(path).isDirectory()) walk(path);
-            else out[relative(root, path)] = readFileSync(path, "utf8").slice(0, 20_000);
-        }
-    };
-    walk(root);
+    for (const entry of readdirSync(root, { recursive: true, encoding: "utf8" })) {
+        const path = join(root, entry);
+        if (statSync(path).isFile()) out[entry] = (await textOf(path)).slice(0, 20_000);
+    }
     return out;
 }
 

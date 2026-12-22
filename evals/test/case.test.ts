@@ -231,6 +231,10 @@ describe("wroteTable", () => {
         expect(grader({ ...trial(), files })).toEqual({ pass: true, detail: "wrote results/de_treated_vs_control.csv" });
     });
 
+    test("passes on a Parquet table, which a trial gives as CSV text", () => {
+        expect(grader({ ...trial(), files: { "results/de.parquet": "gene,log2FoldChange,padj\nTP53,1.2,0.01\n" } }).pass).toBe(true);
+    });
+
     test("fails when only a file that is not a table names the column", () => {
         expect(grader({ ...trial(), files: { "README.md": "The column padj holds the adjusted p-value.\n" } }).pass).toBe(false);
     });
