@@ -1,0 +1,864 @@
+{
+  "subjectKeys": {
+    "accept": [
+      {
+        "name": "an analysis id",
+        "rule": "Leaf record format, subject key",
+        "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "subjectId": "0b9f8a3e-6f1c-4d1e-9a7a-6f0d6c1e2b3a",
+        "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d"
+      },
+      {
+        "name": "the same id under another salt",
+        "rule": "Leaf record format, subject key",
+        "saltHex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+        "subjectId": "0b9f8a3e-6f1c-4d1e-9a7a-6f0d6c1e2b3a",
+        "subjectKey": "c9173f9531bea11913cc8ea1d975ba2a1416560f4b5473822682f68d2015b42e"
+      },
+      {
+        "name": "an id in uppercase is another id",
+        "rule": "Leaf record format, subject key",
+        "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "subjectId": "0B9F8A3E-6F1C-4D1E-9A7A-6F0D6C1E2B3A",
+        "subjectKey": "c49acf658bf1a5f4b5e66d62b3a3ed88dcd18a80ebbf70b516af0b39b8994e16"
+      },
+      {
+        "name": "an id with a character outside ASCII",
+        "rule": "Leaf record format, subject key",
+        "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "subjectId": "caf\u00e9",
+        "subjectKey": "cefce96aa570b020ceccd54392bd23dbd76722a9bdc643d4998319b9d20e69b0"
+      },
+      {
+        "name": "the same text in another Unicode normal form is another id",
+        "rule": "Leaf record format, subject key",
+        "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "subjectId": "cafe\u0301",
+        "subjectKey": "680e54924b786099669d33eee13aa20332bf933aadf8df3b99f378581abc778f"
+      }
+    ],
+    "refuse": [
+      {
+        "name": "a salt of 31 bytes",
+        "rule": "Leaf record format, subject key",
+        "reason": "salt",
+        "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e",
+        "subjectId": "0b9f8a3e-6f1c-4d1e-9a7a-6f0d6c1e2b3a"
+      },
+      {
+        "name": "a salt of 33 bytes that gives the digest of a valid pair",
+        "rule": "Leaf record format, subject key",
+        "reason": "salt",
+        "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f30",
+        "subjectId": "b9f8a3e-6f1c-4d1e-9a7a-6f0d6c1e2b3a"
+      },
+      {
+        "name": "an empty id",
+        "rule": "Leaf record format, subject key",
+        "reason": "subject-id",
+        "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "subjectId": ""
+      }
+    ]
+  },
+  "commitments": {
+    "accept": [
+      {
+        "name": "an envelope",
+        "rule": "Leaf record format, commitment",
+        "nonceHex": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+        "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJvbmUifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"1aEs7OZuSKLN+Bz/m9ea3hYCpyKyT5UKk7QnogNS8rzGo3vIeVLSrvYMA187I2w4FZEfpzD7QkImRNsfeIupAA==\"}]}",
+        "commitment": "4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294"
+      },
+      {
+        "name": "the same envelope under another nonce",
+        "rule": "Leaf record format, commitment",
+        "nonceHex": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJvbmUifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"1aEs7OZuSKLN+Bz/m9ea3hYCpyKyT5UKk7QnogNS8rzGo3vIeVLSrvYMA187I2w4FZEfpzD7QkImRNsfeIupAA==\"}]}",
+        "commitment": "30defb426e695cbb7737a0cf80120e257995d7b218c98085b2a191cef9ff711f"
+      },
+      {
+        "name": "the same JSON values in other bytes",
+        "rule": "Leaf record format, commitment",
+        "nonceHex": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+        "envelope": "{ \"signatures\" : [ {\"sig\":\"1aEs7OZuSKLN+Bz/m9ea3hYCpyKyT5UKk7QnogNS8rzGo3vIeVLSrvYMA187I2w4FZEfpzD7QkImRNsfeIupAA==\",\"keyid\":\"key-1\"} ],\n  \"payload\" : \"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJvbmUifX0=\",\n  \"payloadType\" : \"application\\/vnd.in-toto\\u002bjson\" }\n",
+        "commitment": "66b48c11671ba1f3b7aac480eb245c13506c5b56dd54259729627ebb19687a73"
+      },
+      {
+        "name": "the same envelope after a space",
+        "rule": "Leaf record format, commitment",
+        "nonceHex": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+        "envelope": " {\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJvbmUifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"1aEs7OZuSKLN+Bz/m9ea3hYCpyKyT5UKk7QnogNS8rzGo3vIeVLSrvYMA187I2w4FZEfpzD7QkImRNsfeIupAA==\"}]}",
+        "commitment": "a2c2822ea8fb7101d1ee15ac797aa7ee6c82e56a7089ab0de1db1323e9382ed4"
+      }
+    ],
+    "refuse": [
+      {
+        "name": "a nonce of 31 bytes",
+        "rule": "Leaf record format, commitment",
+        "reason": "nonce",
+        "nonceHex": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+        "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJvbmUifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"1aEs7OZuSKLN+Bz/m9ea3hYCpyKyT5UKk7QnogNS8rzGo3vIeVLSrvYMA187I2w4FZEfpzD7QkImRNsfeIupAA==\"}]}"
+      },
+      {
+        "name": "a nonce of 33 bytes that gives the digest of a valid pair",
+        "rule": "Leaf record format, commitment",
+        "reason": "nonce",
+        "nonceHex": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a020",
+        "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJvbmUifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"1aEs7OZuSKLN+Bz/m9ea3hYCpyKyT5UKk7QnogNS8rzGo3vIeVLSrvYMA187I2w4FZEfpzD7QkImRNsfeIupAA==\"}]}"
+      }
+    ]
+  },
+  "chains": {
+    "accept": [
+      {
+        "name": "a log with two subjects",
+        "rule": "Leaf record format, chain; RFC 6962 section 2.1",
+        "leaves": [
+          {
+            "leafIndex": 0,
+            "kind": "entry",
+            "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            "subjectId": "0b9f8a3e-6f1c-4d1e-9a7a-6f0d6c1e2b3a",
+            "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+            "subjectSeq": 0,
+            "prevLeafIndex": -1,
+            "prevLeafHash": "0000000000000000000000000000000000000000000000000000000000000000",
+            "nonceHex": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+            "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJsZWFmIDAifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"6evzGd8BOPCN+67ksUtMsO7NP4nAwZDDepm6BJVVBiyoGcsoy1u+SGty3v3SghNc4CXpc/3AIL/1y/O+U7stAg==\"}]}",
+            "commitment": "0add9bcb0e0adf60e74f03df18d5b8d2d3b30072a8212dbfd75de3e752c70b34",
+            "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n0add9bcb0e0adf60e74f03df18d5b8d2d3b30072a8212dbfd75de3e752c70b34\n",
+            "leafHash": "79193d7d8150f5072ac40e3542ef8cf6f27e47f9d8f09ad8c6d6dbd539e4f4a4"
+          },
+          {
+            "leafIndex": 1,
+            "kind": "entry",
+            "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            "subjectId": "0b9f8a3e-6f1c-4d1e-9a7a-6f0d6c1e2b3a",
+            "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+            "subjectSeq": 1,
+            "prevLeafIndex": 0,
+            "prevLeafHash": "79193d7d8150f5072ac40e3542ef8cf6f27e47f9d8f09ad8c6d6dbd539e4f4a4",
+            "nonceHex": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJsZWFmIDEifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"kGYuCrR+ixTZ0K2L9EXj3u/nVBG7cNIithgfaz2b6ENJpRhpzZ4bL9XSnhR5CnGuWmc1xE+j2cqyXT9fmh8BCg==\"}]}",
+            "commitment": "b0dbb965efad6830e466e51186c88e8397c41e20386786a0e7c27c94f6d57d8f",
+            "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n1\n0\n79193d7d8150f5072ac40e3542ef8cf6f27e47f9d8f09ad8c6d6dbd539e4f4a4\nb0dbb965efad6830e466e51186c88e8397c41e20386786a0e7c27c94f6d57d8f\n",
+            "leafHash": "9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748"
+          },
+          {
+            "leafIndex": 2,
+            "kind": "entry",
+            "saltHex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+            "subjectId": "7d2c51f0-3b7e-4a55-8c0e-1f9a2b3c4d5e",
+            "subjectKey": "f5b2a3ed5e919abb0fa8ea5bffe76478e6070e9518b03f63c1c76c711b641f74",
+            "subjectSeq": 0,
+            "prevLeafIndex": -1,
+            "prevLeafHash": "0000000000000000000000000000000000000000000000000000000000000000",
+            "nonceHex": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+            "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJsZWFmIDIifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"cLohTIKcfP9wW1N4V9jM9+7p53hDidD7DRvKq3IsbhlEF9yJE51WoCrH5pwu25+kHjGrQOPo0MNbjG5O1+ZEDA==\"}]}",
+            "commitment": "b8631177172f7e17d3ebe543942bc4f6c524958f85ca7f80487a1a17660c155d",
+            "record": "inflexa.ai/prov/leaf/v1\nentry\nf5b2a3ed5e919abb0fa8ea5bffe76478e6070e9518b03f63c1c76c711b641f74\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\nb8631177172f7e17d3ebe543942bc4f6c524958f85ca7f80487a1a17660c155d\n",
+            "leafHash": "42d56a96c480cdd99db64395485e39978ea97cc9b1a841e8e55c5947de656263"
+          },
+          {
+            "leafIndex": 3,
+            "kind": "gap",
+            "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            "subjectId": "0b9f8a3e-6f1c-4d1e-9a7a-6f0d6c1e2b3a",
+            "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+            "subjectSeq": 2,
+            "prevLeafIndex": 1,
+            "prevLeafHash": "9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748",
+            "nonceHex": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+            "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJsZWFmIDMifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"H64zDYOburJTYscbJ/ZeuBeX/qCRUYClGb+IoO8PjixwQo/o117IaT8pO6FuLpS01+h3drdZXzJxBH47wGzxAA==\"}]}",
+            "commitment": "51a772abec2a96142a177e84c49b77fc44663f6493703a84d15547e52e70ee2e",
+            "record": "inflexa.ai/prov/leaf/v1\ngap\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n2\n1\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n51a772abec2a96142a177e84c49b77fc44663f6493703a84d15547e52e70ee2e\n",
+            "leafHash": "2fb1cab0c26468dcfd064984eae689ec31da781f17746441a224a1ca28e337e8"
+          },
+          {
+            "leafIndex": 4,
+            "kind": "snapshot",
+            "saltHex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+            "subjectId": "7d2c51f0-3b7e-4a55-8c0e-1f9a2b3c4d5e",
+            "subjectKey": "f5b2a3ed5e919abb0fa8ea5bffe76478e6070e9518b03f63c1c76c711b641f74",
+            "subjectSeq": 1,
+            "prevLeafIndex": 2,
+            "prevLeafHash": "42d56a96c480cdd99db64395485e39978ea97cc9b1a841e8e55c5947de656263",
+            "nonceHex": "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
+            "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJsZWFmIDQifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"2z89d+SGZnt/2WMg+CDb/wAbs3811ACKBWj1Uj/a7yNBonkyy9VW3TnZcai9hg00O2Cp2GDdmGrzFjK8CskxBA==\"}]}",
+            "commitment": "cdba51ae97f9b7a57fc84bd9d2cb52352203ed1a886c654e24007ec0e6ad3899",
+            "record": "inflexa.ai/prov/leaf/v1\nsnapshot\nf5b2a3ed5e919abb0fa8ea5bffe76478e6070e9518b03f63c1c76c711b641f74\n1\n2\n42d56a96c480cdd99db64395485e39978ea97cc9b1a841e8e55c5947de656263\ncdba51ae97f9b7a57fc84bd9d2cb52352203ed1a886c654e24007ec0e6ad3899\n",
+            "leafHash": "79b59ed2a8c646e85db353d269b4d3d7a8535e77494cc40b46f6730579e40acf"
+          },
+          {
+            "leafIndex": 5,
+            "kind": "entry",
+            "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            "subjectId": "0b9f8a3e-6f1c-4d1e-9a7a-6f0d6c1e2b3a",
+            "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+            "subjectSeq": 3,
+            "prevLeafIndex": 3,
+            "prevLeafHash": "2fb1cab0c26468dcfd064984eae689ec31da781f17746441a224a1ca28e337e8",
+            "nonceHex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+            "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJsZWFmIDUifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"6iIOFuwkkr54FEJbvxHbF/PJEdESLn7f0GJk2ewfxPqLosZb050E/Oe9fAxk+qJQjmRNTKTJdsAJld3HzDV3BA==\"}]}",
+            "commitment": "ea90111f67809774aa2d4c1b489247fccaafff9ed86a6222446dce9aa757d3cd",
+            "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n3\n2fb1cab0c26468dcfd064984eae689ec31da781f17746441a224a1ca28e337e8\nea90111f67809774aa2d4c1b489247fccaafff9ed86a6222446dce9aa757d3cd\n",
+            "leafHash": "1ce4dcd534af25dcb31ec8060aa1891854f6e7dd37068a3e46c22e0aba52e3cc"
+          }
+        ]
+      },
+      {
+        "name": "a leaf with a kind that the reader does not know",
+        "rule": "Leaf record format, chain; Leaf record format, kind",
+        "leaves": [
+          {
+            "leafIndex": 0,
+            "kind": "entry",
+            "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            "subjectId": "0b9f8a3e-6f1c-4d1e-9a7a-6f0d6c1e2b3a",
+            "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+            "subjectSeq": 0,
+            "prevLeafIndex": -1,
+            "prevLeafHash": "0000000000000000000000000000000000000000000000000000000000000000",
+            "nonceHex": "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6",
+            "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJsZWFmIDYifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"oFF5kG1Cbr9H+dBMB9rdPJmYZFhsfDLWUfTrhMO+wmFEQs9k1sEiNE6AWCwvVBD6WVjM6SpPweeupkk8/MRPDA==\"}]}",
+            "commitment": "31b57705c9a418b7f497933a5d3b031c7f3e973b07e83db874a659b22d1b570f",
+            "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n31b57705c9a418b7f497933a5d3b031c7f3e973b07e83db874a659b22d1b570f\n",
+            "leafHash": "dc95c075e1017617c5510663ae645f6ac7bfd24673ca6b83eb7f2aec0e7a0c01"
+          },
+          {
+            "leafIndex": 1,
+            "kind": "witness-note",
+            "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            "subjectId": "0b9f8a3e-6f1c-4d1e-9a7a-6f0d6c1e2b3a",
+            "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+            "subjectSeq": 1,
+            "prevLeafIndex": 0,
+            "prevLeafHash": "dc95c075e1017617c5510663ae645f6ac7bfd24673ca6b83eb7f2aec0e7a0c01",
+            "nonceHex": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+            "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJsZWFmIDcifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"Rj1AyVTw5GS+5BQPlSICcLAUow8OYD573fn+UGrHfD6GB3s4Q+QOak9AZzAp/+q6RIipbf23ehc/67wn1xtSAA==\"}]}",
+            "commitment": "edf86fae6c0ab59eda703c47090521eb566b1fd90b24f9c2f203a9df08410449",
+            "record": "inflexa.ai/prov/leaf/v1\nwitness-note\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n1\n0\ndc95c075e1017617c5510663ae645f6ac7bfd24673ca6b83eb7f2aec0e7a0c01\nedf86fae6c0ab59eda703c47090521eb566b1fd90b24f9c2f203a9df08410449\n",
+            "leafHash": "4e4d309bd447e1ffa02719e1e513696ed0b9c760349cc7a93b22faeeefcb8913"
+          },
+          {
+            "leafIndex": 2,
+            "kind": "entry",
+            "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            "subjectId": "0b9f8a3e-6f1c-4d1e-9a7a-6f0d6c1e2b3a",
+            "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+            "subjectSeq": 2,
+            "prevLeafIndex": 1,
+            "prevLeafHash": "4e4d309bd447e1ffa02719e1e513696ed0b9c760349cc7a93b22faeeefcb8913",
+            "nonceHex": "a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8",
+            "envelope": "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZXhhbXBsZSIsImRpZ2VzdCI6eyJzaGEyNTYiOiJiOTRkMjdiOTkzNGQzZTA4YTUyZTUyZDdkYTdkYWJmYWM0ODRlZmUzN2E1MzgwZWU5MDg4ZjdhY2UyZWZjZGU5In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vcHJlZGljYXRlL3YxIiwicHJlZGljYXRlIjp7Im5vdGUiOiJsZWFmIDgifX0=\",\"signatures\":[{\"keyid\":\"key-1\",\"sig\":\"uWG37k/qRGWV+jQ9KX3QKKJHPdyuMKUnz1rtLzTTxPHNJQd5iVfrIQlv9MGX1lxVRlGjliUpPI5C84gdHsL3CQ==\"}]}",
+            "commitment": "87018b57de49dba9c6cdff0ff04e9bd630019ac08ae3ecf0d88a9f002153a05a",
+            "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n2\n1\n4e4d309bd447e1ffa02719e1e513696ed0b9c760349cc7a93b22faeeefcb8913\n87018b57de49dba9c6cdff0ff04e9bd630019ac08ae3ecf0d88a9f002153a05a\n",
+            "leafHash": "8d507fe77168bf1814ad580fdf79e53541621edacf884134f0eabefc64a9a63f"
+          }
+        ]
+      }
+    ],
+    "refuse": [
+      {
+        "name": "the hash of a leaf that is not the previous leaf",
+        "rule": "Leaf record format, chain",
+        "reason": "chain",
+        "records": [
+          "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+          "inflexa.ai/prov/leaf/v1\nentry\nf5b2a3ed5e919abb0fa8ea5bffe76478e6070e9518b03f63c1c76c711b641f74\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n30defb426e695cbb7737a0cf80120e257995d7b218c98085b2a191cef9ff711f\n",
+          "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n1\n0\nee2ab10de28b33dcb414fe2bf73a4c513c64eb51a11be75d8b98b6bd119b94f1\nc7afb944d5417b8b4a96bab35c360a3beac284d9d66334bc47fc8dfc5a928e1c\n"
+        ]
+      },
+      {
+        "name": "a previous leaf of another subject",
+        "rule": "Leaf record format, chain",
+        "reason": "chain",
+        "records": [
+          "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+          "inflexa.ai/prov/leaf/v1\nentry\nf5b2a3ed5e919abb0fa8ea5bffe76478e6070e9518b03f63c1c76c711b641f74\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n30defb426e695cbb7737a0cf80120e257995d7b218c98085b2a191cef9ff711f\n",
+          "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n1\n1\nee2ab10de28b33dcb414fe2bf73a4c513c64eb51a11be75d8b98b6bd119b94f1\nc7afb944d5417b8b4a96bab35c360a3beac284d9d66334bc47fc8dfc5a928e1c\n"
+        ]
+      },
+      {
+        "name": "a sequence with a hole",
+        "rule": "Leaf record format, chain",
+        "reason": "chain",
+        "records": [
+          "inflexa.ai/prov/leaf/v1\nentry\nf5b2a3ed5e919abb0fa8ea5bffe76478e6070e9518b03f63c1c76c711b641f74\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+          "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n30defb426e695cbb7737a0cf80120e257995d7b218c98085b2a191cef9ff711f\n",
+          "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n2\n1\n662a8ab6fc8d57cd3103b8957f170ce05ed0199fc5f43f8090687a22c5486cb8\nc7afb944d5417b8b4a96bab35c360a3beac284d9d66334bc47fc8dfc5a928e1c\n"
+        ]
+      },
+      {
+        "name": "two leaves that name one previous leaf",
+        "rule": "Leaf record format, chain",
+        "reason": "chain",
+        "records": [
+          "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+          "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n1\n0\ne01b6ab1493e18dace5073976f8eec1e122c64fda22b2260ca44957b96e6abea\n30defb426e695cbb7737a0cf80120e257995d7b218c98085b2a191cef9ff711f\n",
+          "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n1\n0\ne01b6ab1493e18dace5073976f8eec1e122c64fda22b2260ca44957b96e6abea\nc7afb944d5417b8b4a96bab35c360a3beac284d9d66334bc47fc8dfc5a928e1c\n"
+        ]
+      },
+      {
+        "name": "a second first leaf of one subject",
+        "rule": "Leaf record format, chain",
+        "reason": "chain",
+        "records": [
+          "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+          "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n30defb426e695cbb7737a0cf80120e257995d7b218c98085b2a191cef9ff711f\n"
+        ]
+      },
+      {
+        "name": "a previous leaf that is not in the log yet",
+        "rule": "Leaf record format, chain",
+        "reason": "chain",
+        "records": [
+          "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+          "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n1\n1\ne01b6ab1493e18dace5073976f8eec1e122c64fda22b2260ca44957b96e6abea\n30defb426e695cbb7737a0cf80120e257995d7b218c98085b2a191cef9ff711f\n"
+        ]
+      },
+      {
+        "name": "a first leaf that names a previous leaf",
+        "rule": "Leaf record format, chain",
+        "reason": "chain",
+        "records": [
+          "inflexa.ai/prov/leaf/v1\nentry\nf5b2a3ed5e919abb0fa8ea5bffe76478e6070e9518b03f63c1c76c711b641f74\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+          "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n1\n0\n6d9792e40f7c76038b24dc0e50c7a433d034ecdb1135bbafeededd44d482787e\n30defb426e695cbb7737a0cf80120e257995d7b218c98085b2a191cef9ff711f\n"
+        ]
+      }
+    ]
+  },
+  "records": {
+    "accept": [
+      {
+        "name": "the kind entry",
+        "rule": "Leaf record format, kind",
+        "kind": "entry",
+        "kindKnown": true,
+        "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+        "subjectSeq": 3,
+        "prevLeafIndex": 41,
+        "prevLeafHash": "9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748",
+        "commitment": "4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+        "leafHash": "9bb03f0ebf2f74ca853eb8055e0ad6a6aaf6206de2c760a3187bcffae1856f71"
+      },
+      {
+        "name": "the kind snapshot",
+        "rule": "Leaf record format, kind",
+        "kind": "snapshot",
+        "kindKnown": true,
+        "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+        "subjectSeq": 3,
+        "prevLeafIndex": 41,
+        "prevLeafHash": "9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748",
+        "commitment": "4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294",
+        "record": "inflexa.ai/prov/leaf/v1\nsnapshot\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+        "leafHash": "74097589fc224300be3a625bc47e1b9f72bc1148d507a5d8014871f6476ee88c"
+      },
+      {
+        "name": "the kind gap",
+        "rule": "Leaf record format, kind",
+        "kind": "gap",
+        "kindKnown": true,
+        "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+        "subjectSeq": 3,
+        "prevLeafIndex": 41,
+        "prevLeafHash": "9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748",
+        "commitment": "4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294",
+        "record": "inflexa.ai/prov/leaf/v1\ngap\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+        "leafHash": "b3dab80ac62aa2ac944fd1c597413f1660d638fb431afd768813bd6878438946"
+      },
+      {
+        "name": "the kind key",
+        "rule": "Leaf record format, kind",
+        "kind": "key",
+        "kindKnown": true,
+        "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+        "subjectSeq": 3,
+        "prevLeafIndex": 41,
+        "prevLeafHash": "9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748",
+        "commitment": "4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294",
+        "record": "inflexa.ai/prov/leaf/v1\nkey\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+        "leafHash": "514a670ef023078dcb369441169f17a2512a9bf0038854e9371dc10df5d1f393"
+      },
+      {
+        "name": "the kind install-head",
+        "rule": "Leaf record format, kind",
+        "kind": "install-head",
+        "kindKnown": true,
+        "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+        "subjectSeq": 3,
+        "prevLeafIndex": 41,
+        "prevLeafHash": "9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748",
+        "commitment": "4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294",
+        "record": "inflexa.ai/prov/leaf/v1\ninstall-head\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+        "leafHash": "f4abfcfe300ab7ad27c93d063edfd71084ad6be0951b01753f54339de3547f1c"
+      },
+      {
+        "name": "the kind legacy",
+        "rule": "Leaf record format, kind",
+        "kind": "legacy",
+        "kindKnown": true,
+        "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+        "subjectSeq": 3,
+        "prevLeafIndex": 41,
+        "prevLeafHash": "9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748",
+        "commitment": "4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294",
+        "record": "inflexa.ai/prov/leaf/v1\nlegacy\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+        "leafHash": "784016caf70dde178540d680b8c78cc6dd96e665250d212480b28513fb593657"
+      },
+      {
+        "name": "the kind redact",
+        "rule": "Leaf record format, kind",
+        "kind": "redact",
+        "kindKnown": true,
+        "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+        "subjectSeq": 3,
+        "prevLeafIndex": 41,
+        "prevLeafHash": "9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748",
+        "commitment": "4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294",
+        "record": "inflexa.ai/prov/leaf/v1\nredact\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+        "leafHash": "b9a044ba762900971279cbe27f1a37cd150d5de9090fb46c728c671f3d5d9e90"
+      },
+      {
+        "name": "the kind operator",
+        "rule": "Leaf record format, kind",
+        "kind": "operator",
+        "kindKnown": true,
+        "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+        "subjectSeq": 3,
+        "prevLeafIndex": 41,
+        "prevLeafHash": "9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748",
+        "commitment": "4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294",
+        "record": "inflexa.ai/prov/leaf/v1\noperator\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+        "leafHash": "bebeee1f2cf1a41f221975e3c78d3bfe3c9c4f3f3cc5b082b9c3142b07286013"
+      },
+      {
+        "name": "a kind that the reader does not know",
+        "rule": "Leaf record format, kind",
+        "kind": "witness-note",
+        "kindKnown": false,
+        "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+        "subjectSeq": 3,
+        "prevLeafIndex": 41,
+        "prevLeafHash": "9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748",
+        "commitment": "4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294",
+        "record": "inflexa.ai/prov/leaf/v1\nwitness-note\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+        "leafHash": "a330f3a042ce16f5370a39c3d4041ca71d7bd94b1f91ddeac98908b3f77a1769"
+      },
+      {
+        "name": "a kind of one letter",
+        "rule": "Leaf record format, kind",
+        "kind": "a",
+        "kindKnown": false,
+        "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+        "subjectSeq": 3,
+        "prevLeafIndex": 41,
+        "prevLeafHash": "9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748",
+        "commitment": "4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294",
+        "record": "inflexa.ai/prov/leaf/v1\na\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+        "leafHash": "903dfb72017173a55433e0cdbee18591186a602f4b9ce20faf864367ab3ed59f"
+      },
+      {
+        "name": "a kind with two hyphens in sequence",
+        "rule": "Leaf record format, kind",
+        "kind": "a--b",
+        "kindKnown": false,
+        "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+        "subjectSeq": 3,
+        "prevLeafIndex": 41,
+        "prevLeafHash": "9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748",
+        "commitment": "4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294",
+        "record": "inflexa.ai/prov/leaf/v1\na--b\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+        "leafHash": "543043e6a5da0eb4cdff6885dad40615c3c21d8718375ee07ffe33070a6f3793"
+      },
+      {
+        "name": "a kind of 64 characters",
+        "rule": "Leaf record format, kind",
+        "kind": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+        "kindKnown": false,
+        "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+        "subjectSeq": 3,
+        "prevLeafIndex": 41,
+        "prevLeafHash": "9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748",
+        "commitment": "4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294",
+        "record": "inflexa.ai/prov/leaf/v1\nkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+        "leafHash": "11924e3006fcc193c0ec91752050798accc5c664d3881e624f5fc61afc500e29"
+      },
+      {
+        "name": "the first leaf of a subject",
+        "rule": "Leaf record format, fields that agree",
+        "kind": "entry",
+        "kindKnown": true,
+        "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+        "subjectSeq": 0,
+        "prevLeafIndex": -1,
+        "prevLeafHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "commitment": "4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+        "leafHash": "e01b6ab1493e18dace5073976f8eec1e122c64fda22b2260ca44957b96e6abea"
+      },
+      {
+        "name": "each earlier leaf of the log is of this subject",
+        "rule": "Leaf record format, fields that agree",
+        "kind": "entry",
+        "kindKnown": true,
+        "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+        "subjectSeq": 42,
+        "prevLeafIndex": 41,
+        "prevLeafHash": "9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748",
+        "commitment": "4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n42\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+        "leafHash": "759575dbb3f8f494362ee6d28c5434b24f1dc5b56edcdf3e15eabf86a7e0ac28"
+      },
+      {
+        "name": "the previous leaf has the index 0",
+        "rule": "Leaf record format, fields that agree",
+        "kind": "entry",
+        "kindKnown": true,
+        "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+        "subjectSeq": 1,
+        "prevLeafIndex": 0,
+        "prevLeafHash": "9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748",
+        "commitment": "4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n1\n0\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+        "leafHash": "a19ca5037baf0d7e1dc01bfeceb680a4012e603bd484bf15d4dad73daa7ce1e0"
+      },
+      {
+        "name": "the largest number",
+        "rule": "Leaf record format, numbers",
+        "kind": "entry",
+        "kindKnown": true,
+        "subjectKey": "fae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d",
+        "subjectSeq": 9007199254740991,
+        "prevLeafIndex": 9007199254740991,
+        "prevLeafHash": "9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748",
+        "commitment": "4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n9007199254740991\n9007199254740991\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n",
+        "leafHash": "0a8dc06d2eab76e9e2c2bf2e22da58a2f90b9047a63ca62f1eda9ce6bf33d249"
+      }
+    ],
+    "refuse": [
+      {
+        "name": "an empty record",
+        "rule": "Leaf record format, lines",
+        "reason": "lines",
+        "record": ""
+      },
+      {
+        "name": "no line feed at the end",
+        "rule": "Leaf record format, lines",
+        "reason": "lines",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294"
+      },
+      {
+        "name": "an empty line at the end",
+        "rule": "Leaf record format, lines",
+        "reason": "lines",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n\n"
+      },
+      {
+        "name": "text after the last line feed",
+        "rule": "Leaf record format, lines",
+        "reason": "lines",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\nx"
+      },
+      {
+        "name": "a line that is missing",
+        "rule": "Leaf record format, lines",
+        "reason": "lines",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a line that is not defined",
+        "rule": "Leaf record format, lines",
+        "reason": "lines",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\nx\n"
+      },
+      {
+        "name": "the first line of another version",
+        "rule": "Leaf record format, header",
+        "reason": "header",
+        "record": "inflexa.ai/prov/leaf/v2\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "the first line in another case",
+        "rule": "Leaf record format, header",
+        "reason": "header",
+        "record": "Inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a byte order mark at the start",
+        "rule": "Leaf record format, header",
+        "reason": "header",
+        "record": "\ufeffinflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a carriage return before each line feed",
+        "rule": "Leaf record format, header",
+        "reason": "header",
+        "record": "inflexa.ai/prov/leaf/v1\r\nentry\r\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\r\n3\r\n41\r\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\r\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\r\n"
+      },
+      {
+        "name": "an empty kind",
+        "rule": "Leaf record format, kind",
+        "reason": "kind",
+        "record": "inflexa.ai/prov/leaf/v1\n\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a kind with an uppercase letter",
+        "rule": "Leaf record format, kind",
+        "reason": "kind",
+        "record": "inflexa.ai/prov/leaf/v1\nEntry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a kind with a space",
+        "rule": "Leaf record format, kind",
+        "reason": "kind",
+        "record": "inflexa.ai/prov/leaf/v1\ninstall head\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a kind that starts with a hyphen",
+        "rule": "Leaf record format, kind",
+        "reason": "kind",
+        "record": "inflexa.ai/prov/leaf/v1\n-entry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a kind that ends with a hyphen",
+        "rule": "Leaf record format, kind",
+        "reason": "kind",
+        "record": "inflexa.ai/prov/leaf/v1\nentry-\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a kind of one hyphen",
+        "rule": "Leaf record format, kind",
+        "reason": "kind",
+        "record": "inflexa.ai/prov/leaf/v1\n-\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a kind with a digit",
+        "rule": "Leaf record format, kind",
+        "reason": "kind",
+        "record": "inflexa.ai/prov/leaf/v1\nentry2\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a kind with a letter outside ASCII",
+        "rule": "Leaf record format, kind",
+        "reason": "kind",
+        "record": "inflexa.ai/prov/leaf/v1\nentr\u00e9\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a kind with a carriage return",
+        "rule": "Leaf record format, kind",
+        "reason": "kind",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\r\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a kind of 65 characters",
+        "rule": "Leaf record format, kind",
+        "reason": "kind",
+        "record": "inflexa.ai/prov/leaf/v1\nkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "uppercase hex in the subject key",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nFAE837B758342965B9E0F964F5CEADF1706A43C5E3BB6CF44B33F537333D340D\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "uppercase hex in the previous leaf hash",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9D34100B62C621768D9895A984E0B589F1462FA9D2E67290DF3FDD75E6C92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "uppercase hex in the commitment",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4FA7BE7B188E1ABA48D91654BE10E70D7EE8CD84A43B886AB6BFBE6A78A3D294\n"
+      },
+      {
+        "name": "a hash of 63 digits",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d29\n"
+      },
+      {
+        "name": "a hash of 65 digits",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d2940\n"
+      },
+      {
+        "name": "a hash with a letter that is not hex",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\ngfa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a hash with a prefix",
+        "rule": "Leaf record format, hashes",
+        "reason": "hash",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\nsha256:4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "an empty subject sequence",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "an empty previous leaf index",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n1\n\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a leading zero",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n03\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a plus sign",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n+3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a space before a number",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n 3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a space after a number",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3 \n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a decimal point",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3.0\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "an exponent",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3e0\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a hexadecimal number",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n0x3\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a digit outside ASCII",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n\u0663\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a digit separator",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n4_1\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a leading zero in the previous leaf index",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n041\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a negative subject sequence",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n-1\n41\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "minus zero",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n1\n-0\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "minus zero as a subject sequence",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n-0\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a previous leaf index of -2",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n-2\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a previous leaf index of -01",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n0\n-01\n0000000000000000000000000000000000000000000000000000000000000000\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a subject sequence of 2^53",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n9007199254740992\n9007199254740991\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a previous leaf index of 2^53",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n9007199254740992\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a previous leaf index of 2^64 + 41",
+        "rule": "Leaf record format, numbers",
+        "reason": "number",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n3\n18446744073709551657\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "the sequence 0 with a previous leaf",
+        "rule": "Leaf record format, fields that agree",
+        "reason": "fields",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n0\n4\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "the sequence 0 with a previous leaf index and no hash",
+        "rule": "Leaf record format, fields that agree",
+        "reason": "fields",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n0\n4\n0000000000000000000000000000000000000000000000000000000000000000\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "the sequence 0 with a previous leaf hash and no index",
+        "rule": "Leaf record format, fields that agree",
+        "reason": "fields",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n0\n-1\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "the sequence 1 with no previous leaf",
+        "rule": "Leaf record format, fields that agree",
+        "reason": "fields",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n1\n-1\n0000000000000000000000000000000000000000000000000000000000000000\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "a previous leaf with a hash of zeros",
+        "rule": "Leaf record format, fields that agree",
+        "reason": "fields",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n1\n4\n0000000000000000000000000000000000000000000000000000000000000000\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      },
+      {
+        "name": "more earlier leaves than the log can hold",
+        "rule": "Leaf record format, fields that agree",
+        "reason": "fields",
+        "record": "inflexa.ai/prov/leaf/v1\nentry\nfae837b758342965b9e0f964f5ceadf1706a43c5e3bb6cf44b33f537333d340d\n6\n4\n9d34100b62c621768d9895a984e0b589f1462fa9d2e67290df3fdd75e6c92748\n4fa7be7b188e1aba48d91654be10e70d7ee8cd84a43b886ab6bfbe6a78a3d294\n"
+      }
+    ]
+  }
+}

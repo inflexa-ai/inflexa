@@ -8,7 +8,8 @@ lineage read model (`deriveLineageModel`, `computeLineage`, `computeReachable`,
 the chain-hash and Ed25519 sign/verify primitives, the signed-attestation
 schema, and the actor and ref value types that the events carry.
 [`SPEC.md`](SPEC.md) gives the exact wire format, sufficient for an independent
-implementation.
+implementation. The [log vectors](https://github.com/inflexa-ai/inflexa/tree/main/prov-kernel/vectors)
+give the formats of the provenance log.
 
 The package is a kernel, not a recorder. The three-layer rule divides the work:
 

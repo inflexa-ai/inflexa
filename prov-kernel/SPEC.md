@@ -18,6 +18,9 @@ deterministic document. A conforming producer must reproduce it
 byte-for-byte, and the golden test compares the raw serialized string against
 it.
 
+The formats of the provenance log are in the
+[log vectors](https://github.com/inflexa-ai/inflexa/tree/main/prov-kernel/vectors).
+
 ## Namespace
 
 Each Inflexa-minted identifier lives under one namespace:
