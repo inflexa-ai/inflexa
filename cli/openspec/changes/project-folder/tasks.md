@@ -5,7 +5,7 @@
 ## 2. The project folder
 
 - [x] 2.1 Make sure of the standing item at the open of a chat, and refuse its remove.
-- [ ] 2.2 Add the routes and the dialog of the copy question.
+- [x] 2.2 Add the routes and the dialog of the copy question.
 - [x] 2.3 Start the profile after a message, and refresh the facts after a pass.
 
 ## 3. The downloads

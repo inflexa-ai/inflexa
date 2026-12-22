@@ -29,8 +29,10 @@ export function ConfirmDialog(props: {
     tone?: "default" | "danger";
     /** Called when the user confirms (enter with "confirm" active). */
     onConfirm: () => void;
-    /** Called when the user cancels: enter with "cancel" active, or any non-commit close (esc, click-outside). */
+    /** Called when the user cancels: enter with "cancel" active, or any non-commit close (esc, click-outside) with no `onDismiss`. */
     onCancel: () => void;
+    /** Called in place of `onCancel` at a non-commit close, for a question whose "cancel" choice is an answer that the caller keeps. */
+    onDismiss?: () => void;
     /** Override label for the confirm button (defaults to "confirm"). */
     confirmLabel?: string;
     /** Override label for the cancel button (defaults to "cancel"). */
@@ -40,7 +42,7 @@ export function ConfirmDialog(props: {
 }): JSX.Element {
     const [active, setActive] = createSignal<"confirm" | "cancel">(props.defaultActive ?? "cancel");
 
-    useDialogCancel(() => props.onCancel());
+    useDialogCancel(() => (props.onDismiss ?? props.onCancel)());
 
     function toggle(): void {
         setActive((a) => (a === "confirm" ? "cancel" : "confirm"));

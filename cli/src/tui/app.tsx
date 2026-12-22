@@ -115,6 +115,7 @@ import { WorkspaceContext, createWorkspace } from "./contexts/workspace.ts";
 import { TerminalSizeContext } from "./contexts/terminal_size.ts";
 import { watchProfileParity } from "./hooks/profile_parity.ts";
 import { watchFarmHeal } from "./hooks/farm_heal.tsx";
+import { watchCopyQuestion } from "./hooks/copy_question.tsx";
 import type { Analysis } from "../types/analysis.ts";
 
 type AppProps = {
@@ -719,6 +720,8 @@ export function App(props: AppProps): JSX.Element {
     // landing (the transfer poll observes it). With no catalog and no live
     // transfer, the open prompts for the download, with one consent.
     watchFarmHeal(workspace);
+
+    watchCopyQuestion(workspace);
 
     // Bind the open chat's pg conversation thread once boot reaches `ready` (Postgres is its only
     // source), and keep that thread's row snapshot — the sidebar SESSION section's title/age — in step
