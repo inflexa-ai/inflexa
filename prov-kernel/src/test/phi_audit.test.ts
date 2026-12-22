@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { z } from "zod";
 
 import {
     applyProvEvent,
@@ -19,6 +20,10 @@ import {
 } from "../index.js";
 
 const GOLDEN_JSON = readFileSync(join(import.meta.dir, "../__fixtures__/golden-document.json"), "utf8");
+// The golden history as tsprov 0.6.0 stored it: numbers are JSON numbers, and equal anonymous relations are an array below one id.
+const STORED_0_6_JSON = z
+    .object({ document: z.string() })
+    .parse(JSON.parse(readFileSync(join(import.meta.dir, "../__fixtures__/stored-document-0.6.0.json"), "utf8"))).document;
 
 function buildDoc(
     mutate: (doc: ReturnType<ReturnType<typeof createProvDocumentModel>["freshDocument"]>, model: ReturnType<typeof createProvDocumentModel>) => void,
@@ -294,6 +299,57 @@ describe("auditProvPhi", () => {
         expect(badPattern._unsafeUnwrapErr().type).toBe("invalid_pattern");
     });
 
+    test("gives equal findings for one history in the form of tsprov 0.6.0 and of 0.7.0", () => {
+        const options = { forbiddenPatterns: ["^[0-9]+$"] };
+        const stored = auditProvPhi(STORED_0_6_JSON, options)._unsafeUnwrap();
+        const current = auditProvPhi(GOLDEN_JSON, options)._unsafeUnwrap();
+        expect(current.findings).toEqual(stored.findings);
+        expect(current.summary).toEqual(stored.summary);
+        expect(current.findings.filter((f) => f.rule === "forbidden_pattern")).toEqual([]);
+    });
+
+    test("skips digits by their numeric type only: the same digits in any other text give a finding", () => {
+        const patternFindings = (value: unknown): number =>
+            auditProvPhi(JSON.stringify({ entity: { "inflexa:file-1": { "inflexa:label": value } } }), { forbiddenPatterns: ["^[0-9]+$"] })
+                ._unsafeUnwrap()
+                .findings.filter((f) => f.rule === "forbidden_pattern").length;
+        for (const type of ["xsd:int", "xsd:long", "xsd:integer", "xsd:double"]) expect(patternFindings({ $: "123456", type })).toBe(0);
+        expect(patternFindings("123456")).toBe(1);
+        expect(patternFindings({ $: "123456", type: "xsd:string" })).toBe(1);
+        expect(patternFindings({ $: "123456" })).toBe(1);
+        expect(patternFindings(["123456", { $: "123456", type: "xsd:int" }])).toBe(1);
+    });
+
+    test("inspects a text that is not a number, also when its type is numeric", () => {
+        const rulesOf = (text: string, type: string): string[] =>
+            auditProvPhi(JSON.stringify({ entity: { "inflexa:file-1": { "inflexa:path": { $: text, type } } } }), {
+                allowedPathPrefixes: ["data"],
+                forbiddenPatterns: ["[0-9]{6}"],
+            })
+                ._unsafeUnwrap()
+                .findings.map((f) => f.rule);
+        expect(rulesOf("data/alice@example.org", "xsd:int")).toEqual(["email_address"]);
+        expect(rulesOf("data/123-45-6789", "xsd:int")).toEqual(["ssn_identifier"]);
+        expect(rulesOf("private/x.csv", "xsd:int")).toEqual(["path_not_allowlisted"]);
+        for (const text of [" 123456", "123456\n", "123456a", "0x123456", "1.123456.1", "+-123456"]) {
+            expect(rulesOf(text, "xsd:int")).toContain("forbidden_pattern");
+        }
+        expect(rulesOf("", "xsd:int")).toEqual(["path_not_allowlisted"]);
+        for (const text of ["INF", "-INF", "NaN"]) {
+            expect(rulesOf(text, "xsd:int")).toEqual(["path_not_allowlisted"]);
+            expect(rulesOf(text, "xsd:double")).toEqual([]);
+        }
+        for (const text of ["-123456", "+123456", "1.123456", "1.5e+300", "1E-123456"]) expect(rulesOf(text, "xsd:double")).toEqual([]);
+    });
+
+    test("inspects each different record below one blank id", () => {
+        const relation = (label: string): Record<string, string> => ({ "prov:entity": "inflexa:file-1", "prov:label": label });
+        const json = JSON.stringify({ wasAttributedTo: { "_:id1": [relation("clean"), relation("a@b.org"), relation("a@b.org")] } });
+        const report = auditProvPhi(json)._unsafeUnwrap();
+        expect(report.findings.map((f) => f.rule)).toEqual(["email_address"]);
+        expect(report.summary.inspectedRecords).toBe(2);
+    });
+
     test("returns typed errors on invalid JSON or non-object documents", () => {
         expect(auditProvPhi("{not-json")._unsafeUnwrapErr().type).toBe("invalid_json");
         expect(auditProvPhi("[]")._unsafeUnwrapErr().type).toBe("invalid_prov_document");
@@ -333,6 +389,15 @@ describe("deidentifyProvDocument", () => {
         expect(attestation.payloadDigest).toBe(after.payloadDigest);
         const verified = await verifyAttestation(deidentified, attestation);
         expect(verified).toEqual({ status: "valid" });
+    });
+
+    test("rewrites the document that tsprov 0.6.0 stored, its arrays of equal relations included", () => {
+        const deidentified = deidentifyProvDocument(STORED_0_6_JSON)._unsafeUnwrap();
+        expect(deidentified).not.toContain("golden@example.com");
+        expect(deidentified).not.toContain("inflexa:agent-user-u-42");
+        expect(auditProvPhi(deidentified)._unsafeUnwrap().findings).toEqual([]);
+        const lineage = (json: string) => deriveLineageModel(json)._unsafeUnwrap();
+        expect(lineage(deidentified)).toEqual(lineage(deidentifyProvDocument(GOLDEN_JSON)._unsafeUnwrap()));
     });
 
     test("rewrites email-derived CLI agent QNames and supports a caller-supplied opaqueActorId", () => {

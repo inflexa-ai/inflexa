@@ -228,18 +228,29 @@ PROV-JSON attribute values encode per JSON type of the supplied value:
 |-|-|-|
 | string | plain JSON string | `inflexa:path`, `inflexa:hash`, `inflexa:name`, `inflexa:slug`, `inflexa:command`, `inflexa:args`, `inflexa:tool`, `inflexa:source`, `inflexa:fileId`, `inflexa:analysisId`, `inflexa:status`, `inflexa:runId`, `inflexa:stepId`, `inflexa:planSummary`, `inflexa:unresolvedScript`, `inflexa:invocationId`, `inflexa:email`, `inflexa:version`, `inflexa:commit`, `inflexa:model`, `inflexa:threadId`, `inflexa:parentThreadId`, `inflexa:sessionKind`, `inflexa:blockId`, `inflexa:blockKind`, `inflexa:title`, `inflexa:outputPath`, `inflexa:outputHash`, `inflexa:scriptHash`, `inflexa:documentHash`, `inflexa:versionId`, `prov:label`, `prov:type` (the type name is a plain string) |
 | boolean | plain JSON boolean | `inflexa:isDir`, `inflexa:replaced`, `inflexa:ok` |
-| integral number | `{"$": n, "type": "xsd:int"}` | `inflexa:size`, `inflexa:exitCode`, `inflexa:durationMs` |
-| non-integral number | `{"$": n, "type": "xsd:double"}` | none in the dialect |
+| integral number | `{"$": "n", "type": T}`, where T is the integer type below | `inflexa:size`, `inflexa:exitCode`, `inflexa:durationMs` |
+| non-integral number | `{"$": "n", "type": "xsd:double"}` | none in the dialect |
 | multiple values | JSON array of the encoded values | the model agent's `prov:type`, a derivation's `inflexa:source`, a script run's `inflexa:tool` |
 
-Every numeric dialect attribute is integral, thus each one serializes as an
-`xsd:int` typed literal. The integral test is on the value, not on a declared
-type.
+The value `$` is always a JSON string. An integral number has all its digits,
+no exponent, and the first of these types whose range holds it: `xsd:int`
+(32-bit signed), `xsd:long` (64-bit signed), `xsd:integer`. Thus a size of
+3000000000 is `{"$": "3000000000", "type": "xsd:long"}`. The integral test is on
+the value, not on a declared type. Every numeric dialect attribute is integral.
+
+A kernel before the version that takes tsprov 0.7.0 wrote `$` as a JSON number,
+and it gave each integral number the type `xsd:int`. It also wrote anonymous
+relations that are equal in each attribute as a JSON array of records below one
+blank-node id. A reader of stored documents must accept a number and text as the
+same value, and a record and an array of records below one id.
+
+The formal PROV attributes of a record come before its other attributes.
 
 ## Relation identifiers
 
-`unified()` merges records by identifier only. An anonymous relation never
-merges. Thus each execution relation carries a deterministic id, and it omits
+`unified()` merges records by identifier. Of the anonymous relations that are
+equal in each attribute, it keeps the first. Two anonymous relations that differ
+in one attribute do not merge. Thus each execution relation carries a deterministic id, and it omits
 the formal time argument. `aDigest = digest(agentQName)`.
 
 | Relation | Identifier |
@@ -281,10 +292,10 @@ A lifecycle relation (creation, input add, input remove) carries no explicit
 identifier, and neither does a relation of the session and report family. Only
 the execution relations and the `wasInformedBy` of a plan approval obey the
 deterministic-id rule. On
-serialization each identifier-less record receives a blank-node id `_:idN`:
-one document-wide counter that starts at 1 and increments per distinct
-anonymous record, in record insertion order. Value-equal anonymous records
-share one id.
+serialization each identifier-less record receives its own blank-node id
+`_:idN`: one document-wide counter that starts at 1. The counter goes through
+the top-level sections in the order of the document, and through each section in
+record insertion order. Thus the numbers of one section are consecutive.
 
 Only the **timed** lifecycle relations stamp the model clock time: the
 creation `wasGeneratedBy(analysis, action, time)`, the input-add
@@ -628,8 +639,8 @@ A `report_version_recorded` appends after its `used` edge:
 holds a record under the entity's QName. It reads this BEFORE it declares the
 entity. It appends the generation edge, the attribution, and the specialization
 only when the count is zero. Each of the three relations is anonymous, and the
-generation edge lands on a fresh action id. `unified()` merges by identifier
-alone, thus it cannot collapse a second copy, and the guard is the only dedupe.
+generation edge lands on a fresh action id. Thus a second generation edge is not
+equal to the first, `unified()` keeps the two, and the guard is the only dedupe.
 
 ## The chain rule
 
@@ -698,6 +709,10 @@ options:
 formalAttributeConflict: "last"
 singleValued: ["inflexa:status", "inflexa:durationMs"]
 ```
+
+Records with one identifier merge into one. Of equal anonymous relations, the
+first stays. A document that is serialized, loaded, and continued gives the same
+bytes as a document that received the same statements with no load.
 
 The merge is **last-write-wins**. A durable replay re-emits byte-identical
 records, thus last equals first and the merge is a dedupe. A run or step that

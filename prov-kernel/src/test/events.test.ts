@@ -112,8 +112,8 @@ describe("applyProvEvent", () => {
         expect(doc.activity?.[cmdQn]).toMatchObject({
             "prov:type": "inflexa:Command",
             "inflexa:command": "python run.py",
-            "inflexa:exitCode": { $: 0, type: "xsd:int" },
-            "inflexa:durationMs": { $: 1200, type: "xsd:int" },
+            "inflexa:exitCode": { $: "0", type: "xsd:int" },
+            "inflexa:durationMs": { $: "1200", type: "xsd:int" },
         });
         expect(doc.wasInformedBy?.[`inflexa:informed-cmd-r1-s1-${groupDigest}`]).toMatchObject({
             "prov:informed": cmdQn,
@@ -133,7 +133,7 @@ describe("applyProvEvent", () => {
             "prov:type": "inflexa:File",
             "inflexa:path": "runs/r1/s1/output/result.csv",
             "inflexa:hash": "sha256:bbb",
-            "inflexa:size": { $: 10, type: "xsd:int" },
+            "inflexa:size": { $: "10", type: "xsd:int" },
             "inflexa:producer": "command",
         });
         expect(doc.wasAttributedTo?.[`inflexa:attr-${outputDigest}-${systemAgentDigest}`]).toMatchObject({ "prov:agent": "inflexa:agent-system" });
@@ -158,7 +158,7 @@ describe("applyProvEvent", () => {
             "prov:type": "inflexa:Run",
             "inflexa:planSummary": "test plan",
             "inflexa:status": "completed",
-            "inflexa:durationMs": { $: 200_000, type: "xsd:int" },
+            "inflexa:durationMs": { $: "200000", type: "xsd:int" },
         });
         expect(doc.activity?.["inflexa:step-r1-s1"]).toMatchObject({
             "prov:endTime": "2023-11-14T22:15:00+00:00",
@@ -499,7 +499,7 @@ describe("applyProvEvent — the call generation arm", () => {
             "prov:type": "inflexa:File",
             "inflexa:path": "notes/summary.md",
             "inflexa:hash": "sha256:ccc",
-            "inflexa:size": { $: 20, type: "xsd:int" },
+            "inflexa:size": { $: "20", type: "xsd:int" },
             "inflexa:producer": "file_tool",
         });
         // The generation edge carries the shared `gen-{fileDigest}` id, so one file
