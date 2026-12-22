@@ -9,7 +9,7 @@ import type { DbError as HarnessDbError } from "@inflexa-ai/harness/lib/db-resul
 import type { FsError } from "@inflexa-ai/harness/lib/fs-result.js";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import { readIndexRootProfiles, type IndexRootProfileLifecycleStatus } from "@inflexa-ai/harness/state/index-root-profiles.js";
-import { CONFINEMENT_RULE, openBelow, type ConfinedOutcome, type OpenedBelow } from "@inflexa-ai/harness/workspace/confined-open.js";
+import { CONFINEMENT_RULE, diskVersionOf, openBelow, type ConfinedOutcome, type OpenedBelow } from "@inflexa-ai/harness/workspace/confined-open.js";
 import { err, ok, type Result } from "neverthrow";
 import type { ResultAsync } from "neverthrow";
 import PQueue from "p-queue";
@@ -102,8 +102,9 @@ export type PassProgress = { done: number; total: number | null };
  *
  * - `gone` — the source row is gone. The pass wrote nothing.
  * - `passed` — the pass wrote the state, the report, and the state of each item. `pending`: the profile of the source waits.
+ *   `retagged`: a file with equal bytes has a new version, thus the items of the source need a refresh and its profile does not.
  */
-export type PassOutcome = { kind: "gone" } | { kind: "passed"; report: PassReport; pending: boolean };
+export type PassOutcome = { kind: "gone" } | { kind: "passed"; report: PassReport; pending: boolean; retagged: boolean };
 
 /** A failure of a store or of the sources dir. The pass stopped, and a later pass continues from the records. */
 export type PassError = { type: "store_failed"; cause: DbError | HarnessDbError } | { type: "io_failed"; op: string; cause: unknown };
@@ -192,8 +193,13 @@ function versionTag(facts: BigIntStats): string {
     return `${facts.size}:${facts.mtimeNs}:${facts.ctimeNs}`;
 }
 
+/** {@link sameFile} across a link or a rename, which can change the change time of the inode. */
+function sameContent(a: BigIntStats, b: BigIntStats): boolean {
+    return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs;
+}
+
 function sameFile(a: BigIntStats, b: BigIntStats): boolean {
-    return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+    return sameContent(a, b) && a.ctimeNs === b.ctimeNs;
 }
 
 // The byte order of UTF-8 is the order of the records.
@@ -584,6 +590,7 @@ type PassRun = {
     readonly refusedSpool: string;
     currentItemEntry: string | null;
     marked: boolean;
+    retagged: boolean;
     blocked: boolean;
     sawUnreachable: boolean;
     stagedBytes: number;
@@ -657,9 +664,12 @@ async function unchangedSince(handle: FileHandle, realPath: string, baseline: Bi
 }
 
 /** A staged temp file in `.staging/` ready to rename into `files/` under one batch publish lock. */
-type PreparedFile =
-    | { readonly kind: "link"; readonly entry: StageEntry; readonly temp: string; readonly before: BigIntStats }
-    | { readonly kind: "copy"; readonly entry: StageEntry; readonly temp: string; readonly file: StagedFile };
+type PreparedFile = {
+    readonly entry: StageEntry;
+    readonly temp: string;
+    /** The facts of the inode of `temp` before its rename. */
+    readonly before: BigIntStats;
+} & ({ readonly kind: "link" } | { readonly kind: "copy"; readonly file: StagedFile });
 
 type PrepareResult = { readonly kind: "prepared"; readonly prepared: PreparedFile } | StageResult;
 
@@ -775,8 +785,10 @@ async function prepareNew(handle: FileHandle, realPath: string, run: StageRun, e
         return { kind: "unstable" };
     }
     if (process.platform !== "win32") await chmod(temp, 0o444);
+    const made = await lstat(temp, { bigint: true }).catch(() => null);
+    if (made === null) return { kind: "unstable" };
     const file = { path: entry.rel, versionTag: versionTag(before), sizeBytes: Number(before.size), sha256: copied.value.sha256 };
-    return { kind: "prepared", prepared: { kind: "copy", entry, temp, file } };
+    return { kind: "prepared", prepared: { kind: "copy", entry, temp, before: made, file } };
 }
 
 /** Open the file of `entry` by the confinement rule (rejecting links via `lstat` on platforms without `O_NOFOLLOW`) and run `use`. */
@@ -849,6 +861,7 @@ async function applyBatch(run: PassRun, batch: Batch, last: boolean): Promise<Re
     if (unchangedBytes.length > 0) {
         const written = records.write(run.sourceId, unchangedBytes);
         if (written.isErr()) return storeFailed(written.error);
+        run.retagged = true;
         for (const file of unchangedBytes) {
             run.report.counts.unchanged += 1;
             run.report.staged(file.path, file.sizeBytes);
@@ -1208,6 +1221,7 @@ export async function runPass(
         refusedSpool: join(prepared.value.stagingDir, "refused.ndjson"),
         currentItemEntry: null,
         marked: false,
+        retagged: false,
         blocked: false,
         sawUnreachable: false,
         stagedBytes: 0,
@@ -1260,7 +1274,7 @@ export async function runPass(
         if (written.value === 0) return ok({ kind: "gone" });
         if (run.stagedBytes > SIZE_ALERT_BYTES)
             getLogger("sources").warn({ sourceId, stagedBytes: run.stagedBytes }, "the staged bytes of a source pass 500 GB");
-        return ok({ kind: "passed", report: passReport, pending: run.marked || (prior.value?.state.profilePending ?? false) });
+        return ok({ kind: "passed", report: passReport, pending: run.marked || (prior.value?.state.profilePending ?? false), retagged: run.retagged });
     } finally {
         await rm(run.outcomeSpool, { force: true });
         await rm(run.tombstoneSpool, { force: true });
@@ -1520,10 +1534,11 @@ async function stagedFile(filesDir: string, rel: string): Promise<BigIntStats | 
 export type ArrivedFile = { readonly below: string; readonly sizeBytes: number; readonly sha256: string };
 
 /**
- * What the stage of an arrived file did. `left_out`: a rule of the walk leaves the file out of the project, and a new
+ * What the stage of an arrived file did. `version` is the version that the harness gives for the staged file. `left_out`: a rule of the walk leaves the file out of the project, and a new
  * download changes nothing. `failed`: a later stage can pass.
  */
-export type ArrivedOutcome = { readonly kind: "staged"; readonly rel: string } | { readonly kind: "left_out" | "failed"; readonly reason: string };
+export type ArrivedOutcome =
+    { readonly kind: "staged"; readonly rel: string; readonly version: string } | { readonly kind: "left_out" | "failed"; readonly reason: string };
 
 /** What {@link stageArrived} reads and writes beyond SQLite. */
 export type ArrivedOpts = Pick<PassOpts, "sourcesDir" | "link" | "publish"> & { readonly records: Pick<SourceRecords, "write"> };
@@ -1622,9 +1637,19 @@ async function stageArrivedPage(
     const width = new PQueue({ concurrency: COPY_WIDTH });
     const relOf = (file: ArrivedFile): string => `${item.item.entry}/${file.below}`;
     const outcomes = new Map<string, ArrivedOutcome>();
+    const placed = new Map<string, BigIntStats>();
     const given = new Map(files.map((file) => [relOf(file), file]));
-    const settle = (rel: string, result: StageResult): void => {
-        outcomes.set(rel, result.kind === "staged" ? { kind: "staged", rel } : arrivedFailure(result));
+    const settle = async (rel: string, result: StageResult): Promise<void> => {
+        if (result.kind !== "staged") {
+            outcomes.set(rel, arrivedFailure(result));
+            return;
+        }
+        const facts = await stagedFile(run.filesDir, rel);
+        const before = placed.get(rel);
+        if (facts === null) outcomes.set(rel, arrivedFailure({ kind: "gone" }));
+        // A pass or a person can replace the file after its rename, and the version must name the bytes of the download.
+        else if (before === undefined || !sameContent(before, facts)) outcomes.set(rel, arrivedFailure({ kind: "unstable" }));
+        else outcomes.set(rel, { kind: "staged", rel, version: diskVersionOf(facts) });
     };
 
     const prepared: PreparedFile[] = [];
@@ -1639,10 +1664,11 @@ async function stageArrivedPage(
                 const entry: StageEntry = { rel, oldHash: null, item };
                 const outcome = await openItemFile(entry, ({ handle, realPath }) => prepareNew(handle, realPath, run, entry));
                 if (outcome.kind === "prepared") prepared.push(outcome.prepared);
-                else settle(rel, outcome);
+                else await settle(rel, outcome);
             }),
         ),
     );
+    for (const { entry, before } of prepared) placed.set(entry.rel, before);
     const published = await publishBatch(run, prepared);
     if (published.isErr()) return err(published.error);
     const links = await Promise.all(
@@ -1651,12 +1677,15 @@ async function stageArrivedPage(
         ),
     );
     const staged: StagedFile[] = [];
-    for (const { entry, result } of [...published.value.results, ...links]) {
-        const file = given.get(entry.rel);
-        const same = result.kind === "staged" && result.file.sha256 === file?.sha256;
-        if (result.kind === "staged" && same) staged.push(result.file);
-        settle(entry.rel, result.kind === "staged" && !same ? { kind: "unstable" } : result);
-    }
+    await Promise.all(
+        [...published.value.results, ...links].map(({ entry, result }) =>
+            width.add(async () => {
+                const same = result.kind === "staged" && result.file.sha256 === given.get(entry.rel)?.sha256;
+                await settle(entry.rel, result.kind === "staged" && !same ? { kind: "unstable" } : result);
+                if (result.kind === "staged" && outcomes.get(entry.rel)?.kind === "staged") staged.push(result.file);
+            }),
+        ),
+    );
     if (staged.length > 0) {
         const written = records.write(run.sourceId, staged);
         if (written.isErr()) return err({ type: "store_failed", cause: written.error });

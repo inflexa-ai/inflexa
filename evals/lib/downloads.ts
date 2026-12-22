@@ -226,7 +226,7 @@ function refuse(): never {
 export const evalDownloads: DownloadToolBase = {
     options: { port: { folderOf: refuse, filesComplete: refuse } },
     // The tool reads only the rows of its answer.
-    pool: { query: () => Promise.resolve({ rows: [], rowCount: 0 }) } as unknown as DownloadToolBase["pool"],
+    pool: { query: () => Promise.resolve({ rows: [], rowCount: 0 }), connect: refuse },
     resolveProjectView: () => Promise.resolve(evalProjectView()),
     readAccess: makeFakeWorkspaceFs().readAccess,
     // A host with no address fails a lookup as a dead network does. A throw ends the trial.

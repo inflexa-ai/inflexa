@@ -419,7 +419,7 @@ export type ItemBefore = {
     readonly path: string;
     /** The path of the item. */
     readonly item: string;
-    readonly shape: "file" | "dataset";
+    readonly shape: "file" | DatasetKind;
     readonly version: string;
     readonly sizeBytes: number;
 };
@@ -440,12 +440,12 @@ export function readItemsBefore(
                 index_root_id: string;
                 path: string;
                 item: string;
-                shape: "file" | "dataset";
+                shape: "file" | DatasetKind;
                 version: string;
                 size_bytes: string;
             }>({
                 // The folders of a dataset are the prefixes of the path. The array of them is the key of the index scan.
-                text: `SELECT k.index_root_id, k.path, i.path AS item, CASE WHEN i.shape = 'file' THEN 'file' ELSE 'dataset' END AS shape,
+                text: `SELECT k.index_root_id, k.path, i.path AS item, i.shape,
                               i.version, i.size_bytes::text AS size_bytes
                        FROM unnest($1::text[], $2::text[]) AS k(index_root_id, path)
                        CROSS JOIN LATERAL (SELECT string_to_array(k.path, '/') AS parts) AS s

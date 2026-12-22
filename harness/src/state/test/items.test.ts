@@ -945,8 +945,8 @@ describe("the listed items", () => {
 
         expect(found.map((row) => [row.path, row.item, row.shape, row.version]).sort()).toEqual([
             ["a.csv", "a.csv", "file", "v1"],
-            ["cells/c/0/0", "cells", "dataset", "d1"],
-            ["sc/matrix.mtx.gz", "sc", "dataset", "d1"],
+            ["cells/c/0/0", "cells", "zarr", "d1"],
+            ["sc/matrix.mtx.gz", "sc", "10x", "d1"],
             ["sc/web.html", "sc/web.html", "file", "w1"],
         ]);
 

@@ -76,7 +76,7 @@ const file = (path: string, version: string, sizeBytes: number): ListedItem => (
     modifiedAt: "2026-01-01T00:00:00.000Z",
 });
 
-const dataset = (kind: "zarr" | "10x" | "indexed", path: string, version: string, sizeBytes: number, members: number): ListedItem => ({
+const dataset = (kind: "zarr" | "10x" | "indexed" | "dicom", path: string, version: string, sizeBytes: number, members: number): ListedItem => ({
     ...file(path, version, sizeBytes),
     kind: "dataset",
     dataset: kind,
@@ -214,6 +214,23 @@ describe("the reconcile of a project read", () => {
         expect(calls.lists).toEqual([]);
     });
 
+    it("gives the version of a 10x folder and of a DICOM folder only to their members", async () => {
+        await listed("s1", [dataset("10x", "tenx", "digest-10x", 90, 3), dataset("dicom", "ct", "digest-ct", 80, 2)]);
+        await startStep("members");
+        const members = ["tenx/matrix.mtx.gz", "tenx/genes.tsv", "ct/1.dcm", "ct/2.DCM"].map((path) => `/project/s1/${path}`);
+        const others = ["tenx/late.csv", "tenx/old/matrix.mtx.gz", "ct/readme.txt", "ct/other/1.dcm"].map((path) => `/project/s1/${path}`);
+
+        const { inputs, dropped } = await reconcileReads([...members, ...others], { stepId: "members" });
+
+        expect(inputs.map(({ path, hash }) => `${path} ${hash}`)).toEqual([
+            "/project/s1/tenx/matrix.mtx.gz version:digest-10x",
+            "/project/s1/tenx/genes.tsv version:digest-10x",
+            "/project/s1/ct/1.dcm version:digest-ct",
+            "/project/s1/ct/2.DCM version:digest-ct",
+        ]);
+        expect(dropped).toEqual(others.map((path) => `project-version ${path}`));
+    });
+
     it("gives no version of a data file to an index with no item", async () => {
         await listed("s1", [file("lone/s.bam", "v1", 60)]);
         await startStep("lone");
@@ -282,8 +299,8 @@ describe("the reconcile of a read of a downloaded file", () => {
             { path: "/project/s1/web/edited.fa", hash: "version:v2", size: 13, download: undefined },
             {
                 path: "/project/s1/web/tenx/matrix.mtx",
-                hash: "version:digest-tenx",
-                size: 90,
+                hash: "version:v1",
+                size: 80,
                 download: { kind: "url", url: "https://example.org/web/tenx/matrix.mtx" },
             },
         ]);

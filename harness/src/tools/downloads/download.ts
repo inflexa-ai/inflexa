@@ -13,8 +13,7 @@ import { dirname, join, sep } from "node:path";
 import { createGunzip } from "node:zlib";
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
-import { err, ok, type Result, type ResultAsync } from "neverthrow";
-import type { Pool } from "pg";
+import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { analysisScopeOf, type AgentSession } from "../../auth/types.js";
@@ -50,14 +49,17 @@ import { formatBytes } from "../../input-scan/scan.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { computeSha256File } from "../../lib/fs-helpers.js";
-import { errnoOf, isAbsent, type FsError } from "../../lib/fs-result.js";
+import type { Connectable } from "../../lib/db-result.js";
+import { errnoOf, isAbsent } from "../../lib/fs-result.js";
 import { passGate } from "../../lib/hooks.js";
 import type { Logger } from "../../lib/logger.js";
 import { errorMessageOf } from "../../lib/thrown.js";
 import { bindSessionEmit, type ProvenanceSeam } from "../../provenance/seam.js";
+import { projectFileHash } from "../../provenance/types.js";
+import type { Querier } from "../../state/db.js";
 import { findDownloads, writeDownloads, type DownloadRow } from "../../state/downloads.js";
 import { resolveProjectViewOf, type ResolveProjectView, type ViewSession } from "../../workspace/project-view.js";
-import { toIndexRootFilePath, type ReadAccess, type ReadableFile } from "../../workspace/read-access.js";
+import { toIndexRootFilePath, type ReadAccess } from "../../workspace/read-access.js";
 import type { AskRequest } from "../approval/contract.js";
 import { defineTool, type Tool, type ToolContext, type ToolError } from "../define-tool.js";
 import { archiveKindOf, describeExtractRefusal, extractTarStream, extractZipStream, type ExtractOpts } from "../script/archive.js";
@@ -127,7 +129,7 @@ export type DownloadOutput = { readonly downloads: readonly DownloadedItem[] };
 /** What the tool of each agent shares. The assembly makes it one time. */
 export type DownloadToolBase = {
     readonly options: ProjectDownloadOptions;
-    readonly pool: Pool;
+    readonly pool: Querier & Connectable;
     readonly resolveProjectView: ResolveProjectView;
     readonly readAccess: ReadAccess;
     readonly provenance?: ProvenanceSeam;
@@ -475,30 +477,18 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
             .map((view) => view.project.indexRoots.map((indexRoot) => indexRoot.indexRootId))
             .mapErr(() => "the files of the project cannot be read now");
 
-    /** The project files as the host lists them now, by position. `undefined`: no file is at the path. */
-    const listedNow = (
-        session: AgentSession,
-        files: readonly { readonly indexRootId: string; readonly path: string }[],
-    ): ResultAsync<readonly (ReadableFile | undefined)[], FsError> =>
-        deps.readAccess
-            .findEach(
-                session,
-                files.map(({ indexRootId, path }) => toIndexRootFilePath(indexRootId, path)),
-            )
-            .map((found) => found.map((outcome) => (outcome.kind === "file" ? outcome.file : undefined)));
-
     /** The first index root whose files of the request all have the version of the download. */
     const inProject = async (session: AgentSession, requestKey: string): Promise<DownloadedItem | undefined> => {
         const indexRoots = await indexRootsOf(session);
         if (indexRoots.isErr()) return undefined;
         for (const { indexRootId, requestPath, files } of unwrapOrThrow(await findDownloads(deps.pool, indexRoots.value, requestKey))) {
-            const now = unwrapOrThrow(
-                await listedNow(
-                    session,
-                    files.map(({ path }) => ({ indexRootId, path })),
-                ),
-            );
-            if (!files.every(({ version }, index) => now[index]?.version === version)) continue;
+            const paths = files.map(({ path }) => toIndexRootFilePath(indexRootId, path));
+            const now = unwrapOrThrow(await deps.readAccess.findEach(session, paths));
+            const isHeld = files.every(({ version }, index) => {
+                const outcome = now[index];
+                return outcome?.kind === "file" && outcome.file.version === version;
+            });
+            if (!isHeld) continue;
             const isFolder = files[0]?.path !== requestPath;
             return {
                 source: requestKey,
@@ -506,7 +496,7 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
                 path: toIndexRootFilePath(indexRootId, requestPath),
                 files: files.length,
                 bytes: files.reduce((sum, { sizeBytes }) => sum + sizeBytes, 0),
-                paths: isFolder ? files.slice(0, RESULT_MAX_PATHS).map(({ path }) => toIndexRootFilePath(indexRootId, path)) : undefined,
+                paths: isFolder ? paths.slice(0, RESULT_MAX_PATHS) : undefined,
             };
         }
         return undefined;
@@ -718,13 +708,13 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
             ),
         );
         if (gate.isErr()) return err(`the files are in the download folder, and the project did not take them: ${gate.error.reason}`);
-        const placed: { readonly file: (typeof files)[number]; readonly indexRootId: string; readonly path: string }[] = [];
+        const placed: { readonly file: (typeof files)[number]; readonly indexRootId: string; readonly path: string; readonly version: string }[] = [];
         const reasons = new Map<string, { count: number; first: string }>();
         let failed = 0;
         for (const [index, file] of files.entries()) {
             const place: CompletedPlace = gate.value[index] ?? { kind: "failed", reason: "the host gave no place for the file" };
             if (place.kind === "placed") {
-                placed.push({ file, indexRootId: place.indexRootId, path: place.path });
+                placed.push({ file, indexRootId: place.indexRootId, path: place.path, version: place.version });
                 continue;
             }
             if (place.kind === "failed") failed += 1;
@@ -743,17 +733,19 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
         const below = arrived.folder === undefined ? "" : `/${head.file.target.slice(arrived.folder.length).join("/")}`;
         const requestPath = head.path.slice(0, head.path.length - below.length);
         const { analysisId, threadId } = analysisScopeOf(ctx.session.scope);
-        const listed = await listedNow(ctx.session, placed);
-        if (listed.isErr()) logger.warn("the downloaded files have no version, thus the next call transfers them again", { op: listed.error.op });
-        const rows = placed.flatMap(({ file, indexRootId, path }, index): DownloadRow[] => {
-            const now = listed.isOk() ? listed.value[index] : undefined;
-            // Another size is a change after the placement, and the version of the host is then not the version of these bytes.
-            if (now === undefined || now.size !== file.sizeBytes) return [];
-            const { version, size: sizeBytes } = now;
-            // A file with no row counts, thus the request is not complete and the next call tries it again.
-            const requestFiles = placed.length + failed;
-            return [{ indexRootId, path, version, sizeBytes, requestKey: job.requestKey, requestPath, requestFiles, source: file.source, analysisId }];
-        });
+        // A file with no row counts, thus the request is not complete and the next call tries it again.
+        const requestFiles = placed.length + failed;
+        const rows = placed.map(({ file: { sizeBytes, source }, indexRootId, path, version }): DownloadRow => ({
+            indexRootId,
+            path,
+            version,
+            sizeBytes,
+            requestKey: job.requestKey,
+            requestPath,
+            requestFiles,
+            source,
+            analysisId,
+        }));
         unwrapOrThrow(await writeDownloads(deps.pool, rows));
         const shown = placed.map(({ indexRootId, path }) => toIndexRootFilePath(indexRootId, path));
         const { runId, stepId } = ctx.session.runFrame ?? {};
@@ -763,9 +755,9 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
             threadId,
             step: runId === undefined || stepId === undefined ? undefined : { runId, stepId },
             invocationId: ctx.invocationId,
-            files: placed.map(({ file }, index) => ({
+            files: placed.map(({ file, version }, index) => ({
                 path: shown[index] ?? "",
-                hash: `sha256:${file.sha256}`,
+                hash: projectFileHash(version),
                 size: file.sizeBytes,
                 source: file.source,
             })),

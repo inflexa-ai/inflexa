@@ -26,6 +26,7 @@ import { detectFormat, type Row, type TabularFormat } from "../../report-model/p
 import { CHART_EXPORT_SIZES, SCATTER_CROWD_ROWS } from "../../report-render/design.js";
 import { loadChartRuntime, plottedPoints, renderChartSvg } from "../../report-render/chart-export.js";
 import { parseUnknownRecord, UnknownArraySchema } from "../../lib/unknown-containers.js";
+import { projectFileHash } from "../../provenance/types.js";
 import type { WorkspaceReadLineage } from "../../provenance/workspace-reads.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { ResolveWorkspaceRoot } from "../../workspace/paths.js";
@@ -110,7 +111,8 @@ async function readScriptFile(args: ScriptFileRead): Promise<Result<ReadBytes, s
         return err(`${path} is ${String(file.totalSize)} bytes, over the ${String(cap / (1024 * 1024))} MiB cap of a script read; ${args.tooLarge}`);
     }
     const archive = kind === undefined || entry === undefined ? undefined : { kind, entry, entryCap: maxBytes };
-    return ok({ bytes: file.content, size: file.content.byteLength, hash: computeSha256(file.content), archive });
+    const hash = file.target.root.kind === "index_root" ? projectFileHash(file.version) : computeSha256(file.content);
+    return ok({ bytes: file.content, size: file.content.byteLength, hash, archive });
 }
 
 /**

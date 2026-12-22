@@ -29,11 +29,12 @@ import PQueue from "p-queue";
 import type { AgentSession } from "../auth/types.js";
 import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 import type { ProvenanceCollector } from "../provenance/collector.js";
-import type { InputRef } from "../provenance/types.js";
+import { projectFileHash, type InputRef } from "../provenance/types.js";
 import { indexedPathsOf } from "../input-scan/companions.js";
+import { isMemberOf } from "../input-scan/datasets.js";
 import type { Querier } from "../state/db.js";
 import { readDownloadSources, type ProjectFile } from "../state/downloads.js";
-import { readItemsBefore } from "../state/items.js";
+import { readItemsBefore, type ItemBefore } from "../state/items.js";
 import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
 import type { ProjectView } from "../workspace/project-view.js";
 import { openOtherAnalysisFile } from "../workspace/disk-roots.js";
@@ -182,8 +183,9 @@ export async function reconcileManifestWithDisk(input: ReconcileManifestInput): 
  * | Own tree: a fault of `realpath` that {@link classifyWithinRoot} rethrows | throw, with no log record here |
  * | Own tree: each other | the size of the stat, and the hash of the disk when the ref has none |
  * | Project: an index root outside the read view of the start of the step | drop |
+ * | Project: a file whose version now is that of its download | that version, its size, and its source |
  * | Project: a member of a dataset whose item is older than the start of the step | the version and the size of the dataset |
- * | Project: a file whose version now is that of its item from before the start, or that of its download | that version, and its size |
+ * | Project: a file whose version now is that of its item from before the start | that version, and its size |
  * | Project: a failed query of the items or the downloads | throw, with a log record |
  * | Project: each other, also when the host gives no version | drop |
  * | Other analysis: {@link openOtherAnalysisFile} gives no file, or a fault of the read | drop |
@@ -360,13 +362,18 @@ function projectReadsInView(reads: readonly BeyondRead[], view: ProjectView, col
     });
 }
 
+/** Whether the version of an item is one of its file: another file below the folder of a dataset is no member of it. */
+function namesFile({ path, item, shape }: ItemBefore): boolean {
+    return path === item || (shape !== "file" && shape !== "indexed" && isMemberOf(shape, path.slice(item.length + 1)));
+}
+
 /**
  * Name each read of a project file by a version, and read no byte of the file. An item names the version from before the
  * start of the step, on the clock of the database, and the host names the version now. A version never comes back, thus
  * the step read no other bytes when the two are equal. A download never replaces a file, thus the version of its ledger
  * row does the same for a file that arrived during the step.
  *
- * The item of a dataset stands for each of its members. The host is not asked about it, because a version of the dataset
+ * The item of a dataset stands for each of its members that no download gave. The host is not asked about it, because a version of the dataset
  * needs a listing of all its members. {@link fillInputHashesFromDisk} owns the outcome of each other read.
  */
 async function attestProjectReads(
@@ -403,9 +410,10 @@ async function attestProjectReads(
     const itemOf = new Map(items.map((item) => [keyOf(item), item]));
     const downloadOf = new Map(downloads.map((download) => [keyOf(download), download]));
     const known = entries.map(({ read, file, indexed }) => {
+        const own = itemOf.get(keyOf(file));
         // An index has no item of its own when its data file is there: the two are one dataset.
-        const dataset = indexed.map((path) => itemOf.get(keyOf(path))).find((item) => item?.shape === "dataset");
-        return { read, file, item: itemOf.get(keyOf(file)) ?? dataset, download: downloadOf.get(keyOf(file)) };
+        const ofIndex = indexed.map((path) => itemOf.get(keyOf(path))).find((item) => item?.shape === "indexed");
+        return { read, file, item: own !== undefined && namesFile(own) ? own : ofIndex, download: downloadOf.get(keyOf(file)) };
     });
 
     const asked = known.filter(({ item, download }) => item?.shape === "file" || download !== undefined);
@@ -422,14 +430,15 @@ async function attestProjectReads(
     for (const { read, file, item, download } of known) {
         const now = versionNow.get(keyOf(file));
         const placed = download !== undefined && download.version === now ? download : undefined;
-        const named = item !== undefined && (item.shape === "dataset" || item.version === now) ? item : placed;
+        // A download names its file and not the dataset of the file, thus the row of the ledger comes first.
+        const named = placed ?? (item !== undefined && (item.shape !== "file" || item.version === now) ? item : undefined);
         if (named === undefined) {
             logger.warn("dropping a project input whose bytes no version names", { ...read.attestation, dropSite: "project-version" });
             recordLineageInputDropped({ agentId, reason: "project-version" });
             collector.dropInput(read.ref);
             continue;
         }
-        read.ref.hash = `version:${named.version}`;
+        read.ref.hash = projectFileHash(named.version);
         read.ref.size = named.sizeBytes;
         if (placed !== undefined) read.ref.download = placed.source;
     }

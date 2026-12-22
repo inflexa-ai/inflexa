@@ -48,7 +48,7 @@ export function makeFakeWorkspaceFs(): WorkspaceFilesystem {
     return {
         readAccess: refusingReadAccess,
         readFile({ path }) {
-            return okAsync({ kind: "ok", content: Buffer.alloc(0), truncated: false, target: ownTarget(path) });
+            return okAsync({ kind: "ok", content: Buffer.alloc(0), truncated: false, target: ownTarget(path), version: "1" });
         },
         list() {
             return okAsync({ kind: "ok", entries: [], nextCursor: null });

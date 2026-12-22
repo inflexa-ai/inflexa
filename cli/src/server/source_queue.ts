@@ -231,6 +231,8 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
     const touched = new Set<string>();
     // The sources with a queued refresh of the facts that has not started: it reads the files as they are at its start.
     const factsQueued = new Set<string>();
+    // The sources whose items hold the versions of their last pass. It starts empty, because a stop of the server can come between a pass and its refresh.
+    const factsFresh = new Set<string>();
     // The record paths of the downloads that arrived while a pass of the source runs, and the count of the stages that run.
     const arrivals = new Map<string, { readonly paths: Set<string>; staging: number }>();
     // The sources whose profile trigger runs, and whether a stage of arrived files ended during it.
@@ -319,6 +321,7 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
             const facts = await profiles.refreshIndexRootFacts({ identity: { user: "local", org: "local" }, auth: makeLocalAuth(), indexRootId: sourceId });
             if (facts.isErr()) log.warn({ refusal: facts.error, sourceId }, "the facts of a source were not refreshed");
             else if (facts.value.kind === "running") opts.schedule(() => refreshFacts(sourceId), FACTS_RETRY_MS);
+            else factsFresh.add(sourceId);
         }).catch((cause: unknown) => log.error({ err: cause, sourceId }, "the refresh of the facts of a source threw"));
     }
 
@@ -473,12 +476,16 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
             });
             if (outcome.isErr()) log.warn({ err: outcome.error, sourceId }, "a pass of a source failed");
             else if (outcome.value.kind === "gone") cancelTrigger(sourceId);
-            else if (outcome.value.pending) {
-                refreshFacts(sourceId);
-                const { staged, unchanged } = outcome.value.report.counts;
-                if (cause === "refresh") arm(sourceId, { byPerson: true, refresh: true });
-                else if (cause !== "chat_open") touched.add(sourceId);
-                if (entry.opened && staged + unchanged > 0) arm(sourceId, NO_ACT);
+            else {
+                const { pending, retagged, report } = outcome.value;
+                if (pending || retagged) factsFresh.delete(sourceId);
+                if (!factsFresh.has(sourceId)) refreshFacts(sourceId);
+                if (pending) {
+                    const { staged, unchanged } = report.counts;
+                    if (cause === "refresh") arm(sourceId, { byPerson: true, refresh: true });
+                    else if (cause !== "chat_open") touched.add(sourceId);
+                    if (entry.opened && staged + unchanged > 0) arm(sourceId, NO_ACT);
+                }
             }
             return outcome;
         }).finally(() => {

@@ -39,10 +39,10 @@ type NoBytes =
     /** The file changes now: it changed again after a new listing. */
     | { readonly kind: "changed" };
 
-/** `target` names the root of the read, its canonical path, and the marker of a file of another analysis. */
+/** `target` names the root of the read, its canonical path, and the marker of a file of another analysis. `version` is the version of the read bytes. */
 export type ReadFileResult =
-    | { readonly kind: "ok"; readonly content: Buffer; readonly truncated: false; readonly target: ReadTarget }
-    | { readonly kind: "truncated"; readonly content: Buffer; readonly totalSize: number; readonly target: ReadTarget }
+    | { readonly kind: "ok"; readonly content: Buffer; readonly truncated: false; readonly target: ReadTarget; readonly version: string }
+    | { readonly kind: "truncated"; readonly content: Buffer; readonly totalSize: number; readonly target: ReadTarget; readonly version: string }
     | NoBytes;
 
 /** `target` is absent for `/project`. */
@@ -85,7 +85,9 @@ export function createWorkspaceFilesystem(deps: ReadAccessDeps): WorkspaceFilesy
         readFile: ({ session, path, maxBytes, headLines, tailLines, workingDir }) =>
             readAccess
                 .open(session, path, { workingDir }, (file) => contentOf(file, { maxBytes, headLines, tailLines }))
-                .map((outcome): ReadFileResult => (outcome.kind === "ok" ? { ...outcome.value, target: outcome.file.target } : outcome)),
+                .map((outcome): ReadFileResult =>
+                    outcome.kind === "ok" ? { ...outcome.value, target: outcome.file.target, version: outcome.file.version } : outcome,
+                ),
 
         list: ({ session, path, ...options }) => readAccess.list(session, path, options),
 

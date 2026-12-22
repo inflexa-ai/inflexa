@@ -22,8 +22,8 @@ import { createReadPdfTool, createScriptFileTools, ReadTableOutputSchema } from 
 import { createRunScriptTool } from "../run-script.js";
 import { createScriptScratch, type ScriptScratch } from "../scratch.js";
 import type { SessionFileWrite } from "../../../workspace/session-files.js";
-import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
-import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
+import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../../workspace/project-view.js";
+import { diskReads, memoryHost } from "../../../workspace/__fixtures__/read-access.js";
 
 const ANALYSIS = "analysis-001";
 const PARQUET_FIXTURE = fileURLToPath(new URL("../../../report-model/__fixtures__/sample.parquet", import.meta.url));
@@ -156,6 +156,23 @@ describe("read_table", () => {
         });
         const bytes = readFileSync(join(root, "runs/r1/s1/output/de.csv"));
         expect(readToolCallRecord(result)).toEqual({ reads: [{ path: "runs/r1/s1/output/de.csv", hash: computeSha256(bytes), size: bytes.length }] });
+    });
+
+    test("names a read of a project file by the version of the host, thus the script chains to the download of the file", async () => {
+        const resolveProjectView = (): Promise<ProjectView> =>
+            Promise.resolve({ project: { indexRoots: [{ indexRootId: "s1", name: "Raw", root: { hostPath: "/unused" } }] }, output: null, siblings: [] });
+        const table = "gene,n\nTP53,4\n";
+        const { host } = memoryHost({ "raw/counts.csv": table }, { "raw/counts.csv": "v7" });
+        const resolveWorkspaceRoot = (): Promise<string> => Promise.resolve(root);
+        const [readTable] = createScriptFileTools({
+            workspaceFs: createWorkspaceFilesystem({ files: host, resolveProjectView }),
+            resolveWorkspaceRoot,
+            scratch,
+        }).filter(({ id }) => id === "read_table");
+
+        const result = (await readTable?.execute({ path: "/project/s1/raw/counts.csv" }, ctx()))?._unsafeUnwrap();
+
+        expect(readToolCallRecord(result)).toEqual({ reads: [{ path: "/project/s1/raw/counts.csv", hash: "version:v7", size: table.length }] });
     });
 
     test("keeps only the named columns, and names the columns when one is missing", async () => {
