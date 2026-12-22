@@ -341,14 +341,11 @@ or the unify options. Two continuity invariants bind the kernel adoption to exis
 local documents, which are immutable and signed:
 
 - **Digest.** The injected digest SHALL remain the historical `Bun.hash(s).toString(36)`
-  expression, so every QName the kernel derives is byte-identical to the QNames existing
+  expression, so every QName that embeds the digest is byte-identical to the QNames existing
   documents embed. The expression SHALL be pinned by a test against literals captured
   from the pre-kernel implementation.
-- **User-agent identity.** The kernel derives the user-agent QName from `ProvActor.id`;
-  the cli SHALL pass `id` = the same email value it historically keyed user agents by
-  (and MAY also pass `email` as the attribute), so derived QNames stay byte-identical.
-  The system actor SHALL pass `label: "inflexa cli"`, the string the pre-kernel builder
-  hard-coded.
+- **System-agent identity.** The system actor SHALL pass `label: "inflexa cli"`, the string
+  the pre-kernel builder hard-coded.
 
 One forward delta is accepted: the kernel omits `inflexa:args` when a command's argument
 vector is empty, where the pre-kernel code wrote `inflexa:args: ""`. Re-emission into an
@@ -381,3 +378,43 @@ The recorder MUST map the member through `toKernelEvent` and `applyProvEvent`, t
 - **GIVEN** an analysis document that received `prov.run_started` for run `r1`
 - **WHEN** `prov.plan_approved` for `r1` reaches the recorder with an `approvedAtMs` before the start of `r1`
 - **THEN** the flushed document holds the approval action with the user agent, at a time before the start time of `r1`
+
+### Requirement: A user agent has an opaque id
+
+The cli SHALL key the user agent by `u-` plus the first 16 hexadecimal digits of the SHA-256 of
+the OIDC subject (`sub`) of the stored session. The cli SHALL NOT pass an email to the kernel, as
+the id or as an attribute. A session that gives no subject SHALL give the anonymous agent.
+
+The id is a pseudonym of one account. The hash has no salt, thus each machine that uses the account
+gives the same agent, and a reader who has the subject, or who can guess it, can confirm that it
+matches. An identity provider can make the subject from the email or from a login name.
+
+The cli SHALL NOT rewrite a stored document. A document that an earlier version recorded keeps the
+agent that an email keys. The next user action adds the opaque agent, thus one person then has more
+than one user agent in that document. `prov export --deidentify` removes the email of the earlier agent.
+
+#### Scenario: A signed-in user records an action
+
+- **WHEN** a user with a stored session creates an analysis
+- **THEN** the user agent of the document is `inflexa:agent-user-u-<16 hex>`, and the document holds no email of the user
+
+#### Scenario: The email of the account changes
+
+- **WHEN** two sessions hold the same subject and different emails
+- **THEN** both give the same user agent
+
+#### Scenario: The subject holds an email
+
+- **WHEN** the identity provider of the user puts an email inside the subject
+- **THEN** the user agent holds only the hash, and `prov audit-phi` reports no finding for it
+
+#### Scenario: A session with no subject
+
+- **WHEN** the stored session holds an email and no subject
+- **THEN** the action goes to the anonymous agent
+
+#### Scenario: A stored document that holds an email
+
+- **GIVEN** a stored document whose user agent an email keys
+- **WHEN** the same user does an action
+- **THEN** the document holds the earlier agent unchanged and the opaque agent, and its earlier relations keep the earlier agent
