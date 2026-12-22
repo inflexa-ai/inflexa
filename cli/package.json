@@ -76,7 +76,7 @@
         "@inflexa-ai/oxlint-plugin": "0.8.0",
         "@inflexa-ai/oxlint-plugin-solid": "0.8.0",
         "@inflexa-ai/typecheck": "0.8.0",
-        "@types/bun": "latest",
+        "@types/bun": "1.4.2",
         "@types/luxon": "^3.7.6",
         "@types/node": "^26.1.1",
         "@typescript/native": "npm:typescript@7.0.2",

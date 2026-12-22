@@ -15,7 +15,7 @@
         "zod": "4.4.3"
     },
     "devDependencies": {
-        "@types/bun": "latest",
+        "@types/bun": "1.4.2",
         "oxlint": "1.85.0",
         "prettier": "^3.9.5",
         "@typescript/native": "npm:typescript@7.0.2"
