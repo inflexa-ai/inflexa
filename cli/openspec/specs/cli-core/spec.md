@@ -207,8 +207,8 @@ selecting the newest. A candidate whose anchor row is missing (a normal
 local-state desync) SHALL render a placeholder for the path, never fail. An
 exact-id reference SHALL resolve unambiguously (an id is unique by
 construction), and a reference matching exactly one analysis SHALL resolve to
-it. This governs the analysis-ref prov actions (`prov lineage`, `prov export`,
-`prov verify`); `prov verify-file` takes a file path, not an analysis
+it. This governs the analysis-ref prov actions (`prov lineage`, `prov run`,
+`prov export`, `prov verify`); `prov verify-file` takes a file path, not an analysis
 reference, and is unaffected.
 
 #### Scenario: An ambiguous analysis name lists the candidates
